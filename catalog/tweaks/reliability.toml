@@ -43,7 +43,7 @@ registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\FileSyst
 
 [[tweak]]
 id = "reliability.update-no-auto-restart"
-title = "Turn off automatic restarts while someone is signed in"
+title = "Turn off automatic restart while someone is signed in"
 summary = "Windows Update does not restart the PC by itself while a user is signed in."
 detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU\NoAutoRebootWithLoggedOnUsers (REG_DWORD) to 1. With the value at 1, Automatic Updates does not automatically restart a computer while users are logged on. Microsoft notes that this older policy does not work exactly as described and can mean quality updates are never finished on a PC whose user rarely signs out; active hours are the usual way to keep restarts out of working time.'''
 level = "advanced"
