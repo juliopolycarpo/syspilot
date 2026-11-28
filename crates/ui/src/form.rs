@@ -341,9 +341,17 @@ mod tests {
         assert!(refusal.starts_with("Name needs at least one letter from A to Z"), "{refusal}");
         // Letters outside A to Z give no ID either, and the message says why.
         form.title = "ação".into();
-        assert!(form.build(|_| false).is_ok(), "the A to Z letters of it make the ID");
+        let built = form.build(|_| false);
+        assert!(
+            built.is_ok(),
+            "(\"ação\", A to Z letters make the ID): expected built | received: {built:?}"
+        );
         form.title = "日本語".into();
-        assert!(form.build(|_| false).unwrap_err().contains("builds the action's ID"));
+        let refusal = form.build(|_| false).unwrap_err();
+        assert!(
+            refusal.contains("builds the action's ID"),
+            "(\"日本語\", no A to Z letter): expected the ID sentence | received: {refusal:?}"
+        );
     }
 
     /// Every refusal the service's validation can give a form is a sentence
