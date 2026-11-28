@@ -150,7 +150,9 @@ fn refusal(invalid: &InvalidAction) -> String {
             format!("Arguments {nul}.")
         }
         "command.apply.program" => {
-            r"Program needs a full path, such as C:\Windows\System32\ipconfig.exe or %SystemRoot%\System32\ipconfig.exe, with no quotation marks inside it.".to_owned()
+            // Validation takes a drive or a variable as the root, and refuses
+            // network (\\server\share) paths, which are full paths too.
+            r"Program needs a path that starts with a drive or a variable, such as C:\Windows\System32\ipconfig.exe or %SystemRoot%\System32\ipconfig.exe, with no quotation marks inside it.".to_owned()
         }
         _ => format!("A value in the form isn't valid: expected {}.", invalid.expected),
     }
@@ -403,8 +405,21 @@ mod tests {
         };
         let text = refused(bare);
         assert!(
-            text.starts_with("Program needs a full path"),
-            "(bare program name): expected the full path sentence | received: {text:?}"
+            text.starts_with("Program needs a path that starts with a drive or a variable"),
+            "(bare program name): expected the rooted path sentence | received: {text:?}"
+        );
+        // A network path is a full path too, so the sentence must not say
+        // "full path" and leave the user wondering what was wrong.
+        let network = CustomForm {
+            title: "x".into(),
+            kind: 2,
+            program: r"\\server\share\tool.exe".into(),
+            ..CustomForm::default()
+        };
+        let text = refused(network);
+        assert!(
+            text.contains("starts with a drive or a variable") && !text.contains("full path"),
+            "(network program path): expected the drive or variable rule | received: {text:?}"
         );
 
         let nul_argument = CustomForm {
