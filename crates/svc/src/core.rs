@@ -241,7 +241,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         };
         if enabled {
             if tweak.audit {
-                let message = format!("{} is a check and cannot be turned on.", tweak.title);
+                let message = format!("{} is a check and can't be turned on.", tweak.title);
                 return error(ErrorCode::Invalid, message);
             }
             if let Some(reason) = self.inapplicable(tweak) {
@@ -541,7 +541,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert_eq!(fixture.refused(set_tweak("other.nope", true), true).code, ErrorCode::NotFound);
         let audit = fixture.refused(set_tweak("security.check", true), true);
         assert_eq!(audit.code, ErrorCode::Invalid);
-        assert_eq!(audit.message, "A posture check is a check and cannot be turned on.");
+        assert_eq!(audit.message, "A posture check is a check and can't be turned on.");
         let future = fixture.refused(set_tweak("other.future", true), true);
         assert_eq!(future.code, ErrorCode::Unsupported);
         assert_eq!(

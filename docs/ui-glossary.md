@@ -4,8 +4,9 @@ One word per concept, everywhere: in the app, the command line's output, the
 README and release notes. A new piece of text uses these words or adds a row
 here first.
 
-Text is in sentence case. Sentences say what the user will notice, not what
-the registry does; the exact values are detail for the Advanced level.
+Text is in sentence case, in US English, with contractions ("can't", not
+"cannot"). Sentences say what the user will notice, not what the registry
+does; the exact values are detail for the Advanced level.
 
 ## Things
 

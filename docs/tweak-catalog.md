@@ -117,7 +117,9 @@ protection, the firewall, UAC or SmartScreen. UAC may appear as an audit entry.
 - Titles and summaries use "Turn on" and "Turn off", "Require", "Block" and
   "Limit". Do not start a title with "Disable" or "Enable".
 - One term per concept across the catalog, US English, no marketing words
-  ("boost", "turbo"), no exclamation marks.
+  ("boost", "turbo"), no exclamation marks. Titles, summaries, risks and
+  side effects use contractions ("can't", not "cannot"), as the app does; the
+  technical `detail` may do either.
 - One concept per entry. Several values are fine when they are one switch
   (the three activity history policies); two switches are two entries.
 - Capitalize only the first word of a title and proper nouns. Add a product name

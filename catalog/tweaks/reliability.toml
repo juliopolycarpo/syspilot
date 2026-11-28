@@ -59,7 +59,7 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Windo
 [[tweak]]
 id = "reliability.update-exclude-drivers"
 title = "Exclude drivers from Windows Update"
-summary = "Windows Update stops installing driver updates together with quality updates, so a bad driver update cannot arrive unannounced."
+summary = "Windows Update stops installing driver updates together with quality updates, so a bad driver update can't arrive unannounced."
 detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage updates offered from Windows Update > Do not include drivers with Windows Updates. Sets HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\ExcludeWUDriversInQualityUpdate (REG_DWORD) to 1 (exclude Windows Update drivers). Applies to Windows 10 1607 and later and Windows 11.'''
 level = "advanced"
 category = "reliability"
@@ -76,7 +76,7 @@ summary = "Windows frees disk space on its own when the disk runs low on free sp
 detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Allow Storage Sense, enabled. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\AllowStorageSenseGlobal (REG_DWORD) to 1 (allow). Storage Sense is then on with the default cadence "during low free disk space", and users can change the cadence but cannot turn it off. Applies to Windows 10 1903 and later and Windows 11.'''
 level = "advanced"
 category = "reliability"
-side-effects = "Storage Sense can clean up some of the user's files to free disk space, and users cannot turn it off while the policy is set."
+side-effects = "Storage Sense can clean up some of the user's files to free disk space, and users can't turn it off while the policy is set."
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-storage#allowstoragesenseglobal"
 
 [[tweak.action]]

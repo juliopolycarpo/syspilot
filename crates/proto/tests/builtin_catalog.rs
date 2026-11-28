@@ -200,6 +200,18 @@ fn summary_problems(id: &str, summary: &str) -> Vec<String> {
     found
 }
 
+/// The app says "can't", so the sentences it shows from the catalog do too.
+/// `detail` is technical text for the Advanced level and is left out.
+fn contraction_problems(id: &str, field: &str, text: &str) -> Vec<String> {
+    let has_cannot =
+        text.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case("cannot"));
+    if has_cannot {
+        vec![problem(id, format!("{field} with \"can't\", not \"cannot\""), format!("{text:?}"))]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Wording rules that apply to every text field a user reads.
 fn wording_problems(id: &str, field: &str, text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -419,6 +431,23 @@ fn text_has_no_exclamation_marks_or_marketing_words() {
 }
 
 #[test]
+fn the_text_the_app_shows_in_plain_language_uses_contractions() {
+    let catalog = load_catalog();
+    let mut problems = Vec::new();
+    for tweak in &catalog.tweaks {
+        problems.extend(contraction_problems(&tweak.id, "title", &tweak.title));
+        problems.extend(contraction_problems(&tweak.id, "summary", &tweak.summary));
+        problems.extend(contraction_problems(
+            &tweak.id,
+            "risk",
+            tweak.risk.as_deref().unwrap_or(""),
+        ));
+        problems.extend(contraction_problems(&tweak.id, "side-effects", &tweak.side_effects));
+    }
+    assert_clean("contractions", &problems);
+}
+
+#[test]
 fn sources_are_locale_free_microsoft_documentation() {
     let problems: Vec<String> = load_catalog()
         .tweaks
@@ -633,6 +662,15 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         assert_eq!(wording_problems("privacy.x", "summary", "Faster!").len(), 1);
         assert_eq!(wording_problems("privacy.x", "title", "Boost games").len(), 1);
         assert!(wording_problems("privacy.x", "title", "Turn off tips").is_empty());
+    }
+
+    #[test]
+    fn plain_language_text_rejects_cannot() {
+        let found = contraction_problems("privacy.x", "summary", "You cannot undo this.");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("\"can't\""), "{found:?}");
+        assert!(contraction_problems("privacy.x", "summary", "You can't undo this.").is_empty());
+        assert!(contraction_problems("privacy.x", "summary", "Windows Cannotate.").is_empty());
     }
 
     #[test]

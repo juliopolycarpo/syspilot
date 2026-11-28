@@ -783,7 +783,7 @@ pub fn fan_gate(status: &ServiceStatus) -> Option<FanGate> {
     if status.fans.availability == FanAvailability::NotInBuild {
         return Some(FanGate {
             tone: Tone::Neutral,
-            text: "This build of SysPilot cannot control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan."
+            text: "This build of SysPilot can't control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan."
                 .into(),
             needs_driver: false,
         });
@@ -2549,7 +2549,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
         let gate = fan_gate(&status).unwrap();
         assert!(
-            gate.text.starts_with("This build of SysPilot cannot control fans."),
+            gate.text.starts_with("This build of SysPilot can't control fans."),
             "(gate text): expected the build to be named first | received: {}",
             gate.text
         );

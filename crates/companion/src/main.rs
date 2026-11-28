@@ -236,7 +236,7 @@ fn main() {
         // Only the app starts this; a bad command line is a bug in it.
         Err(problem) => {
             _ = open_surface(CompanionTheme::System).fail(
-                "The update cannot be followed",
+                "The update can't be followed",
                 &problem,
                 false,
             );
