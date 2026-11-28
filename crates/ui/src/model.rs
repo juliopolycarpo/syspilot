@@ -897,7 +897,7 @@ pub fn fan_state(channel: &FanChannelStatus) -> FanState {
         ),
         FanPhase::Blocked => (
             Badge { text: "Left alone", tone: Tone::Caution },
-            "Left alone: this fan was found in manual mode, with no saved setting to put back."
+            "This fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot does not touch it."
                 .to_owned(),
         ),
         FanPhase::Bios if channel.curve.is_empty() => (
@@ -2693,7 +2693,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(release.text.ends_with("SysPilot is retrying."), "{}", release.text);
         let blocked = state(FanPhase::Blocked);
         assert_eq!(blocked.badge.text, "Left alone");
-        assert!(blocked.text.starts_with("Left alone: this fan was found in manual mode"));
+        assert!(
+            blocked.text.starts_with("This fan was already in manual mode")
+                && !blocked.text.contains("Left alone"),
+            "(text): expected a sentence that does not repeat the badge | received: {:?}",
+            blocked.text
+        );
         assert_eq!(state(FanPhase::Bios).text, "Handed back to the BIOS.");
     }
 

@@ -53,8 +53,10 @@ Shown as a badge next to a tweak, a check or a history row.
 | Passed | A check found what it expects. |
 | Needs attention | A check found something else. |
 | Not available | The tweak does not exist on this version of Windows. |
+| Can't check | A check can't read the setting, or a turned-on tweak's state can't be read right now (a per-user setting, before that user signs in). |
 
-Shown as a badge next to a fan on the Fans page.
+Shown as a badge next to a fan on the Fans page. A fan that has a problem also
+shows a line that starts with **Problem:** and says what the service reported.
 
 | Badge | Means |
 | ----- | ----- |
