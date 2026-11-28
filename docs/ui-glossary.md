@@ -76,8 +76,8 @@ driver has none.
 | Not found | Values are saved for a device that is not in the PC now. |
 | Unsaved | Tuning values were changed in the app and have not been saved yet. |
 
-Colours carry the same meaning everywhere: green for in place, amber for
-something to look at, red for something that did not happen, grey for
+Colors carry the same meaning everywhere: green for in place, amber for
+something to look at, red for something that did not happen, gray for
 information.
 
 ## Actions
@@ -96,7 +96,7 @@ information.
 | Put back | What happens to a setting when its tweak is turned off or after something changed it. | Revert, roll back, undo |
 | Restart as administrator | Starting the app again elevated. | Elevate, run as admin |
 | Get PawnIO | Opening the driver's official page. SysPilot never installs it. | Install driver |
-| Follow curves | The switch on the Fans page that shows whether SysPilot drives fans from their curves. Greyed out: the app can't change it yet. | Enable fan control, auto mode |
+| Follow curves | The switch on the Fans page that shows whether SysPilot drives fans from their curves. Grayed out: the app can't change it yet. | Enable fan control, auto mode |
 
 The command line keeps its established verbs (`enable`, `disable`, `reapply`):
 they are an interface for scripts, and changing them would break their users.

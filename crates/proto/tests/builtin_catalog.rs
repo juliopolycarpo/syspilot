@@ -86,6 +86,11 @@ const FORBIDDEN_TITLE_VERBS: [&str; 4] = ["Disable", "Enable", "Activate", "Deac
 /// Marketing words that never belong in a title or summary.
 const FORBIDDEN_WORDS: [&str; 5] = ["boost", "supercharge", "blazing", "turbo", "ultimate"];
 
+/// British spellings that never belong in a text a user reads: the catalog is
+/// written in US English, as `docs/tweak-catalog.md` says.
+const BRITISH_SPELLINGS: [&str; 6] =
+    ["colour", "grey", "licence", "organisation", "behaviour", "customis"];
+
 /// Detect-only entries the catalog must carry (inclusive).
 const AUDIT_ENTRIES: std::ops::RangeInclusive<usize> = 5..=10;
 
@@ -207,6 +212,15 @@ fn wording_problems(id: &str, field: &str, text: &str) -> Vec<String> {
             found.push(problem(
                 id,
                 format!("{field} without the word {word:?}"),
+                format!("{text:?}"),
+            ));
+        }
+    }
+    for spelling in BRITISH_SPELLINGS {
+        if lowered.contains(spelling) {
+            found.push(problem(
+                id,
+                format!("{field} in US English, without {spelling:?}"),
                 format!("{text:?}"),
             ));
         }
@@ -619,6 +633,16 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         assert_eq!(wording_problems("privacy.x", "summary", "Faster!").len(), 1);
         assert_eq!(wording_problems("privacy.x", "title", "Boost games").len(), 1);
         assert!(wording_problems("privacy.x", "title", "Turn off tips").is_empty());
+    }
+
+    #[test]
+    fn wording_rejects_british_spellings() {
+        let found = wording_problems("other.x", "side-effects", "The switch is greyed out.");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("\"grey\""), "{found:?}");
+        assert!(
+            wording_problems("other.x", "side-effects", "The switch is grayed out.").is_empty()
+        );
     }
 
     #[test]

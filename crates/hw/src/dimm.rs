@@ -582,7 +582,7 @@ fn read_ddr4(
             ),
         ),
         (
-            "Organisation".to_owned(),
+            "Organization".to_owned(),
             format!(
                 "{ranks} rank{}, x{device_width} devices{}",
                 if ranks == 1 { "" } else { "s" },
@@ -1114,7 +1114,7 @@ mod tests {
         assert_eq!(rows["Type"], "DDR4 SDRAM");
         assert_eq!(rows["Form factor"], "UDIMM");
         assert_eq!(rows["Capacity"], "8 GiB");
-        assert_eq!(rows["Organisation"], "1 rank, x8 devices");
+        assert_eq!(rows["Organization"], "1 rank, x8 devices");
         assert_eq!(rows["Speed"], "DDR4-2400");
         assert_eq!(rows["SPD revision"], "1.1");
         assert_eq!(rows["Module manufacturer"], "Micron");

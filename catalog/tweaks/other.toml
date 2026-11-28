@@ -109,7 +109,7 @@ summary = "The Task view button no longer appears on the taskbar."
 detail = '''Policy: Start Menu and Taskbar > Hide the TaskView button (HideTaskViewButton). Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\HideTaskViewButton (REG_DWORD) to 1 (button hidden). Microsoft states that the Settings toggle for the button is disabled while the policy is on. Applies to Windows 11 22H2 and later.'''
 level = "advanced"
 category = "other"
-side-effects = "The Task view switch in Settings is greyed out."
+side-effects = "The Task view switch in Settings is grayed out."
 min-build = 22621
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#hidetaskviewbutton"
 
@@ -134,10 +134,10 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explo
 id = "other.start-recently-added-apps"
 title = "Hide recently added apps in Start"
 summary = "Start no longer lists apps you installed recently."
-detail = '''Policy: Start Menu and Taskbar > Remove "Recently added" list from Start Menu (HideRecentlyAddedApps). Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\HideRecentlyAddedApps (REG_DWORD) to 1 (list hidden). Microsoft states that the Show recently added apps switch in Settings is greyed out and that the policy needs a restart of explorer.exe or the PC. Applies to Windows 10 1703 and later and Windows 11.'''
+detail = '''Policy: Start Menu and Taskbar > Remove "Recently added" list from Start Menu (HideRecentlyAddedApps). Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\HideRecentlyAddedApps (REG_DWORD) to 1 (list hidden). Microsoft states that the Show recently added apps switch in Settings is grayed out and that the policy needs a restart of explorer.exe or the PC. Applies to Windows 10 1703 and later and Windows 11.'''
 level = "advanced"
 category = "other"
-side-effects = "The Show recently added apps switch in Settings is greyed out."
+side-effects = "The Show recently added apps switch in Settings is grayed out."
 reboot = "restart"
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#hiderecentlyaddedapps"
 
@@ -148,10 +148,10 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explo
 id = "other.start-most-used-apps"
 title = "Hide most used apps in Start"
 summary = "Start no longer lists the apps you use most."
-detail = '''Policy: Start Menu and Taskbar > Remove frequent programs list from the Start Menu (NoFrequentUsedPrograms). Sets HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoStartMenuMFUprogramsList (REG_DWORD) to 1 (list hidden). Microsoft states that the Show most used apps switch in Settings is greyed out and that the policy needs a restart of explorer.exe or the PC. Applies to Windows 10 1703 and later and Windows 11.'''
+detail = '''Policy: Start Menu and Taskbar > Remove frequent programs list from the Start Menu (NoFrequentUsedPrograms). Sets HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoStartMenuMFUprogramsList (REG_DWORD) to 1 (list hidden). Microsoft states that the Show most used apps switch in Settings is grayed out and that the policy needs a restart of explorer.exe or the PC. Applies to Windows 10 1703 and later and Windows 11.'''
 level = "advanced"
 category = "other"
-side-effects = "The Show most used apps switch in Settings is greyed out."
+side-effects = "The Show most used apps switch in Settings is grayed out."
 reboot = "restart"
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-start#hidefrequentlyusedapps"
 

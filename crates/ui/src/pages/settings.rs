@@ -150,7 +150,7 @@ fn about(app: &App, context: &ViewContext<App>) -> View {
             rows.push(("Instance", format!("{} ({mode})", status.instance)));
         }
     }
-    rows.push(("Licence", "GPL-3.0-or-later. SysPilot comes with no warranty.".to_owned()));
+    rows.push(("License", "GPL-3.0-or-later. SysPilot comes with no warranty.".to_owned()));
     let facts =
         rows.into_iter().map(|(label, value)| KeyedView::new(label, widgets::fact(label, value)));
     widgets::card().content(StackPanel::new().spacing(GAP_SMALL).children((
@@ -183,12 +183,12 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         KeyedView::new(
             "theme",
             setting(
-                "Colours",
+                "Colors",
                 "Light, dark, or the same as Windows.",
                 ComboBox::new()
                     .items_source(Theme::ALL.map(Theme::name))
                     .selected_index(theme)
-                    .automation_name("Colours")
+                    .automation_name("Colors")
                     .min_width(200.0)
                     .on_selection_changed(context.callback(Message::PickTheme)),
             ),
