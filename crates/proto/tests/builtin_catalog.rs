@@ -661,8 +661,10 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
     fn titles_must_not_start_with_do_not() {
         let found = title_problems("reliability.x", "Do not restart automatically after a crash");
         assert!(found.iter().any(|p| p.contains("received: Do not")), "{found:?}");
+        let found = title_problems("reliability.x", "Turn off automatic restart after a crash");
         assert!(
-            title_problems("reliability.x", "Turn off automatic restart after a crash").is_empty()
+            found.is_empty(),
+            "(\"Turn off\" title): expected no problems | received: {found:?}"
         );
     }
 
@@ -684,8 +686,10 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         let found = contraction_problems("privacy.x", "summary", "You cannot undo this.");
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("\"can't\""), "{found:?}");
-        assert!(contraction_problems("privacy.x", "summary", "You can't undo this.").is_empty());
-        assert!(contraction_problems("privacy.x", "summary", "Windows Cannotate.").is_empty());
+        for clean in ["You can't undo this.", "Windows Cannotate."] {
+            let found = contraction_problems("privacy.x", "summary", clean);
+            assert!(found.is_empty(), "({clean:?}): expected no problems | received: {found:?}");
+        }
     }
 
     #[test]
@@ -693,9 +697,8 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         let found = wording_problems("other.x", "side-effects", "The switch is greyed out.");
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("\"grey\""), "{found:?}");
-        assert!(
-            wording_problems("other.x", "side-effects", "The switch is grayed out.").is_empty()
-        );
+        let found = wording_problems("other.x", "side-effects", "The switch is grayed out.");
+        assert!(found.is_empty(), "(US spelling): expected no problems | received: {found:?}");
     }
 
     #[test]

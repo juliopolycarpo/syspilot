@@ -1997,8 +1997,10 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             text(update(UpdateMode::Off, UpdateState::Idle, None)).0,
             "SysPilot is not checking for updates."
         );
+        let never = text(update(UpdateMode::Notify, UpdateState::Idle, None)).0;
         assert!(
-            text(update(UpdateMode::Notify, UpdateState::Idle, None)).0.contains("not checked"),
+            never.contains("not checked"),
+            "(never checked): expected \"not checked\" | received: {never:?}"
         );
         assert_eq!(
             text(update(UpdateMode::Notify, UpdateState::Checking, None)).0,
