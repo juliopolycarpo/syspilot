@@ -145,7 +145,7 @@ fn refusal(invalid: &InvalidAction) -> String {
         }
         "registry.name" => format!("Value name {nul} or be longer than 16383 characters."),
         "registry.data" => format!("Data {nul}."),
-        "service.service" => "Service name needs the service's key name, such as Spooler, not its display name. It can't contain a slash or start or end with a space.".to_owned(),
+        "service.service" => "Service name needs the service's key name, such as Spooler, not its display name. It can't be longer than 256 characters or contain a slash or backslash.".to_owned(),
         "command.apply.program" if invalid.expected.starts_with("arguments") => {
             format!("Arguments {nul}.")
         }
@@ -377,7 +377,23 @@ mod tests {
             service: r"A\B".into(),
             ..CustomForm::default()
         };
-        assert!(refused(slash).starts_with("Service name needs the service's key name"));
+        let text = refused(slash);
+        assert!(
+            text.starts_with("Service name needs the service's key name"),
+            "(service with a backslash): expected the service name sentence | received: {text:?}"
+        );
+        // A name over the limit gets the same sentence, which names the limit.
+        let long = CustomForm {
+            title: "x".into(),
+            kind: 1,
+            service: "s".repeat(257),
+            ..CustomForm::default()
+        };
+        let text = refused(long);
+        assert!(
+            text.contains("longer than 256 characters"),
+            "(service of 257 characters): expected the length limit named | received: {text:?}"
+        );
 
         let bare = CustomForm {
             title: "x".into(),
@@ -385,7 +401,11 @@ mod tests {
             program: "ipconfig.exe".into(),
             ..CustomForm::default()
         };
-        assert!(refused(bare).starts_with("Program needs a full path"));
+        let text = refused(bare);
+        assert!(
+            text.starts_with("Program needs a full path"),
+            "(bare program name): expected the full path sentence | received: {text:?}"
+        );
 
         let nul_argument = CustomForm {
             title: "x".into(),
