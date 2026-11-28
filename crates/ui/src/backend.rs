@@ -55,7 +55,9 @@ impl From<ClientError> for Failure {
             }
             ClientError::Frame(FrameError::Closed) => "The service closed the connection.".to_owned(),
             ClientError::Frame(_) => "The connection to the service broke.".to_owned(),
-            ClientError::Io(error) => format!("SysPilot can't connect to its service ({error})."),
+            // Windows' own text already ends in "… . (os error 231)", so it
+            // stands after the sentence rather than inside parentheses.
+            ClientError::Io(error) => format!("SysPilot can't connect to its service. Windows says: {error}"),
         };
         Self::Other(sentence)
     }
@@ -246,11 +248,18 @@ mod tests {
             failure(ClientError::Frame(undecodable)),
             "The service answered with something the app does not understand."
         );
-        assert!(failure(ClientError::UntrustedServer).starts_with("Something other than"));
-        let refused = std::io::Error::other("The pipe is being closed");
-        assert_eq!(
-            failure(ClientError::Io(refused)),
-            "SysPilot can't connect to its service (The pipe is being closed)."
+        let untrusted = failure(ClientError::UntrustedServer);
+        assert!(
+            untrusted.starts_with("Something other than"),
+            "(untrusted server): expected \"Something other than …\" | received: {untrusted:?}"
+        );
+        // A real Windows error, which carries its own period and "(os error N)".
+        let busy = std::io::Error::from_raw_os_error(231);
+        let expected = format!("SysPilot can't connect to its service. Windows says: {busy}");
+        assert_eq!(failure(ClientError::Io(busy)), expected);
+        assert!(
+            !expected.contains(")).") && !expected.contains(".)"),
+            "(Windows error text): expected no nested parentheses | received: {expected:?}"
         );
         for error in [
             ClientError::UntrustedServer,
