@@ -179,6 +179,20 @@ source = "https://learn.microsoft.com/windows/win32/shell/autoplay-reg"
 registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer', name = "NoDriveTypeAutoRun", data = { dword = 255 } }
 
 [[tweak]]
+id = "security.autoplay-non-volume-devices"
+title = "Turn off AutoPlay for phones and cameras"
+summary = "Connecting a phone, camera or other MTP device no longer starts AutoPlay."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > AutoPlay Policies > Disallow Autoplay for non-volume devices (NoAutoplayfornonVolume). Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\NoAutoplayfornonVolume (REG_DWORD) to 1, the value the policy writes when enabled. Microsoft states that the policy disallows AutoPlay for MTP devices like cameras or phones. Drives and discs are covered by "Turn off AutoRun on every drive type" and "Turn off AutoPlay".'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "Windows no longer offers to import photos or open an app when you connect a phone or camera; open it yourself."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-autoplay#disallowautoplayfornonvolumedevices"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explorer', name = "NoAutoplayfornonVolume", data = { dword = 1 } }
+
+[[tweak]]
 id = "security.solicited-remote-assistance"
 title = "Turn off solicited Remote Assistance"
 summary = "Nobody can ask for help through Remote Assistance on this PC, and instant messaging programs can't be used to connect to it."

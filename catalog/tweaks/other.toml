@@ -172,6 +172,18 @@ source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-win
 registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', name = "Start_Layout", data = { dword = 1 } }
 
 [[tweak]]
+id = "other.autoplay"
+title = "Turn off AutoPlay"
+summary = "Windows no longer asks what to do, or opens an app, when you insert a drive, a memory card or a disc or connect a device."
+detail = '''Sets HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers\DisableAutoplay (REG_DWORD) to 1. Microsoft lists the value, 0 or 1, as the toggle for the use of AutoPlay for all media and devices. AutoPlay offers a choice of app; AutoRun, which runs the commands in an autorun.inf file, is a separate entry.'''
+level = "simple"
+category = "other"
+source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-common"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers', name = "DisableAutoplay", data = { dword = 1 } }
+
+[[tweak]]
 id = "other.lock-screen"
 title = "Skip the lock screen"
 summary = "Locking the PC shows the sign-in screen directly, without the lock screen picture."
