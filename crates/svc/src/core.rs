@@ -294,7 +294,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 }
                 Some(tweak) if tweak.audit => {
                     let message =
-                        format!("(profile.enabled): {id} is a check and cannot be turned on");
+                        format!("(profile.enabled): {id} is a check and can't be turned on");
                     return error(ErrorCode::Invalid, message);
                 }
                 Some(_) => {}
@@ -542,6 +542,13 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let audit = fixture.refused(set_tweak("security.check", true), true);
         assert_eq!(audit.code, ErrorCode::Invalid);
         assert_eq!(audit.message, "A posture check is a check and can't be turned on.");
+        // A whole profile that turns a check on is refused in the same words.
+        let with_check = Profile { enabled: vec!["security.check".into()], ..Profile::default() };
+        let audit_profile = fixture.refused(Request::SetProfile(with_check), true);
+        assert_eq!(
+            audit_profile.message,
+            "(profile.enabled): security.check is a check and can't be turned on"
+        );
         let future = fixture.refused(set_tweak("other.future", true), true);
         assert_eq!(future.code, ErrorCode::Unsupported);
         assert_eq!(
