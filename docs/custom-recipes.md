@@ -1,10 +1,12 @@
 # Custom action recipes
 
-Some settings people ask for can't be catalog entries: no Microsoft page
-states the registry value, so the [catalog rules](tweak-catalog.md#sources)
-leave them out. A custom action holds them in place just as well. The value is
-then your choice, not a sourced one, so each recipe says where it comes from
-and what is not known about it.
+Some settings people ask for can't be catalog entries. Either no Microsoft
+page states the registry value ([sources](tweak-catalog.md#sources)), or the
+catalog leaves them out on purpose: turning Windows Update off, and
+uninstalling apps, which turning an entry off couldn't undo
+([out of scope](tweak-catalog.md#out-of-scope)). A custom action holds them in
+place just as well. The choice is then yours, so each recipe says where its
+value comes from and what is not known about it.
 
 From an elevated terminal, export your profile, add the recipe's `[[custom]]`
 table at the end of the file and apply it. `apply` replaces the whole profile,
@@ -15,8 +17,9 @@ so start from the exported one to keep what is already on:
 > syspilot-svc apply profile.toml
 ```
 
-Or add it in the app under Custom actions, with the same key, name and value.
-Removing a custom action puts back the value that was there before.
+Or add it in the app under Custom actions, with the same fields.
+Removing a registry or service custom action puts back what was there before;
+removing a command runs its undo command, and the uninstall recipes have none.
 
 ## Turn off the Sticky Keys shortcut
 
@@ -70,3 +73,100 @@ gives the key and says that 0 turns the feature off, but has no value name;
 `C:\Windows\PolicyDefinitions`. Windows Ink Workspace is the Windows 10
 feature. Microsoft doesn't say what the policy does to the pen menu of
 Windows 11.
+
+## Turn off the telemetry service
+
+Stops the Connected User Experiences and Telemetry service, which collects and
+sends diagnostic data.
+
+```toml
+[[custom]]
+id = "custom.telemetry-service"
+title = "Turn off the Connected User Experiences and Telemetry service"
+action = { service = { service = "DiagTrack", start = "disabled" } }
+```
+
+Microsoft's [services guide](https://learn.microsoft.com/windows-server/security/windows-services/security-guidelines-for-disabling-system-services-in-windows-server)
+names the service and what it does, and gives "No guidance" on turning it
+off, which is why the catalog only lowers the diagnostic data level
+(`privacy.diagnostic-data-required`). Microsoft doesn't say what else stops
+with it. Restart for the service to stop.
+
+## Turn off automatic updates
+
+Windows Update no longer downloads or installs anything by itself. You check
+for updates and install them in Settings when you choose to.
+
+```toml
+[[custom]]
+id = "custom.automatic-updates-off"
+title = "Turn off automatic updates"
+action = { registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', name = "NoAutoUpdate", data = { dword = 1 } } }
+```
+
+Microsoft documents `NoAutoUpdate` = 1 as "Automatic Updates is disabled" in
+[Windows Update settings](https://learn.microsoft.com/windows/deployment/update/waas-wu-settings#configuring-automatic-updates-by-editing-the-registry).
+The catalog leaves this out on purpose: security fixes wait until you install
+them, so a PC you don't keep an eye on stays open to flaws that already have
+a fix. "Ask before downloading Windows updates" in the catalog holds the same
+value at 0; don't turn both on, or they will contest it.
+
+## Uninstall the Microsoft Copilot app
+
+Removes the Copilot app for each user when they sign in, and again if Windows
+installs it back.
+
+```toml
+[[custom]]
+id = "custom.uninstall-copilot-app"
+title = "Uninstall the Microsoft Copilot app"
+
+[custom.action.command]
+run-as = "user"
+timeout-secs = 120
+
+[custom.action.command.apply]
+program = '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe'
+args = ["-NoProfile", "-NonInteractive", "-Command", "Get-AppxPackage -Name Microsoft.Copilot | Remove-AppxPackage"]
+
+[custom.action.command.check.command]
+program = '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe'
+args = ["-NoProfile", "-NonInteractive", "-Command", "if (Get-AppxPackage -Name Microsoft.Copilot) { exit 1 }"]
+```
+
+[Manage Copilot](https://learn.microsoft.com/windows/client-management/manage-windows-copilot)
+says the Microsoft Copilot app can be uninstalled like any app, with
+`Remove-AppxPackage`, and names the package `MICROSOFT.COPILOT`. The check
+exits 0 while the app is absent, so the app is only removed when it is there.
+Removing the custom action doesn't reinstall it; get it from the Microsoft
+Store. The recipe works with "Block Windows PowerShell scripts" on, because it
+runs a command, not a script file.
+
+## Uninstall Cortana
+
+Removes the Cortana app on a PC that still has it.
+
+```toml
+[[custom]]
+id = "custom.uninstall-cortana"
+title = "Uninstall Cortana"
+
+[custom.action.command]
+run-as = "user"
+timeout-secs = 120
+
+[custom.action.command.apply]
+program = '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe'
+args = ["-NoProfile", "-NonInteractive", "-Command", "Get-AppxPackage -Name Microsoft.549981C3F5F10 | Remove-AppxPackage"]
+
+[custom.action.command.check.command]
+program = '%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe'
+args = ["-NoProfile", "-NonInteractive", "-Command", "if (Get-AppxPackage -Name Microsoft.549981C3F5F10) { exit 1 }"]
+```
+
+Microsoft [retired Cortana](https://support.microsoft.com/cortana/end-of-support-for-cortana)
+as a standalone app in Windows in spring 2023, and many PCs no longer have it;
+there the check passes and nothing runs. No Microsoft page names the package;
+`Microsoft.549981C3F5F10` is the name Windows shows for it in
+`Get-AppxPackage`. To turn Cortana off without removing it, use "Turn off
+Cortana" in the catalog.
