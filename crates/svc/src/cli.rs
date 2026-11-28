@@ -248,25 +248,25 @@ fn update_line(update: &UpdateStatus) -> String {
 }
 
 /// Asks the service to check for a new version and waits for what it finds.
-fn look_for_update(client: &mut Client) -> Result<String, String> {
+fn check_for_update(client: &mut Client) -> Result<String, String> {
     let problem = |error: ClientError| error.to_string();
     client.command(&Request::CheckForUpdate).map_err(problem)?;
-    // The look is a network request of the updater; the service answers at
+    // The check is a network request of the updater; the service answers at
     // once and the outcome shows in its status.
-    for _ in 0..UPDATE_LOOK_POLLS {
+    for _ in 0..UPDATE_CHECK_POLLS {
         let update = client.status().map_err(problem)?.update;
         if update.state != UpdateState::Checking {
             return Ok(format!("{}\n", update_line(&update)));
         }
-        std::thread::sleep(UPDATE_LOOK_POLL);
+        std::thread::sleep(UPDATE_CHECK_POLL);
     }
     Ok("Still checking. See `syspilot-svc status` in a moment.\n".into())
 }
 
-/// How often and how many times the outcome of a look is asked for: up to
+/// How often and how many times the outcome of a check is asked for: up to
 /// two minutes, the updater's own timeouts taken together.
-const UPDATE_LOOK_POLL: std::time::Duration = std::time::Duration::from_millis(500);
-const UPDATE_LOOK_POLLS: u32 = 240;
+const UPDATE_CHECK_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+const UPDATE_CHECK_POLLS: u32 = 240;
 
 /// Renders the status view.
 pub fn render_status(status: &ServiceStatus) -> String {
@@ -689,7 +689,7 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
             client.command(&Request::SetUpdates(mode)).map_err(problem)?;
             Ok(format!("Updates: {}\n", mode.key()))
         }
-        Command::Update { check_only: true } => look_for_update(&mut client),
+        Command::Update { check_only: true } => check_for_update(&mut client),
         Command::Update { check_only: false } => {
             client.command(&Request::InstallUpdate).map_err(problem)?;
             Ok("The newest version is being downloaded, verified and installed. The service \
