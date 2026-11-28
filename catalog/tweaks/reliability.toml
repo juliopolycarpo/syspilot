@@ -32,9 +32,10 @@ registry = { scope = "machine", key = 'System\CurrentControlSet\Control\CrashCon
 id = "reliability.long-paths"
 title = "Allow file paths longer than 260 characters"
 summary = "Apps that support it can open files whose full path is longer than 260 characters."
-detail = '''Policy: Computer Configuration > Administrative Templates > System > Filesystem > Enable Win32 long paths. Sets HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled (REG_DWORD) to 1. Only applications whose manifest declares them long path aware are affected. The system caches the value per process on the first affected file call, so a restart may be needed for every app to see it.'''
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Filesystem > Enable Win32 long paths. Sets HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled (REG_DWORD) to 1. Only applications whose manifest declares them long path aware are affected. The system caches the value per process on the first affected file call, so a restart may be needed for every app to see it. Microsoft notes that the shell and the file system have different requirements, so an app can create a path that the shell can't interpret properly.'''
 level = "advanced"
 category = "reliability"
+side-effects = "File Explorer may not open or show files whose paths an app made longer than 260 characters."
 reboot = "restart"
 source = "https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation"
 
