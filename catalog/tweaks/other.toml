@@ -119,7 +119,7 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Explo
 [[tweak]]
 id = "other.start-recommended-section"
 title = "Remove the recommended section from Start"
-summary = "The Start menu no longer shows the section with recommended files and apps."
+summary = "The Start menu no longer shows the Recommended section at all. \"Hide recommendations in Start\" only turns off its tips and shortcuts."
 detail = '''Policy: Start Menu and Taskbar > Remove Recommended section from Start Menu (HideRecommendedSection). Sets HKLM\Software\Policies\Microsoft\Windows\Explorer\HideRecommendedSection (REG_DWORD) to 1 (section hidden). This hides the whole section; the tips and shortcuts switch in "Hide recommendations in Start" is separate. Applies to Windows 11 22H2 and later.'''
 level = "advanced"
 category = "other"

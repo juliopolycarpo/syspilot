@@ -172,6 +172,10 @@ fn title_problems(id: &str, title: &str) -> Vec<String> {
     if !title.chars().next().is_some_and(char::is_uppercase) {
         found.push(problem(id, "title starting with a capital letter", format!("{title:?}")));
     }
+    // "Do not …" on a switch reads as a double negative once it is on.
+    if title.starts_with("Do not ") {
+        found.push(problem(id, "title not starting with \"Do not\"", "Do not"));
+    }
     let first_word = title.split_whitespace().next().unwrap_or_default();
     if FORBIDDEN_TITLE_VERBS.contains(&first_word) {
         found.push(problem(id, "title starting with \"Turn on\" or \"Turn off\"", first_word));
@@ -649,6 +653,15 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
     fn titles_must_not_start_with_disable_or_enable() {
         let found = title_problems("privacy.x", "Disable telemetry");
         assert!(found.iter().any(|p| p.contains("Turn on")), "{found:?}");
+    }
+
+    #[test]
+    fn titles_must_not_start_with_do_not() {
+        let found = title_problems("reliability.x", "Do not restart automatically after a crash");
+        assert!(found.iter().any(|p| p.contains("received: Do not")), "{found:?}");
+        assert!(
+            title_problems("reliability.x", "Turn off automatic restart after a crash").is_empty()
+        );
     }
 
     #[test]

@@ -43,7 +43,7 @@ registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\FileSyst
 
 [[tweak]]
 id = "reliability.update-no-auto-restart"
-title = "Do not restart automatically while someone is signed in"
+title = "Turn off automatic restarts while someone is signed in"
 summary = "Windows Update does not restart the PC by itself while a user is signed in."
 detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU\NoAutoRebootWithLoggedOnUsers (REG_DWORD) to 1. With the value at 1, Automatic Updates does not automatically restart a computer while users are logged on. Microsoft notes that this older policy does not work exactly as described and can mean quality updates are never finished on a PC whose user rarely signs out; active hours are the usual way to keep restarts out of working time.'''
 level = "advanced"
@@ -84,7 +84,7 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Stora
 
 [[tweak]]
 id = "reliability.crash-no-auto-restart"
-title = "Do not restart automatically after a system crash"
+title = "Turn off automatic restart after a system crash"
 summary = "After a system crash, Windows stays on the error screen so you can read the stop code instead of restarting at once."
 detail = '''Sets HKLM\System\CurrentControlSet\Control\CrashControl\AutoReboot (REG_DWORD) to 0. Microsoft documents this value as the "Automatically restart" option under Startup and Recovery: it is on by default and is turned off by setting AutoReboot to 0. The memory dump is still written as set by CrashDumpEnabled.'''
 level = "advanced"

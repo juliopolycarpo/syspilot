@@ -115,7 +115,8 @@ protection, the firewall, UAC or SmartScreen. UAC may appear as an audit entry.
 ### Wording
 
 - Titles and summaries use "Turn on" and "Turn off", "Require", "Block" and
-  "Limit". Do not start a title with "Disable" or "Enable".
+  "Limit". Do not start a title with "Disable", "Enable" or "Do not": next to
+  a switch that is on, "Do not restart automatically" reads as a double negative.
 - One term per concept across the catalog, US English, no marketing words
   ("boost", "turbo"), no exclamation marks. Titles, summaries, risks and
   side effects use contractions ("can't", not "cannot"), as the app does; the
