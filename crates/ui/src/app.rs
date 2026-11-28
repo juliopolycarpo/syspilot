@@ -262,7 +262,7 @@ pub enum Message {
     Answered(ContentDialogResult),
     /// The message banner was closed.
     DismissNotice,
-    /// "Show Advanced Settings" was toggled.
+    /// "Show advanced settings" was toggled.
     ShowAdvanced(bool),
     /// A theme was picked by index.
     PickTheme(Option<usize>),
@@ -1161,11 +1161,11 @@ impl Component for App {
             CheckBox::new()
                 .is_checked(level == ViewLevel::Advanced)
                 .on_is_checked_changed(context.callback(Message::ShowAdvanced))
-                .automation_name("Show Advanced Settings")
+                .automation_name(model::SHOW_ADVANCED)
                 .min_width(0.0)
                 .vertical_alignment(VerticalAlignment::Center)
                 .margin(Thickness::new(0.0, 0.0, widgets::GAP_MEDIUM, 0.0))
-                .content("Show Advanced Settings")
+                .content(model::SHOW_ADVANCED)
                 .tooltip("Show technical details, fans, tuning, custom actions and history"),
         )]);
 
@@ -1268,9 +1268,9 @@ impl App {
                 "Turn on anyway",
             ),
             Some(Dialog::AdvancedLevel) => (
-                "Show advanced options?".to_owned(),
+                format!("{}?", model::SHOW_ADVANCED),
                 "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.".to_owned(),
-                "Show advanced options",
+                model::SHOW_ADVANCED,
             ),
             Some(Dialog::RemoveCustom { title, .. }) => (
                 format!("Remove \"{title}\"?"),

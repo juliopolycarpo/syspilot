@@ -72,6 +72,10 @@ pub enum ViewLevel {
     Advanced,
 }
 
+/// The check box that switches to [`ViewLevel::Advanced`], in the title bar
+/// and in Settings, and the button of the question that comes before it.
+pub const SHOW_ADVANCED: &str = "Show advanced settings";
+
 /// Colour meaning of a badge or figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -1507,6 +1511,25 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(text(false, ActionState::Compliant, true), Some("Passed"));
         assert_eq!(text(false, ActionState::Different, true), Some("Needs attention"));
         assert_eq!(text(false, ActionState::Unknown, true), Some("Can't check"));
+    }
+
+    #[test]
+    fn the_advanced_level_has_one_name_in_the_app_and_in_the_docs() {
+        // Sentence case: only the first letter is a capital.
+        assert!(
+            SHOW_ADVANCED.chars().skip(1).all(|letter| !letter.is_uppercase()),
+            "(SHOW_ADVANCED): expected sentence case | received: {SHOW_ADVANCED:?}"
+        );
+        let quoted = format!("*{SHOW_ADVANCED}*");
+        for (name, text) in [
+            ("README.md", include_str!("../../../README.md")),
+            ("docs/ui-glossary.md", include_str!("../../../docs/ui-glossary.md")),
+        ] {
+            assert!(
+                text.contains(&quoted),
+                "({name}): expected the label {quoted} | received: not found"
+            );
+        }
     }
 
     #[test]

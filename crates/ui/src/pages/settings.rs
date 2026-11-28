@@ -175,9 +175,9 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 CheckBox::new()
                     .is_checked(app.level() == ViewLevel::Advanced)
                     .on_is_checked_changed(context.callback(Message::ShowAdvanced))
-                    .automation_name("Show Advanced Settings")
+                    .automation_name(model::SHOW_ADVANCED)
                     .min_width(0.0)
-                    .content("Show Advanced Settings"),
+                    .content(model::SHOW_ADVANCED),
             ),
         ),
         KeyedView::new(
