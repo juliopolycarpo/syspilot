@@ -92,6 +92,7 @@ information.
 | Add | Creating a custom action. | Create, new |
 | Remove | Deleting a custom action. Its previous value is put back. Also: deleting the tuning values saved for a device that is not found. | Delete |
 | Clear | Emptying the history. | Delete, reset |
+| Check for updates | Asking whether a new version of SysPilot exists. The noun *check* (above) is a catalog entry that only reports; the verb is this. | Look for, search for |
 | Put back | What happens to a setting when its tweak is turned off or after something changed it. | Revert, roll back, undo |
 | Restart as administrator | Starting the app again elevated. | Elevate, run as admin |
 | Get PawnIO | Opening the driver's official page. SysPilot never installs it. | Install driver |

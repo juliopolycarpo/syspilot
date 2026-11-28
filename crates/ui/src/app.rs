@@ -301,7 +301,7 @@ pub enum Message {
     LoggingIntervalTimer,
     /// An update mode was picked by index.
     PickUpdateMode(Option<usize>),
-    /// "Look now" for a new version.
+    /// "Check now" for a new version.
     CheckForUpdate,
     /// "Update now".
     InstallUpdate,

@@ -112,7 +112,7 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
             .on_click(context.message(Message::InstallUpdate))
             .content("Update now")
     } else {
-        button.on_click(context.message(Message::CheckForUpdate)).content("Look now")
+        button.on_click(context.message(Message::CheckForUpdate)).content("Check now")
     };
     let mode = UpdateMode::ALL.iter().position(|mode| *mode == update.mode);
     StackPanel::new().spacing(GAP_SMALL).children((

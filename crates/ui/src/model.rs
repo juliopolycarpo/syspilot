@@ -164,7 +164,7 @@ pub fn duration_text(seconds: u64) -> String {
 /// Name of an update mode in its selector.
 pub fn update_mode_name(mode: UpdateMode) -> &'static str {
     match mode {
-        UpdateMode::Off => "Don't look for updates",
+        UpdateMode::Off => "Don't check for updates",
         UpdateMode::Notify => "Tell me about updates",
         UpdateMode::Automatic => "Install updates automatically",
     }
@@ -173,12 +173,12 @@ pub fn update_mode_name(mode: UpdateMode) -> &'static str {
 /// What an update mode does, in a sentence.
 pub fn update_mode_detail(mode: UpdateMode) -> &'static str {
     match mode {
-        UpdateMode::Off => "SysPilot never looks for a new version and never mentions one.",
+        UpdateMode::Off => "SysPilot never checks for a new version and never mentions one.",
         UpdateMode::Notify => {
-            "SysPilot looks once a day and tells you when there is a new version. You decide when to install it."
+            "SysPilot checks once a day and tells you when there is a new version. You decide when to install it."
         }
         UpdateMode::Automatic => {
-            "SysPilot looks once a day and installs a new version by itself while this window is closed."
+            "SysPilot checks once a day and installs a new version by itself while this window is closed."
         }
     }
 }
@@ -187,7 +187,7 @@ pub fn update_mode_detail(mode: UpdateMode) -> &'static str {
 const UPDATE_INSTALLING: &str = "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards.";
 
 /// Where updates stand, for the Settings page. `now_unix` is the current
-/// time, for "last looked".
+/// time, for "last checked".
 pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
     match &update.state {
         UpdateState::Unavailable => (
@@ -200,18 +200,18 @@ pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
                     0..60 => "just now".to_owned(),
                     seconds => format!("{} ago", duration_text(seconds)),
                 };
-                (format!("SysPilot is up to date. Last looked {ago}."), Tone::Good)
+                (format!("SysPilot is up to date. Last checked {ago}."), Tone::Good)
             }
             None if update.mode == UpdateMode::Off => {
-                ("SysPilot is not looking for updates.".to_owned(), Tone::Neutral)
+                ("SysPilot is not checking for updates.".to_owned(), Tone::Neutral)
             }
             None => (
-                "SysPilot has not looked for updates yet. It does a few minutes after the PC starts."
+                "SysPilot has not checked for updates yet. It does a few minutes after the PC starts."
                     .to_owned(),
                 Tone::Neutral,
             ),
         },
-        UpdateState::Checking => ("Looking for a new version.".to_owned(), Tone::Neutral),
+        UpdateState::Checking => ("Checking for a new version.".to_owned(), Tone::Neutral),
         UpdateState::Available { version } => {
             (format!("SysPilot {version} is available."), Tone::Caution)
         }
@@ -1928,17 +1928,23 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let text = |status: UpdateStatus| update_text(&status, now);
         assert_eq!(
             text(update(UpdateMode::Notify, UpdateState::Idle, Some(now - 3 * 3600))),
-            ("SysPilot is up to date. Last looked 3 h ago.".to_owned(), Tone::Good)
+            ("SysPilot is up to date. Last checked 3 h ago.".to_owned(), Tone::Good)
         );
         assert_eq!(
             text(update(UpdateMode::Notify, UpdateState::Idle, Some(now - 5))).0,
-            "SysPilot is up to date. Last looked just now."
+            "SysPilot is up to date. Last checked just now."
         );
         assert_eq!(
             text(update(UpdateMode::Off, UpdateState::Idle, None)).0,
-            "SysPilot is not looking for updates."
+            "SysPilot is not checking for updates."
         );
-        assert!(text(update(UpdateMode::Notify, UpdateState::Idle, None)).0.contains("not looked"));
+        assert!(
+            text(update(UpdateMode::Notify, UpdateState::Idle, None)).0.contains("not checked"),
+        );
+        assert_eq!(
+            text(update(UpdateMode::Notify, UpdateState::Checking, None)).0,
+            "Checking for a new version."
+        );
         let found = UpdateState::Available { version: "0.2.1".into() };
         assert_eq!(
             text(update(UpdateMode::Notify, found, Some(now))),
@@ -1983,7 +1989,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let names: Vec<&str> = UpdateMode::ALL.into_iter().map(update_mode_name).collect();
         assert_eq!(
             names,
-            ["Don't look for updates", "Tell me about updates", "Install updates automatically"]
+            ["Don't check for updates", "Tell me about updates", "Install updates automatically"]
         );
         assert!(UpdateMode::ALL.into_iter().all(|mode| update_mode_detail(mode).ends_with('.')));
     }

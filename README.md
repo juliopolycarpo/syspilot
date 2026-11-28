@@ -71,7 +71,7 @@ stays behind. To leave the settings as SysPilot set them, uninstall with
 
 ### Updates
 
-The service looks for a new release once a day. What it does then is yours to
+The service checks for a new release once a day. What it does then is yours to
 choose, under Settings in the app or with `syspilot-svc updates <mode>`:
 
 | Mode        | What happens                                                        |
