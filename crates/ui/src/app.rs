@@ -1260,13 +1260,10 @@ impl App {
     /// The one dialog of the app; what it asks depends on [`Dialog`].
     fn dialog_view(&self, context: &ViewContext<Self>) -> View {
         let (title, text, agree) = match &self.dialog {
-            Some(Dialog::Weakens { title, risk, .. }) => (
-                format!("{title}?"),
-                format!(
-                    "This makes your PC less protected.\n\n{risk}\n\nYou can turn it off again at any time, which restores the previous setting."
-                ),
-                "Turn on anyway",
-            ),
+            Some(Dialog::Weakens { title, risk, .. }) => {
+                let (question, text) = model::weakens_question(title, risk);
+                (question, text, "Turn on anyway")
+            }
             Some(Dialog::AdvancedLevel) => (
                 format!("{}?", model::SHOW_ADVANCED),
                 "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.".to_owned(),

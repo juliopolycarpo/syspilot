@@ -459,6 +459,23 @@ pub fn attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
         .collect()
 }
 
+/// The question that comes before turning on a tweak that weakens security,
+/// as its title and its text.
+///
+/// Tweak titles say what they do ("Turn off Spectre variant 2 and Meltdown
+/// mitigations"), and the switch being turned on is what the user answers.
+/// The question therefore never repeats the title as its own: "Turn off X?"
+/// answered with "Turn on anyway" says two opposite things. It names the
+/// tweak inside the text instead.
+pub fn weakens_question(title: &str, risk: &str) -> (String, String) {
+    (
+        "Turn on this tweak?".to_owned(),
+        format!(
+            "\"{title}\" makes your PC less protected.\n\n{risk}\n\nYou can turn this tweak off again at any time, which puts the previous setting back."
+        ),
+    )
+}
+
 /// One sentence about the driver, and whether it is something to act on.
 pub fn driver_text(driver: &DriverState) -> (String, Tone) {
     match driver {
@@ -1530,6 +1547,25 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 "({name}): expected the label {quoted} | received: not found"
             );
         }
+    }
+
+    #[test]
+    fn the_question_before_a_weakening_tweak_does_not_repeat_its_title_as_its_own() {
+        let (question, text) = weakens_question(
+            "Turn off Spectre variant 2 and Meltdown mitigations",
+            "Programs can read memory they should not see.",
+        );
+        assert_eq!(question, "Turn on this tweak?");
+        assert!(
+            text.starts_with("\"Turn off Spectre variant 2 and Meltdown mitigations\" makes"),
+            "(text): expected the tweak named inside it | received: {text:?}"
+        );
+        assert!(text.contains("Programs can read memory they should not see."), "{text:?}");
+        assert!(text.contains("turn this tweak off again"), "{text:?}");
+        // The question is the same for every tweak, so it cannot contradict
+        // the button, whatever the title says.
+        let (other, _) = weakens_question("Allow forcing a crash from the keyboard", "x");
+        assert_eq!(other, question);
     }
 
     #[test]
