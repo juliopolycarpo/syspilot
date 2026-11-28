@@ -89,7 +89,7 @@ Change (administrator):
   apply <file>               Replace the profile with a TOML file
   updates [mode]             Show or choose how SysPilot updates itself:
                              off, notify (the default) or automatic
-  update [--check]           Install the newest version now, or only look
+  update [--check]           Install the newest version now, or only check
 
 Service (administrator):
   install [--no-start]       Register this executable as a Windows service
