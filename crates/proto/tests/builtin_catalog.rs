@@ -54,6 +54,8 @@ const PROPER_NOUNS: &[&str] = &[
     "PowerShell",
     "Bluetooth",
     "Xbox",
+    "Game",
+    "Bar",
     "OneDrive",
     "AutoRun",
     "AutoPlay",

@@ -182,3 +182,16 @@ source = "https://learn.microsoft.com/windows/iot/iot-enterprise/commercializati
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Personalization', name = "NoLockScreen", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.game-bar-controller-button"
+title = "Stop the controller button from opening Game Bar"
+summary = "Pressing the Xbox button on a game controller no longer opens Game Bar."
+detail = '''Sets HKCU\Software\Microsoft\GameBar\UseNexusForGameBarEnabled (REG_DWORD) to 0. Microsoft lists the value, 0 or 1, as the one behind Gaming > Game Bar > "Allow your controller to open Game Bar" in Settings. Game Bar itself stays available from Win+G. Recording and broadcasting are turned off by "Turn off game recording and broadcasting".'''
+level = "simple"
+category = "other"
+min-build = 22000
+source = "https://learn.microsoft.com/windows/apps/develop/settings/settings-windows-11"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Microsoft\GameBar', name = "UseNexusForGameBarEnabled", data = { dword = 0 } }
