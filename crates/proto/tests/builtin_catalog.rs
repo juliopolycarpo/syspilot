@@ -430,6 +430,8 @@ fn text_has_no_exclamation_marks_or_marketing_words() {
         problems.extend(wording_problems(&tweak.id, "title", &tweak.title));
         problems.extend(wording_problems(&tweak.id, "summary", &tweak.summary));
         problems.extend(wording_problems(&tweak.id, "detail", &tweak.detail));
+        problems.extend(wording_problems(&tweak.id, "risk", tweak.risk.as_deref().unwrap_or("")));
+        problems.extend(wording_problems(&tweak.id, "side-effects", &tweak.side_effects));
     }
     assert_clean("wording", &problems);
 }
