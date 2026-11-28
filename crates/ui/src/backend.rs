@@ -37,7 +37,7 @@ impl fmt::Display for Failure {
 
 /// `ClientError` is written for logs and tests ("(frame): expected …",
 /// "protocol mismatch: …"); the user gets a sentence about what happened to
-/// the connection. The service's own messages already are sentences.
+/// the connection. The service's own messages are passed on as it wrote them.
 impl From<ClientError> for Failure {
     fn from(error: ClientError) -> Self {
         let sentence = match error {
@@ -48,7 +48,9 @@ impl From<ClientError> for Failure {
                 "Something other than the SysPilot service is answering where the service should, so SysPilot stopped talking to it."
                     .to_owned()
             }
-            ClientError::UnexpectedResponse { .. } => {
+            // A frame that does not decode arrived whole: the service answered,
+            // in a shape this app doesn't know, not over a broken connection.
+            ClientError::UnexpectedResponse { .. } | ClientError::Frame(FrameError::Malformed(_)) => {
                 "The service answered with something the app does not understand.".to_owned()
             }
             ClientError::Frame(FrameError::Closed) => "The service closed the connection.".to_owned(),
@@ -230,6 +232,19 @@ mod tests {
         assert_eq!(
             failure(ClientError::Frame(FrameError::Oversized { len: 9 })),
             "The connection to the service broke."
+        );
+        // A whole frame that does not decode is an answer the app can't read.
+        // One payload byte that starts a variant index and never ends it.
+        let frame: &[u8] = &[1, 0, 0, 0, 0xFF];
+        let undecodable =
+            syspilot_proto::frame::read_frame::<_, Event>(&mut &frame[..]).unwrap_err();
+        assert!(
+            matches!(undecodable, FrameError::Malformed(_)),
+            "(test frame): expected FrameError::Malformed | received: {undecodable:?}"
+        );
+        assert_eq!(
+            failure(ClientError::Frame(undecodable)),
+            "The service answered with something the app does not understand."
         );
         assert!(failure(ClientError::UntrustedServer).starts_with("Something other than"));
         let refused = std::io::Error::other("The pipe is being closed");
