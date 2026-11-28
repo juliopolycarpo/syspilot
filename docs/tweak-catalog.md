@@ -112,6 +112,12 @@ change.
 The catalog does not turn off Windows Update as a whole, Defender real-time
 protection, the firewall, UAC or SmartScreen. UAC may appear as an audit entry.
 
+It does not uninstall apps or Windows features either. Turning an entry off
+must put back what was there, and the engine can't reinstall an app. A policy
+that makes Windows remove a feature, such as `AllowRecallEnablement` for
+Recall, is fine: the entry writes a registry value, and `side-effects` says
+what turning it off doesn't bring back.
+
 ### Wording
 
 - Titles and summaries use "Turn on" and "Turn off", "Require", "Block" and
