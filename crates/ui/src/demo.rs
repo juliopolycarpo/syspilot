@@ -247,7 +247,7 @@ fn scripted_states() -> Vec<EntryStatus> {
             "security.memory-integrity",
             true,
             ActionState::NotEnforceable {
-                reason: "The setting is locked by your organisation's policy.".into(),
+                reason: "The setting is locked by your organization's policy.".into(),
             },
             "dword:0",
             0,
@@ -702,7 +702,7 @@ fn system() -> SystemInfo {
                     ("Cores", "8"),
                     ("Threads", "16"),
                     ("Base speed", "3.40 GHz"),
-                    ("Virtualisation", "Enabled"),
+                    ("Virtualization", "Enabled"),
                 ]),
             },
             InfoSection {

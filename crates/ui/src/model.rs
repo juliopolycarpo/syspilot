@@ -72,6 +72,10 @@ pub enum ViewLevel {
     Advanced,
 }
 
+/// The check box that switches to [`ViewLevel::Advanced`], in the title bar
+/// and in Settings, and the button of the question that comes before it.
+pub const SHOW_ADVANCED: &str = "Show advanced settings";
+
 /// Colour meaning of a badge or figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -164,7 +168,7 @@ pub fn duration_text(seconds: u64) -> String {
 /// Name of an update mode in its selector.
 pub fn update_mode_name(mode: UpdateMode) -> &'static str {
     match mode {
-        UpdateMode::Off => "Don't look for updates",
+        UpdateMode::Off => "Don't check for updates",
         UpdateMode::Notify => "Tell me about updates",
         UpdateMode::Automatic => "Install updates automatically",
     }
@@ -173,12 +177,12 @@ pub fn update_mode_name(mode: UpdateMode) -> &'static str {
 /// What an update mode does, in a sentence.
 pub fn update_mode_detail(mode: UpdateMode) -> &'static str {
     match mode {
-        UpdateMode::Off => "SysPilot never looks for a new version and never mentions one.",
+        UpdateMode::Off => "SysPilot never checks for a new version and never mentions one.",
         UpdateMode::Notify => {
-            "SysPilot looks once a day and tells you when there is a new version. You decide when to install it."
+            "SysPilot checks once a day and tells you when there is a new version. You decide when to install it."
         }
         UpdateMode::Automatic => {
-            "SysPilot looks once a day and installs a new version by itself while this window is closed."
+            "SysPilot checks once a day and installs a new version by itself while this window is closed."
         }
     }
 }
@@ -187,7 +191,7 @@ pub fn update_mode_detail(mode: UpdateMode) -> &'static str {
 const UPDATE_INSTALLING: &str = "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards.";
 
 /// Where updates stand, for the Settings page. `now_unix` is the current
-/// time, for "last looked".
+/// time, for "last checked".
 pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
     match &update.state {
         UpdateState::Unavailable => (
@@ -200,18 +204,18 @@ pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
                     0..60 => "just now".to_owned(),
                     seconds => format!("{} ago", duration_text(seconds)),
                 };
-                (format!("SysPilot is up to date. Last looked {ago}."), Tone::Good)
+                (format!("SysPilot is up to date. Last checked {ago}."), Tone::Good)
             }
             None if update.mode == UpdateMode::Off => {
-                ("SysPilot is not looking for updates.".to_owned(), Tone::Neutral)
+                ("SysPilot is not checking for updates.".to_owned(), Tone::Neutral)
             }
             None => (
-                "SysPilot has not looked for updates yet. It does a few minutes after the PC starts."
+                "SysPilot has not checked for updates yet. It does a few minutes after the PC starts."
                     .to_owned(),
                 Tone::Neutral,
             ),
         },
-        UpdateState::Checking => ("Looking for a new version.".to_owned(), Tone::Neutral),
+        UpdateState::Checking => ("Checking for a new version.".to_owned(), Tone::Neutral),
         UpdateState::Available { version } => {
             (format!("SysPilot {version} is available."), Tone::Caution)
         }
@@ -453,6 +457,23 @@ pub fn attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
             Some(AttentionItem { title, badge, note, category: tweak.map(|tweak| tweak.category) })
         })
         .collect()
+}
+
+/// The question that comes before turning on a tweak that weakens security,
+/// as its title and its text.
+///
+/// Tweak titles say what they do ("Turn off Spectre variant 2 and Meltdown
+/// mitigations"), and the switch being turned on is what the user answers.
+/// The question therefore never repeats the title as its own: "Turn off X?"
+/// answered with "Turn on anyway" says two opposite things. It names the
+/// tweak inside the text instead.
+pub fn weakens_question(title: &str, risk: &str) -> (String, String) {
+    (
+        "Turn on this tweak?".to_owned(),
+        format!(
+            "\"{title}\" makes your PC less protected.\n\n{risk}\n\nYou can turn this tweak off again at any time, which puts the previous setting back."
+        ),
+    )
 }
 
 /// One sentence about the driver, and whether it is something to act on.
@@ -779,7 +800,7 @@ pub fn fan_gate(status: &ServiceStatus) -> Option<FanGate> {
     if status.fans.availability == FanAvailability::NotInBuild {
         return Some(FanGate {
             tone: Tone::Neutral,
-            text: "This build of SysPilot cannot control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan."
+            text: "This build of SysPilot can't control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan."
                 .into(),
             needs_driver: false,
         });
@@ -876,7 +897,7 @@ pub fn fan_state(channel: &FanChannelStatus) -> FanState {
         ),
         FanPhase::Blocked => (
             Badge { text: "Left alone", tone: Tone::Caution },
-            "Left alone: this fan was found in manual mode, with no saved setting to put back."
+            "This fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot does not touch it."
                 .to_owned(),
         ),
         FanPhase::Bios if channel.curve.is_empty() => (
@@ -1510,6 +1531,44 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
+    fn the_advanced_level_has_one_name_in_the_app_and_in_the_docs() {
+        // Sentence case: only the first letter is a capital.
+        assert!(
+            SHOW_ADVANCED.chars().skip(1).all(|letter| !letter.is_uppercase()),
+            "(SHOW_ADVANCED): expected sentence case | received: {SHOW_ADVANCED:?}"
+        );
+        let quoted = format!("*{SHOW_ADVANCED}*");
+        for (name, text) in [
+            ("README.md", include_str!("../../../README.md")),
+            ("docs/ui-glossary.md", include_str!("../../../docs/ui-glossary.md")),
+        ] {
+            assert!(
+                text.contains(&quoted),
+                "({name}): expected the label {quoted} | received: not found"
+            );
+        }
+    }
+
+    #[test]
+    fn the_question_before_a_weakening_tweak_does_not_repeat_its_title_as_its_own() {
+        let (question, text) = weakens_question(
+            "Turn off Spectre variant 2 and Meltdown mitigations",
+            "Programs can read memory they should not see.",
+        );
+        assert_eq!(question, "Turn on this tweak?");
+        assert!(
+            text.starts_with("\"Turn off Spectre variant 2 and Meltdown mitigations\" makes"),
+            "(text): expected the tweak named inside it | received: {text:?}"
+        );
+        assert!(text.contains("Programs can read memory they should not see."), "{text:?}");
+        assert!(text.contains("turn this tweak off again"), "{text:?}");
+        // The question is the same for every tweak, so it cannot contradict
+        // the button, whatever the title says.
+        let (other, _) = weakens_question("Allow forcing a crash from the keyboard", "x");
+        assert_eq!(other, question);
+    }
+
+    #[test]
     fn unusual_states_are_explained_in_a_sentence() {
         let contested = status("a.b", true, ActionState::Contested { retry_in_secs: 125 });
         assert!(entry_note(&contested).unwrap().ends_with("will try again in 2 min."));
@@ -1928,17 +1987,25 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let text = |status: UpdateStatus| update_text(&status, now);
         assert_eq!(
             text(update(UpdateMode::Notify, UpdateState::Idle, Some(now - 3 * 3600))),
-            ("SysPilot is up to date. Last looked 3 h ago.".to_owned(), Tone::Good)
+            ("SysPilot is up to date. Last checked 3 h ago.".to_owned(), Tone::Good)
         );
         assert_eq!(
             text(update(UpdateMode::Notify, UpdateState::Idle, Some(now - 5))).0,
-            "SysPilot is up to date. Last looked just now."
+            "SysPilot is up to date. Last checked just now."
         );
         assert_eq!(
             text(update(UpdateMode::Off, UpdateState::Idle, None)).0,
-            "SysPilot is not looking for updates."
+            "SysPilot is not checking for updates."
         );
-        assert!(text(update(UpdateMode::Notify, UpdateState::Idle, None)).0.contains("not looked"));
+        let never = text(update(UpdateMode::Notify, UpdateState::Idle, None)).0;
+        assert!(
+            never.contains("not checked"),
+            "(never checked): expected \"not checked\" | received: {never:?}"
+        );
+        assert_eq!(
+            text(update(UpdateMode::Notify, UpdateState::Checking, None)).0,
+            "Checking for a new version."
+        );
         let found = UpdateState::Available { version: "0.2.1".into() };
         assert_eq!(
             text(update(UpdateMode::Notify, found, Some(now))),
@@ -1983,7 +2050,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let names: Vec<&str> = UpdateMode::ALL.into_iter().map(update_mode_name).collect();
         assert_eq!(
             names,
-            ["Don't look for updates", "Tell me about updates", "Install updates automatically"]
+            ["Don't check for updates", "Tell me about updates", "Install updates automatically"]
         );
         assert!(UpdateMode::ALL.into_iter().all(|mode| update_mode_detail(mode).ends_with('.')));
     }
@@ -2520,7 +2587,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
         let gate = fan_gate(&status).unwrap();
         assert!(
-            gate.text.starts_with("This build of SysPilot cannot control fans."),
+            gate.text.starts_with("This build of SysPilot can't control fans."),
             "(gate text): expected the build to be named first | received: {}",
             gate.text
         );
@@ -2628,7 +2695,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(release.text.ends_with("SysPilot is retrying."), "{}", release.text);
         let blocked = state(FanPhase::Blocked);
         assert_eq!(blocked.badge.text, "Left alone");
-        assert!(blocked.text.starts_with("Left alone: this fan was found in manual mode"));
+        assert!(
+            blocked.text.starts_with("This fan was already in manual mode")
+                && !blocked.text.contains("Left alone"),
+            "(text): expected a sentence that does not repeat the badge | received: {:?}",
+            blocked.text
+        );
         assert_eq!(state(FanPhase::Bios).text, "Handed back to the BIOS.");
     }
 

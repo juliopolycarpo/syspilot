@@ -86,6 +86,11 @@ const FORBIDDEN_TITLE_VERBS: [&str; 4] = ["Disable", "Enable", "Activate", "Deac
 /// Marketing words that never belong in a title or summary.
 const FORBIDDEN_WORDS: [&str; 5] = ["boost", "supercharge", "blazing", "turbo", "ultimate"];
 
+/// British spellings that never belong in a text a user reads: the catalog is
+/// written in US English, as `docs/tweak-catalog.md` says.
+const BRITISH_SPELLINGS: [&str; 6] =
+    ["colour", "grey", "licence", "organisation", "behaviour", "customis"];
+
 /// Detect-only entries the catalog must carry (inclusive).
 const AUDIT_ENTRIES: std::ops::RangeInclusive<usize> = 5..=10;
 
@@ -167,6 +172,10 @@ fn title_problems(id: &str, title: &str) -> Vec<String> {
     if !title.chars().next().is_some_and(char::is_uppercase) {
         found.push(problem(id, "title starting with a capital letter", format!("{title:?}")));
     }
+    // "Do not …" on a switch reads as a double negative once it is on.
+    if title.starts_with("Do not ") {
+        found.push(problem(id, "title not starting with \"Do not\"", "Do not"));
+    }
     let first_word = title.split_whitespace().next().unwrap_or_default();
     if FORBIDDEN_TITLE_VERBS.contains(&first_word) {
         found.push(problem(id, "title starting with \"Turn on\" or \"Turn off\"", first_word));
@@ -195,6 +204,18 @@ fn summary_problems(id: &str, summary: &str) -> Vec<String> {
     found
 }
 
+/// The app says "can't", so the sentences it shows from the catalog do too.
+/// `detail` is technical text for the Advanced level and is left out.
+fn contraction_problems(id: &str, field: &str, text: &str) -> Vec<String> {
+    let has_cannot =
+        text.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case("cannot"));
+    if has_cannot {
+        vec![problem(id, format!("{field} with \"can't\", not \"cannot\""), format!("{text:?}"))]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Wording rules that apply to every text field a user reads.
 fn wording_problems(id: &str, field: &str, text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -207,6 +228,15 @@ fn wording_problems(id: &str, field: &str, text: &str) -> Vec<String> {
             found.push(problem(
                 id,
                 format!("{field} without the word {word:?}"),
+                format!("{text:?}"),
+            ));
+        }
+    }
+    for spelling in BRITISH_SPELLINGS {
+        if lowered.contains(spelling) {
+            found.push(problem(
+                id,
+                format!("{field} in US English, without {spelling:?}"),
                 format!("{text:?}"),
             ));
         }
@@ -400,8 +430,27 @@ fn text_has_no_exclamation_marks_or_marketing_words() {
         problems.extend(wording_problems(&tweak.id, "title", &tweak.title));
         problems.extend(wording_problems(&tweak.id, "summary", &tweak.summary));
         problems.extend(wording_problems(&tweak.id, "detail", &tweak.detail));
+        problems.extend(wording_problems(&tweak.id, "risk", tweak.risk.as_deref().unwrap_or("")));
+        problems.extend(wording_problems(&tweak.id, "side-effects", &tweak.side_effects));
     }
     assert_clean("wording", &problems);
+}
+
+#[test]
+fn the_text_the_app_shows_in_plain_language_uses_contractions() {
+    let catalog = load_catalog();
+    let mut problems = Vec::new();
+    for tweak in &catalog.tweaks {
+        problems.extend(contraction_problems(&tweak.id, "title", &tweak.title));
+        problems.extend(contraction_problems(&tweak.id, "summary", &tweak.summary));
+        problems.extend(contraction_problems(
+            &tweak.id,
+            "risk",
+            tweak.risk.as_deref().unwrap_or(""),
+        ));
+        problems.extend(contraction_problems(&tweak.id, "side-effects", &tweak.side_effects));
+    }
+    assert_clean("contractions", &problems);
 }
 
 #[test]
@@ -609,6 +658,17 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
     }
 
     #[test]
+    fn titles_must_not_start_with_do_not() {
+        let found = title_problems("reliability.x", "Do not restart automatically after a crash");
+        assert!(found.iter().any(|p| p.contains("received: Do not")), "{found:?}");
+        let found = title_problems("reliability.x", "Turn off automatic restart after a crash");
+        assert!(
+            found.is_empty(),
+            "(\"Turn off\" title): expected no problems | received: {found:?}"
+        );
+    }
+
+    #[test]
     fn summaries_need_a_period() {
         assert_eq!(summary_problems("privacy.x", "Stops ads").len(), 1);
         assert!(summary_problems("privacy.x", "Stops ads.").is_empty());
@@ -619,6 +679,30 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         assert_eq!(wording_problems("privacy.x", "summary", "Faster!").len(), 1);
         assert_eq!(wording_problems("privacy.x", "title", "Boost games").len(), 1);
         assert!(wording_problems("privacy.x", "title", "Turn off tips").is_empty());
+    }
+
+    #[test]
+    fn plain_language_text_rejects_cannot() {
+        let found = contraction_problems("privacy.x", "summary", "You cannot undo this.");
+        assert!(
+            found.len() == 1 && found[0].contains("\"can't\""),
+            "(\"cannot\" in a summary): expected one problem naming \"can't\" | received: {found:?}"
+        );
+        for clean in ["You can't undo this.", "Windows Cannotate."] {
+            let found = contraction_problems("privacy.x", "summary", clean);
+            assert!(found.is_empty(), "({clean:?}): expected no problems | received: {found:?}");
+        }
+    }
+
+    #[test]
+    fn wording_rejects_british_spellings() {
+        let found = wording_problems("other.x", "side-effects", "The switch is greyed out.");
+        assert!(
+            found.len() == 1 && found[0].contains("\"grey\""),
+            "(\"greyed out\"): expected one problem naming \"grey\" | received: {found:?}"
+        );
+        let found = wording_problems("other.x", "side-effects", "The switch is grayed out.");
+        assert!(found.is_empty(), "(US spelling): expected no problems | received: {found:?}");
     }
 
     #[test]

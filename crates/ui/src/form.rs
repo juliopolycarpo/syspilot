@@ -4,8 +4,8 @@
 //! [`CustomAction`] is checked here, without a window.
 
 use syspilot_proto::action::{
-    Action, CommandAction, CommandLine, RegData, RegistryAction, RunAs, Scope, ServiceAction,
-    StartType,
+    Action, CommandAction, CommandLine, InvalidAction, RegData, RegistryAction, RunAs, Scope,
+    ServiceAction, StartType,
 };
 use syspilot_proto::profile::{CUSTOM_ID_PREFIX, CustomAction};
 
@@ -130,6 +130,34 @@ fn slug(title: &str) -> String {
     slug.trim_end_matches('-').chars().take(48).collect::<String>().trim_end_matches('-').to_owned()
 }
 
+/// What the service's validation said about the form, in the words of the
+/// form's own labels. `InvalidAction` prints field paths such as
+/// `registry.key` and `received: …` for logs and tests; the user sees
+/// "Key", "Value name" and a sentence that says what to type instead.
+fn refusal(invalid: &InvalidAction) -> String {
+    let nul = "can't contain a NUL character";
+    match invalid.field {
+        "registry.key" if invalid.expected.starts_with("no hive prefix") => {
+            "Key starts with a hive such as HKEY_LOCAL_MACHINE. Leave it out and choose the hive under Where.".to_owned()
+        }
+        "registry.key" => {
+            r"Key needs a path below the hive, like SOFTWARE\Vendor\Key, with no empty parts, no part longer than 255 characters and no NUL character.".to_owned()
+        }
+        "registry.name" => format!("Value name {nul} or be longer than 16383 characters."),
+        "registry.data" => format!("Data {nul}."),
+        "service.service" => "Service name needs the service's key name, such as Spooler, not its display name. It can't be longer than 256 characters or contain a slash or backslash.".to_owned(),
+        "command.apply.program" if invalid.expected.starts_with("arguments") => {
+            format!("Arguments {nul}.")
+        }
+        "command.apply.program" => {
+            // Validation takes a drive or a variable as the root, and refuses
+            // network (\\server\share) paths, which are full paths too.
+            r"Program needs a path that starts with a drive or a variable, such as C:\Windows\System32\ipconfig.exe or %SystemRoot%\System32\ipconfig.exe, with no quotation marks inside it.".to_owned()
+        }
+        _ => format!("A value in the form isn't valid: expected {}.", invalid.expected),
+    }
+}
+
 /// Parses `42` or `0x2A`.
 fn parse_number(text: &str) -> Option<u64> {
     let text = text.trim();
@@ -168,7 +196,7 @@ impl CustomForm {
         let number = || {
             parse_number(&self.data).ok_or_else(|| {
                 format!(
-                    "(data): expected a whole number such as 1 or 0x10 | received: {:?}",
+                    "Data needs a whole number such as 1 or 0x10, not \"{}\".",
                     self.data.trim()
                 )
             })
@@ -176,7 +204,7 @@ impl CustomForm {
         match self.data_type {
             0 => u32::try_from(number()?).map(RegData::Dword).map_err(|_| {
                 format!(
-                    "(data): expected a number up to 4294967295 | received: {}",
+                    "Data needs a number from 0 to 4294967295, not {}. A large number (QWORD) holds more.",
                     self.data.trim()
                 )
             }),
@@ -222,12 +250,12 @@ impl CustomForm {
         let title = self.title.trim();
         let word = slug(title);
         if word.is_empty() {
-            return Err(format!(
-                "(name): expected a name with at least one letter or digit | received: {title:?}"
-            ));
+            // The ID is made from the letters A to Z and the digits of the
+            // name, so a name of other letters only can't be used.
+            return Err("Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.".to_owned());
         }
         let action = self.action()?;
-        action.validate().map_err(|invalid| invalid.to_string())?;
+        action.validate().map_err(|invalid| refusal(&invalid))?;
         let base = format!("{CUSTOM_ID_PREFIX}{word}");
         let id = std::iter::once(base.clone())
             .chain((2..).map(|number| format!("{base}-{number}")))
@@ -295,12 +323,12 @@ mod tests {
 
         form.data = "ten".into();
         let refusal = form.build(|_| false).unwrap_err();
-        assert_eq!(
-            refusal,
-            "(data): expected a whole number such as 1 or 0x10 | received: \"ten\""
-        );
+        assert_eq!(refusal, "Data needs a whole number such as 1 or 0x10, not \"ten\".");
         form.data = "4294967296".into();
-        assert!(form.build(|_| false).unwrap_err().contains("up to 4294967295"));
+        assert_eq!(
+            form.build(|_| false).unwrap_err(),
+            "Data needs a number from 0 to 4294967295, not 4294967296. A large number (QWORD) holds more."
+        );
         form.data_type = 1;
         assert!(form.build(|_| false).is_ok(), "a QWORD holds it");
     }
@@ -310,15 +338,118 @@ mod tests {
         let mut form = registry_form();
         form.title = " !!! ".into();
         let refusal = form.build(|_| false).unwrap_err();
-        assert!(refusal.starts_with("(name): expected a name"), "{refusal}");
+        assert!(refusal.starts_with("Name needs at least one letter from A to Z"), "{refusal}");
+        // Letters outside A to Z give no ID either, and the message says why.
+        form.title = "ação".into();
+        let built = form.build(|_| false);
+        assert!(
+            built.is_ok(),
+            "(\"ação\", A to Z letters make the ID): expected built | received: {built:?}"
+        );
+        form.title = "日本語".into();
+        let refusal = form.build(|_| false).unwrap_err();
+        assert!(
+            refusal.contains("builds the action's ID"),
+            "(\"日本語\", no A to Z letter): expected the ID sentence | received: {refusal:?}"
+        );
+    }
+
+    /// Every refusal the service's validation can give a form is a sentence
+    /// in the form's own words, not `InvalidAction`'s `(field): expected …`.
+    #[test]
+    fn validation_refusals_are_sentences_that_name_the_forms_labels() {
+        let refused = |form: CustomForm| form.build(|_| false).unwrap_err();
+
+        // Every way a key can be malformed gets the sentence that lists them
+        // all: an empty key, a part over 255 characters and a NUL.
+        let malformed =
+            [String::new(), format!(r"Control Panel\{}", "k".repeat(256)), "a\0b".into()];
+        for key in malformed {
+            let mut form = registry_form();
+            form.key = key.clone();
+            assert_eq!(
+                refused(form),
+                r"Key needs a path below the hive, like SOFTWARE\Vendor\Key, with no empty parts, no part longer than 255 characters and no NUL character.",
+                "(key): received {key:?}"
+            );
+        }
+
+        let mut with_hive = registry_form();
+        with_hive.key = r"HKEY_CURRENT_USER\Control Panel".into();
+        assert_eq!(
+            refused(with_hive),
+            "Key starts with a hive such as HKEY_LOCAL_MACHINE. Leave it out and choose the hive under Where."
+        );
+
+        let slash = CustomForm {
+            title: "x".into(),
+            kind: 1,
+            service: r"A\B".into(),
+            ..CustomForm::default()
+        };
+        let text = refused(slash);
+        assert!(
+            text.starts_with("Service name needs the service's key name"),
+            "(service with a backslash): expected the service name sentence | received: {text:?}"
+        );
+        // A name over the limit gets the same sentence, which names the limit.
+        let long = CustomForm {
+            title: "x".into(),
+            kind: 1,
+            service: "s".repeat(257),
+            ..CustomForm::default()
+        };
+        let text = refused(long);
+        assert!(
+            text.contains("longer than 256 characters"),
+            "(service of 257 characters): expected the length limit named | received: {text:?}"
+        );
+
+        let bare = CustomForm {
+            title: "x".into(),
+            kind: 2,
+            program: "ipconfig.exe".into(),
+            ..CustomForm::default()
+        };
+        let text = refused(bare);
+        assert!(
+            text.starts_with("Program needs a path that starts with a drive or a variable"),
+            "(bare program name): expected the rooted path sentence | received: {text:?}"
+        );
+        // A network path is a full path too, so the sentence must not say
+        // "full path" and leave the user wondering what was wrong.
+        let network = CustomForm {
+            title: "x".into(),
+            kind: 2,
+            program: r"\\server\share\tool.exe".into(),
+            ..CustomForm::default()
+        };
+        let text = refused(network);
+        assert!(
+            text.contains("starts with a drive or a variable") && !text.contains("full path"),
+            "(network program path): expected the drive or variable rule | received: {text:?}"
+        );
+
+        let nul_argument = CustomForm {
+            title: "x".into(),
+            kind: 2,
+            program: r"C:\x.exe".into(),
+            arguments: "a\0b".into(),
+            ..CustomForm::default()
+        };
+        assert_eq!(refused(nul_argument), "Arguments can't contain a NUL character.");
     }
 
     #[test]
-    fn proto_validation_errors_reach_the_user() {
-        let mut form = registry_form();
-        form.key = String::new();
-        let refusal = form.build(|_| false).unwrap_err();
-        assert!(refusal.contains("expected"), "{refusal}");
+    fn a_refusal_without_its_own_sentence_still_reads_as_one() {
+        let unknown = InvalidAction {
+            field: "power",
+            expected: "at least one of ac and dc",
+            received: "neither".into(),
+        };
+        let text = refusal(&unknown);
+        assert_eq!(text, "A value in the form isn't valid: expected at least one of ac and dc.");
+        assert!(!text.contains('|') && !text.starts_with('('), "{text}");
     }
 
     #[test]

@@ -43,7 +43,7 @@ registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\FileSyst
 
 [[tweak]]
 id = "reliability.update-no-auto-restart"
-title = "Do not restart automatically while someone is signed in"
+title = "Turn off automatic restart while someone is signed in"
 summary = "Windows Update does not restart the PC by itself while a user is signed in."
 detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU\NoAutoRebootWithLoggedOnUsers (REG_DWORD) to 1. With the value at 1, Automatic Updates does not automatically restart a computer while users are logged on. Microsoft notes that this older policy does not work exactly as described and can mean quality updates are never finished on a PC whose user rarely signs out; active hours are the usual way to keep restarts out of working time.'''
 level = "advanced"
@@ -59,7 +59,7 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Windo
 [[tweak]]
 id = "reliability.update-exclude-drivers"
 title = "Exclude drivers from Windows Update"
-summary = "Windows Update stops installing driver updates together with quality updates, so a bad driver update cannot arrive unannounced."
+summary = "Windows Update stops installing driver updates together with quality updates, so a bad driver update can't arrive unannounced."
 detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Manage updates offered from Windows Update > Do not include drivers with Windows Updates. Sets HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\ExcludeWUDriversInQualityUpdate (REG_DWORD) to 1 (exclude Windows Update drivers). Applies to Windows 10 1607 and later and Windows 11.'''
 level = "advanced"
 category = "reliability"
@@ -76,7 +76,7 @@ summary = "Windows frees disk space on its own when the disk runs low on free sp
 detail = '''Policy: Computer Configuration > Administrative Templates > System > Storage Sense > Allow Storage Sense, enabled. Sets HKLM\Software\Policies\Microsoft\Windows\StorageSense\AllowStorageSenseGlobal (REG_DWORD) to 1 (allow). Storage Sense is then on with the default cadence "during low free disk space", and users can change the cadence but cannot turn it off. Applies to Windows 10 1903 and later and Windows 11.'''
 level = "advanced"
 category = "reliability"
-side-effects = "Storage Sense can clean up some of the user's files to free disk space, and users cannot turn it off while the policy is set."
+side-effects = "Storage Sense can clean up some of the user's files to free disk space, and users can't turn it off while the policy is set."
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-storage#allowstoragesenseglobal"
 
 [[tweak.action]]
@@ -84,7 +84,7 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\Stora
 
 [[tweak]]
 id = "reliability.crash-no-auto-restart"
-title = "Do not restart automatically after a system crash"
+title = "Turn off automatic restart after a system crash"
 summary = "After a system crash, Windows stays on the error screen so you can read the stop code instead of restarting at once."
 detail = '''Sets HKLM\System\CurrentControlSet\Control\CrashControl\AutoReboot (REG_DWORD) to 0. Microsoft documents this value as the "Automatically restart" option under Startup and Recovery: it is on by default and is turned off by setting AutoReboot to 0. The memory dump is still written as set by CrashDumpEnabled.'''
 level = "advanced"

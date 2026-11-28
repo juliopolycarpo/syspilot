@@ -244,7 +244,7 @@ impl Enforcer {
                     enforcer.record(
                         "",
                         HistoryKind::Failed,
-                        format!("The saved original settings could not be read, so earlier changes cannot be reverted automatically: {error}"),
+                        format!("The saved original settings could not be read, so earlier changes can't be reverted automatically: {error}"),
                     );
                 }
             }

@@ -11,7 +11,7 @@ detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\Lsa\RunAsPPL (REG_DWORD) 
 level = "advanced"
 category = "security"
 direction = "hardens"
-side-effects = "LSA plug-ins and drivers that are not correctly signed fail to load. A debugger cannot attach to LSASS while it runs as a protected process."
+side-effects = "LSA plug-ins and drivers that are not correctly signed fail to load. A debugger can't attach to LSASS while it runs as a protected process."
 reboot = "restart"
 source = "https://learn.microsoft.com/windows-server/security/credentials-protection-and-management/configuring-additional-lsa-protection"
 min-build = 22621
@@ -181,7 +181,7 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Po
 [[tweak]]
 id = "security.solicited-remote-assistance"
 title = "Turn off solicited Remote Assistance"
-summary = "Nobody can ask for help through Remote Assistance on this PC, and instant messaging programs cannot be used to connect to it."
+summary = "Nobody can ask for help through Remote Assistance on this PC, and instant messaging programs can't be used to connect to it."
 detail = '''Policy: Computer Configuration > Administrative Templates > System > Remote Assistance > Configure Solicited Remote Assistance, disabled. Sets HKLM\Software\policies\Microsoft\Windows NT\Terminal Services\fAllowToGetHelp (REG_DWORD) to 0. With the policy disabled, users cannot use email or file transfer to ask someone for help, and cannot use instant messaging programs to allow connections to the computer.'''
 level = "advanced"
 category = "security"
@@ -227,7 +227,7 @@ registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Session 
 [[tweak]]
 id = "security.audit-secure-boot"
 title = "Check that Secure Boot is on"
-summary = "Reports whether Secure Boot is enabled. Windows cannot turn it on, so it is only checked; change it in the firmware settings."
+summary = "Reports whether Secure Boot is enabled. Windows can't turn it on, so it is only checked; change it in the firmware settings."
 detail = '''Reads HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled (REG_DWORD), where 1 means enabled. Microsoft's Secure Boot inventory script uses this value as the registry fallback when the Confirm-SecureBootUEFI cmdlet is unavailable. The value is absent on a PC without UEFI Secure Boot.'''
 level = "advanced"
 category = "security"

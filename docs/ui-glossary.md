@@ -4,8 +4,9 @@ One word per concept, everywhere: in the app, the command line's output, the
 README and release notes. A new piece of text uses these words or adds a row
 here first.
 
-Text is in sentence case. Sentences say what the user will notice, not what
-the registry does; the exact values are detail for the Advanced level.
+Text is in sentence case, in US English, with contractions ("can't", not
+"cannot"). Sentences say what the user will notice, not what the registry
+does; the exact values are detail for the Advanced level.
 
 ## Things
 
@@ -14,7 +15,7 @@ the registry does; the exact values are detail for the Advanced level.
 | Tweak | A setting from the built-in catalog that SysPilot can keep in place. | Hack, optimization, fix |
 | Check | A catalog entry that only reports (for example, whether Secure Boot is on). It has no switch. | Audit, test |
 | Custom action | A registry value, service start type, power setting or command the user defined, kept in place like a tweak. | Rule, script |
-| Level | How much the app shows: **Simple** or **Advanced**. Switched with the *Show Advanced Settings* check box, in the title bar and in Settings. | Mode, profile |
+| Level | How much the app shows: **Simple** or **Advanced**. Switched with the *Show advanced settings* check box, in the title bar and in Settings. | Mode, profile |
 | Profile | The file that lists what is turned on, with the custom actions and the fan curves. Used on the command line and in the documentation, and on the Fans page, which says where curves are set. Nowhere else in the app. | Config |
 | History | The record of what SysPilot applied, restored and turned off. | Log |
 | Sensor | One reading of the hardware. | Probe, metric |
@@ -52,8 +53,10 @@ Shown as a badge next to a tweak, a check or a history row.
 | Passed | A check found what it expects. |
 | Needs attention | A check found something else. |
 | Not available | The tweak does not exist on this version of Windows. |
+| Can't check | A check can't read the setting, or a turned-on tweak's state can't be read right now (a per-user setting, before that user signs in). |
 
-Shown as a badge next to a fan on the Fans page.
+Shown as a badge next to a fan on the Fans page. A fan that has a problem also
+shows a line that starts with **Problem:** and says what the service reported.
 
 | Badge | Means |
 | ----- | ----- |
@@ -76,8 +79,8 @@ driver has none.
 | Not found | Values are saved for a device that is not in the PC now. |
 | Unsaved | Tuning values were changed in the app and have not been saved yet. |
 
-Colours carry the same meaning everywhere: green for in place, amber for
-something to look at, red for something that did not happen, grey for
+Colors carry the same meaning everywhere: green for in place, amber for
+something to look at, red for something that did not happen, gray for
 information.
 
 ## Actions
@@ -92,10 +95,11 @@ information.
 | Add | Creating a custom action. | Create, new |
 | Remove | Deleting a custom action. Its previous value is put back. Also: deleting the tuning values saved for a device that is not found. | Delete |
 | Clear | Emptying the history. | Delete, reset |
+| Check for updates | Asking whether a new version of SysPilot exists. The noun *check* (above) is a catalog entry that only reports; the verb is this. | Look for, search for |
 | Put back | What happens to a setting when its tweak is turned off or after something changed it. | Revert, roll back, undo |
 | Restart as administrator | Starting the app again elevated. | Elevate, run as admin |
 | Get PawnIO | Opening the driver's official page. SysPilot never installs it. | Install driver |
-| Follow curves | The switch on the Fans page that shows whether SysPilot drives fans from their curves. Greyed out: the app can't change it yet. | Enable fan control, auto mode |
+| Follow curves | The switch on the Fans page that shows whether SysPilot drives fans from their curves. Grayed out: the app can't change it yet. | Enable fan control, auto mode |
 
 The command line keeps its established verbs (`enable`, `disable`, `reapply`):
 they are an interface for scripts, and changing them would break their users.

@@ -52,7 +52,7 @@ pub enum Command {
     Apply { path: PathBuf },
     /// Show how SysPilot updates itself, or choose it.
     Updates { mode: Option<UpdateMode> },
-    /// Look for a new version, and install it unless only looking.
+    /// Check for a new version, and install it unless only checking.
     Update { check_only: bool },
     /// Print the version.
     Version,
@@ -89,7 +89,7 @@ Change (administrator):
   apply <file>               Replace the profile with a TOML file
   updates [mode]             Show or choose how SysPilot updates itself:
                              off, notify (the default) or automatic
-  update [--check]           Install the newest version now, or only look
+  update [--check]           Install the newest version now, or only check
 
 Service (administrator):
   install [--no-start]       Register this executable as a Windows service
@@ -237,9 +237,9 @@ fn update_line(update: &UpdateStatus) -> String {
     let state = match &update.state {
         UpdateState::Unavailable => return "this copy does not update itself".into(),
         UpdateState::Idle if update.checked_unix.is_some() => "up to date".to_owned(),
-        UpdateState::Idle if update.mode == UpdateMode::Off => "not looking".to_owned(),
-        UpdateState::Idle => "has not looked yet".to_owned(),
-        UpdateState::Checking => "looking for a new version".to_owned(),
+        UpdateState::Idle if update.mode == UpdateMode::Off => "not checking".to_owned(),
+        UpdateState::Idle => "has not checked yet".to_owned(),
+        UpdateState::Checking => "checking for a new version".to_owned(),
         UpdateState::Available { version } => format!("version {version} is available"),
         UpdateState::Installing => "installing a new version".to_owned(),
         UpdateState::Failed { reason } => format!("failed: {reason}"),
@@ -247,26 +247,26 @@ fn update_line(update: &UpdateStatus) -> String {
     format!("{}, {state}", update.mode.key())
 }
 
-/// Asks the service to look for a new version and waits for what it finds.
-fn look_for_update(client: &mut Client) -> Result<String, String> {
+/// Asks the service to check for a new version and waits for what it finds.
+fn check_for_update(client: &mut Client) -> Result<String, String> {
     let problem = |error: ClientError| error.to_string();
     client.command(&Request::CheckForUpdate).map_err(problem)?;
-    // The look is a network request of the updater; the service answers at
+    // The check is a network request of the updater; the service answers at
     // once and the outcome shows in its status.
-    for _ in 0..UPDATE_LOOK_POLLS {
+    for _ in 0..UPDATE_CHECK_POLLS {
         let update = client.status().map_err(problem)?.update;
         if update.state != UpdateState::Checking {
             return Ok(format!("{}\n", update_line(&update)));
         }
-        std::thread::sleep(UPDATE_LOOK_POLL);
+        std::thread::sleep(UPDATE_CHECK_POLL);
     }
-    Ok("Still looking. See `syspilot-svc status` in a moment.\n".into())
+    Ok("Still checking. See `syspilot-svc status` in a moment.\n".into())
 }
 
-/// How often and how many times the outcome of a look is asked for: up to
+/// How often and how many times the outcome of a check is asked for: up to
 /// two minutes, the updater's own timeouts taken together.
-const UPDATE_LOOK_POLL: std::time::Duration = std::time::Duration::from_millis(500);
-const UPDATE_LOOK_POLLS: u32 = 240;
+const UPDATE_CHECK_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+const UPDATE_CHECK_POLLS: u32 = 240;
 
 /// Renders the status view.
 pub fn render_status(status: &ServiceStatus) -> String {
@@ -689,7 +689,7 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
             client.command(&Request::SetUpdates(mode)).map_err(problem)?;
             Ok(format!("Updates: {}\n", mode.key()))
         }
-        Command::Update { check_only: true } => look_for_update(&mut client),
+        Command::Update { check_only: true } => check_for_update(&mut client),
         Command::Update { check_only: false } => {
             client.command(&Request::InstallUpdate).map_err(problem)?;
             Ok("The newest version is being downloaded, verified and installed. The service \
@@ -855,7 +855,7 @@ mod tests {
              \x20 Driver         PawnIO is not installed. Get it from https://pawnio.eu/\n\
              \x20 Clients        1 subscribed, sampling sensors\n\
              \x20 Sensor logs    C:\\ProgramData\\SysPilot\\logs\n\
-             \x20 Updates        notify, has not looked yet\n\
+             \x20 Updates        notify, has not checked yet\n\
              Features\n\
              \x20  no  Fan speeds (needs PawnIO)\n\
              Problems\n\
@@ -870,11 +870,15 @@ mod tests {
         let found = UpdateState::Available { version: "0.2.1".into() };
         let failed = UpdateState::Failed { reason: "github.com could not be reached".into() };
         assert_eq!(line(UpdateMode::Notify, UpdateState::Idle, Some(1)), "notify, up to date");
-        assert_eq!(line(UpdateMode::Off, UpdateState::Idle, None), "off, not looking");
+        assert_eq!(line(UpdateMode::Off, UpdateState::Idle, None), "off, not checking");
+        assert_eq!(
+            line(UpdateMode::Notify, UpdateState::Idle, None),
+            "notify, has not checked yet"
+        );
         assert_eq!(line(UpdateMode::Off, UpdateState::Idle, Some(1)), "off, up to date");
         assert_eq!(
             line(UpdateMode::Automatic, UpdateState::Checking, None),
-            "automatic, looking for a new version"
+            "automatic, checking for a new version"
         );
         assert_eq!(line(UpdateMode::Notify, found, Some(1)), "notify, version 0.2.1 is available");
         assert_eq!(

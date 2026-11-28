@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_failure_with_nothing_before_it_has_no_steps() {
-        let failed = Screen::failed("The update cannot be followed", "Bad option.", false, None);
+        let failed = Screen::failed("The update can't be followed", "Bad option.", false, None);
         assert!(failed.rows.is_empty(), "(no screen before): received rows {:?}", failed.rows);
         assert_eq!(failed.bar, None);
     }

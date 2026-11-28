@@ -71,7 +71,7 @@ stays behind. To leave the settings as SysPilot set them, uninstall with
 
 ### Updates
 
-The service looks for a new release once a day. What it does then is yours to
+The service checks for a new release once a day. What it does then is yours to
 choose, under Settings in the app or with `syspilot-svc updates <mode>`:
 
 | Mode        | What happens                                                        |
@@ -104,7 +104,7 @@ repository, so you can also build it yourself (see [Building](#building)).
 Two levels. **Simple** lists the settings that are safe for anyone and says
 what each one does in a sentence. **Advanced** adds the rest of the catalog,
 the exact values behind every switch, your own actions, the history and every
-sensor. *Show Advanced Settings*, in the title bar, switches between them.
+sensor. *Show advanced settings*, in the title bar, switches between them.
 
 | | |
 | --- | --- |

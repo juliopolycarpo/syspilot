@@ -112,7 +112,7 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
             .on_click(context.message(Message::InstallUpdate))
             .content("Update now")
     } else {
-        button.on_click(context.message(Message::CheckForUpdate)).content("Look now")
+        button.on_click(context.message(Message::CheckForUpdate)).content("Check now")
     };
     let mode = UpdateMode::ALL.iter().position(|mode| *mode == update.mode);
     StackPanel::new().spacing(GAP_SMALL).children((
@@ -150,7 +150,7 @@ fn about(app: &App, context: &ViewContext<App>) -> View {
             rows.push(("Instance", format!("{} ({mode})", status.instance)));
         }
     }
-    rows.push(("Licence", "GPL-3.0-or-later. SysPilot comes with no warranty.".to_owned()));
+    rows.push(("License", "GPL-3.0-or-later. SysPilot comes with no warranty.".to_owned()));
     let facts =
         rows.into_iter().map(|(label, value)| KeyedView::new(label, widgets::fact(label, value)));
     widgets::card().content(StackPanel::new().spacing(GAP_SMALL).children((
@@ -175,20 +175,20 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 CheckBox::new()
                     .is_checked(app.level() == ViewLevel::Advanced)
                     .on_is_checked_changed(context.callback(Message::ShowAdvanced))
-                    .automation_name("Show Advanced Settings")
+                    .automation_name(model::SHOW_ADVANCED)
                     .min_width(0.0)
-                    .content("Show Advanced Settings"),
+                    .content(model::SHOW_ADVANCED),
             ),
         ),
         KeyedView::new(
             "theme",
             setting(
-                "Colours",
+                "Colors",
                 "Light, dark, or the same as Windows.",
                 ComboBox::new()
                     .items_source(Theme::ALL.map(Theme::name))
                     .selected_index(theme)
-                    .automation_name("Colours")
+                    .automation_name("Colors")
                     .min_width(200.0)
                     .on_selection_changed(context.callback(Message::PickTheme)),
             ),
