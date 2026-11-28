@@ -17,6 +17,8 @@ pub const PROFILE_SCHEMA: u32 = 1;
 /// Prefix every custom action ID must carry, so custom IDs can never
 /// collide with catalog IDs.
 pub const CUSTOM_ID_PREFIX: &str = "custom.";
+/// Most characters (not bytes) a custom action title may have.
+pub const CUSTOM_TITLE_MAX: usize = 120;
 /// Most points a fan curve may have.
 pub const MAX_CURVE_POINTS: usize = 16;
 
@@ -365,7 +367,8 @@ impl CustomAction {
         if !slug_ok {
             return Err(invalid(format!("{location}.id"), "custom.<lowercase-slug>", &self.id));
         }
-        if self.title.trim().is_empty() || self.title.len() > 120 {
+        if self.title.trim().is_empty() || self.title.chars().count() > CUSTOM_TITLE_MAX {
+            // `expected` is `&'static str`; a test keeps it in step with the constant.
             return Err(invalid(format!("{location}.title"), "1..=120 characters", &self.title));
         }
         self.action.validate().map_err(|error| from_action(&location, error))?;
@@ -558,6 +561,28 @@ core-p7-voltage = 1000
         let mut profile = Profile::parse(SAMPLE).unwrap();
         profile.custom[0].id = "privacy.fake".into();
         assert_eq!(invalid_location(&profile), "custom[privacy.fake].id");
+    }
+
+    #[test]
+    fn custom_title_limit_counts_characters_not_bytes() {
+        let mut profile = Profile::parse(SAMPLE).unwrap();
+        // 120 three-byte characters: 360 bytes, still within the limit.
+        profile.custom[0].title = "日".repeat(CUSTOM_TITLE_MAX);
+        let result = profile.validate();
+        assert!(
+            result.is_ok(),
+            "(title of 120 characters, 360 bytes): expected valid | received: {result:?}"
+        );
+        profile.custom[0].title.push('日');
+        match profile.validate() {
+            Err(ProfileError::Invalid { location, expected, .. })
+                if location.ends_with(".title")
+                    && expected == format!("1..={CUSTOM_TITLE_MAX} characters") => {}
+            other => panic!(
+                "(title of 121 characters): expected a .title error naming \
+                 1..={CUSTOM_TITLE_MAX} characters | received: {other:?}"
+            ),
+        }
     }
 
     #[test]

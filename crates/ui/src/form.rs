@@ -7,7 +7,7 @@ use syspilot_proto::action::{
     Action, CommandAction, CommandLine, InvalidAction, RegData, RegistryAction, RunAs, Scope,
     ServiceAction, StartType,
 };
-use syspilot_proto::profile::{CUSTOM_ID_PREFIX, CustomAction};
+use syspilot_proto::profile::{CUSTOM_ID_PREFIX, CUSTOM_TITLE_MAX, CustomAction};
 
 /// Seconds a custom command may run before it is stopped.
 const COMMAND_TIMEOUT_SECS: u32 = 60;
@@ -254,6 +254,11 @@ impl CustomForm {
             // name, so a name of other letters only can't be used.
             return Err("Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.".to_owned());
         }
+        // The service enforces the same limit, but its refusal is a
+        // `(profile.custom[..].title): expected …` line, not a sentence.
+        if title.chars().count() > CUSTOM_TITLE_MAX {
+            return Err(format!("Name can't be longer than {CUSTOM_TITLE_MAX} characters."));
+        }
         let action = self.action()?;
         action.validate().map_err(|invalid| refusal(&invalid))?;
         let base = format!("{CUSTOM_ID_PREFIX}{word}");
@@ -351,6 +356,28 @@ mod tests {
         assert!(
             refusal.contains("builds the action's ID"),
             "(\"日本語\", no A to Z letter): expected the ID sentence | received: {refusal:?}"
+        );
+    }
+
+    #[test]
+    fn name_over_the_limit_is_refused_in_a_sentence() {
+        let mut form = registry_form();
+        // The limit counts characters: 120 of "é" (240 bytes) still fit.
+        form.title = format!("a{}", "é".repeat(CUSTOM_TITLE_MAX - 1));
+        let built = form.build(|_| false);
+        assert!(built.is_ok(), "(Name of 120 characters): expected built | received: {built:?}");
+        form.title.push('é');
+        let refusal = form.build(|_| false).unwrap_err();
+        assert_eq!(
+            refusal, "Name can't be longer than 120 characters.",
+            "(Name of 121 characters): expected the length sentence | received: {refusal:?}"
+        );
+        // Spaces around the Name are trimmed before counting.
+        form.title = format!("  a{}  ", "é".repeat(CUSTOM_TITLE_MAX - 1));
+        let built = form.build(|_| false);
+        assert!(
+            built.is_ok(),
+            "(padded Name of 120 characters): expected built | received: {built:?}"
         );
     }
 

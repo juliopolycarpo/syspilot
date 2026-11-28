@@ -198,6 +198,12 @@ fn invalid(field: &'static str, expected: &'static str, received: &str) -> Inval
     InvalidAction { field, expected, received: received.to_owned() }
 }
 
+/// Length as Windows counts it for registry and service names: in UTF-16
+/// units, not bytes. `len()` would refuse 100 three-byte characters as 300.
+fn windows_length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 impl Action {
     /// Checks every field against the shape the service accepts.
     pub fn validate(&self) -> Result<(), InvalidAction> {
@@ -317,7 +323,7 @@ impl RegistryAction {
             && !key.ends_with('\\')
             && !key.contains(r"\\")
             && !key.contains('\0')
-            && key.split('\\').all(|part| part.len() <= 255);
+            && key.split('\\').all(|part| windows_length(part) <= 255);
         if !well_formed {
             return Err(invalid(
                 "registry.key",
@@ -331,7 +337,7 @@ impl RegistryAction {
         {
             return Err(invalid("registry.key", "no hive prefix; the hive comes from scope", key));
         }
-        if self.name.len() > 16383 || self.name.contains('\0') {
+        if windows_length(&self.name) > 16383 || self.name.contains('\0') {
             return Err(invalid("registry.name", "a value name without NUL", &self.name));
         }
         let strings: &[String] = match &self.data {
@@ -356,7 +362,7 @@ impl ServiceAction {
     fn validate(&self) -> Result<(), InvalidAction> {
         let name = &self.service;
         let valid = !name.is_empty()
-            && name.len() <= 256
+            && windows_length(name) <= 256
             && !name.contains(['\\', '/', '\0'])
             && name.trim() == name;
         if valid {
@@ -527,6 +533,48 @@ mod tests {
             let error = registry(key, RegData::Dword(1)).validate().unwrap_err();
             assert_eq!(error.field, "registry.key", "{key:?}");
         }
+    }
+
+    /// The limits are Windows' own, in UTF-16 units: 255 three-byte
+    /// characters (765 bytes) still fit, one more does not.
+    #[test]
+    fn name_limits_count_utf16_units_not_bytes() {
+        let wide = |count: usize| "日".repeat(count);
+        let key = format!(r"SOFTWARE\{}", wide(255));
+        let result = registry(&key, RegData::Dword(1)).validate();
+        assert!(
+            result.is_ok(),
+            "(key part of 255 characters): expected valid | received: {result:?}"
+        );
+        let key = format!(r"SOFTWARE\{}", wide(256));
+        let field = registry(&key, RegData::Dword(1)).validate().map_err(|error| error.field);
+        assert_eq!(field, Err("registry.key"), "(key part of 256 characters)");
+
+        let named = |name: String| {
+            Action::Registry(RegistryAction {
+                scope: Scope::Machine,
+                key: "SOFTWARE".into(),
+                name,
+                data: RegData::Dword(1),
+            })
+            .validate()
+        };
+        let result = named(wide(16383));
+        assert!(
+            result.is_ok(),
+            "(value name of 16383 characters): expected valid | received: {result:?}"
+        );
+        assert_eq!(named(wide(16384)).map_err(|error| error.field), Err("registry.name"));
+
+        let service = |service: String| {
+            Action::Service(ServiceAction { service, start: StartType::Manual }).validate()
+        };
+        let result = service(wide(256));
+        assert!(
+            result.is_ok(),
+            "(service of 256 characters): expected valid | received: {result:?}"
+        );
+        assert_eq!(service(wide(257)).map_err(|error| error.field), Err("service.service"));
     }
 
     #[test]
