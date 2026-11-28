@@ -6,6 +6,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use syspilot_proto::frame::FrameError;
 use syspilot_proto::message::{Event, Request};
 use syspilot_proto::sensor::{Sample, SectionReader};
 use syspilot_proto::win::MappedSection;
@@ -34,12 +35,27 @@ impl fmt::Display for Failure {
     }
 }
 
+/// `ClientError` is written for logs and tests ("(frame): expected …",
+/// "protocol mismatch: …"); the user gets a sentence about what happened to
+/// the connection. The service's own messages already are sentences.
 impl From<ClientError> for Failure {
     fn from(error: ClientError) -> Self {
-        match error {
-            ClientError::NotRunning => Self::NotRunning,
-            other => Self::Other(other.to_string()),
-        }
+        let sentence = match error {
+            ClientError::NotRunning => return Self::NotRunning,
+            ClientError::Service(error) => error.message,
+            ClientError::ProtocolMismatch { message } => message,
+            ClientError::UntrustedServer => {
+                "Something other than the SysPilot service is answering where the service should, so SysPilot stopped talking to it."
+                    .to_owned()
+            }
+            ClientError::UnexpectedResponse { .. } => {
+                "The service answered with something the app does not understand.".to_owned()
+            }
+            ClientError::Frame(FrameError::Closed) => "The service closed the connection.".to_owned(),
+            ClientError::Frame(_) => "The connection to the service broke.".to_owned(),
+            ClientError::Io(error) => format!("SysPilot can't connect to its service ({error})."),
+        };
+        Self::Other(sentence)
     }
 }
 
@@ -188,5 +204,50 @@ mod tests {
         let failure = Failure::from(ClientError::Service(refused));
         assert_eq!(failure, Failure::Other("not allowed".into()));
         assert_eq!(failure.to_string(), "not allowed");
+    }
+
+    /// The text of a failure that is not the service's own message must be a
+    /// sentence for the user: none of the `(field): expected … | received: …`
+    /// or lowercase fragments that `ClientError` prints for logs.
+    #[test]
+    fn a_broken_connection_is_told_in_sentences() {
+        let failure = |error: ClientError| Failure::from(error).to_string();
+        let mismatch = ClientError::ProtocolMismatch {
+            message: "The service speaks protocol version 3 and the app version 2. Update both to the same release.".into(),
+        };
+        assert_eq!(
+            failure(mismatch),
+            "The service speaks protocol version 3 and the app version 2. Update both to the same release."
+        );
+        assert_eq!(
+            failure(ClientError::UnexpectedResponse { expected: "Hello" }),
+            "The service answered with something the app does not understand."
+        );
+        assert_eq!(
+            failure(ClientError::Frame(FrameError::Closed)),
+            "The service closed the connection."
+        );
+        assert_eq!(
+            failure(ClientError::Frame(FrameError::Oversized { len: 9 })),
+            "The connection to the service broke."
+        );
+        assert!(failure(ClientError::UntrustedServer).starts_with("Something other than"));
+        let refused = std::io::Error::other("The pipe is being closed");
+        assert_eq!(
+            failure(ClientError::Io(refused)),
+            "SysPilot can't connect to its service (The pipe is being closed)."
+        );
+        for error in [
+            ClientError::UntrustedServer,
+            ClientError::UnexpectedResponse { expected: "Hello" },
+            ClientError::Frame(FrameError::Closed),
+            ClientError::Io(std::io::Error::other("x")),
+        ] {
+            let text = Failure::from(error).to_string();
+            assert!(
+                !text.contains("expected") && !text.contains('|') && !text.starts_with('('),
+                "(failure text): expected a sentence | received: {text:?}"
+            );
+        }
     }
 }
