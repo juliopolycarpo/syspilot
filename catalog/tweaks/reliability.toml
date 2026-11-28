@@ -57,6 +57,43 @@ source = "https://learn.microsoft.com/windows/deployment/update/waas-wu-settings
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', name = "NoAutoRebootWithLoggedOnUsers", data = { dword = 1 } }
 
 [[tweak]]
+id = "reliability.update-active-hours"
+title = "Limit update restarts to between midnight and 6 AM"
+summary = "Windows Update doesn't restart the PC by itself between 6 AM and midnight, so restarts for updates happen at night."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Turn off auto-restart for updates during active hours, enabled with active hours from 6 to 0. Sets three REG_DWORD values under HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate: SetActiveHours to 1 (active hours on), ActiveHoursStart to 6 and ActiveHoursEnd to 0 (both 0 to 23). Microsoft's restart guide lists this policy among the restart policies that apply to Windows 11; without it, active hours run from 8 AM to 5 PM or follow what the user set. The Policy CSP reference says that with the policy on the PC won't automatically restart after updates during active hours, and that it has no effect while "No auto-restart with logged-on users for scheduled automatic updates installations" is on, which "Turn off automatic restart while someone is signed in" sets.'''
+level = "advanced"
+category = "reliability"
+side-effects = "The active hours you set in Settings no longer apply. A PC that is off at night takes longer to finish updates that need a restart."
+source = "https://learn.microsoft.com/windows/deployment/update/waas-restart#registry-keys-used-to-manage-restart"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "SetActiveHours", data = { dword = 1 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "ActiveHoursStart", data = { dword = 6 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\WindowsUpdate', name = "ActiveHoursEnd", data = { dword = 0 } }
+
+[[tweak]]
+id = "reliability.update-ask-before-download"
+title = "Ask before downloading Windows updates"
+summary = "Windows Update tells you when updates are ready and waits for you to download and install them in Settings."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows Update > Configure Automatic Updates, enabled with option 2, Notify for download and auto install. Sets two REG_DWORD values under HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU: NoAutoUpdate to 0 (Automatic Updates is enabled, the default) and AUOptions to 2 (notify of download and installation). Microsoft documents that users are then notified that updates are ready to be downloaded and can download and install them from Windows Update in Settings. Windows Update itself stays on and keeps checking. The Policy CSP equivalent (Update/AllowAutoUpdate, notify before downloading) carries Microsoft's warning that it should be used only for systems under regulatory compliance, because security updates wait too. Microsoft's restart guide calls Configure Automatic Updates a legacy policy that doesn't apply to Windows 11 in its section on scheduled installs; the settings page lists the policy as supported on all versions.'''
+level = "advanced"
+category = "reliability"
+direction = "weakens"
+risk = "Security updates aren't installed until you download them, so a PC you don't keep an eye on stays open to flaws that already have a fix."
+side-effects = "Updates, including security fixes, wait until you start them in Settings."
+source = "https://learn.microsoft.com/windows/deployment/update/waas-wu-settings#configuring-automatic-updates-by-editing-the-registry"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', name = "NoAutoUpdate", data = { dword = 0 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', name = "AUOptions", data = { dword = 2 } }
+
+[[tweak]]
 id = "reliability.update-exclude-drivers"
 title = "Exclude drivers from Windows Update"
 summary = "Windows Update stops installing driver updates together with quality updates, so a bad driver update can't arrive unannounced."
