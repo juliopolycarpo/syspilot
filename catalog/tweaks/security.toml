@@ -193,6 +193,48 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-r
 registry = { scope = "machine", key = 'Software\policies\Microsoft\Windows NT\Terminal Services', name = "fAllowToGetHelp", data = { dword = 0 } }
 
 [[tweak]]
+id = "security.offered-remote-assistance"
+title = "Turn off offered Remote Assistance"
+summary = "Support staff can't offer Remote Assistance to this PC unless someone here asked for it."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Remote Assistance > Configure Offer Remote Assistance, disabled. Sets HKLM\Software\policies\Microsoft\Windows NT\Terminal Services\fAllowUnsolicited (REG_DWORD) to 0. With the policy disabled, users on this computer can't get help from their corporate technical support staff through Offer (Unsolicited) Remote Assistance. Not configured behaves the same, so the entry matters when another tool or policy turned offers on.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "Help desks that offer Remote Assistance without an invitation can no longer reach this PC."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-remoteassistance#unsolicitedremoteassistance"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\policies\Microsoft\Windows NT\Terminal Services', name = "fAllowUnsolicited", data = { dword = 0 } }
+
+[[tweak]]
+id = "security.remote-desktop"
+title = "Block Remote Desktop connections to this PC"
+summary = "Nobody can connect to this PC with Remote Desktop. Connecting from this PC to others keeps working."
+detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\fDenyTSConnections (REG_DWORD) to 1. Microsoft states that when this value is 1 no connections are allowed, and that Group Policy can override it: a configured "Allow users to connect remotely by using Remote Desktop Services" policy, under Windows Components > Remote Desktop Services > Remote Desktop Session Host > Connections, wins over this value. Windows clients don't allow remote connections by default, so the entry matters when Remote Desktop was turned on.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "You can't reach this PC with Remote Desktop, including from your own other devices."
+source = "https://learn.microsoft.com/troubleshoot/windows-server/remote/client-disconnected-group-policy-updates"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Terminal Server', name = "fDenyTSConnections", data = { dword = 1 } }
+
+[[tweak]]
+id = "security.powershell-scripts"
+title = "Block Windows PowerShell scripts"
+summary = "Windows PowerShell runs no script files, whatever execution policy a user or program sets. Commands typed at the prompt still run."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows PowerShell > Turn on Script Execution, disabled. Sets HKLM\Software\Policies\Microsoft\Windows\PowerShell\EnableScripts (REG_DWORD) to 0. Microsoft states that with the policy disabled no scripts are allowed to run, which is equivalent to the Restricted execution policy, and that the Group Policy setting overrides the execution policies set in PowerShell in all scopes; Set-ExecutionPolicy can't change it. Restricted is already the default on Windows clients, so the entry matters when a user or a program set a looser execution policy. Microsoft notes that the execution policy isn't a security boundary but defense in depth: a user can still type a script's contents at the prompt. PowerShell 7 (pwsh.exe) reads its own PowerShell Core policies and is not affected.'''
+level = "advanced"
+category = "security"
+direction = "hardens"
+side-effects = "Installers, scheduled tasks and tools that run .ps1 files through Windows PowerShell fail, and PowerShell profile scripts no longer load."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-powershellexecutionpolicy#enablescripts"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\PowerShell', name = "EnableScripts", data = { dword = 0 } }
+
+[[tweak]]
 id = "security.remote-desktop-nla"
 title = "Require NLA for incoming Remote Desktop connections"
 summary = "Remote Desktop users must authenticate before a session is created, which limits what an unauthenticated client can reach."
