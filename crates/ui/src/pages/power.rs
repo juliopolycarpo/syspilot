@@ -293,14 +293,21 @@ fn plan_settings(
     let picker = plan_list(
         power_model::plan_names(power),
         power.plans.iter().position(|listed| listed.guid == plan.guid),
-        "Settings of",
+        "Plan of the settings below",
         true,
         context.callback(|index| input(PowerInput::SettingsPlan(index))),
     );
-    let mut content = vec![KeyedView::new(
-        "settings-of",
-        setting("Settings of", "The plan whose settings are shown below and changed.", picker),
-    )];
+    let mut content = vec![
+        KeyedView::new("settings-heading", widgets::heading("Plan settings")),
+        KeyedView::new(
+            "settings-of",
+            setting(
+                "Plan",
+                "The settings below belong to this plan. A change applies to this plan only.",
+                picker,
+            ),
+        ),
+    ];
     for (section, title) in power_model::sections(app.level()) {
         let rows = power_model::setting_rows(power, plan, section);
         if rows.is_empty() {
