@@ -43,23 +43,63 @@ pub fn timeout_text(seconds: u32) -> String {
     }
 }
 
+/// What narrows a setting's list beyond its kind. The list a pick is read
+/// against must be the list shown, so both are built from the same limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoiceLimits {
+    /// Whether hibernation is on, so that "Hibernate" can be offered.
+    pub hibernation: bool,
+    /// The lowest percentage offered.
+    pub lowest: u32,
+    /// The highest percentage offered.
+    pub highest: u32,
+}
+
+impl ChoiceLimits {
+    /// No limit but hibernation's.
+    pub fn open(hibernation: bool) -> Self {
+        Self { hibernation, lowest: 0, highest: 100 }
+    }
+
+    /// The limits of setting `key` in `plan`. The low battery warning comes
+    /// before the critical battery action, so the low level is offered only
+    /// down to the critical one, and the critical level only up to the low
+    /// one.
+    pub fn of(power: &PowerStatus, plan: &PowerPlanStatus, key: &str) -> Self {
+        let battery = |key: &str| plan.value(key).map(|value| value.battery);
+        let open = Self::open(power.hibernation);
+        match key {
+            "low-battery-level" => {
+                Self { lowest: battery("critical-battery-level").unwrap_or(0), ..open }
+            }
+            "critical-battery-level" => {
+                Self { highest: battery("low-battery-level").unwrap_or(100), ..open }
+            }
+            _ => open,
+        }
+    }
+}
+
 /// The values a setting's list offers, with their labels, in order. The
-/// current value is always among them, also when it is not a usual step, so
-/// that the list can show what the plan holds. Without `hibernation`,
-/// "Hibernate" is offered only when it is the current value.
+/// current value is always among them, also when it is not a usual step or
+/// is outside `limits`, so that the list can show what the plan holds.
+/// Without hibernation, "Hibernate" is offered only when it is the current
+/// value.
 pub fn value_choices(
     kind: PowerSettingKind,
     current: u32,
-    hibernation: bool,
+    limits: &ChoiceLimits,
 ) -> Vec<(u32, String)> {
     let mut values: Vec<u32> = match kind {
         PowerSettingKind::Timeout => TIMEOUT_STEPS.to_vec(),
-        PowerSettingKind::Percent | PowerSettingKind::SaverThreshold => {
-            (0..=100).step_by(5).collect()
-        }
+        PowerSettingKind::Percent => (0..=100)
+            .step_by(5)
+            .filter(|value| (limits.lowest..=limits.highest).contains(value))
+            .collect(),
+        PowerSettingKind::SaverThreshold => (0..=100).step_by(5).collect(),
         PowerSettingKind::Choice(choices) => {
             let offered = |choice: &&(u32, &str)| {
-                hibernation || **choice != HIBERNATE_ACTION || choice.0 == current
+                limits.hibernation || **choice != HIBERNATE_ACTION || choice.0 == current
             };
             let mut listed: Vec<(u32, String)> = choices
                 .iter()
@@ -203,6 +243,8 @@ pub struct PowerRow {
     pub plugged_in: Option<u32>,
     /// The value on battery, when it is shown.
     pub battery: Option<u32>,
+    /// What narrows the lists, from [`ChoiceLimits::of`].
+    pub limits: ChoiceLimits,
 }
 
 /// The power source named above one of `row`'s lists, or `None` on a PC
@@ -240,6 +282,7 @@ pub fn setting_rows(
                 spec,
                 plugged_in: (!spec.battery_only).then_some(value.plugged_in),
                 battery: battery.then_some(value.battery),
+                limits: ChoiceLimits::of(power, plan, spec.key),
             })
         })
         .collect()
@@ -267,10 +310,10 @@ pub fn pick_value(
     spec: &PowerSettingSpec,
     battery: bool,
     current: u32,
-    hibernation: bool,
+    limits: &ChoiceLimits,
     index: Option<usize>,
 ) -> Option<PowerChange> {
-    let (value, _) = value_choices(spec.kind, current, hibernation).into_iter().nth(index?)?;
+    let (value, _) = value_choices(spec.kind, current, limits).into_iter().nth(index?)?;
     (value != current).then(|| PowerChange::Value {
         plan: plan.to_owned(),
         setting: spec.key.to_owned(),
@@ -475,14 +518,14 @@ mod tests {
 
     #[test]
     fn a_value_off_the_usual_steps_is_listed_in_its_place() {
-        let usual = value_choices(PowerSettingKind::Timeout, 600, true);
+        let usual = value_choices(PowerSettingKind::Timeout, 600, &ChoiceLimits::open(true));
         assert_eq!(usual.len(), TIMEOUT_STEPS.len(), "(600 s): expected no extra entry");
-        let odd = value_choices(PowerSettingKind::Timeout, 420, true);
+        let odd = value_choices(PowerSettingKind::Timeout, 420, &ChoiceLimits::open(true));
         let index = choice_index(&odd, 420).expect("the current value is listed");
         assert_eq!(odd[index].1, "7 minutes");
         assert_eq!((odd[index - 1].0, odd[index + 1].0), (300, 600), "(420 s): expected sorted");
 
-        let percent = value_choices(PowerSettingKind::Percent, 7, true);
+        let percent = value_choices(PowerSettingKind::Percent, 7, &ChoiceLimits::open(true));
         assert_eq!(percent.len(), 22, "(percent): 0 to 100 in fives plus 7");
         assert_eq!(percent[2], (7, "7%".to_owned()));
     }
@@ -491,7 +534,7 @@ mod tests {
     #[test]
     fn energy_saver_reads_never_and_always_at_the_ends() {
         let saver = power_setting("energy-saver-at").unwrap();
-        let choices = value_choices(saver.kind, 30, true);
+        let choices = value_choices(saver.kind, 30, &ChoiceLimits::open(true));
         let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
         let ends = (labels.first().copied(), labels.get(6).copied(), labels.last().copied());
         assert_eq!(
@@ -500,16 +543,71 @@ mod tests {
             "(energy saver): expected Never, percentages, Always | received: {labels:?}"
         );
         let battery = power_setting("low-battery-level").unwrap();
-        let low = value_choices(battery.kind, 10, true);
+        let low = value_choices(battery.kind, 10, &ChoiceLimits::open(true));
         assert_eq!(low[0].1, "0%", "(low battery level): expected plain percentages");
+    }
+
+    /// The low battery warning must come before the critical battery action.
+    #[test]
+    fn the_low_and_critical_battery_levels_cannot_cross() {
+        let mut power = laptop();
+        power.plans[0]
+            .values
+            .extend(values(&[("low-battery-level", 10, 10), ("critical-battery-level", 5, 5)]));
+        let plan = &power.plans[0];
+        let offered = |key: &str, current: u32| -> (u32, u32) {
+            let spec = power_setting(key).unwrap();
+            let choices = value_choices(spec.kind, current, &ChoiceLimits::of(&power, plan, key));
+            (choices[0].0, choices[choices.len() - 1].0)
+        };
+        assert_eq!(
+            offered("low-battery-level", 10),
+            (5, 100),
+            "(low level, critical at 5): expected 5% to 100%"
+        );
+        assert_eq!(
+            offered("critical-battery-level", 5),
+            (0, 10),
+            "(critical level, low at 10): expected 0% to 10%"
+        );
+        assert_eq!(ChoiceLimits::of(&power, plan, "energy-saver-at"), ChoiceLimits::open(false));
+    }
+
+    /// Levels Windows already holds the wrong way round stay visible, so
+    /// that the list shows them and they can be fixed.
+    #[test]
+    fn a_level_outside_its_limits_is_still_shown() {
+        let low = power_setting("low-battery-level").unwrap();
+        let limits = ChoiceLimits { lowest: 20, ..ChoiceLimits::open(true) };
+        let choices = value_choices(low.kind, 10, &limits);
+        let received: Vec<u32> = choices.iter().map(|(value, _)| *value).take(2).collect();
+        assert_eq!(received, [10, 20], "(low 10, critical 20): expected 10 kept, then 20 up");
+    }
+
+    #[test]
+    fn a_pick_is_read_against_the_limited_list() {
+        let critical = power_setting("critical-battery-level").unwrap();
+        let limits = ChoiceLimits { highest: 10, ..ChoiceLimits::open(true) };
+        // 0%, 5%, 10%: index 2 is 10%, not the 10th entry of an open list.
+        let change = pick_value(BALANCED_PLAN, critical, true, 5, &limits, Some(2));
+        assert_eq!(
+            change,
+            Some(PowerChange::Value {
+                plan: BALANCED_PLAN.into(),
+                setting: "critical-battery-level".into(),
+                plugged_in: None,
+                battery: Some(10),
+            }),
+            "(critical pick 2 of 0..=10): expected 10%"
+        );
     }
 
     #[test]
     fn a_choice_windows_has_and_the_list_lacks_is_shown_by_number() {
         let lid = power_setting("lid-close").unwrap();
-        let usual = value_choices(lid.kind, 1, true);
+        let usual = value_choices(lid.kind, 1, &ChoiceLimits::open(true));
         assert_eq!(usual[1], (1, "Sleep".to_owned()));
-        let unknown = value_choices(lid.kind, 9, true);
+        let unknown = value_choices(lid.kind, 9, &ChoiceLimits::open(true));
         assert_eq!(unknown.last(), Some(&(9, "Value 9".to_owned())));
     }
 
@@ -519,22 +617,22 @@ mod tests {
         let hibernates = |choices: &[(u32, String)]| {
             choices.iter().any(|(value, _)| *value == HIBERNATE_ACTION.0)
         };
-        assert!(hibernates(&value_choices(lid.kind, 1, true)));
+        assert!(hibernates(&value_choices(lid.kind, 1, &ChoiceLimits::open(true))));
         assert!(
-            !hibernates(&value_choices(lid.kind, 1, false)),
+            !hibernates(&value_choices(lid.kind, 1, &ChoiceLimits::open(false))),
             "(hibernation off, lid sleeps): expected no Hibernate"
         );
         assert!(
-            hibernates(&value_choices(lid.kind, HIBERNATE_ACTION.0, false)),
+            hibernates(&value_choices(lid.kind, HIBERNATE_ACTION.0, &ChoiceLimits::open(false))),
             "(hibernation off, lid hibernates): expected the plan's value still shown"
         );
         // Other lists that use the same number keep it.
         let pci = power_setting("pcie-link-state").unwrap();
-        assert_eq!(value_choices(pci.kind, 0, false).len(), 3);
+        assert_eq!(value_choices(pci.kind, 0, &ChoiceLimits::open(false)).len(), 3);
 
         // A pick is read against the list it was drawn with.
-        let shut_down = choice_index(&value_choices(lid.kind, 1, false), 3);
-        let change = pick_value(BALANCED_PLAN, lid, true, 1, false, shut_down);
+        let shut_down = choice_index(&value_choices(lid.kind, 1, &ChoiceLimits::open(false)), 3);
+        let change = pick_value(BALANCED_PLAN, lid, true, 1, &ChoiceLimits::open(false), shut_down);
         assert!(
             matches!(change, Some(PowerChange::Value { battery: Some(3), .. })),
             "(pick Shut down without Hibernate listed): expected value 3 | received: {change:?}"
@@ -700,10 +798,10 @@ mod tests {
     #[test]
     fn a_picked_value_changes_only_its_power_source() {
         let screen = power_setting("display-off").unwrap();
-        let choices = value_choices(screen.kind, 600, true);
+        let choices = value_choices(screen.kind, 600, &ChoiceLimits::open(true));
         let five = choice_index(&choices, 300);
         assert_eq!(
-            pick_value(BALANCED_PLAN, screen, true, 600, true, five),
+            pick_value(BALANCED_PLAN, screen, true, 600, &ChoiceLimits::open(true), five),
             Some(PowerChange::Value {
                 plan: BALANCED_PLAN.into(),
                 setting: "display-off".into(),
@@ -712,8 +810,13 @@ mod tests {
             })
         );
         let same = choice_index(&choices, 600);
-        assert_eq!(pick_value(BALANCED_PLAN, screen, false, 600, true, same), None, "echo");
-        let past = pick_value(BALANCED_PLAN, screen, false, 600, true, Some(99));
+        assert_eq!(
+            pick_value(BALANCED_PLAN, screen, false, 600, &ChoiceLimits::open(true), same),
+            None,
+            "echo"
+        );
+        let past =
+            pick_value(BALANCED_PLAN, screen, false, 600, &ChoiceLimits::open(true), Some(99));
         assert_eq!(past, None, "past the end");
     }
 
