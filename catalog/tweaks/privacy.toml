@@ -102,6 +102,44 @@ source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-wi
 registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\DataCollection', name = "DisableOneSettingsDownloads", data = { dword = 1 } }
 
 [[tweak]]
+id = "privacy.customer-experience-improvement-program"
+title = "Opt out of the customer experience improvement program"
+summary = "Every user on this PC is opted out of the Windows Customer Experience Improvement Program (CEIP)."
+detail = '''Policy: Computer Configuration > Administrative Templates > System > Internet Communication Management > Internet Communication settings > Turn off Windows Customer Experience Improvement Program (CEIPEnable). Sets HKLM\Software\Policies\Microsoft\SQMClient\Windows\CEIPEnable (REG_DWORD) to 0, the value the policy writes when enabled. Microsoft states that with the policy enabled all users are opted out of the program. Microsoft also states that Application Telemetry is off, and that the Inventory Collector policy has no effect, while CEIP is turned off.'''
+level = "advanced"
+category = "privacy"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-icm#ceipenable"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\SQMClient\Windows', name = "CEIPEnable", data = { dword = 0 } }
+
+[[tweak]]
+id = "privacy.application-telemetry"
+title = "Turn off application telemetry"
+summary = "Windows stops collecting data on how apps use its features."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Application Compatibility > Turn off Application Telemetry (AITEnable). Sets HKLM\Software\Policies\Microsoft\Windows\AppCompat\AITEnable (REG_DWORD) to 0, the value the policy writes when enabled. Microsoft states that the policy controls the Application Telemetry engine, that enabling it stops the collection of usage data, and that it takes effect for newly launched applications, so a restart makes sure collection has stopped for all of them.'''
+level = "advanced"
+category = "privacy"
+reboot = "restart"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-appcompat#appcompatturnoffapplicationimpacttelemetry"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppCompat', name = "AITEnable", data = { dword = 0 } }
+
+[[tweak]]
+id = "privacy.inventory-collector"
+title = "Turn off the inventory collector"
+summary = "Windows stops taking an inventory of the apps, files, devices and drivers on this PC and sending it to Microsoft."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Application Compatibility > Turn off Inventory Collector (DisableInventory). Sets HKLM\Software\Policies\Microsoft\Windows\AppCompat\DisableInventory (REG_DWORD) to 1, the value the policy writes when enabled. Microsoft states that with the policy enabled the Inventory Collector is turned off, no data is sent to Microsoft, and collection of installation data through the Program Compatibility Assistant is also turned off.'''
+level = "advanced"
+category = "privacy"
+side-effects = "The Program Compatibility Assistant no longer collects installation data."
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-appcompat#appcompatturnoffprograminventory"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\AppCompat', name = "DisableInventory", data = { dword = 1 } }
+
+[[tweak]]
 id = "privacy.activity-history"
 title = "Turn off activity history"
 summary = "Windows stops recording your activity history on this PC and stops sending it to Microsoft."
