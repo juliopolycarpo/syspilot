@@ -223,6 +223,45 @@ pub fn column(index: i32) -> Border {
     Border::new().grid_column(index).vertical_alignment(VerticalAlignment::Center)
 }
 
+/// A row: `text` on the left, taking what its control leaves, and `control`
+/// on the right. For a control that is small enough to stay beside its text
+/// in a narrow window too, such as a switch or a button.
+pub fn beside(text: impl Into<View>, control: impl Into<View>) -> View {
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(GAP_LARGE)
+        .children((text.into(), column(1).content(control)))
+}
+
+/// Like [`beside`], but for a control that needs much of the row (a list, a
+/// slider, a box): in a `narrow` window it goes under the text. Beside it,
+/// the text would get a few letters of width and wrap on every other one.
+///
+/// Both layouts are a [`Grid`], so that the row is updated in place, and not
+/// built again with its controls, when the window crosses the breakpoint.
+pub fn beside_or_below(narrow: bool, text: impl Into<View>, control: impl Into<View>) -> View {
+    if !narrow {
+        return beside(text, control);
+    }
+    Grid::new().rows([GridLength::Auto, GridLength::Auto]).row_spacing(GAP_SMALL).children((
+        text.into(),
+        Border::new().grid_row(1).horizontal_alignment(HorizontalAlignment::Left).content(control),
+    ))
+}
+
+/// A title with the badges that say where it stands, in a line. In a
+/// `narrow` window the badges go under the title instead: in a line, a long
+/// title does not wrap but runs on until the edge of its row cuts it off,
+/// and the badges with it.
+pub fn title_line(narrow: bool, parts: Vec<KeyedView>) -> View {
+    let (orientation, spacing) = if narrow {
+        (Orientation::Vertical, GAP_TIGHT)
+    } else {
+        (Orientation::Horizontal, GAP_SMALL)
+    };
+    StackPanel::new().orientation(orientation).spacing(spacing).keyed_children(parts)
+}
+
 /// A short state label.
 pub fn badge(badge: &Badge, palette: Palette) -> View {
     let text = TextBlock::new()
@@ -648,6 +687,89 @@ mod tests {
             // Without a wash a badge needs a line around it to read as one.
             assert_eq!(palette.outline(), (1.0, text));
         }
+    }
+
+    /// A title and a control, as a page would hand them to a row.
+    fn row_parts() -> (View, View) {
+        (TextBlock::new().text("Title").into(), TextBlock::new().text("Control").into())
+    }
+
+    #[test]
+    fn a_row_has_its_text_on_the_left_and_its_control_on_the_right() {
+        let (text, control) = row_parts();
+        // The grid every row of the app was written out as before the helper.
+        let expected = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(GAP_LARGE)
+            .children((text.clone(), column(1).content(control.clone())));
+        assert_eq!(beside(text, control), expected, "(row): expected text | control");
+    }
+
+    #[test]
+    fn a_wide_window_keeps_a_wide_control_beside_its_text() {
+        let (text, control) = row_parts();
+        assert_eq!(
+            beside_or_below(false, text.clone(), control.clone()),
+            beside(text, control),
+            "(wide window): expected the control beside its text"
+        );
+    }
+
+    #[test]
+    fn a_narrow_window_puts_a_wide_control_under_its_text() {
+        let (text, control) = row_parts();
+        let narrow = beside_or_below(true, text.clone(), control.clone());
+        assert_ne!(
+            narrow,
+            beside(text.clone(), control.clone()),
+            "(narrow window): expected the control to leave the column beside the text"
+        );
+        let expected = Grid::new()
+            .rows([GridLength::Auto, GridLength::Auto])
+            .row_spacing(GAP_SMALL)
+            .children((
+                text,
+                Border::new()
+                    .grid_row(1)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .content(control),
+            ));
+        assert_eq!(narrow, expected, "(narrow window): expected text over control");
+    }
+
+    /// A title and one badge, as a row would build its title line.
+    fn title_parts() -> Vec<KeyedView> {
+        vec![
+            KeyedView::new("title", TextBlock::new().text("Block apps from running")),
+            KeyedView::new("badge", TextBlock::new().text("Applied")),
+        ]
+    }
+
+    #[test]
+    fn a_title_line_has_the_badges_after_the_title_in_a_wide_window() {
+        // The line every row had before the narrow window got its own.
+        let expected = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(GAP_SMALL)
+            .keyed_children(title_parts());
+        assert_eq!(
+            title_line(false, title_parts()),
+            expected,
+            "(wide window): expected title and badges side by side"
+        );
+    }
+
+    #[test]
+    fn a_title_line_stacks_the_badges_under_the_title_in_a_narrow_window() {
+        let expected = StackPanel::new()
+            .orientation(Orientation::Vertical)
+            .spacing(GAP_TIGHT)
+            .keyed_children(title_parts());
+        assert_eq!(
+            title_line(true, title_parts()),
+            expected,
+            "(narrow window): expected the badges under the title, which then wraps"
+        );
     }
 
     #[test]

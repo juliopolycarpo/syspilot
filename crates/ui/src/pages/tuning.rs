@@ -11,7 +11,7 @@ use windows_reactor::*;
 use crate::app::{App, Message};
 use crate::model::{self, Badge, Tone, TuningStateRow};
 use crate::pages::tweaks::switch;
-use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
+use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
 /// Where the tuning documentation lives.
 const DOCS_LINK: &str = "https://github.com/juliopolycarpo/syspilot/blob/main/docs/tuning.md";
@@ -60,6 +60,41 @@ fn value_input(
     )
 }
 
+/// The width of a limit's slider: fixed beside the text. Under it, in a
+/// narrow window, the slider takes what the box and the unit leave, where a
+/// fixed width may be more than the row has.
+fn limit_slider_width(narrow: bool) -> Option<f64> {
+    (!narrow).then_some(LIMIT_SLIDER)
+}
+
+/// A limit's text, its `input` (slider and box) and its `unit`: in a row
+/// with the text on the left, or, in a `narrow` window, with the text over
+/// the input and the unit.
+fn limit_row(
+    narrow: bool,
+    text: impl Into<View>,
+    input: impl Into<View>,
+    unit: impl Into<View>,
+) -> View {
+    if narrow {
+        return StackPanel::new().spacing(GAP_SMALL).children((
+            text.into(),
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(GAP_SMALL)
+                .children((input.into(), widgets::column(1).content(unit))),
+        ));
+    }
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
+        .column_spacing(GAP_SMALL)
+        .children((
+            text.into(),
+            widgets::column(1).content(input),
+            widgets::column(2).content(unit),
+        ))
+}
+
 /// A control that stands alone: what it is on the left, its slider and box on the right.
 fn limit(
     app: &App,
@@ -70,26 +105,21 @@ fn limit(
     let shown = model::tuning_shown_value(control, app.tuning_drafts.get(&device.key));
     let name = model::tuning_control_name(control.kind);
     let unit = control.unit.suffix();
-    Grid::new()
-        .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
-        .column_spacing(GAP_SMALL)
-        .children((
-            StackPanel::new().spacing(GAP_TIGHT).children((
-                widgets::body(name),
-                widgets::caption(model::tuning_control_detail(control.kind)),
-                widgets::caption(model::tuning_control_hint(control, shown)),
-            )),
-            widgets::column(1).content(value_input(
-                app,
-                device,
-                control,
-                shown,
-                (Some(LIMIT_SLIDER), LIMIT_BOX),
-                (format!("{name} slider, {unit}"), format!("{name}, {unit}")),
-                context,
-            )),
-            widgets::column(2).content(widgets::dim(unit).min_width(44.0)),
-        ))
+    let text = StackPanel::new().spacing(GAP_TIGHT).children((
+        widgets::body(name),
+        widgets::caption(model::tuning_control_detail(control.kind)),
+        widgets::caption(model::tuning_control_hint(control, shown)),
+    ));
+    let input = value_input(
+        app,
+        device,
+        control,
+        shown,
+        (limit_slider_width(app.narrow()), LIMIT_BOX),
+        (format!("{name} slider, {unit}"), format!("{name}, {unit}")),
+        context,
+    );
+    limit_row(app.narrow(), text, input, widgets::dim(unit).min_width(44.0))
 }
 
 /// One cell of a state table: the slider and box, and under it, what differs.
@@ -118,6 +148,22 @@ fn cell(
     holder.keyed_children(parts)
 }
 
+/// The columns of a state table: the state's number, then a column for the
+/// clocks and one for the voltages, or one column wide enough for a slider
+/// when the table has only one of them. In a `narrow` window that column
+/// takes what the row has: a fixed width would cut its box off.
+fn state_table_columns(narrow: bool, has_clocks: bool, has_voltages: bool) -> Vec<GridLength> {
+    let mut columns = vec![GridLength::Pixel(STATE_COLUMN)];
+    if has_clocks && has_voltages {
+        columns.extend([GridLength::Star(1.0), GridLength::Star(1.0)]);
+    } else if narrow {
+        columns.push(GridLength::Star(1.0));
+    } else {
+        columns.push(GridLength::Pixel(SINGLE_VALUE_COLUMN));
+    }
+    columns
+}
+
 /// A table of performance states: a clock and a voltage per state.
 fn state_table(
     app: &App,
@@ -131,14 +177,9 @@ fn state_table(
     let has_clocks = rows.iter().any(|row| row.clock.is_some());
     let has_voltages = rows.iter().any(|row| row.voltage.is_some());
     let columns = || {
-        let mut cols = vec![GridLength::Pixel(STATE_COLUMN)];
-        if has_clocks && has_voltages {
-            cols.push(GridLength::Star(1.0));
-            cols.push(GridLength::Star(1.0));
-        } else {
-            cols.push(GridLength::Pixel(SINGLE_VALUE_COLUMN));
-        }
-        Grid::new().columns(cols).column_spacing(GAP_MEDIUM)
+        Grid::new()
+            .columns(state_table_columns(app.narrow(), has_clocks, has_voltages))
+            .column_spacing(GAP_MEDIUM)
     };
     let voltage_column = if has_clocks { 2 } else { 1 };
     let mut header = vec![KeyedView::new("state", widgets::caption("State"))];
@@ -234,11 +275,7 @@ fn title(app: &App, device: &TuningDevice) -> View {
             widgets::badge(&Badge { text: "Unsaved", tone: Tone::Caution }, app.palette),
         ));
     }
-    let name_line = StackPanel::new()
-        .orientation(Orientation::Horizontal)
-        .spacing(GAP_SMALL)
-        .keyed_children(line);
-    let mut lines = vec![KeyedView::new("name", name_line)];
+    let mut lines = vec![KeyedView::new("name", widgets::title_line(app.narrow(), line))];
     // A device that is not there is named by its key already.
     if !device.interface.is_empty() {
         let through = format!("Set through the {} · {}", device.interface, device.key);
@@ -278,13 +315,7 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             context.callback(move |on| Message::TuningEnabled(key.clone(), on)),
         )
     };
-    parts.push(KeyedView::new(
-        "title",
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(GAP_LARGE)
-            .children((title(app, device), widgets::column(1).content(control))),
-    ));
+    parts.push(KeyedView::new("title", widgets::beside(title(app, device), control)));
     if let Some(note) = note(app, &device.state, context) {
         parts.push(KeyedView::new("note", note));
     }
@@ -388,5 +419,81 @@ mod tests {
         assert!(nothing.starts_with("No device in this PC"), "{nothing}");
         let unread = TuningStatus { devices: Vec::new(), problem: Some("no tuner".into()) };
         assert_eq!(nothing_to_tune(&unread), "The devices could not be looked at.");
+    }
+
+    #[test]
+    fn a_limits_slider_has_its_width_beside_the_text_and_takes_the_rest_under_it() {
+        assert_eq!(limit_slider_width(false), Some(LIMIT_SLIDER), "(wide window)");
+        assert_eq!(
+            limit_slider_width(true),
+            None,
+            "(narrow window): expected the slider to stretch"
+        );
+    }
+
+    /// The three parts of a limit, as the page builds them.
+    fn limit_parts() -> (View, View, View) {
+        (
+            TextBlock::new().text("Power limit").into(),
+            TextBlock::new().text("slider and box").into(),
+            TextBlock::new().text("%").into(),
+        )
+    }
+
+    #[test]
+    fn a_limit_is_a_row_of_three_columns_in_a_wide_window() {
+        let (text, input, unit) = limit_parts();
+        let row = limit_row(false, text.clone(), input.clone(), unit.clone());
+        // The layout the page had before the narrow one existed.
+        let expected = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
+            .column_spacing(GAP_SMALL)
+            .children((text, widgets::column(1).content(input), widgets::column(2).content(unit)));
+        assert_eq!(row, expected, "(wide limit): expected text, input and unit in three columns");
+    }
+
+    #[test]
+    fn a_limit_puts_its_input_under_its_text_in_a_narrow_window() {
+        let (text, input, unit) = limit_parts();
+        let narrow = limit_row(true, text.clone(), input.clone(), unit.clone());
+        let wide = limit_row(false, text.clone(), input.clone(), unit.clone());
+        assert_ne!(narrow, wide, "(narrow limit): expected a layout other than the wide one");
+        let expected = StackPanel::new().spacing(GAP_SMALL).children((
+            text,
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(GAP_SMALL)
+                .children((input, widgets::column(1).content(unit))),
+        ));
+        assert_eq!(narrow, expected, "(narrow limit): expected the text over input and unit");
+    }
+
+    #[test]
+    fn a_table_with_one_kind_of_value_gives_its_column_the_row_in_a_narrow_window() {
+        let state = GridLength::Pixel(STATE_COLUMN);
+        for (narrow, expected) in
+            [(false, GridLength::Pixel(SINGLE_VALUE_COLUMN)), (true, GridLength::Star(1.0))]
+        {
+            for (clocks, voltages) in [(true, false), (false, true)] {
+                let columns = state_table_columns(narrow, clocks, voltages);
+                assert_eq!(
+                    columns,
+                    [state, expected],
+                    "(narrow {narrow}, clocks {clocks}, voltages {voltages}): expected the state column and one value column"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_with_clocks_and_voltages_shares_the_row_between_them_at_any_width() {
+        for narrow in [false, true] {
+            let columns = state_table_columns(narrow, true, true);
+            assert_eq!(
+                columns,
+                [GridLength::Pixel(STATE_COLUMN), GridLength::Star(1.0), GridLength::Star(1.0)],
+                "(narrow {narrow}): expected the state column and two shared ones"
+            );
+        }
     }
 }

@@ -78,6 +78,24 @@ pub enum ViewLevel {
 /// and in Settings, and the button of the question that comes before it.
 pub const SHOW_ADVANCED: &str = "Show advanced settings";
 
+/// Client width of the window, in device-independent pixels, under which the
+/// rows that put a list or a slider beside their title put it under the title
+/// instead.
+///
+/// A row gets less than the window: the page and the card take 106 px for
+/// their padding, and the navigation pane 48 px from 641 px up, or 320 px
+/// from 1008 px up. The widest row, a Power setting with a list per power
+/// source, needs 436 px for the lists and the space around them, and about
+/// 160 px for its title; with the narrow pane that is a window of 750 px.
+/// Measured at 720 px the title gets 130 px and wraps on every second word;
+/// at 1008 px, where the wide pane comes in, 146 px.
+pub const NARROW_BELOW: f64 = 760.0;
+
+/// Whether a window `width` wide gets the narrow layout of rows.
+pub fn is_narrow(width: f64) -> bool {
+    width < NARROW_BELOW
+}
+
 /// Colour meaning of a badge or figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -1491,6 +1509,27 @@ mod tests {
     use super::*;
     use syspilot_proto::message::{ActionStatus, FanStatus};
     use syspilot_proto::sensor::DeviceInfo;
+
+    #[test]
+    fn a_window_is_narrow_below_the_breakpoint_and_wide_from_it() {
+        for (width, narrow) in [
+            (320.0, true),
+            (500.0, true),
+            (640.0, true),
+            (NARROW_BELOW - 0.5, true),
+            (NARROW_BELOW, false),
+            (1008.0, false),
+            (1180.0, false),
+            (2560.0, false),
+        ] {
+            let received = if is_narrow(width) { "narrow" } else { "wide" };
+            let expected = if narrow { "narrow" } else { "wide" };
+            assert_eq!(
+                received, expected,
+                "(width {width}): expected {expected} | received: {received}"
+            );
+        }
+    }
 
     const CATALOG: &str = r#"
 [[tweak]]

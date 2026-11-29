@@ -5,7 +5,7 @@ use windows_reactor::*;
 
 use crate::app::{App, Message};
 use crate::model::{self, Tone, TweakRow, ViewLevel};
-use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
+use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
 /// A switch with fixed English labels (the control's own follow the
 /// Windows display language, which would mix languages).
@@ -30,13 +30,7 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
         title_line.push(KeyedView::new("badge", widgets::badge(badge, app.palette)));
     }
     let mut text: Vec<KeyedView> = vec![
-        KeyedView::new(
-            "title-line",
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(GAP_SMALL)
-                .keyed_children(title_line),
-        ),
+        KeyedView::new("title-line", widgets::title_line(app.narrow(), title_line)),
         KeyedView::new("summary", widgets::dim(&row.summary)),
     ];
     if let Some(note) = &row.note {
@@ -63,13 +57,11 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
             context.callback(move |on| Message::Toggle(id.clone(), on)),
         )
     };
-    Grid::new()
-        .columns([GridLength::Star(1.0), GridLength::Auto])
-        .column_spacing(GAP_LARGE)
+    Border::new()
         .opacity(if row.available || row.audit { 1.0 } else { widgets::UNAVAILABLE })
-        .children((
+        .content(widgets::beside(
             StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
-            widgets::column(1).content(control),
+            control,
         ))
 }
 

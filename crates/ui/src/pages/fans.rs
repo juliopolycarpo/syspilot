@@ -108,10 +108,13 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
     let mut text: Vec<KeyedView> = vec![
         KeyedView::new(
             "title",
-            StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
-                widgets::strong(&channel.label),
-                widgets::badge(&state.badge, app.palette),
-            )),
+            widgets::title_line(
+                app.narrow(),
+                vec![
+                    KeyedView::new("label", widgets::strong(&channel.label)),
+                    KeyedView::new("badge", widgets::badge(&state.badge, app.palette)),
+                ],
+            ),
         ),
         KeyedView::new("keys", widgets::caption(inputs)),
         KeyedView::new(
@@ -134,16 +137,15 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
         text.push(KeyedView::new("limits", widgets::caption(limits)));
     }
 
-    widgets::card().content(
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(widgets::GAP_LARGE)
-            .automation_name(channel.label.clone())
-            .children((
-                StackPanel::new().spacing(GAP_SMALL).keyed_children(text),
-                widgets::column(1).content(curve(app, channel, readings.temperature)),
-            )),
-    )
+    // The chart is as wide as most of a narrow window, so there it goes under
+    // the text.
+    widgets::card().content(Border::new().automation_name(channel.label.clone()).content(
+        widgets::beside_or_below(
+            app.narrow(),
+            StackPanel::new().spacing(GAP_SMALL).keyed_children(text),
+            curve(app, channel, readings.temperature),
+        ),
+    ))
 }
 
 /// The explanation of why nothing is controlled, with the way out where
