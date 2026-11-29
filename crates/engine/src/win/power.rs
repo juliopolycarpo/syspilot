@@ -7,8 +7,8 @@ use syspilot_proto::action::parse_guid;
 use syspilot_proto::power::PowerHardware;
 use syspilot_proto::win::{OwnedHandle, wide};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_NOT_ALL_ASSIGNED, GetLastError, LUID,
-    LocalFree,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_NOT_ALL_ASSIGNED,
+    GetLastError, LUID, LocalFree,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_CREATE_PAGEFILE_NAME,
@@ -265,7 +265,9 @@ fn enable_privilege(name: windows_sys::core::PCWSTR, what: &str) -> Result<(), O
     // SAFETY: trivially safe; reads thread-local state.
     let code = unsafe { GetLastError() };
     if adjusted == 0 || code == ERROR_NOT_ALL_ASSIGNED {
-        return Err(os_error(context(), if adjusted == 0 { code } else { 5 }));
+        // A privilege the token lacks is a refusal like any other.
+        let code = if adjusted == 0 { code } else { ERROR_ACCESS_DENIED };
+        return Err(os_error(context(), code));
     }
     Ok(())
 }
