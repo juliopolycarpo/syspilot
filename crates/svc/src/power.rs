@@ -687,6 +687,22 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_plan_wins_over_one_picked_elsewhere_at_start() {
+        let (options, mut keeper) = laptop();
+        let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
+        // Picked in Windows, then a restart. Not kept, the pick would stay
+        // (see `nothing_is_put_back_unless_it_is_kept`).
+        options.activate_externally(SAVER);
+        let mut keeper = PowerKeeper::new(Box::new(options.clone()));
+        assert!(keeper.trigger(PowerTrigger::Boot, &config, Instant::now()));
+        assert_eq!(
+            keeper.status().active_plan,
+            BALANCED_PLAN,
+            "(kept, started plugged in with another plan picked): expected the kept plan"
+        );
+    }
+
+    #[test]
     fn a_wake_puts_held_back_settings_back_again() {
         let (options, mut keeper) = laptop();
         let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
