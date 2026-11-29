@@ -189,7 +189,9 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_ENERGY_SAVER,
         setting: "e69653ca-cf7f-4f05-aa73-cb833fa90ad4",
         title: "Turn energy saver on at",
-        detail: None,
+        detail: Some(
+            "From this charge down, Windows dims the screen and limits background activity.",
+        ),
         kind: PowerSettingKind::SaverThreshold,
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
@@ -200,7 +202,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BATTERY,
         setting: "8183ba9a-e910-48da-8769-14ae6dc1170a",
         title: "Low battery level",
-        detail: None,
+        detail: Some("Windows warns that the battery is running low at this charge."),
         kind: PowerSettingKind::Percent,
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
@@ -211,7 +213,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BATTERY,
         setting: "9a66d8d7-4ff7-4ef9-b5a2-5a326ca2a469",
         title: "Critical battery level",
-        detail: None,
+        detail: Some("At this charge, Windows does what \"At the critical battery level\" says."),
         kind: PowerSettingKind::Percent,
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
@@ -633,10 +635,15 @@ mod tests {
         }
     }
 
-    /// The advanced settings have technical names; each says what it does.
+    /// The advanced settings have technical names, and a battery level alone
+    /// doesn't say what happens at it; each of these says what it does.
     #[test]
-    fn every_advanced_setting_explains_itself_in_a_sentence() {
-        for spec in POWER_SETTINGS.iter().filter(|spec| spec.section == PowerSection::Advanced) {
+    fn every_advanced_setting_and_battery_level_explains_itself_in_a_sentence() {
+        let needs_detail = |spec: &&PowerSettingSpec| {
+            spec.section == PowerSection::Advanced
+                || matches!(spec.kind, PowerSettingKind::Percent | PowerSettingKind::SaverThreshold)
+        };
+        for spec in POWER_SETTINGS.iter().filter(needs_detail) {
             let detail = spec.detail.unwrap_or_else(|| {
                 panic!("({}): expected a detail sentence | received: None", spec.key)
             });
