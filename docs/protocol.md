@@ -81,12 +81,23 @@ The profile and the history are privileged to read, not only to write: custom
 actions can contain command lines, and the history shows what changed on the
 machine.
 
-A history line's `id` is the tweak or custom action it is about, or `power` for
-what the power settings did on their own: switching plans with the power
-source, putting settings back, holding them back. `power` is no entry and no
-entry can have it: catalog IDs have a dot (`power.something` is a tweak of the
-Power category) and custom action IDs start with `custom.`. A client that
-doesn't know an ID, such as an entry removed since, shows it as it is.
+A history line's `id` is the tweak or custom action it is about, or one of two
+reserved forms for what a part of the service did on its own:
+
+- `power` for the power settings: switching plans with the power source,
+  putting settings back, holding them back.
+- `tuning:<device key>` for the tuning of one device (`tuning:gpu.amd-699f.bus-3`,
+  keys as in `TuningDevice.key`): setting values again after a restart, a
+  wake, a sign-in or a change by something else, holding them back, and a
+  failure to set them.
+
+Neither is an entry, and no entry can have either. Catalog IDs are lowercase
+letters, digits and hyphens in words joined by dots, and have at least one dot
+(`power.something` is a tweak of the Power category), so `power` and anything
+with a colon are refused; custom action IDs start with `custom.`. The tuning
+form uses a colon because `tuning.something` would be a valid catalog ID the day
+a category has that name. A client that doesn't know an ID, such as an entry
+removed since, shows it as it is.
 
 ### Events
 
