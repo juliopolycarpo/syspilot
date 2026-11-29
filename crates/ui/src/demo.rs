@@ -288,18 +288,28 @@ fn scripted_states() -> Vec<EntryStatus> {
     ]
 }
 
+/// A current value for a tweak the demo has no script for, in the form the
+/// engine reports for its kind of action.
+fn unscripted_current(actions: &[Action]) -> &'static str {
+    match actions.first() {
+        Some(Action::Power(_)) => "AC 5, DC 5",
+        Some(Action::Service(_)) => "manual",
+        _ => "dword:1",
+    }
+}
+
 fn states_for(catalog: &Catalog) -> Vec<EntryStatus> {
     let scripted = scripted_states();
-    let mut states: Vec<EntryStatus> =
-        catalog
-            .tweaks
-            .iter()
-            .map(|tweak| {
-                scripted.iter().find(|status| status.id == tweak.id).cloned().unwrap_or_else(|| {
-                    entry(&tweak.id, false, ActionState::Different, "dword:1", 0)
-                })
+    let mut states: Vec<EntryStatus> = catalog
+        .tweaks
+        .iter()
+        .map(|tweak| {
+            scripted.iter().find(|status| status.id == tweak.id).cloned().unwrap_or_else(|| {
+                let current = unscripted_current(&tweak.actions);
+                entry(&tweak.id, false, ActionState::Different, current, 0)
             })
-            .collect();
+        })
+        .collect();
     states.extend(scripted.into_iter().filter(|status| status.id.starts_with("custom.")));
     states
 }
@@ -1128,6 +1138,23 @@ mod tests {
                 status.id
             );
         }
+    }
+
+    /// A power tweak showing a registry value would teach a review the wrong
+    /// thing about what the page shows.
+    #[test]
+    fn an_unscripted_tweak_shows_a_value_of_its_own_kind() {
+        let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
+        let current = |id: &str| {
+            let entry = snapshot.states.iter().find(|status| status.id == id)?;
+            entry.actions.first().map(|action| action.current.clone())
+        };
+        let received = current("power.core-parking-ac");
+        assert_eq!(
+            received.as_deref(),
+            Some("AC 5, DC 5"),
+            "(power.core-parking-ac): expected AC and DC values | received: {received:?}"
+        );
     }
 
     #[test]
