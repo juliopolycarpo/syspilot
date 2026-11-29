@@ -66,7 +66,7 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\DataC
 [[tweak.action]]
 service = { service = "DiagTrack", start = "disabled" }
 
-# Power setting of the active plan. Give ac, dc or both.
+# Power setting, kept in every power plan. Give ac, dc or both.
 [[tweak.action]]
 power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4-e8a5-4a42-b16a-e040e769756e", ac = 0 }
 ```

@@ -471,7 +471,7 @@ fn power_tweaks(app: &App, context: &ViewContext<App>) -> Option<View> {
             .children((
                 widgets::heading("Tweaks"),
                 widgets::dim(
-                    "Each of these is kept on its own switch, whether or not \"Keep these settings\" is ticked.",
+                    "Each of these applies whatever plan is in use, and is kept on its own switch, whether or not \"Keep these settings\" is ticked.",
                 ),
                 StackPanel::new()
                     .spacing(GAP_SMALL)

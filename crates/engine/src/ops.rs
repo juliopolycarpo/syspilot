@@ -25,6 +25,10 @@ pub enum Target {
     Machine,
     /// The state of one logged-on user, by SID.
     User(String),
+    /// The state of one power plan, by GUID in the lower-case form Windows
+    /// prints. Power actions have one unit per plan, as per-user actions have
+    /// one per user.
+    Plan(String),
 }
 
 /// What [`detect`] found.
@@ -111,6 +115,16 @@ fn describe_power(values: PowerValues) -> String {
     format!("AC {}, DC {}", values.ac, values.dc)
 }
 
+/// The plan a power action works on: the plan of its target. Any other
+/// target is a unit that an older version stored before plans were targets;
+/// that worked on whichever plan was active, and so does it now.
+fn power_plan(os: &Os, target: &Target) -> Result<String, OsError> {
+    match target {
+        Target::Plan(plan) => Ok(plan.clone()),
+        Target::Machine | Target::User(_) => os.power.active_plan(),
+    }
+}
+
 fn judge(compliant: bool, current: String) -> Detection {
     if compliant { Detection::Compliant { current } } else { Detection::Different { current } }
 }
@@ -136,16 +150,21 @@ pub fn detect(os: &Os, action: &Action, target: &Target) -> Result<Detection, Os
             }),
             Some(start) => Ok(judge(start == service_start(action.start), start.to_string())),
         },
-        Action::Power(action) => match os.power.read(&action.subgroup, &action.setting)? {
-            None => Ok(Detection::NotApplicable {
-                reason: "the active power plan does not have this setting".into(),
-            }),
-            Some(values) => {
-                let compliant = action.ac.is_none_or(|ac| ac == values.ac)
-                    && action.dc.is_none_or(|dc| dc == values.dc);
-                Ok(judge(compliant, describe_power(values)))
+        Action::Power(action) => {
+            let plan = power_plan(os, target)?;
+            match os.power.read_value(&plan, &action.subgroup, &action.setting)? {
+                // An entry's state is the worst of its plans', so this
+                // reason is shown only when no plan has the setting.
+                None => {
+                    Ok(Detection::NotApplicable { reason: "no power plan has this setting".into() })
+                }
+                Some(values) => {
+                    let compliant = action.ac.is_none_or(|ac| ac == values.ac)
+                        && action.dc.is_none_or(|dc| dc == values.dc);
+                    Ok(judge(compliant, describe_power(values)))
+                }
             }
-        },
+        }
         Action::Command(action) => {
             let Some(check) = &action.check else { return Ok(Detection::Unverifiable) };
             let exit = os.launcher.run(&check.command, action.run_as, timeout_of(action))?;
@@ -171,14 +190,20 @@ pub fn capture(os: &Os, action: &Action, target: &Target) -> Result<Snapshot, Os
                 0,
             )),
         },
-        Action::Power(action) => match os.power.read(&action.subgroup, &action.setting)? {
-            Some(values) => Ok(Snapshot::Power(values)),
-            None => Err(OsError::new(
-                OsErrorKind::NotFound,
-                format!("read power setting {}/{}", action.subgroup, action.setting),
-                0,
-            )),
-        },
+        Action::Power(action) => {
+            let plan = power_plan(os, target)?;
+            match os.power.read_value(&plan, &action.subgroup, &action.setting)? {
+                Some(values) => Ok(Snapshot::Power(values)),
+                None => Err(OsError::new(
+                    OsErrorKind::NotFound,
+                    format!(
+                        "read power setting {}/{} of plan {plan}",
+                        action.subgroup, action.setting
+                    ),
+                    0,
+                )),
+            }
+        }
         Action::Command(_) => Ok(Snapshot::Command),
     }
 }
@@ -197,7 +222,7 @@ pub fn apply(os: &Os, action: &Action, target: &Target) -> Result<(), OsError> {
             os.services.set_start_type(service, service_start(*start))
         }
         Action::Power(PowerAction { subgroup, setting, ac, dc }) => {
-            os.power.write(subgroup, setting, *ac, *dc)
+            os.power.write_value(&power_plan(os, target)?, subgroup, setting, *ac, *dc)
         }
         Action::Command(action) => run_expecting_success(os, action, &action.apply),
     }
@@ -230,7 +255,8 @@ pub fn revert(
             // the user made to the other one in the meantime survives.
             let ac = action.ac.map(|_| values.ac);
             let dc = action.dc.map(|_| values.dc);
-            os.power.write(&action.subgroup, &action.setting, ac, dc)
+            let plan = power_plan(os, target)?;
+            os.power.write_value(&plan, &action.subgroup, &action.setting, ac, dc)
         }
         (Action::Command(action), Snapshot::Command) => match &action.undo {
             Some(undo) => run_expecting_success(os, action, undo),
@@ -335,6 +361,12 @@ pub fn is_per_user(action: &Action) -> bool {
     }
 }
 
+/// Whether the action has one unit per power plan, each with its own
+/// snapshot, instead of one for the machine.
+pub fn is_per_plan(action: &Action) -> bool {
+    matches!(action, Action::Power(_))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +378,8 @@ mod tests {
     const SUBGROUP: &str = "54533251-82be-4824-96c1-47b60b740d00";
     const SETTING: &str = "0cc5b647-c1df-4637-891a-dec35c318583";
     const SID: &str = "S-1-5-21-1000";
+    const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+    const SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
 
     fn registry_action(scope: Scope, data: RegData) -> Action {
         Action::Registry(RegistryAction { scope, key: KEY.into(), name: "Value".into(), data })
@@ -496,44 +530,108 @@ mod tests {
         assert!(matches!(detection, Detection::NotApplicable { .. }), "{detection:?}");
     }
 
+    fn power_action(ac: Option<u32>, dc: Option<u32>) -> Action {
+        Action::Power(PowerAction { subgroup: SUBGROUP.into(), setting: SETTING.into(), ac, dc })
+    }
+
+    /// Balanced (active) and Power saver, each holding the setting at the
+    /// given values.
+    fn two_plans(balanced: PowerValues, saver: PowerValues) -> FakeOs {
+        let fake = FakeOs::default();
+        fake.power.add_plan(BALANCED, "Balanced");
+        fake.power.add_plan(SAVER, "Power saver");
+        fake.power.define(BALANCED, SUBGROUP, SETTING, balanced);
+        fake.power.define(SAVER, SUBGROUP, SETTING, saver);
+        fake
+    }
+
     #[test]
     fn power_setting_restores_only_the_managed_source() {
-        let fake = FakeOs::default();
+        let fake = two_plans(PowerValues { ac: 5, dc: 5 }, PowerValues { ac: 5, dc: 5 });
         let os = fake.os();
-        fake.power.define(SUBGROUP, SETTING, PowerValues { ac: 5, dc: 5 });
-        let action = Action::Power(PowerAction {
-            subgroup: SUBGROUP.into(),
-            setting: SETTING.into(),
-            ac: Some(100),
-            dc: None,
-        });
+        let action = power_action(Some(100), None);
+        let target = Target::Plan(BALANCED.into());
 
-        let detection = detect(&os, &action, &Target::Machine).unwrap();
+        let detection = detect(&os, &action, &target).unwrap();
         assert_eq!(detection, Detection::Different { current: "AC 5, DC 5".into() });
-        let snapshot = capture(&os, &action, &Target::Machine).unwrap();
-        apply(&os, &action, &Target::Machine).unwrap();
-        assert!(matches!(
-            detect(&os, &action, &Target::Machine).unwrap(),
-            Detection::Compliant { .. }
-        ));
+        let snapshot = capture(&os, &action, &target).unwrap();
+        apply(&os, &action, &target).unwrap();
+        assert!(matches!(detect(&os, &action, &target).unwrap(), Detection::Compliant { .. }));
 
         // The user changes the unmanaged DC value while the tweak is on.
-        fake.power.define(SUBGROUP, SETTING, PowerValues { ac: 100, dc: 42 });
+        fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 100, dc: 42 });
+        revert(&os, &action, &target, &snapshot).unwrap();
+        assert_eq!(
+            fake.power.value(BALANCED, SUBGROUP, SETTING),
+            Some(PowerValues { ac: 5, dc: 42 }),
+            "(plan balanced): expected the managed AC value back and the user's DC value kept"
+        );
+    }
+
+    #[test]
+    fn a_power_action_works_on_the_plan_of_its_target() {
+        let fake = two_plans(PowerValues { ac: 5, dc: 5 }, PowerValues { ac: 30, dc: 30 });
+        let os = fake.os();
+        let action = power_action(Some(100), None);
+        let saver = Target::Plan(SAVER.into());
+        let ac_of = |plan: &str| fake.power.value(plan, SUBGROUP, SETTING).map(|values| values.ac);
+
+        let snapshot = capture(&os, &action, &saver).unwrap();
+        assert_eq!(
+            snapshot,
+            Snapshot::Power(PowerValues { ac: 30, dc: 30 }),
+            "(plan saver): expected its own values, not the active plan's"
+        );
+        apply(&os, &action, &saver).unwrap();
+        assert_eq!(ac_of(SAVER), Some(100), "(plan saver ac): expected the desired value");
+        assert_eq!(ac_of(BALANCED), Some(5), "(plan balanced ac): expected the active plan kept");
+        assert!(matches!(detect(&os, &action, &saver).unwrap(), Detection::Compliant { .. }));
+        let balanced = detect(&os, &action, &Target::Plan(BALANCED.into())).unwrap();
+        assert_eq!(balanced, Detection::Different { current: "AC 5, DC 5".into() });
+
+        revert(&os, &action, &saver, &snapshot).unwrap();
+        assert_eq!(ac_of(SAVER), Some(30), "(plan saver ac): expected original 30");
+        assert_eq!(ac_of(BALANCED), Some(5), "(plan balanced ac): expected original 5");
+    }
+
+    /// Units that an older version stored have no plan: they were written to
+    /// whichever plan was active, and still are.
+    #[test]
+    fn a_power_action_without_a_plan_target_works_on_the_active_plan() {
+        let fake = two_plans(PowerValues { ac: 5, dc: 5 }, PowerValues { ac: 30, dc: 30 });
+        fake.power.activate_externally(SAVER);
+        let os = fake.os();
+        let action = power_action(Some(100), None);
+
+        let snapshot = capture(&os, &action, &Target::Machine).unwrap();
+        assert_eq!(snapshot, Snapshot::Power(PowerValues { ac: 30, dc: 30 }));
+        apply(&os, &action, &Target::Machine).unwrap();
+        let ac_of = |plan: &str| fake.power.value(plan, SUBGROUP, SETTING).map(|values| values.ac);
+        assert_eq!(ac_of(SAVER), Some(100), "(active plan saver ac): expected the desired value");
+        assert_eq!(ac_of(BALANCED), Some(5), "(plan balanced ac): expected it untouched");
+
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
-        assert_eq!(os.power.read(SUBGROUP, SETTING).unwrap(), Some(PowerValues { ac: 5, dc: 42 }));
+        assert_eq!(ac_of(SAVER), Some(30), "(active plan saver ac): expected original 30");
     }
 
     #[test]
     fn power_setting_missing_from_the_plan_is_not_applicable() {
         let fake = FakeOs::default();
-        let action = Action::Power(PowerAction {
-            subgroup: SUBGROUP.into(),
-            setting: SETTING.into(),
-            ac: Some(1),
-            dc: Some(1),
-        });
-        let detection = detect(&fake.os(), &action, &Target::Machine).unwrap();
+        fake.power.add_plan(BALANCED, "Balanced");
+        let action = power_action(Some(1), Some(1));
+        let target = Target::Plan(BALANCED.into());
+        let detection = detect(&fake.os(), &action, &target).unwrap();
         assert!(matches!(detection, Detection::NotApplicable { .. }), "{detection:?}");
+        let error = capture(&fake.os(), &action, &target).unwrap_err();
+        assert_eq!(error.kind, OsErrorKind::NotFound, "{error}");
+    }
+
+    #[test]
+    fn only_power_actions_have_one_unit_per_plan() {
+        assert!(is_per_plan(&power_action(Some(1), None)));
+        assert!(!is_per_plan(&registry_action(Scope::Machine, RegData::Dword(1))));
+        assert!(!is_per_plan(&registry_action(Scope::User, RegData::Dword(1))));
+        assert!(!is_per_plan(&command_action(true, true)));
     }
 
     #[test]
@@ -600,13 +698,14 @@ mod tests {
             watch_for(&service, &Target::Machine).unwrap().key,
             r"SYSTEM\CurrentControlSet\Services\Spooler"
         );
-        let power = Action::Power(PowerAction {
-            subgroup: SUBGROUP.into(),
-            setting: SETTING.into(),
-            ac: Some(1),
-            dc: None,
-        });
-        assert!(watch_for(&power, &Target::Machine).unwrap().subtree);
+        // Every plan's values live under the same key: one watch covers them.
+        let power = power_action(Some(1), None);
+        let watch = watch_for(&power, &Target::Plan(SAVER.into())).unwrap();
+        assert_eq!(
+            watch,
+            WatchSpec { hive: Hive::Machine, key: POWER_SCHEMES_KEY.into(), subtree: true }
+        );
+        assert_eq!(Some(watch), watch_for(&power, &Target::Plan(BALANCED.into())));
         assert_eq!(watch_for(&command_action(true, true), &Target::Machine), None);
     }
 

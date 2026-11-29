@@ -17,7 +17,7 @@ use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
 
 use crate::catalog::{RENAMED, RETIRED_FAST_STARTUP_OFF};
-use crate::power::{self, PowerKeeper, PowerTrigger};
+use crate::power::{self, CreatedPlan, PowerKeeper, PowerTrigger};
 
 /// Name under which the profile is stored.
 pub const PROFILE_NAME: &str = "profile.toml";
@@ -73,8 +73,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// Loads the profile and the enforcer state from `store`. Nothing is
     /// applied until [`Core::boot`].
     ///
-    /// `console` allows [`Request::Shutdown`]. `power` reaches the power
-    /// plans, which the enforcer's [`Os`] does not.
+    /// `console` allows [`Request::Shutdown`]. `power` is the keeper's own
+    /// handle on the machine's power options, which `os` reaches too for the
+    /// enforcer's power actions.
     pub fn new(
         os: Os,
         power: Box<dyn PowerOptions>,
@@ -264,6 +265,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             Request::ChangePower(change) => match self.power.change(change, &self.profile.power) {
                 Ok(stored) => {
                     effects.power = true;
+                    if let Some(created) = self.power.take_created_plan() {
+                        self.adopt_plan_copy(&created, &mut effects);
+                    }
                     match stored {
                         Some(power) => {
                             let mut profile = self.profile.clone();
@@ -362,6 +366,13 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             );
         }
         self.commit(profile, effects)
+    }
+
+    /// Gives a plan just copied the power tweaks now, rather than at the
+    /// next start, with its source's originals.
+    fn adopt_plan_copy(&mut self, created: &CreatedPlan, effects: &mut Effects) {
+        self.enforcer.adopt_plan_copy(&created.source, &created.copy);
+        effects.states |= self.enforcer.reconcile();
     }
 
     fn set_profile(&mut self, mut profile: Profile, effects: &mut Effects) -> Response {
@@ -493,7 +504,7 @@ mod tests {
     use super::*;
     use syspilot_engine::fake::FakeOs;
     use syspilot_engine::fake::FakePowerOptions;
-    use syspilot_engine::os::{Hive, RegValue, reg_type};
+    use syspilot_engine::os::{Hive, PowerValues, RegValue, reg_type};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
     use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind};
@@ -511,6 +522,16 @@ category = "other"
 source = "https://learn.microsoft.com/windows/"
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "First", data = { dword = 1 } }
+
+[[tweak]]
+id = "power.scratch-ac"
+title = "Scratch power value"
+summary = "Sets a scratch power value while plugged in."
+level = "advanced"
+category = "power"
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+power = { subgroup = "54533251-82be-4824-96c1-47b60b740d00", setting = "893dee8e-2bef-41e0-89c6-b55d0929964c", ac = 100 }
 
 [[tweak]]
 id = "other.future"
@@ -543,12 +564,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         core: Core<MemoryStateStore>,
     }
 
-    /// Power options with the Balanced plan active and fast startup on.
-    fn balanced_only() -> FakePowerOptions {
-        let power = FakePowerOptions::default();
+    /// Gives `power` the Balanced plan, active, and fast startup on.
+    fn balanced_only(power: &FakePowerOptions) {
         power.add_plan(BALANCED_PLAN, "Balanced");
         power.set_switches_externally(true, true);
-        power
     }
 
     impl Fixture {
@@ -558,7 +577,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         fn with_store(store: MemoryStateStore, fake: FakeOs, console: bool) -> Self {
             let catalog = Catalog::parse(CATALOG).unwrap();
-            let power = balanced_only();
+            // The enforcer's `Os` and the keeper reach the same machine.
+            let power = fake.power.clone();
+            balanced_only(&power);
             let options = Box::new(power.clone());
             let mut core = Core::new(fake.os(), options, store.clone(), catalog, 26100, console);
             core.boot();
@@ -969,6 +990,37 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             core.power_status().fast_startup,
             Some(true),
             "(kept fast startup after a restart): expected it put back on"
+        );
+    }
+
+    /// A plan added on the Power page copies the tweaked values; it holds the
+    /// power tweaks at once and gets its source's originals back on revert.
+    #[test]
+    fn a_plan_added_on_the_power_page_takes_the_power_tweaks_with_their_originals() {
+        const SUBGROUP: &str = "54533251-82be-4824-96c1-47b60b740d00";
+        const SETTING: &str = "893dee8e-2bef-41e0-89c6-b55d0929964c";
+        let mut fixture = Fixture::new();
+        let original = PowerValues { ac: 5, dc: 5 };
+        fixture.power.define(BALANCED_PLAN, SUBGROUP, SETTING, original);
+        fixture.ok(set_tweak("power.scratch-ac", true));
+
+        let create = PowerChange::CreatePlan { from: BALANCED_PLAN.into(), name: "Quiet".into() };
+        fixture.ok(Request::ChangePower(create));
+        let listed = fixture.power.plans().unwrap_or_default();
+        let copy = &listed
+            .iter()
+            .find(|plan| plan.name == "Quiet")
+            .unwrap_or_else(|| panic!("(plan Quiet): expected it listed | received: {listed:?}"))
+            .guid;
+        let held = fixture.power.value(copy, SUBGROUP, SETTING).map(|values| values.ac);
+        assert_eq!(held, Some(100), "(copy {copy} ac): expected the tweak | received: {held:?}");
+
+        fixture.ok(set_tweak("power.scratch-ac", false));
+        let received = fixture.power.value(copy, SUBGROUP, SETTING);
+        assert_eq!(
+            received,
+            Some(original),
+            "(copy {copy}): expected Balanced's original {original:?} | received: {received:?}"
         );
     }
 

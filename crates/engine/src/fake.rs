@@ -10,8 +10,8 @@ use std::time::Duration;
 use syspilot_proto::action::{CommandLine, RunAs};
 
 use crate::os::{
-    Clock, Hive, Launcher, Os, OsError, OsErrorKind, Power, PowerOptions, PowerValues, RegValue,
-    Registry, ServiceStart, Services, Sessions,
+    Clock, Hive, Launcher, Os, OsError, OsErrorKind, PowerOptions, PowerValues, RegValue, Registry,
+    ServiceStart, Services, Sessions,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -231,46 +231,6 @@ impl Services for FakeServices {
                 Ok(())
             }
             None => Err(OsError::new(OsErrorKind::NotFound, context, 1060)),
-        }
-    }
-}
-
-/// An in-memory active power scheme.
-#[derive(Clone, Default)]
-pub struct FakePower(Arc<Mutex<BTreeMap<(String, String), PowerValues>>>);
-
-impl FakePower {
-    /// Defines a setting, or changes it from outside.
-    pub fn define(&self, subgroup: &str, setting: &str, values: PowerValues) {
-        lock(&self.0).insert((subgroup.to_ascii_lowercase(), setting.to_ascii_lowercase()), values);
-    }
-}
-
-impl Power for FakePower {
-    fn read(&self, subgroup: &str, setting: &str) -> Result<Option<PowerValues>, OsError> {
-        let id = (subgroup.to_ascii_lowercase(), setting.to_ascii_lowercase());
-        Ok(lock(&self.0).get(&id).copied())
-    }
-
-    fn write(
-        &self,
-        subgroup: &str,
-        setting: &str,
-        ac: Option<u32>,
-        dc: Option<u32>,
-    ) -> Result<(), OsError> {
-        let id = (subgroup.to_ascii_lowercase(), setting.to_ascii_lowercase());
-        match lock(&self.0).get_mut(&id) {
-            Some(values) => {
-                values.ac = ac.unwrap_or(values.ac);
-                values.dc = dc.unwrap_or(values.dc);
-                Ok(())
-            }
-            None => Err(OsError::new(
-                OsErrorKind::NotFound,
-                format!("write power setting {subgroup}/{setting}"),
-                2,
-            )),
         }
     }
 }
@@ -654,8 +614,8 @@ pub struct FakeOs {
     pub registry: FakeRegistry,
     /// The services.
     pub services: FakeServices,
-    /// The power scheme.
-    pub power: FakePower,
+    /// The power plans and settings.
+    pub power: FakePowerOptions,
     /// The command launcher.
     pub launcher: FakeLauncher,
     /// The logged-on users.
@@ -761,15 +721,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn power_write_leaves_unspecified_source_untouched() {
-        let power = FakePower::default();
-        power.define("sub", "set", PowerValues { ac: 1, dc: 2 });
-        power.write("SUB", "SET", Some(5), None).unwrap();
-        assert_eq!(power.read("sub", "set").unwrap(), Some(PowerValues { ac: 5, dc: 2 }));
-    }
-
     const PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+
+    #[test]
+    fn a_value_write_changes_only_the_named_plan_and_source() {
+        let options = FakePowerOptions::default();
+        let other = "a1841308-3541-4fab-bc81-f71556f20b4a";
+        options.add_plan(PLAN, "Balanced");
+        options.add_plan(other, "Power saver");
+        for plan in [PLAN, other] {
+            options.define(plan, "sub", "set", PowerValues { ac: 1, dc: 2 });
+        }
+        options.write_value(other, "sub", "set", Some(5), None).unwrap();
+        assert_eq!(options.value(other, "sub", "set"), Some(PowerValues { ac: 5, dc: 2 }));
+        assert_eq!(
+            options.value(PLAN, "sub", "set"),
+            Some(PowerValues { ac: 1, dc: 2 }),
+            "(active plan): expected its values untouched by a write to another plan"
+        );
+    }
 
     #[test]
     fn a_copied_plan_starts_with_the_values_of_its_original() {

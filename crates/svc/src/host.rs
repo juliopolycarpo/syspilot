@@ -813,7 +813,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let instance = Instance::named(&name).unwrap();
             let queue = EventQueue::new().unwrap();
             let fake = FakeOs::default();
-            let power = FakePowerOptions::default();
+            // The enforcer's `Os` and the keeper reach the same machine.
+            let power = fake.power.clone();
             power.add_plan(BALANCED_PLAN, "Balanced");
             power.add_plan(SAVER_PLAN, "Power saver");
             let hardware = FakeHardware::default();

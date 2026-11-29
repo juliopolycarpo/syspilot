@@ -5,22 +5,25 @@
 //! user's hive and under `HKLM\SOFTWARE\SysPilot-Test`, and remove what they
 //! create. Service and power tests never change a setting: services are only
 //! queried, the power test writes back the value it has just read, and the
-//! power plan test changes only a scratch plan it creates, never activates
-//! and deletes.
+//! power plan tests change only a scratch plan they create, never activate
+//! and delete.
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use syspilot_engine::enforcer::{Enforcer, EnforcerConfig, Entry, TriggerEvent};
+use syspilot_engine::ops::{self, Detection, Snapshot, Target};
 use syspilot_engine::os::{
-    Hive, Launcher, OsErrorKind, Power, PowerOptions, PowerValues, RegValue, Registry,
-    ServiceStart, Services, Sessions, reg_type,
+    Hive, Launcher, OsErrorKind, PowerOptions, PowerValues, RegValue, Registry, ServiceStart,
+    Services, Sessions, reg_type,
 };
 use syspilot_engine::store::MemoryStateStore;
 use syspilot_engine::win::{
-    WinLauncher, WinPower, WinPowerOptions, WinRegistry, WinServices, WinSessions, os,
-    process_user_sid,
+    WinLauncher, WinPowerOptions, WinRegistry, WinServices, WinSessions, os, process_user_sid,
 };
-use syspilot_proto::action::{Action, CommandLine, RegData, RegistryAction, RunAs, Scope};
+use syspilot_proto::action::{
+    Action, CommandLine, PowerAction, RegData, RegistryAction, RunAs, Scope,
+};
 use syspilot_proto::message::{ActionState, HistoryKind};
 
 const SCRATCH_ROOT: &str = r"Software\SysPilot-Test";
@@ -213,29 +216,46 @@ fn service_start_types_are_read_without_changing_anything() {
 
 #[test]
 fn power_setting_is_read_and_rewritten_with_its_own_value() {
-    let power = WinPower;
+    let _turn = one_plan_test_at_a_time();
+    let power = WinPowerOptions;
+    let active = power.active_plan().unwrap();
     let unknown = "11111111-2222-3333-4444-555555555555";
-    assert_eq!(power.read(PROCESSOR_SUBGROUP, unknown).unwrap(), None);
+    assert_eq!(power.read_value(&active, PROCESSOR_SUBGROUP, unknown).unwrap(), None);
 
     let values = power
-        .read(PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE)
+        .read_value(&active, PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE)
         .unwrap()
         .expect("every power plan has a minimum processor state");
     assert!(values.ac <= 100 && values.dc <= 100, "expected percentages | received: {values:?}");
 
-    // Writing the current value exercises the write path without changing
-    // the setting.
-    match power.write(PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE, Some(values.ac), Some(values.dc))
-    {
+    // Writing the current value exercises the write path, which also makes
+    // the active plan take it, without changing the setting.
+    match power.write_value(
+        &active,
+        PROCESSOR_SUBGROUP,
+        MINIMUM_PROCESSOR_STATE,
+        Some(values.ac),
+        Some(values.dc),
+    ) {
         Ok(()) => {
-            let after = power.read(PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE).unwrap();
-            assert_eq!(after, Some(values));
+            let after = power.read_value(&active, PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE);
+            assert_eq!(after.unwrap(), Some(values));
         }
         Err(error) if error.kind == OsErrorKind::AccessDenied => {
             eprintln!("skipped: writing power settings was refused ({error})");
         }
         Err(error) => panic!("expected success or access denied | received: {error}"),
     }
+}
+
+/// Reading the active plan and listing the plans failed intermittently while
+/// another test activated or copied a plan, so the tests that touch plans
+/// take turns.
+static PLAN_TESTS: Mutex<()> = Mutex::new(());
+
+fn one_plan_test_at_a_time() -> MutexGuard<'static, ()> {
+    // A test that panicked has already reported itself; the next one still runs.
+    PLAN_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A scratch power plan, copied from the active one and deleted on drop.
@@ -250,6 +270,7 @@ impl Drop for ScratchPlan {
 
 #[test]
 fn a_scratch_plan_is_created_renamed_written_and_deleted() {
+    let _turn = one_plan_test_at_a_time();
     let options = WinPowerOptions;
     let active = options.active_plan().unwrap();
     let name = format!("SysPilot-Test plan {}", std::process::id());
@@ -285,6 +306,45 @@ fn a_scratch_plan_is_created_renamed_written_and_deleted() {
     assert_eq!(listed(&plan.0), None, "(deleted plan): expected it gone from the list");
     let error = options.delete_plan(&active).unwrap_err();
     assert_ne!(error.kind, OsErrorKind::NotFound, "(active plan): expected a refusal | {error}");
+}
+
+#[test]
+fn a_power_action_on_a_plan_target_changes_that_plan_and_not_the_active_one() {
+    let _turn = one_plan_test_at_a_time();
+    let (options, system) = (WinPowerOptions, os());
+    let active = options.active_plan().unwrap();
+    let name = format!("SysPilot-Test action plan {}", std::process::id());
+    let plan = ScratchPlan(options.create_plan(&active, &name).unwrap());
+    let read =
+        |plan: &str| options.read_value(plan, PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE).unwrap();
+    let original = read(&plan.0).expect("a copied plan has a minimum processor state");
+    let active_before = read(&active);
+
+    // A battery value the scratch plan does not hold; AC is not managed.
+    let desired = if original.dc == 50 { 40 } else { 50 };
+    let action = Action::Power(PowerAction {
+        subgroup: PROCESSOR_SUBGROUP.into(),
+        setting: MINIMUM_PROCESSOR_STATE.into(),
+        ac: None,
+        dc: Some(desired),
+    });
+    let target = Target::Plan(plan.0.clone());
+
+    let detection = ops::detect(&system, &action, &target).unwrap();
+    assert!(matches!(detection, Detection::Different { .. }), "(scratch plan): {detection:?}");
+    let snapshot = ops::capture(&system, &action, &target).unwrap();
+    assert_eq!(snapshot, Snapshot::Power(original), "(scratch plan): expected its own values");
+    ops::apply(&system, &action, &target).unwrap();
+    assert_eq!(
+        read(&plan.0),
+        Some(PowerValues { ac: original.ac, dc: desired }),
+        "(scratch plan): expected the battery value applied"
+    );
+    assert_eq!(read(&active), active_before, "(active plan): expected it untouched");
+
+    ops::revert(&system, &action, &target, &snapshot).unwrap();
+    assert_eq!(read(&plan.0), Some(original), "(scratch plan): expected the original back");
+    assert_eq!(read(&active), active_before, "(active plan): expected it untouched");
 }
 
 #[test]

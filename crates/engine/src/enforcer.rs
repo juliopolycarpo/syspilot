@@ -110,8 +110,13 @@ pub enum TriggerEvent {
 struct AppliedUnit {
     entry: String,
     index: u32,
-    /// SID for per-user units, `None` for machine units.
+    /// SID for per-user units, `None` otherwise.
     user: Option<String>,
+    /// GUID of the power plan for per-plan units, `None` otherwise. Power
+    /// units stored before plans were targets have none: they read as
+    /// machine units, which [`Enforcer::reconcile`] reverts once.
+    #[serde(default)]
+    plan: Option<String>,
     /// The action exactly as applied. Revert uses this, not the current
     /// definition, so a catalog update cannot break a revert.
     action: Action,
@@ -127,7 +132,11 @@ struct AppliedUnit {
 
 impl AppliedUnit {
     fn target(&self) -> Target {
-        self.user.clone().map_or(Target::Machine, Target::User)
+        match (&self.user, &self.plan) {
+            (Some(sid), _) => Target::User(sid.clone()),
+            (None, Some(plan)) => Target::Plan(plan.clone()),
+            (None, None) => Target::Machine,
+        }
     }
 
     fn key(&self) -> UnitKey {
@@ -263,8 +272,9 @@ impl Enforcer {
     /// no longer wanted, applies what is missing. Returns whether anything
     /// changed.
     pub fn reconcile(&mut self) -> bool {
-        let mut changed = self.revert_unwanted();
-        changed |= self.apply_missing();
+        let mut changed = self.forget_deleted_plans();
+        changed |= self.revert_unwanted();
+        changed |= self.apply_missing(false);
         self.flush();
         changed
     }
@@ -272,7 +282,23 @@ impl Enforcer {
     /// Re-evaluates the units `event` concerns. Returns whether any state
     /// visible to clients changed.
     pub fn trigger(&mut self, event: &TriggerEvent) -> bool {
-        let mut changed = false;
+        // A power plan can be deleted at any time, and its units would only
+        // fail from then on.
+        let mut changed = self.forget_deleted_plans();
+        // A plan made outside SysPilot, in Control Panel or with powercfg,
+        // has no unit until one is applied. A change under the plans key,
+        // a wake and "Apply again" each give it one, so that it gets the
+        // tweaks without waiting for the next restart or sign-in.
+        let plans_may_be_new = match event {
+            TriggerEvent::Resume | TriggerEvent::Reapply { .. } => true,
+            TriggerEvent::Change(watch) => self.watch_map.get(watch).is_some_and(|keys| {
+                keys.iter().any(|(_, _, target)| matches!(target, Target::Plan(_)))
+            }),
+            TriggerEvent::Boot | TriggerEvent::Logon { .. } | TriggerEvent::Timer => false,
+        };
+        if plans_may_be_new {
+            changed |= self.apply_missing(true);
+        }
         let keys: Vec<(UnitKey, bool)> = match event {
             TriggerEvent::Boot => {
                 changed |= self.reconcile();
@@ -289,7 +315,7 @@ impl Enforcer {
                                 .iter()
                                 .any(|t| matches!(t, Trigger::Logon | Trigger::Change))
                     }
-                    Target::Machine => triggers.contains(&Trigger::Logon),
+                    Target::Machine | Target::Plan(_) => triggers.contains(&Trigger::Logon),
                 })
             }
             TriggerEvent::Resume => {
@@ -407,6 +433,28 @@ impl Enforcer {
         self.flush();
     }
 
+    /// Gives the power plan `copy`, just created as a copy of `source`, the
+    /// units of `source` with their originals. The copy holds the tweaked
+    /// values, so its own reading would record them as the originals and a
+    /// revert would leave the copy tweaked. Call [`Enforcer::reconcile`]
+    /// next, for whatever `source` had no unit for.
+    pub fn adopt_plan_copy(&mut self, source: &str, copy: &str) {
+        let copied: Vec<AppliedUnit> = self
+            .applied
+            .iter()
+            .filter(|unit| unit.plan.as_deref() == Some(source))
+            .map(|unit| AppliedUnit {
+                plan: Some(copy.to_owned()),
+                drift_count: 0,
+                last_drift_unix: None,
+                ..unit.clone()
+            })
+            .collect();
+        self.applied_dirty |= !copied.is_empty();
+        self.applied.extend(copied);
+        self.flush();
+    }
+
     /// Forgets what was applied for the entry `id` without reverting it, for
     /// an entry whose setting something else now keeps. The setting stays as
     /// it is; its original value is gone.
@@ -470,10 +518,16 @@ impl Enforcer {
         // earlier ones.
         for position in (0..self.applied.len()).rev() {
             let unit = &self.applied[position];
-            let wanted = self.entry(&unit.entry).is_some_and(|entry| {
-                self.is_wanted(entry)
-                    && entry.actions.get(unit.index as usize) == Some(&unit.action)
-            });
+            // A power unit stored without a plan (by an older version) is
+            // not wanted in that shape: it is reverted once, into the plan
+            // that is active now, and units per plan take over.
+            let legacy_power =
+                ops::is_per_plan(&unit.action) && !matches!(unit.target(), Target::Plan(_));
+            let wanted = !legacy_power
+                && self.entry(&unit.entry).is_some_and(|entry| {
+                    self.is_wanted(entry)
+                        && entry.actions.get(unit.index as usize) == Some(&unit.action)
+                });
             if wanted {
                 if unit.revert_pending {
                     // Enabled again before the revert happened.
@@ -494,11 +548,12 @@ impl Enforcer {
                 continue;
             }
             let unit = self.applied[position].clone();
+            let described = self.describe_unit(&unit.action, &unit.target());
             match ops::revert(&self.os, &unit.action, &unit.target(), &unit.snapshot) {
                 Ok(()) => {
                     self.applied.remove(position);
                     self.runtime.remove(&unit.key());
-                    self.record(&unit.entry, HistoryKind::Reverted, unit.action.describe());
+                    self.record(&unit.entry, HistoryKind::Reverted, described);
                 }
                 Err(error) => {
                     // Keep the snapshot and try again on the next reconcile.
@@ -507,7 +562,7 @@ impl Enforcer {
                         self.record(
                             &unit.entry,
                             HistoryKind::Failed,
-                            format!("Could not revert {}: {error}", unit.action.describe()),
+                            format!("Could not revert {described}: {error}"),
                         );
                     }
                 }
@@ -518,22 +573,41 @@ impl Enforcer {
         changed
     }
 
-    fn apply_missing(&mut self) -> bool {
+    /// Applies the units of wanted entries that have none yet. With
+    /// `plans_only`, only the power actions, which gain a unit whenever a
+    /// plan is added.
+    fn apply_missing(&mut self, plans_only: bool) -> bool {
         let users = self.os.sessions.interactive_user_sids();
         let mut wanted: Vec<(String, u32, Action, Target)> = Vec::new();
+        // Actions whose targets couldn't be listed, with why.
+        let mut unlisted: Vec<(UnitKey, Action, Option<Problem>)> = Vec::new();
         for entry in self.entries.iter().filter(|entry| self.is_wanted(entry)) {
             for (index, action) in entry.actions.iter().enumerate() {
-                let targets: Vec<Target> = if ops::is_per_user(action) {
-                    users.iter().cloned().map(Target::User).collect()
-                } else {
-                    vec![Target::Machine]
-                };
-                for target in targets {
-                    wanted.push((entry.id.clone(), index as u32, action.clone(), target));
+                let index = index as u32;
+                if plans_only && !ops::is_per_plan(action) {
+                    continue;
+                }
+                // A unit an older version stored without a plan still holds
+                // the active plan's real original until its revert works;
+                // a unit per plan made now would take the tweaked value as
+                // its original and keep it for good.
+                if self.legacy_power_unit_pending(&entry.id, index) {
+                    continue;
+                }
+                let listing = self.targets_of(action, &users);
+                if ops::is_per_plan(action) {
+                    let problem = listing.as_ref().err().map(Problem::from_error);
+                    unlisted.push((Self::listing_key(&entry.id, index), action.clone(), problem));
+                }
+                for target in listing.unwrap_or_default() {
+                    wanted.push((entry.id.clone(), index, action.clone(), target));
                 }
             }
         }
         let mut changed = false;
+        for (key, action, problem) in unlisted {
+            changed |= self.set_problem(&key, &action, problem);
+        }
         for (entry, index, action, target) in wanted {
             let key = (entry, index, target);
             if self.applied.iter().any(|unit| unit.key() == key) {
@@ -562,14 +636,16 @@ impl Enforcer {
                 return self.set_problem(&key, &action, Some(Problem::from_error(&error)));
             }
         };
-        let user = match &target {
-            Target::Machine => None,
-            Target::User(sid) => Some(sid.clone()),
+        let (user, plan) = match &target {
+            Target::Machine => (None, None),
+            Target::User(sid) => (Some(sid.clone()), None),
+            Target::Plan(guid) => (None, Some(guid.clone())),
         };
         self.applied.push(AppliedUnit {
             entry: entry.clone(),
             index,
             user,
+            plan,
             action: action.clone(),
             snapshot,
             revert_pending: false,
@@ -593,11 +669,9 @@ impl Enforcer {
                 self.applied_dirty = true;
                 return self.set_problem(&key, &action, Some(Problem::from_error(&error)));
             }
-            let detail = if was.is_empty() {
-                action.describe()
-            } else {
-                format!("{} (was {was})", action.describe())
-            };
+            let described = self.describe_unit(&action, &target);
+            let detail =
+                if was.is_empty() { described } else { format!("{described} (was {was})") };
             self.record(&entry, HistoryKind::Applied, detail);
         }
         self.set_problem(&key, &action, None);
@@ -680,7 +754,7 @@ impl Enforcer {
             unit.drift_count += 1;
             unit.last_drift_unix = Some(unix);
             self.applied_dirty = true;
-            let detail = format!("{} (was {current})", action.describe());
+            let detail = format!("{} (was {current})", self.describe_unit(&action, &target));
             self.record(&key.0, HistoryKind::Restored, detail);
         }
         true
@@ -699,7 +773,7 @@ impl Enforcer {
         runtime.recent_restores.clear();
         let detail = format!(
             "{} keeps being changed to {current} by another program. Next attempt in {} s.",
-            action.describe(),
+            self.describe_unit(action, &key.2),
             backoff.as_secs()
         );
         self.record(&key.0, HistoryKind::Contested, detail);
@@ -718,10 +792,86 @@ impl Enforcer {
             let reason = match &problem {
                 Problem::NotEnforceable(reason) | Problem::Failed(reason) => reason,
             };
-            let detail = format!("{}: {reason}", action.describe());
+            let detail = format!("{}: {reason}", self.describe_unit(action, &key.2));
             self.record(&key.0, problem.history_kind(), detail);
         }
         true
+    }
+
+    /// The targets `action` is evaluated against now: every logged-on user
+    /// for a per-user action, every power plan Windows lists for a power
+    /// action, the machine otherwise. Fails only when the plans can't be
+    /// listed; the next reconcile lists them again.
+    fn targets_of(&self, action: &Action, users: &[String]) -> Result<Vec<Target>, OsError> {
+        Ok(if ops::is_per_user(action) {
+            users.iter().cloned().map(Target::User).collect()
+        } else if ops::is_per_plan(action) {
+            let plans = self.os.power.plans()?;
+            plans.into_iter().map(|plan| Target::Plan(plan.guid)).collect()
+        } else {
+            vec![Target::Machine]
+        })
+    }
+
+    /// Where the problem of a power action whose plans couldn't be listed
+    /// is kept: no plan stands for the action then, so the machine does.
+    fn listing_key(entry: &str, index: u32) -> UnitKey {
+        (entry.to_owned(), index, Target::Machine)
+    }
+
+    /// Whether a power unit an older version stored without a plan is still
+    /// waiting to be reverted for this action.
+    fn legacy_power_unit_pending(&self, entry: &str, index: u32) -> bool {
+        self.applied.iter().any(|unit| {
+            unit.entry == entry
+                && unit.index == index
+                && ops::is_per_plan(&unit.action)
+                && !matches!(unit.target(), Target::Plan(_))
+        })
+    }
+
+    /// [`Action::describe`], and for a unit of one power plan, which plan:
+    /// each plan has its own line of history.
+    fn describe_unit(&self, action: &Action, target: &Target) -> String {
+        let Target::Plan(guid) = target else { return action.describe() };
+        let listed = self.os.power.plans().unwrap_or_default();
+        // A plan that is gone is named by its GUID.
+        let name = listed
+            .into_iter()
+            .find(|plan| plan.guid == *guid)
+            .map_or_else(|| guid.clone(), |plan| plan.name);
+        format!("{} in plan {name}", action.describe())
+    }
+
+    /// Forgets the units of power plans Windows no longer lists, without
+    /// reverting them: a deleted plan has nothing left to restore, and
+    /// writing to it would only fail. It leaves no history line, because
+    /// nothing was undone; the plan's deletion is what the user did. A plan
+    /// created later gets its units at the next [`Enforcer::reconcile`].
+    fn forget_deleted_plans(&mut self) -> bool {
+        if !self.applied.iter().any(|unit| matches!(unit.target(), Target::Plan(_))) {
+            return false;
+        }
+        // A listing that fails, or lists nothing though Windows always has a
+        // plan, says nothing about the plans: keep the units and their
+        // originals.
+        let Ok(listed) = self.os.power.plans() else { return false };
+        if listed.is_empty() {
+            return false;
+        }
+        let mut forgotten: Vec<UnitKey> = Vec::new();
+        self.applied.retain(|unit| match unit.target() {
+            Target::Plan(guid) if listed.iter().all(|plan| plan.guid != guid) => {
+                forgotten.push(unit.key());
+                false
+            }
+            _ => true,
+        });
+        for key in &forgotten {
+            self.runtime.remove(key);
+        }
+        self.applied_dirty |= !forgotten.is_empty();
+        !forgotten.is_empty()
     }
 
     fn schedule_interval(&mut self, key: &UnitKey) {
@@ -800,17 +950,19 @@ impl Enforcer {
             let state = ActionState::NotApplicable { reason: reason.clone() };
             return ActionStatus { state, current: String::new() };
         }
-        let targets: Vec<Target> = if ops::is_per_user(action) {
-            users.iter().cloned().map(Target::User).collect()
-        } else {
-            vec![Target::Machine]
+        let targets = match self.targets_of(action, users) {
+            Ok(targets) => targets,
+            Err(error) => {
+                let state = Problem::from_error(&error).state();
+                return ActionStatus { state, current: String::new() };
+            }
         };
         let statuses: Vec<ActionStatus> = targets
-            .iter()
-            .map(|target| self.target_status(&(entry.id.clone(), index, target.clone()), action))
+            .into_iter()
+            .map(|target| self.target_status(&(entry.id.clone(), index, target), action))
             .collect();
         let state = combine(statuses.iter().map(|status| &status.state));
-        // With several users the first non-compliant value is the
+        // With several users or plans the first non-compliant value is the
         // informative one; otherwise any.
         let current = statuses
             .iter()
@@ -879,10 +1031,12 @@ fn combine<'a>(states: impl Iterator<Item = &'a ActionState>) -> ActionState {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
-    use crate::os::{Hive, RegValue, Registry, reg_type};
+    use crate::os::{
+        Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Registry, reg_type,
+    };
     use crate::store::MemoryStateStore;
     use syspilot_proto::action::{
-        CommandAction, CommandLine, RegData, RegistryAction, RunAs, Scope,
+        CommandAction, CommandLine, PowerAction, RegData, RegistryAction, RunAs, Scope,
     };
 
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Enforcer";
@@ -1341,6 +1495,479 @@ mod tests {
         assert_eq!(enforcer.pending_reverts(), 0);
         assert_eq!(fake.registry.value(&bob, KEY, "Value"), None, "it did not exist before");
         assert!(!fake.registry.has_key(&bob, KEY), "keys created for Bob are removed");
+    }
+
+    const SUBGROUP: &str = "54533251-82be-4824-96c1-47b60b740d00";
+    const SETTING: &str = "893dee8e-2bef-41e0-89c6-b55d0929964c";
+    const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+    const SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+    const POWER_ENTRY: &str = "test.power";
+
+    /// A power tweak wanting AC 100 in every plan.
+    fn power_entry() -> Entry {
+        let action = Action::Power(PowerAction {
+            subgroup: SUBGROUP.into(),
+            setting: SETTING.into(),
+            ac: Some(100),
+            dc: None,
+        });
+        let triggers = vec![action.default_triggers()];
+        Entry {
+            id: POWER_ENTRY.into(),
+            actions: vec![action],
+            triggers,
+            audit: false,
+            not_applicable: None,
+        }
+    }
+
+    /// A PC with two plans holding the setting: Balanced (active, AC 5, DC 5)
+    /// and Power saver (AC 30, DC 20), and the power tweak enabled but not yet
+    /// reconciled.
+    struct PowerFixture {
+        fake: FakeOs,
+        store: MemoryStateStore,
+        enforcer: Enforcer,
+    }
+
+    impl PowerFixture {
+        fn new() -> Self {
+            let fake = FakeOs::default();
+            fake.power.add_plan(BALANCED, "Balanced");
+            fake.power.add_plan(SAVER, "Power saver");
+            fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 5, dc: 5 });
+            fake.power.define(SAVER, SUBGROUP, SETTING, PowerValues { ac: 30, dc: 20 });
+            // Windows keeps the plans under this key, so it can be watched;
+            // the fake keeps them elsewhere.
+            fake.registry.create_key(&Hive::Machine, POWER_SCHEMES_KEY);
+            let store = MemoryStateStore::default();
+            let mut enforcer =
+                Enforcer::new(fake.os(), Box::new(store.clone()), EnforcerConfig::default());
+            enforcer.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
+            Self { fake, store, enforcer }
+        }
+
+        /// Asserts the AC value of `plan`, named `name` in the message.
+        fn assert_ac(&self, plan: &str, name: &str, expected: u32) {
+            let received = self.fake.power.value(plan, SUBGROUP, SETTING).map(|values| values.ac);
+            assert_eq!(
+                received,
+                Some(expected),
+                "(plan {name} ac): expected {expected} | received: {received:?}"
+            );
+        }
+
+        /// The plan of each stored unit, in storage order.
+        fn unit_plans(&self) -> Vec<Option<String>> {
+            self.enforcer.applied.iter().map(|unit| unit.plan.clone()).collect()
+        }
+
+        /// The watch that covers the power plans, as the service gets it.
+        fn plans_watch(&mut self) -> WatchSpec {
+            let key = POWER_SCHEMES_KEY;
+            let watches = self.enforcer.watches();
+            let found = watches.iter().find(|watch| watch.key == key && watch.subtree);
+            found.cloned().unwrap_or_else(|| {
+                panic!("(power watches): expected the plans key {key} as a subtree | received: {watches:?}")
+            })
+        }
+    }
+
+    #[test]
+    fn a_power_tweak_applies_to_every_plan_and_each_keeps_its_own_original() {
+        let mut fixture = PowerFixture::new();
+        assert!(fixture.enforcer.reconcile());
+        fixture.assert_ac(BALANCED, "balanced", 100);
+        fixture.assert_ac(SAVER, "saver", 100);
+        assert_eq!(
+            fixture.unit_plans(),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned())],
+            "(units): expected one per plan, in the order Windows lists them"
+        );
+        assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        assert!(fixture.enforcer.reconcile());
+        fixture.assert_ac(BALANCED, "balanced", 5);
+        fixture.assert_ac(SAVER, "saver", 30);
+        assert!(fixture.enforcer.applied.is_empty());
+    }
+
+    /// The reported bug: a tweak captured on the active plan was applied again
+    /// to whichever plan became active, and reverted into it with the first
+    /// plan's original.
+    #[test]
+    fn switching_plans_between_apply_and_revert_leaves_each_plan_its_original() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+
+        // The service plugs in or unplugs: Power saver becomes the active
+        // plan, and another program rewrites its value.
+        fixture.fake.power.activate_externally(SAVER);
+        fixture.fake.power.define(SAVER, SUBGROUP, SETTING, PowerValues { ac: 50, dc: 20 });
+        let watch = fixture.plans_watch();
+        assert!(fixture.enforcer.trigger(&TriggerEvent::Change(watch)));
+        fixture.assert_ac(SAVER, "saver", 100);
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced", 5);
+        fixture.assert_ac(SAVER, "saver", 30);
+    }
+
+    #[test]
+    fn drift_in_a_plan_that_is_not_active_is_restored() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let watch = fixture.plans_watch();
+
+        fixture.fake.power.define(SAVER, SUBGROUP, SETTING, PowerValues { ac: 50, dc: 20 });
+        assert_eq!(
+            fixture.enforcer.status()[0].state,
+            ActionState::Different,
+            "(entry state): expected the drift of one plan to show"
+        );
+        fixture.enforcer.trigger(&TriggerEvent::Change(watch));
+
+        fixture.assert_ac(SAVER, "saver", 100);
+        fixture.assert_ac(BALANCED, "balanced", 100);
+        assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
+        assert_eq!(fixture.enforcer.status()[0].drift_count, 1);
+        let restored = fixture.enforcer.history(1);
+        assert_eq!(restored[0].kind, HistoryKind::Restored);
+        assert!(
+            restored[0].detail.contains("in plan Power saver (was AC 50, DC 20)"),
+            "(history): expected the plan named | received: {}",
+            restored[0].detail
+        );
+    }
+
+    #[test]
+    fn history_tells_which_plan_each_line_is_about() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+
+        let details: Vec<String> =
+            fixture.enforcer.history(10).into_iter().rev().map(|event| event.detail).collect();
+        let expected = [
+            ("Applied", "in plan Balanced (was AC 5, DC 5)"),
+            ("Applied", "in plan Power saver (was AC 30, DC 20)"),
+            ("Reverted", "in plan Power saver"),
+            ("Reverted", "in plan Balanced"),
+        ];
+        assert_eq!(details.len(), expected.len(), "(history): {details:?}");
+        for (detail, (kind, plan)) in details.iter().zip(expected) {
+            assert!(
+                detail.contains(plan),
+                "(history {kind}): expected {plan:?} | received: {detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plan_without_the_setting_gets_no_unit() {
+        let mut fixture = PowerFixture::new();
+        let custom = "00000000-0000-4000-8000-000000000001";
+        fixture.fake.power.add_plan(custom, "Imported");
+        fixture.enforcer.reconcile();
+        assert_eq!(fixture.unit_plans().len(), 2, "(units): expected none for the bare plan");
+        assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
+    }
+
+    #[test]
+    fn a_plan_created_later_gets_its_unit_at_the_next_reconcile() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+
+        let created = fixture.fake.power.create_plan(SAVER, "Quiet").unwrap();
+        // A plan with a value of its own, as one imported or made before
+        // the tweak was on holds; that value is its original.
+        fixture.fake.power.define(&created, SUBGROUP, SETTING, PowerValues { ac: 40, dc: 40 });
+        assert!(fixture.enforcer.reconcile());
+        fixture.assert_ac(&created, "quiet", 100);
+        assert_eq!(fixture.unit_plans().len(), 3);
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(&created, "quiet", 40);
+        fixture.assert_ac(BALANCED, "balanced", 5);
+    }
+
+    /// Review of #95: a plan made outside SysPilot waited for the next
+    /// restart or sign-in, as no trigger but a reconcile adds units.
+    #[test]
+    fn a_plan_made_outside_syspilot_gets_the_tweak_without_a_reconcile() {
+        let events = [
+            ("plans key change", None),
+            ("wake", Some(TriggerEvent::Resume)),
+            ("apply again", Some(TriggerEvent::Reapply { id: POWER_ENTRY.into() })),
+        ];
+        for (name, event) in events {
+            let mut fixture = PowerFixture::new();
+            fixture.enforcer.reconcile();
+            let watch = fixture.plans_watch();
+            let event = event.unwrap_or(TriggerEvent::Change(watch));
+
+            let made = fixture.fake.power.create_plan(BALANCED, "Made in powercfg").unwrap();
+            fixture.fake.power.define(&made, SUBGROUP, SETTING, PowerValues { ac: 40, dc: 40 });
+            assert!(fixture.enforcer.trigger(&event), "({name}): expected a change reported");
+            fixture.assert_ac(&made, name, 100);
+            assert_eq!(
+                fixture.unit_plans().len(),
+                3,
+                "({name}): expected a unit for the new plan | received: {:?}",
+                fixture.unit_plans()
+            );
+        }
+    }
+
+    #[test]
+    fn a_timer_adds_no_unit_for_a_new_plan() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let made = fixture.fake.power.create_plan(BALANCED, "Made in powercfg").unwrap();
+        fixture.fake.power.define(&made, SUBGROUP, SETTING, PowerValues { ac: 40, dc: 40 });
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+        fixture.assert_ac(&made, "made", 40);
+    }
+
+    /// A copy made through SysPilot holds the tweaked value. Its unit takes
+    /// the source's original, so turning the tweak off restores the copy too.
+    #[test]
+    fn a_copy_of_a_tweaked_plan_is_reverted_to_the_original_of_its_source() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+
+        let copy = fixture.fake.power.create_plan(SAVER, "Quiet").unwrap();
+        fixture.assert_ac(&copy, "quiet", 100);
+        fixture.enforcer.adopt_plan_copy(SAVER, &copy);
+        assert!(!fixture.enforcer.reconcile(), "(reconcile): expected the copy already compliant");
+        assert_eq!(fixture.unit_plans().len(), 3, "(units): expected one for the copy");
+        let stored = Enforcer::new(
+            fixture.fake.os(),
+            Box::new(fixture.store.clone()),
+            EnforcerConfig::default(),
+        );
+        assert_eq!(stored.applied.len(), 3, "(stored units): expected the copy's unit saved");
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(&copy, "quiet", 30);
+        fixture.assert_ac(SAVER, "saver", 30);
+        fixture.assert_ac(BALANCED, "balanced", 5);
+    }
+
+    #[test]
+    fn copying_a_plan_without_units_adds_none() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.adopt_plan_copy(SAVER, "00000000-0000-4000-8000-000000000009");
+        assert!(fixture.enforcer.applied.is_empty(), "(units): expected none before a reconcile");
+    }
+
+    #[test]
+    fn a_deleted_plan_loses_its_unit_and_nothing_fails() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let watch = fixture.plans_watch();
+
+        fixture.fake.power.delete_plan(SAVER).unwrap();
+        fixture.enforcer.trigger(&TriggerEvent::Change(watch));
+        assert_eq!(fixture.unit_plans(), [Some(BALANCED.to_owned())]);
+        assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced", 5);
+        assert_eq!(fixture.enforcer.pending_reverts(), 0);
+        assert!(
+            fixture.enforcer.history(10).iter().all(|event| event.kind != HistoryKind::Failed),
+            "(history): expected no failure for a deleted plan | received: {:?}",
+            fixture.enforcer.history(10)
+        );
+    }
+
+    #[test]
+    fn a_plan_deleted_while_the_tweak_is_turned_off_is_not_reverted_into() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+
+        fixture.fake.power.delete_plan(SAVER).unwrap();
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+
+        assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left");
+        assert_eq!(fixture.enforcer.pending_reverts(), 0);
+        assert_eq!(fixture.fake.power.value(SAVER, SUBGROUP, SETTING), None, "(plan saver)");
+        fixture.assert_ac(BALANCED, "balanced", 5);
+    }
+
+    #[test]
+    fn power_units_survive_a_restart_and_still_revert_per_plan() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+
+        let mut restarted = Enforcer::new(
+            fixture.fake.os(),
+            Box::new(fixture.store.clone()),
+            EnforcerConfig::default(),
+        );
+        restarted.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
+        assert!(!restarted.trigger(&TriggerEvent::Boot), "nothing drifted while it was down");
+        assert_eq!(restarted.applied.len(), 2);
+
+        restarted.configure(vec![power_entry()], []);
+        restarted.reconcile();
+        fixture.assert_ac(BALANCED, "balanced", 5);
+        fixture.assert_ac(SAVER, "saver", 30);
+    }
+
+    /// The applied state of the power tweak with one unit, as stored. Without
+    /// a plan it is what an older version stored, applied to the active plan
+    /// only.
+    fn stored_power_unit(plan: Option<&str>) -> String {
+        let plan = plan.map(|guid| format!("plan = \"{guid}\"\n")).unwrap_or_default();
+        format!(
+            r#"[[unit]]
+entry = "{POWER_ENTRY}"
+index = 0
+{plan}revert-pending = false
+drift-count = 0
+
+[unit.action.power]
+subgroup = "{SUBGROUP}"
+setting = "{SETTING}"
+ac = 100
+
+[unit.snapshot.power]
+ac = 5
+dc = 5
+"#
+        )
+    }
+
+    /// A fixture whose store holds the unit an older version stored, and
+    /// whose active plan, Balanced, still holds the value that version set.
+    fn upgraded_power_fixture() -> PowerFixture {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 100, dc: 5 });
+        fixture.store.save(APPLIED_STATE_NAME, &stored_power_unit(None)).unwrap();
+        fixture.enforcer = Enforcer::new(
+            fixture.fake.os(),
+            Box::new(fixture.store.clone()),
+            EnforcerConfig::default(),
+        );
+        assert_eq!(
+            fixture.unit_plans(),
+            [None],
+            "(state stored by an older version): expected its one unit to load without a plan"
+        );
+        fixture.enforcer.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
+        fixture
+    }
+
+    #[test]
+    fn a_power_unit_stored_without_a_plan_is_reverted_once_and_replaced_by_units_per_plan() {
+        let mut fixture = upgraded_power_fixture();
+        assert!(fixture.enforcer.reconcile());
+
+        assert_eq!(
+            fixture.unit_plans(),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned())],
+            "(units): expected the unit without a plan replaced by one per plan"
+        );
+        let original_of = |plan: &str| {
+            let unit =
+                fixture.enforcer.applied.iter().find(|unit| unit.plan.as_deref() == Some(plan));
+            unit.map(|unit| unit.snapshot.clone())
+        };
+        assert_eq!(
+            original_of(BALANCED),
+            Some(Snapshot::Power(PowerValues { ac: 5, dc: 5 })),
+            "(plan balanced): expected the old unit reverted before the new one took its original"
+        );
+        fixture.assert_ac(BALANCED, "balanced", 100);
+        fixture.assert_ac(SAVER, "saver", 100);
+        let history: Vec<HistoryEvent> = fixture.enforcer.history(10).into_iter().rev().collect();
+        let kinds: Vec<HistoryKind> = history.iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, [HistoryKind::Reverted, HistoryKind::Applied, HistoryKind::Applied]);
+        assert!(
+            !history[0].detail.contains("in plan"),
+            "(history): expected the old unit's line to name no plan | received: {}",
+            history[0].detail
+        );
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced", 5);
+        fixture.assert_ac(SAVER, "saver", 30);
+    }
+
+    #[test]
+    fn a_listing_without_any_plan_does_not_drop_the_units() {
+        let fake = FakeOs::default();
+        let store = MemoryStateStore::default();
+        store.save(APPLIED_STATE_NAME, &stored_power_unit(Some(BALANCED))).unwrap();
+        let mut enforcer =
+            Enforcer::new(fake.os(), Box::new(store.clone()), EnforcerConfig::default());
+        enforcer.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
+
+        assert!(!enforcer.trigger(&TriggerEvent::Resume));
+        assert_eq!(
+            enforcer.applied.len(),
+            1,
+            "(unit of plan balanced): expected it kept while Windows lists no plan"
+        );
+    }
+
+    /// Review of #95: a failed plan listing left the power tweaks undone
+    /// with no word of it, where a failed read used to say Failed.
+    #[test]
+    fn plans_that_cannot_be_listed_are_told_once_not_skipped_in_silence() {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.fail_reads(crate::fake::PowerRead::Plans);
+        fixture.enforcer.reconcile();
+        fixture.enforcer.reconcile();
+
+        let state = fixture.enforcer.status()[0].state.clone();
+        assert!(
+            matches!(&state, ActionState::NotEnforceable { reason } if reason.contains("list the power plans")),
+            "(plans unlisted): expected the action refused, naming the listing | received: {state:?}"
+        );
+        let history = fixture.enforcer.history(10);
+        assert!(
+            matches!(history.as_slice(), [line] if line.kind == HistoryKind::Refused && line.detail.contains("list the power plans")),
+            "(plans unlisted, two reconciles): expected one Refused line | received: {history:?}"
+        );
+    }
+
+    /// Review of #95: while the old unit's revert failed, units per plan
+    /// took the tweaked value as the active plan's original and kept it.
+    #[test]
+    fn units_per_plan_wait_for_the_old_unit_to_be_reverted() {
+        let mut fixture = upgraded_power_fixture();
+        fixture.fake.power.fail_reads(crate::fake::PowerRead::ActivePlan);
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.unit_plans(),
+            [None],
+            "(old unit's revert failed): expected no unit per plan yet"
+        );
+        // Once the revert works, the units per plan follow with the real
+        // originals: see the test above.
+    }
+
+    #[test]
+    fn a_power_unit_stored_without_a_plan_is_reverted_when_the_tweak_is_off() {
+        let mut fixture = upgraded_power_fixture();
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+
+        fixture.assert_ac(BALANCED, "balanced", 5);
+        fixture.assert_ac(SAVER, "saver", 30);
+        assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left");
+        assert_eq!(fixture.enforcer.pending_reverts(), 0);
     }
 
     #[test]
