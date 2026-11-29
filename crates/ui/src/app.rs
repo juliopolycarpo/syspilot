@@ -293,6 +293,8 @@ pub enum Message {
     /// A request for a device's tuning finished: the name of its switch, the
     /// draft the request was made from, and the outcome.
     TuningSent(String, BTreeMap<String, i32>, Result<(), Failure>),
+    /// A plan's add or rename finished, with what the user typed for it.
+    PlanSent(model::power::PlanDraft, Result<(), Failure>),
     /// The open dialog was answered.
     Answered(ContentDialogResult),
     /// The message banner was closed.
@@ -1002,6 +1004,7 @@ impl Component for App {
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
             Message::Reapply(id) => self.send(None, Request::Reapply { id }, context),
             Message::Sent(entry, result) => self.request_done(entry, result, context),
+            Message::PlanSent(draft, result) => self.plan_sent(draft, result, context),
             Message::TuningSent(entry, sent, result) => {
                 // What the service now has is no longer a draft. What was
                 // entered after the request went out still is.

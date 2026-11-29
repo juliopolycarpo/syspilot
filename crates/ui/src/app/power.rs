@@ -4,13 +4,16 @@
 //! list shows, whether a name is acceptable) are in [`crate::model::power`];
 //! this sends what they decide and keeps what the user is entering.
 
+use std::sync::Arc;
+
 use syspilot_proto::message::Request;
 use syspilot_proto::power::{PowerChange, PowerConfig, PowerStatus, power_setting};
 use windows_reactor::ComponentContext;
 
-use super::{App, Dialog};
+use super::{App, Dialog, Message};
+use crate::backend::Failure;
 use crate::model::power::{
-    self as power_model, FAST_STARTUP_SWITCH, HIBERNATION_SWITCH, KEEP_SWITCH,
+    self as power_model, FAST_STARTUP_SWITCH, HIBERNATION_SWITCH, KEEP_SWITCH, PlanDraft,
 };
 
 /// Something the user did on the Power page.
@@ -83,6 +86,32 @@ impl App {
         context: &ComponentContext<Self>,
     ) {
         self.send(switch.map(str::to_owned), Request::ChangePower(change), context);
+    }
+
+    /// Sends a plan's add or rename with what the user typed, which a
+    /// refusal gives back (see [`Self::plan_sent`]).
+    fn send_plan(
+        &mut self,
+        draft: PlanDraft,
+        change: PowerChange,
+        context: &ComponentContext<Self>,
+    ) {
+        let backend = Arc::clone(&self.backend);
+        let request = Request::ChangePower(change);
+        _ = context.spawn_background(move |_| Message::PlanSent(draft, backend.send(&request)));
+    }
+
+    /// A plan's add or rename finished.
+    pub(super) fn plan_sent(
+        &mut self,
+        draft: PlanDraft,
+        result: Result<(), Failure>,
+        context: &ComponentContext<Self>,
+    ) {
+        if result.is_err() {
+            self.power_form.refused(draft);
+        }
+        self.request_done(None, result, context);
     }
 
     /// Flips a switch of the Power page, unless the event only echoes where
@@ -183,10 +212,11 @@ impl App {
                 let made = self.power_status().map(|power| self.power_form.add_change(power));
                 match made {
                     Some(Ok(change)) => {
-                        self.power_form.added = Some(self.power_form.name.trim().to_owned());
+                        let name = self.power_form.name.trim().to_owned();
+                        self.power_form.added = Some(name.clone());
                         self.power_form.name.clear();
                         self.notice = None;
-                        self.send_power(None, change, context);
+                        self.send_plan(PlanDraft::Add(name), change, context);
                     }
                     Some(Err(problem)) => self.fail(problem),
                     None => {}
@@ -215,9 +245,15 @@ impl App {
                     .unwrap_or_else(|| Err("Wait for the plans to load and try again.".into()))
                 {
                     Ok(change) => {
-                        self.power_form.renaming = None;
+                        let draft =
+                            self.power_form.renaming.take().map(|(guid, name)| {
+                                PlanDraft::Rename(guid, name.trim().to_owned())
+                            });
                         self.notice = None;
-                        self.send_power(None, change, context);
+                        match draft {
+                            Some(draft) => self.send_plan(draft, change, context),
+                            None => self.send_power(None, change, context),
+                        }
                     }
                     Err(problem) => self.fail(problem),
                 }

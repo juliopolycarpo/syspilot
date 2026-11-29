@@ -488,7 +488,40 @@ pub struct PowerForm {
     pub added: Option<String>,
 }
 
+/// What the user typed for a plan request, carried with it so that a
+/// refusal gives it back instead of losing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanDraft {
+    /// The name of a plan to add.
+    Add(String),
+    /// The GUID of a plan to rename and the new name.
+    Rename(String, String),
+}
+
 impl PowerForm {
+    /// Gives back what the user typed for a request the service refused, so
+    /// that they can correct it rather than type it again. Something typed
+    /// since is kept; a refused Add no longer waits for its plan, which
+    /// would otherwise switch "Plan settings" to whichever plan later gets
+    /// that name.
+    pub fn refused(&mut self, draft: PlanDraft) {
+        match draft {
+            PlanDraft::Add(name) => {
+                if self.added.as_ref() == Some(&name) {
+                    self.added = None;
+                }
+                if self.name.trim().is_empty() {
+                    self.name = name;
+                }
+            }
+            PlanDraft::Rename(guid, name) => {
+                if self.renaming.is_none() {
+                    self.renaming = Some((guid, name));
+                }
+            }
+        }
+    }
+
     /// The GUID of the plan just added once `power` lists it, so that the
     /// page can show its settings: it was copied to be changed. Names are
     /// unique, since Add refuses a name another plan has.
@@ -1001,6 +1034,32 @@ mod tests {
             PowerConfig { battery_plan: Some(POWER_SAVER.into()), ..PowerConfig::default() };
         let received = removal_refusal(&desktop, Some(&from_a_laptop), POWER_SAVER);
         assert_eq!(received, None, "(desktop, battery plan): expected no refusal");
+    }
+
+    /// Review of #92: a refused Add or Rename lost what the user typed, and a
+    /// refused Add kept waiting for a plan by that name.
+    #[test]
+    fn a_refused_add_or_rename_gives_back_what_was_typed() {
+        let mut form = PowerForm { added: Some("Quiet".into()), ..PowerForm::default() };
+        form.refused(PlanDraft::Add("Quiet".into()));
+        assert_eq!(
+            (form.name.as_str(), form.added.as_deref()),
+            ("Quiet", None),
+            "(add refused): expected the name back in the box and no plan awaited"
+        );
+
+        // Something typed while the request ran is the user's newer word.
+        let mut form = PowerForm { name: "Loud".into(), ..PowerForm::default() };
+        form.refused(PlanDraft::Add("Quiet".into()));
+        assert_eq!(form.name, "Loud", "(add refused after typing): expected the new text kept");
+
+        let mut form = PowerForm::default();
+        form.refused(PlanDraft::Rename(HIGH.into(), "Fast".into()));
+        assert_eq!(
+            form.renaming,
+            Some((HIGH.into(), "Fast".into())),
+            "(rename refused): expected the rename box open again with the name"
+        );
     }
 
     #[test]
