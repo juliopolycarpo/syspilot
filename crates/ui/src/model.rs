@@ -459,7 +459,18 @@ pub fn overview(snapshot: &Snapshot) -> Overview {
     overview
 }
 
-/// An entry that needs the user's attention, with its destination category.
+/// Where an item that needs attention is dealt with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttentionPlace {
+    /// The page of a catalog category: a built-in tweak, or the power settings.
+    Category(Category),
+    /// The custom actions.
+    Custom,
+    /// A tuning device.
+    Tuning,
+}
+
+/// Something that needs the user's attention, with where to deal with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttentionItem {
     /// Entry title.
@@ -468,12 +479,12 @@ pub struct AttentionItem {
     pub badge: Badge,
     /// Explanation of why it needs attention.
     pub note: String,
-    /// Catalog category when this is a built-in tweak, or `None` for a custom action.
-    pub category: Option<Category>,
+    /// The page it is dealt with on.
+    pub place: AttentionPlace,
 }
 
 /// Entries that need the user's attention, with the reason, then what the
-/// power settings report.
+/// power settings and the tuning devices report.
 pub fn attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
     let entries = snapshot.states.iter().filter_map(|status| {
         let tweak = snapshot.catalog.get(&status.id);
@@ -486,9 +497,42 @@ pub fn attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
         let note = entry_note(status)
             .or_else(|| tweak.filter(|_| audit).map(|tweak| tweak.summary.clone()))
             .unwrap_or_default();
-        Some(AttentionItem { title, badge, note, category: tweak.map(|tweak| tweak.category) })
+        let place =
+            tweak.map_or(AttentionPlace::Custom, |tweak| AttentionPlace::Category(tweak.category));
+        Some(AttentionItem { title, badge, note, place })
     });
-    entries.chain(power_attention(snapshot)).collect()
+    entries.chain(power_attention(snapshot)).chain(tuning_attention(snapshot)).collect()
+}
+
+/// Tuning devices whose state says something is wrong, badged and
+/// explained as on the Tuning page. They are no entry either.
+fn tuning_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
+    let Some(status) = &snapshot.status else { return Vec::new() };
+    status
+        .tuning
+        .devices
+        .iter()
+        .filter_map(|device| {
+            // Named, not taken by the badge's tone: `Different` is "Not
+            // applied yet" in caution colours, but SysPilot is setting the
+            // values and the Tuning page has nothing for the user to do.
+            let needs_the_user = matches!(
+                device.state,
+                TuningState::Contested | TuningState::Held | TuningState::Failed { .. }
+            );
+            if !needs_the_user {
+                return None;
+            }
+            let badge = tuning_badge(&device.state)?;
+            let note = tuning_note(&device.state).map(|(note, _)| note).unwrap_or_default();
+            Some(AttentionItem {
+                title: device.name.clone(),
+                badge,
+                note,
+                place: AttentionPlace::Tuning,
+            })
+        })
+        .collect()
 }
 
 /// The power settings held back after something kept changing them, and a
@@ -502,7 +546,7 @@ fn power_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
         title: "Power settings".to_owned(),
         badge: Badge { text, tone },
         note,
-        category: Some(Category::Power),
+        place: AttentionPlace::Category(Category::Power),
     };
     let mut items = Vec::new();
     if power.held_back {
@@ -1764,7 +1808,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(attention.len(), 1);
         assert_eq!(attention[0].title, "Turn off mitigations");
         assert_eq!(attention[0].badge.text, "Contested");
-        assert_eq!(attention[0].category, Some(Category::Security));
+        assert_eq!(attention[0].place, AttentionPlace::Category(Category::Security));
     }
 
     /// Home listed only entries, so power settings held back or failing
@@ -1780,13 +1824,14 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let items = attention(&snapshot);
         let seen: Vec<_> = items
             .iter()
-            .map(|item| (item.title.as_str(), item.badge.text, item.badge.tone, item.category))
+            .map(|item| (item.title.as_str(), item.badge.text, item.badge.tone, item.place))
             .collect();
+        let power = AttentionPlace::Category(Category::Power);
         assert_eq!(
             seen,
             [
-                ("Power settings", "Contested", Tone::Caution, Some(Category::Power)),
-                ("Power settings", "Failed", Tone::Bad, Some(Category::Power)),
+                ("Power settings", "Contested", Tone::Caution, power),
+                ("Power settings", "Failed", Tone::Bad, power),
             ],
             "(power attention): expected one contested and one failed item, both opening Power"
         );
@@ -1802,13 +1847,55 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(items.is_empty(), "(power attention): expected no item | received: {items:?}");
     }
 
+    /// Issue #108: a tuning device whose values failed, were contested or
+    /// are held back showed only on the Tuning page.
+    #[test]
+    fn tuning_devices_that_need_the_user_ask_for_attention_on_the_tuning_page() {
+        // As the service reports them: a setting is in effect for every
+        // device but the one left to its driver.
+        let device = |key: &str, state: TuningState| TuningDevice {
+            key: key.into(),
+            name: format!("Card {key}"),
+            enabled: state != TuningState::Unmanaged,
+            state,
+            ..TuningDevice::default()
+        };
+        let mut status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
+        status.tuning.devices = vec![
+            device("applied", TuningState::Applied),
+            device("left", TuningState::Unmanaged),
+            device("gone", TuningState::Missing),
+            // Being set right now: nothing for the user to do (review of #109).
+            device("setting", TuningState::Different),
+            device("contested", TuningState::Contested),
+            device("held", TuningState::Held),
+            device("failed", TuningState::Failed { reason: "driver refused".into() }),
+        ];
+        let mut snapshot = snapshot(Vec::new());
+        snapshot.status = Some(status);
+
+        let items = attention(&snapshot);
+        let seen: Vec<_> =
+            items.iter().map(|item| (item.title.as_str(), item.badge.text, item.place)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("Card contested", "Contested", AttentionPlace::Tuning),
+                ("Card held", "Held back", AttentionPlace::Tuning),
+                ("Card failed", "Failed", AttentionPlace::Tuning),
+            ],
+            "(tuning attention): expected the contested, held and failed devices, opening Tuning"
+        );
+        assert_eq!(items[2].note, "The values could not be set. Driver refused.");
+    }
+
     #[test]
     fn failed_check_asks_for_attention_with_its_summary() {
         let snapshot = snapshot(vec![status("security.check", false, ActionState::Different)]);
         let attention = attention(&snapshot);
         assert_eq!(attention[0].badge.text, "Needs attention");
         assert_eq!(attention[0].note, "Secure Boot stops tampered boot software.");
-        assert_eq!(attention[0].category, Some(Category::Security));
+        assert_eq!(attention[0].place, AttentionPlace::Category(Category::Security));
     }
 
     #[test]
