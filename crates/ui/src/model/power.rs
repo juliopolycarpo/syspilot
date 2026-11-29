@@ -357,10 +357,10 @@ pub fn removal_refusal(
     guid: &str,
 ) -> Option<&'static str> {
     let used = config.is_some_and(|config| {
-        [&config.plugged_in_plan, &config.battery_plan]
-            .into_iter()
-            .flatten()
-            .any(|plan| plan == guid)
+        // A PC without a battery has no battery list to choose another in,
+        // and the service lets the plan go with it.
+        let battery = config.battery_plan.as_ref().filter(|_| power.hardware.battery);
+        [config.plugged_in_plan.as_ref(), battery].into_iter().flatten().any(|plan| plan == guid)
     });
     if guid == power.active_plan {
         Some("Windows can't remove the plan it uses now.")
@@ -990,6 +990,17 @@ mod tests {
             Some(PowerChange::Plans { plugged_in: None, battery: None }),
             "(same as plugged in picked, both gone): expected a change naming no gone plan"
         );
+    }
+
+    /// Review of #92: a desktop whose profile came from a laptop could never
+    /// remove the plan chosen for on battery, having no list to change it.
+    #[test]
+    fn a_desktop_can_remove_the_plan_its_profile_names_for_on_battery() {
+        let desktop = desktop();
+        let from_a_laptop =
+            PowerConfig { battery_plan: Some(POWER_SAVER.into()), ..PowerConfig::default() };
+        let received = removal_refusal(&desktop, Some(&from_a_laptop), POWER_SAVER);
+        assert_eq!(received, None, "(desktop, battery plan): expected no refusal");
     }
 
     #[test]

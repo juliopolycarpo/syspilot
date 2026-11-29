@@ -251,6 +251,12 @@ impl PowerKeeper {
                     let message = "This plan is in use. Switch to another plan before removing it.";
                     return Err(refused(ErrorCode::Invalid, message));
                 }
+                // A PC without a battery never uses a battery plan, one
+                // brought along in a laptop's profile say, and has no list
+                // to change it in: it stops being chosen with the plan.
+                if !self.options.hardware().battery && next.battery_plan.as_ref() == Some(&plan) {
+                    next.battery_plan = None;
+                }
                 let used = [&next.plugged_in_plan, &next.battery_plan];
                 if used.into_iter().flatten().any(|chosen| *chosen == plan) {
                     let message = "SysPilot uses this plan. Choose another plan for when the PC is plugged in or on battery first.";
@@ -811,6 +817,29 @@ mod tests {
         assert_eq!(keeper.status().plan(&created.guid), None);
         let missing = keeper.change(PowerChange::DeletePlan { plan: created.guid }, &config);
         assert_eq!(missing.unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    /// Review of #92: a desktop whose profile came from a laptop had no way
+    /// to change the plan chosen for on battery, so could never remove it.
+    #[test]
+    fn a_desktop_removes_the_plan_its_profile_names_for_on_battery() {
+        let (options, mut keeper) = laptop();
+        options.set_hardware(PowerHardware::default());
+        let config = PowerConfig {
+            plugged_in_plan: Some(BALANCED_PLAN.into()),
+            battery_plan: Some(SAVER.into()),
+            ..PowerConfig::default()
+        };
+        let stored =
+            keeper.change(PowerChange::DeletePlan { plan: SAVER.into() }, &config).unwrap_or_else(
+                |error| panic!("(desktop, battery plan): expected Ok | received: {error}"),
+            );
+        assert_eq!(
+            stored.map(|next| next.battery_plan),
+            Some(None),
+            "(desktop, battery plan removed): expected the choice dropped with it"
+        );
+        assert_eq!(keeper.status().plan(SAVER), None, "(desktop): expected the plan gone");
     }
 
     #[test]

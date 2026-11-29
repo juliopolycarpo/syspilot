@@ -857,6 +857,10 @@ fn apply_power(
             listed.name.clone_from(name);
         }
         PowerChange::DeletePlan { plan } => {
+            // As the service: a PC without a battery lets its battery plan go.
+            if !status.hardware.battery && config.battery_plan.as_ref() == Some(plan) {
+                config.battery_plan = None;
+            }
             let mut used = [&config.plugged_in_plan, &config.battery_plan].into_iter().flatten();
             if *plan == status.active_plan || used.any(|guid| guid == plan) {
                 return Err(refuse("SysPilot can't remove a plan that is in use."));
