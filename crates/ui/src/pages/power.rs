@@ -182,7 +182,12 @@ fn plan_card(
                     )
                     .content("Remove"),
             ));
-        (StackPanel::new().spacing(GAP_TIGHT).keyed_children(lines), buttons)
+        // Centred, so that a plan with only its name lines up with the buttons.
+        let text = StackPanel::new()
+            .spacing(GAP_TIGHT)
+            .vertical_alignment(VerticalAlignment::Center)
+            .keyed_children(lines);
+        (text, buttons)
     };
     let row = Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Auto])
