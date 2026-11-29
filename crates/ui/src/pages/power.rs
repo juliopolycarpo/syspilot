@@ -8,7 +8,7 @@ use windows_reactor::*;
 use crate::app::{App, Message, PowerInput};
 use crate::model::power::{self as power_model, PowerRow, SwitchShown};
 use crate::model::{self, Tone};
-use crate::pages::settings::{setting, setting_with_wide_control};
+use crate::pages::settings::setting_with_wide_control;
 use crate::pages::tweaks::{self, switch};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
@@ -419,15 +419,10 @@ fn switch_setting(
     // a value is shown as a word.
     let control =
         if shown.known { control } else { widgets::dim(power_model::UNKNOWN_STATE).into() };
-    widgets::card().content(
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(GAP_LARGE)
-            .children((
-                StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
-                widgets::column(1).content(control),
-            )),
-    )
+    widgets::card().content(widgets::beside(
+        StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
+        control,
+    ))
 }
 
 /// Hibernation and fast startup, which Windows keeps outside the plans. A
@@ -606,15 +601,10 @@ mod tests {
             KeyedView::new("detail", widgets::dim(detail)),
         ];
         text.extend(caution.map(|caution| KeyedView::new("unread", caution)));
-        widgets::card().content(
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(GAP_LARGE)
-                .children((
-                    StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
-                    widgets::column(1).content(control),
-                )),
-        )
+        widgets::card().content(widgets::beside(
+            StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
+            control,
+        ))
     }
 
     #[test]
