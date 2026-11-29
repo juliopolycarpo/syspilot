@@ -513,10 +513,17 @@ fn tuning_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
         .devices
         .iter()
         .filter_map(|device| {
-            let badge = tuning_badge(&device.state)?;
-            if !matches!(badge.tone, Tone::Caution | Tone::Bad) {
+            // Named, not taken by the badge's tone: `Different` is "Not
+            // applied yet" in caution colours, but SysPilot is setting the
+            // values and the Tuning page has nothing for the user to do.
+            let needs_the_user = matches!(
+                device.state,
+                TuningState::Contested | TuningState::Held | TuningState::Failed { .. }
+            );
+            if !needs_the_user {
                 return None;
             }
+            let badge = tuning_badge(&device.state)?;
             let note = tuning_note(&device.state).map(|(note, _)| note).unwrap_or_default();
             Some(AttentionItem {
                 title: device.name.clone(),
@@ -1844,9 +1851,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     /// are held back showed only on the Tuning page.
     #[test]
     fn tuning_devices_that_need_the_user_ask_for_attention_on_the_tuning_page() {
-        let device = |key: &str, state| TuningDevice {
+        // As the service reports them: a setting is in effect for every
+        // device but the one left to its driver.
+        let device = |key: &str, state: TuningState| TuningDevice {
             key: key.into(),
             name: format!("Card {key}"),
+            enabled: state != TuningState::Unmanaged,
             state,
             ..TuningDevice::default()
         };
@@ -1855,6 +1865,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             device("applied", TuningState::Applied),
             device("left", TuningState::Unmanaged),
             device("gone", TuningState::Missing),
+            // Being set right now: nothing for the user to do (review of #109).
+            device("setting", TuningState::Different),
             device("contested", TuningState::Contested),
             device("held", TuningState::Held),
             device("failed", TuningState::Failed { reason: "driver refused".into() }),
