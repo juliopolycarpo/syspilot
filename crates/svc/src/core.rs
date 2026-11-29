@@ -339,7 +339,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         self.commit(profile, effects)
     }
 
-    fn set_profile(&mut self, profile: Profile, effects: &mut Effects) -> Response {
+    fn set_profile(&mut self, mut profile: Profile, effects: &mut Effects) -> Response {
+        // A profile exported before an entry was renamed or retired.
+        migrate_profile(&mut profile);
         if let Err(problem) = profile.validate() {
             return error(ErrorCode::Invalid, problem.to_string());
         }
@@ -428,21 +430,33 @@ impl<S: StateStore + Clone + 'static> Core<S> {
 /// enforcer's record of what it applied with it. Returns whether the profile
 /// changed.
 fn migrate(profile: &mut Profile, enforcer: &mut Enforcer) -> bool {
+    for (old, new) in RENAMED {
+        enforcer.rename_entry(old, new);
+    }
+    if profile.enabled.iter().any(|id| id == RETIRED_FAST_STARTUP_OFF) {
+        // The setting is already off, so the old entry is forgotten rather
+        // than reverted.
+        enforcer.forget_entry(RETIRED_FAST_STARTUP_OFF);
+    }
+    migrate_profile(profile)
+}
+
+/// Carries the IDs a profile written for an older catalog enables over to
+/// this one: the stored profile at start, and one applied from a file.
+/// Returns whether the profile changed.
+fn migrate_profile(profile: &mut Profile) -> bool {
     let mut changed = false;
     for (old, new) in RENAMED {
         for id in profile.enabled.iter_mut().filter(|id| id == old) {
             *id = (*new).to_owned();
             changed = true;
         }
-        enforcer.rename_entry(old, new);
     }
     if let Some(at) = profile.enabled.iter().position(|id| id == RETIRED_FAST_STARTUP_OFF) {
-        // The fast startup switch keeps it off from now on. The setting is
-        // already off, so the old entry is forgotten rather than reverted.
+        // The fast startup switch keeps it off from now on.
         profile.enabled.remove(at);
         profile.power.enforce = true;
         profile.power.fast_startup = Some(false);
-        enforcer.forget_entry(RETIRED_FAST_STARTUP_OFF);
         changed = true;
     }
     changed
@@ -961,5 +975,34 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             !fixture.core.power_status().fast_startup,
             "(fast startup after the carry-over): expected it turned off at boot"
         );
+    }
+
+    #[test]
+    fn a_profile_applied_from_an_older_export_is_carried_over() {
+        let mut fixture = Fixture::new();
+        let old = Profile { enabled: vec![RETIRED_FAST_STARTUP_OFF.into()], ..Profile::default() };
+        fixture.ok(Request::SetProfile(old));
+        let profile = fixture.core.profile();
+        assert!(
+            profile.enabled.is_empty(),
+            "(retired id): expected it dropped | received: {:?}",
+            profile.enabled
+        );
+        assert_eq!(
+            profile.power,
+            PowerConfig { enforce: true, fast_startup: Some(false), ..PowerConfig::default() },
+            "(retired fast startup tweak): expected fast startup kept off by the power settings"
+        );
+    }
+
+    #[test]
+    fn renamed_ids_are_carried_over_in_a_profile() {
+        let mut profile = Profile {
+            enabled: vec!["performance.power-throttling".into(), "other.kept".into()],
+            ..Profile::default()
+        };
+        assert!(migrate_profile(&mut profile));
+        assert_eq!(profile.enabled, ["power.power-throttling", "other.kept"]);
+        assert!(!migrate_profile(&mut profile), "(carried-over profile): expected no change");
     }
 }
