@@ -369,6 +369,15 @@ impl Enforcer {
         self.history.iter().rev().take(limit).cloned().collect()
     }
 
+    /// Adds a line about something the enforcer does not do itself, such as
+    /// the power settings, under `id`. The enforcer stays the log's one
+    /// owner: the line is capped, saved and cleared like the others.
+    pub fn note(&mut self, id: &str, kind: HistoryKind, detail: impl Into<String>) {
+        self.record(id, kind, detail.into());
+        // At once: this is not called from a trigger that flushes after it.
+        self.flush();
+    }
+
     /// Deletes the history.
     pub fn clear_history(&mut self) {
         self.history.clear();
@@ -1476,6 +1485,88 @@ mod tests {
         assert_eq!(fixture.enforcer.history(100).len(), 3);
         fixture.enforcer.clear_history();
         assert!(fixture.enforcer.history(100).is_empty());
+    }
+
+    #[test]
+    fn a_noted_line_is_kept_in_order_and_saved_at_once() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        fixture.enforcer.note("power", HistoryKind::Restored, "Put back 2 settings");
+
+        let history = fixture.enforcer.history(10);
+        let lines: Vec<(&str, HistoryKind, &str)> = history
+            .iter()
+            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .collect();
+        assert_eq!(
+            lines.first(),
+            Some(&("power", HistoryKind::Restored, "Put back 2 settings")),
+            "(noted line): expected it newest, with the ID, kind and detail given | received: {lines:?}"
+        );
+        assert_eq!(
+            history[0].unix_secs,
+            FakeClockEpoch::at(30),
+            "(noted line): expected the clock's time"
+        );
+        assert_eq!(history.len(), 2, "(history): expected the applied line kept before it");
+
+        // No other call flushed after the note: a restart still finds it.
+        let restarted = Enforcer::new(
+            fixture.fake.os(),
+            Box::new(fixture.store.clone()),
+            EnforcerConfig::default(),
+        );
+        assert_eq!(
+            restarted.history(10),
+            history,
+            "(history after a restart): expected the noted line saved with the rest"
+        );
+    }
+
+    #[test]
+    fn noted_lines_are_capped_and_cleared_with_the_history() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.config.history_cap = 3;
+        for count in 0..5 {
+            fixture.enforcer.note("power", HistoryKind::Applied, format!("line {count}"));
+        }
+        let details: Vec<String> =
+            fixture.enforcer.history(10).into_iter().map(|event| event.detail).collect();
+        assert_eq!(
+            details,
+            ["line 4", "line 3", "line 2"],
+            "(history of 3 after 5 notes): expected the newest three, newest first"
+        );
+        fixture.enforcer.clear_history();
+        assert!(fixture.enforcer.history(10).is_empty(), "(cleared history): expected no lines");
+    }
+
+    #[test]
+    fn a_noted_line_that_could_not_be_saved_is_saved_when_the_store_works_again() {
+        let mut fixture = Fixture::new();
+        fixture.store.fail_saves(true);
+        fixture.enforcer.note("power", HistoryKind::Failed, "first");
+        assert_eq!(
+            fixture.enforcer.store_error(),
+            Some("the fake store refuses to save"),
+            "(note while the store fails): expected the failure surfaced"
+        );
+        fixture.store.fail_saves(false);
+        fixture.enforcer.note("power", HistoryKind::Failed, "second");
+        assert_eq!(fixture.enforcer.store_error(), None);
+        let restarted = Enforcer::new(
+            fixture.fake.os(),
+            Box::new(fixture.store.clone()),
+            EnforcerConfig::default(),
+        );
+        let details: Vec<String> =
+            restarted.history(10).into_iter().map(|event| event.detail).collect();
+        assert_eq!(
+            details,
+            ["second", "first"],
+            "(history after a restart): expected both lines, the first one retried"
+        );
     }
 
     #[test]
