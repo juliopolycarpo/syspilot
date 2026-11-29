@@ -12,8 +12,8 @@ use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
-    FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, InfoSection, Request, ServiceStatus,
-    SystemInfo, SystemSummary, UpdateState, UpdateStatus,
+    FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, InfoSection, POWER_HISTORY_ID,
+    Request, ServiceStatus, SystemInfo, SystemSummary, UpdateState, UpdateStatus,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PowerChange, PowerConfig, PowerHardware, PowerPlanStatus,
@@ -28,6 +28,7 @@ use syspilot_proto::tuning::{
 
 use crate::backend::{Backend, Change, Failure, Listener};
 use crate::model::Snapshot;
+use crate::model::power::HELD_BACK_TEXT;
 
 /// The built-in catalog, so the demo shows the real texts.
 const CATALOG_SOURCES: [&str; 6] = [
@@ -341,7 +342,7 @@ fn profile_for(states: &[EntryStatus]) -> Profile {
     }
 }
 
-fn history() -> Vec<HistoryEvent> {
+fn history(scenario: Scenario) -> Vec<HistoryEvent> {
     let now = unix_now();
     let event = |ago: u64, id: &str, kind, detail: &str| HistoryEvent {
         unix_secs: now - ago,
@@ -349,7 +350,7 @@ fn history() -> Vec<HistoryEvent> {
         kind,
         detail: detail.to_owned(),
     };
-    vec![
+    let mut events = vec![
         event(
             95,
             "privacy.web-search",
@@ -361,6 +362,12 @@ fn history() -> Vec<HistoryEvent> {
             "privacy.web-search",
             HistoryKind::Restored,
             r"HKCU\Software\Policies\Microsoft\Windows\Explorer\DisableSearchBoxSuggestions: dword:0 → dword:1",
+        ),
+        event(
+            1500,
+            POWER_HISTORY_ID,
+            HistoryKind::Restored,
+            r#"Put back 2 settings of "Balanced""#,
         ),
         event(
             5400,
@@ -392,7 +399,14 @@ fn history() -> Vec<HistoryEvent> {
             HistoryKind::Reverted,
             r"HKLM\SOFTWARE\Policies\Microsoft\Dsh\AllowNewsAndInterests: dword:0 → (absent)",
         ),
-    ]
+    ];
+    if scenario == Scenario::PowerHeld {
+        // The newest line, so that the history says what the Power page's
+        // banner does.
+        let held = event(20, POWER_HISTORY_ID, HistoryKind::Contested, HELD_BACK_TEXT);
+        events.insert(0, held);
+    }
+    events
 }
 
 fn sensors(scenario: Scenario) -> SensorList {
@@ -959,7 +973,7 @@ impl DemoBackend {
                 power: power_config(),
                 ..profile_for(&states)
             }),
-            history: if elevated { history() } else { Vec::new() },
+            history: if elevated { history(scenario) } else { Vec::new() },
             sensors: sensors(scenario),
             system: system(),
             catalog,
@@ -1355,6 +1369,33 @@ mod tests {
         assert_eq!(status.state, ActionState::Compliant);
         assert!(snapshot.profile.unwrap().enabled.contains(&"other.widgets".to_owned()));
         assert_eq!(snapshot.history[0].kind, HistoryKind::Applied);
+    }
+
+    #[test]
+    fn the_demo_history_shows_what_the_power_settings_did_and_the_held_scenario_adds_the_hold_back()
+    {
+        let power_lines = |scenario| -> Vec<(HistoryKind, String)> {
+            let snapshot = DemoBackend::new(scenario).load().unwrap();
+            let lines = snapshot.history.into_iter().filter(|event| event.id == POWER_HISTORY_ID);
+            lines.map(|event| (event.kind, event.detail)).collect()
+        };
+        let healthy = power_lines(Scenario::Healthy);
+        assert_eq!(
+            healthy,
+            [(HistoryKind::Restored, r#"Put back 2 settings of "Balanced""#.to_owned())],
+            "(healthy demo): expected one put-back line from the power settings"
+        );
+        let held = power_lines(Scenario::PowerHeld);
+        assert_eq!(
+            held.first(),
+            Some(&(HistoryKind::Contested, HELD_BACK_TEXT.to_owned())),
+            "(held demo): expected the hold-back as the newest power line | received: {held:?}"
+        );
+        assert_eq!(
+            held.len(),
+            2,
+            "(held demo): expected the put-back line kept | received: {held:?}"
+        );
     }
 
     #[test]
