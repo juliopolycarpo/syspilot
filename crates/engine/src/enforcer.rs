@@ -274,7 +274,7 @@ impl Enforcer {
     pub fn reconcile(&mut self) -> bool {
         let mut changed = self.forget_deleted_plans();
         changed |= self.revert_unwanted();
-        changed |= self.apply_missing();
+        changed |= self.apply_missing(false);
         self.flush();
         changed
     }
@@ -285,6 +285,20 @@ impl Enforcer {
         // A power plan can be deleted at any time, and its units would only
         // fail from then on.
         let mut changed = self.forget_deleted_plans();
+        // A plan made outside SysPilot, in Control Panel or with powercfg,
+        // has no unit until one is applied. A change under the plans key,
+        // a wake and "Apply again" each give it one, so that it gets the
+        // tweaks without waiting for the next restart or sign-in.
+        let plans_may_be_new = match event {
+            TriggerEvent::Resume | TriggerEvent::Reapply { .. } => true,
+            TriggerEvent::Change(watch) => self.watch_map.get(watch).is_some_and(|keys| {
+                keys.iter().any(|(_, _, target)| matches!(target, Target::Plan(_)))
+            }),
+            TriggerEvent::Boot | TriggerEvent::Logon { .. } | TriggerEvent::Timer => false,
+        };
+        if plans_may_be_new {
+            changed |= self.apply_missing(true);
+        }
         let keys: Vec<(UnitKey, bool)> = match event {
             TriggerEvent::Boot => {
                 changed |= self.reconcile();
@@ -559,7 +573,10 @@ impl Enforcer {
         changed
     }
 
-    fn apply_missing(&mut self) -> bool {
+    /// Applies the units of wanted entries that have none yet. With
+    /// `plans_only`, only the power actions, which gain a unit whenever a
+    /// plan is added.
+    fn apply_missing(&mut self, plans_only: bool) -> bool {
         let users = self.os.sessions.interactive_user_sids();
         let mut wanted: Vec<(String, u32, Action, Target)> = Vec::new();
         // Actions whose targets couldn't be listed, with why.
@@ -567,6 +584,9 @@ impl Enforcer {
         for entry in self.entries.iter().filter(|entry| self.is_wanted(entry)) {
             for (index, action) in entry.actions.iter().enumerate() {
                 let index = index as u32;
+                if plans_only && !ops::is_per_plan(action) {
+                    continue;
+                }
                 // A unit an older version stored without a plan still holds
                 // the active plan's real original until its revert works;
                 // a unit per plan made now would take the tweaked value as
@@ -1662,7 +1682,8 @@ mod tests {
         fixture.enforcer.reconcile();
 
         let created = fixture.fake.power.create_plan(SAVER, "Quiet").unwrap();
-        // The copy starts from the saver's own value, tweak included.
+        // A plan with a value of its own, as one imported or made before
+        // the tweak was on holds; that value is its original.
         fixture.fake.power.define(&created, SUBGROUP, SETTING, PowerValues { ac: 40, dc: 40 });
         assert!(fixture.enforcer.reconcile());
         fixture.assert_ac(&created, "quiet", 100);
@@ -1672,6 +1693,44 @@ mod tests {
         fixture.enforcer.reconcile();
         fixture.assert_ac(&created, "quiet", 40);
         fixture.assert_ac(BALANCED, "balanced", 5);
+    }
+
+    /// Review of #95: a plan made outside SysPilot waited for the next
+    /// restart or sign-in, as no trigger but a reconcile adds units.
+    #[test]
+    fn a_plan_made_outside_syspilot_gets_the_tweak_without_a_reconcile() {
+        let events = [
+            ("plans key change", None),
+            ("wake", Some(TriggerEvent::Resume)),
+            ("apply again", Some(TriggerEvent::Reapply { id: POWER_ENTRY.into() })),
+        ];
+        for (name, event) in events {
+            let mut fixture = PowerFixture::new();
+            fixture.enforcer.reconcile();
+            let watch = fixture.plans_watch();
+            let event = event.unwrap_or(TriggerEvent::Change(watch));
+
+            let made = fixture.fake.power.create_plan(BALANCED, "Made in powercfg").unwrap();
+            fixture.fake.power.define(&made, SUBGROUP, SETTING, PowerValues { ac: 40, dc: 40 });
+            assert!(fixture.enforcer.trigger(&event), "({name}): expected a change reported");
+            fixture.assert_ac(&made, name, 100);
+            assert_eq!(
+                fixture.unit_plans().len(),
+                3,
+                "({name}): expected a unit for the new plan | received: {:?}",
+                fixture.unit_plans()
+            );
+        }
+    }
+
+    #[test]
+    fn a_timer_adds_no_unit_for_a_new_plan() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let made = fixture.fake.power.create_plan(BALANCED, "Made in powercfg").unwrap();
+        fixture.fake.power.define(&made, SUBGROUP, SETTING, PowerValues { ac: 40, dc: 40 });
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+        fixture.assert_ac(&made, "made", 40);
     }
 
     /// A copy made through SysPilot holds the tweaked value. Its unit takes

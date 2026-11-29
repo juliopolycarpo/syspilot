@@ -45,7 +45,9 @@ that user next signs in.
 The units of a power plan that was deleted are dropped without a revert: there
 is nothing left to restore. A plan created later gets its units the next time
 the engine reconciles (at service start, at sign-in, or when the profile
-changes). Units that an older version stored for a power action without a plan
+changes), and sooner when the plans key changes, at a wake, or on "Apply
+again": a plan made in Control Panel or with powercfg gets the tweaks without
+waiting for a restart. Units that an older version stored for a power action without a plan
 are reverted once, into whichever plan is active then, and replaced by units
 per plan.
 
