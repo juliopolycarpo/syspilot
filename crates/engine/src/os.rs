@@ -244,23 +244,6 @@ pub struct PowerValues {
     pub dc: u32,
 }
 
-/// Power settings of the active scheme. GUIDs are passed in the textual
-/// form already validated by `syspilot_proto::action::parse_guid`.
-pub trait Power {
-    /// Reads a setting, or `Ok(None)` when the active scheme has no such
-    /// setting.
-    fn read(&self, subgroup: &str, setting: &str) -> Result<Option<PowerValues>, OsError>;
-    /// Writes the given indexes and makes them effective. `None` leaves
-    /// that power source untouched.
-    fn write(
-        &self,
-        subgroup: &str,
-        setting: &str,
-        ac: Option<u32>,
-        dc: Option<u32>,
-    ) -> Result<(), OsError>;
-}
-
 /// Where Windows keeps the power plans and the active plan's GUID.
 pub const POWER_SCHEMES_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
 /// Where Windows notes whether hibernation is on.
@@ -280,11 +263,14 @@ pub struct PowerPlan {
 }
 
 /// The machine's power options: its plans, whichever is active, and the
-/// machine-wide switches. Unlike [`Power`], which reaches the active plan
-/// only, every plan can be read and written. Plan and setting GUIDs are
-/// validated by the caller (`syspilot_proto::power`).
+/// machine-wide switches. Every plan can be read and written, not only the
+/// active one: power actions work on each plan the machine lists. Plan and
+/// setting GUIDs are passed in the textual form already validated by
+/// `syspilot_proto::action::parse_guid` (`syspilot_proto::power` for plans).
 pub trait PowerOptions {
-    /// Every plan, in the order Windows lists them.
+    /// Every plan, in the order Windows lists them. A plan whose name can't
+    /// be read is listed with its GUID as the name; only a failure to list
+    /// the plans themselves is an error.
     fn plans(&self) -> Result<Vec<PowerPlan>, OsError>;
     /// The GUID of the active plan.
     fn active_plan(&self) -> Result<String, OsError>;
@@ -360,8 +346,8 @@ pub struct Os {
     pub registry: Box<dyn Registry>,
     /// Service configuration.
     pub services: Box<dyn Services>,
-    /// Power settings.
-    pub power: Box<dyn Power>,
+    /// Power plans and settings.
+    pub power: Box<dyn PowerOptions>,
     /// Command execution.
     pub launcher: Box<dyn Launcher>,
     /// Logged-on users.

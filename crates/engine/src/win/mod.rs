@@ -14,7 +14,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_DOES_NOT_EXIST, GetLastError,
 };
 
-pub use power::{WinPower, WinPowerOptions};
+pub use power::WinPowerOptions;
 pub use process::{WinLauncher, WinSessions, process_user_sid, session_user_sid};
 pub use registry::WinRegistry;
 pub use services::WinServices;
@@ -65,7 +65,7 @@ pub fn os() -> Os {
     Os {
         registry: Box::new(WinRegistry),
         services: Box::new(WinServices),
-        power: Box::new(WinPower),
+        power: Box::new(WinPowerOptions),
         launcher: Box::new(WinLauncher),
         sessions: Box::new(WinSessions),
         clock: Box::new(WinClock::default()),

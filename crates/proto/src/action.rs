@@ -23,7 +23,7 @@ pub enum Action {
     Registry(RegistryAction),
     /// The start type of a Windows service.
     Service(ServiceAction),
-    /// A power setting of the active power scheme.
+    /// A power setting, kept in every power plan.
     Power(PowerAction),
     /// A user-defined command.
     Command(CommandAction),

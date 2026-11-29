@@ -12,7 +12,9 @@ mean for each kind of action).
 - **Entry**: a catalog tweak or a custom action from the profile. It has one or
   more actions and is either enabled or not.
 - **Unit**: one action for one target. A machine-wide action has one unit. A
-  per-user action has one unit per signed-in user.
+  per-user action has one unit per signed-in user. A power action has one unit
+  per power plan, each with its own snapshot, because every plan holds its own
+  values and the active plan changes without the engine.
 - **Snapshot**: what was there before the unit was first applied.
 
 ## Applying
@@ -39,6 +41,13 @@ the Simple level.
 Per-user units of a user who is not signed in cannot be restored now, because
 their registry hive is not loaded. They are marked pending and restored when
 that user next signs in.
+
+The units of a power plan that was deleted are dropped without a revert: there
+is nothing left to restore. A plan created later gets its units the next time
+the engine reconciles (at service start, at sign-in, or when the profile
+changes). Units that an older version stored for a power action without a plan
+are reverted once, into whichever plan is active then, and replaced by units
+per plan.
 
 ## Triggers
 

@@ -101,6 +101,19 @@ pub struct PowerKeeper {
     on_battery: Option<bool>,
     /// What the triggers did since [`PowerKeeper::take_events`], oldest first.
     events: Vec<PowerEvent>,
+    /// The plan the last change created and its source, until
+    /// [`PowerKeeper::take_created_plan`]: as Windows named it, not found
+    /// again by comparing lists that may fail to load.
+    created: Option<CreatedPlan>,
+}
+
+/// A plan a change copied from another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedPlan {
+    /// The plan copied.
+    pub source: String,
+    /// The copy, as `create_plan` returned it.
+    pub copy: String,
 }
 
 fn refused(code: ErrorCode, message: impl Into<String>) -> ServiceError {
@@ -193,6 +206,7 @@ impl PowerKeeper {
             source_problem: None,
             on_battery: None,
             events: Vec::new(),
+            created: None,
         }
     }
 
@@ -200,6 +214,11 @@ impl PowerKeeper {
     /// call, oldest first. The caller writes them where the history lives.
     pub fn take_events(&mut self) -> Vec<PowerEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The plan the last change created, once.
+    pub fn take_created_plan(&mut self) -> Option<CreatedPlan> {
+        self.created.take()
     }
 
     /// Everything the Power page shows. Reads the system.
@@ -368,9 +387,11 @@ impl PowerKeeper {
             }
             PowerChange::CreatePlan { from, name } => {
                 self.require_plan(&from)?;
-                self.options
+                let copy = self
+                    .options
                     .create_plan(&from, name.trim())
                     .map_err(|error| failed("create the plan", &error))?;
+                self.created = Some(CreatedPlan { source: from, copy });
             }
             PowerChange::RenamePlan { plan, name } => {
                 self.require_plan(&plan)?;
@@ -902,6 +923,24 @@ mod tests {
             Some("A\nB\nC\nAnd 2 more settings could not be read"),
             "(six sentences, five distinct): expected a count of two"
         );
+    }
+
+    #[test]
+    fn a_created_plan_is_told_once_as_windows_named_it() {
+        let (options, mut keeper) = laptop();
+        let config = PowerConfig::default();
+        assert_eq!(keeper.take_created_plan(), None, "(no change yet): expected no plan");
+        let create = PowerChange::CreatePlan { from: SAVER.into(), name: "Quiet".into() };
+        apply(&mut keeper, &config, create);
+        let created = keeper.take_created_plan();
+        let listed = options.plans().unwrap_or_default();
+        let copy = listed.iter().find(|plan| plan.name == "Quiet").map(|plan| plan.guid.clone());
+        assert_eq!(
+            created.as_ref().map(|created| (created.source.as_str(), Some(created.copy.clone()))),
+            Some((SAVER, copy)),
+            "(plan copied from saver): expected the source and the new GUID | received: {created:?}"
+        );
+        assert_eq!(keeper.take_created_plan(), None, "(taken once): expected nothing more");
     }
 
     #[test]

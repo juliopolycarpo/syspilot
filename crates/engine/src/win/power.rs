@@ -26,12 +26,9 @@ use windows_sys::core::GUID;
 
 use super::{WinRegistry, last_error, os_error};
 use crate::os::{
-    FAST_STARTUP_KEY, FAST_STARTUP_VALUE, Hive, OsError, OsErrorKind, Power, PowerOptions,
-    PowerPlan, PowerValues, RegValue, Registry, reg_type,
+    FAST_STARTUP_KEY, FAST_STARTUP_VALUE, Hive, OsError, OsErrorKind, PowerOptions, PowerPlan,
+    PowerValues, RegValue, Registry, reg_type,
 };
-
-/// The active Windows power scheme.
-pub struct WinPower;
 
 fn guid(text: &str, what: &str) -> Result<GUID, OsError> {
     parse_guid(text)
@@ -61,27 +58,8 @@ fn active_scheme() -> Result<GUID, OsError> {
     Ok(copy)
 }
 
-impl Power for WinPower {
-    fn read(&self, subgroup: &str, setting: &str) -> Result<Option<PowerValues>, OsError> {
-        // The GUIDs are checked before the system is asked anything.
-        let (_, _) = (guid(subgroup, "subgroup")?, guid(setting, "setting")?);
-        read_values(&active_scheme()?, subgroup, setting)
-    }
-
-    fn write(
-        &self,
-        subgroup: &str,
-        setting: &str,
-        ac: Option<u32>,
-        dc: Option<u32>,
-    ) -> Result<(), OsError> {
-        let (_, _) = (guid(subgroup, "subgroup")?, guid(setting, "setting")?);
-        write_values(&active_scheme()?, subgroup, setting, ac, dc, true)
-    }
-}
-
 /// Reads a setting's values in `scheme`; `Ok(None)` when it has no such
-/// setting.
+/// setting. The GUIDs are checked before the system is asked anything.
 fn read_values(
     scheme: &GUID,
     subgroup: &str,
@@ -299,7 +277,12 @@ impl PowerOptions for WinPowerOptions {
                 ERROR_NO_MORE_ITEMS => break,
                 code => return Err(os_error("list the power plans", code)),
             }
-            plans.push(PowerPlan { guid: guid_text(&scheme), name: plan_name(&scheme)? });
+            let guid = guid_text(&scheme);
+            // A name Windows won't give (a vendor plan's, say) must not cost
+            // every plan: the plan is listed by its GUID, which still says
+            // which plan it is, and the power tweaks still reach it.
+            let name = plan_name(&scheme).unwrap_or_else(|_| guid.clone());
+            plans.push(PowerPlan { guid, name });
         }
         Ok(plans)
     }
@@ -453,9 +436,12 @@ impl PowerOptions for WinPowerOptions {
 mod tests {
     use super::*;
 
+    /// The Balanced plan, the same on every PC.
+    const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+
     #[test]
     fn malformed_guid_is_rejected_before_any_call() {
-        let error = WinPower.read("not-a-guid", "also-not").unwrap_err();
+        let error = WinPowerOptions.read_value(BALANCED, "not-a-guid", "also-not").unwrap_err();
         assert_eq!(error.context, "(power subgroup): expected a GUID | received: \"not-a-guid\"");
         let error = WinPowerOptions.delete_plan("not-a-guid").unwrap_err();
         assert_eq!(error.context, "(power plan): expected a GUID | received: \"not-a-guid\"");
@@ -463,9 +449,8 @@ mod tests {
 
     #[test]
     fn a_guid_prints_in_the_form_it_was_parsed_from() {
-        let text = "381b4222-f694-41f0-9685-ff5bb260df2e";
-        let parsed = guid(text, "plan").unwrap();
-        assert_eq!(guid_text(&parsed), text);
+        let parsed = guid(BALANCED, "plan").unwrap();
+        assert_eq!(guid_text(&parsed), BALANCED);
     }
 
     #[test]
