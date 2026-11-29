@@ -266,7 +266,15 @@ impl PowerKeeper {
         self.held_back = false;
         self.restores.clear();
         self.problem = None;
-        Ok((next != *config).then_some(next))
+        if next == *config {
+            return Ok(None);
+        }
+        // What is stored must load again: a profile that fails its checks
+        // is set aside at the next start, with every tweak in it.
+        next.validate().map_err(|problem| {
+            refused(ErrorCode::Invalid, format!("The power settings can't be kept: {problem}"))
+        })?;
+        Ok(Some(next))
     }
 
     /// Reacts to `trigger` with the stored settings. Returns whether
@@ -446,7 +454,7 @@ mod tests {
     use super::*;
     use syspilot_engine::fake::FakePowerOptions;
     use syspilot_engine::os::PowerValues;
-    use syspilot_proto::power::{BALANCED_PLAN, PowerHardware};
+    use syspilot_proto::power::{BALANCED_PLAN, MAX_PLAN_VALUES, PowerHardware};
 
     const SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
     const VIDEO: &str = "7516b95f-f776-4464-8c53-06167f40cc99";
@@ -687,6 +695,31 @@ mod tests {
             config.values
         );
         assert_eq!(config.validate(), Ok(()), "(kept settings): expected them to load again");
+    }
+
+    #[test]
+    fn settings_that_would_not_load_again_are_not_kept() {
+        let (_, mut keeper) = laptop();
+        let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
+        // Values of other plans fill the profile up to its limit.
+        let mut full = config.clone();
+        full.values = (0..MAX_PLAN_VALUES)
+            .map(|index| PlanValue {
+                plan: format!("00000000-0000-4000-8000-{index:012x}"),
+                setting: "display-off".into(),
+                plugged_in: 600,
+                battery: 300,
+            })
+            .collect();
+        assert_eq!(full.validate(), Ok(()), "(full profile): expected it to load");
+
+        let error = keeper.change(screen(SAVER, Some(1200), None), &full).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Invalid, "{error:?}");
+        assert!(
+            error.message.contains("can't be kept"),
+            "(one value past the limit): expected a refusal to keep | received: {}",
+            error.message
+        );
     }
 
     #[test]
