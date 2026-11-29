@@ -527,6 +527,11 @@ mod tests {
         );
         let hibernating = PowerStatus { hibernation: true, ..laptop() };
         assert!(keys(&hibernating, PowerSection::ScreenAndSleep).contains(&"hibernate-after"));
+        assert!(
+            keys(&power, PowerSection::Advanced).is_empty(),
+            "(hibernation off): expected no hybrid-sleep row"
+        );
+        assert_eq!(keys(&hibernating, PowerSection::Advanced), ["hybrid-sleep"]);
         assert_eq!(keys(&power, PowerSection::ButtonsAndLid), ["power-button", "lid-close"]);
         assert_eq!(keys(&desktop(), PowerSection::ButtonsAndLid), ["power-button"]);
         assert!(keys(&desktop(), PowerSection::Battery).is_empty(), "a desktop has no battery");

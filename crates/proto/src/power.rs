@@ -216,7 +216,8 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         title: "Hybrid sleep",
         kind: PowerSettingKind::Choice(OFF_ON),
         section: PowerSection::Advanced,
-        needs: PowerNeeds::Nothing,
+        // Hybrid sleep saves to the hibernation file as well.
+        needs: PowerNeeds::Hibernation,
         battery_only: false,
     },
     PowerSettingSpec {
