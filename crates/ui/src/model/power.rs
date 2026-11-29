@@ -85,6 +85,23 @@ pub fn settings_plan<'a>(
     chosen.and_then(|guid| power.plan(guid)).or_else(|| power.plan(&power.active_plan))
 }
 
+/// Where the plan of the settings list stands in the plan list.
+pub fn settings_index(power: &PowerStatus, chosen: Option<&str>) -> Option<usize> {
+    settings_plan(power, chosen).and_then(|plan| position(power, &plan.guid))
+}
+
+/// The GUID of the plan a pick in a plan list chooses, or `None` when the
+/// list only echoes the plan it shows (`shown`). Taking the echo as a choice
+/// would pin a list that follows the active plan to the plan active then.
+pub fn pick_plan(
+    power: &PowerStatus,
+    shown: Option<usize>,
+    index: Option<usize>,
+) -> Option<String> {
+    let index = index.filter(|index| Some(*index) != shown)?;
+    power.plans.get(index).map(|plan| plan.guid.clone())
+}
+
 /// Where the fast startup switch stands. Windows keeps fast startup's own
 /// value while hibernation is off, but it has no effect then, so the switch
 /// shows off.
@@ -454,6 +471,17 @@ mod tests {
             Some(BALANCED_PLAN),
             "(removed plan): expected the active plan instead"
         );
+    }
+
+    #[test]
+    fn a_plan_list_echo_does_not_pin_the_plan_it_shows() {
+        let power = laptop();
+        let shown = settings_index(&power, None);
+        assert_eq!(shown, Some(0), "(nothing chosen): expected the active plan's place");
+        assert_eq!(pick_plan(&power, shown, Some(0)), None, "(echo): expected no choice");
+        assert_eq!(pick_plan(&power, shown, Some(2)), Some(POWER_SAVER.to_owned()));
+        assert_eq!(pick_plan(&power, shown, Some(9)), None, "(past the end): expected no choice");
+        assert_eq!(settings_index(&power, Some(HIGH)), Some(1));
     }
 
     #[test]

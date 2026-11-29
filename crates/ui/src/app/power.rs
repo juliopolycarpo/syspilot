@@ -151,13 +151,10 @@ impl App {
                 }
             }
             PowerInput::SettingsPlan(index) => {
-                let picked = self
-                    .power_status()
-                    .zip(index)
-                    .and_then(|(power, index)| power.plans.get(index))
-                    .map(|plan| plan.guid.clone());
-                if picked.is_some() {
-                    self.power_plan = picked;
+                let Some(power) = self.power_status() else { return };
+                let shown = power_model::settings_index(power, self.power_plan.as_deref());
+                if let Some(picked) = power_model::pick_plan(power, shown, index) {
+                    self.power_plan = Some(picked);
                 }
             }
             PowerInput::Value { setting, battery, index } => {
@@ -173,13 +170,10 @@ impl App {
             }
             PowerInput::NewName(name) => self.power_form.name = name,
             PowerInput::NewFrom(index) => {
-                let picked = self
-                    .power_status()
-                    .zip(index)
-                    .and_then(|(power, index)| power.plans.get(index))
-                    .map(|plan| plan.guid.clone());
-                if picked.is_some() {
-                    self.power_form.from = picked;
+                let Some(power) = self.power_status() else { return };
+                let shown = self.power_form.copied_index(power);
+                if let Some(picked) = power_model::pick_plan(power, shown, index) {
+                    self.power_form.from = Some(picked);
                 }
             }
             PowerInput::Add => {
