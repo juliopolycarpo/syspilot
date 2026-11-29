@@ -373,11 +373,12 @@ pub struct Tuning {
     held_told: BTreeSet<String>,
     /// The failure last told per device. A wake or sign-in tries the device
     /// again; the same refusal then is no news. An apply that works, or the
-    /// setting going away, forgets it.
+    /// user asking for the device again, forgets it.
     failure_told: BTreeMap<String, String>,
     /// Devices whose giving up was told. Kept across rounds while each round
     /// gives up on the device again; one that gets through a round without
-    /// that is forgotten, so a later contest is news again.
+    /// that, or that the user asks for again, is forgotten, so a later
+    /// contest is news again.
     contest_told: BTreeSet<String>,
     /// In a round the user began, the devices they asked for: those whose
     /// setting they changed, or every device for "Apply again". Another
@@ -500,11 +501,7 @@ impl Tuning {
             .map(|setting| setting.device.clone())
             .filter(|key| setting_of(old, key) != setting_of(new, key))
             .collect();
-        for key in &self.asked_for {
-            if setting_of(new, key).is_none() {
-                self.failure_told.remove(key);
-            }
-        }
+        self.forget_told_for_asked();
         self.settings = settings;
         self.release_hold();
         if self.anything_in_effect() || !self.managed.is_empty() {
@@ -527,8 +524,19 @@ impl Tuning {
     /// "Apply again": a new round, also for what was held back or contested.
     pub fn apply_again(&mut self, now: Instant) {
         self.asked_for = self.settings.iter().map(|setting| setting.device.clone()).collect();
+        self.forget_told_for_asked();
         self.release_hold();
         self.trigger(now, Cause::User);
+    }
+
+    /// The user asked again for the devices in `asked_for`: a failure or a
+    /// give-up told before answers an earlier request, so the same one now
+    /// is news for theirs, and the page may not be open to show it.
+    fn forget_told_for_asked(&mut self) {
+        for key in &self.asked_for {
+            self.failure_told.remove(key);
+            self.contest_told.remove(key);
+        }
     }
 
     /// The machine woke up: drivers may have put their defaults back.
@@ -688,18 +696,30 @@ impl Tuning {
             }
         }
         for setting in &job.apply {
-            // Also when the apply failed: a Radeon's core, memory, fan and
-            // power values are written one after another, so some may be on
-            // the card. Turning the setting off must still reset it.
-            self.managed.insert(setting.device.clone());
-            match problem_of(&setting.device) {
-                Some(problem) => {
+            let read_back = report.devices.iter().find(|device| device.key == setting.device);
+            match (problem_of(&setting.device), read_back) {
+                (Some(problem), _) => {
+                    // A Radeon's core, memory, fan and power values are
+                    // written one after another, so some may be on the card.
+                    // Turning the setting off must still reset it.
+                    self.managed.insert(setting.device.clone());
                     if current {
                         self.tell_failure(&setting.device, &problem);
                         self.failed.insert(setting.device.clone(), problem);
                     }
                 }
-                None => {
+                // The tuner skips a device it can't find, without a problem:
+                // nothing was written, so the card is not the service's to
+                // reset, and nothing is told.
+                (None, None) => {}
+                (None, Some(device)) => {
+                    self.managed.insert(setting.device.clone());
+                    // Only the values read back say the apply worked: a card
+                    // that came back between the tuner's two listings was
+                    // skipped all the same. The next look sees to it.
+                    if differs(device, setting) {
+                        continue;
+                    }
                     // It works now: a failure after this is news again.
                     self.failure_told.remove(&setting.device);
                     if let Some(detail) = told.remove(&setting.device) {
@@ -2440,6 +2460,138 @@ mod tests {
             )],
             "(user saved CARD only, OTHER reset by something else): expected a line for OTHER alone"
         );
+    }
+
+    /// Review of #101: the refusal told at a wake hid the same refusal of
+    /// the values the user saved after it.
+    #[test]
+    fn a_refusal_of_what_the_user_asks_for_is_told_even_when_told_before() {
+        let reason = "(driver): expected ADL_OK (0) | received: -1";
+        let failure = line(HistoryKind::Failed, &format!("The values could not be set: {reason}"));
+        for request in ["new values saved", "apply again"] {
+            let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+            fixture.tuner.state().backend.failing.insert(CARD.into(), reason.into());
+            fixture.pass(0);
+            assert_eq!(fixture.told(), std::slice::from_ref(&failure), "({request}, at start)");
+
+            if request == "apply again" {
+                fixture.tuning.apply_again(fixture.now);
+            } else {
+                fixture.tuning.set_settings(vec![setting(&[("power-limit", -30)])], fixture.now);
+            }
+            fixture.pass(0);
+            assert_eq!(
+                fixture.told(),
+                std::slice::from_ref(&failure),
+                "({request}, same refusal): expected the failure told for the user's request"
+            );
+        }
+    }
+
+    /// Review of #101: "Apply again" on a contested card told the next
+    /// give-up as old news.
+    #[test]
+    fn a_give_up_after_the_user_applies_again_is_told() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        let contested_round = |fixture: &mut Fixture| {
+            fixture.pass(0);
+            for _ in 0..3 {
+                fixture.overwrite("power-limit", 5);
+                fixture.pass(60);
+            }
+        };
+        let contested = |lines: &[TuningEvent]| {
+            lines.iter().filter(|line| line.kind == HistoryKind::Contested).count()
+        };
+        contested_round(&mut fixture);
+        assert_eq!(contested(&fixture.told()), 1, "(first round): expected the give-up told");
+
+        fixture.tuning.apply_again(fixture.now);
+        contested_round(&mut fixture);
+        let lines = fixture.told();
+        assert_eq!(
+            contested(&lines),
+            1,
+            "(given up again after apply again): expected the give-up told | received: {lines:?}"
+        );
+    }
+
+    /// Review of #101: a card gone between the look and the apply was told
+    /// as set again, though the tuner skipped it.
+    #[test]
+    fn a_card_gone_before_its_apply_is_not_told_as_set_again() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        fixture.pass(200);
+        fixture.told();
+        fixture.overwrite("power-limit", 0);
+        fixture.tuning.resumed(fixture.now);
+        // The look finds the card changed and starts the apply.
+        fixture.tuning.run_due(fixture.now);
+        let look = fixture.tuner.outcome_of_last();
+        fixture.tuning.finished(look, fixture.now);
+        let started = fixture.kinds_of_jobs();
+        assert_eq!(started.last(), Some(&"apply"), "(after the look): expected an apply started");
+        // The card goes away, as at a driver reset, before the apply runs.
+        fixture.tuner.state().backend.devices.clear();
+        fixture.settle();
+        let lines = fixture.told();
+        assert!(
+            lines.iter().all(|line| line.kind != HistoryKind::Restored),
+            "(card gone before the apply): expected no Restored line | received: {lines:?}"
+        );
+    }
+
+    /// Review of #117: a card missing from the tuner's first listing and
+    /// back by its read-back was skipped, yet told as set again.
+    #[test]
+    fn an_apply_whose_values_do_not_read_back_is_not_told_as_set_again() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        fixture.pass(200);
+        fixture.told();
+        fixture.overwrite("power-limit", 0);
+        fixture.tuning.resumed(fixture.now);
+        fixture.tuning.run_due(fixture.now);
+        let look = fixture.tuner.outcome_of_last();
+        fixture.tuning.finished(look.clone(), fixture.now);
+        let started = fixture.kinds_of_jobs();
+        assert_eq!(started.last(), Some(&"apply"), "(after the look): expected an apply started");
+        // The apply skipped the card, and the read-back lists it with the
+        // values it had: what the look saw.
+        fixture.tuning.finished(look, fixture.now);
+        let lines = fixture.told();
+        assert!(
+            lines.iter().all(|line| line.kind != HistoryKind::Restored),
+            "(values not read back): expected no Restored line | received: {lines:?}"
+        );
+    }
+
+    /// Review of #117: a card the apply skipped was taken for one the
+    /// service wrote to, and reset when the setting was turned off.
+    #[test]
+    fn a_card_skipped_by_its_apply_is_not_reset_when_turned_off() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        // Another tool's value, before the service ever wrote to the card.
+        fixture.overwrite("power-limit", 9);
+        fixture.tuning.run_due(fixture.now);
+        let look = fixture.tuner.outcome_of_last();
+        fixture.tuning.finished(look, fixture.now);
+        let started = fixture.kinds_of_jobs();
+        assert_eq!(started.last(), Some(&"apply"), "(after the look): expected an apply started");
+        let gone = fixture.tuner.state().backend.devices.remove(0);
+        fixture.settle();
+        fixture.tuner.state().backend.devices.push(gone);
+
+        let off = TuningSetting { enabled: false, ..setting(&[("power-limit", -20)]) };
+        fixture.tuning.set_settings(vec![off], fixture.now);
+        fixture.pass(0);
+        let jobs = fixture.kinds_of_jobs();
+        assert!(
+            !jobs.contains(&"reset"),
+            "(card skipped, then turned off): expected no reset | received: {jobs:?}"
+        );
+        assert_eq!(fixture.current("power-limit"), 9, "another tool's value is not ours to undo");
     }
 
     #[test]
