@@ -683,8 +683,12 @@ pub fn history_badge(kind: HistoryKind) -> Badge {
 }
 
 /// The name of an entry: its catalog title, its custom action title, or
-/// (for an entry that no longer exists) its ID.
+/// (for an entry that no longer exists) its ID. A history line with no ID
+/// is about SysPilot itself, such as its saved originals being unreadable.
 pub fn entry_title(snapshot: &Snapshot, id: &str) -> String {
+    if id.is_empty() {
+        return "SysPilot".to_owned();
+    }
     let custom = || {
         snapshot.profile.iter().flat_map(|profile| &profile.custom).find(|custom| custom.id == id)
     };
@@ -1880,6 +1884,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             ..Profile::default()
         });
         assert_eq!(entry_title(&snapshot, "custom.mine"), "My action");
+    }
+
+    #[test]
+    fn a_history_line_without_an_id_is_titled_syspilot() {
+        let received = entry_title(&snapshot(vec![]), "");
+        assert_eq!(received, "SysPilot", "(empty ID): expected SysPilot | received: {received:?}");
     }
 
     #[test]

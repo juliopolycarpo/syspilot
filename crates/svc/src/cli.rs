@@ -502,13 +502,11 @@ pub fn render_history(events: &[HistoryEvent]) -> String {
     let mut out = String::new();
     for event in events {
         let kind = format!("{:?}", event.kind).to_lowercase();
-        let _ = writeln!(
-            out,
-            "{}  {kind:9}  {}  {}",
-            iso_timestamp(event.unix_secs),
-            event.id,
-            event.detail
-        );
+        // A line with no ID is about SysPilot itself; a blank column would
+        // read as a missing field.
+        let id = if event.id.is_empty() { "syspilot" } else { event.id.as_str() };
+        let _ =
+            writeln!(out, "{}  {kind:9}  {id}  {}", iso_timestamp(event.unix_secs), event.detail);
     }
     out
 }
@@ -1149,6 +1147,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
         assert_eq!(
             render_history(&events),
             "2026-11-23T14:39:05Z  restored   privacy.ads  was 1\n"
+        );
+    }
+
+    #[test]
+    fn a_history_line_without_an_id_is_shown_as_syspilot() {
+        let events = [HistoryEvent {
+            unix_secs: 1_795_444_745,
+            id: String::new(),
+            kind: HistoryKind::Failed,
+            detail: "The saved original settings could not be read".into(),
+        }];
+        let received = render_history(&events);
+        assert_eq!(
+            received,
+            "2026-11-23T14:39:05Z  failed     syspilot  The saved original settings could not be read\n",
+            "(empty ID): expected syspilot in the ID column | received: {received:?}"
         );
     }
 
