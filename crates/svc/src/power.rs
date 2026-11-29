@@ -226,10 +226,17 @@ impl PowerKeeper {
                 }
             }
             PowerChange::FastStartup(on) => {
-                let hibernation = self.options.hibernation().unwrap_or(false);
-                if on && !hibernation {
-                    let message = "Fast startup needs hibernation. Turn hibernation on first.";
-                    return Err(refused(ErrorCode::Invalid, message));
+                // Only turning it on needs hibernation. A failed read is no
+                // answer, so it is reported as that and not as "off".
+                if on {
+                    let hibernation = self
+                        .options
+                        .hibernation()
+                        .map_err(|error| failed("say whether hibernation is on", &error))?;
+                    if !hibernation {
+                        let message = "Fast startup needs hibernation. Turn hibernation on first.";
+                        return Err(refused(ErrorCode::Invalid, message));
+                    }
                 }
                 let what = if on { "turn fast startup on" } else { "turn fast startup off" };
                 self.options.set_fast_startup(on).map_err(|error| failed(what, &error))?;
@@ -958,6 +965,37 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Invalid);
         assert_eq!(keeper.status().fast_startup, Some(false), "(refused): expected it left off");
         assert_eq!(options.writes(), 0);
+    }
+
+    /// Turning fast startup on took an unread hibernation for off and said
+    /// to turn hibernation on, which it may well be.
+    #[test]
+    fn fast_startup_is_not_refused_for_hibernation_being_off_when_hibernation_is_unread() {
+        let (options, mut keeper) = laptop();
+        options.set_switches_externally(true, false);
+        options.fail_reads(PowerRead::Hibernation);
+        let error =
+            keeper.change(PowerChange::FastStartup(true), &PowerConfig::default()).unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::Failed,
+            "(fast startup on, hibernation unread): expected a failure, not Invalid | received: {error:?}"
+        );
+        assert!(
+            error.message.starts_with("Windows did not say whether hibernation is on."),
+            "(fast startup on, hibernation unread): expected the unread hibernation named | received: {:?}",
+            error.message
+        );
+        assert_eq!(options.writes(), 0, "(refused): expected nothing written");
+
+        // Turning it off needs no answer about hibernation.
+        options.set_switches_externally(true, true);
+        keeper.change(PowerChange::FastStartup(false), &PowerConfig::default()).unwrap();
+        assert_eq!(
+            keeper.status().fast_startup,
+            Some(false),
+            "(fast startup off, hibernation unread): expected it turned off"
+        );
     }
 
     #[test]
