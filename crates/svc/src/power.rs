@@ -248,7 +248,7 @@ impl PowerKeeper {
             PowerChange::DeletePlan { plan } => {
                 self.require_plan(&plan)?;
                 if self.options.active_plan().is_ok_and(|active| active == plan) {
-                    let message = "This plan is in use. Switch to another plan before deleting it.";
+                    let message = "This plan is in use. Switch to another plan before removing it.";
                     return Err(refused(ErrorCode::Invalid, message));
                 }
                 let used = [&next.plugged_in_plan, &next.battery_plan];
@@ -797,7 +797,9 @@ mod tests {
             Some("Calm".into())
         );
 
-        for (plan, expected) in [(BALANCED_PLAN, "in use"), (SAVER, "SysPilot uses")] {
+        // The page's button says "Remove", so the refusal does too.
+        let in_use = "in use. Switch to another plan before removing it.";
+        for (plan, expected) in [(BALANCED_PLAN, in_use), (SAVER, "SysPilot uses")] {
             let error = keeper.change(PowerChange::DeletePlan { plan: plan.into() }, &config);
             let message = error.expect_err(plan).message;
             assert!(
