@@ -391,6 +391,12 @@ pub fn name_entered(name: &str) -> bool {
     !name.trim().is_empty()
 }
 
+/// Whether Save would change the plan's name: a blank box or the name as it
+/// is would send a rename that does nothing. A change of case is a change.
+pub fn rename_entered(current: &str, typed: &str) -> bool {
+    name_entered(typed) && typed.trim() != current
+}
+
 /// The sentence for a plan name Windows would not take, or `None`.
 pub fn name_problem(name: &str) -> Option<&'static str> {
     validate_plan_name(name)
@@ -953,6 +959,19 @@ mod tests {
             assert!(!name_entered(blank), "(name {blank:?}): expected the button disabled");
         }
         assert!(name_entered(" Quiet "));
+    }
+
+    #[test]
+    fn save_stays_disabled_until_the_name_changes() {
+        for (typed, expected) in
+            [("Quiet", false), (" Quiet ", false), ("  ", false), ("quiet", true), ("Calm", true)]
+        {
+            assert_eq!(
+                rename_entered("Quiet", typed),
+                expected,
+                "(rename Quiet to {typed:?}): expected Save enabled = {expected}"
+            );
+        }
     }
 
     #[test]

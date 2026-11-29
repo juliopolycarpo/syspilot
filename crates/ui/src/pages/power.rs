@@ -136,7 +136,7 @@ fn plan_card(
             StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .is_enabled(enabled && power_model::name_entered(name))
+                    .is_enabled(enabled && power_model::rename_entered(&plan.name, name))
                     .on_click(context.message(input(PowerInput::SaveRename)))
                     .content("Save"),
                 Button::new()
