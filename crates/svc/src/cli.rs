@@ -354,8 +354,13 @@ fn fans_section(fans: &FanStatus) -> String {
 /// hibernation and fast startup, and whether kept settings are held back.
 fn power_section(power: &PowerStatus) -> String {
     let on_off = |on: bool| if on { "on" } else { "off" };
-    let active =
-        power.plan(&power.active_plan).map_or(power.active_plan.as_str(), |plan| &plan.name);
+    // The service sends no plan when it couldn't read which one is active;
+    // the problem line below says why.
+    let active = match power.plan(&power.active_plan) {
+        Some(plan) => plan.name.as_str(),
+        None if power.active_plan.is_empty() => "unknown",
+        None => power.active_plan.as_str(),
+    };
     let source = if power.on_battery { "on battery" } else { "plugged in" };
     let mut out = "Power\n".to_owned();
     let _ = writeln!(out, "  Plan           {active} ({source})");
@@ -902,6 +907,17 @@ mod tests {
         assert!(text.contains("(on battery)"), "{text}");
         assert!(text.contains("  ! Something else keeps changing the power settings"), "{text}");
         assert!(text.contains("  ! The plan was not switched on"), "{text}");
+    }
+
+    #[test]
+    fn status_view_says_the_plan_is_unknown_when_it_could_not_be_read() {
+        let mut view = status();
+        view.power.active_plan = String::new();
+        let text = render_status(&view);
+        assert!(
+            text.contains("  Plan           unknown (plugged in)"),
+            "(active plan unread): expected \"unknown\" for the plan | received:\n{text}"
+        );
     }
 
     #[test]
