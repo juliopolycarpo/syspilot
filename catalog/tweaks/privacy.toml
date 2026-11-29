@@ -203,6 +203,18 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Windo
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Windows Search', name = "ConnectedSearchUseWeb", data = { dword = 0 } }
 
 [[tweak]]
+id = "privacy.cortana"
+title = "Turn off Cortana"
+summary = "Cortana is turned off. Search still finds files, apps and settings on this PC."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Search > Allow Cortana, disabled. Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Search\AllowCortana (REG_DWORD) to 0 (not allowed; 1, the default, allows it). Microsoft states that with the policy disabled Cortana is turned off and users can still use search to find things on the device. Microsoft retired Cortana as a standalone app in Windows in spring 2023, so many Windows 11 PCs no longer have it.'''
+level = "simple"
+category = "privacy"
+source = "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\Windows Search', name = "AllowCortana", data = { dword = 0 } }
+
+[[tweak]]
 id = "privacy.app-launch-tracking"
 title = "Stop tracking app launches"
 summary = "Windows no longer tracks which apps you open to improve Start and search results."
@@ -281,6 +293,21 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-w
 
 [[tweak.action]]
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI', name = "DisableAIDataAnalysis", data = { dword = 1 } }
+
+[[tweak]]
+id = "privacy.recall"
+title = "Turn off and remove Recall"
+summary = "Recall is turned off and removed from Windows, and the snapshots it saved are deleted."
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Windows AI > Allow Recall to be enabled, disabled (AllowRecallEnablement). Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\AllowRecallEnablement (REG_DWORD) to 0 (Recall isn't available; 1 makes it available). Microsoft documents that with the policy disabled the Recall component is disabled, its bits are removed from the device and snapshots saved earlier are deleted, and that removing Recall requires a restart. While Recall is available, "Turn off saving snapshots for Recall" decides whether snapshots are saved. Applies to Windows 11 24H2 with KB5055627 and later.'''
+level = "advanced"
+category = "privacy"
+side-effects = "Snapshots already saved for Recall are deleted, and turning this entry off doesn't bring them back."
+reboot = "restart"
+min-build = 26100
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai#allowrecallenablement"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI', name = "AllowRecallEnablement", data = { dword = 0 } }
 
 [[tweak]]
 id = "privacy.delivery-optimization-peering"

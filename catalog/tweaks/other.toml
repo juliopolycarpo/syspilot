@@ -40,6 +40,18 @@ source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-n
 registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Dsh', name = "AllowNewsAndInterests", data = { dword = 0 } }
 
 [[tweak]]
+id = "other.windows-copilot"
+title = "Turn off Copilot in Windows"
+summary = "Copilot in Windows and its taskbar button are turned off. The newer Microsoft Copilot app isn't affected."
+detail = '''Policy: User Configuration > Administrative Templates > Windows Components > Windows Copilot > Turn off Windows Copilot (TurnOffWindowsCopilot). Sets HKCU\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot\TurnOffWindowsCopilot (REG_DWORD) to 1 (Copilot disabled; 0, the default, enables it). Microsoft states that users then can't use Copilot, that its icon no longer appears on the taskbar, and that the policy also keeps an upgrade from installing the Copilot app from an image that had the Copilot in Windows pane. Microsoft marks the policy as deprecated and states that it isn't for the new Copilot experience: the Microsoft Copilot app is an ordinary app that can be uninstalled or blocked with AppLocker. Applies to Windows 11 22H2 with KB5030310 and later, and to Windows 10 21H2 and 22H2 with the updates the source lists.'''
+level = "advanced"
+category = "other"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai#turnoffwindowscopilot"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot', name = "TurnOffWindowsCopilot", data = { dword = 1 } }
+
+[[tweak]]
 id = "other.clipboard-history"
 title = "Turn off clipboard history"
 summary = "Windows stops keeping a list of what you copied, so Win+V has nothing to show."
