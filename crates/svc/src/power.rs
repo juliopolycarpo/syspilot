@@ -101,13 +101,19 @@ impl PowerKeeper {
     }
 
     /// Everything the Power page shows. Reads the system.
+    ///
+    /// A read that fails leaves its value out (`None` for hibernation and
+    /// fast startup) instead of passing it off as off, and is named in the
+    /// problem. Each failed read gets its own sentence, so that no failure
+    /// hides behind the first: a switch left unread always finds its reason
+    /// there.
     pub fn status(&self) -> PowerStatus {
-        let mut problem = self.problem.clone();
-        let mut note = |error: OsError| {
-            problem.get_or_insert_with(|| format!("The power settings could not be read: {error}"));
+        let mut problems: Vec<String> = self.problem.iter().cloned().collect();
+        let mut unread = |what: &str, error: OsError| {
+            problems.push(format!("{what} could not be read: {error}"));
         };
         let plans = self.options.plans().unwrap_or_else(|error| {
-            note(error);
+            unread("The power plans", error);
             Vec::new()
         });
         let plans = plans
@@ -129,17 +135,13 @@ impl PowerKeeper {
             })
             .collect();
         let active_plan = self.options.active_plan().unwrap_or_else(|error| {
-            note(error);
+            unread("The active power plan", error);
             String::new()
         });
-        let hibernation = self.options.hibernation().unwrap_or_else(|error| {
-            note(error);
-            false
-        });
-        let fast_startup = self.options.fast_startup().unwrap_or_else(|error| {
-            note(error);
-            false
-        });
+        let hibernation =
+            self.options.hibernation().map_err(|error| unread("Hibernation", error)).ok();
+        let fast_startup =
+            self.options.fast_startup().map_err(|error| unread("Fast startup", error)).ok();
         PowerStatus {
             plans,
             active_plan,
@@ -148,7 +150,9 @@ impl PowerKeeper {
             hibernation,
             fast_startup,
             held_back: self.held_back,
-            problem,
+            // Each sentence ends with Windows' reason, which has no closing
+            // period of its own; the last one stays as the others always were.
+            problem: (!problems.is_empty()).then(|| problems.join(". ")),
         }
     }
 
@@ -222,10 +226,17 @@ impl PowerKeeper {
                 }
             }
             PowerChange::FastStartup(on) => {
-                let hibernation = self.options.hibernation().unwrap_or(false);
-                if on && !hibernation {
-                    let message = "Fast startup needs hibernation. Turn hibernation on first.";
-                    return Err(refused(ErrorCode::Invalid, message));
+                // Only turning it on needs hibernation. A failed read is no
+                // answer, so it is reported as that and not as "off".
+                if on {
+                    let hibernation = self
+                        .options
+                        .hibernation()
+                        .map_err(|error| failed("say whether hibernation is on", &error))?;
+                    if !hibernation {
+                        let message = "Fast startup needs hibernation. Turn hibernation on first.";
+                        return Err(refused(ErrorCode::Invalid, message));
+                    }
                 }
                 let what = if on { "turn fast startup on" } else { "turn fast startup off" };
                 self.options.set_fast_startup(on).map_err(|error| failed(what, &error))?;
@@ -473,7 +484,7 @@ impl PowerKeeper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_engine::fake::FakePowerOptions;
+    use syspilot_engine::fake::{FakePowerOptions, PowerRead};
     use syspilot_engine::os::PowerValues;
     use syspilot_proto::power::{BALANCED_PLAN, MAX_PLAN_VALUES, PowerHardware};
 
@@ -528,8 +539,111 @@ mod tests {
                 battery: 300
             })
         );
-        assert!(status.hardware.battery && status.hibernation && status.fast_startup);
+        assert!(status.hardware.battery, "(laptop): expected a battery");
+        assert_eq!(
+            (status.hibernation, status.fast_startup),
+            (Some(true), Some(true)),
+            "(switches read as on): expected both Some(true)"
+        );
         assert_eq!(status.problem, None);
+    }
+
+    /// The reported bug: a failed read was passed off as off, and the
+    /// switch looked as real as one that was read.
+    #[test]
+    fn a_failed_hibernation_read_is_unknown_and_named() {
+        let (options, keeper) = laptop();
+        options.fail_reads(PowerRead::Hibernation);
+        let status = keeper.status();
+        assert_eq!(
+            status.hibernation, None,
+            "(hibernation after a failed read): expected None | received: {:?}",
+            status.hibernation
+        );
+        assert_eq!(
+            status.fast_startup,
+            Some(true),
+            "(fast startup, its own read fine): expected it read as on"
+        );
+        let problem = status.problem.unwrap_or_default();
+        assert!(
+            problem.starts_with("Hibernation could not be read: "),
+            "(problem after a failed hibernation read): expected it to name hibernation | received: {problem:?}"
+        );
+        assert!(
+            problem.contains("access denied"),
+            "(problem after a failed hibernation read): expected Windows' reason | received: {problem:?}"
+        );
+        assert_eq!(status.plans.len(), 2, "(plans, their read fine): expected them listed");
+    }
+
+    #[test]
+    fn a_failed_fast_startup_read_is_unknown_and_named() {
+        let (options, keeper) = laptop();
+        options.fail_reads(PowerRead::FastStartup);
+        let status = keeper.status();
+        assert_eq!(
+            (status.hibernation, status.fast_startup),
+            (Some(true), None),
+            "(fast startup after a failed read): expected hibernation read and fast startup None"
+        );
+        let problem = status.problem.unwrap_or_default();
+        assert!(
+            problem.starts_with("Fast startup could not be read: "),
+            "(problem after a failed fast startup read): expected it to name fast startup | received: {problem:?}"
+        );
+    }
+
+    /// With the first failure the only one named, a switch whose read
+    /// failed second looked off with nothing to say why.
+    #[test]
+    fn every_failed_read_is_named_not_only_the_first() {
+        let (options, keeper) = laptop();
+        for read in [PowerRead::Plans, PowerRead::Hibernation, PowerRead::FastStartup] {
+            options.fail_reads(read);
+        }
+        let status = keeper.status();
+        assert_eq!(
+            (status.hibernation, status.fast_startup),
+            (None, None),
+            "(both switches after failed reads): expected both None"
+        );
+        assert!(status.plans.is_empty(), "(plans after a failed read): expected none listed");
+        let problem = status.problem.unwrap_or_default();
+        for named in [
+            "The power plans could not be read: ",
+            "Hibernation could not be read: ",
+            "Fast startup could not be read: ",
+        ] {
+            assert!(
+                problem.contains(named),
+                "(problem after three failed reads): expected {named:?} | received: {problem:?}"
+            );
+        }
+        assert!(
+            !problem.contains("active power plan"),
+            "(problem after three failed reads): expected the active plan, read fine, unnamed | received: {problem:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_read_is_named_next_to_a_problem_already_kept() {
+        let (options, mut keeper) = laptop();
+        let gone = "00000000-0000-4000-8000-0000000000ff";
+        let config = PowerConfig {
+            enforce: true,
+            plugged_in_plan: Some(gone.into()),
+            ..PowerConfig::default()
+        };
+        keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
+        options.fail_reads(PowerRead::Hibernation);
+        let problem = keeper.status().problem.unwrap_or_default();
+        for named in [gone, "Hibernation could not be read: "] {
+            assert!(
+                problem.contains(named),
+                "(kept plan missing, hibernation unread): expected {named:?} in the problem | received: {problem:?}"
+            );
+        }
     }
 
     #[test]
@@ -540,7 +654,7 @@ mod tests {
         assert_eq!(stored, None, "(not enforced): expected nothing to store");
         assert_eq!(display_off(&options, SAVER), Some(PowerValues { ac: 600, dc: 60 }));
         assert_eq!(keeper.change(PowerChange::Hibernation(false), &config).unwrap(), None);
-        assert!(!keeper.status().hibernation);
+        assert_eq!(keeper.status().hibernation, Some(false), "(hibernation turned off)");
     }
 
     #[test]
@@ -849,8 +963,39 @@ mod tests {
         let error =
             keeper.change(PowerChange::FastStartup(true), &PowerConfig::default()).unwrap_err();
         assert_eq!(error.code, ErrorCode::Invalid);
-        assert!(!keeper.status().fast_startup);
+        assert_eq!(keeper.status().fast_startup, Some(false), "(refused): expected it left off");
         assert_eq!(options.writes(), 0);
+    }
+
+    /// Turning fast startup on took an unread hibernation for off and said
+    /// to turn hibernation on, which it may well be.
+    #[test]
+    fn fast_startup_is_not_refused_for_hibernation_being_off_when_hibernation_is_unread() {
+        let (options, mut keeper) = laptop();
+        options.set_switches_externally(true, false);
+        options.fail_reads(PowerRead::Hibernation);
+        let error =
+            keeper.change(PowerChange::FastStartup(true), &PowerConfig::default()).unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::Failed,
+            "(fast startup on, hibernation unread): expected a failure, not Invalid | received: {error:?}"
+        );
+        assert!(
+            error.message.starts_with("Windows did not say whether hibernation is on."),
+            "(fast startup on, hibernation unread): expected the unread hibernation named | received: {:?}",
+            error.message
+        );
+        assert_eq!(options.writes(), 0, "(refused): expected nothing written");
+
+        // Turning it off needs no answer about hibernation.
+        options.set_switches_externally(true, true);
+        keeper.change(PowerChange::FastStartup(false), &PowerConfig::default()).unwrap();
+        assert_eq!(
+            keeper.status().fast_startup,
+            Some(false),
+            "(fast startup off, hibernation unread): expected it turned off"
+        );
     }
 
     #[test]

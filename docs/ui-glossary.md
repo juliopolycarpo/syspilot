@@ -38,6 +38,7 @@ does; the exact values are detail for the Advanced level.
 | Plugged in, on battery | The two power sources a plan has a value for. | AC, DC, mains |
 | Hibernation | Saving what is open to the disk and turning the PC off. One switch for the PC, in no plan; the plan's "Hibernate after" says when. | Hibernate mode, deep sleep |
 | Fast startup | Windows keeping part of itself on the disk at shutdown, to start faster. Needs hibernation. | Fast boot, hybrid boot |
+| Couldn't be read | What the Power page says of hibernation or fast startup when Windows gave the service no answer. The page shows **Unknown** in place of the switch, with a line saying it couldn't be read, and `syspilot-svc status` prints `unknown`. Never shown as off: off is an answer. | Unavailable, error |
 | Energy saver | The Windows feature that dims the screen and limits background activity; a plan says from which charge it turns on. Windows' own current name. | Battery saver, power saving mode |
 | Read-only board | A board whose fan speeds are shown while SysPilot does not control them: its catalog entry is not validated, it is not in the catalog, or PawnIO is missing. The page says which. | Locked, unsupported |
 

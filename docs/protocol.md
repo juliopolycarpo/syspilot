@@ -200,9 +200,9 @@ either way. The app sends it with every reload while its Tuning page is open;
 | `active_plan`  | The GUID of the plan in use.                                            |
 | `on_battery`   | Whether the PC runs on battery right now.                               |
 | `hardware`     | Whether it has a battery, a lid, a power button and a sleep button. The app hides settings for what is not there. |
-| `hibernation`, `fast_startup` | Whether each is on.                                      |
+| `hibernation`, `fast_startup` | Whether each is on, or `None` when the service could not read it. `None` is not off: the app shows "Unknown" in place of the switch and says it could not be read, and `syspilot-svc status` prints `unknown`. `fast_startup` is Windows' own value, which it keeps while hibernation is off, so a reader treats it as off then. |
 | `held_back`    | The kept settings stopped being put back because something else keeps changing them. |
-| `problem`      | Why something could not be read or applied, in words.                  |
+| `problem`      | Why something could not be read or applied, in words: one sentence for each read that failed, after what the last attempt to keep the settings could not do. |
 
 `ChangePower` carries one `PowerChange`, done at once:
 

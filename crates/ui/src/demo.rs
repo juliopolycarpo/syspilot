@@ -757,12 +757,17 @@ fn power_status(scenario: Scenario) -> PowerStatus {
             power_button: true,
             sleep_button: false,
         },
-        hibernation: true,
-        fast_startup: true,
+        // A read that failed is `None`, not off.
+        hibernation: (!unreadable).then_some(true),
+        fast_startup: (!unreadable).then_some(true),
         held_back: scenario == Scenario::PowerHeld,
-        // The service's sentence for a failed read, with Windows' reason.
+        // What the service says of failed reads: a sentence for each, with
+        // Windows' reason.
         problem: unreadable.then(|| {
-            "The power settings could not be read: Access is denied. (0x80070005)".to_owned()
+            "The power plans could not be read: list the power plans: access denied (error 5). \
+             Hibernation could not be read: read the power capabilities: access denied (error 5). \
+             Fast startup could not be read: read the fast startup value: access denied (error 5)"
+                .to_owned()
         }),
     }
 }
@@ -792,9 +797,16 @@ fn apply_power(
     let exists = |status: &PowerStatus, guid: &str| status.plan(guid).is_some();
     match change {
         PowerChange::Enforce(on) => {
+            // As the service does, keeping starts from what is in effect, so
+            // it needs both switches read.
+            if *on && (status.hibernation.is_none() || status.fast_startup.is_none()) {
+                return Err(refuse(
+                    "Windows did not say whether hibernation or fast startup is on.",
+                ));
+            }
             config.enforce = *on;
-            config.hibernation = on.then_some(status.hibernation);
-            config.fast_startup = on.then_some(status.fast_startup);
+            config.hibernation = status.hibernation.filter(|_| *on);
+            config.fast_startup = status.fast_startup.filter(|_| *on);
             if !on {
                 config.values.clear();
             }
@@ -823,16 +835,16 @@ fn apply_power(
         PowerChange::Hibernation(on) => {
             // Fast startup keeps its value: Windows holds it while
             // hibernation is off, and the page shows it off meanwhile.
-            status.hibernation = *on;
+            status.hibernation = Some(*on);
             if config.enforce {
                 config.hibernation = Some(*on);
             }
         }
         PowerChange::FastStartup(on) => {
-            if *on && !status.hibernation {
+            if *on && status.hibernation != Some(true) {
                 return Err(refuse("Windows needs hibernation for fast startup."));
             }
-            status.fast_startup = *on;
+            status.fast_startup = Some(*on);
             if config.enforce {
                 config.fast_startup = Some(*on);
             }
@@ -1241,21 +1253,54 @@ mod tests {
     }
 
     #[test]
-    fn the_unreadable_power_demo_has_no_plans_and_says_why() {
+    fn the_unreadable_power_demo_has_no_plans_or_switches_and_says_why() {
         let (power, _) = power_of(&DemoBackend::new(Scenario::PowerUnreadable));
         assert!(
             power.plans.is_empty(),
             "(power-unreadable): expected no plans | received: {:?}",
             power.plans.iter().map(|plan| &plan.name).collect::<Vec<_>>()
         );
-        let problem = power.problem.clone().unwrap_or_default();
-        assert!(
-            problem.starts_with("The power settings could not be read: "),
-            "(power-unreadable problem): expected the service's sentence for a failed read | received: {problem:?}"
+        assert_eq!(
+            (power.hibernation, power.fast_startup),
+            (None, None),
+            "(power-unreadable): expected both switches unread"
         );
+        let problem = power.problem.clone().unwrap_or_default();
+        for named in [
+            "The power plans could not be read: ",
+            "Hibernation could not be read: ",
+            "Fast startup could not be read: ",
+        ] {
+            assert!(
+                problem.contains(named),
+                "(power-unreadable problem): expected the service's sentence {named:?} | received: {problem:?}"
+            );
+        }
         assert!(
             crate::model::power::settings_plan(&power, None).is_none(),
             "(power-unreadable): expected no plan whose settings the page shows"
+        );
+    }
+
+    #[test]
+    fn keeping_starts_from_both_switches_so_the_demo_refuses_it_while_they_are_unread() {
+        let unread = DemoBackend::new(Scenario::PowerUnreadable);
+        change(&unread, PowerChange::Enforce(false)).unwrap();
+        let refused = change(&unread, PowerChange::Enforce(true));
+        assert!(
+            refused.is_err(),
+            "(keep, switches unread): expected a refusal | received: {refused:?}"
+        );
+        assert!(!power_of(&unread).1.enforce, "(refused): expected nothing kept");
+
+        let healthy = DemoBackend::new(Scenario::Healthy);
+        change(&healthy, PowerChange::Enforce(false)).unwrap();
+        change(&healthy, PowerChange::Enforce(true)).unwrap();
+        let (_, config) = power_of(&healthy);
+        assert_eq!(
+            (config.enforce, config.hibernation, config.fast_startup),
+            (true, Some(true), Some(true)),
+            "(keep, switches read): expected both recorded as they are"
         );
     }
 
@@ -1276,6 +1321,7 @@ mod tests {
         let (before, kept_before) = power_of(&demo);
         change(&demo, PowerChange::Hibernation(false)).unwrap();
         let (power, config) = power_of(&demo);
+        assert_eq!(power.hibernation, Some(false), "(hibernation turned off)");
         // Review of #92: the demo turned fast startup off with hibernation,
         // which Windows and the service don't.
         assert_eq!(

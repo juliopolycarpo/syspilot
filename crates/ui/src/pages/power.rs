@@ -6,9 +6,9 @@ use syspilot_proto::power::{PowerConfig, PowerPlanStatus, PowerSettingSpec, Powe
 use windows_reactor::*;
 
 use crate::app::{App, Message, PowerInput};
-use crate::model::power::{self as power_model, PowerRow};
+use crate::model::power::{self as power_model, PowerRow, SwitchShown};
 use crate::model::{self, Tone};
-use crate::pages::settings::{setting, setting_with_wide_control};
+use crate::pages::settings::setting_with_wide_control;
 use crate::pages::tweaks::{self, switch};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
@@ -397,35 +397,63 @@ fn plan_settings(
     content
 }
 
-/// Hibernation and fast startup, which Windows keeps outside the plans.
+/// A switch of the sleep section, as `settings::setting` shows a setting,
+/// with the line that says the switch couldn't be read under its detail
+/// when it couldn't. A switch whose position isn't known gives way to the
+/// word "Unknown".
+fn switch_setting(
+    title: &str,
+    shown: &SwitchShown,
+    palette: widgets::Palette,
+    control: View,
+) -> View {
+    let mut text = vec![
+        KeyedView::new("title", widgets::strong(title)),
+        KeyedView::new("detail", widgets::dim(shown.detail)),
+    ];
+    if shown.unread {
+        let caution = widgets::body(power_model::UNREAD_TEXT);
+        text.push(KeyedView::new("unread", widgets::toned(caution, Tone::Caution, palette)));
+    }
+    // A disabled switch at off still reads as off, so a position that isn't
+    // a value is shown as a word.
+    let control =
+        if shown.known { control } else { widgets::dim(power_model::UNKNOWN_STATE).into() };
+    widgets::card().content(widgets::beside(
+        StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
+        control,
+    ))
+}
+
+/// Hibernation and fast startup, which Windows keeps outside the plans. A
+/// switch the service could not read shows "Unknown", with the reason
+/// under it.
 fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View {
     let usable = app.can_change();
-    let hibernation = app.power_switch(power_model::HIBERNATION_SWITCH, power.hibernation);
-    let fast_startup = app.power_switch(power_model::FAST_STARTUP_SWITCH, power.fast_startup);
-    let fast_startup_detail = if hibernation {
-        "Windows starts faster after a shutdown by keeping part of itself on the disk. Turn it off if a device or a second operating system misbehaves after a shutdown."
-    } else {
-        "Windows needs hibernation for fast startup. Turn hibernation on first."
-    };
+    let (hibernation, fast_startup) = app.sleep_standing(power);
+    let hibernation_shown = power_model::hibernation_switch(hibernation);
+    let fast_startup_shown = power_model::fast_startup_switch(fast_startup, hibernation);
     StackPanel::new().spacing(GAP_SMALL).children((
         widgets::heading("Sleep and hibernation"),
-        setting(
+        switch_setting(
             "Hibernation",
-            "Saves what is open to the disk and turns the PC off, so that it uses no power. Fast startup needs it.",
+            &hibernation_shown,
+            app.palette,
             switch(
                 "Hibernation",
-                hibernation,
-                usable,
+                hibernation_shown.on,
+                usable && hibernation_shown.usable,
                 context.callback(|on| input(PowerInput::Hibernation(on))),
             ),
         ),
-        setting(
+        switch_setting(
             "Fast startup",
-            fast_startup_detail,
+            &fast_startup_shown,
+            app.palette,
             switch(
                 "Fast startup",
-                power_model::fast_startup_switch(fast_startup, hibernation),
-                usable && hibernation,
+                fast_startup_shown.on,
+                usable && fast_startup_shown.usable,
                 context.callback(|on| input(PowerInput::FastStartup(on))),
             ),
         ),
@@ -557,6 +585,51 @@ mod tests {
             value_text(&fine, palette),
             value_title(fine.spec),
             "(button sleeps): expected the title alone"
+        );
+    }
+
+    /// What `switch_setting` draws, from its parts: the title and detail
+    /// and, when given, the caution under them, beside the control.
+    fn expected_switch_setting(
+        title: &str,
+        detail: &str,
+        caution: Option<View>,
+        control: View,
+    ) -> View {
+        let mut text = vec![
+            KeyedView::new("title", widgets::strong(title)),
+            KeyedView::new("detail", widgets::dim(detail)),
+        ];
+        text.extend(caution.map(|caution| KeyedView::new("unread", caution)));
+        widgets::card().content(widgets::beside(
+            StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
+            control,
+        ))
+    }
+
+    #[test]
+    fn a_switch_that_could_not_be_read_says_so_and_shows_unknown_in_its_place() {
+        let palette = widgets::Palette::new(ColorScheme::Dark, false);
+        let control: View = widgets::body("switch").into();
+        let unread = power_model::hibernation_switch(None);
+        let caution =
+            widgets::toned(widgets::body(power_model::UNREAD_TEXT), Tone::Caution, palette);
+        assert_eq!(
+            switch_setting("Hibernation", &unread, palette, control.clone()),
+            expected_switch_setting(
+                "Hibernation",
+                unread.detail,
+                Some(caution.into()),
+                widgets::dim(power_model::UNKNOWN_STATE).into()
+            ),
+            "(hibernation unread): expected the caution under the detail and \"Unknown\" for the switch"
+        );
+
+        let read = power_model::hibernation_switch(Some(true));
+        assert_eq!(
+            switch_setting("Hibernation", &read, palette, control.clone()),
+            expected_switch_setting("Hibernation", read.detail, None, control),
+            "(hibernation read): expected the title and detail alone"
         );
     }
 

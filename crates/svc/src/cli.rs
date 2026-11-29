@@ -9,7 +9,7 @@ use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Event, FanAvailability, FanPhase, FanStatus,
     HistoryEvent, Request, ServiceStatus, SystemInfo, UpdateState, UpdateStatus,
 };
-use syspilot_proto::power::PowerStatus;
+use syspilot_proto::power::{PowerStatus, fast_startup_in_effect};
 use syspilot_proto::profile::{Profile, UpdateMode};
 use syspilot_proto::sensor::{Sample, SectionReader, SensorList};
 use syspilot_proto::tuning::{TuningState, TuningStatus};
@@ -352,8 +352,13 @@ fn fans_section(fans: &FanStatus) -> String {
 
 /// What the status says about power: the active plan, the power source,
 /// hibernation and fast startup, and whether kept settings are held back.
+/// A switch the service could not read says `unknown`, not `off`.
 fn power_section(power: &PowerStatus) -> String {
-    let on_off = |on: bool| if on { "on" } else { "off" };
+    let on_off = |on: Option<bool>| match on {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    };
     // The service sends no plan when it couldn't read which one is active;
     // the problem line below says why.
     let active = match power.plan(&power.active_plan) {
@@ -370,7 +375,7 @@ fn power_section(power: &PowerStatus) -> String {
         out,
         "  Hibernation    {}, fast startup {}",
         on_off(power.hibernation),
-        on_off(power.fast_startup && power.hibernation)
+        on_off(fast_startup_in_effect(power.fast_startup, power.hibernation))
     );
     if power.held_back {
         let _ = writeln!(
@@ -884,7 +889,8 @@ mod tests {
                     values: vec![],
                 }],
                 active_plan: BALANCED_PLAN.into(),
-                hibernation: true,
+                hibernation: Some(true),
+                fast_startup: Some(false),
                 ..PowerStatus::default()
             },
             problems: vec!["Settings could not be saved to disk: disk full".into()],
@@ -923,13 +929,35 @@ mod tests {
     #[test]
     fn status_view_reads_fast_startup_off_without_hibernation() {
         let mut view = status();
-        view.power.hibernation = false;
-        view.power.fast_startup = true;
+        view.power.hibernation = Some(false);
+        view.power.fast_startup = Some(true);
         let text = render_status(&view);
         assert!(
             text.contains("Hibernation    off, fast startup off"),
             "(hibernation off, fast startup kept on): expected fast startup off | received:\n{text}"
         );
+    }
+
+    #[test]
+    fn status_view_says_unknown_for_a_switch_the_service_could_not_read() {
+        // (hibernation, fast startup as read) -> the line the status prints
+        let cases = [
+            (None, Some(false), "Hibernation    unknown, fast startup off"),
+            (None, Some(true), "Hibernation    unknown, fast startup unknown"),
+            (Some(true), None, "Hibernation    on, fast startup unknown"),
+            (Some(false), None, "Hibernation    off, fast startup off"),
+            (None, None, "Hibernation    unknown, fast startup unknown"),
+        ];
+        for (hibernation, fast_startup, expected) in cases {
+            let mut view = status();
+            view.power.hibernation = hibernation;
+            view.power.fast_startup = fast_startup;
+            let text = render_status(&view);
+            assert!(
+                text.contains(expected),
+                "(hibernation {hibernation:?}, fast startup {fast_startup:?}): expected {expected:?} | received:\n{text}"
+            );
+        }
     }
 
     #[test]

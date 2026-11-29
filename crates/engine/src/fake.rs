@@ -283,6 +283,20 @@ struct FakePlan {
     values: BTreeMap<(String, String), PowerValues>,
 }
 
+/// A read of [`FakePowerOptions`] that can be made to fail, to arrange a
+/// machine Windows won't answer on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerRead {
+    /// [`PowerOptions::plans`].
+    Plans,
+    /// [`PowerOptions::active_plan`].
+    ActivePlan,
+    /// [`PowerOptions::hibernation`].
+    Hibernation,
+    /// [`PowerOptions::fast_startup`].
+    FastStartup,
+}
+
 #[derive(Default)]
 struct PowerOptionsState {
     /// Plans in listing order.
@@ -296,9 +310,20 @@ struct PowerOptionsState {
     created: u32,
     /// Writes made through the trait, to prove that nothing was written.
     writes: usize,
+    /// The reads that fail.
+    failing: Vec<PowerRead>,
 }
 
 impl PowerOptionsState {
+    /// The error of `read` if it was made to fail. `context` is what the
+    /// read was doing, as the Windows implementation words it.
+    fn check_read(&self, read: PowerRead, context: &str) -> Result<(), OsError> {
+        if self.failing.contains(&read) {
+            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
+        }
+        Ok(())
+    }
+
     fn plan_mut(
         &mut self,
         plan: &str,
@@ -364,6 +389,15 @@ impl FakePowerOptions {
         state.fast_startup = fast_startup;
     }
 
+    /// Makes `read` fail from now on, with access denied, while the rest of
+    /// the options answer as before.
+    pub fn fail_reads(&self, read: PowerRead) {
+        let mut state = lock(&self.0);
+        if !state.failing.contains(&read) {
+            state.failing.push(read);
+        }
+    }
+
     /// The values of a setting in a plan.
     pub fn value(&self, plan: &str, subgroup: &str, setting: &str) -> Option<PowerValues> {
         let state = lock(&self.0);
@@ -380,6 +414,7 @@ impl FakePowerOptions {
 impl PowerOptions for FakePowerOptions {
     fn plans(&self) -> Result<Vec<crate::os::PowerPlan>, OsError> {
         let state = lock(&self.0);
+        state.check_read(PowerRead::Plans, "list the power plans")?;
         Ok(state
             .plans
             .iter()
@@ -388,7 +423,9 @@ impl PowerOptions for FakePowerOptions {
     }
 
     fn active_plan(&self) -> Result<String, OsError> {
-        Ok(lock(&self.0).active.clone())
+        let state = lock(&self.0);
+        state.check_read(PowerRead::ActivePlan, "read the active power plan")?;
+        Ok(state.active.clone())
     }
 
     fn set_active_plan(&self, plan: &str) -> Result<(), OsError> {
@@ -469,7 +506,9 @@ impl PowerOptions for FakePowerOptions {
     }
 
     fn hibernation(&self) -> Result<bool, OsError> {
-        Ok(lock(&self.0).hibernation)
+        let state = lock(&self.0);
+        state.check_read(PowerRead::Hibernation, "read the power capabilities")?;
+        Ok(state.hibernation)
     }
 
     fn set_hibernation(&self, on: bool) -> Result<(), OsError> {
@@ -480,7 +519,9 @@ impl PowerOptions for FakePowerOptions {
     }
 
     fn fast_startup(&self) -> Result<bool, OsError> {
-        Ok(lock(&self.0).fast_startup)
+        let state = lock(&self.0);
+        state.check_read(PowerRead::FastStartup, "read the fast startup value")?;
+        Ok(state.fast_startup)
     }
 
     fn set_fast_startup(&self, on: bool) -> Result<(), OsError> {
@@ -731,6 +772,34 @@ mod tests {
         assert_eq!(options.delete_plan(missing).unwrap_err().kind, OsErrorKind::NotFound);
         assert_eq!(options.set_active_plan(missing).unwrap_err().kind, OsErrorKind::NotFound);
         assert_eq!(options.writes(), 0, "(failed calls): expected no write counted");
+    }
+
+    #[test]
+    fn a_read_made_to_fail_is_refused_and_the_others_still_answer() {
+        let options = FakePowerOptions::default();
+        options.add_plan(PLAN, "Balanced");
+        options.set_switches_externally(true, true);
+        options.fail_reads(PowerRead::Hibernation);
+        // Failing twice is the same as failing once.
+        options.fail_reads(PowerRead::Hibernation);
+
+        let error = options.hibernation().expect_err("(failing hibernation read): expected Err");
+        assert_eq!(error.kind, OsErrorKind::AccessDenied, "(failing hibernation read): {error}");
+        assert!(
+            error.context.contains("power capabilities"),
+            "(failing hibernation read): expected the read named | received: {:?}",
+            error.context
+        );
+        assert_eq!(options.fast_startup().ok(), Some(true), "(fast startup): expected it read");
+        assert_eq!(options.plans().map(|plans| plans.len()).ok(), Some(1), "(plans)");
+        assert_eq!(options.active_plan().ok().as_deref(), Some(PLAN), "(active plan)");
+
+        for read in [PowerRead::Plans, PowerRead::ActivePlan, PowerRead::FastStartup] {
+            options.fail_reads(read);
+        }
+        assert!(options.plans().is_err(), "(failing plans read): expected Err");
+        assert!(options.active_plan().is_err(), "(failing active plan read): expected Err");
+        assert!(options.fast_startup().is_err(), "(failing fast startup read): expected Err");
     }
 
     #[test]

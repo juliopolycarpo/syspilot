@@ -7,7 +7,7 @@
 
 use syspilot_proto::power::{
     HIBERNATE_ACTION, POWER_SETTINGS, PowerChange, PowerConfig, PowerPlanStatus, PowerSection,
-    PowerSettingKind, PowerSettingSpec, PowerStatus, validate_plan_name,
+    PowerSettingKind, PowerSettingSpec, PowerStatus, fast_startup_in_effect, validate_plan_name,
 };
 
 use super::{Badge, Tone, ViewLevel};
@@ -48,7 +48,9 @@ pub fn timeout_text(seconds: u32) -> String {
 /// against must be the list shown, so both are built from the same limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChoiceLimits {
-    /// Whether hibernation is on, so that "Hibernate" can be offered.
+    /// Whether hibernation may be on, so that "Hibernate" can be offered.
+    /// True also while hibernation could not be read: nothing says it can't
+    /// hibernate.
     pub hibernation: bool,
     /// The lowest percentage offered.
     pub lowest: u32,
@@ -68,7 +70,7 @@ impl ChoiceLimits {
     /// one.
     pub fn of(power: &PowerStatus, plan: &PowerPlanStatus, key: &str) -> Self {
         let battery = |key: &str| plan.value(key).map(|value| value.battery);
-        let open = Self::open(power.hibernation);
+        let open = Self::open(power.hibernation_may_be_on());
         match key {
             "low-battery-level" => {
                 Self { lowest: battery("critical-battery-level").unwrap_or(0), ..open }
@@ -161,11 +163,73 @@ pub fn pick_plan(
     power.plans.get(index).map(|plan| plan.guid.clone())
 }
 
-/// Where the fast startup switch stands. Windows keeps fast startup's own
-/// value while hibernation is off, but it has no effect then, so the switch
-/// shows off.
-pub fn fast_startup_switch(fast_startup: bool, hibernation: bool) -> bool {
-    fast_startup && hibernation
+/// What the page says under the hibernation switch.
+pub const HIBERNATION_DETAIL: &str = "Saves what is open to the disk and turns the PC off, so that it uses no power. Fast startup needs it.";
+/// What the page says under the fast startup switch while hibernation is on.
+pub const FAST_STARTUP_DETAIL: &str = "Windows starts faster after a shutdown by keeping part of itself on the disk. Turn it off if a device or a second operating system misbehaves after a shutdown.";
+/// Under the fast startup switch while hibernation is off.
+pub const FAST_STARTUP_NEEDS_HIBERNATION: &str =
+    "Windows needs hibernation for fast startup. Turn hibernation on first.";
+/// Under the fast startup switch while hibernation could not be read.
+pub const FAST_STARTUP_HIBERNATION_UNREAD: &str =
+    "Windows needs hibernation for fast startup, and hibernation couldn't be read.";
+/// Under a switch whose value the service could not read. [`UNKNOWN_STATE`]
+/// stands in for the switch, and the banner at the top of the page names
+/// the failure.
+pub const UNREAD_TEXT: &str =
+    "Couldn't be read, so it can't be changed here. The problem above says why.";
+
+/// What the page shows in place of a switch whose position isn't known.
+pub const UNKNOWN_STATE: &str = "Unknown";
+
+/// A switch of the Sleep and hibernation section, ready to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchShown {
+    /// Where the switch stands, when `known`.
+    pub on: bool,
+    /// Whether `on` is a value. When it isn't, the page shows
+    /// [`UNKNOWN_STATE`] in place of the switch: a disabled switch at off
+    /// would still read as off.
+    pub known: bool,
+    /// Whether the switch can be flipped, rights apart.
+    pub usable: bool,
+    /// The sentence under the title.
+    pub detail: &'static str,
+    /// Whether [`UNREAD_TEXT`] is shown under the detail.
+    pub unread: bool,
+}
+
+/// The hibernation switch for what was read, or `None` when it could not be.
+pub fn hibernation_switch(hibernation: Option<bool>) -> SwitchShown {
+    SwitchShown {
+        on: hibernation == Some(true),
+        known: hibernation.is_some(),
+        usable: hibernation.is_some(),
+        detail: HIBERNATION_DETAIL,
+        unread: hibernation.is_none(),
+    }
+}
+
+/// The fast startup switch for what was read, `None` where a read failed.
+/// Windows keeps fast startup's own value while hibernation is off, but it
+/// has no effect then, so the switch shows off and says why. It can be
+/// flipped only while hibernation is known to be on and its own value is
+/// known; hibernation off settles the answer, so fast startup is not called
+/// unread then.
+pub fn fast_startup_switch(fast_startup: Option<bool>, hibernation: Option<bool>) -> SwitchShown {
+    let in_effect = fast_startup_in_effect(fast_startup, hibernation);
+    SwitchShown {
+        on: in_effect == Some(true),
+        // Read as on, with hibernation unread, is no answer either.
+        known: in_effect.is_some(),
+        usable: hibernation == Some(true) && fast_startup.is_some(),
+        detail: match hibernation {
+            Some(true) => FAST_STARTUP_DETAIL,
+            Some(false) => FAST_STARTUP_NEEDS_HIBERNATION,
+            None => FAST_STARTUP_HIBERNATION_UNREAD,
+        },
+        unread: fast_startup.is_none() && hibernation != Some(false),
+    }
 }
 
 /// The names of the plans, in the order Windows lists them.
@@ -301,7 +365,7 @@ pub fn setting_rows(
     POWER_SETTINGS
         .iter()
         .filter(|spec| spec.section == section)
-        .filter(|spec| power.hardware.has(spec.needs, power.hibernation))
+        .filter(|spec| power.hardware.has(spec.needs, power.hibernation_may_be_on()))
         .filter(|spec| battery || !spec.battery_only)
         .filter_map(|spec| {
             let value = plan.value(spec.key)?;
@@ -620,6 +684,8 @@ mod tests {
                 power_button: true,
                 sleep_button: false,
             },
+            hibernation: Some(false),
+            fast_startup: Some(false),
             ..PowerStatus::default()
         }
     }
@@ -733,8 +799,42 @@ mod tests {
             ["power-button"],
             "(hibernation off, button on battery hibernates): expected power-button only"
         );
-        power.hibernation = true;
+        power.hibernation = Some(true);
         assert!(flagged(&power).is_empty(), "(hibernation on): expected nothing called out");
+        power.hibernation = None;
+        assert!(
+            flagged(&power).is_empty(),
+            "(hibernation unread): expected nothing called out, as it isn't known to be off"
+        );
+    }
+
+    /// Hiding settings on a guess would take them out of reach; an unread
+    /// hibernation keeps them where they are.
+    #[test]
+    fn what_needs_hibernation_stays_while_hibernation_is_unread() {
+        let keys = |hibernation: Option<bool>, section| -> Vec<&'static str> {
+            let power = PowerStatus { hibernation, ..laptop() };
+            let rows = setting_rows(&power, &power.plans[0], section);
+            rows.into_iter().map(|row| row.spec.key).collect()
+        };
+        for (hibernation, shown) in [(Some(true), true), (None, true), (Some(false), false)] {
+            let screen = keys(hibernation, PowerSection::ScreenAndSleep);
+            let advanced = keys(hibernation, PowerSection::Advanced);
+            assert_eq!(
+                screen.contains(&"hibernate-after") && advanced.contains(&"hybrid-sleep"),
+                shown,
+                "(hibernation {hibernation:?}): expected the hibernation rows shown = {shown} | received: {screen:?} and {advanced:?}"
+            );
+        }
+
+        let lid = power_setting("lid-close").unwrap();
+        let power = PowerStatus { hibernation: None, ..laptop() };
+        let plan = &power.plans[0];
+        let limits = ChoiceLimits::of(&power, plan, "lid-close");
+        let hibernates = value_choices(lid.kind, 1, &limits)
+            .iter()
+            .any(|(value, _)| *value == HIBERNATE_ACTION.0);
+        assert!(hibernates, "(hibernation unread): expected Hibernate offered in the lid list");
     }
 
     /// Levels Windows already holds the wrong way round stay visible, so
@@ -867,9 +967,57 @@ mod tests {
 
     #[test]
     fn fast_startup_shows_off_while_hibernation_is_off() {
-        assert!(fast_startup_switch(true, true));
-        assert!(!fast_startup_switch(true, false), "(hibernation off): expected the switch off");
-        assert!(!fast_startup_switch(false, true));
+        let on = |fast_startup, hibernation| fast_startup_switch(fast_startup, hibernation).on;
+        assert!(on(Some(true), Some(true)));
+        assert!(
+            !on(Some(true), Some(false)),
+            "(fast startup kept on, hibernation off): expected the switch off"
+        );
+        assert!(!on(Some(false), Some(true)));
+    }
+
+    #[test]
+    fn an_unread_hibernation_switch_is_unknown_disabled_and_says_so() {
+        let unread = hibernation_switch(None);
+        assert_eq!(
+            (unread.known, unread.usable, unread.unread),
+            (false, false, true),
+            "(hibernation unread): expected unknown, disabled, flagged | received: {unread:?}"
+        );
+        for (read, on) in [(true, true), (false, false)] {
+            let shown = hibernation_switch(Some(read));
+            assert_eq!(
+                (shown.on, shown.known, shown.usable, shown.unread),
+                (on, true, true, false),
+                "(hibernation read as {read}): expected a usable switch, not flagged | received: {shown:?}"
+            );
+            assert_eq!(shown.detail, HIBERNATION_DETAIL);
+        }
+    }
+
+    #[test]
+    fn fast_startup_is_usable_only_when_both_values_are_known_and_hibernation_is_on() {
+        // (fast startup, hibernation) -> (on, known, usable, unread, detail)
+        let cases = [
+            (Some(true), Some(true), (true, true, true, false, FAST_STARTUP_DETAIL)),
+            (Some(false), Some(true), (false, true, true, false, FAST_STARTUP_DETAIL)),
+            (None, Some(true), (false, false, false, true, FAST_STARTUP_DETAIL)),
+            (Some(true), Some(false), (false, true, false, false, FAST_STARTUP_NEEDS_HIBERNATION)),
+            // Hibernation off settles it: off, whether or not it was read.
+            (None, Some(false), (false, true, false, false, FAST_STARTUP_NEEDS_HIBERNATION)),
+            // On, but hibernation unread: whether it is in effect is unknown.
+            (Some(true), None, (false, false, false, false, FAST_STARTUP_HIBERNATION_UNREAD)),
+            (Some(false), None, (false, true, false, false, FAST_STARTUP_HIBERNATION_UNREAD)),
+            (None, None, (false, false, false, true, FAST_STARTUP_HIBERNATION_UNREAD)),
+        ];
+        for (fast_startup, hibernation, expected) in cases {
+            let shown = fast_startup_switch(fast_startup, hibernation);
+            let received = (shown.on, shown.known, shown.usable, shown.unread, shown.detail);
+            assert_eq!(
+                received, expected,
+                "(fast startup {fast_startup:?}, hibernation {hibernation:?}): expected (on, known, usable, unread, detail) = {expected:?} | received: {received:?}"
+            );
+        }
     }
 
     #[test]
@@ -884,7 +1032,7 @@ mod tests {
             ["display-off", "sleep-after"],
             "(hibernation off): expected no hibernate-after row"
         );
-        let hibernating = PowerStatus { hibernation: true, ..laptop() };
+        let hibernating = PowerStatus { hibernation: Some(true), ..laptop() };
         assert!(keys(&hibernating, PowerSection::ScreenAndSleep).contains(&"hibernate-after"));
         assert!(
             keys(&power, PowerSection::Advanced).is_empty(),
