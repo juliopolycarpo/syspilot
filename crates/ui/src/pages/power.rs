@@ -92,7 +92,7 @@ fn plan_choice(
     }
     let battery = plan_list(
         power_model::battery_items(power),
-        Some(power_model::battery_index(power, Some(config))),
+        power_model::battery_index(power, Some(config)),
         "Plan on battery",
         enabled,
         context.callback(|index| input(PowerInput::BatteryPlan(index))),

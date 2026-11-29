@@ -179,21 +179,30 @@ fn position(power: &PowerStatus, guid: &str) -> Option<usize> {
 
 /// The plan the plugged-in list shows: the one SysPilot uses, or before the
 /// user chose one (and for someone who can't read the profile) the active
-/// plan.
+/// plan. `None` when the chosen plan is no longer in Windows: showing
+/// another plan in its place would pass that plan off as the choice, and
+/// picking it would then change nothing.
 pub fn plugged_in_index(power: &PowerStatus, config: Option<&PowerConfig>) -> Option<usize> {
-    config
-        .and_then(|config| config.plugged_in_plan.as_deref())
-        .and_then(|guid| position(power, guid))
-        .or_else(|| position(power, &power.active_plan))
+    match config.and_then(|config| config.plugged_in_plan.as_deref()) {
+        Some(guid) => position(power, guid),
+        None => position(power, &power.active_plan),
+    }
 }
 
 /// The item the battery list shows: 0 for [`SAME_AS_PLUGGED_IN`], else one
-/// past the plan's place in the plan list.
-pub fn battery_index(power: &PowerStatus, config: Option<&PowerConfig>) -> usize {
-    config
-        .and_then(|config| config.battery_plan.as_deref())
-        .and_then(|guid| position(power, guid))
-        .map_or(0, |index| index + 1)
+/// past the plan's place in the plan list. `None` when the chosen plan is no
+/// longer in Windows, as for [`plugged_in_index`].
+pub fn battery_index(power: &PowerStatus, config: Option<&PowerConfig>) -> Option<usize> {
+    match config.and_then(|config| config.battery_plan.as_deref()) {
+        Some(guid) => position(power, guid).map(|index| index + 1),
+        None => Some(0),
+    }
+}
+
+/// `guid` when Windows still lists it: a choice that names a plan gone
+/// since is not passed on with a change to the other list.
+fn listed(power: &PowerStatus, guid: Option<&String>) -> Option<String> {
+    guid.filter(|guid| position(power, guid).is_some()).cloned()
 }
 
 /// The battery list's items: [`SAME_AS_PLUGGED_IN`], then the plans.
@@ -212,7 +221,7 @@ pub fn pick_plugged_in(
     let plan = power.plans.get(index)?;
     Some(PowerChange::Plans {
         plugged_in: Some(plan.guid.clone()),
-        battery: config.battery_plan.clone(),
+        battery: listed(power, config.battery_plan.as_ref()),
     })
 }
 
@@ -224,12 +233,12 @@ pub fn pick_battery(
     config: &PowerConfig,
     index: Option<usize>,
 ) -> Option<PowerChange> {
-    let index = index.filter(|index| *index != battery_index(power, Some(config)))?;
+    let index = index.filter(|index| Some(*index) != battery_index(power, Some(config)))?;
     let battery = match index {
         0 => None,
         _ => Some(power.plans.get(index - 1)?.guid.clone()),
     };
-    let plugged_in = config.plugged_in_plan.clone().or_else(|| {
+    let plugged_in = listed(power, config.plugged_in_plan.as_ref()).or_else(|| {
         // Only a battery plan needs one to be named.
         battery.as_ref().map(|_| power.active_plan.clone())
     });
@@ -883,8 +892,8 @@ mod tests {
             ..PowerConfig::default()
         };
         assert_eq!(plugged_in_index(&power, Some(&chosen)), Some(1));
-        assert_eq!(battery_index(&power, Some(&chosen)), 3);
-        assert_eq!(battery_index(&power, None), 0);
+        assert_eq!(battery_index(&power, Some(&chosen)), Some(3));
+        assert_eq!(battery_index(&power, None), Some(0));
         assert_eq!(battery_items(&power)[0], SAME_AS_PLUGGED_IN);
         assert_eq!(battery_items(&power).len(), 4);
     }
@@ -949,6 +958,38 @@ mod tests {
         let past =
             pick_value(BALANCED_PLAN, screen, false, 600, &ChoiceLimits::open(true), Some(99));
         assert_eq!(past, None, "past the end");
+    }
+
+    /// Review of #92: a chosen plan deleted outside SysPilot showed the
+    /// fallback as the choice, and picking it sent nothing, so the dead plan
+    /// stayed chosen.
+    #[test]
+    fn a_chosen_plan_windows_no_longer_lists_shows_no_selection_and_a_pick_repairs_it() {
+        let power = laptop();
+        let gone = "00000000-0000-4000-8000-0000000000ff";
+        let dead = PowerConfig {
+            plugged_in_plan: Some(gone.into()),
+            battery_plan: Some(gone.into()),
+            ..PowerConfig::default()
+        };
+        assert_eq!(
+            (plugged_in_index(&power, Some(&dead)), battery_index(&power, Some(&dead))),
+            (None, None),
+            "(both chosen plans gone): expected neither list to show a selection"
+        );
+        // Picking the active plan, which the list used to show already.
+        let received = pick_plugged_in(&power, &dead, Some(0));
+        assert_eq!(
+            received,
+            Some(PowerChange::Plans { plugged_in: Some(BALANCED_PLAN.into()), battery: None }),
+            "(plugged in picked, battery plan gone): expected a change that drops the gone plan"
+        );
+        let received = pick_battery(&power, &dead, Some(0));
+        assert_eq!(
+            received,
+            Some(PowerChange::Plans { plugged_in: None, battery: None }),
+            "(same as plugged in picked, both gone): expected a change naming no gone plan"
+        );
     }
 
     #[test]
