@@ -8,6 +8,7 @@
 | [Protocol](protocol.md)                               | The pipe framing, the messages and the sensor section.        |
 | [Security model](security-model.md)                   | Who may do what, and what protects that boundary.             |
 | [Tweak catalog](tweak-catalog.md)                     | How to write and source a catalog entry.                      |
+| [Custom action recipes](custom-recipes.md)            | Settings the catalog can't cite, held by custom actions instead. |
 | [Fan curves](fan-curves.md)                           | The `[[fan]]` table of a profile, its rules and when it is followed. |
 | [Tuning](tuning.md)                                   | The `[[tuning]]` table of a profile, the Tuning page, when values are set and what happens if Windows stops. |
 | [UI glossary](ui-glossary.md)                         | The one word the app uses for each thing, state and action.   |

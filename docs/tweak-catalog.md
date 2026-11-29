@@ -75,6 +75,8 @@ every built-in entry must be reversible by the engine without running code.
   `www.microsoft.com`, `msrc.microsoft.com` or `docs.microsoft.com`.
 - The page must state the exact key, value, service or GUID, and what the data
   means. Open it and check; do not copy from a blog, forum or Q&A answer.
+  A setting that fails this goes in [custom action recipes](custom-recipes.md)
+  instead, with what is not known about it.
 - Use locale-free URLs (`https://learn.microsoft.com/windows/...`, never
   `/en-us/`). Add an anchor only when you have confirmed it exists on the page.
 - Prefer `HKLM\SOFTWARE\Policies\...` keys: they are the documented way to set a
