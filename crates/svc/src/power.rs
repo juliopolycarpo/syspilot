@@ -476,7 +476,7 @@ impl PowerKeeper {
                     .map(|w| w.is_some())
             }))
         {
-            switches.push(format!("hibernation ({})", on_or_off(on)));
+            switches.push(format!("hibernation {}", on_or_off(on)));
         }
         if let Some(on) = config.fast_startup
             && attempt(self.options.fast_startup().and_then(|now| {
@@ -486,7 +486,7 @@ impl PowerKeeper {
                     .map(|w| w.is_some())
             }))
         {
-            switches.push(format!("fast startup ({})", on_or_off(on)));
+            switches.push(format!("fast startup {}", on_or_off(on)));
         }
         let problem = problems
             .first()
@@ -1326,7 +1326,7 @@ mod tests {
             told(&mut keeper),
             [line(
                 HistoryKind::Restored,
-                r#"Put back "Balanced" as the plan in use, 1 setting of "Balanced", hibernation (on) and fast startup (on)"#
+                r#"Put back "Balanced" as the plan in use, 1 setting of "Balanced", hibernation on and fast startup on"#
             )],
             "(everything changed while asleep): expected one line listing it in the page's order"
         );
@@ -1336,7 +1336,7 @@ mod tests {
         keeper.trigger(PowerTrigger::Changed, &off, Instant::now());
         assert_eq!(
             told(&mut keeper),
-            [line(HistoryKind::Restored, "Put back hibernation (off) and fast startup (off)")],
+            [line(HistoryKind::Restored, "Put back hibernation off and fast startup off")],
             "(kept off, turned on elsewhere): expected the state put back named"
         );
     }

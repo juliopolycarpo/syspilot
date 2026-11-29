@@ -982,7 +982,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             [(
                 POWER_HISTORY_ID,
                 HistoryKind::Restored,
-                "Put back hibernation (on) and fast startup (on)"
+                "Put back hibernation on and fast startup on"
             )],
             "(settings put back): expected one line under the power ID"
         );
@@ -1017,7 +1017,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             effects.power && effects.states,
             "(apply again, fast startup off): expected the history told | received: {effects:?}"
         );
-        assert_eq!(fixture.history()[0].detail, "Put back fast startup (on)");
+        assert_eq!(fixture.history()[0].detail, "Put back fast startup on");
 
         // A profile applied from elsewhere starts keeping like a fresh start.
         fixture.power.set_switches_externally(true, false);
@@ -1027,7 +1027,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(effects.states, "(profile applied, settings put back): expected the history told");
         assert_eq!(
             fixture.history()[0].detail,
-            "Put back hibernation (off) and fast startup (on)",
+            "Put back hibernation off and fast startup on",
             "(profile applied): expected what the profile asked for put back"
         );
     }
