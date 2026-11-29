@@ -44,9 +44,10 @@ provider, does nothing on a home PC and is not an entry. Nor is one that
 applies only to work or school (Entra ID) profiles, such as the Copilot button
 in the toolbar. Don't go by a policy page's field "Applies to a profile that is
 signed in with a Microsoft account": on Edge 158, on a PC that isn't managed,
-policies whose page says no still applied to such a profile. Write "takes effect when Edge is opened again" in
-`side-effects` for a policy whose page says it needs a browser restart, and
-leave `reboot` out: that field is about Windows.
+policies whose page says no still applied to such a profile. Write "takes
+effect when Edge is opened again" in `side-effects` for a policy whose page
+says it needs a browser restart, and leave `reboot` out: that field is about
+Windows.
 
 ## Fields
 
