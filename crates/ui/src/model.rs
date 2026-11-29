@@ -801,11 +801,7 @@ pub struct FanGate {
 /// Ends `text` with a full stop, keeping its capitals as written.
 fn with_full_stop(text: &str) -> String {
     let text = text.trim();
-    if text.is_empty() || text.ends_with(['.', '!', '?']) {
-        text.to_owned()
-    } else {
-        format!("{text}.")
-    }
+    if text.is_empty() || ends_a_sentence(text) { text.to_owned() } else { format!("{text}.") }
 }
 
 /// What stops fan control, or `None` when the service follows curves.
@@ -1611,6 +1607,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         ] {
             assert_eq!(sentence(text), expected, "(sentence of {text:?})");
         }
+        // The fan problems keep their capitals but follow the same rule.
+        assert_eq!(
+            with_full_stop("Access is denied. (0x80070005)"),
+            "Access is denied. (0x80070005)",
+            "(with_full_stop): expected no full stop after the code"
+        );
+        assert_eq!(with_full_stop("Win32 error 5"), "Win32 error 5.");
     }
 
     #[test]
