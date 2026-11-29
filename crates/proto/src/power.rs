@@ -41,6 +41,9 @@ pub enum PowerSettingKind {
     Timeout,
     /// A percentage, 0 to 100.
     Percent,
+    /// The battery percentage energy saver turns on at, 0 to 100, where 0
+    /// means never and 100 always, as Windows Settings names them.
+    SaverThreshold,
     /// One of a fixed list of values, with their names.
     Choice(&'static [(u32, &'static str)]),
 }
@@ -187,7 +190,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         setting: "e69653ca-cf7f-4f05-aa73-cb833fa90ad4",
         title: "Turn energy saver on at",
         detail: None,
-        kind: PowerSettingKind::Percent,
+        kind: PowerSettingKind::SaverThreshold,
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
         battery_only: true,
@@ -286,7 +289,7 @@ impl PowerSettingSpec {
     pub fn accepts(&self, value: u32) -> bool {
         match self.kind {
             PowerSettingKind::Timeout => true,
-            PowerSettingKind::Percent => value <= 100,
+            PowerSettingKind::Percent | PowerSettingKind::SaverThreshold => value <= 100,
             PowerSettingKind::Choice(choices) => choices.iter().any(|(index, _)| *index == value),
         }
     }

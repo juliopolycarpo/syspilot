@@ -54,7 +54,9 @@ pub fn value_choices(
 ) -> Vec<(u32, String)> {
     let mut values: Vec<u32> = match kind {
         PowerSettingKind::Timeout => TIMEOUT_STEPS.to_vec(),
-        PowerSettingKind::Percent => (0..=100).step_by(5).collect(),
+        PowerSettingKind::Percent | PowerSettingKind::SaverThreshold => {
+            (0..=100).step_by(5).collect()
+        }
         PowerSettingKind::Choice(choices) => {
             let offered = |choice: &&(u32, &str)| {
                 hibernation || **choice != HIBERNATE_ACTION || choice.0 == current
@@ -75,8 +77,10 @@ pub fn value_choices(
         values.push(current);
         values.sort_unstable();
     }
-    let label = |value: u32| match kind {
-        PowerSettingKind::Percent => format!("{value}%"),
+    let label = |value: u32| match (kind, value) {
+        (PowerSettingKind::SaverThreshold, 0) => "Never".to_owned(),
+        (PowerSettingKind::SaverThreshold, 100) => "Always".to_owned(),
+        (PowerSettingKind::Percent | PowerSettingKind::SaverThreshold, _) => format!("{value}%"),
         _ => timeout_text(value),
     };
     values.into_iter().map(|value| (value, label(value))).collect()
@@ -481,6 +485,23 @@ mod tests {
         let percent = value_choices(PowerSettingKind::Percent, 7, true);
         assert_eq!(percent.len(), 22, "(percent): 0 to 100 in fives plus 7");
         assert_eq!(percent[2], (7, "7%".to_owned()));
+    }
+
+    /// Windows Settings names the ends of the energy saver threshold.
+    #[test]
+    fn energy_saver_reads_never_and_always_at_the_ends() {
+        let saver = power_setting("energy-saver-at").unwrap();
+        let choices = value_choices(saver.kind, 30, true);
+        let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
+        let ends = (labels.first().copied(), labels.get(6).copied(), labels.last().copied());
+        assert_eq!(
+            ends,
+            (Some("Never"), Some("30%"), Some("Always")),
+            "(energy saver): expected Never, percentages, Always | received: {labels:?}"
+        );
+        let battery = power_setting("low-battery-level").unwrap();
+        let low = value_choices(battery.kind, 10, true);
+        assert_eq!(low[0].1, "0%", "(low battery level): expected plain percentages");
     }
 
     #[test]
