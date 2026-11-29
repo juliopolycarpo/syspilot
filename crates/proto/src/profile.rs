@@ -10,6 +10,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, InvalidAction, Trigger, validate_triggers};
+use crate::power::PowerConfig;
 use crate::tuning::{MAX_TUNING_DEVICES, MAX_TUNING_VALUES, TuningSetting, is_tuning_key};
 
 /// Current profile schema version.
@@ -46,6 +47,9 @@ pub struct Profile {
     /// Hardware tuning, one setting per device.
     #[serde(default)]
     pub tuning: Vec<TuningSetting>,
+    /// Power plans and settings.
+    #[serde(default)]
+    pub power: PowerConfig,
 }
 
 impl Default for Profile {
@@ -58,6 +62,7 @@ impl Default for Profile {
             logging: LoggingConfig::default(),
             fans: Vec::new(),
             tuning: Vec::new(),
+            power: PowerConfig::default(),
         }
     }
 }
@@ -319,7 +324,12 @@ impl Profile {
                 return Err(invalid("fan".into(), "one curve per channel", &fan.channel));
             }
         }
-        validate_tuning(&self.tuning)
+        validate_tuning(&self.tuning)?;
+        self.power.validate().map_err(|error| ProfileError::Invalid {
+            location: format!("power.{}", error.field),
+            expected: error.expected,
+            received: error.received,
+        })
     }
 }
 

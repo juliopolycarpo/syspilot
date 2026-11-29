@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
+use crate::power::{PowerChange, PowerStatus};
 use crate::profile::{CustomAction, FanCurve, LoggingConfig, Profile, UpdateMode};
 use crate::sensor::SensorList;
 use crate::tuning::{TuningSetting, TuningStatus};
@@ -104,6 +105,11 @@ pub enum Request {
     /// seconds old. What it finds arrives as `StatusChanged`. For a client
     /// that shows the devices; changes nothing.
     RefreshTuning,
+    /// Changes the power plans or settings at once. Mutating.
+    ChangePower(PowerChange),
+    /// Applies the kept power settings again now, also after they were held
+    /// back. Mutating.
+    ApplyPower,
 }
 
 impl Request {
@@ -135,7 +141,9 @@ impl Request {
             | Self::CheckForUpdate
             | Self::InstallUpdate
             | Self::SetTuning(_)
-            | Self::ApplyTuning => true,
+            | Self::ApplyTuning
+            | Self::ChangePower(_)
+            | Self::ApplyPower => true,
         }
     }
 }
@@ -524,6 +532,8 @@ pub struct ServiceStatus {
     pub update: UpdateStatus,
     /// The devices that can be tuned and where each stands.
     pub tuning: TuningStatus,
+    /// The power plans, their settings, hibernation and fast startup.
+    pub power: PowerStatus,
     /// Things the user should know about, e.g. a profile that could not be
     /// read. Empty when all is well.
     pub problems: Vec<String>,
@@ -624,6 +634,17 @@ mod tests {
             Request::SetTuning(vec![]),
             Request::ApplyTuning,
             Request::RefreshTuning,
+            Request::ChangePower(PowerChange::CreatePlan {
+                from: crate::power::BALANCED_PLAN.into(),
+                name: "Quiet".into(),
+            }),
+            Request::ChangePower(PowerChange::Value {
+                plan: crate::power::BALANCED_PLAN.into(),
+                setting: "display-off".into(),
+                plugged_in: Some(600),
+                battery: None,
+            }),
+            Request::ApplyPower,
         ];
         for request in requests {
             assert_eq!(round_trip(&request), request);
@@ -661,6 +682,8 @@ mod tests {
             Request::InstallUpdate,
             Request::SetTuning(vec![]),
             Request::ApplyTuning,
+            Request::ChangePower(PowerChange::Enforce(true)),
+            Request::ApplyPower,
         ];
         assert!(privileged.iter().all(Request::requires_elevation));
     }
