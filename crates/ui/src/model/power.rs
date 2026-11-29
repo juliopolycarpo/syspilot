@@ -6,8 +6,8 @@
 //! pick makes are tested without a window.
 
 use syspilot_proto::power::{
-    POWER_SETTINGS, PowerChange, PowerConfig, PowerPlanStatus, PowerSection, PowerSettingKind,
-    PowerSettingSpec, PowerStatus, validate_plan_name,
+    HIBERNATE_ACTION, POWER_SETTINGS, PowerChange, PowerConfig, PowerPlanStatus, PowerSection,
+    PowerSettingKind, PowerSettingSpec, PowerStatus, validate_plan_name,
 };
 
 use super::{Badge, Tone, ViewLevel};
@@ -45,14 +45,25 @@ pub fn timeout_text(seconds: u32) -> String {
 
 /// The values a setting's list offers, with their labels, in order. The
 /// current value is always among them, also when it is not a usual step, so
-/// that the list can show what the plan holds.
-pub fn value_choices(kind: PowerSettingKind, current: u32) -> Vec<(u32, String)> {
+/// that the list can show what the plan holds. Without `hibernation`,
+/// "Hibernate" is offered only when it is the current value.
+pub fn value_choices(
+    kind: PowerSettingKind,
+    current: u32,
+    hibernation: bool,
+) -> Vec<(u32, String)> {
     let mut values: Vec<u32> = match kind {
         PowerSettingKind::Timeout => TIMEOUT_STEPS.to_vec(),
         PowerSettingKind::Percent => (0..=100).step_by(5).collect(),
         PowerSettingKind::Choice(choices) => {
-            let mut listed: Vec<(u32, String)> =
-                choices.iter().map(|(value, label)| (*value, (*label).to_owned())).collect();
+            let offered = |choice: &&(u32, &str)| {
+                hibernation || **choice != HIBERNATE_ACTION || choice.0 == current
+            };
+            let mut listed: Vec<(u32, String)> = choices
+                .iter()
+                .filter(offered)
+                .map(|(value, label)| (*value, (*label).to_owned()))
+                .collect();
             if !listed.iter().any(|(value, _)| *value == current) {
                 // A value Windows has and the list doesn't: shown as it is.
                 listed.push((current, format!("Value {current}")));
@@ -235,14 +246,17 @@ pub fn sections(level: ViewLevel) -> Vec<(PowerSection, &'static str)> {
 
 /// The change a pick in a setting's list makes, or `None` when it only
 /// echoes the value the plan holds. Only the picked power source changes.
+/// `hibernation` must be what the list was drawn with, so that `index`
+/// points at the same value.
 pub fn pick_value(
     plan: &str,
     spec: &PowerSettingSpec,
     battery: bool,
     current: u32,
+    hibernation: bool,
     index: Option<usize>,
 ) -> Option<PowerChange> {
-    let (value, _) = value_choices(spec.kind, current).into_iter().nth(index?)?;
+    let (value, _) = value_choices(spec.kind, current, hibernation).into_iter().nth(index?)?;
     (value != current).then(|| PowerChange::Value {
         plan: plan.to_owned(),
         setting: spec.key.to_owned(),
@@ -447,14 +461,14 @@ mod tests {
 
     #[test]
     fn a_value_off_the_usual_steps_is_listed_in_its_place() {
-        let usual = value_choices(PowerSettingKind::Timeout, 600);
+        let usual = value_choices(PowerSettingKind::Timeout, 600, true);
         assert_eq!(usual.len(), TIMEOUT_STEPS.len(), "(600 s): expected no extra entry");
-        let odd = value_choices(PowerSettingKind::Timeout, 420);
+        let odd = value_choices(PowerSettingKind::Timeout, 420, true);
         let index = choice_index(&odd, 420).expect("the current value is listed");
         assert_eq!(odd[index].1, "7 minutes");
         assert_eq!((odd[index - 1].0, odd[index + 1].0), (300, 600), "(420 s): expected sorted");
 
-        let percent = value_choices(PowerSettingKind::Percent, 7);
+        let percent = value_choices(PowerSettingKind::Percent, 7, true);
         assert_eq!(percent.len(), 22, "(percent): 0 to 100 in fives plus 7");
         assert_eq!(percent[2], (7, "7%".to_owned()));
     }
@@ -462,10 +476,38 @@ mod tests {
     #[test]
     fn a_choice_windows_has_and_the_list_lacks_is_shown_by_number() {
         let lid = power_setting("lid-close").unwrap();
-        let usual = value_choices(lid.kind, 1);
+        let usual = value_choices(lid.kind, 1, true);
         assert_eq!(usual[1], (1, "Sleep".to_owned()));
-        let unknown = value_choices(lid.kind, 9);
+        let unknown = value_choices(lid.kind, 9, true);
         assert_eq!(unknown.last(), Some(&(9, "Value 9".to_owned())));
+    }
+
+    #[test]
+    fn hibernate_is_offered_only_with_hibernation_on_unless_already_chosen() {
+        let lid = power_setting("lid-close").unwrap();
+        let hibernates = |choices: &[(u32, String)]| {
+            choices.iter().any(|(value, _)| *value == HIBERNATE_ACTION.0)
+        };
+        assert!(hibernates(&value_choices(lid.kind, 1, true)));
+        assert!(
+            !hibernates(&value_choices(lid.kind, 1, false)),
+            "(hibernation off, lid sleeps): expected no Hibernate"
+        );
+        assert!(
+            hibernates(&value_choices(lid.kind, HIBERNATE_ACTION.0, false)),
+            "(hibernation off, lid hibernates): expected the plan's value still shown"
+        );
+        // Other lists that use the same number keep it.
+        let pci = power_setting("pcie-link-state").unwrap();
+        assert_eq!(value_choices(pci.kind, 0, false).len(), 3);
+
+        // A pick is read against the list it was drawn with.
+        let shut_down = choice_index(&value_choices(lid.kind, 1, false), 3);
+        let change = pick_value(BALANCED_PLAN, lid, true, 1, false, shut_down);
+        assert!(
+            matches!(change, Some(PowerChange::Value { battery: Some(3), .. })),
+            "(pick Shut down without Hibernate listed): expected value 3 | received: {change:?}"
+        );
     }
 
     #[test]
@@ -603,10 +645,10 @@ mod tests {
     #[test]
     fn a_picked_value_changes_only_its_power_source() {
         let screen = power_setting("display-off").unwrap();
-        let choices = value_choices(screen.kind, 600);
+        let choices = value_choices(screen.kind, 600, true);
         let five = choice_index(&choices, 300);
         assert_eq!(
-            pick_value(BALANCED_PLAN, screen, true, 600, five),
+            pick_value(BALANCED_PLAN, screen, true, 600, true, five),
             Some(PowerChange::Value {
                 plan: BALANCED_PLAN.into(),
                 setting: "display-off".into(),
@@ -615,8 +657,9 @@ mod tests {
             })
         );
         let same = choice_index(&choices, 600);
-        assert_eq!(pick_value(BALANCED_PLAN, screen, false, 600, same), None, "echo");
-        assert_eq!(pick_value(BALANCED_PLAN, screen, false, 600, Some(99)), None, "past the end");
+        assert_eq!(pick_value(BALANCED_PLAN, screen, false, 600, true, same), None, "echo");
+        let past = pick_value(BALANCED_PLAN, screen, false, 600, true, Some(99));
+        assert_eq!(past, None, "past the end");
     }
 
     #[test]

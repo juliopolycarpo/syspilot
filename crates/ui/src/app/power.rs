@@ -235,7 +235,7 @@ impl App {
         let plan = power_model::settings_plan(power, self.power_plan.as_deref())?;
         let value = plan.value(setting)?;
         let current = if battery { value.battery } else { value.plugged_in };
-        power_model::pick_value(&plan.guid, spec, battery, current, index)
+        power_model::pick_value(&plan.guid, spec, battery, current, power.hibernation, index)
     }
 
     /// Asks before removing a plan, or says why it can't be removed.

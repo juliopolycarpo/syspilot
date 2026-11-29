@@ -92,17 +92,20 @@ const SUB_ENERGY_SAVER: &str = "de830923-a562-41af-a086-e3a2c6bad2da";
 const SUB_USB: &str = "2a737441-1930-4402-8d77-b2bebba308a3";
 const SUB_PCI_EXPRESS: &str = "501a4d13-42af-4429-9fd1-a8218c268e20";
 
+/// The action that hibernates, in the action lists below. It needs
+/// hibernation turned on.
+pub const HIBERNATE_ACTION: (u32, &str) = (2, "Hibernate");
 /// What a button press can do, as Windows numbers it.
 const BUTTON_ACTIONS: &[(u32, &str)] = &[
     (0, "Do nothing"),
     (1, "Sleep"),
-    (2, "Hibernate"),
+    HIBERNATE_ACTION,
     (3, "Shut down"),
     (4, "Turn off the screen"),
 ];
 /// What closing the lid or a critical battery can do.
 const SYSTEM_ACTIONS: &[(u32, &str)] =
-    &[(0, "Do nothing"), (1, "Sleep"), (2, "Hibernate"), (3, "Shut down")];
+    &[(0, "Do nothing"), (1, "Sleep"), HIBERNATE_ACTION, (3, "Shut down")];
 const OFF_ON: &[(u32, &str)] = &[(0, "Off"), (1, "On")];
 
 /// Every setting the Power page shows, in display order. The GUIDs and

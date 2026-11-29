@@ -245,7 +245,9 @@ fn value_list(
     current: u32,
     context: &ViewContext<App>,
 ) -> View {
-    let choices = power_model::value_choices(row.spec.kind, current);
+    // What Windows reports, as `App::value_change` reads the pick with it.
+    let hibernation = app.power_status().is_some_and(|power| power.hibernation);
+    let choices = power_model::value_choices(row.spec.kind, current, hibernation);
     let selected = power_model::choice_index(&choices, current);
     let source = power_model::source_label(row, battery);
     let setting = row.spec.key;
