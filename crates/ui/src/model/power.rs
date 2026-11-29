@@ -391,6 +391,16 @@ pub fn name_entered(name: &str) -> bool {
     !name.trim().is_empty()
 }
 
+/// The line under the plan picker, which speaks for the sections below it.
+/// The tweaks come last and are in no plan, so it stops before them.
+pub fn plan_settings_detail(tweaks_follow: bool) -> &'static str {
+    if tweaks_follow {
+        "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only."
+    } else {
+        "The settings below belong to this plan. A change applies to this plan only."
+    }
+}
+
 /// Whether Save would change the plan's name: a blank box or the name as it
 /// is would send a rename that does nothing. A change of case is a change.
 pub fn rename_entered(current: &str, typed: &str) -> bool {
@@ -990,6 +1000,20 @@ mod tests {
             "(listed): expected its GUID | received: {found:?}"
         );
         assert_eq!(form.added, None, "(listed): expected it found only once");
+    }
+
+    #[test]
+    fn the_plan_picker_does_not_claim_the_tweaks() {
+        let with = plan_settings_detail(true);
+        assert!(
+            with.contains("up to the tweaks"),
+            "(tweaks follow): expected them excluded | received: {with}"
+        );
+        let without = plan_settings_detail(false);
+        assert!(
+            !without.contains("tweaks"),
+            "(no tweaks): expected them unnamed | received: {without}"
+        );
     }
 
     #[test]

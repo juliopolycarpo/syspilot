@@ -319,6 +319,7 @@ fn plan_settings(
     app: &App,
     power: &PowerStatus,
     plan: &PowerPlanStatus,
+    tweaks_follow: bool,
     context: &ViewContext<App>,
 ) -> Vec<KeyedView> {
     let picker = plan_list(
@@ -332,11 +333,7 @@ fn plan_settings(
         KeyedView::new("settings-heading", widgets::heading("Plan settings")),
         KeyedView::new(
             "settings-of",
-            setting(
-                "Plan",
-                "The settings below belong to this plan. A change applies to this plan only.",
-                picker,
-            ),
+            setting("Plan", power_model::plan_settings_detail(tweaks_follow), picker),
         ),
     ];
     for (section, title) in power_model::sections(app.level(), power.hardware.lid) {
@@ -446,11 +443,14 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     content.extend(power.plans.iter().map(|plan| plan_card(app, power, config, plan, context)));
     content.push(KeyedView::new("add-plan", add_plan(app, power, context)));
 
-    if let Some(plan) = power_model::settings_plan(power, app.power_plan.as_deref()) {
-        content.extend(plan_settings(app, power, plan, context));
-    }
+    // Hibernation and fast startup come before the plan settings: the plan
+    // picker speaks for the sections below it, and these are in no plan.
     content.push(KeyedView::new("sleep", sleep_and_hibernation(app, power, context)));
-    if let Some(tweaks) = power_tweaks(app, context) {
+    let tweaks = power_tweaks(app, context);
+    if let Some(plan) = power_model::settings_plan(power, app.power_plan.as_deref()) {
+        content.extend(plan_settings(app, power, plan, tweaks.is_some(), context));
+    }
+    if let Some(tweaks) = tweaks {
         content.push(KeyedView::new("tweaks", tweaks));
     }
     widgets::page(title, subtitle, content)
