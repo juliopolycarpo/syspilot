@@ -395,6 +395,20 @@ pub fn name_entered(name: &str) -> bool {
     !name.trim().is_empty()
 }
 
+/// What is wrong with a plan name as it is typed, shown under its box while
+/// Add or Save waits: one Windows would not take, or one another plan has.
+/// `except` is the plan being renamed. A blank box says nothing.
+pub fn typed_name_problem(
+    power: &PowerStatus,
+    typed: &str,
+    except: Option<&str>,
+) -> Option<String> {
+    if !name_entered(typed) {
+        return None;
+    }
+    name_problem(typed).map(str::to_owned).or_else(|| name_taken(power, typed, except))
+}
+
 /// The line under the plan picker, which speaks for the sections below it.
 /// The tweaks come last and are in no plan, so it stops before them.
 pub fn plan_settings_detail(tweaks_follow: bool) -> &'static str {
@@ -1025,6 +1039,28 @@ mod tests {
         assert!(
             !without.contains("tweaks"),
             "(no tweaks): expected them unnamed | received: {without}"
+        );
+    }
+
+    #[test]
+    fn a_typed_name_says_what_is_wrong_before_add_or_save() {
+        let power = laptop();
+        for (typed, except, expected) in [
+            ("", None, None),
+            ("Quiet", None, None),
+            ("a\tb", None, name_problem("a\tb").map(str::to_owned)),
+            ("balanced", None, name_taken(&power, "balanced", None)),
+            ("High Performance", Some(HIGH), None),
+        ] {
+            assert_eq!(
+                typed_name_problem(&power, typed, except),
+                expected,
+                "(typed {typed:?}, renaming {except:?}): expected {expected:?}"
+            );
+        }
+        assert!(
+            typed_name_problem(&power, "balanced", None).is_some(),
+            "(typed balanced): expected the taken name called out"
         );
     }
 

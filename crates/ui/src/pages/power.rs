@@ -132,11 +132,18 @@ fn plan_card(
             .width(PLAN_WIDTH)
             .horizontal_alignment(HorizontalAlignment::Left)
             .on_text_changed(context.callback(|text| input(PowerInput::RenameText(text))));
+        let problem = power_model::typed_name_problem(power, name, Some(&plan.guid));
+        let savable = power_model::rename_entered(&plan.name, name) && problem.is_none();
+        let mut lines = vec![KeyedView::new("field", field)];
+        if let Some(problem) = problem {
+            lines.push(KeyedView::new("problem", name_caution(problem, app.palette)));
+        }
+        let field = StackPanel::new().spacing(GAP_TIGHT).keyed_children(lines);
         let buttons =
             StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .is_enabled(enabled && power_model::rename_entered(&plan.name, name))
+                    .is_enabled(enabled && savable)
                     .on_click(context.message(input(PowerInput::SaveRename)))
                     .automation_name(format!("Save new name of {}", plan.name))
                     .content("Save"),
@@ -145,7 +152,7 @@ fn plan_card(
                     .automation_name(format!("Cancel renaming {}", plan.name))
                     .content("Cancel"),
             ));
-        (field.into(), buttons)
+        (field, buttons)
     } else {
         let mut title: Vec<KeyedView> = vec![KeyedView::new("name", widgets::strong(&plan.name))];
         if let Some(badge) = power_model::plan_badge(power, &plan.guid) {
@@ -221,9 +228,10 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
         .width(None)
         .horizontal_alignment(HorizontalAlignment::Stretch),
     ));
+    let problem = power_model::typed_name_problem(power, &app.power_form.name, None);
     let add = Button::new()
         .style(ButtonStyle::Accent)
-        .is_enabled(enabled && power_model::name_entered(&app.power_form.name))
+        .is_enabled(enabled && power_model::name_entered(&app.power_form.name) && problem.is_none())
         .vertical_alignment(VerticalAlignment::Bottom)
         .grid_column(2)
         .on_click(context.message(input(PowerInput::Add)))
@@ -237,9 +245,19 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
         .columns([GridLength::Star(1.0), GridLength::Star(1.0), GridLength::Auto])
         .column_spacing(GAP_MEDIUM)
         .children((name, from, add));
-    widgets::card().content(
-        StackPanel::new().spacing(GAP_SMALL).children((widgets::strong("Add a plan"), form)),
-    )
+    let mut lines = vec![
+        KeyedView::new("heading", widgets::strong("Add a plan")),
+        KeyedView::new("form", form),
+    ];
+    if let Some(problem) = problem {
+        lines.push(KeyedView::new("problem", name_caution(problem, app.palette)));
+    }
+    widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(lines))
+}
+
+/// Why a typed plan name can't be used, under its box.
+fn name_caution(problem: String, palette: widgets::Palette) -> TextBlock {
+    widgets::toned(widgets::body(problem), Tone::Caution, palette)
 }
 
 /// A value list of one setting, with its power source above it when the PC
