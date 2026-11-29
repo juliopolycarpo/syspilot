@@ -128,6 +128,7 @@ fn plan_card(
         let field = TextBox::new()
             .text(name.clone())
             .automation_name(format!("New name of {}", plan.name))
+            .element_ref(&app.rename_box)
             .width(PLAN_WIDTH)
             .horizontal_alignment(HorizontalAlignment::Left)
             .on_text_changed(context.callback(|text| input(PowerInput::RenameText(text))));

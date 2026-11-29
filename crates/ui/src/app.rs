@@ -427,6 +427,8 @@ pub struct App {
     pub power_plan: Option<String>,
     /// The plan being added or renamed on the Power page.
     pub power_form: model::power::PowerForm,
+    /// The box a plan's new name is entered in, while one is renamed.
+    pub rename_box: ElementRef<TextBox>,
     /// Whether the navigation pane is open, once the view has said so.
     pane_open: Option<bool>,
 }
@@ -952,6 +954,7 @@ impl Component for App {
             logging_interval_changed: None,
             power_plan: None,
             power_form: model::power::PowerForm::default(),
+            rename_box: ElementRef::new(),
             pane_open: None,
         };
         app.go(Page::Home);
@@ -1174,6 +1177,17 @@ impl Component for App {
         }
         context.window_visuals(visuals);
         context.on_color_scheme(context.callback(Message::Scheme));
+        // Renaming a plan starts in its name box, not on the Save button
+        // that took the Rename button's place.
+        let renaming = self.power_form.renaming.as_ref().map(|(guid, _)| guid.clone());
+        let rename_box = self.rename_box.clone();
+        context.use_effect("focus-rename-box", renaming.clone(), move || {
+            if renaming.is_some() {
+                // `false` only means the box is gone again; nothing to do.
+                let _ = rename_box.request_focus();
+            }
+            None
+        });
 
         let content = match &self.link {
             Link::Connecting => pages::offline::connecting(),
