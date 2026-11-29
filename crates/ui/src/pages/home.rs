@@ -4,7 +4,7 @@ use syspilot_proto::message::DriverState;
 use windows_reactor::*;
 
 use crate::app::{App, Message, Page};
-use crate::model::{self, CHART_POINTS, Overview, Tone, ViewLevel};
+use crate::model::{self, AttentionPlace, CHART_POINTS, Overview, Tone, ViewLevel};
 use crate::widgets::{
     self, CARD_PADDING, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_FIGURE, TEXT_SUBTITLE,
 };
@@ -110,7 +110,11 @@ fn readings(app: &App) -> View {
 fn attention(app: &App, context: &ViewContext<App>) -> View {
     let level = app.level();
     let rows = model::attention(&app.snapshot).into_iter().enumerate().map(|(index, item)| {
-        let destination = item.category.map_or(Page::Custom, Page::for_category);
+        let destination = match item.place {
+            AttentionPlace::Category(category) => Page::for_category(category),
+            AttentionPlace::Custom => Page::Custom,
+            AttentionPlace::Tuning => Page::Tuning,
+        };
         let action: View = if destination.exists_at(level) {
             Button::new()
                 .on_click(context.message(Message::Go(destination)))
