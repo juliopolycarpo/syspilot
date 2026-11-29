@@ -267,7 +267,9 @@ fn title_problems(id: &str, title: &str) -> Vec<String> {
         .skip(1)
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
         // A name's possessive is still the name: "Edge's address bar".
-        .map(|word| word.strip_suffix("'s").unwrap_or(word))
+        .map(|word| {
+            word.strip_suffix("'s").or_else(|| word.strip_suffix("\u{2019}s")).unwrap_or(word)
+        })
         .filter(|word| is_title_cased(word) && !PROPER_NOUNS.contains(word))
         .collect();
     if !title_cased.is_empty() {
@@ -760,6 +762,8 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         assert!(title_problems("security.x", "Turn off SMBv1 and NTLMv2 fallback").is_empty());
         let possessive = title_problems("edge.x", "Hide quick links on Edge's new tab page");
         assert!(possessive.is_empty(), "(Edge's): expected a name | received: {possessive:?}");
+        let curly = title_problems("edge.x", "Hide quick links on Edge\u{2019}s new tab page");
+        assert!(curly.is_empty(), "(Edge\u{2019}s): expected a name | received: {curly:?}");
         let other = title_problems("edge.x", "Hide the Browser's new tab page");
         assert!(other.len() == 1, "(Browser's): expected Title Case | received: {other:?}");
     }
