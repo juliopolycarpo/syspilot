@@ -42,9 +42,9 @@ any of its policies is set, which the page tells the user. A policy that Edge
 honors only on a domain-joined or MDM-enrolled PC, such as the default search
 provider, does nothing on a home PC and is not an entry. Nor is one that
 applies only to work or school (Entra ID) profiles, such as the Copilot button
-in the toolbar. Each policy page says whether the policy applies to a profile
-signed in with a personal Microsoft account; when it says no, the entry's
-`side-effects` says so too. Write "takes effect when Edge is opened again" in
+in the toolbar. Don't go by a policy page's field "Applies to a profile that is
+signed in with a Microsoft account": on Edge 158, on a PC that isn't managed,
+policies whose page says no still applied to such a profile. Write "takes effect when Edge is opened again" in
 `side-effects` for a policy whose page says it needs a browser restart, and
 leave `reboot` out: that field is about Windows.
 

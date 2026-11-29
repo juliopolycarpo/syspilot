@@ -450,8 +450,6 @@ hide them among Windows' own. Sections keep a page of about twenty-five
 switches readable without a page type of its own.
 
 **Cost.** While any policy is set, Edge says that it's managed by an
-organization and locks the setting, which the page tells the user. Microsoft
-documents that many of these policies don't apply to a profile signed in with
-a personal Microsoft account; those entries say so. Tracking prevention can't
-be set to Basic or Balanced from SysPilot: one value has one owner. Protocol
-version 6 adds the category and `Tweak.section`.
+organization and locks the setting, which the page tells the user. Tracking
+prevention can't be set to Basic or Balanced from SysPilot: one value has one
+owner. Protocol version 6 adds the category and `Tweak.section`.

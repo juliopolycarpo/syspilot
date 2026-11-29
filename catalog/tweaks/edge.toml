@@ -3,8 +3,10 @@
 # Edge's policy reference. Entries are grouped by `section`, in the order the
 # page shows them. See docs/tweak-catalog.md.
 #
-# Each policy page says whether the policy applies to a profile signed in with
-# a personal Microsoft account. Where it says no, side-effects repeats it.
+# The policy pages' field "Applies to a profile that is signed in with a
+# Microsoft account" isn't repeated here: on Edge 158, on a PC that isn't
+# managed, every policy below showed OK on edge://policy in a profile signed in
+# with a Microsoft account, including those whose page says no.
 
 # --- Sync and sign-in -------------------------------------------------------
 
@@ -16,7 +18,7 @@ detail = '''Sets the SyncDisabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\
 level = "simple"
 category = "edge"
 section = "Sync and sign-in"
-side-effects = "What was synced stays in your account but no longer reaches this PC. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+side-effects = "What was synced stays in your account but no longer reaches this PC."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/syncdisabled"
 
 [[tweak.action]]
@@ -60,7 +62,7 @@ detail = '''Sets the TrackingPrevention policy, HKLM\SOFTWARE\Policies\Microsoft
 level = "advanced"
 category = "edge"
 section = "Tracking prevention"
-side-effects = "Some parts of sites might not work, such as embedded videos or sign-in buttons from other sites. The level can't be changed in Edge while this is on. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+side-effects = "Some parts of sites might not work. The level can't be changed in Edge while this is on."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/trackingprevention"
 
 [[tweak.action]]
@@ -74,7 +76,6 @@ detail = '''Sets the ConfigureDoNotTrack policy, HKLM\SOFTWARE\Policies\Microsof
 level = "simple"
 category = "edge"
 section = "Tracking prevention"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/configuredonottrack"
 
 [[tweak.action]]
@@ -90,7 +91,7 @@ detail = '''Sets the HubsSidebarEnabled policy, HKLM\SOFTWARE\Policies\Microsoft
 level = "simple"
 category = "edge"
 section = "Copilot and sidebar"
-side-effects = "The Copilot button in the toolbar stays. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+side-effects = "The Copilot button in the toolbar stays."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/hubssidebarenabled"
 
 [[tweak.action]]
@@ -104,7 +105,6 @@ detail = '''Sets the CopilotAddressBarSuggestionsEnabled policy, HKLM\SOFTWARE\P
 level = "simple"
 category = "edge"
 section = "Copilot and sidebar"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/copilotaddressbarsuggestionsenabled"
 
 [[tweak.action]]
@@ -118,7 +118,6 @@ detail = '''Sets the CopilotCoworkToolActionsEnabled policy, HKLM\SOFTWARE\Polic
 level = "simple"
 category = "edge"
 section = "Copilot and sidebar"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/copilotcoworktoolactionsenabled"
 
 [[tweak.action]]
@@ -134,7 +133,7 @@ detail = '''Sets the FavoritesBarEnabled policy, HKLM\SOFTWARE\Policies\Microsof
 level = "simple"
 category = "edge"
 section = "Bars and new tab page"
-side-effects = "Your favorites stay in the favorites menu. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+side-effects = "Your favorites stay in the favorites menu."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/favoritesbarenabled"
 
 [[tweak.action]]
@@ -148,7 +147,6 @@ detail = '''Sets the EdgeShoppingAssistantEnabled policy, HKLM\SOFTWARE\Policies
 level = "simple"
 category = "edge"
 section = "Bars and new tab page"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/edgeshoppingassistantenabled"
 
 [[tweak.action]]
@@ -162,7 +160,7 @@ detail = '''Sets the ShowMicrosoftRewards policy, HKLM\SOFTWARE\Policies\Microso
 level = "simple"
 category = "edge"
 section = "Bars and new tab page"
-side-effects = "Takes effect when Edge is opened again. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+side-effects = "Takes effect when Edge is opened again."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/showmicrosoftrewards"
 
 [[tweak.action]]
@@ -189,7 +187,6 @@ detail = '''Sets the NewTabPageQuickLinksEnabled policy, HKLM\SOFTWARE\Policies\
 level = "simple"
 category = "edge"
 section = "Bars and new tab page"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/newtabpagequicklinksenabled"
 
 [[tweak.action]]
@@ -209,7 +206,6 @@ detail = '''Sets the SearchSuggestEnabled policy, HKLM\SOFTWARE\Policies\Microso
 level = "simple"
 category = "edge"
 section = "Search"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/searchsuggestenabled"
 
 [[tweak.action]]
@@ -223,7 +219,6 @@ detail = '''Sets the AlternateErrorPagesEnabled policy, HKLM\SOFTWARE\Policies\M
 level = "simple"
 category = "edge"
 section = "Search"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/alternateerrorpagesenabled"
 
 [[tweak.action]]
@@ -280,7 +275,6 @@ detail = '''Sets the ShowRecommendationsEnabled policy, HKLM\SOFTWARE\Policies\M
 level = "simple"
 category = "edge"
 section = "Privacy"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/showrecommendationsenabled"
 
 [[tweak.action]]
@@ -308,7 +302,7 @@ detail = '''Sets the NetworkPredictionOptions policy, HKLM\SOFTWARE\Policies\Mic
 level = "simple"
 category = "edge"
 section = "Privacy"
-side-effects = "Pages can take a moment longer to open. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+side-effects = "Pages can take a moment longer to open."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/networkpredictionoptions"
 
 [[tweak.action]]
@@ -322,7 +316,6 @@ detail = '''Sets the PaymentMethodQueryEnabled policy, HKLM\SOFTWARE\Policies\Mi
 level = "simple"
 category = "edge"
 section = "Privacy"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/paymentmethodqueryenabled"
 
 [[tweak.action]]
@@ -367,7 +360,6 @@ detail = '''Sets the SleepingTabsEnabled policy, HKLM\SOFTWARE\Policies\Microsof
 level = "simple"
 category = "edge"
 section = "Performance"
-side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
 source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/sleepingtabsenabled"
 
 [[tweak.action]]
