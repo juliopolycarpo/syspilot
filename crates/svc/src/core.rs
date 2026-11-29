@@ -12,7 +12,7 @@ use syspilot_engine::enforcer::{Enforcer, EnforcerConfig, Entry, StateStore, Tri
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
-use syspilot_proto::message::{ErrorCode, Request, Response, ServiceError};
+use syspilot_proto::message::{ErrorCode, POWER_HISTORY_ID, Request, Response, ServiceError};
 use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
 
@@ -123,13 +123,22 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     pub fn boot(&mut self) -> bool {
         self.configure_enforcer();
         let changed = self.enforcer.trigger(&TriggerEvent::Boot);
-        self.power_trigger(PowerTrigger::Boot, Instant::now()) || changed
+        self.power_trigger(PowerTrigger::Boot, Instant::now()).power || changed
     }
 
-    /// Lets the power settings react to `trigger`. Returns whether anything
-    /// the status shows changed.
-    pub fn power_trigger(&mut self, trigger: PowerTrigger, now: Instant) -> bool {
-        self.power.trigger(trigger, &self.profile.power, now)
+    /// Lets the power settings react to `trigger`, and has what they did on
+    /// their own written to the history. Returns what changed: `power` when
+    /// the status shows something else, `states` when the history has a new
+    /// line.
+    pub fn power_trigger(&mut self, trigger: PowerTrigger, now: Instant) -> Effects {
+        let power = self.power.trigger(trigger, &self.profile.power, now);
+        // The keeper doesn't reach the enforcer, which owns the history.
+        let events = self.power.take_events();
+        let states = !events.is_empty();
+        for event in events {
+            self.enforcer.note(POWER_HISTORY_ID, event.kind, event.detail);
+        }
+        Effects { power, states, ..Effects::default() }
     }
 
     /// The power options as the status shows them. Reads the system.
@@ -259,8 +268,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 Err(refusal) => Response::Error(refusal),
             },
             Request::ApplyPower => {
-                self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
+                let applied = self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
                 effects.power = true;
+                effects.states |= applied.states;
                 Response::Ok
             }
             Request::ClearHistory => {
@@ -370,8 +380,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let response = self.commit(profile, effects);
         if power_changed && response == Response::Ok {
             // A profile from elsewhere is applied like a fresh start.
-            self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
+            let applied = self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
             effects.power = true;
+            effects.states |= applied.states;
         }
         response
     }
@@ -470,7 +481,7 @@ mod tests {
     use syspilot_engine::os::{Hive, RegValue, reg_type};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
-    use syspilot_proto::message::{ActionState, EntryStatus};
+    use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind};
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
 
@@ -553,6 +564,13 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
                     error
                 }
                 (other, _) => panic!("expected an error for {request:?} | received: {other:?}"),
+            }
+        }
+
+        fn history(&mut self) -> Vec<HistoryEvent> {
+            match self.core.handle(Request::History { limit: 50 }, true) {
+                (Response::History(events), _) => events,
+                (other, _) => panic!("expected History | received: {other:?}"),
             }
         }
 
@@ -936,6 +954,94 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             core.power_status().fast_startup,
             Some(true),
             "(kept fast startup after a restart): expected it put back on"
+        );
+    }
+
+    #[test]
+    fn what_the_power_settings_do_on_their_own_is_written_to_the_history() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
+
+        let quiet = fixture.core.power_trigger(PowerTrigger::Changed, Instant::now());
+        assert_eq!(quiet, Effects::default(), "(nothing changed): expected no effect");
+        assert!(fixture.history().is_empty(), "(nothing changed): expected no line");
+
+        fixture.power.set_switches_externally(false, false);
+        let effects = fixture.core.power_trigger(PowerTrigger::Changed, Instant::now());
+        assert!(
+            effects.power && effects.states,
+            "(settings put back): expected the status and the history told changed | received: {effects:?}"
+        );
+        let history = fixture.history();
+        let lines: Vec<(&str, HistoryKind, &str)> = history
+            .iter()
+            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [(
+                POWER_HISTORY_ID,
+                HistoryKind::Restored,
+                "Put back hibernation (on) and fast startup (on)"
+            )],
+            "(settings put back): expected one line under the power ID"
+        );
+
+        // The enforcer saved it: the next start of the service lists it too.
+        let options = Box::new(fixture.power.clone());
+        let catalog = Catalog::parse(CATALOG).unwrap();
+        let mut restarted =
+            Core::new(fixture.fake.os(), options, fixture.store.clone(), catalog, 26100, true);
+        restarted.boot();
+        let (Response::History(after), _) = restarted.handle(Request::History { limit: 10 }, true)
+        else {
+            panic!("expected History");
+        };
+        assert_eq!(after, history, "(history after a restart): expected the power line kept");
+    }
+
+    #[test]
+    fn applying_the_power_settings_again_tells_the_history_changed() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
+
+        let effects = fixture.ok(Request::ApplyPower);
+        assert!(
+            effects.power && !effects.states,
+            "(apply again, all in place): expected no new history line | received: {effects:?}"
+        );
+
+        fixture.power.set_switches_externally(true, false);
+        let effects = fixture.ok(Request::ApplyPower);
+        assert!(
+            effects.power && effects.states,
+            "(apply again, fast startup off): expected the history told | received: {effects:?}"
+        );
+        assert_eq!(fixture.history()[0].detail, "Put back fast startup (on)");
+
+        // A profile applied from elsewhere starts keeping like a fresh start.
+        fixture.power.set_switches_externally(true, false);
+        let mut profile = fixture.core.profile().clone();
+        profile.power.hibernation = Some(false);
+        let effects = fixture.ok(Request::SetProfile(profile));
+        assert!(effects.states, "(profile applied, settings put back): expected the history told");
+        assert_eq!(
+            fixture.history()[0].detail,
+            "Put back hibernation (off) and fast startup (on)",
+            "(profile applied): expected what the profile asked for put back"
+        );
+    }
+
+    #[test]
+    fn a_change_made_on_the_power_page_is_not_written_to_the_history() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
+        fixture.ok(Request::ChangePower(PowerChange::Hibernation(false)));
+        fixture.ok(Request::ChangePower(PowerChange::FastStartup(false)));
+        let history = fixture.history();
+        assert!(
+            history.is_empty(),
+            "(changes made by the user): expected no line | received: {history:?}"
         );
     }
 
