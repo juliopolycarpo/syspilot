@@ -1234,6 +1234,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         host.tuner.state().backend.failing.insert(CARD.into(), reason.into());
         let mut events = host.subscribe(false);
         client.command(&Request::SetTuning(vec![power_limit(-20)])).unwrap();
+        // Saving the profile tells subscribers on its own; only a second
+        // change is the line's.
+        wait_for(&mut events, ClientEvent::StatesChanged);
         let lines = settled(|| history_lines(&mut client), |lines| !lines.is_empty());
         assert_eq!(
             lines,

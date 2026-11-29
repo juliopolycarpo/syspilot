@@ -371,6 +371,18 @@ pub struct Tuning {
     /// Devices a start's hold was told for. Every look of a round finds the
     /// same device held, and the history says so once.
     held_told: BTreeSet<String>,
+    /// The failure last told per device. A wake or sign-in tries the device
+    /// again; the same refusal then is no news. An apply that works, or the
+    /// setting going away, forgets it.
+    failure_told: BTreeMap<String, String>,
+    /// Devices whose giving up was told. Kept across rounds while each round
+    /// gives up on the device again; one that gets through a round without
+    /// that is forgotten, so a later contest is news again.
+    contest_told: BTreeSet<String>,
+    /// In a round the user began, the devices they asked for: those whose
+    /// setting they changed, or every device for "Apply again". Another
+    /// device set again in that round was changed by something else.
+    asked_for: BTreeSet<String>,
     /// What the tuning did on its own since [`Tuning::take_events`], oldest
     /// first.
     events: Vec<TuningEvent>,
@@ -404,6 +416,9 @@ impl Tuning {
             cause: Cause::Start,
             kept: BTreeSet::new(),
             held_told: BTreeSet::new(),
+            failure_told: BTreeMap::new(),
+            contest_told: BTreeSet::new(),
+            asked_for: BTreeSet::new(),
             events: Vec::new(),
         };
         if !tuning.anything_in_effect() {
@@ -445,6 +460,9 @@ impl Tuning {
     fn trigger(&mut self, now: Instant, cause: Cause) {
         self.round += 1;
         self.cause = cause;
+        // The round ending gave up on these again, or not.
+        let contested = &self.contested;
+        self.contest_told.retain(|key| contested.contains(key));
         self.applies.clear();
         self.contested.clear();
         self.failed.clear();
@@ -458,6 +476,7 @@ impl Tuning {
     /// was, in effect and is not held back.
     fn trigger_if_wanted(&mut self, now: Instant, cause: Cause) {
         if !self.held && (self.anything_in_effect() || !self.managed.is_empty()) {
+            self.asked_for.clear();
             self.trigger(now, cause);
         }
     }
@@ -471,6 +490,21 @@ impl Tuning {
     /// Takes new settings from the profile and starts a round for them. The
     /// user has spoken: what was held back or contested is tried again.
     pub fn set_settings(&mut self, settings: Vec<TuningSetting>, now: Instant) {
+        // The devices whose setting is new, changed or gone.
+        let (old, new) = (&self.settings, &settings);
+        let setting_of =
+            |list: &[TuningSetting], key: &str| list.iter().find(|s| s.device == key).cloned();
+        self.asked_for = old
+            .iter()
+            .chain(new)
+            .map(|setting| setting.device.clone())
+            .filter(|key| setting_of(old, key) != setting_of(new, key))
+            .collect();
+        for key in &self.asked_for {
+            if setting_of(new, key).is_none() {
+                self.failure_told.remove(key);
+            }
+        }
         self.settings = settings;
         self.release_hold();
         if self.anything_in_effect() || !self.managed.is_empty() {
@@ -492,6 +526,7 @@ impl Tuning {
 
     /// "Apply again": a new round, also for what was held back or contested.
     pub fn apply_again(&mut self, now: Instant) {
+        self.asked_for = self.settings.iter().map(|setting| setting.device.clone()).collect();
         self.release_hold();
         self.trigger(now, Cause::User);
     }
@@ -615,7 +650,12 @@ impl Tuning {
     /// Queues the line for an apply to `device` that did not work. It is
     /// told when the user asked for the apply too: the failure comes after
     /// their request was answered, and the page may not be open to show it.
+    /// The same refusal again, at a later wake or sign-in, is told once.
     fn tell_failure(&mut self, device: &str, reason: &str) {
+        if self.failure_told.get(device).is_some_and(|told| told == reason) {
+            return;
+        }
+        self.failure_told.insert(device.to_owned(), reason.to_owned());
         let detail = format!("The values could not be set: {reason}");
         self.events.push(TuningEvent::about(device, HistoryKind::Failed, detail));
     }
@@ -660,6 +700,8 @@ impl Tuning {
                     }
                 }
                 None => {
+                    // It works now: a failure after this is news again.
+                    self.failure_told.remove(&setting.device);
                     if let Some(detail) = told.remove(&setting.device) {
                         let kind = HistoryKind::Restored;
                         self.events.push(TuningEvent::about(&setting.device, kind, detail));
@@ -727,7 +769,11 @@ impl Tuning {
         // resets the device.
         self.managed.extend(holding);
         for key in &given_up {
-            self.events.push(TuningEvent::about(key, HistoryKind::Contested, CONTESTED_TEXT));
+            // A tool that undoes the values at every sign-in is told once,
+            // not at each.
+            if self.contest_told.insert(key.clone()) {
+                self.events.push(TuningEvent::about(key, HistoryKind::Contested, CONTESTED_TEXT));
+            }
         }
         self.contested.extend(given_up);
         if apply.is_empty() && reset.is_empty() {
@@ -752,7 +798,14 @@ impl Tuning {
         // Set earlier in the round, or found holding its values: whatever
         // began the round, something else changed them since.
         let changed = self.applies.contains_key(key) || self.kept.contains(key);
-        let after = if changed { "something else changed them" } else { self.cause.after()? };
+        // Saving one card's settings doesn't make setting another again the
+        // user's doing.
+        let not_asked = self.cause == Cause::User && !self.asked_for.contains(key);
+        let after = if changed || not_asked {
+            "something else changed them"
+        } else {
+            self.cause.after()?
+        };
         let count = differing_values(device, setting);
         let noun = if count == 1 { "value" } else { "values" };
         (count > 0).then(|| format!("Set {count} {noun} again after {after}"))
@@ -2284,6 +2337,108 @@ mod tests {
                 ),
             ],
             "(two cards after a wake): expected a line for each, under its own key"
+        );
+    }
+
+    /// Review of #101: every wake or sign-in tried a refusing device again
+    /// and told the same refusal again.
+    #[test]
+    fn the_same_refusal_at_each_wake_is_told_once_until_an_apply_works() {
+        let reason = "(driver): expected ADL_OK (0) | received: -1";
+        let failure = line(HistoryKind::Failed, &format!("The values could not be set: {reason}"));
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.tuner.state().backend.failing.insert(CARD.into(), reason.into());
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            std::slice::from_ref(&failure),
+            "(start, refused): expected the failure"
+        );
+
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(wake and sign-in, same refusal): expected nothing new");
+
+        // It works once, then fails again: that is news.
+        fixture.tuner.state().backend.failing.clear();
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        fixture.told();
+        fixture.overwrite("power-limit", 0);
+        fixture.tuner.state().backend.failing.insert(CARD.into(), reason.into());
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [failure],
+            "(refused again after an apply that worked): expected the failure told again"
+        );
+    }
+
+    /// Review of #101: a tool that undoes the values at every sign-in had the
+    /// give-up told at each.
+    #[test]
+    fn a_give_up_that_comes_back_every_sign_in_is_told_once() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        // Each round: set, undone three times, given up.
+        let contested_round = |fixture: &mut Fixture| {
+            fixture.pass(0);
+            for _ in 0..3 {
+                fixture.overwrite("power-limit", 5);
+                fixture.pass(60);
+            }
+        };
+        contested_round(&mut fixture);
+        let contested = |lines: &[TuningEvent]| {
+            lines.iter().filter(|line| line.kind == HistoryKind::Contested).count()
+        };
+        assert_eq!(contested(&fixture.told()), 1, "(first round): expected the give-up told");
+
+        fixture.tuning.logged_on(fixture.now);
+        contested_round(&mut fixture);
+        let lines = fixture.told();
+        assert_eq!(
+            contested(&lines),
+            0,
+            "(next sign-in, given up again): expected no second give-up | received: {lines:?}"
+        );
+    }
+
+    /// Review of #101: saving one card's settings made setting another card
+    /// again look like the user's doing, so it went untold.
+    #[test]
+    fn saving_one_card_does_not_hide_another_card_set_again() {
+        const OTHER: &str = "gpu.amd-67df.bus-4";
+        let mut fixture = Fixture::new(Vec::new());
+        fixture.tuner.state().backend.devices.push(TunedDevice { key: OTHER.into(), ..card() });
+        let other = TuningSetting { device: OTHER.into(), ..setting(&[("power-limit", 10)]) };
+        fixture
+            .tuning
+            .set_settings(vec![setting(&[("power-limit", -20)]), other.clone()], fixture.now);
+        fixture.pass(0);
+        fixture.pass(200);
+        fixture.told();
+
+        // Something resets the other card; the user then edits only CARD.
+        {
+            let mut state = fixture.tuner.state();
+            let devices = &mut state.backend.devices;
+            if let Some(device) = devices.iter_mut().find(|device| device.key == OTHER) {
+                device.controls.iter_mut().for_each(|control| control.current = control.default);
+            }
+        }
+        fixture.tuning.set_settings(vec![setting(&[("power-limit", -30)]), other], fixture.now);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [TuningEvent::about(
+                OTHER,
+                HistoryKind::Restored,
+                "Set 1 value again after something else changed them"
+            )],
+            "(user saved CARD only, OTHER reset by something else): expected a line for OTHER alone"
         );
     }
 

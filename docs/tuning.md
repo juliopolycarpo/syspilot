@@ -153,9 +153,13 @@ What SysPilot does to a card on its own is a line on the History page, titled
   nothing by itself.
 - **Failed**: the values could not be set; the line says why.
 
-Saving values, turning tuning on or off and **Apply again** leave no line: the
-Tuning page shows the result. A failure does leave one, since it comes after
-the page was answered.
+A failure or a give-up that comes back at every wake or sign-in is told once,
+and again only after the values were set or kept in between.
+
+Saving values, turning tuning on or off and **Apply again** leave no line for
+the cards they changed: the Tuning page shows the result. Another card set
+again then still gets its line. A failure does leave one, since it comes
+after the page was answered.
 
 ## With the driver's own app
 
