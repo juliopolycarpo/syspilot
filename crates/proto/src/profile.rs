@@ -574,6 +574,17 @@ core-p7-voltage = 1000
     }
 
     #[test]
+    fn the_history_id_of_the_power_settings_is_never_a_custom_action_id() {
+        let mut profile = Profile::parse(SAMPLE).unwrap();
+        profile.custom[0].id = crate::message::POWER_HISTORY_ID.into();
+        assert_eq!(
+            invalid_location(&profile),
+            format!("custom[{}].id", crate::message::POWER_HISTORY_ID),
+            "(custom action id): expected it refused as an ID"
+        );
+    }
+
+    #[test]
     fn custom_title_limit_counts_characters_not_bytes() {
         let mut profile = Profile::parse(SAMPLE).unwrap();
         // 120 three-byte characters: 360 bytes, still within the limit.

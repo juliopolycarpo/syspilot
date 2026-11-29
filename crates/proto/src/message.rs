@@ -317,12 +317,21 @@ pub enum HistoryKind {
     Failed,
 }
 
+/// The [`HistoryEvent::id`] of what the power settings do on their own:
+/// switching plans with the power source, putting settings back, holding
+/// back. It is no entry, and no catalog or custom action ID can be it:
+/// those have a dot (`power.something` is the Power category's tweaks, and
+/// `custom.something` a custom action), this one has none.
+pub const POWER_HISTORY_ID: &str = "power";
+
 /// One line of enforcement history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEvent {
     /// When, seconds since the Unix epoch.
     pub unix_secs: u64,
-    /// Tweak or custom action ID.
+    /// Tweak or custom action ID, or [`POWER_HISTORY_ID`] for a line the
+    /// power settings wrote. A line may also name an entry that is gone
+    /// since, or none (empty) when it is about the service's own state.
     pub id: String,
     /// What happened.
     pub kind: HistoryKind,
