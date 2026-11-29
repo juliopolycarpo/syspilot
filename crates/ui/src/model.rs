@@ -1819,7 +1819,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             [("", vec!["a"]), ("Sync", vec!["b", "c"]), ("Privacy", vec!["d"])],
             "(sections): expected one run per change of section, in order"
         );
-        assert!(sections(&[]).is_empty(), "(no rows): expected no runs");
+        let empty = sections(&[]);
+        assert!(empty.is_empty(), "(no rows): expected no runs | received: {} run(s)", empty.len());
     }
 
     #[test]
