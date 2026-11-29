@@ -224,7 +224,11 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BATTERY,
         setting: "637ea02f-bbcb-4015-8e2c-a1c7b9c0b546",
         title: "At the critical battery level",
-        detail: None,
+        // Sleep keeps what is open in memory, which the battery powers: the
+        // choice that matters here is whether work survives it running out.
+        detail: Some(
+            "Hibernate keeps what is open even if the battery then runs out. Sleep doesn't.",
+        ),
         kind: PowerSettingKind::Choice(SYSTEM_ACTIONS),
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
@@ -638,9 +642,11 @@ mod tests {
     /// The advanced settings have technical names, and a battery level alone
     /// doesn't say what happens at it; each of these says what it does.
     #[test]
-    fn every_advanced_setting_and_battery_level_explains_itself_in_a_sentence() {
+    fn every_advanced_and_battery_setting_explains_itself_in_a_sentence() {
+        // The battery levels say what happens at them, and the critical
+        // action what its choices keep.
         let needs_detail = |spec: &&PowerSettingSpec| {
-            spec.section == PowerSection::Advanced
+            matches!(spec.section, PowerSection::Advanced | PowerSection::Battery)
                 || matches!(spec.kind, PowerSettingKind::Percent | PowerSettingKind::SaverThreshold)
         };
         for spec in POWER_SETTINGS.iter().filter(needs_detail) {
