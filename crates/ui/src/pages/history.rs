@@ -6,7 +6,7 @@ use windows_reactor::*;
 
 use crate::app::{App, Message};
 use crate::model;
-use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
+use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
 
 /// The history page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
@@ -39,13 +39,19 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             .children((
                 widgets::caption(model::ago_text(now, event.unix_secs)),
                 StackPanel::new().grid_column(1).spacing(GAP_TIGHT).children((
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(GAP_SMALL)
-                        .children((
-                            widgets::strong(model::entry_title(&app.snapshot, &event.id)),
-                            widgets::badge(&model::history_badge(event.kind), app.palette),
-                        )),
+                    widgets::title_line(
+                        app.narrow(),
+                        vec![
+                            KeyedView::new(
+                                "title",
+                                widgets::strong(model::entry_title(&app.snapshot, &event.id)),
+                            ),
+                            KeyedView::new(
+                                "badge",
+                                widgets::badge(&model::history_badge(event.kind), app.palette),
+                            ),
+                        ],
+                    ),
                     widgets::dim(&event.detail).is_text_selection_enabled(true),
                 )),
             ));
