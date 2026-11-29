@@ -16,7 +16,6 @@ use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 const VALUE_WIDTH: f64 = 200.0;
 /// Width of a plan list.
 const PLAN_WIDTH: f64 = 240.0;
-
 fn input(input: PowerInput) -> Message {
     Message::Power(input)
 }
@@ -48,7 +47,7 @@ fn plan_list(
     name: &str,
     enabled: bool,
     on_pick: Callback<Option<usize>>,
-) -> View {
+) -> ComboBox {
     ComboBox::new()
         .items_source(items)
         .selected_index(selected)
@@ -56,7 +55,6 @@ fn plan_list(
         .automation_name(name)
         .width(PLAN_WIDTH)
         .on_selection_changed(on_pick)
-        .into()
 }
 
 /// Which plan Windows uses plugged in and, on a PC with a battery, on
@@ -206,10 +204,9 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
             .placeholder_text("Quiet")
             .is_enabled(enabled)
             .automation_name("Name of the new plan")
-            .width(PLAN_WIDTH)
             .on_text_changed(context.callback(|text| input(PowerInput::NewName(text)))),
     ));
-    let from = StackPanel::new().spacing(GAP_TIGHT).children((
+    let from = StackPanel::new().spacing(GAP_TIGHT).grid_column(1).children((
         widgets::caption("Copy of"),
         plan_list(
             power_model::plan_names(power),
@@ -217,22 +214,25 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
             "Plan to copy",
             enabled,
             context.callback(|index| input(PowerInput::NewFrom(index))),
-        ),
+        )
+        .width(None)
+        .horizontal_alignment(HorizontalAlignment::Stretch),
     ));
     let add = Button::new()
         .style(ButtonStyle::Accent)
         .is_enabled(enabled && power_model::name_entered(&app.power_form.name))
         .vertical_alignment(VerticalAlignment::Bottom)
+        .grid_column(2)
         .on_click(context.message(input(PowerInput::Add)))
         .content("Add");
+    // The box and the list share the card's width, so that in a narrow
+    // window they shrink and Add stays in view.
+    let form = Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(GAP_MEDIUM)
+        .children((name, from, add));
     widgets::card().content(
-        StackPanel::new().spacing(GAP_SMALL).children((
-            widgets::strong("Add a plan"),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(GAP_MEDIUM)
-                .children((name, from, add)),
-        )),
+        StackPanel::new().spacing(GAP_SMALL).children((widgets::strong("Add a plan"), form)),
     )
 }
 
