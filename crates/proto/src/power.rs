@@ -594,15 +594,18 @@ pub struct PowerStatus {
     pub on_battery: bool,
     /// What the machine has.
     pub hardware: PowerHardware,
-    /// Whether hibernation is on.
-    pub hibernation: bool,
-    /// Whether fast startup is on.
-    pub fast_startup: bool,
+    /// Whether hibernation is on. `None` when the service could not read
+    /// it, which is not the same as off: `problem` says why.
+    pub hibernation: Option<bool>,
+    /// Whether fast startup is on, as Windows keeps the value; see
+    /// [`fast_startup_in_effect`]. `None` when the service could not read it.
+    pub fast_startup: Option<bool>,
     /// Whether something kept changing the settings back, so that SysPilot
     /// stopped putting them back until it is asked to apply them again.
     pub held_back: bool,
-    /// The last thing that went wrong reading or keeping the settings, if
-    /// it is still so.
+    /// What went wrong reading or keeping the settings, if it is still so:
+    /// every read that failed, and what the last keeping attempt could not
+    /// do.
     pub problem: Option<String>,
 }
 
@@ -610,6 +613,28 @@ impl PowerStatus {
     /// The plan with this GUID.
     pub fn plan(&self, guid: &str) -> Option<&PowerPlanStatus> {
         self.plans.iter().find(|plan| plan.guid == guid)
+    }
+
+    /// Whether hibernation may be on: it is, or it could not be read. What
+    /// depends on hibernation, such as the "Hibernate" action, stays within
+    /// reach in the second case rather than being hidden on a guess.
+    pub fn hibernation_may_be_on(&self) -> bool {
+        self.hibernation != Some(false)
+    }
+}
+
+/// Whether fast startup does anything, given the two switches as read.
+/// Windows keeps fast startup's own value while hibernation is off, but it
+/// has no effect then, so it counts as off. `None` when a failed read leaves
+/// the answer open: fast startup unread, or on while hibernation is unread.
+pub fn fast_startup_in_effect(
+    fast_startup: Option<bool>,
+    hibernation: Option<bool>,
+) -> Option<bool> {
+    match (fast_startup, hibernation) {
+        (_, Some(false)) | (Some(false), _) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        (None, _) | (Some(true), None) => None,
     }
 }
 
@@ -775,6 +800,54 @@ mod tests {
         assert!(!desktop.has(PowerNeeds::Battery, false));
         assert!(desktop.has(PowerNeeds::Hibernation, true));
         assert!(!desktop.has(PowerNeeds::Hibernation, false));
+    }
+
+    #[test]
+    fn fast_startup_counts_as_off_while_hibernation_is_off_and_unknown_while_unread() {
+        let cases = [
+            // (fast startup as read, hibernation as read, in effect)
+            (Some(true), Some(true), Some(true)),
+            (Some(true), Some(false), Some(false)),
+            (Some(false), Some(true), Some(false)),
+            (Some(false), Some(false), Some(false)),
+            (Some(true), None, None),
+            (Some(false), None, Some(false)),
+            (None, Some(true), None),
+            (None, Some(false), Some(false)),
+            (None, None, None),
+        ];
+        for (fast_startup, hibernation, expected) in cases {
+            let received = fast_startup_in_effect(fast_startup, hibernation);
+            assert_eq!(
+                received, expected,
+                "(fast startup {fast_startup:?}, hibernation {hibernation:?}): expected {expected:?} | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hibernation_may_be_on_unless_it_was_read_as_off() {
+        for (hibernation, expected) in [(Some(true), true), (None, true), (Some(false), false)] {
+            let status = PowerStatus { hibernation, ..PowerStatus::default() };
+            assert_eq!(
+                status.hibernation_may_be_on(),
+                expected,
+                "(hibernation {hibernation:?}): expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unread_switch_survives_the_wire_as_unread_not_as_off() {
+        let status =
+            PowerStatus { hibernation: None, fast_startup: Some(false), ..PowerStatus::default() };
+        let wire = postcard::to_stdvec(&status).unwrap();
+        let received = postcard::from_bytes::<PowerStatus>(&wire).unwrap();
+        assert_eq!(
+            (received.hibernation, received.fast_startup),
+            (None, Some(false)),
+            "(unread hibernation, fast startup off): expected both as sent"
+        );
     }
 
     #[test]

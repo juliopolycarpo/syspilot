@@ -4,10 +4,13 @@
 //! list shows, whether a name is acceptable) are in [`crate::model::power`];
 //! this sends what they decide and keeps what the user is entering.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use syspilot_proto::message::Request;
-use syspilot_proto::power::{PowerChange, PowerConfig, PowerStatus, power_setting};
+use syspilot_proto::power::{
+    PowerChange, PowerConfig, PowerStatus, fast_startup_in_effect, power_setting,
+};
 use windows_reactor::ComponentContext;
 
 use super::{App, Dialog, Message};
@@ -15,6 +18,22 @@ use crate::backend::Failure;
 use crate::model::power::{
     self as power_model, FAST_STARTUP_SWITCH, HIBERNATION_SWITCH, KEEP_SWITCH, PlanDraft,
 };
+
+/// Where the hibernation and fast startup switches stand, in that order: the
+/// user's choice while a request for one is under way (`pending`), otherwise
+/// what the service read. A switch the service could not read stays `None`,
+/// whatever is pending for it: there is no value to put the choice beside.
+fn sleep_standing(
+    pending: &HashMap<String, bool>,
+    power: &PowerStatus,
+) -> (Option<bool>, Option<bool>) {
+    let standing =
+        |key: &str, read: Option<bool>| read.map(|read| pending.get(key).copied().unwrap_or(read));
+    (
+        standing(HIBERNATION_SWITCH, power.hibernation),
+        standing(FAST_STARTUP_SWITCH, power.fast_startup),
+    )
+}
 
 /// Something the user did on the Power page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +95,12 @@ impl App {
     /// request is under way, otherwise `reported`.
     pub fn power_switch(&self, key: &str, reported: bool) -> bool {
         self.pending.get(key).copied().unwrap_or(reported)
+    }
+
+    /// Where the hibernation and fast startup switches stand; see
+    /// [`sleep_standing`]. `None` for a switch that could not be read.
+    pub fn sleep_standing(&self, power: &PowerStatus) -> (Option<bool>, Option<bool>) {
+        sleep_standing(&self.pending, power)
     }
 
     /// Sends a power change. A change made under a switch waits on it.
@@ -145,7 +170,10 @@ impl App {
                 );
             }
             PowerInput::Hibernation(on) => {
-                let reported = self.power_status().map(|power| power.hibernation);
+                // A switch that could not be read has no value to flip from:
+                // `None` leaves the event unanswered, as it does without a
+                // status.
+                let reported = self.power_status().and_then(|power| power.hibernation);
                 let change = PowerChange::Hibernation(on);
                 self.flip_power_switch(HIBERNATION_SWITCH, reported, on, change, context);
             }
@@ -153,10 +181,11 @@ impl App {
                 // Compared with what the switch shows, not with what Windows
                 // reports: with hibernation off the switch shows off while
                 // Windows may still say on, and its echo of that must not
-                // turn fast startup off.
-                let reported = self.power_status().map(|power| {
-                    let hibernation = self.power_switch(HIBERNATION_SWITCH, power.hibernation);
-                    power_model::fast_startup_switch(power.fast_startup, hibernation)
+                // turn fast startup off. Unread, it shows nothing to flip
+                // from either.
+                let reported = self.power_status().and_then(|power| {
+                    let (hibernation, _) = self.sleep_standing(power);
+                    fast_startup_in_effect(power.fast_startup, hibernation)
                 });
                 let change = PowerChange::FastStartup(on);
                 self.flip_power_switch(FAST_STARTUP_SWITCH, reported, on, change, context);
@@ -289,5 +318,51 @@ impl App {
             (None, Some(name)) => self.dialog = Some(Dialog::RemovePlan { guid, name }),
             (None, None) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(hibernation: Option<bool>, fast_startup: Option<bool>) -> PowerStatus {
+        PowerStatus { hibernation, fast_startup, ..PowerStatus::default() }
+    }
+
+    #[test]
+    fn a_switch_stands_where_it_was_read_until_the_user_flips_it() {
+        let power = read(Some(true), Some(false));
+        let mut pending = HashMap::new();
+        assert_eq!(
+            sleep_standing(&pending, &power),
+            (Some(true), Some(false)),
+            "(nothing pending): expected the switches as read"
+        );
+        pending.insert(HIBERNATION_SWITCH.to_owned(), false);
+        assert_eq!(
+            sleep_standing(&pending, &power),
+            (Some(false), Some(false)),
+            "(hibernation flipped off, request under way): expected the user's choice"
+        );
+    }
+
+    #[test]
+    fn an_unread_switch_stays_unread_whatever_is_pending() {
+        let pending = HashMap::from([
+            (HIBERNATION_SWITCH.to_owned(), true),
+            (FAST_STARTUP_SWITCH.to_owned(), true),
+        ]);
+        let received = sleep_standing(&pending, &read(None, None));
+        assert_eq!(
+            received,
+            (None, None),
+            "(both unread, both pending): expected None for both | received: {received:?}"
+        );
+        let received = sleep_standing(&HashMap::new(), &read(None, Some(true)));
+        assert_eq!(
+            received,
+            (None, Some(true)),
+            "(hibernation unread): expected only hibernation None | received: {received:?}"
+        );
     }
 }

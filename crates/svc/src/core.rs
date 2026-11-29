@@ -915,7 +915,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let mut fixture = Fixture::new();
         let effects = fixture.ok(Request::ChangePower(PowerChange::Hibernation(false)));
         assert!(effects.power && !effects.profile, "(plain change): {effects:?}");
-        assert!(!fixture.core.power_status().hibernation);
+        assert_eq!(fixture.core.power_status().hibernation, Some(false), "(turned off)");
         assert!(fixture.core.power_watches().is_empty());
 
         let effects = fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
@@ -932,8 +932,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let mut core =
             Core::new(fixture.fake.os(), options, fixture.store.clone(), catalog, 26100, true);
         core.boot();
-        assert!(
+        assert_eq!(
             core.power_status().fast_startup,
+            Some(true),
             "(kept fast startup after a restart): expected it put back on"
         );
     }
@@ -971,8 +972,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         );
         let saved = Profile::parse(&fixture.store.load(PROFILE_NAME).unwrap()).unwrap();
         assert_eq!(saved, *profile, "(carried-over profile): expected it saved");
-        assert!(
-            !fixture.core.power_status().fast_startup,
+        assert_eq!(
+            fixture.core.power_status().fast_startup,
+            Some(false),
             "(fast startup after the carry-over): expected it turned off at boot"
         );
     }
