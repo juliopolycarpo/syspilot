@@ -339,7 +339,7 @@ fn plan_settings(
             ),
         ),
     ];
-    for (section, title) in power_model::sections(app.level()) {
+    for (section, title) in power_model::sections(app.level(), power.hardware.lid) {
         let rows = power_model::setting_rows(power, plan, section);
         if rows.is_empty() {
             continue;

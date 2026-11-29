@@ -302,11 +302,12 @@ pub fn setting_rows(
         .collect()
 }
 
-/// The sections of plan settings shown at `level`, with their headings.
-pub fn sections(level: ViewLevel) -> Vec<(PowerSection, &'static str)> {
+/// The sections of plan settings shown at `level`, with their headings. A
+/// PC without a lid has buttons only.
+pub fn sections(level: ViewLevel, lid: bool) -> Vec<(PowerSection, &'static str)> {
     let mut sections = vec![
         (PowerSection::ScreenAndSleep, "Screen and sleep"),
-        (PowerSection::ButtonsAndLid, "Buttons and lid"),
+        (PowerSection::ButtonsAndLid, if lid { "Buttons and lid" } else { "Buttons" }),
         (PowerSection::Battery, "Battery"),
     ];
     if level == ViewLevel::Advanced {
@@ -773,10 +774,19 @@ mod tests {
         let screen = &setting_rows(&desktop(), balanced, PowerSection::ScreenAndSleep)[0];
         assert_eq!((screen.plugged_in, screen.battery), (Some(600), None), "no battery");
 
-        let headings =
-            |level| sections(level).into_iter().map(|(_, title)| title).collect::<Vec<_>>();
-        assert_eq!(headings(ViewLevel::Simple), ["Screen and sleep", "Buttons and lid", "Battery"]);
-        assert_eq!(headings(ViewLevel::Advanced).last(), Some(&"Advanced"));
+        let headings = |level, lid| {
+            sections(level, lid).into_iter().map(|(_, title)| title).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            headings(ViewLevel::Simple, true),
+            ["Screen and sleep", "Buttons and lid", "Battery"]
+        );
+        assert_eq!(headings(ViewLevel::Advanced, true).last(), Some(&"Advanced"));
+        let received = headings(ViewLevel::Simple, false);
+        assert_eq!(
+            received[1], "Buttons",
+            "(no lid): expected the section named for buttons only | received: {received:?}"
+        );
     }
 
     #[test]
