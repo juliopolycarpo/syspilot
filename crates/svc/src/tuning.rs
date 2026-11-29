@@ -707,6 +707,9 @@ impl Tuning {
                         self.failed.insert(setting.device.clone(), problem);
                     }
                 }
+                // The tuner skips a device it can't find, without a problem:
+                // nothing was set, so nothing is told.
+                None if !report.devices.iter().any(|device| device.key == setting.device) => {}
                 None => {
                     // It works now: a failure after this is news again.
                     self.failure_told.remove(&setting.device);
@@ -2501,6 +2504,32 @@ mod tests {
             contested(&lines),
             1,
             "(given up again after apply again): expected the give-up told | received: {lines:?}"
+        );
+    }
+
+    /// Review of #101: a card gone between the look and the apply was told
+    /// as set again, though the tuner skipped it.
+    #[test]
+    fn a_card_gone_before_its_apply_is_not_told_as_set_again() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        fixture.pass(200);
+        fixture.told();
+        fixture.overwrite("power-limit", 0);
+        fixture.tuning.resumed(fixture.now);
+        // The look finds the card changed and starts the apply.
+        fixture.tuning.run_due(fixture.now);
+        let look = fixture.tuner.outcome_of_last();
+        fixture.tuning.finished(look, fixture.now);
+        let started = fixture.kinds_of_jobs();
+        assert_eq!(started.last(), Some(&"apply"), "(after the look): expected an apply started");
+        // The card goes away, as at a driver reset, before the apply runs.
+        fixture.tuner.state().backend.devices.clear();
+        fixture.settle();
+        let lines = fixture.told();
+        assert!(
+            lines.iter().all(|line| line.kind != HistoryKind::Restored),
+            "(card gone before the apply): expected no Restored line | received: {lines:?}"
         );
     }
 
