@@ -6,4 +6,6 @@
 .vs/
 .idea/
 .vscode/
-.claude/
+# Local agent settings stay out, in any directory; the shared instructions are tracked.
+**/.claude/*
+!/.claude/CLAUDE.md
