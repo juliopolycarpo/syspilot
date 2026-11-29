@@ -410,12 +410,19 @@ pub fn typed_name_problem(
 }
 
 /// The line under the plan picker, which speaks for the sections below it.
-/// The tweaks come last and are in no plan, so it stops before them.
-pub fn plan_settings_detail(tweaks_follow: bool) -> &'static str {
-    if tweaks_follow {
-        "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only."
-    } else {
-        "The settings below belong to this plan. A change applies to this plan only."
+/// The tweaks come last and are in no plan, so it stops before them. Only
+/// a user who `can_change` is told where a change goes; to anyone else the
+/// picker only shows another plan's settings.
+pub fn plan_settings_detail(tweaks_follow: bool, can_change: bool) -> &'static str {
+    match (tweaks_follow, can_change) {
+        (true, true) => {
+            "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only."
+        }
+        (false, true) => {
+            "The settings below belong to this plan. A change applies to this plan only."
+        }
+        (true, false) => "The settings below, up to the tweaks, belong to this plan.",
+        (false, false) => "The settings below belong to this plan.",
     }
 }
 
@@ -1030,16 +1037,34 @@ mod tests {
 
     #[test]
     fn the_plan_picker_does_not_claim_the_tweaks() {
-        let with = plan_settings_detail(true);
-        assert!(
-            with.contains("up to the tweaks"),
-            "(tweaks follow): expected them excluded | received: {with}"
-        );
-        let without = plan_settings_detail(false);
-        assert!(
-            !without.contains("tweaks"),
-            "(no tweaks): expected them unnamed | received: {without}"
-        );
+        for can_change in [true, false] {
+            let with = plan_settings_detail(true, can_change);
+            assert!(
+                with.contains("up to the tweaks"),
+                "(tweaks follow): expected them excluded | received: {with}"
+            );
+            let without = plan_settings_detail(false, can_change);
+            assert!(
+                !without.contains("tweaks"),
+                "(no tweaks): expected them unnamed | received: {without}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_plan_picker_speaks_of_changes_only_to_who_can_make_them() {
+        for tweaks_follow in [true, false] {
+            let admin = plan_settings_detail(tweaks_follow, true);
+            assert!(
+                admin.ends_with("A change applies to this plan only."),
+                "(administrator): expected where a change goes | received: {admin}"
+            );
+            let reader = plan_settings_detail(tweaks_follow, false);
+            assert!(
+                !reader.contains("change"),
+                "(standard user): expected no word of changes | received: {reader}"
+            );
+        }
     }
 
     #[test]

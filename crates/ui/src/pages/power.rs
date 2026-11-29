@@ -368,7 +368,11 @@ fn plan_settings(
         KeyedView::new("settings-heading", widgets::heading("Plan settings")),
         KeyedView::new(
             "settings-of",
-            setting("Plan", power_model::plan_settings_detail(tweaks_follow), picker),
+            setting(
+                "Plan",
+                power_model::plan_settings_detail(tweaks_follow, app.snapshot.elevated),
+                picker,
+            ),
         ),
     ];
     for (section, title) in power_model::sections(app.level(), power.hardware.lid) {
