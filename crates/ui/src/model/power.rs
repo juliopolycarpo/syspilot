@@ -398,6 +398,18 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
         .map(|_| "A plan name needs 1 to 64 characters, without line breaks or tabs.")
 }
 
+/// The sentence for a name another plan has, or `None`. Windows takes two
+/// plans of one name, but every plan list would then show it twice. Case
+/// and surrounding spaces don't make a name different; `except` is the plan
+/// being renamed, which may keep its own name in another case.
+pub fn name_taken(power: &PowerStatus, name: &str, except: Option<&str>) -> Option<String> {
+    let wanted = name.trim();
+    let taken = power.plans.iter().any(|plan| {
+        Some(plan.guid.as_str()) != except && plan.name.trim().eq_ignore_ascii_case(wanted)
+    });
+    taken.then(|| format!("There is already a plan named \"{wanted}\". Choose another name."))
+}
+
 /// The line under "Keep these settings".
 pub fn keep_detail(config: Option<&PowerConfig>) -> &'static str {
     match config {
@@ -438,6 +450,9 @@ impl PowerForm {
         if let Some(problem) = name_problem(&self.name) {
             return Err(problem.to_owned());
         }
+        if let Some(problem) = name_taken(power, &self.name, None) {
+            return Err(problem);
+        }
         let from = self
             .copied_index(power)
             .and_then(|index| power.plans.get(index))
@@ -447,10 +462,13 @@ impl PowerForm {
 
     /// The change that renames the plan being renamed, or the sentence that
     /// says why not.
-    pub fn rename_change(&self) -> Result<PowerChange, String> {
+    pub fn rename_change(&self, power: &PowerStatus) -> Result<PowerChange, String> {
         let (plan, name) = self.renaming.as_ref().ok_or("No plan is being renamed.")?;
         if let Some(problem) = name_problem(name) {
             return Err(problem.to_owned());
+        }
+        if let Some(problem) = name_taken(power, name, Some(plan)) {
+            return Err(problem);
         }
         Ok(PowerChange::RenamePlan { plan: plan.clone(), name: name.trim().to_owned() })
     }
@@ -939,14 +957,38 @@ mod tests {
 
     #[test]
     fn a_rename_needs_a_plan_and_a_valid_name() {
+        let power = laptop();
         let mut form = PowerForm::default();
-        assert_eq!(form.rename_change(), Err("No plan is being renamed.".to_owned()));
+        assert_eq!(form.rename_change(&power), Err("No plan is being renamed.".to_owned()));
         form.renaming = Some((HIGH.into(), " ".into()));
-        assert!(form.rename_change().is_err(), "(blank name): expected a refusal");
+        assert!(form.rename_change(&power).is_err(), "(blank name): expected a refusal");
         form.renaming = Some((HIGH.into(), "Fast".into()));
         assert_eq!(
-            form.rename_change(),
+            form.rename_change(&power),
             Ok(PowerChange::RenamePlan { plan: HIGH.into(), name: "Fast".into() })
+        );
+    }
+
+    #[test]
+    fn a_name_another_plan_has_is_refused_for_add_and_rename() {
+        let power = laptop();
+        let taken = "There is already a plan named \"balanced\". Choose another name.";
+        let form = PowerForm { name: " balanced ".into(), ..PowerForm::default() };
+        assert_eq!(form.add_change(&power), Err(taken.to_owned()), "(add \" balanced \")");
+
+        let renaming = |name: &str| PowerForm {
+            renaming: Some((HIGH.into(), name.into())),
+            ..PowerForm::default()
+        };
+        assert_eq!(
+            renaming("balanced").rename_change(&power),
+            Err(taken.to_owned()),
+            "(rename High performance to balanced)"
+        );
+        let own = renaming("HIGH PERFORMANCE").rename_change(&power);
+        assert!(
+            own.is_ok(),
+            "(rename to its own name in capitals): expected Ok | received: {own:?}"
         );
     }
 

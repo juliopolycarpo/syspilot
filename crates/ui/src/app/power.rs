@@ -209,7 +209,10 @@ impl App {
                 if !self.can_change() {
                     return;
                 }
-                match self.power_form.rename_change() {
+                let made = self.power_status().map(|power| self.power_form.rename_change(power));
+                match made
+                    .unwrap_or_else(|| Err("Wait for the plans to load and try again.".into()))
+                {
                     Ok(change) => {
                         self.power_form.renaming = None;
                         self.notice = None;
