@@ -88,9 +88,9 @@ reserved forms for what a part of the service did on its own:
   putting settings back, holding them back.
 - `tuning:<device key>` for the tuning of one device (`tuning:gpu.amd-699f.bus-3`,
   keys as in `TuningDevice.key`): setting values again after a restart, a
-  wake, a sign-in or a change by something else, giving up after something
-  else changed them three times, holding them back, and a failure to set
-  them.
+  wake, a sign-in or a change by something else, giving up when something
+  else changed them again after they were set three times, holding them
+  back, and a failure to set them.
 
 Neither is an entry, and no entry can have either. Catalog IDs are lowercase
 letters, digits and hyphens in words joined by dots, and have at least one dot
