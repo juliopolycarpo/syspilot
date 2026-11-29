@@ -821,12 +821,11 @@ fn apply_power(
             value.battery = battery.unwrap_or(value.battery);
         }
         PowerChange::Hibernation(on) => {
+            // Fast startup keeps its value: Windows holds it while
+            // hibernation is off, and the page shows it off meanwhile.
             status.hibernation = *on;
-            // Windows turns fast startup off with hibernation.
-            status.fast_startup &= *on;
             if config.enforce {
                 config.hibernation = Some(*on);
-                config.fast_startup = Some(status.fast_startup);
             }
         }
         PowerChange::FastStartup(on) => {
@@ -1274,10 +1273,16 @@ mod tests {
         let value = power.plan(BALANCED_PLAN).unwrap().value("display-off").unwrap().clone();
         assert_eq!((value.plugged_in, value.battery), (600, 120), "only the battery value");
 
+        let (before, kept_before) = power_of(&demo);
         change(&demo, PowerChange::Hibernation(false)).unwrap();
         let (power, config) = power_of(&demo);
-        assert!(!power.fast_startup, "(hibernation off): expected fast startup off too");
-        assert_eq!(config.fast_startup, Some(false));
+        // Review of #92: the demo turned fast startup off with hibernation,
+        // which Windows and the service don't.
+        assert_eq!(
+            (power.fast_startup, config.fast_startup),
+            (before.fast_startup, kept_before.fast_startup),
+            "(hibernation off): expected fast startup's value kept, as Windows keeps it"
+        );
         assert!(change(&demo, PowerChange::FastStartup(true)).is_err());
 
         change(&demo, PowerChange::Enforce(false)).unwrap();
