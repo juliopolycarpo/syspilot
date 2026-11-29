@@ -218,9 +218,10 @@ fn plan_card(
             .keyed_children(lines);
         (text, buttons)
     };
-    // Rename and Remove are small enough to stay beside the name. The box
-    // that a rename is typed in, with its two buttons, is not.
-    let row = widgets::beside_or_below(app.narrow() && renaming.is_some(), text, controls);
+    // In a narrow window the buttons go under the name, as the rename box
+    // does: beside it, they leave the plan's ID so little room that it
+    // breaks inside its last group of digits.
+    let row = widgets::beside_or_below(app.narrow(), text, controls);
     KeyedView::new(plan.guid.clone(), widgets::card().content(row))
 }
 
