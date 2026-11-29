@@ -276,6 +276,18 @@ fn value_title(spec: &PowerSettingSpec) -> View {
         .children((title, widgets::dim(detail)))
 }
 
+/// A row's title, and under it why its value can't take effect, if so.
+fn value_text(row: &PowerRow, palette: widgets::Palette) -> View {
+    if !power_model::hibernates_without_hibernation(row) {
+        return value_title(row.spec);
+    }
+    let caution = widgets::body(power_model::HIBERNATE_UNAVAILABLE);
+    StackPanel::new()
+        .spacing(GAP_TIGHT)
+        .vertical_alignment(VerticalAlignment::Center)
+        .children((value_title(row.spec), widgets::toned(caution, Tone::Caution, palette)))
+}
+
 /// One setting of the shown plan: its title, and a list per power source.
 fn value_row(app: &App, row: &PowerRow, context: &ViewContext<App>) -> KeyedView {
     let mut lists: Vec<KeyedView> = Vec::new();
@@ -290,7 +302,7 @@ fn value_row(app: &App, row: &PowerRow, context: &ViewContext<App>) -> KeyedView
             .columns([GridLength::Star(1.0), GridLength::Auto])
             .column_spacing(GAP_LARGE)
             .children((
-                value_title(row.spec),
+                value_text(row, app.palette),
                 widgets::column(1).content(
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -462,6 +474,34 @@ mod tests {
             .vertical_alignment(VerticalAlignment::Center)
             .children((widgets::strong(wake.title), widgets::dim(detail)));
         assert_eq!(value_title(wake), expected, "(wake-timers): expected title over detail");
+    }
+
+    fn button_row(battery: u32, hibernation: bool) -> PowerRow {
+        PowerRow {
+            spec: spec("power-button"),
+            plugged_in: Some(1),
+            battery: Some(battery),
+            limits: power_model::ChoiceLimits::open(hibernation),
+        }
+    }
+
+    #[test]
+    fn a_row_set_to_hibernate_without_hibernation_says_so_under_its_title() {
+        let palette = widgets::Palette::new(ColorScheme::Dark, false);
+        let row = button_row(syspilot_proto::power::HIBERNATE_ACTION.0, false);
+        let caution = widgets::body(power_model::HIBERNATE_UNAVAILABLE);
+        let expected: View = StackPanel::new()
+            .spacing(GAP_TIGHT)
+            .vertical_alignment(VerticalAlignment::Center)
+            .children((value_title(row.spec), widgets::toned(caution, Tone::Caution, palette)));
+        assert_eq!(value_text(&row, palette), expected, "(button hibernates): expected a caution");
+
+        let fine = button_row(1, false);
+        assert_eq!(
+            value_text(&fine, palette),
+            value_title(fine.spec),
+            "(button sleeps): expected the title alone"
+        );
     }
 
     #[test]

@@ -247,6 +247,20 @@ pub struct PowerRow {
     pub limits: ChoiceLimits,
 }
 
+/// Shown under a setting still set to "Hibernate" while hibernation is off.
+pub const HIBERNATE_UNAVAILABLE: &str =
+    "Set to hibernate, but hibernation is off. Turn hibernation on or pick another action.";
+
+/// Whether one of `row`'s values is "Hibernate" while hibernation is off,
+/// so that the action it names can't happen. The list keeps showing it, as
+/// it shows any value the plan holds.
+pub fn hibernates_without_hibernation(row: &PowerRow) -> bool {
+    let PowerSettingKind::Choice(choices) = row.spec.kind else { return false };
+    !row.limits.hibernation
+        && choices.contains(&HIBERNATE_ACTION)
+        && [row.plugged_in, row.battery].contains(&Some(HIBERNATE_ACTION.0))
+}
+
 /// The power source named above one of `row`'s lists, or `None` on a PC
 /// without a battery: with one source, naming it only adds noise.
 pub fn source_label(row: &PowerRow, battery: bool) -> Option<&'static str> {
@@ -571,6 +585,29 @@ mod tests {
             "(critical level, low at 10): expected 0% to 10%"
         );
         assert_eq!(ChoiceLimits::of(&power, plan, "energy-saver-at"), ChoiceLimits::open(false));
+    }
+
+    #[test]
+    fn hibernate_without_hibernation_is_called_out() {
+        let mut power = laptop();
+        let button = power.plans[0].values.iter_mut().find(|value| value.setting == "power-button");
+        button.expect("(fixture): expected a power-button value").battery = HIBERNATE_ACTION.0;
+        let rows =
+            |power: &PowerStatus| setting_rows(power, &power.plans[0], PowerSection::ButtonsAndLid);
+        let flagged = |power: &PowerStatus| -> Vec<&'static str> {
+            rows(power)
+                .into_iter()
+                .filter(hibernates_without_hibernation)
+                .map(|row| row.spec.key)
+                .collect()
+        };
+        assert_eq!(
+            flagged(&power),
+            ["power-button"],
+            "(hibernation off, button on battery hibernates): expected power-button only"
+        );
+        power.hibernation = true;
+        assert!(flagged(&power).is_empty(), "(hibernation on): expected nothing called out");
     }
 
     /// Levels Windows already holds the wrong way round stay visible, so
