@@ -138,9 +138,11 @@ fn plan_card(
                     .style(ButtonStyle::Accent)
                     .is_enabled(enabled && power_model::rename_entered(&plan.name, name))
                     .on_click(context.message(input(PowerInput::SaveRename)))
+                    .automation_name(format!("Save new name of {}", plan.name))
                     .content("Save"),
                 Button::new()
                     .on_click(context.message(input(PowerInput::CancelRename)))
+                    .automation_name(format!("Cancel renaming {}", plan.name))
                     .content("Cancel"),
             ));
         (field.into(), buttons)
@@ -225,6 +227,9 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
         .vertical_alignment(VerticalAlignment::Bottom)
         .grid_column(2)
         .on_click(context.message(input(PowerInput::Add)))
+        // Heard alone, as in a screen reader's list of buttons, "Add"
+        // wouldn't say what it adds; the name starts with the label.
+        .automation_name("Add plan")
         .content("Add");
     // The box and the list share the card's width, so that in a narrow
     // window they shrink and Add stays in view.
