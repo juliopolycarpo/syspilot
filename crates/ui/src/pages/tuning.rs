@@ -70,6 +70,11 @@ fn limit_slider_width(narrow: bool) -> Option<f64> {
 /// A limit's text, its `input` (slider and box) and its `unit`: in a row
 /// with the text on the left, or, in a `narrow` window, with the text over
 /// the input and the unit.
+///
+/// One grid with the same three children either way, only placed
+/// differently: a layout of another shape would rebuild the slider and the
+/// box when the window crosses the width, losing a number typed but not yet
+/// committed, and the focus.
 fn limit_row(
     narrow: bool,
     text: impl Into<View>,
@@ -77,19 +82,22 @@ fn limit_row(
     unit: impl Into<View>,
 ) -> View {
     if narrow {
-        return StackPanel::new().spacing(GAP_SMALL).children((
-            text.into(),
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(GAP_SMALL)
-                .children((input.into(), widgets::column(1).content(unit))),
-        ));
+        return Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .rows([GridLength::Auto, GridLength::Auto])
+            .column_spacing(GAP_SMALL)
+            .row_spacing(GAP_SMALL)
+            .children((
+                Border::new().grid_column_span(2).content(text),
+                widgets::column(0).grid_row(1).content(input),
+                widgets::column(1).grid_row(1).content(unit),
+            ));
     }
     Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
         .column_spacing(GAP_SMALL)
         .children((
-            text.into(),
+            Border::new().content(text),
             widgets::column(1).content(input),
             widgets::column(2).content(unit),
         ))
@@ -448,24 +456,36 @@ mod tests {
         let expected = Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
             .column_spacing(GAP_SMALL)
-            .children((text, widgets::column(1).content(input), widgets::column(2).content(unit)));
+            .children((
+                Border::new().content(text),
+                widgets::column(1).content(input),
+                widgets::column(2).content(unit),
+            ));
         assert_eq!(row, expected, "(wide limit): expected text, input and unit in three columns");
     }
 
+    /// Review of #96: the narrow layout was a stack and the wide one a grid,
+    /// so crossing the width rebuilt the slider and the box, losing a number
+    /// typed but not committed. Both are now the same grid, the same three
+    /// borders in it, only placed differently.
     #[test]
-    fn a_limit_puts_its_input_under_its_text_in_a_narrow_window() {
+    fn a_limit_puts_its_input_under_its_text_in_a_narrow_window_in_the_same_grid() {
         let (text, input, unit) = limit_parts();
         let narrow = limit_row(true, text.clone(), input.clone(), unit.clone());
-        let wide = limit_row(false, text.clone(), input.clone(), unit.clone());
-        assert_ne!(narrow, wide, "(narrow limit): expected a layout other than the wide one");
-        let expected = StackPanel::new().spacing(GAP_SMALL).children((
-            text,
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(GAP_SMALL)
-                .children((input, widgets::column(1).content(unit))),
-        ));
-        assert_eq!(narrow, expected, "(narrow limit): expected the text over input and unit");
+        let expected = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .rows([GridLength::Auto, GridLength::Auto])
+            .column_spacing(GAP_SMALL)
+            .row_spacing(GAP_SMALL)
+            .children((
+                Border::new().grid_column_span(2).content(text),
+                widgets::column(0).grid_row(1).content(input),
+                widgets::column(1).grid_row(1).content(unit),
+            ));
+        assert_eq!(
+            narrow, expected,
+            "(narrow limit): expected one grid, the text over the input and the unit"
+        );
     }
 
     #[test]
