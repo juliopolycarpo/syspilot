@@ -7,8 +7,8 @@
 //! enforcement off leaves the system as it is.
 //!
 //! - The plan for the current power source is activated when the source
-//!   changes, also while asleep, enforced or not: that is what choosing two
-//!   plans is for.
+//!   changes, also while asleep or off, enforced or not: that is what
+//!   choosing two plans is for.
 //! - Enforced, the plan, the recorded values, hibernation and fast startup
 //!   are applied again at service start, on wake and when the power keys
 //!   change. Something that keeps changing them back gets them held back
@@ -292,10 +292,13 @@ impl PowerKeeper {
             PowerTrigger::Boot | PowerTrigger::Resume | PowerTrigger::ApplyAgain => {
                 let was = (self.held_back, self.problem.clone());
                 let on_battery = self.options.on_battery();
-                // Plugged in or unplugged while asleep: the wake is the
-                // source change, which may not be reported on its own.
-                let switched =
-                    self.on_battery.replace(on_battery).is_some_and(|before| before != on_battery);
+                let switched = match self.on_battery.replace(on_battery) {
+                    // Plugged in or unplugged while asleep: the wake is the
+                    // source change, which may not be reported on its own.
+                    Some(before) => before != on_battery,
+                    // At service start the source before is unknown.
+                    None => self.other_source_plan_active(config, on_battery),
+                };
                 // Each is a fresh start for keeping the settings.
                 self.held_back = false;
                 self.restores.clear();
@@ -331,6 +334,18 @@ impl PowerKeeper {
                 true
             }
         }
+    }
+
+    /// Whether the active plan is the one `config` chooses for the other
+    /// power source and not this one: the source changed while the PC was
+    /// off, as when it shut down plugged in and started on battery. A plan
+    /// the user picked by hand is no such sign and is left alone.
+    fn other_source_plan_active(&self, config: &PowerConfig, on_battery: bool) -> bool {
+        let (Some(this), Some(other)) = (config.plan_for(on_battery), config.plan_for(!on_battery))
+        else {
+            return false;
+        };
+        this != other && self.options.active_plan().is_ok_and(|active| active == other)
     }
 
     /// Activates the plan `config` chooses for the power source, if any.
@@ -651,6 +666,24 @@ mod tests {
         options.activate_externally(BALANCED_PLAN);
         keeper.trigger(PowerTrigger::Resume, &config, now);
         assert_eq!(keeper.status().active_plan, BALANCED_PLAN);
+    }
+
+    #[test]
+    fn starting_on_the_other_source_switches_to_its_plan() {
+        let (options, mut keeper) = laptop();
+        let config = PowerConfig {
+            plugged_in_plan: Some(BALANCED_PLAN.into()),
+            battery_plan: Some(SAVER.into()),
+            ..PowerConfig::default()
+        };
+        // Shut down plugged in, on its plan, then started on battery.
+        options.set_on_battery(true);
+        assert!(keeper.trigger(PowerTrigger::Boot, &config, Instant::now()));
+        assert_eq!(
+            keeper.status().active_plan,
+            SAVER,
+            "(started on battery with the plugged-in plan active): expected the battery plan"
+        );
     }
 
     #[test]
