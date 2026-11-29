@@ -220,8 +220,10 @@ fn plan_card(
     };
     // In a narrow window the buttons go under the name, as the rename box
     // does: beside it, they leave the plan's ID so little room that it
-    // breaks inside its last group of digits.
-    let row = widgets::beside_or_below(app.narrow(), text, controls);
+    // breaks inside its last group of digits. A standard user has no
+    // buttons, and an empty second row would still add its spacing.
+    let below = app.narrow() && (renaming.is_some() || app.snapshot.elevated);
+    let row = widgets::beside_or_below(below, text, controls);
     KeyedView::new(plan.guid.clone(), widgets::card().content(row))
 }
 
