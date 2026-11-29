@@ -313,7 +313,10 @@ fn revert_everything(
 ) -> Result<(usize, Option<TuneJob>), String> {
     let catalog = catalog::builtin().map_err(|error| format!("built-in catalog: {error}"))?;
     let store = FileStore::new(data.clone());
-    let mut core = Core::new(win::os(), store, catalog, os_build(), false);
+    // The power settings are the user's own and stay as they are; only the
+    // power options themselves are needed to stop keeping them.
+    let power = Box::new(win::WinPowerOptions);
+    let mut core = Core::new(win::os(), power, store, catalog, os_build(), false);
     let tuning = crate::tuning::reset_job(&core.profile().tuning);
     match core.handle(Request::SetProfile(Profile::default()), true).0 {
         Response::Ok => Ok((core.enforcer().pending_reverts(), tuning)),

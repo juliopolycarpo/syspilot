@@ -44,6 +44,8 @@ pub mod glyph {
     pub const HOME: &str = "\u{E80F}";
     /// A speedometer.
     pub const PERFORMANCE: &str = "\u{EC4A}";
+    /// A power button.
+    pub const POWER: &str = "\u{E7E8}";
     /// A padlock.
     pub const PRIVACY: &str = "\u{E72E}";
     /// A shield.

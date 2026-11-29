@@ -110,7 +110,7 @@ fn readings(app: &App) -> View {
 fn attention(app: &App, context: &ViewContext<App>) -> View {
     let level = app.level();
     let rows = model::attention(&app.snapshot).into_iter().enumerate().map(|(index, item)| {
-        let destination = item.category.map_or(Page::Custom, Page::Tweaks);
+        let destination = item.category.map_or(Page::Custom, Page::for_category);
         let action: View = if destination.exists_at(level) {
             Button::new()
                 .on_click(context.message(Message::Go(destination)))
@@ -159,7 +159,7 @@ fn categories(app: &App, context: &ViewContext<App>) -> View {
     let cards = model::categories(&app.snapshot, level).into_iter().map(|category| {
         let (on, all) = model::category_count(&app.snapshot, category, level);
         let count = if all == 0 { "Checks only".to_owned() } else { format!("{on} of {all} on") };
-        let page = Page::Tweaks(category);
+        let page = Page::for_category(category);
         let card = Button::new()
             .style(ButtonStyle::Subtle)
             .width(CATEGORY.0 - GAP_MEDIUM)

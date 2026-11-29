@@ -34,6 +34,11 @@ does; the exact values are detail for the Advanced level.
 | Value | One number of a device that tuning can set, with its unit, its range and the driver's default. | Parameter, control, knob |
 | Default | The value the driver uses when left alone. What a device goes back to when tuning is turned off. | Stock, factory, original |
 | State (of a device) | One of the steps a graphics processor or its memory moves through as it gets busier, each with a clock and a voltage. Numbered as the driver numbers them. | P-state, level, DPM state |
+| Power plan | A named set of power settings, such as Balanced. Windows uses one at a time; SysPilot can choose one for plugged in and one for on battery. Each setting has a value for each. | Power scheme, power profile, power mode |
+| Plugged in, on battery | The two power sources a plan has a value for. | AC, DC, mains |
+| Hibernation | Saving what is open to the disk and turning the PC off. One switch for the PC, in no plan; the plan's "Hibernate after" says when. | Hibernate mode, deep sleep |
+| Fast startup | Windows keeping part of itself on the disk at shutdown, to start faster. Needs hibernation. | Fast boot, hybrid boot |
+| Energy saver | The Windows feature that dims the screen and limits background activity; a plan says from which charge it turns on. Windows' own current name. | Battery saver, power saving mode |
 | Read-only board | A board whose fan speeds are shown while SysPilot does not control them: its catalog entry is not validated, it is not in the catalog, or PawnIO is missing. The page says which. | Locked, unsupported |
 
 ## States
@@ -88,12 +93,14 @@ information.
 | Verb | For | Not |
 | ---- | --- | --- |
 | Turn on, turn off | A tweak, a custom action, sensor recording, tuning of a device. | Enable, disable, activate, apply |
-| Apply again | Retrying a tweak that is not in place, or tuning values that are contested, held back or failed. | Reapply, retry, force |
+| Apply again | Retrying a tweak that is not in place, tuning values that are contested, held back or failed, or power settings SysPilot stopped putting back. | Reapply, retry, force |
+| Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unticked, a change is made once. | Enforce, lock |
 | Save | Storing the tuning values entered for a device. They take effect at once if its tuning is on. | Apply, set, commit |
 | Discard | Forgetting tuning values that were entered and not saved. | Cancel, reset, revert |
 | Use defaults | Entering the driver's default for every tuning value of a device, to be saved or discarded like any other entry. | Reset, restore, factory settings |
-| Add | Creating a custom action. | Create, new |
-| Remove | Deleting a custom action. Its previous value is put back. Also: deleting the tuning values saved for a device that is not found. | Delete |
+| Add | Creating a custom action, or a power plan as a copy of another. | Create, new |
+| Remove | Deleting a custom action. Its previous value is put back. Also: deleting the tuning values saved for a device that is not found, and deleting a power plan, which can't be undone. | Delete |
+| Rename | Giving a power plan another name. | Edit |
 | Clear | Emptying the history. | Delete, reset |
 | Check for updates | Asking whether a new version of SysPilot exists. The noun *check* (above) is a catalog entry that only reports; the verb is this. | Look for, search for |
 | Put back | What happens to a setting when its tweak is turned off or after something changed it. | Revert, roll back, undo |

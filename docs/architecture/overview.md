@@ -59,7 +59,8 @@ else only puts events on a queue:
   with `RegNotifyChangeKeyValue` and a thread-pool wait. The pool multiplexes
   any number of handles on its own threads, so there is no 64-handle limit and
   no thread per key.
-- **Service controls** (`service.rs`). Stop, session logon, suspend and resume.
+- **Service controls** (`service.rs`). Stop, session logon, suspend, resume
+  and power status changes (plugged in, unplugged).
 
 The loop waits on the queue's event handle with a timeout equal to the nearest
 thing that is due: a contested retry, a paused watch, or the next sensor
@@ -68,9 +69,10 @@ not wake up at all.
 
 ### Core and host
 
-`core.rs` holds the decisions and no Win32: catalog, profile and enforcer
-behind `handle(request, elevated) -> (response, effects)`. It is tested against
-a fake operating system. `host.rs` is the Win32 shell around it: it routes
+`core.rs` holds the decisions and no Win32: catalog, profile, enforcer and
+the power keeper (`power.rs`, the plans and settings of the Power page) behind
+`handle(request, elevated) -> (response, effects)`. It is tested against a
+fake operating system. `host.rs` is the Win32 shell around it: it routes
 events, keeps watches in line with what the enforcer wants watched, opens
 sensor providers when someone needs values and tells subscribers what changed.
 
@@ -78,7 +80,8 @@ sensor providers when someone needs values and tells subscribers what changed.
 
 ```
 %ProgramData%\SysPilot\
-  profile.toml          what is enabled, custom actions, logging and tuning settings
+  profile.toml          what is enabled, custom actions, logging, tuning and
+                        power settings
   state\applied.toml    snapshots of every value before it was changed
   state\history.toml    recent enforcement events
   state\tuning-applying present from before tuning values are set until the

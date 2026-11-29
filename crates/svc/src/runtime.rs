@@ -68,7 +68,8 @@ pub fn serve(
 
     let catalog = catalog::builtin().map_err(|error| format!("built-in catalog: {error}"))?;
     let build = os_build();
-    let core = Core::new(win::os(), FileStore::new(data.clone()), catalog, build, console);
+    let power = Box::new(win::WinPowerOptions);
+    let core = Core::new(win::os(), power, FileStore::new(data.clone()), catalog, build, console);
     let logging = core.profile().logging.clone();
     // Only the installed product is replaced by a release. A console run or
     // a test instance looks for nothing and installs nothing.

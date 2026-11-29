@@ -6,12 +6,18 @@
 //! against fakes in tests.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use syspilot_engine::enforcer::{Enforcer, EnforcerConfig, Entry, StateStore, TriggerEvent};
-use syspilot_engine::os::Os;
+use syspilot_engine::ops::WatchSpec;
+use syspilot_engine::os::{Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{ErrorCode, Request, Response, ServiceError};
+use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
+
+use crate::catalog::{RENAMED, RETIRED_FAST_STARTUP_OFF};
+use crate::power::{self, PowerKeeper, PowerTrigger};
 
 /// Name under which the profile is stored.
 pub const PROFILE_NAME: &str = "profile.toml";
@@ -33,6 +39,8 @@ pub struct Effects {
     pub updates: bool,
     /// The tuning settings changed.
     pub tuning: bool,
+    /// The power options or what is kept of them changed.
+    pub power: bool,
     /// The service should stop.
     pub stop: bool,
 }
@@ -42,6 +50,7 @@ pub struct Core<S> {
     catalog: Catalog,
     profile: Profile,
     enforcer: Enforcer,
+    power: PowerKeeper,
     store: S,
     os_build: u32,
     console: bool,
@@ -64,10 +73,17 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// Loads the profile and the enforcer state from `store`. Nothing is
     /// applied until [`Core::boot`].
     ///
-    /// `console` allows [`Request::Shutdown`]; `fan_control` says whether
-    /// this build accepts fan curves.
-    pub fn new(os: Os, store: S, catalog: Catalog, os_build: u32, console: bool) -> Self {
-        let (profile, profile_problem) = match store.load(PROFILE_NAME) {
+    /// `console` allows [`Request::Shutdown`]. `power` reaches the power
+    /// plans, which the enforcer's [`Os`] does not.
+    pub fn new(
+        os: Os,
+        power: Box<dyn PowerOptions>,
+        store: S,
+        catalog: Catalog,
+        os_build: u32,
+        console: bool,
+    ) -> Self {
+        let (mut profile, profile_problem) = match store.load(PROFILE_NAME) {
             None => (Profile::default(), None),
             Some(text) => match Profile::parse(&text) {
                 Ok(profile) => (profile, None),
@@ -83,11 +99,17 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 }
             },
         };
-        let enforcer = Enforcer::new(os, Box::new(store.clone()), EnforcerConfig::default());
+        let mut enforcer = Enforcer::new(os, Box::new(store.clone()), EnforcerConfig::default());
+        if migrate(&mut profile, &mut enforcer) {
+            // Saved now so the carried-over profile is what the next start
+            // reads. If that fails, the next start carries it over again.
+            let _ = store.save(PROFILE_NAME, &profile.to_toml());
+        }
         Self {
             catalog,
             profile,
             enforcer,
+            power: PowerKeeper::new(power),
             store,
             os_build,
             console,
@@ -100,7 +122,24 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// changed on the system.
     pub fn boot(&mut self) -> bool {
         self.configure_enforcer();
-        self.enforcer.trigger(&TriggerEvent::Boot)
+        let changed = self.enforcer.trigger(&TriggerEvent::Boot);
+        self.power_trigger(PowerTrigger::Boot, Instant::now()) || changed
+    }
+
+    /// Lets the power settings react to `trigger`. Returns whether anything
+    /// the status shows changed.
+    pub fn power_trigger(&mut self, trigger: PowerTrigger, now: Instant) -> bool {
+        self.power.trigger(trigger, &self.profile.power, now)
+    }
+
+    /// The power options as the status shows them. Reads the system.
+    pub fn power_status(&self) -> PowerStatus {
+        self.power.status()
+    }
+
+    /// The registry keys whose changes the power settings react to.
+    pub fn power_watches(&self) -> Vec<WatchSpec> {
+        power::watches(&self.profile.power)
     }
 
     /// The enforcer, for triggers, watches and deadlines.
@@ -205,6 +244,25 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                     Err(problem) => error(ErrorCode::Invalid, problem.to_string()),
                 }
             }
+            Request::ChangePower(change) => match self.power.change(change, &self.profile.power) {
+                Ok(stored) => {
+                    effects.power = true;
+                    match stored {
+                        Some(power) => {
+                            let mut profile = self.profile.clone();
+                            profile.power = power;
+                            self.commit(profile, &mut effects)
+                        }
+                        None => Response::Ok,
+                    }
+                }
+                Err(refusal) => Response::Error(refusal),
+            },
+            Request::ApplyPower => {
+                self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
+                effects.power = true;
+                Response::Ok
+            }
             Request::ClearHistory => {
                 self.enforcer.clear_history();
                 effects.states = true;
@@ -281,7 +339,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         self.commit(profile, effects)
     }
 
-    fn set_profile(&mut self, profile: Profile, effects: &mut Effects) -> Response {
+    fn set_profile(&mut self, mut profile: Profile, effects: &mut Effects) -> Response {
+        // A profile exported before an entry was renamed or retired.
+        migrate_profile(&mut profile);
         if let Err(problem) = profile.validate() {
             return error(ErrorCode::Invalid, problem.to_string());
         }
@@ -306,7 +366,14 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         effects.logging = profile.logging != self.profile.logging;
         effects.updates = profile.updates != self.profile.updates;
         effects.tuning = profile.tuning != self.profile.tuning;
-        self.commit(profile, effects)
+        let power_changed = profile.power != self.profile.power;
+        let response = self.commit(profile, effects);
+        if power_changed && response == Response::Ok {
+            // A profile from elsewhere is applied like a fresh start.
+            self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
+            effects.power = true;
+        }
+        response
     }
 
     /// Saves `profile`, makes it current and brings the system in line.
@@ -359,14 +426,52 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     }
 }
 
+/// Carries a profile written for an older catalog over to this one, and the
+/// enforcer's record of what it applied with it. Returns whether the profile
+/// changed.
+fn migrate(profile: &mut Profile, enforcer: &mut Enforcer) -> bool {
+    for (old, new) in RENAMED {
+        enforcer.rename_entry(old, new);
+    }
+    if profile.enabled.iter().any(|id| id == RETIRED_FAST_STARTUP_OFF) {
+        // The setting is already off, so the old entry is forgotten rather
+        // than reverted.
+        enforcer.forget_entry(RETIRED_FAST_STARTUP_OFF);
+    }
+    migrate_profile(profile)
+}
+
+/// Carries the IDs a profile written for an older catalog enables over to
+/// this one: the stored profile at start, and one applied from a file.
+/// Returns whether the profile changed.
+fn migrate_profile(profile: &mut Profile) -> bool {
+    let mut changed = false;
+    for (old, new) in RENAMED {
+        for id in profile.enabled.iter_mut().filter(|id| id == old) {
+            *id = (*new).to_owned();
+            changed = true;
+        }
+    }
+    if let Some(at) = profile.enabled.iter().position(|id| id == RETIRED_FAST_STARTUP_OFF) {
+        // The fast startup switch keeps it off from now on.
+        profile.enabled.remove(at);
+        profile.power.enforce = true;
+        profile.power.fast_startup = Some(false);
+        changed = true;
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use syspilot_engine::fake::FakeOs;
+    use syspilot_engine::fake::FakePowerOptions;
     use syspilot_engine::os::{Hive, RegValue, reg_type};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
     use syspilot_proto::message::{ActionState, EntryStatus};
+    use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
 
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Core";
@@ -407,8 +512,17 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
     struct Fixture {
         fake: FakeOs,
+        power: FakePowerOptions,
         store: MemoryStateStore,
         core: Core<MemoryStateStore>,
+    }
+
+    /// Power options with the Balanced plan active and fast startup on.
+    fn balanced_only() -> FakePowerOptions {
+        let power = FakePowerOptions::default();
+        power.add_plan(BALANCED_PLAN, "Balanced");
+        power.set_switches_externally(true, true);
+        power
     }
 
     impl Fixture {
@@ -418,9 +532,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         fn with_store(store: MemoryStateStore, fake: FakeOs, console: bool) -> Self {
             let catalog = Catalog::parse(CATALOG).unwrap();
-            let mut core = Core::new(fake.os(), store.clone(), catalog, 26100, console);
+            let power = balanced_only();
+            let options = Box::new(power.clone());
+            let mut core = Core::new(fake.os(), options, store.clone(), catalog, 26100, console);
             core.boot();
-            Self { fake, store, core }
+            Self { fake, power, store, core }
         }
 
         fn ok(&mut self, request: Request) -> Effects {
@@ -518,6 +634,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Request::InstallUpdate,
             Request::SetTuning(vec![]),
             Request::ApplyTuning,
+            Request::ChangePower(PowerChange::Hibernation(false)),
+            Request::ApplyPower,
         ];
         for request in privileged {
             assert!(request.requires_elevation(), "{request:?}");
@@ -525,6 +643,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             assert_eq!(error.code, ErrorCode::AccessDenied);
         }
         assert_eq!(fixture.fake.registry.engine_writes(), 0);
+        assert_eq!(fixture.power.writes(), 0, "(power options): expected nothing written");
         assert_eq!(fixture.store.load(PROFILE_NAME), None, "nothing was saved");
     }
 
@@ -789,5 +908,101 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         for request in host_requests {
             assert_eq!(fixture.refused(request, true).code, ErrorCode::Invalid);
         }
+    }
+
+    #[test]
+    fn keeping_the_power_settings_is_stored_and_a_plain_change_is_not() {
+        let mut fixture = Fixture::new();
+        let effects = fixture.ok(Request::ChangePower(PowerChange::Hibernation(false)));
+        assert!(effects.power && !effects.profile, "(plain change): {effects:?}");
+        assert!(!fixture.core.power_status().hibernation);
+        assert!(fixture.core.power_watches().is_empty());
+
+        let effects = fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
+        assert!(effects.power && effects.profile, "(keeping): {effects:?}");
+        let saved = Profile::parse(&fixture.store.load(PROFILE_NAME).unwrap()).unwrap();
+        assert!(saved.power.enforce);
+        assert_eq!(saved.power.hibernation, Some(false));
+        assert_eq!(fixture.core.power_watches().len(), 3);
+
+        // Something turns fast startup off; the service starts again.
+        fixture.power.set_switches_externally(false, false);
+        let options = Box::new(fixture.power.clone());
+        let catalog = Catalog::parse(CATALOG).unwrap();
+        let mut core =
+            Core::new(fixture.fake.os(), options, fixture.store.clone(), catalog, 26100, true);
+        core.boot();
+        assert!(
+            core.power_status().fast_startup,
+            "(kept fast startup after a restart): expected it put back on"
+        );
+    }
+
+    #[test]
+    fn a_refused_power_change_stores_nothing() {
+        let mut fixture = Fixture::new();
+        let missing = "00000000-0000-4000-8000-0000000000ff";
+        let error = fixture
+            .refused(Request::ChangePower(PowerChange::DeletePlan { plan: missing.into() }), true);
+        assert_eq!(error.code, ErrorCode::NotFound, "{error}");
+        let bad = Request::ChangePower(PowerChange::RenamePlan {
+            plan: BALANCED_PLAN.into(),
+            name: String::new(),
+        });
+        assert_eq!(fixture.refused(bad, true).code, ErrorCode::Invalid);
+        assert_eq!(fixture.store.load(PROFILE_NAME), None);
+    }
+
+    #[test]
+    fn a_profile_from_an_older_catalog_keeps_what_it_enabled() {
+        let store = MemoryStateStore::default();
+        let old = Profile {
+            enabled: vec!["performance.power-throttling".into(), RETIRED_FAST_STARTUP_OFF.into()],
+            ..Profile::default()
+        };
+        store.save(PROFILE_NAME, &old.to_toml()).unwrap();
+        let fixture = Fixture::with_store(store, FakeOs::default(), true);
+        let profile = fixture.core.profile();
+        assert_eq!(profile.enabled, ["power.power-throttling"]);
+        assert_eq!(
+            profile.power,
+            PowerConfig { enforce: true, fast_startup: Some(false), ..PowerConfig::default() },
+            "(retired fast startup tweak): expected fast startup kept off by the power settings"
+        );
+        let saved = Profile::parse(&fixture.store.load(PROFILE_NAME).unwrap()).unwrap();
+        assert_eq!(saved, *profile, "(carried-over profile): expected it saved");
+        assert!(
+            !fixture.core.power_status().fast_startup,
+            "(fast startup after the carry-over): expected it turned off at boot"
+        );
+    }
+
+    #[test]
+    fn a_profile_applied_from_an_older_export_is_carried_over() {
+        let mut fixture = Fixture::new();
+        let old = Profile { enabled: vec![RETIRED_FAST_STARTUP_OFF.into()], ..Profile::default() };
+        fixture.ok(Request::SetProfile(old));
+        let profile = fixture.core.profile();
+        assert!(
+            profile.enabled.is_empty(),
+            "(retired id): expected it dropped | received: {:?}",
+            profile.enabled
+        );
+        assert_eq!(
+            profile.power,
+            PowerConfig { enforce: true, fast_startup: Some(false), ..PowerConfig::default() },
+            "(retired fast startup tweak): expected fast startup kept off by the power settings"
+        );
+    }
+
+    #[test]
+    fn renamed_ids_are_carried_over_in_a_profile() {
+        let mut profile = Profile {
+            enabled: vec!["performance.power-throttling".into(), "other.kept".into()],
+            ..Profile::default()
+        };
+        assert!(migrate_profile(&mut profile));
+        assert_eq!(profile.enabled, ["power.power-throttling", "other.kept"]);
+        assert!(!migrate_profile(&mut profile), "(carried-over profile): expected no change");
     }
 }

@@ -37,6 +37,9 @@ use crate::runtime;
 const WTS_SESSION_LOGON: u32 = 5;
 /// Power event: the system is suspending.
 const PBT_APMSUSPEND: u32 = 4;
+/// Power event: the power status changed (plugged in, unplugged, battery
+/// level).
+const PBT_APMPOWERSTATUSCHANGE: u32 = 10;
 /// Power event: the system resumed.
 const PBT_APMRESUMEAUTOMATIC: u32 = 18;
 
@@ -66,6 +69,7 @@ fn event_for_control(control: u32, event_type: u32, session: Option<u32>) -> Opt
         (SERVICE_CONTROL_POWEREVENT, PBT_APMSUSPEND) => Some(Event::Suspend),
         // Sent on every wake-up, with or without a user present.
         (SERVICE_CONTROL_POWEREVENT, PBT_APMRESUMEAUTOMATIC) => Some(Event::Resume),
+        (SERVICE_CONTROL_POWEREVENT, PBT_APMPOWERSTATUSCHANGE) => Some(Event::PowerSourceChanged),
         _ => None,
     }
 }
@@ -261,13 +265,15 @@ mod tests {
     }
 
     #[test]
-    fn suspend_and_automatic_resume_are_forwarded() {
+    fn suspend_resume_and_power_status_changes_are_forwarded() {
         let suspend = event_for_control(SERVICE_CONTROL_POWEREVENT, PBT_APMSUSPEND, None);
         assert!(matches!(suspend, Some(Event::Suspend)));
         let resume = event_for_control(SERVICE_CONTROL_POWEREVENT, PBT_APMRESUMEAUTOMATIC, None);
         assert!(matches!(resume, Some(Event::Resume)));
-        // 10 is PBT_APMPOWERSTATUSCHANGE (plugged in, unplugged).
-        assert!(event_for_control(SERVICE_CONTROL_POWEREVENT, 10, None).is_none());
+        let source = event_for_control(SERVICE_CONTROL_POWEREVENT, PBT_APMPOWERSTATUSCHANGE, None);
+        assert!(matches!(source, Some(Event::PowerSourceChanged)));
+        // 7 is PBT_APMRESUMESUSPEND, which follows a resume a user caused.
+        assert!(event_for_control(SERVICE_CONTROL_POWEREVENT, 7, None).is_none());
     }
 
     #[test]

@@ -4,18 +4,21 @@
 //! Registry tests write only under `Software\SysPilot-Test` in the current
 //! user's hive and under `HKLM\SOFTWARE\SysPilot-Test`, and remove what they
 //! create. Service and power tests never change a setting: services are only
-//! queried, and the power test writes back the value it has just read.
+//! queried, the power test writes back the value it has just read, and the
+//! power plan test changes only a scratch plan it creates, never activates
+//! and deletes.
 
 use std::time::{Duration, Instant};
 
 use syspilot_engine::enforcer::{Enforcer, EnforcerConfig, Entry, TriggerEvent};
 use syspilot_engine::os::{
-    Hive, Launcher, OsErrorKind, Power, RegValue, Registry, ServiceStart, Services, Sessions,
-    reg_type,
+    Hive, Launcher, OsErrorKind, Power, PowerOptions, PowerValues, RegValue, Registry,
+    ServiceStart, Services, Sessions, reg_type,
 };
 use syspilot_engine::store::MemoryStateStore;
 use syspilot_engine::win::{
-    WinLauncher, WinPower, WinRegistry, WinServices, WinSessions, os, process_user_sid,
+    WinLauncher, WinPower, WinPowerOptions, WinRegistry, WinServices, WinSessions, os,
+    process_user_sid,
 };
 use syspilot_proto::action::{Action, CommandLine, RegData, RegistryAction, RunAs, Scope};
 use syspilot_proto::message::{ActionState, HistoryKind};
@@ -233,6 +236,64 @@ fn power_setting_is_read_and_rewritten_with_its_own_value() {
         }
         Err(error) => panic!("expected success or access denied | received: {error}"),
     }
+}
+
+/// A scratch power plan, copied from the active one and deleted on drop.
+/// It is never activated, so nothing the machine runs with changes.
+struct ScratchPlan(String);
+
+impl Drop for ScratchPlan {
+    fn drop(&mut self) {
+        let _ = WinPowerOptions.delete_plan(&self.0);
+    }
+}
+
+#[test]
+fn a_scratch_plan_is_created_renamed_written_and_deleted() {
+    let options = WinPowerOptions;
+    let active = options.active_plan().unwrap();
+    let name = format!("SysPilot-Test plan {}", std::process::id());
+    let plan = ScratchPlan(options.create_plan(&active, &name).unwrap());
+    let listed = |guid: &str| options.plans().unwrap().into_iter().find(|p| p.guid == guid);
+    assert_eq!(
+        listed(&plan.0).map(|found| found.name),
+        Some(name.clone()),
+        "(created plan): expected it listed under its name"
+    );
+    assert_eq!(options.active_plan().unwrap(), active, "(active plan): expected it unchanged");
+
+    let renamed = format!("{name} renamed");
+    options.rename_plan(&plan.0, &renamed).unwrap();
+    assert_eq!(listed(&plan.0).map(|found| found.name), Some(renamed));
+
+    let original = options
+        .read_value(&plan.0, PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE)
+        .unwrap()
+        .expect("a copied plan has a minimum processor state");
+    let changed = if original.dc == 50 { 40 } else { 50 };
+    options
+        .write_value(&plan.0, PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE, None, Some(changed))
+        .unwrap();
+    let after = options.read_value(&plan.0, PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE).unwrap();
+    assert_eq!(
+        after,
+        Some(PowerValues { ac: original.ac, dc: changed }),
+        "(scratch plan): expected the battery value changed and the plugged-in one kept"
+    );
+
+    options.delete_plan(&plan.0).unwrap();
+    assert_eq!(listed(&plan.0), None, "(deleted plan): expected it gone from the list");
+    let error = options.delete_plan(&active).unwrap_err();
+    assert_ne!(error.kind, OsErrorKind::NotFound, "(active plan): expected a refusal | {error}");
+}
+
+#[test]
+fn the_power_switches_are_read_without_changing_anything() {
+    let options = WinPowerOptions;
+    options.hibernation().unwrap();
+    options.fast_startup().unwrap();
+    // A desktop has no lid and may have no battery; every PC answers.
+    let _ = (options.hardware(), options.on_battery());
 }
 
 fn system32(program: &str) -> String {

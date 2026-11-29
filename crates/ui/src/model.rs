@@ -17,6 +17,8 @@ use syspilot_proto::tuning::{
     TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState, TuningUnit,
 };
 
+pub mod power;
+
 /// Samples kept per sensor for the small trend lines: one minute.
 pub const TREND_LEN: usize = 60;
 
@@ -262,6 +264,7 @@ pub fn update_banner(update: &UpdateStatus) -> Option<(String, bool)> {
 pub fn category_name(category: Category) -> &'static str {
     match category {
         Category::Performance => "Performance",
+        Category::Power => "Power",
         Category::Privacy => "Privacy",
         Category::Security => "Security",
         Category::Reliability => "Reliability",
@@ -273,6 +276,7 @@ pub fn category_name(category: Category) -> &'static str {
 pub fn category_blurb(category: Category) -> &'static str {
     match category {
         Category::Performance => "Responsiveness, latency and background activity.",
+        Category::Power => "Power plans, sleep, hibernation and what the buttons do.",
         Category::Privacy => "What Windows sends to Microsoft and shares with apps.",
         Category::Security => "Attack surface, protections and checks of this PC's posture.",
         Category::Reliability => "Updates, recovery and long-term stability.",
@@ -450,25 +454,48 @@ pub struct AttentionItem {
     pub category: Option<Category>,
 }
 
-/// Entries that need the user's attention, with the reason.
+/// Entries that need the user's attention, with the reason, then what the
+/// power settings report.
 pub fn attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
-    snapshot
-        .states
-        .iter()
-        .filter_map(|status| {
-            let tweak = snapshot.catalog.get(&status.id);
-            let audit = tweak.is_some_and(|tweak| tweak.audit);
-            let badge = entry_badge(status, audit)?;
-            if !matches!(badge.tone, Tone::Caution | Tone::Bad) {
-                return None;
-            }
-            let title = tweak.map_or_else(|| status.id.clone(), |tweak| tweak.title.clone());
-            let note = entry_note(status)
-                .or_else(|| tweak.filter(|_| audit).map(|tweak| tweak.summary.clone()))
-                .unwrap_or_default();
-            Some(AttentionItem { title, badge, note, category: tweak.map(|tweak| tweak.category) })
-        })
-        .collect()
+    let entries = snapshot.states.iter().filter_map(|status| {
+        let tweak = snapshot.catalog.get(&status.id);
+        let audit = tweak.is_some_and(|tweak| tweak.audit);
+        let badge = entry_badge(status, audit)?;
+        if !matches!(badge.tone, Tone::Caution | Tone::Bad) {
+            return None;
+        }
+        let title = tweak.map_or_else(|| status.id.clone(), |tweak| tweak.title.clone());
+        let note = entry_note(status)
+            .or_else(|| tweak.filter(|_| audit).map(|tweak| tweak.summary.clone()))
+            .unwrap_or_default();
+        Some(AttentionItem { title, badge, note, category: tweak.map(|tweak| tweak.category) })
+    });
+    entries.chain(power_attention(snapshot)).collect()
+}
+
+/// The power settings held back after something kept changing them, and a
+/// problem reading or applying them. Neither is an entry, so without these
+/// Home said everything was in place while the Power page said otherwise.
+fn power_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
+    let Some(power) = snapshot.status.as_ref().map(|status| &status.power) else {
+        return Vec::new();
+    };
+    let item = |text, tone, note| AttentionItem {
+        title: "Power settings".to_owned(),
+        badge: Badge { text, tone },
+        note,
+        category: Some(Category::Power),
+    };
+    let mut items = Vec::new();
+    if power.held_back {
+        // "Contested", as for an entry that something keeps changing: the
+        // glossary's "Held back" is a tuning word for something else.
+        items.push(item("Contested", Tone::Caution, power::HELD_BACK_TEXT.to_owned()));
+    }
+    if let Some(problem) = &power.problem {
+        items.push(item("Failed", Tone::Bad, sentence(problem)));
+    }
+    items
 }
 
 /// The question that comes before turning on a tweak that weakens security,
@@ -1701,6 +1728,41 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(attention[0].category, Some(Category::Security));
     }
 
+    /// Home listed only entries, so power settings held back or failing
+    /// left it saying everything was in place.
+    #[test]
+    fn power_settings_held_back_or_failing_ask_for_attention_on_the_power_page() {
+        let mut snapshot = snapshot(Vec::new());
+        let mut status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
+        status.power.held_back = true;
+        status.power.problem = Some("the power settings could not be read".into());
+        snapshot.status = Some(status);
+
+        let items = attention(&snapshot);
+        let seen: Vec<_> = items
+            .iter()
+            .map(|item| (item.title.as_str(), item.badge.text, item.badge.tone, item.category))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Power settings", "Contested", Tone::Caution, Some(Category::Power)),
+                ("Power settings", "Failed", Tone::Bad, Some(Category::Power)),
+            ],
+            "(power attention): expected one contested and one failed item, both opening Power"
+        );
+        assert_eq!(items[0].note, power::HELD_BACK_TEXT);
+        assert_eq!(items[1].note, "The power settings could not be read.");
+    }
+
+    #[test]
+    fn power_settings_in_place_ask_for_nothing() {
+        let mut snapshot = snapshot(Vec::new());
+        snapshot.status = Some(status_with_fans(DriverState::Missing, FanAvailability::NotInBuild));
+        let items = attention(&snapshot);
+        assert!(items.is_empty(), "(power attention): expected no item | received: {items:?}");
+    }
+
     #[test]
     fn failed_check_asks_for_attention_with_its_summary() {
         let snapshot = snapshot(vec![status("security.check", false, ActionState::Different)]);
@@ -2114,6 +2176,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             fans: FanStatus { availability, board: "Fake board".into(), channels: Vec::new() },
             update: UpdateStatus::default(),
             tuning: Default::default(),
+            power: Default::default(),
             problems: Vec::new(),
         }
     }

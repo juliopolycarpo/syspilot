@@ -12,6 +12,7 @@ use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use syspilot_engine::enforcer::{StateStore, TriggerEvent};
+use syspilot_engine::ops::WatchSpec;
 use syspilot_hw::Hub;
 use syspilot_proto::Instance;
 use syspilot_proto::message::{
@@ -29,6 +30,7 @@ use crate::events::{Event, EventQueue};
 use crate::fans;
 use crate::hardware::{DRIVER_URL, Hardware};
 use crate::logger::SensorLogger;
+use crate::power::PowerTrigger;
 use crate::tuning::{ApplyMark, Tuner, Tuning};
 use crate::updates::{Updater, Updates};
 use crate::watch::WatchSet;
@@ -254,9 +256,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             }
             Event::RegistryChanged(id) => {
                 if let Some(spec) = self.watches.fired(id, Instant::now()) {
-                    self.trigger(&TriggerEvent::Change(spec));
+                    self.key_changed(spec);
                 }
             }
+            Event::PowerSourceChanged => self.power_trigger(PowerTrigger::SourceChanged),
             Event::TuningFinished(outcome) => {
                 self.tuning_step(|tuning| tuning.finished(outcome, Instant::now()));
             }
@@ -277,6 +280,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             Event::Resume => {
                 self.parts.hardware.set_fans_suspended(false);
                 self.trigger(&TriggerEvent::Resume);
+                self.power_trigger(PowerTrigger::Resume);
                 self.tuning_step(|tuning| tuning.resumed(Instant::now()));
             }
         }
@@ -331,8 +335,30 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.sync_watches();
     }
 
+    /// Lets the power settings react and tells subscribers when the status
+    /// they show changed.
+    fn power_trigger(&mut self, trigger: PowerTrigger) {
+        if self.core.power_trigger(trigger, Instant::now()) {
+            self.broadcast(ClientEvent::StatusChanged, false);
+        }
+    }
+
+    /// A watched key changed: the enforcer and the power settings each look
+    /// at what concerns them.
+    fn key_changed(&mut self, spec: WatchSpec) {
+        let power = self.core.power_watches().contains(&spec);
+        self.trigger(&TriggerEvent::Change(spec));
+        if power {
+            self.power_trigger(PowerTrigger::Changed);
+        }
+    }
+
     fn sync_watches(&mut self) {
-        let wanted = self.core.enforcer().watches();
+        let mut wanted = self.core.enforcer().watches();
+        wanted.extend(self.core.power_watches());
+        // The enforcer's power tweaks watch the same plans key.
+        wanted.sort();
+        wanted.dedup();
         self.watches.reconcile(&wanted);
     }
 
@@ -430,6 +456,9 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if effects.profile {
             self.broadcast(ClientEvent::ProfileChanged, false);
         }
+        if effects.power {
+            self.broadcast(ClientEvent::StatusChanged, false);
+        }
         if effects.states {
             self.broadcast(ClientEvent::StatesChanged, false);
         }
@@ -471,6 +500,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             fans,
             update: self.updates.status(),
             tuning: self.tuning.status(),
+            power: self.core.power_status(),
             problems,
         }
     }
@@ -584,7 +614,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             self.trigger(&TriggerEvent::Timer);
         }
         for spec in self.watches.resume_due(now) {
-            self.trigger(&TriggerEvent::Change(spec));
+            self.key_changed(spec);
         }
         if self.next_sample.is_some_and(|due| due <= now) {
             self.sample(now);
@@ -653,12 +683,13 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::JoinHandle;
-    use syspilot_engine::fake::FakeOs;
+    use syspilot_engine::fake::{FakeOs, FakePowerOptions};
     use syspilot_engine::os::{Hive, RegValue, reg_type};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
     use syspilot_proto::message::{UpdateState, UpdateStatus};
+    use syspilot_proto::power::{BALANCED_PLAN, PowerChange};
     use syspilot_proto::profile::UpdateMode;
     use syspilot_proto::profile::{LoggingConfig, Profile};
     use syspilot_proto::sensor::SectionReader;
@@ -687,6 +718,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     /// Where the fake updater's installer would log.
     const UPDATE_LOG: &str = r"C:\fake\SysPilot\updates\install.log";
 
+    /// The second plan of the fake power options.
+    const SAVER_PLAN: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 
     /// A host over a fake OS and fake hardware, served on a real pipe and
@@ -695,6 +729,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         instance: Instance,
         queue: Arc<EventQueue>,
         fake: FakeOs,
+        power: FakePowerOptions,
         hardware: FakeHardware,
         updater: FakeUpdater,
         tuner: FakeTuner,
@@ -756,6 +791,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let instance = Instance::named(&name).unwrap();
             let queue = EventQueue::new().unwrap();
             let fake = FakeOs::default();
+            let power = FakePowerOptions::default();
+            power.add_plan(BALANCED_PLAN, "Balanced");
+            power.add_plan(SAVER_PLAN, "Power saver");
             let hardware = FakeHardware::default();
             let updater = FakeUpdater::default();
             let tuner = FakeTuner::answering(queue.clone());
@@ -770,10 +808,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 let (instance, queue, fake) = (instance.clone(), queue.clone(), fake.clone());
                 let (hardware, log_dir) = (hardware.clone(), log_dir.clone());
                 let (updater, tuner) = (updater.clone(), tuner.clone());
+                let options = Box::new(power.clone());
                 move || {
                     let catalog = Catalog::parse(CATALOG).unwrap();
                     let store = MemoryStateStore::default();
-                    let mut core = Core::new(fake.os(), store, catalog, 26100, true);
+                    let mut core = Core::new(fake.os(), options, store, catalog, 26100, true);
                     if fan_curves {
                         core.accept_fan_curves_in_tests();
                     }
@@ -796,7 +835,17 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 }
             });
             started.recv().unwrap();
-            Self { instance, queue, fake, hardware, updater, tuner, log_dir, thread: Some(thread) }
+            Self {
+                instance,
+                queue,
+                fake,
+                power,
+                hardware,
+                updater,
+                tuner,
+                log_dir,
+                thread: Some(thread),
+            }
         }
 
         fn client(&self) -> Client {
@@ -1374,5 +1423,29 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         });
         assert!(told, "(host): expected the sleep and the wake to reach the hardware");
         assert_eq!(host.hardware.fan_suspensions(), [true, false]);
+    }
+
+    #[test]
+    fn unplugging_switches_to_the_battery_plan_and_subscribers_are_told() {
+        let host = RunningHost::start();
+        let mut client = host.client();
+        let plans = PowerChange::Plans {
+            plugged_in: Some(BALANCED_PLAN.into()),
+            battery: Some(SAVER_PLAN.into()),
+        };
+        client.command(&Request::ChangePower(plans)).unwrap();
+        let mut events = host.subscribe(false);
+
+        host.power.set_on_battery(true);
+        host.queue.push(Event::PowerSourceChanged);
+        wait_for(&mut events, ClientEvent::StatusChanged);
+        let status = host.client().status().unwrap();
+        assert_eq!(
+            status.power.active_plan, SAVER_PLAN,
+            "(on battery): expected the battery plan active | received: {}",
+            status.power.active_plan
+        );
+        let names: Vec<String> = status.power.plans.into_iter().map(|plan| plan.name).collect();
+        assert_eq!(names, ["Balanced", "Power saver"]);
     }
 }

@@ -15,6 +15,10 @@ use syspilot_proto::message::{
     FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, InfoSection, Request, ServiceStatus,
     SystemInfo, SystemSummary, UpdateState, UpdateStatus,
 };
+use syspilot_proto::power::{
+    BALANCED_PLAN, POWER_SETTINGS, PowerChange, PowerConfig, PowerHardware, PowerPlanStatus,
+    PowerSettingValue, PowerStatus,
+};
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, DeviceInfo, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
@@ -26,8 +30,9 @@ use crate::backend::{Backend, Change, Failure, Listener};
 use crate::model::Snapshot;
 
 /// The built-in catalog, so the demo shows the real texts.
-const CATALOG_SOURCES: [&str; 5] = [
+const CATALOG_SOURCES: [&str; 6] = [
     include_str!("../../../catalog/tweaks/performance.toml"),
+    include_str!("../../../catalog/tweaks/power.toml"),
     include_str!("../../../catalog/tweaks/privacy.toml"),
     include_str!("../../../catalog/tweaks/security.toml"),
     include_str!("../../../catalog/tweaks/reliability.toml"),
@@ -62,6 +67,15 @@ pub enum Scenario {
     TuningHeld,
     /// As `Healthy`, on a PC with no device that can be tuned.
     TuningNone,
+    /// As `Healthy`, but something kept changing the power settings, so
+    /// SysPilot stopped putting them back.
+    PowerHeld,
+    /// As `Healthy`, on a desktop PC: no battery and no lid, so the Power
+    /// page has one plan and one value per setting.
+    PowerDesktop,
+    /// As `Healthy`, but the service could not read the power plans: the
+    /// Power page says why and leaves the plan parts out.
+    PowerUnreadable,
 }
 
 impl Scenario {
@@ -79,6 +93,9 @@ impl Scenario {
             "update-available" => Some(Self::UpdateAvailable),
             "tuning-held" => Some(Self::TuningHeld),
             "tuning-none" => Some(Self::TuningNone),
+            "power-held" => Some(Self::PowerHeld),
+            "power-desktop" => Some(Self::PowerDesktop),
+            "power-unreadable" => Some(Self::PowerUnreadable),
             _ => None,
         }
     }
@@ -275,18 +292,28 @@ fn scripted_states() -> Vec<EntryStatus> {
     ]
 }
 
+/// A current value for a tweak the demo has no script for, in the form the
+/// engine reports for its kind of action.
+fn unscripted_current(actions: &[Action]) -> &'static str {
+    match actions.first() {
+        Some(Action::Power(_)) => "AC 5, DC 5",
+        Some(Action::Service(_)) => "manual",
+        _ => "dword:1",
+    }
+}
+
 fn states_for(catalog: &Catalog) -> Vec<EntryStatus> {
     let scripted = scripted_states();
-    let mut states: Vec<EntryStatus> =
-        catalog
-            .tweaks
-            .iter()
-            .map(|tweak| {
-                scripted.iter().find(|status| status.id == tweak.id).cloned().unwrap_or_else(|| {
-                    entry(&tweak.id, false, ActionState::Different, "dword:1", 0)
-                })
+    let mut states: Vec<EntryStatus> = catalog
+        .tweaks
+        .iter()
+        .map(|tweak| {
+            scripted.iter().find(|status| status.id == tweak.id).cloned().unwrap_or_else(|| {
+                let current = unscripted_current(&tweak.actions);
+                entry(&tweak.id, false, ActionState::Different, current, 0)
             })
-            .collect();
+        })
+        .collect();
     states.extend(scripted.into_iter().filter(|status| status.id.starts_with("custom.")));
     states
 }
@@ -673,8 +700,174 @@ pub(crate) fn status(scenario: Scenario) -> ServiceStatus {
             checked_unix: Some(unix_now().saturating_sub(3 * 3600)),
         },
         tuning: tuning(scenario, &tuning_settings(scenario), scenario == Scenario::TuningHeld),
+        power: power_status(scenario),
         problems: Vec::new(),
     }
+}
+
+/// The demo's custom plan.
+const DEMO_QUIET_PLAN: &str = "5c7e2a91-3d4b-4f6a-8e1c-9b0d2f4a6c8e";
+/// Windows' High performance plan.
+const DEMO_HIGH_PLAN: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+
+/// A plan with a value for every setting the page knows: `screen` and
+/// `sleep` minutes plugged in and on battery, the rest as Windows ships it.
+fn demo_plan(guid: &str, name: &str, screen: (u32, u32), sleep: (u32, u32)) -> PowerPlanStatus {
+    let values = POWER_SETTINGS.iter().map(|spec| {
+        let (plugged_in, battery) = match spec.key {
+            "display-off" => (screen.0 * 60, screen.1 * 60),
+            "sleep-after" => (sleep.0 * 60, sleep.1 * 60),
+            "hibernate-after" => (0, 180 * 60),
+            "power-button" | "sleep-button" | "lid-close" => (1, 1),
+            "energy-saver-at" => (0, 30),
+            "low-battery-level" => (10, 10),
+            "critical-battery-level" => (5, 5),
+            "critical-battery-action" => (2, 2),
+            "wake-timers" => (1, 2),
+            "usb-selective-suspend" => (1, 1),
+            "pcie-link-state" => (0, 2),
+            _ => (0, 0),
+        };
+        PowerSettingValue { setting: spec.key.to_owned(), plugged_in, battery }
+    });
+    PowerPlanStatus { guid: guid.to_owned(), name: name.to_owned(), values: values.collect() }
+}
+
+/// A laptop with three plans: Balanced in use, a copy for quiet work on
+/// battery and High performance. A desktop in the `PowerDesktop` scenario.
+fn power_status(scenario: Scenario) -> PowerStatus {
+    let laptop = scenario != Scenario::PowerDesktop;
+    let unreadable = scenario == Scenario::PowerUnreadable;
+    let plans = if unreadable {
+        Vec::new()
+    } else {
+        vec![
+            demo_plan(BALANCED_PLAN, "Balanced", (10, 5), (30, 15)),
+            demo_plan(DEMO_HIGH_PLAN, "High performance", (15, 10), (0, 30)),
+            demo_plan(DEMO_QUIET_PLAN, "Quiet on battery", (5, 3), (15, 10)),
+        ]
+    };
+    PowerStatus {
+        plans,
+        active_plan: BALANCED_PLAN.into(),
+        on_battery: false,
+        hardware: PowerHardware {
+            battery: laptop,
+            lid: laptop,
+            power_button: true,
+            sleep_button: false,
+        },
+        hibernation: true,
+        fast_startup: true,
+        held_back: scenario == Scenario::PowerHeld,
+        // The service's sentence for a failed read, with Windows' reason.
+        problem: unreadable.then(|| {
+            "The power settings could not be read: Access is denied. (0x80070005)".to_owned()
+        }),
+    }
+}
+
+/// What the demo's profile keeps of the power options: Balanced plugged in,
+/// the quiet plan on battery, and fast startup as it is.
+fn power_config() -> PowerConfig {
+    PowerConfig {
+        enforce: true,
+        plugged_in_plan: Some(BALANCED_PLAN.into()),
+        battery_plan: Some(DEMO_QUIET_PLAN.into()),
+        hibernation: Some(true),
+        fast_startup: Some(true),
+        values: Vec::new(),
+    }
+}
+
+/// Applies a power change the way the service would, on the demo's status
+/// and profile.
+fn apply_power(
+    status: &mut PowerStatus,
+    config: &mut PowerConfig,
+    change: &PowerChange,
+) -> Result<(), Failure> {
+    let refuse = |text: &str| Failure::Other(text.to_owned());
+    change.validate().map_err(|problem| Failure::Other(problem.to_string()))?;
+    let exists = |status: &PowerStatus, guid: &str| status.plan(guid).is_some();
+    match change {
+        PowerChange::Enforce(on) => {
+            config.enforce = *on;
+            config.hibernation = on.then_some(status.hibernation);
+            config.fast_startup = on.then_some(status.fast_startup);
+            if !on {
+                config.values.clear();
+            }
+        }
+        PowerChange::Plans { plugged_in, battery } => {
+            let mut named = [plugged_in, battery].into_iter().flatten();
+            if let Some(missing) = named.find(|guid| !exists(status, guid)) {
+                return Err(refuse(&format!("There is no power plan {missing}.")));
+            }
+            config.plugged_in_plan.clone_from(plugged_in);
+            config.battery_plan.clone_from(battery);
+            if let Some(plan) = config.plan_for(status.on_battery) {
+                status.active_plan = plan.to_owned();
+            }
+        }
+        PowerChange::Value { plan, setting, plugged_in, battery } => {
+            let value = status
+                .plans
+                .iter_mut()
+                .find(|listed| listed.guid == *plan)
+                .and_then(|listed| listed.values.iter_mut().find(|value| value.setting == *setting))
+                .ok_or_else(|| refuse("The plan has no such setting."))?;
+            value.plugged_in = plugged_in.unwrap_or(value.plugged_in);
+            value.battery = battery.unwrap_or(value.battery);
+        }
+        PowerChange::Hibernation(on) => {
+            // Fast startup keeps its value: Windows holds it while
+            // hibernation is off, and the page shows it off meanwhile.
+            status.hibernation = *on;
+            if config.enforce {
+                config.hibernation = Some(*on);
+            }
+        }
+        PowerChange::FastStartup(on) => {
+            if *on && !status.hibernation {
+                return Err(refuse("Windows needs hibernation for fast startup."));
+            }
+            status.fast_startup = *on;
+            if config.enforce {
+                config.fast_startup = Some(*on);
+            }
+        }
+        PowerChange::CreatePlan { from, name } => {
+            let copy = status.plan(from).ok_or_else(|| refuse("There is no plan to copy."))?;
+            // A GUID the demo has not used yet.
+            let guid = (1..)
+                .map(|number: u32| format!("00000000-0000-4000-8000-{number:012x}"))
+                .find(|guid| !exists(status, guid))
+                .unwrap_or_default();
+            let plan = PowerPlanStatus { guid, name: name.clone(), values: copy.values.clone() };
+            status.plans.push(plan);
+        }
+        PowerChange::RenamePlan { plan, name } => {
+            let listed = status
+                .plans
+                .iter_mut()
+                .find(|listed| listed.guid == *plan)
+                .ok_or_else(|| refuse("There is no such plan."))?;
+            listed.name.clone_from(name);
+        }
+        PowerChange::DeletePlan { plan } => {
+            // As the service: a PC without a battery lets its battery plan go.
+            if !status.hardware.battery && config.battery_plan.as_ref() == Some(plan) {
+                config.battery_plan = None;
+            }
+            let mut used = [&config.plugged_in_plan, &config.battery_plan].into_iter().flatten();
+            if *plan == status.active_plan || used.any(|guid| guid == plan) {
+                return Err(refuse("SysPilot can't remove a plan that is in use."));
+            }
+            status.plans.retain(|listed| listed.guid != *plan);
+        }
+    }
+    Ok(())
 }
 
 /// The version the demo pretends has been published.
@@ -749,8 +942,11 @@ impl DemoBackend {
         let snapshot = Snapshot {
             elevated,
             status: Some(status(scenario)),
-            profile: elevated
-                .then(|| Profile { tuning: tuning_settings(scenario), ..profile_for(&states) }),
+            profile: elevated.then(|| Profile {
+                tuning: tuning_settings(scenario),
+                power: power_config(),
+                ..profile_for(&states)
+            }),
             history: if elevated { history() } else { Vec::new() },
             sensors: sensors(scenario),
             system: system(),
@@ -869,6 +1065,18 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
         }
         // Nothing changes behind the demo's back, so a new look finds the same.
         Request::RefreshTuning => {}
+        Request::ChangePower(change) => {
+            let (Some(status), Some(profile)) = (&mut snapshot.status, &mut snapshot.profile)
+            else {
+                return Err(Failure::Other("Administrator rights are required.".into()));
+            };
+            apply_power(&mut status.power, &mut profile.power, change)?;
+        }
+        Request::ApplyPower => {
+            if let Some(status) = &mut snapshot.status {
+                status.power.held_back = false;
+            }
+        }
         _ => return Err(Failure::Other("The demo does not support this.".into())),
     }
     Ok(())
@@ -948,6 +1156,23 @@ mod tests {
         }
     }
 
+    /// A power tweak showing a registry value would teach a review the wrong
+    /// thing about what the page shows.
+    #[test]
+    fn an_unscripted_tweak_shows_a_value_of_its_own_kind() {
+        let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
+        let current = |id: &str| {
+            let entry = snapshot.states.iter().find(|status| status.id == id)?;
+            entry.actions.first().map(|action| action.current.clone())
+        };
+        let received = current("power.core-parking-ac");
+        assert_eq!(
+            received.as_deref(),
+            Some("AC 5, DC 5"),
+            "(power.core-parking-ac): expected AC and DC values | received: {received:?}"
+        );
+    }
+
     #[test]
     fn demo_shows_every_kind_of_state() {
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
@@ -955,7 +1180,119 @@ mod tests {
         assert_eq!((overview.checks_passed, overview.checks_total), (4, 5));
         assert_eq!(overview.problems, 2);
         assert_eq!(model::attention(&snapshot).len(), 3);
-        assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 5);
+        assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 6);
+    }
+
+    fn power_of(demo: &DemoBackend) -> (PowerStatus, PowerConfig) {
+        let snapshot = demo.load().unwrap();
+        (snapshot.status.unwrap().power, snapshot.profile.unwrap().power)
+    }
+
+    fn change(demo: &DemoBackend, change: PowerChange) -> Result<(), Failure> {
+        demo.send(&Request::ChangePower(change))
+    }
+
+    #[test]
+    fn the_demo_laptop_has_every_setting_the_page_shows() {
+        let (power, config) = power_of(&DemoBackend::new(Scenario::Healthy));
+        assert_eq!(power.plans.len(), 3);
+        for plan in &power.plans {
+            for spec in POWER_SETTINGS {
+                let value = plan.value(spec.key).unwrap_or_else(|| {
+                    panic!("({}): expected a value for {} | received: none", plan.name, spec.key)
+                });
+                assert!(
+                    spec.accepts(value.plugged_in) && spec.accepts(value.battery),
+                    "({} {}): expected values the setting can hold | received: {value:?}",
+                    plan.name,
+                    spec.key
+                );
+            }
+        }
+        config.validate().unwrap();
+        assert_eq!(config.plan_for(false), Some(power.active_plan.as_str()));
+    }
+
+    #[test]
+    fn demo_plans_can_be_chosen_added_renamed_and_removed() {
+        let demo = DemoBackend::new(Scenario::Healthy);
+        let plans = |guid: Option<&str>| PowerChange::Plans {
+            plugged_in: guid.map(str::to_owned),
+            battery: None,
+        };
+        change(&demo, plans(Some(DEMO_HIGH_PLAN))).unwrap();
+        let (power, config) = power_of(&demo);
+        assert_eq!(power.active_plan, DEMO_HIGH_PLAN, "(plugged in): expected the plan active");
+        assert_eq!(config.battery_plan, None);
+
+        let added = PowerChange::CreatePlan { from: BALANCED_PLAN.into(), name: "Copy".into() };
+        change(&demo, added).unwrap();
+        let (power, _) = power_of(&demo);
+        let copy = power.plans.last().unwrap().guid.clone();
+        assert_eq!(power.plans.len(), 4);
+        change(&demo, PowerChange::RenamePlan { plan: copy.clone(), name: "Renamed".into() })
+            .unwrap();
+        assert_eq!(power_of(&demo).0.plan(&copy).unwrap().name, "Renamed");
+
+        let in_use = change(&demo, PowerChange::DeletePlan { plan: DEMO_HIGH_PLAN.into() });
+        assert!(in_use.is_err(), "(active plan): expected a refusal | received: {in_use:?}");
+        change(&demo, PowerChange::DeletePlan { plan: copy.clone() }).unwrap();
+        assert!(power_of(&demo).0.plan(&copy).is_none());
+    }
+
+    #[test]
+    fn the_unreadable_power_demo_has_no_plans_and_says_why() {
+        let (power, _) = power_of(&DemoBackend::new(Scenario::PowerUnreadable));
+        assert!(
+            power.plans.is_empty(),
+            "(power-unreadable): expected no plans | received: {:?}",
+            power.plans.iter().map(|plan| &plan.name).collect::<Vec<_>>()
+        );
+        let problem = power.problem.clone().unwrap_or_default();
+        assert!(
+            problem.starts_with("The power settings could not be read: "),
+            "(power-unreadable problem): expected the service's sentence for a failed read | received: {problem:?}"
+        );
+        assert!(
+            crate::model::power::settings_plan(&power, None).is_none(),
+            "(power-unreadable): expected no plan whose settings the page shows"
+        );
+    }
+
+    #[test]
+    fn demo_values_hibernation_and_keeping_change_as_the_service_would() {
+        let demo = DemoBackend::new(Scenario::PowerHeld);
+        let screen = PowerChange::Value {
+            plan: BALANCED_PLAN.into(),
+            setting: "display-off".into(),
+            plugged_in: None,
+            battery: Some(120),
+        };
+        change(&demo, screen).unwrap();
+        let (power, _) = power_of(&demo);
+        let value = power.plan(BALANCED_PLAN).unwrap().value("display-off").unwrap().clone();
+        assert_eq!((value.plugged_in, value.battery), (600, 120), "only the battery value");
+
+        let (before, kept_before) = power_of(&demo);
+        change(&demo, PowerChange::Hibernation(false)).unwrap();
+        let (power, config) = power_of(&demo);
+        // Review of #92: the demo turned fast startup off with hibernation,
+        // which Windows and the service don't.
+        assert_eq!(
+            (power.fast_startup, config.fast_startup),
+            (before.fast_startup, kept_before.fast_startup),
+            "(hibernation off): expected fast startup's value kept, as Windows keeps it"
+        );
+        assert!(change(&demo, PowerChange::FastStartup(true)).is_err());
+
+        change(&demo, PowerChange::Enforce(false)).unwrap();
+        let (_, config) = power_of(&demo);
+        assert_eq!((config.enforce, config.hibernation), (false, None));
+        assert!(config.plugged_in_plan.is_some(), "(not kept): expected the plans to stay");
+
+        assert!(power_of(&demo).0.held_back);
+        demo.send(&Request::ApplyPower).unwrap();
+        assert!(!power_of(&demo).0.held_back, "(apply again): expected nothing held back");
     }
 
     #[test]
@@ -1176,6 +1513,9 @@ mod tests {
         assert_eq!(Scenario::parse("fan-unknown-board"), Some(Scenario::FanUnknownBoard));
         assert_eq!(Scenario::parse("no-driver"), Some(Scenario::NoDriver));
         assert_eq!(Scenario::parse("standard-user"), Some(Scenario::StandardUser));
+        assert_eq!(Scenario::parse("power-held"), Some(Scenario::PowerHeld));
+        assert_eq!(Scenario::parse("power-desktop"), Some(Scenario::PowerDesktop));
+        assert_eq!(Scenario::parse("power-unreadable"), Some(Scenario::PowerUnreadable));
         assert_eq!(Scenario::parse("nonsense"), None);
     }
 }

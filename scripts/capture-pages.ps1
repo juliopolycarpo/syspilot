@@ -21,10 +21,17 @@
     # The tuning page with values held back, and on a PC with nothing to tune.
     ./scripts/capture-pages.ps1 -Pages tuning -Levels advanced -Scenario tuning-held
     ./scripts/capture-pages.ps1 -Pages tuning -Levels advanced -Scenario tuning-none
+
+.EXAMPLE
+    # The power page after SysPilot stopped putting the settings back, on a
+    # desktop PC without a battery or a lid, and when the plans can't be read.
+    ./scripts/capture-pages.ps1 -Pages power -Scenario power-held
+    ./scripts/capture-pages.ps1 -Pages power -Scenario power-desktop
+    ./scripts/capture-pages.ps1 -Pages power -Scenario power-unreadable
 #>
 [CmdletBinding()]
 param(
-    [string[]] $Pages = @('home', 'performance', 'privacy', 'security', 'reliability',
+    [string[]] $Pages = @('home', 'performance', 'power', 'privacy', 'security', 'reliability',
         'look-and-feel', 'sensors', 'fans', 'tuning', 'system', 'custom-actions', 'history',
         'settings'),
     [string[]] $Levels = @('simple', 'advanced'),

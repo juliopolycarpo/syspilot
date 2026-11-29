@@ -387,3 +387,36 @@ minutes), or two minutes of a service that does not come back. It changes
 nothing, so closing
 it leaves the update to finish on its own, as before. Automatic updates are
 installed while no app is open and need no companion.
+
+## 23. Power options are the user's values, kept only on request
+
+**Decision.** The Power page sets power plans, their settings, hibernation
+and fast startup directly, outside the enforcer. Each change happens once.
+A box at the top of the page, *Keep these settings*, stores them in the
+profile's `power` section; the service then puts them back at start, on wake
+and when the power keys change, and holds back after three restores in a
+minute until the next start or wake, as the enforcer does with a contested
+entry. Unchecking it forgets
+the stored values and changes nothing. A plan can be chosen for each power
+source; the service switches to it when the PC is plugged in or unplugged,
+whether or not the rest is kept. The catalog's power tweaks move to a `power`
+category shown on the same page, and the fast startup tweak is retired in
+favour of the switch: a profile that enabled it keeps fast startup off
+through the power settings.
+
+**Why.** A catalog entry has two states, the one it sets and the one it found,
+and turning it off puts the second back. Power settings are not like that:
+a screen timeout has as many values as the user wants, and "the value before
+SysPilot" means nothing after the user picked three in a row. Enforcing them
+also isn't what everyone wants: a laptop user who changes the plan from the
+battery flyout expects it to stay changed. Hence direct changes, with keeping
+as a choice. The plans and their settings go through powrprof, as decision 3
+asks, and every plan is reachable, not only the active one, which a catalog
+action is limited to.
+
+**Cost.** A second, smaller keeper next to the enforcer, with its own contest
+rule. The service reads every plan's settings for each status request, about
+a hundred powrprof calls. The power source change event also fires for every
+battery percentage step; it is ignored unless the source changed. Console
+runs get no power events, so they do not switch plans when the source
+changes. Protocol version 5 adds the power settings, status and requests.

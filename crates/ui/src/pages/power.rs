@@ -1,0 +1,565 @@
+//! Power: the plans Windows uses plugged in and on battery, their settings,
+//! hibernation, fast startup and the power tweaks.
+
+use syspilot_proto::catalog::Category;
+use syspilot_proto::power::{PowerConfig, PowerPlanStatus, PowerSettingSpec, PowerStatus};
+use windows_reactor::*;
+
+use crate::app::{App, Message, PowerInput};
+use crate::model::power::{self as power_model, PowerRow};
+use crate::model::{self, Tone};
+use crate::pages::settings::setting;
+use crate::pages::tweaks::{self, switch};
+use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
+
+/// Width of a value list, so that the lists of a section line up.
+const VALUE_WIDTH: f64 = 200.0;
+/// Width of a plan list.
+const PLAN_WIDTH: f64 = 240.0;
+fn input(input: PowerInput) -> Message {
+    Message::Power(input)
+}
+
+/// "Keep these settings", or for someone who can't read the profile, who
+/// can choose.
+fn keep(app: &App, config: Option<&PowerConfig>, context: &ViewContext<App>) -> View {
+    let detail = widgets::dim(power_model::keep_detail(config));
+    let Some(config) = config else { return widgets::card().content(detail) };
+    let checked = app.power_switch(power_model::KEEP_SWITCH, config.enforce);
+    widgets::card().content(
+        StackPanel::new().spacing(GAP_TIGHT).children((
+            CheckBox::new()
+                .is_checked(checked)
+                .is_enabled(app.can_change())
+                .on_is_checked_changed(context.callback(|on| input(PowerInput::Keep(on))))
+                .automation_name("Keep these settings")
+                .min_width(0.0)
+                .content("Keep these settings"),
+            detail,
+        )),
+    )
+}
+
+/// A list of plans named `name` for screen readers.
+fn plan_list(
+    items: Vec<String>,
+    selected: Option<usize>,
+    name: &str,
+    enabled: bool,
+    on_pick: Callback<Option<usize>>,
+) -> ComboBox {
+    ComboBox::new()
+        .items_source(items)
+        .selected_index(selected)
+        .is_enabled(enabled)
+        .automation_name(name)
+        .width(PLAN_WIDTH)
+        .on_selection_changed(on_pick)
+}
+
+/// Which plan Windows uses plugged in and, on a PC with a battery, on
+/// battery.
+fn plan_choice(
+    app: &App,
+    power: &PowerStatus,
+    config: Option<&PowerConfig>,
+    context: &ViewContext<App>,
+) -> Vec<KeyedView> {
+    let active = power.plan(&power.active_plan).map_or("", |plan| plan.name.as_str());
+    let Some(config) = config else {
+        return vec![KeyedView::new(
+            "plan",
+            setting(
+                "Power plan",
+                "In use now. Administrators can choose which plan Windows uses.",
+                widgets::strong(active),
+            ),
+        )];
+    };
+    let enabled = app.can_change();
+    let plugged_in = plan_list(
+        power_model::plan_names(power),
+        power_model::plugged_in_index(power, Some(config)),
+        if power.hardware.battery { "Plan while plugged in" } else { "Power plan" },
+        enabled,
+        context.callback(|index| input(PowerInput::PluggedInPlan(index))),
+    );
+    if !power.hardware.battery {
+        return vec![KeyedView::new(
+            "plan",
+            setting("Power plan", "The plan Windows uses.", plugged_in),
+        )];
+    }
+    let battery = plan_list(
+        power_model::battery_items(power),
+        power_model::battery_index(power, Some(config)),
+        "Plan on battery",
+        enabled,
+        context.callback(|index| input(PowerInput::BatteryPlan(index))),
+    );
+    vec![
+        KeyedView::new(
+            "plan-plugged-in",
+            setting("Plugged in", "The plan Windows uses while the PC is plugged in.", plugged_in),
+        ),
+        KeyedView::new(
+            "plan-battery",
+            setting(
+                "On battery",
+                "The plan Windows uses on battery. SysPilot switches plans when the PC is plugged in or unplugged.",
+                battery,
+            ),
+        ),
+    ]
+}
+
+/// One plan of the list: its name and what it is used for, with Rename and
+/// Remove, or the box its new name is entered in.
+fn plan_card(
+    app: &App,
+    power: &PowerStatus,
+    config: Option<&PowerConfig>,
+    plan: &PowerPlanStatus,
+    context: &ViewContext<App>,
+) -> KeyedView {
+    let enabled = app.can_change();
+    let renaming = app.power_form.renaming.as_ref().filter(|(guid, _)| *guid == plan.guid);
+    let (text, controls): (View, View) = if let Some((_, name)) = renaming {
+        let field = TextBox::new()
+            .text(name.clone())
+            .automation_name(format!("New name of {}", plan.name))
+            .element_ref(&app.rename_box)
+            .width(PLAN_WIDTH)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .on_text_changed(context.callback(|text| input(PowerInput::RenameText(text))));
+        let problem = power_model::typed_name_problem(power, name, Some(&plan.guid));
+        let savable = power_model::rename_entered(&plan.name, name) && problem.is_none();
+        let mut lines = vec![KeyedView::new("field", field)];
+        if let Some(problem) = problem {
+            lines.push(KeyedView::new("problem", name_caution(problem, app.palette)));
+        }
+        let field = StackPanel::new().spacing(GAP_TIGHT).keyed_children(lines);
+        let buttons =
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
+                Button::new()
+                    .style(ButtonStyle::Accent)
+                    .is_enabled(enabled && savable)
+                    .on_click(context.message(input(PowerInput::SaveRename)))
+                    .automation_name(format!("Save new name of {}", plan.name))
+                    .content("Save"),
+                Button::new()
+                    .on_click(context.message(input(PowerInput::CancelRename)))
+                    .automation_name(format!("Cancel renaming {}", plan.name))
+                    .content("Cancel"),
+            ));
+        (field, buttons)
+    } else {
+        let mut title: Vec<KeyedView> = vec![KeyedView::new("name", widgets::strong(&plan.name))];
+        if let Some(badge) = power_model::plan_badge(power, &plan.guid) {
+            title.push(KeyedView::new("badge", widgets::badge(&badge, app.palette)));
+        }
+        let mut lines = vec![KeyedView::new(
+            "title-line",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(GAP_SMALL)
+                .keyed_children(title),
+        )];
+        if let Some(used) = power_model::plan_use(power, config, &plan.guid) {
+            lines.push(KeyedView::new("use", widgets::caption(used)));
+        }
+        if app.level() == model::ViewLevel::Advanced {
+            lines.push(KeyedView::new(
+                "guid",
+                widgets::caption(&plan.guid).is_text_selection_enabled(true),
+            ));
+        }
+        let (rename, remove) = (plan.guid.clone(), plan.guid.clone());
+        let mut actions: Vec<KeyedView> = Vec::new();
+        // As with the add form: without administrator rights the buttons
+        // could only be greyed out, and the banner at the top says why.
+        if app.snapshot.elevated {
+            actions.push(KeyedView::new(
+                "rename",
+                Button::new()
+                    .is_enabled(enabled)
+                    .automation_name(format!("Rename {}", plan.name))
+                    .on_click(context.callback(move |()| input(PowerInput::Rename(rename.clone()))))
+                    .content("Rename"),
+            ));
+            actions.push(KeyedView::new(
+                "remove",
+                Button::new()
+                    .is_enabled(enabled)
+                    .automation_name(format!("Remove {}", plan.name))
+                    .on_click(
+                        context.callback(move |()| input(PowerInput::AskRemove(remove.clone()))),
+                    )
+                    .content("Remove"),
+            ));
+        }
+        let buttons = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(GAP_SMALL)
+            .keyed_children(actions);
+        // Centred, so that a plan with only its name lines up with the buttons.
+        let text = StackPanel::new()
+            .spacing(GAP_TIGHT)
+            .vertical_alignment(VerticalAlignment::Center)
+            .keyed_children(lines);
+        (text, buttons)
+    };
+    let row = Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(GAP_LARGE)
+        .children((text, widgets::column(1).content(controls)));
+    KeyedView::new(plan.guid.clone(), widgets::card().content(row))
+}
+
+/// The form that adds a plan as a copy of another.
+fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View {
+    let enabled = app.can_change();
+    let name = StackPanel::new().spacing(GAP_TIGHT).children((
+        widgets::caption("Name"),
+        TextBox::new()
+            .text(app.power_form.name.clone())
+            .placeholder_text("Quiet")
+            .is_enabled(enabled)
+            .automation_name("Name of the new plan")
+            .on_text_changed(context.callback(|text| input(PowerInput::NewName(text)))),
+    ));
+    let from = StackPanel::new().spacing(GAP_TIGHT).grid_column(1).children((
+        widgets::caption("Copy of"),
+        plan_list(
+            power_model::plan_names(power),
+            app.power_form.copied_index(power),
+            "Plan to copy",
+            enabled,
+            context.callback(|index| input(PowerInput::NewFrom(index))),
+        )
+        .width(None)
+        .horizontal_alignment(HorizontalAlignment::Stretch),
+    ));
+    let problem = power_model::typed_name_problem(power, &app.power_form.name, None);
+    let add = Button::new()
+        .style(ButtonStyle::Accent)
+        .is_enabled(enabled && power_model::name_entered(&app.power_form.name) && problem.is_none())
+        .vertical_alignment(VerticalAlignment::Bottom)
+        .grid_column(2)
+        .on_click(context.message(input(PowerInput::Add)))
+        // Heard alone, as in a screen reader's list of buttons, "Add"
+        // wouldn't say what it adds; the name starts with the label.
+        .automation_name("Add plan")
+        .content("Add");
+    // The box and the list share the card's width, so that in a narrow
+    // window they shrink and Add stays in view.
+    let form = Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Star(1.0), GridLength::Auto])
+        .column_spacing(GAP_MEDIUM)
+        .children((name, from, add));
+    let mut lines = vec![
+        KeyedView::new("heading", widgets::strong("Add a plan")),
+        KeyedView::new("form", form),
+    ];
+    if let Some(problem) = problem {
+        lines.push(KeyedView::new("problem", name_caution(problem, app.palette)));
+    }
+    widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(lines))
+}
+
+/// Why a typed plan name can't be used, under its box.
+fn name_caution(problem: String, palette: widgets::Palette) -> TextBlock {
+    widgets::toned(widgets::body(problem), Tone::Caution, palette)
+}
+
+/// A value list of one setting, with its power source above it when the PC
+/// has more than one.
+fn value_list(
+    app: &App,
+    row: &PowerRow,
+    battery: bool,
+    current: u32,
+    context: &ViewContext<App>,
+) -> View {
+    let choices = power_model::value_choices(row.spec.kind, current, &row.limits);
+    let selected = power_model::choice_index(&choices, current);
+    let source = power_model::source_label(row, battery);
+    let setting = row.spec.key;
+    let list = ComboBox::new()
+        .items_source(choices.into_iter().map(|(_, label)| label))
+        .selected_index(selected)
+        .is_enabled(app.can_change())
+        .automation_name(power_model::value_list_name(row, battery))
+        .width(VALUE_WIDTH)
+        .on_selection_changed(
+            context.callback(move |index| input(PowerInput::Value { setting, battery, index })),
+        );
+    let Some(source) = source else { return list.into() };
+    StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(source), list))
+}
+
+/// A setting's title, with the sentence on what it does when it has one,
+/// as `settings::setting` shows it.
+fn value_title(spec: &PowerSettingSpec) -> View {
+    let title = widgets::strong(spec.title);
+    let Some(detail) = spec.detail else {
+        return title.vertical_alignment(VerticalAlignment::Center).into();
+    };
+    StackPanel::new()
+        .spacing(GAP_TIGHT)
+        .vertical_alignment(VerticalAlignment::Center)
+        .children((title, widgets::dim(detail)))
+}
+
+/// A row's title, and under it why its value can't take effect, if so.
+fn value_text(row: &PowerRow, palette: widgets::Palette) -> View {
+    if !power_model::hibernates_without_hibernation(row) {
+        return value_title(row.spec);
+    }
+    let caution = widgets::body(power_model::HIBERNATE_UNAVAILABLE);
+    StackPanel::new()
+        .spacing(GAP_TIGHT)
+        .vertical_alignment(VerticalAlignment::Center)
+        .children((value_title(row.spec), widgets::toned(caution, Tone::Caution, palette)))
+}
+
+/// One setting of the shown plan: its title, and a list per power source.
+fn value_row(app: &App, row: &PowerRow, context: &ViewContext<App>) -> KeyedView {
+    let mut lists: Vec<KeyedView> = Vec::new();
+    if let Some(value) = row.plugged_in {
+        lists.push(KeyedView::new("plugged-in", value_list(app, row, false, value, context)));
+    }
+    if let Some(value) = row.battery {
+        lists.push(KeyedView::new("battery", value_list(app, row, true, value, context)));
+    }
+    let view = widgets::card().content(
+        Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(GAP_LARGE)
+            .children((
+                value_text(row, app.palette),
+                widgets::column(1).content(
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(GAP_MEDIUM)
+                        .keyed_children(lists),
+                ),
+            )),
+    );
+    KeyedView::new(row.spec.key, view)
+}
+
+/// The plan picker, then the settings of the picked plan by section.
+fn plan_settings(
+    app: &App,
+    power: &PowerStatus,
+    plan: &PowerPlanStatus,
+    tweaks_follow: bool,
+    context: &ViewContext<App>,
+) -> Vec<KeyedView> {
+    let picker = plan_list(
+        power_model::plan_names(power),
+        power.plans.iter().position(|listed| listed.guid == plan.guid),
+        "Plan of the settings below",
+        true,
+        context.callback(|index| input(PowerInput::SettingsPlan(index))),
+    );
+    let mut content = vec![
+        KeyedView::new("settings-heading", widgets::heading("Plan settings")),
+        KeyedView::new(
+            "settings-of",
+            setting(
+                "Plan",
+                power_model::plan_settings_detail(tweaks_follow, app.snapshot.elevated),
+                picker,
+            ),
+        ),
+    ];
+    for (section, title) in power_model::sections(app.level(), power.hardware.lid) {
+        let rows = power_model::setting_rows(power, plan, section);
+        if rows.is_empty() {
+            continue;
+        }
+        let rows = rows.iter().map(|row| value_row(app, row, context));
+        content.push(KeyedView::new(
+            format!("section-{title}"),
+            StackPanel::new().spacing(GAP_SMALL).children((
+                widgets::heading(title),
+                StackPanel::new().spacing(GAP_SMALL).keyed_children(rows),
+            )),
+        ));
+    }
+    content
+}
+
+/// Hibernation and fast startup, which Windows keeps outside the plans.
+fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View {
+    let usable = app.can_change();
+    let hibernation = app.power_switch(power_model::HIBERNATION_SWITCH, power.hibernation);
+    let fast_startup = app.power_switch(power_model::FAST_STARTUP_SWITCH, power.fast_startup);
+    let fast_startup_detail = if hibernation {
+        "Windows starts faster after a shutdown by keeping part of itself on the disk. Turn it off if a device or a second operating system misbehaves after a shutdown."
+    } else {
+        "Windows needs hibernation for fast startup. Turn hibernation on first."
+    };
+    StackPanel::new().spacing(GAP_SMALL).children((
+        widgets::heading("Sleep and hibernation"),
+        setting(
+            "Hibernation",
+            "Saves what is open to the disk and turns the PC off, so that it uses no power. Fast startup needs it.",
+            switch(
+                "Hibernation",
+                hibernation,
+                usable,
+                context.callback(|on| input(PowerInput::Hibernation(on))),
+            ),
+        ),
+        setting(
+            "Fast startup",
+            fast_startup_detail,
+            switch(
+                "Fast startup",
+                power_model::fast_startup_switch(fast_startup, hibernation),
+                usable && hibernation,
+                context.callback(|on| input(PowerInput::FastStartup(on))),
+            ),
+        ),
+    ))
+}
+
+/// The power category's tweaks, as on a tweak page.
+fn power_tweaks(app: &App, context: &ViewContext<App>) -> Option<View> {
+    if model::tweak_rows(&app.snapshot, Category::Power, app.level(), "").is_empty() {
+        return None;
+    }
+    Some(
+        StackPanel::new()
+            .spacing(GAP_SMALL)
+            .children((
+                widgets::heading("Tweaks"),
+                widgets::dim(
+                    "Each of these is kept on its own switch, whether or not \"Keep these settings\" is ticked.",
+                ),
+                StackPanel::new()
+                    .spacing(GAP_SMALL)
+                    .keyed_children(tweaks::listing(app, Category::Power, context)),
+            )),
+    )
+}
+
+/// The Power page.
+pub fn view(app: &App, context: &ViewContext<App>) -> View {
+    let title = model::category_name(Category::Power);
+    let subtitle = model::category_blurb(Category::Power);
+    let Some(power) = app.power_status() else {
+        return widgets::page(
+            title,
+            subtitle,
+            [KeyedView::new("empty", widgets::dim("The service reports nothing about power."))],
+        );
+    };
+    let config = app.power_config();
+    let mut content = vec![KeyedView::new("keep", keep(app, config, context))];
+    if power.held_back {
+        // Left out for a standard user, who could only see it greyed out,
+        // as on the Tuning page.
+        let again = app.can_change().then(|| {
+            Button::new()
+                .on_click(context.message(input(PowerInput::ApplyAgain)))
+                .content("Apply again")
+        });
+        content.push(KeyedView::new(
+            "held-back",
+            widgets::banner(Tone::Caution, app.palette, power_model::HELD_BACK_TEXT, again),
+        ));
+    }
+    if let Some(problem) = &power.problem {
+        content.push(KeyedView::new(
+            "problem",
+            widgets::banner(Tone::Bad, app.palette, format!("Problem: {problem}"), None),
+        ));
+    }
+
+    // With no plans read, empty lists and a form with nothing to copy would
+    // only add noise under the problem banner, which says why.
+    if !power.plans.is_empty() {
+        content.push(KeyedView::new("plans-heading", widgets::heading("Power plans")));
+        content.extend(plan_choice(app, power, config, context));
+        content.extend(power.plans.iter().map(|plan| plan_card(app, power, config, plan, context)));
+        // Without administrator rights there is nothing to add with: a
+        // disabled form only reads as a name already typed in. The banner at
+        // the top says why.
+        if app.snapshot.elevated {
+            content.push(KeyedView::new("add-plan", add_plan(app, power, context)));
+        }
+    }
+
+    // Hibernation and fast startup come before the plan settings: the plan
+    // picker speaks for the sections below it, and these are in no plan.
+    content.push(KeyedView::new("sleep", sleep_and_hibernation(app, power, context)));
+    let tweaks = power_tweaks(app, context);
+    if let Some(plan) = power_model::settings_plan(power, app.power_plan.as_deref()) {
+        content.extend(plan_settings(app, power, plan, tweaks.is_some(), context));
+    }
+    if let Some(tweaks) = tweaks {
+        content.push(KeyedView::new("tweaks", tweaks));
+    }
+    widgets::page(title, subtitle, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syspilot_proto::power::power_setting;
+
+    fn spec(key: &str) -> &'static PowerSettingSpec {
+        power_setting(key).unwrap_or_else(|| panic!("({key}): expected a power setting"))
+    }
+
+    #[test]
+    fn a_setting_with_a_detail_shows_it_under_its_title() {
+        let wake = spec("wake-timers");
+        let detail = wake.detail.expect("(wake-timers): expected a detail");
+        let expected: View = StackPanel::new()
+            .spacing(GAP_TIGHT)
+            .vertical_alignment(VerticalAlignment::Center)
+            .children((widgets::strong(wake.title), widgets::dim(detail)));
+        assert_eq!(value_title(wake), expected, "(wake-timers): expected title over detail");
+    }
+
+    fn button_row(battery: u32, hibernation: bool) -> PowerRow {
+        PowerRow {
+            spec: spec("power-button"),
+            plugged_in: Some(1),
+            battery: Some(battery),
+            limits: power_model::ChoiceLimits::open(hibernation),
+        }
+    }
+
+    #[test]
+    fn a_row_set_to_hibernate_without_hibernation_says_so_under_its_title() {
+        let palette = widgets::Palette::new(ColorScheme::Dark, false);
+        let row = button_row(syspilot_proto::power::HIBERNATE_ACTION.0, false);
+        let caution = widgets::body(power_model::HIBERNATE_UNAVAILABLE);
+        let expected: View = StackPanel::new()
+            .spacing(GAP_TIGHT)
+            .vertical_alignment(VerticalAlignment::Center)
+            .children((value_title(row.spec), widgets::toned(caution, Tone::Caution, palette)));
+        assert_eq!(value_text(&row, palette), expected, "(button hibernates): expected a caution");
+
+        let fine = button_row(1, false);
+        assert_eq!(
+            value_text(&fine, palette),
+            value_title(fine.spec),
+            "(button sleeps): expected the title alone"
+        );
+    }
+
+    #[test]
+    fn a_setting_without_a_detail_shows_its_title_alone() {
+        let screen = spec("display-off");
+        let expected: View =
+            widgets::strong(screen.title).vertical_alignment(VerticalAlignment::Center).into();
+        assert_eq!(value_title(screen), expected, "(display-off): expected the bare title");
+    }
+}

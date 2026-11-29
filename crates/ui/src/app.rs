@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use syspilot_proto::Instance;
 use syspilot_proto::catalog::Category;
 use syspilot_proto::message::Request;
+use syspilot_proto::power::PowerChange;
 use syspilot_proto::profile::{LoggingConfig, UpdateMode};
 use syspilot_proto::tuning::{TuningDevice, TuningSetting};
 use windows_reactor::*;
@@ -20,6 +21,10 @@ use crate::model::{self, Link, Snapshot, Tone, Trends, TuningAction, TuningDraft
 use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages};
+
+mod power;
+
+pub use power::PowerInput;
 
 /// Pause before trying to reach the service again.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -52,8 +57,12 @@ pub struct Launch {
 pub enum Page {
     /// Overview.
     Home,
-    /// The tweaks of one category.
+    /// The tweaks of one category. The power category has a page of its
+    /// own, [`Page::Power`], which [`Page::for_category`] sends it to.
     Tweaks(Category),
+    /// Power plans, their settings, hibernation, fast startup and the power
+    /// tweaks.
+    Power,
     /// Live sensor readings.
     Sensors,
     /// Fan speeds and curves. Advanced level only.
@@ -73,9 +82,10 @@ pub enum Page {
 
 impl Page {
     /// Every page, in pane order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Home,
         Self::Tweaks(Category::Performance),
+        Self::Power,
         Self::Tweaks(Category::Privacy),
         Self::Tweaks(Category::Security),
         Self::Tweaks(Category::Reliability),
@@ -94,6 +104,7 @@ impl Page {
         match self {
             Self::Home => "home",
             Self::Tweaks(Category::Performance) => "performance",
+            Self::Power | Self::Tweaks(Category::Power) => "power",
             Self::Tweaks(Category::Privacy) => "privacy",
             Self::Tweaks(Category::Security) => "security",
             Self::Tweaks(Category::Reliability) => "reliability",
@@ -113,10 +124,19 @@ impl Page {
         Self::ALL.into_iter().find(|page| page.tag() == tag)
     }
 
+    /// The page that shows the tweaks of `category`.
+    pub fn for_category(category: Category) -> Self {
+        match category {
+            Category::Power => Self::Power,
+            other => Self::Tweaks(other),
+        }
+    }
+
     /// Name in the pane.
     pub fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
+            Self::Power => model::category_name(Category::Power),
             Self::Tweaks(category) => model::category_name(category),
             Self::Sensors => "Sensors",
             Self::Fans => "Fans",
@@ -132,6 +152,7 @@ impl Page {
         match self {
             Self::Home => glyph::HOME,
             Self::Tweaks(Category::Performance) => glyph::PERFORMANCE,
+            Self::Power | Self::Tweaks(Category::Power) => glyph::POWER,
             Self::Tweaks(Category::Privacy) => glyph::PRIVACY,
             Self::Tweaks(Category::Security) => glyph::SECURITY,
             Self::Tweaks(Category::Reliability) => glyph::RELIABILITY,
@@ -163,6 +184,13 @@ impl Page {
     /// not show what it finds.
     fn refreshes_tuning(self) -> bool {
         self == Self::Tuning
+    }
+
+    /// Whether arriving at the page loads the data again: the page shows
+    /// what can change outside SysPilot without the service telling, such as
+    /// a power plan added in Windows.
+    fn loads_on_arrival(self) -> bool {
+        matches!(self, Self::Tuning | Self::Power)
     }
 }
 
@@ -196,6 +224,13 @@ pub enum Dialog {
         /// What to do when the user agrees. The request is made then, from
         /// the settings as they are by that time.
         action: TuningAction,
+    },
+    /// Removing a power plan.
+    RemovePlan {
+        /// Plan GUID.
+        guid: String,
+        /// Plan name.
+        name: String,
     },
 }
 
@@ -258,6 +293,8 @@ pub enum Message {
     /// A request for a device's tuning finished: the name of its switch, the
     /// draft the request was made from, and the outcome.
     TuningSent(String, BTreeMap<String, i32>, Result<(), Failure>),
+    /// A plan's add or rename finished, with what the user typed for it.
+    PlanSent(model::power::PlanDraft, Result<(), Failure>),
     /// The open dialog was answered.
     Answered(ContentDialogResult),
     /// The message banner was closed.
@@ -322,6 +359,8 @@ pub enum Message {
     RemoveTuning(String),
     /// "Apply again" on the Tuning page.
     ApplyTuning,
+    /// Something on the Power page.
+    Power(PowerInput),
 }
 
 /// What the listener wants from the app.
@@ -385,6 +424,13 @@ pub struct App {
     pub logging_interval_draft: Option<u32>,
     /// When the draft last changed, while the timer that sends it runs.
     logging_interval_changed: Option<Instant>,
+    /// GUID of the plan whose settings the Power page shows; `None` shows
+    /// the active plan.
+    pub power_plan: Option<String>,
+    /// The plan being added or renamed on the Power page.
+    pub power_form: model::power::PowerForm,
+    /// The box a plan's new name is entered in, while one is renamed.
+    pub rename_box: ElementRef<TextBox>,
     /// Whether the navigation pane is open, once the view has said so.
     pane_open: Option<bool>,
 }
@@ -508,12 +554,12 @@ impl App {
         });
     }
 
-    /// Goes to `page`, and loads again on arriving at one that shows the
-    /// tuning, so that it is looked at anew.
+    /// Goes to `page`, and loads again on arriving at one that shows what
+    /// may have changed outside SysPilot, so that it is looked at anew.
     fn open(&mut self, page: Page, context: &ComponentContext<Self>) {
         let before = self.page;
         self.go(page);
-        if self.page != before && self.page.refreshes_tuning() {
+        if self.page != before && self.page.loads_on_arrival() {
             self.load(context);
         }
     }
@@ -624,6 +670,11 @@ impl App {
     }
 
     fn go(&mut self, page: Page) {
+        // The power tweaks live on the Power page.
+        let page = match page {
+            Page::Tweaks(category) => Page::for_category(category),
+            other => other,
+        };
         if page.exists_at(self.level()) {
             self.page = page;
             self.filter.clear();
@@ -714,7 +765,14 @@ impl App {
                 _ = self.pending.remove(&tuning_switch(&device));
             }
             Dialog::Tuning { .. } => {}
-            Dialog::AdvancedLevel | Dialog::RemoveCustom { .. } | Dialog::ClearHistory => {}
+            Dialog::RemovePlan { guid, .. } if agreed => {
+                let request = Request::ChangePower(PowerChange::DeletePlan { plan: guid });
+                self.send(None, request, context);
+            }
+            Dialog::AdvancedLevel
+            | Dialog::RemoveCustom { .. }
+            | Dialog::ClearHistory
+            | Dialog::RemovePlan { .. } => {}
         }
     }
 
@@ -831,6 +889,12 @@ impl App {
             Ok(snapshot) => {
                 self.snapshot = *snapshot;
                 self.link = Link::Ready;
+                // Show the settings of a plan just added: it was made to be changed.
+                if let Some(status) = &self.snapshot.status
+                    && let Some(guid) = self.power_form.take_added(&status.power)
+                {
+                    self.power_plan = Some(guid);
+                }
                 for id in self.settled.drain(..) {
                     self.pending.remove(&id);
                 }
@@ -896,6 +960,9 @@ impl Component for App {
             tuning_drafts: TuningDrafts::new(),
             logging_interval_draft: None,
             logging_interval_changed: None,
+            power_plan: None,
+            power_form: model::power::PowerForm::default(),
+            rename_box: ElementRef::new(),
             pane_open: None,
         };
         app.go(Page::Home);
@@ -937,6 +1004,7 @@ impl Component for App {
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
             Message::Reapply(id) => self.send(None, Request::Reapply { id }, context),
             Message::Sent(entry, result) => self.request_done(entry, result, context),
+            Message::PlanSent(draft, result) => self.plan_sent(draft, result, context),
             Message::TuningSent(entry, sent, result) => {
                 // What the service now has is no longer a draft. What was
                 // entered after the request went out still is.
@@ -1099,6 +1167,7 @@ impl Component for App {
                 self.start_tuning(TuningAction::Remove { device: key }, context);
             }
             Message::ApplyTuning => self.start_tuning(TuningAction::ApplyAgain, context),
+            Message::Power(input) => self.power_input(input, context),
         }
     }
 
@@ -1117,6 +1186,17 @@ impl Component for App {
         }
         context.window_visuals(visuals);
         context.on_color_scheme(context.callback(Message::Scheme));
+        // Renaming a plan starts in its name box, not on the Save button
+        // that took the Rename button's place.
+        let renaming = self.power_form.renaming.as_ref().map(|(guid, _)| guid.clone());
+        let rename_box = self.rename_box.clone();
+        context.use_effect("focus-rename-box", renaming.clone(), move || {
+            if renaming.is_some() {
+                // `false` only means the box is gone again; nothing to do.
+                let _ = rename_box.request_focus();
+            }
+            None
+        });
 
         let content = match &self.link {
             Link::Connecting => pages::offline::connecting(),
@@ -1231,6 +1311,7 @@ impl App {
         let page = match self.page {
             Page::Home => pages::home::view(self, context),
             Page::Tweaks(category) => pages::tweaks::view(self, category, context),
+            Page::Power => pages::power::view(self, context),
             Page::Sensors => pages::sensors::view(self, context),
             Page::Fans => pages::fans::view(self, context),
             Page::Tuning => pages::tuning::view(self, context),
@@ -1283,6 +1364,11 @@ impl App {
                 format!("Set your own clocks and voltages on {name}?"),
                 "Values the device can't hold make it unstable: the picture can freeze or go black, and Windows can stop. A voltage that is too high makes it hotter and can shorten its life.\n\nIf Windows stops, SysPilot does not set these values again by itself after the restart. Turning tuning off puts the driver's defaults back.".to_owned(),
                 "Set these values",
+            ),
+            Some(Dialog::RemovePlan { name, .. }) => (
+                format!("Remove the plan \"{name}\"?"),
+                "Windows deletes the plan and its settings. This can't be undone.".to_owned(),
+                "Remove",
             ),
             None => (String::new(), String::new(), ""),
         };
@@ -1354,6 +1440,38 @@ mod tests {
             [Page::Tuning],
             "(pages that refresh tuning): expected the Tuning page only | received: {refreshing:?}"
         );
+    }
+
+    #[test]
+    fn pages_showing_what_changes_outside_syspilot_load_again_on_arrival() {
+        let loading: Vec<Page> =
+            Page::ALL.iter().copied().filter(|page| page.loads_on_arrival()).collect();
+        assert_eq!(
+            loading,
+            [Page::Power, Page::Tuning],
+            "(pages that load on arrival): expected Power and Tuning | received: {loading:?}"
+        );
+    }
+
+    #[test]
+    fn the_power_category_is_shown_on_the_power_page() {
+        assert_eq!(Page::for_category(Category::Power), Page::Power);
+        assert_eq!(Page::for_category(Category::Privacy), Page::Tweaks(Category::Privacy));
+        assert_eq!(Page::from_tag("power"), Some(Page::Power));
+        let power_pane = Page::ALL.iter().position(|page| *page == Page::Power);
+        assert_eq!(power_pane, Some(2), "(pane): expected Power right after Performance");
+        let shown_as_tweaks =
+            Page::ALL.into_iter().filter(|page| *page == Page::Tweaks(Category::Power)).count();
+        assert_eq!(shown_as_tweaks, 0, "(pane): expected no tweak page for the power category");
+        // Every category with a page of its own is in the pane once.
+        for category in Category::ALL {
+            let page = Page::for_category(category);
+            assert_eq!(
+                Page::ALL.into_iter().filter(|listed| *listed == page).count(),
+                1,
+                "(pane): expected one entry for {category:?}"
+            );
+        }
     }
 
     #[test]

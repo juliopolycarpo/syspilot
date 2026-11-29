@@ -9,6 +9,7 @@ use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Event, FanAvailability, FanPhase, FanStatus,
     HistoryEvent, Request, ServiceStatus, SystemInfo, UpdateState, UpdateStatus,
 };
+use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{Profile, UpdateMode};
 use syspilot_proto::sensor::{Sample, SectionReader, SensorList};
 use syspilot_proto::tuning::{TuningState, TuningStatus};
@@ -296,6 +297,7 @@ pub fn render_status(status: &ServiceStatus) -> String {
     }
     out.push_str(&fans_section(&status.fans));
     out.push_str(&tuning_section(&status.tuning));
+    out.push_str(&power_section(&status.power));
     if !status.problems.is_empty() {
         out.push_str("Problems\n");
     }
@@ -344,6 +346,40 @@ fn fans_section(fans: &FanStatus) -> String {
             let _ = write!(out, " ({problem})");
         }
         out.push('\n');
+    }
+    out
+}
+
+/// What the status says about power: the active plan, the power source,
+/// hibernation and fast startup, and whether kept settings are held back.
+fn power_section(power: &PowerStatus) -> String {
+    let on_off = |on: bool| if on { "on" } else { "off" };
+    // The service sends no plan when it couldn't read which one is active;
+    // the problem line below says why.
+    let active = match power.plan(&power.active_plan) {
+        Some(plan) => plan.name.as_str(),
+        None if power.active_plan.is_empty() => "unknown",
+        None => power.active_plan.as_str(),
+    };
+    let source = if power.on_battery { "on battery" } else { "plugged in" };
+    let mut out = "Power\n".to_owned();
+    let _ = writeln!(out, "  Plan           {active} ({source})");
+    // Windows keeps fast startup's value while hibernation is off, but it
+    // has no effect then, so it reads off, as on the Power page.
+    let _ = writeln!(
+        out,
+        "  Hibernation    {}, fast startup {}",
+        on_off(power.hibernation),
+        on_off(power.fast_startup && power.hibernation)
+    );
+    if power.held_back {
+        let _ = writeln!(
+            out,
+            "  ! Something else keeps changing the power settings, so they are no longer put back. Apply them again on the Power page, or wake or restart the PC."
+        );
+    }
+    if let Some(problem) = &power.problem {
+        let _ = writeln!(out, "  ! {problem}");
     }
     out
 }
@@ -709,6 +745,7 @@ mod tests {
     use syspilot_proto::message::{
         ActionStatus, FanChannelStatus, Feature, HistoryKind, InfoSection, SystemSummary,
     };
+    use syspilot_proto::power::{BALANCED_PLAN, PowerPlanStatus};
     use syspilot_proto::sensor::{DeviceClass, DeviceInfo, SensorInfo, SensorKind};
 
     fn parse_words(line: &str) -> Result<Invocation, String> {
@@ -840,8 +877,59 @@ mod tests {
             fans: Default::default(),
             update: UpdateStatus::default(),
             tuning: TuningStatus::default(),
+            power: PowerStatus {
+                plans: vec![PowerPlanStatus {
+                    guid: BALANCED_PLAN.into(),
+                    name: "Balanced".into(),
+                    values: vec![],
+                }],
+                active_plan: BALANCED_PLAN.into(),
+                hibernation: true,
+                ..PowerStatus::default()
+            },
             problems: vec!["Settings could not be saved to disk: disk full".into()],
         }
+    }
+
+    #[test]
+    fn status_view_names_the_active_plan_and_the_power_switches() {
+        let mut view = status();
+        let text = render_status(&view);
+        assert!(
+            text.contains("Plan           Balanced (plugged in)"),
+            "(power section): expected the plan by name | received:\n{text}"
+        );
+        assert!(text.contains("Hibernation    on, fast startup off"), "{text}");
+        view.power.on_battery = true;
+        view.power.held_back = true;
+        view.power.problem = Some("The plan was not switched on".into());
+        let text = render_status(&view);
+        assert!(text.contains("(on battery)"), "{text}");
+        assert!(text.contains("  ! Something else keeps changing the power settings"), "{text}");
+        assert!(text.contains("  ! The plan was not switched on"), "{text}");
+    }
+
+    #[test]
+    fn status_view_says_the_plan_is_unknown_when_it_could_not_be_read() {
+        let mut view = status();
+        view.power.active_plan = String::new();
+        let text = render_status(&view);
+        assert!(
+            text.contains("  Plan           unknown (plugged in)"),
+            "(active plan unread): expected \"unknown\" for the plan | received:\n{text}"
+        );
+    }
+
+    #[test]
+    fn status_view_reads_fast_startup_off_without_hibernation() {
+        let mut view = status();
+        view.power.hibernation = false;
+        view.power.fast_startup = true;
+        let text = render_status(&view);
+        assert!(
+            text.contains("Hibernation    off, fast startup off"),
+            "(hibernation off, fast startup kept on): expected fast startup off | received:\n{text}"
+        );
     }
 
     #[test]
@@ -856,6 +944,9 @@ mod tests {
              \x20 Updates        notify, has not checked yet\n\
              Features\n\
              \x20  no  Fan speeds (needs PawnIO)\n\
+             Power\n\
+             \x20 Plan           Balanced (plugged in)\n\
+             \x20 Hibernation    on, fast startup off\n\
              Problems\n\
              \x20 ! Settings could not be saved to disk: disk full\n"
         );
@@ -958,7 +1049,7 @@ mod tests {
              \x20   power-limit         -20 % (default 0 %)\n\
              \x20   core-p7-voltage     1000 mV (default 1050 mV)\n\
              \x20 gpu.amd-0000.bus-9 - setting for a device that is not there\n\
-             Problems\n";
+             Power\n";
         assert!(text.contains(expected), "{text}");
     }
 

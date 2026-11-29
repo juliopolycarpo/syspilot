@@ -12,6 +12,7 @@ One file per category, named after it:
 | File               | Category    | Holds                                              |
 | ------------------ | ----------- | -------------------------------------------------- |
 | `performance.toml` | performance | Responsiveness, latency and throughput.            |
+| `power.toml`       | power       | Power plans, processor power management and sleep. |
 | `privacy.toml`     | privacy     | Data sent to Microsoft or exposed to apps.         |
 | `security.toml`    | security    | Attack surface, exploit mitigations and audits.    |
 | `reliability.toml` | reliability | Stability, recoverability and update behavior.     |
@@ -21,7 +22,14 @@ Every entry is a `[[tweak]]` table with one or more `[[tweak.action]]` tables
 after it. Entry IDs are dot-separated lowercase words (`[a-z0-9-]`, at most 80
 characters), start with the category (`privacy.advertising-id`) and are unique
 across all files. Profiles list the IDs they enforce, so do not rename an ID
-without migrating them.
+without migrating them: add the old and new IDs to `RENAMED` in
+`crates/svc/src/catalog.rs`, which carries profiles and applied settings over
+when the service starts.
+
+The power entries are shown on the app's Power page, under the plans and
+settings Windows offers there. Those plans and settings are not catalog
+entries: they are the user's own values, set directly and kept only when the
+user asks (the profile's `power` section).
 
 ## Fields
 
@@ -32,7 +40,7 @@ without migrating them.
 | `summary`      | yes              | What the user will notice, in plain words, ending with a period. Shown at both levels.       |
 | `detail`       | Advanced entries | The mechanism: policy name, key, value, what each value means, which editions honor it.      |
 | `level`        | yes              | `simple` or `advanced`.                                                                      |
-| `category`     | yes              | `performance`, `privacy`, `security`, `reliability` or `other`. Must match the file.         |
+| `category`     | yes              | `performance`, `power`, `privacy`, `security`, `reliability` or `other`. Must match the file. |
 | `direction`    | security entries | `hardens` or `weakens`. Allowed on other categories when it is meaningful.                   |
 | `risk`         | weakening        | The danger in plain words, ending with a period.                                             |
 | `side-effects` | optional         | What else changes or stops working. Leave it out when there is nothing to say.               |

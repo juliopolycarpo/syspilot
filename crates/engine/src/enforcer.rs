@@ -387,6 +387,27 @@ impl Enforcer {
         self.applied.iter().filter(|unit| unit.revert_pending).count()
     }
 
+    /// Moves what was applied for the entry `from` to the entry `to`, for an
+    /// entry whose ID changed. Nothing on the system changes: the settings
+    /// stay applied, with their original values kept for a revert.
+    pub fn rename_entry(&mut self, from: &str, to: &str) {
+        for unit in self.applied.iter_mut().filter(|unit| unit.entry == from) {
+            unit.entry = to.to_owned();
+            self.applied_dirty = true;
+        }
+        self.flush();
+    }
+
+    /// Forgets what was applied for the entry `id` without reverting it, for
+    /// an entry whose setting something else now keeps. The setting stays as
+    /// it is; its original value is gone.
+    pub fn forget_entry(&mut self, id: &str) {
+        let before = self.applied.len();
+        self.applied.retain(|unit| unit.entry != id);
+        self.applied_dirty |= self.applied.len() != before;
+        self.flush();
+    }
+
     /// Whether `id` names a known entry.
     pub fn has_entry(&self, id: &str) -> bool {
         self.entries.iter().any(|entry| entry.id == id)
@@ -968,6 +989,48 @@ mod tests {
         let status = &fixture.enforcer.status()[0];
         assert!(!status.enabled);
         assert_eq!(status.state, ActionState::Different);
+    }
+
+    #[test]
+    fn a_renamed_entry_keeps_its_setting_and_its_original_for_a_revert() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        // Reloaded from the store, as the service does at its next start.
+        let mut enforcer = Enforcer::new(
+            fixture.fake.os(),
+            Box::new(fixture.store.clone()),
+            EnforcerConfig::default(),
+        );
+        enforcer.rename_entry("test.value", "test.renamed");
+        let renamed = vec![registry_entry("test.renamed", Scope::Machine, "Value", 1)];
+        enforcer.configure(renamed.clone(), ["test.renamed".to_owned()]);
+        assert!(!enforcer.reconcile(), "(renamed entry): expected nothing reverted or applied");
+        assert_eq!(fixture.value(), Some(dword(1)));
+
+        enforcer.configure(renamed, []);
+        enforcer.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(dword(7)),
+            "(renamed entry turned off): expected the original from before the rename"
+        );
+    }
+
+    #[test]
+    fn a_forgotten_entry_is_left_as_it_is() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.enforcer.forget_entry("test.value");
+        fixture.configure(&[]);
+        assert!(!fixture.enforcer.reconcile(), "(forgotten entry): expected no revert");
+        assert_eq!(fixture.value(), Some(dword(1)));
+        let reloaded = Enforcer::new(
+            fixture.fake.os(),
+            Box::new(fixture.store.clone()),
+            EnforcerConfig::default(),
+        );
+        assert_eq!(reloaded.pending_reverts(), 0);
+        assert!(!fixture.store.load(APPLIED_STATE_NAME).unwrap_or_default().contains("test.value"));
     }
 
     #[test]

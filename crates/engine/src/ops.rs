@@ -11,12 +11,12 @@ use syspilot_proto::action::{
     StartType,
 };
 
-use crate::os::{Hive, Os, OsError, OsErrorKind, PowerValues, RegValue, ServiceStart};
+use crate::os::{
+    Hive, Os, OsError, OsErrorKind, POWER_SCHEMES_KEY, PowerValues, RegValue, ServiceStart,
+};
 
 /// Registry key under which Windows stores service configuration.
 const SERVICES_KEY: &str = r"SYSTEM\CurrentControlSet\Services";
-/// Registry key under which Windows stores power scheme values.
-const POWER_SCHEMES_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
 
 /// Whose state an action is evaluated against.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

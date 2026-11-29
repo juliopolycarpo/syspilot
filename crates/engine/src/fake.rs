@@ -10,8 +10,8 @@ use std::time::Duration;
 use syspilot_proto::action::{CommandLine, RunAs};
 
 use crate::os::{
-    Clock, Hive, Launcher, Os, OsError, OsErrorKind, Power, PowerValues, RegValue, Registry,
-    ServiceStart, Services, Sessions,
+    Clock, Hive, Launcher, Os, OsError, OsErrorKind, Power, PowerOptions, PowerValues, RegValue,
+    Registry, ServiceStart, Services, Sessions,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -275,6 +275,222 @@ impl Power for FakePower {
     }
 }
 
+/// One plan of [`FakePowerOptions`].
+struct FakePlan {
+    guid: String,
+    name: String,
+    /// Values by (subgroup, setting).
+    values: BTreeMap<(String, String), PowerValues>,
+}
+
+#[derive(Default)]
+struct PowerOptionsState {
+    /// Plans in listing order.
+    plans: Vec<FakePlan>,
+    active: String,
+    on_battery: bool,
+    hardware: syspilot_proto::power::PowerHardware,
+    hibernation: bool,
+    fast_startup: bool,
+    /// Plans created so far, to number the next GUID.
+    created: u32,
+    /// Writes made through the trait, to prove that nothing was written.
+    writes: usize,
+}
+
+impl PowerOptionsState {
+    fn plan_mut(
+        &mut self,
+        plan: &str,
+        context: impl FnOnce() -> String,
+    ) -> Result<&mut FakePlan, OsError> {
+        self.plans
+            .iter_mut()
+            .find(|candidate| candidate.guid == plan)
+            .ok_or_else(|| OsError::new(OsErrorKind::NotFound, context(), 2))
+    }
+}
+
+/// In-memory power options: plans with their values, the active plan, the
+/// power source and the machine-wide switches.
+#[derive(Clone, Default)]
+pub struct FakePowerOptions(Arc<Mutex<PowerOptionsState>>);
+
+impl FakePowerOptions {
+    /// Adds a plan, or replaces its name, as if Windows had it.
+    pub fn add_plan(&self, guid: &str, name: &str) {
+        let mut state = lock(&self.0);
+        match state.plans.iter_mut().find(|plan| plan.guid == guid) {
+            Some(plan) => plan.name = name.to_owned(),
+            None => state.plans.push(FakePlan {
+                guid: guid.to_owned(),
+                name: name.to_owned(),
+                values: BTreeMap::new(),
+            }),
+        }
+        if state.active.is_empty() {
+            state.active = guid.to_owned();
+        }
+    }
+
+    /// Sets a value in a plan as if another program wrote it. The plan must
+    /// have been added.
+    pub fn define(&self, plan: &str, subgroup: &str, setting: &str, values: PowerValues) {
+        let mut state = lock(&self.0);
+        if let Some(found) = state.plans.iter_mut().find(|found| found.guid == plan) {
+            found.values.insert((subgroup.to_owned(), setting.to_owned()), values);
+        }
+    }
+
+    /// Activates a plan as if another program did.
+    pub fn activate_externally(&self, plan: &str) {
+        lock(&self.0).active = plan.to_owned();
+    }
+
+    /// Plugs the PC in (`false`) or runs it on battery (`true`).
+    pub fn set_on_battery(&self, on_battery: bool) {
+        lock(&self.0).on_battery = on_battery;
+    }
+
+    /// Says what the machine has.
+    pub fn set_hardware(&self, hardware: syspilot_proto::power::PowerHardware) {
+        lock(&self.0).hardware = hardware;
+    }
+
+    /// Sets hibernation and fast startup as if another program did.
+    pub fn set_switches_externally(&self, hibernation: bool, fast_startup: bool) {
+        let mut state = lock(&self.0);
+        state.hibernation = hibernation;
+        state.fast_startup = fast_startup;
+    }
+
+    /// The values of a setting in a plan.
+    pub fn value(&self, plan: &str, subgroup: &str, setting: &str) -> Option<PowerValues> {
+        let state = lock(&self.0);
+        let found = state.plans.iter().find(|found| found.guid == plan)?;
+        found.values.get(&(subgroup.to_owned(), setting.to_owned())).copied()
+    }
+
+    /// Writes made through [`PowerOptions`].
+    pub fn writes(&self) -> usize {
+        lock(&self.0).writes
+    }
+}
+
+impl PowerOptions for FakePowerOptions {
+    fn plans(&self) -> Result<Vec<crate::os::PowerPlan>, OsError> {
+        let state = lock(&self.0);
+        Ok(state
+            .plans
+            .iter()
+            .map(|plan| crate::os::PowerPlan { guid: plan.guid.clone(), name: plan.name.clone() })
+            .collect())
+    }
+
+    fn active_plan(&self) -> Result<String, OsError> {
+        Ok(lock(&self.0).active.clone())
+    }
+
+    fn set_active_plan(&self, plan: &str) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        state.plan_mut(plan, || format!("activate power plan {plan}"))?;
+        state.active = plan.to_owned();
+        state.writes += 1;
+        Ok(())
+    }
+
+    fn read_value(
+        &self,
+        plan: &str,
+        subgroup: &str,
+        setting: &str,
+    ) -> Result<Option<PowerValues>, OsError> {
+        let mut state = lock(&self.0);
+        let found = state.plan_mut(plan, || format!("read power plan {plan}"))?;
+        Ok(found.values.get(&(subgroup.to_owned(), setting.to_owned())).copied())
+    }
+
+    fn write_value(
+        &self,
+        plan: &str,
+        subgroup: &str,
+        setting: &str,
+        ac: Option<u32>,
+        dc: Option<u32>,
+    ) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        let context = || format!("write power setting {subgroup}/{setting} of {plan}");
+        let found = state.plan_mut(plan, context)?;
+        let Some(values) = found.values.get_mut(&(subgroup.to_owned(), setting.to_owned())) else {
+            return Err(OsError::new(OsErrorKind::NotFound, context(), 2));
+        };
+        values.ac = ac.unwrap_or(values.ac);
+        values.dc = dc.unwrap_or(values.dc);
+        state.writes += 1;
+        Ok(())
+    }
+
+    fn create_plan(&self, from: &str, name: &str) -> Result<String, OsError> {
+        let mut state = lock(&self.0);
+        let values = state.plan_mut(from, || format!("copy power plan {from}"))?.values.clone();
+        state.created += 1;
+        let guid = format!("00000000-0000-4000-8000-{:012x}", state.created);
+        state.plans.push(FakePlan { guid: guid.clone(), name: name.to_owned(), values });
+        state.writes += 1;
+        Ok(guid)
+    }
+
+    fn rename_plan(&self, plan: &str, name: &str) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        state.plan_mut(plan, || format!("rename power plan {plan}"))?.name = name.to_owned();
+        state.writes += 1;
+        Ok(())
+    }
+
+    fn delete_plan(&self, plan: &str) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        let context = format!("delete power plan {plan}");
+        if state.active == plan {
+            // Windows refuses to delete the active plan with access denied.
+            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
+        }
+        state.plan_mut(plan, || context.clone())?;
+        state.plans.retain(|kept| kept.guid != plan);
+        state.writes += 1;
+        Ok(())
+    }
+
+    fn on_battery(&self) -> bool {
+        lock(&self.0).on_battery
+    }
+
+    fn hardware(&self) -> syspilot_proto::power::PowerHardware {
+        lock(&self.0).hardware
+    }
+
+    fn hibernation(&self) -> Result<bool, OsError> {
+        Ok(lock(&self.0).hibernation)
+    }
+
+    fn set_hibernation(&self, on: bool) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        state.hibernation = on;
+        state.writes += 1;
+        Ok(())
+    }
+
+    fn fast_startup(&self) -> Result<bool, OsError> {
+        Ok(lock(&self.0).fast_startup)
+    }
+
+    fn set_fast_startup(&self, on: bool) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        state.fast_startup = on;
+        state.writes += 1;
+        Ok(())
+    }
+}
+
 /// One command the engine ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchedCommand {
@@ -484,6 +700,37 @@ mod tests {
         power.define("sub", "set", PowerValues { ac: 1, dc: 2 });
         power.write("SUB", "SET", Some(5), None).unwrap();
         assert_eq!(power.read("sub", "set").unwrap(), Some(PowerValues { ac: 5, dc: 2 }));
+    }
+
+    const PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+
+    #[test]
+    fn a_copied_plan_starts_with_the_values_of_its_original() {
+        let options = FakePowerOptions::default();
+        options.add_plan(PLAN, "Balanced");
+        options.define(PLAN, "sub", "set", PowerValues { ac: 600, dc: 300 });
+        let copy = options.create_plan(PLAN, "Quiet").unwrap();
+        assert_ne!(copy, PLAN);
+        options.write_value(&copy, "sub", "set", None, Some(60)).unwrap();
+        assert_eq!(options.value(&copy, "sub", "set"), Some(PowerValues { ac: 600, dc: 60 }));
+        assert_eq!(
+            options.value(PLAN, "sub", "set"),
+            Some(PowerValues { ac: 600, dc: 300 }),
+            "(original plan): expected its values untouched by the copy's write"
+        );
+        let names: Vec<String> = options.plans().unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Balanced", "Quiet"]);
+    }
+
+    #[test]
+    fn the_active_plan_cannot_be_deleted_and_a_missing_one_is_not_found() {
+        let options = FakePowerOptions::default();
+        options.add_plan(PLAN, "Balanced");
+        assert_eq!(options.delete_plan(PLAN).unwrap_err().kind, OsErrorKind::AccessDenied);
+        let missing = "00000000-0000-0000-0000-000000000001";
+        assert_eq!(options.delete_plan(missing).unwrap_err().kind, OsErrorKind::NotFound);
+        assert_eq!(options.set_active_plan(missing).unwrap_err().kind, OsErrorKind::NotFound);
+        assert_eq!(options.writes(), 0, "(failed calls): expected no write counted");
     }
 
     #[test]

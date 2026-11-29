@@ -13,6 +13,7 @@ mod host;
 mod install;
 mod logger;
 mod pipe;
+mod power;
 mod privilege;
 mod processes;
 mod runtime;
