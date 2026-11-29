@@ -14,7 +14,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_DOES_NOT_EXIST, GetLastError,
 };
 
-pub use power::WinPower;
+pub use power::{WinPower, WinPowerOptions};
 pub use process::{WinLauncher, WinSessions, process_user_sid, session_user_sid};
 pub use registry::WinRegistry;
 pub use services::WinServices;

@@ -261,6 +261,75 @@ pub trait Power {
     ) -> Result<(), OsError>;
 }
 
+/// Where Windows keeps the power plans and the active plan's GUID.
+pub const POWER_SCHEMES_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
+/// Where Windows notes whether hibernation is on.
+pub const HIBERNATION_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power";
+/// Where fast startup is turned on or off (`HiberbootEnabled`).
+pub const FAST_STARTUP_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
+/// The value under [`FAST_STARTUP_KEY`]: 1 on, 0 off.
+pub const FAST_STARTUP_VALUE: &str = "HiberbootEnabled";
+
+/// A power plan as Windows lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerPlan {
+    /// GUID in lower-case `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` form.
+    pub guid: String,
+    /// The name Windows shows.
+    pub name: String,
+}
+
+/// The machine's power options: its plans, whichever is active, and the
+/// machine-wide switches. Unlike [`Power`], which reaches the active plan
+/// only, every plan can be read and written. Plan and setting GUIDs are
+/// validated by the caller (`syspilot_proto::power`).
+pub trait PowerOptions {
+    /// Every plan, in the order Windows lists them.
+    fn plans(&self) -> Result<Vec<PowerPlan>, OsError>;
+    /// The GUID of the active plan.
+    fn active_plan(&self) -> Result<String, OsError>;
+    /// Makes `plan` the active plan.
+    fn set_active_plan(&self, plan: &str) -> Result<(), OsError>;
+    /// A setting's values in `plan`, or `Ok(None)` when the plan has no such
+    /// setting.
+    fn read_value(
+        &self,
+        plan: &str,
+        subgroup: &str,
+        setting: &str,
+    ) -> Result<Option<PowerValues>, OsError>;
+    /// Writes a setting's values in `plan`; `None` leaves that power source
+    /// alone. A change to the active plan takes effect at once.
+    fn write_value(
+        &self,
+        plan: &str,
+        subgroup: &str,
+        setting: &str,
+        ac: Option<u32>,
+        dc: Option<u32>,
+    ) -> Result<(), OsError>;
+    /// Makes a copy of `from` named `name` and returns its GUID.
+    fn create_plan(&self, from: &str, name: &str) -> Result<String, OsError>;
+    /// Renames `plan`.
+    fn rename_plan(&self, plan: &str, name: &str) -> Result<(), OsError>;
+    /// Deletes `plan`. Windows refuses the active plan.
+    fn delete_plan(&self, plan: &str) -> Result<(), OsError>;
+    /// Whether the PC runs on battery now. An unknown source reads as
+    /// plugged in.
+    fn on_battery(&self) -> bool;
+    /// What the machine has that power settings depend on.
+    fn hardware(&self) -> syspilot_proto::power::PowerHardware;
+    /// Whether hibernation is on.
+    fn hibernation(&self) -> Result<bool, OsError>;
+    /// Turns hibernation on or off, which creates or removes the
+    /// hibernation file.
+    fn set_hibernation(&self, on: bool) -> Result<(), OsError>;
+    /// Whether fast startup is on.
+    fn fast_startup(&self) -> Result<bool, OsError>;
+    /// Turns fast startup on or off.
+    fn set_fast_startup(&self, on: bool) -> Result<(), OsError>;
+}
+
 /// Runs user-defined commands.
 pub trait Launcher {
     /// Runs `command` to completion and returns its exit code. A command
