@@ -383,8 +383,9 @@ fn power_section(power: &PowerStatus) -> String {
             "  ! Something else keeps changing the power settings, so they are no longer put back. Apply them again on the Power page, or wake or restart the PC."
         );
     }
-    if let Some(problem) = &power.problem {
-        let _ = writeln!(out, "  ! {problem}");
+    // The problem holds a failure a line; each gets its own mark.
+    for line in power.problem.iter().flat_map(|problem| problem.lines()) {
+        let _ = writeln!(out, "  ! {line}");
     }
     out
 }
@@ -924,6 +925,22 @@ mod tests {
             text.contains("  Plan           unknown (plugged in)"),
             "(active plan unread): expected \"unknown\" for the plan | received:\n{text}"
         );
+    }
+
+    #[test]
+    fn status_view_marks_each_line_of_the_power_problem() {
+        let mut view = status();
+        view.power.problem =
+            Some("Hibernation could not be read: x\nFast startup could not be read: y".into());
+        let text = render_status(&view);
+        for line in
+            ["  ! Hibernation could not be read: x\n", "  ! Fast startup could not be read: y\n"]
+        {
+            assert!(
+                text.contains(line),
+                "(two-line power problem): expected {line:?} on a line of its own | received:\n{text}"
+            );
+        }
     }
 
     #[test]

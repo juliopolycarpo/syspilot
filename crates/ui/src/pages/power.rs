@@ -509,7 +509,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     if let Some(problem) = &power.problem {
         content.push(KeyedView::new(
             "problem",
-            widgets::banner(Tone::Bad, app.palette, format!("Problem: {problem}"), None),
+            widgets::banner(Tone::Bad, app.palette, power_model::problem_text(problem), None),
         ));
     }
 

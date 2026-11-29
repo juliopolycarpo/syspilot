@@ -182,6 +182,17 @@ pub const UNREAD_TEXT: &str =
 /// What the page shows in place of a switch whose position isn't known.
 pub const UNKNOWN_STATE: &str = "Unknown";
 
+/// The banner text for the service's power problem, which holds a failure
+/// a line. One failure follows "Problem:"; several go under "Problems:",
+/// so that the lines of the list start together.
+pub fn problem_text(problem: &str) -> String {
+    if problem.contains('\n') {
+        format!("Problems:\n{problem}")
+    } else {
+        format!("Problem: {problem}")
+    }
+}
+
 /// A switch of the Sleep and hibernation section, ready to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchShown {
@@ -978,6 +989,21 @@ mod tests {
             "(fast startup kept on, hibernation off): expected the switch off"
         );
         assert!(!on(Some(false), Some(true)));
+    }
+
+    #[test]
+    fn several_power_problems_go_under_a_heading_of_their_own() {
+        let one = problem_text("Hibernation could not be read: x");
+        assert_eq!(
+            one, "Problem: Hibernation could not be read: x",
+            "(one failure): expected it after \"Problem:\" | received: {one:?}"
+        );
+        let two =
+            problem_text("Hibernation could not be read: x\nFast startup could not be read: y");
+        assert_eq!(
+            two, "Problems:\nHibernation could not be read: x\nFast startup could not be read: y",
+            "(two failures): expected \"Problems:\" on a line of its own, then a failure a line | received: {two:?}"
+        );
     }
 
     #[test]

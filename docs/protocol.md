@@ -220,7 +220,7 @@ either way. The app sends it with every reload while its Tuning page is open;
 | `hardware`     | Whether it has a battery, a lid, a power button and a sleep button. The app hides settings for what is not there. |
 | `hibernation`, `fast_startup` | Whether each is on, or `None` when the service could not read it. `None` is not off: the app shows "Unknown" in place of the switch and says it could not be read, and `syspilot-svc status` prints `unknown`. `fast_startup` is Windows' own value, which it keeps while hibernation is off, so a reader treats it as off then. |
 | `held_back`    | The kept settings stopped being put back because something else keeps changing them. |
-| `problem`      | Why something could not be read or applied, in words: one sentence for each read that failed, after what the last attempt to keep the settings could not do. |
+| `problem`      | Why something could not be read or applied, in words, one line for each failure: first why the plan for the power source was not switched on, then what the last attempt to keep the settings could not put back (as `"Turn off the screen after" could not be put back in plan "Balanced": …`), then each read that failed (a plan setting last, as `The "Turn off the screen after" setting of "Balanced" could not be read: …`). A setting a plan doesn't have is no failure. The plan, hibernation and fast startup are always named; only plan settings, the kept ones that could not be put back and the ones that could not be read, are named up to three and the rest counted (`And 5 more power settings could not be read`; a single failure over three is named, not counted); a sentence that comes up twice is told once. |
 
 `ChangePower` carries one `PowerChange`, done at once:
 
