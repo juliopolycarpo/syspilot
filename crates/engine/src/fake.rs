@@ -312,6 +312,8 @@ struct PowerOptionsState {
     writes: usize,
     /// The reads that fail.
     failing: Vec<PowerRead>,
+    /// The (plan, subgroup, setting) whose [`PowerOptions::read_value`] fails.
+    failing_values: Vec<(String, String, String)>,
 }
 
 impl PowerOptionsState {
@@ -398,6 +400,24 @@ impl FakePowerOptions {
         }
     }
 
+    /// Lets `read` work again after [`Self::fail_reads`], as when Windows
+    /// answers once more.
+    pub fn stop_failing_reads(&self, read: PowerRead) {
+        lock(&self.0).failing.retain(|failing| *failing != read);
+    }
+
+    /// Makes reading one setting of one plan fail from now on, with access
+    /// denied, while the same setting of other plans and every other read
+    /// answer as before. [`PowerRead`] can't say this: it fails a whole
+    /// kind of read, and a broken plan fails one setting at a time.
+    pub fn fail_value_reads(&self, plan: &str, subgroup: &str, setting: &str) {
+        let key = (plan.to_owned(), subgroup.to_owned(), setting.to_owned());
+        let mut state = lock(&self.0);
+        if !state.failing_values.contains(&key) {
+            state.failing_values.push(key);
+        }
+    }
+
     /// The values of a setting in a plan.
     pub fn value(&self, plan: &str, subgroup: &str, setting: &str) -> Option<PowerValues> {
         let state = lock(&self.0);
@@ -443,6 +463,12 @@ impl PowerOptions for FakePowerOptions {
         setting: &str,
     ) -> Result<Option<PowerValues>, OsError> {
         let mut state = lock(&self.0);
+        let key = (plan.to_owned(), subgroup.to_owned(), setting.to_owned());
+        if state.failing_values.contains(&key) {
+            // Worded as the Windows implementation words it.
+            let context = format!("read power setting {subgroup}/{setting}");
+            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
+        }
         let found = state.plan_mut(plan, || format!("read power plan {plan}"))?;
         Ok(found.values.get(&(subgroup.to_owned(), setting.to_owned())).copied())
     }
@@ -800,6 +826,61 @@ mod tests {
         assert!(options.plans().is_err(), "(failing plans read): expected Err");
         assert!(options.active_plan().is_err(), "(failing active plan read): expected Err");
         assert!(options.fast_startup().is_err(), "(failing fast startup read): expected Err");
+    }
+
+    #[test]
+    fn a_read_stopped_failing_answers_again_and_the_others_keep_failing() {
+        let options = FakePowerOptions::default();
+        options.add_plan(PLAN, "Balanced");
+        options.fail_reads(PowerRead::ActivePlan);
+        options.fail_reads(PowerRead::Hibernation);
+        options.stop_failing_reads(PowerRead::ActivePlan);
+        let active = options.active_plan();
+        assert_eq!(
+            active.as_deref().ok(),
+            Some(PLAN),
+            "(active plan read after stop): expected Ok({PLAN}) | received: {active:?}"
+        );
+        assert!(options.hibernation().is_err(), "(hibernation, still failing): expected Err");
+    }
+
+    #[test]
+    fn a_value_read_made_to_fail_is_refused_for_that_plan_and_setting_only() {
+        const OTHER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+        let options = FakePowerOptions::default();
+        for plan in [PLAN, OTHER] {
+            options.add_plan(plan, "A plan");
+            options.define(plan, "sub", "set", PowerValues { ac: 600, dc: 300 });
+            options.define(plan, "sub", "other", PowerValues { ac: 1, dc: 2 });
+        }
+        options.fail_value_reads(PLAN, "sub", "set");
+        // Failing twice is the same as failing once.
+        options.fail_value_reads(PLAN, "sub", "set");
+
+        let error = options
+            .read_value(PLAN, "sub", "set")
+            .expect_err("(failing value read): expected Err for the plan and setting asked");
+        assert_eq!(error.kind, OsErrorKind::AccessDenied, "(failing value read): {error}");
+        assert!(
+            error.context.contains("sub/set"),
+            "(failing value read): expected the setting named | received: {:?}",
+            error.context
+        );
+        assert_eq!(
+            options.read_value(OTHER, "sub", "set").unwrap(),
+            Some(PowerValues { ac: 600, dc: 300 }),
+            "(same setting, other plan): expected it read"
+        );
+        assert_eq!(
+            options.read_value(PLAN, "sub", "other").unwrap(),
+            Some(PowerValues { ac: 1, dc: 2 }),
+            "(other setting, same plan): expected it read"
+        );
+        assert_eq!(
+            options.value(PLAN, "sub", "set"),
+            Some(PowerValues { ac: 600, dc: 300 }),
+            "(failing value read): expected the stored value untouched"
+        );
     }
 
     #[test]

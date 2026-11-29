@@ -799,13 +799,40 @@ fn power_status(scenario: Scenario) -> PowerStatus {
         hibernation: (!unreadable).then_some(true),
         fast_startup: (!unreadable).then_some(true),
         held_back: scenario == Scenario::PowerHeld,
-        // What the service says of failed reads: a sentence for each, with
-        // Windows' reason.
+        // What the service says when nothing can be read while it keeps the
+        // plan, eight settings, hibernation and fast startup: what it could
+        // not put back, then each read that failed, a line for each with
+        // Windows' reason. The plan and the two switches are always named;
+        // of the eight settings it names three and counts the other five,
+        // as the service caps them. With the plan list unread, a plan is
+        // named by its GUID.
         problem: unreadable.then(|| {
-            "The power plans could not be read: list the power plans: access denied (error 5). \
-             Hibernation could not be read: read the power capabilities: access denied (error 5). \
-             Fast startup could not be read: read the fast startup value: access denied (error 5)"
-                .to_owned()
+            [
+                format!(
+                    "The plan {BALANCED_PLAN} could not be switched on: read the active power plan: access denied (error 5)"
+                ),
+                "Hibernation could not be put back: read the power capabilities: access denied (error 5)"
+                    .to_owned(),
+                "Fast startup could not be put back: read the fast startup value: access denied (error 5)"
+                    .to_owned(),
+                format!(
+                    "\"Turn off the screen after\" could not be put back in plan {BALANCED_PLAN}: read power setting 7516b95f-f776-4464-8c53-06167f40cc99/3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e: access denied (error 5)"
+                ),
+                format!(
+                    "\"Put the PC to sleep after\" could not be put back in plan {BALANCED_PLAN}: read power setting 238c9fa8-0aad-41ed-83f4-97be242c8f20/29f6c1db-86da-48c5-9fdb-f2b67b1f44da: access denied (error 5)"
+                ),
+                format!(
+                    "\"Hibernate after\" could not be put back in plan {BALANCED_PLAN}: read power setting 238c9fa8-0aad-41ed-83f4-97be242c8f20/9d7815a6-7ee4-497e-8888-515a05f02364: access denied (error 5)"
+                ),
+                "And 5 more kept power settings could not be put back".to_owned(),
+                "The power plans could not be read: list the power plans: access denied (error 5)"
+                    .to_owned(),
+                "Hibernation could not be read: read the power capabilities: access denied (error 5)"
+                    .to_owned(),
+                "Fast startup could not be read: read the fast startup value: access denied (error 5)"
+                    .to_owned(),
+            ]
+            .join("\n")
         }),
     }
 }
@@ -1306,6 +1333,11 @@ mod tests {
         );
         let problem = power.problem.clone().unwrap_or_default();
         for named in [
+            "could not be switched on: ",
+            "Hibernation could not be put back: ",
+            "Fast startup could not be put back: ",
+            "could not be put back in plan ",
+            "And 5 more kept power settings could not be put back",
             "The power plans could not be read: ",
             "Hibernation could not be read: ",
             "Fast startup could not be read: ",
@@ -1315,6 +1347,13 @@ mod tests {
                 "(power-unreadable problem): expected the service's sentence {named:?} | received: {problem:?}"
             );
         }
+        // The service names three settings before it counts the rest.
+        let settings_named =
+            problem.lines().filter(|line| line.contains("put back in plan")).count();
+        assert_eq!(
+            settings_named, 3,
+            "(power-unreadable problem): expected 3 settings named before the count | received: {settings_named} in {problem:?}"
+        );
         assert!(
             crate::model::power::settings_plan(&power, None).is_none(),
             "(power-unreadable): expected no plan whose settings the page shows"

@@ -383,8 +383,9 @@ fn power_section(power: &PowerStatus) -> String {
             "  ! Something else keeps changing the power settings, so they are no longer put back. Apply them again on the Power page, or wake or restart the PC."
         );
     }
-    if let Some(problem) = &power.problem {
-        let _ = writeln!(out, "  ! {problem}");
+    // The problem holds a failure a line; each gets its own mark.
+    for line in power.problem.iter().flat_map(|problem| problem.lines()) {
+        let _ = writeln!(out, "  ! {line}");
     }
     out
 }
@@ -546,8 +547,14 @@ pub fn render_history(events: &[HistoryEvent]) -> String {
         // A line with no ID is about SysPilot itself; a blank column would
         // read as a missing field.
         let id = if event.id.is_empty() { "syspilot" } else { event.id.as_str() };
-        let _ =
-            writeln!(out, "{}  {kind:9}  {id}  {}", iso_timestamp(event.unix_secs), event.detail);
+        let head = format!("{}  {kind:9}  {id}  ", iso_timestamp(event.unix_secs));
+        // A detail of several lines, as a power failure is, keeps its later
+        // lines under the first, so none reads as an event of its own.
+        let mut lines = event.detail.lines();
+        let _ = writeln!(out, "{head}{}", lines.next().unwrap_or_default());
+        for line in lines {
+            let _ = writeln!(out, "{:width$}{line}", "", width = head.len());
+        }
     }
     out
 }
@@ -927,6 +934,22 @@ mod tests {
     }
 
     #[test]
+    fn status_view_marks_each_line_of_the_power_problem() {
+        let mut view = status();
+        view.power.problem =
+            Some("Hibernation could not be read: x\nFast startup could not be read: y".into());
+        let text = render_status(&view);
+        for line in
+            ["  ! Hibernation could not be read: x\n", "  ! Fast startup could not be read: y\n"]
+        {
+            assert!(
+                text.contains(line),
+                "(two-line power problem): expected {line:?} on a line of its own | received:\n{text}"
+            );
+        }
+    }
+
+    #[test]
     fn status_view_reads_fast_startup_off_without_hibernation() {
         let mut view = status();
         view.power.hibernation = Some(false);
@@ -1266,6 +1289,26 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
         assert_eq!(
             render_history(&events),
             "2026-11-23T14:39:05Z  restored   privacy.ads  was 1\n"
+        );
+    }
+
+    #[test]
+    fn a_history_detail_of_several_lines_keeps_them_under_the_first() {
+        let events = [HistoryEvent {
+            unix_secs: 1_795_444_745,
+            id: "power".into(),
+            kind: HistoryKind::Failed,
+            detail: "Hibernation could not be put back: denied\nFast startup could not be put back: denied".into(),
+        }];
+        let received = render_history(&events);
+        let head = "2026-11-23T14:39:05Z  failed     power  ";
+        let under = " ".repeat(head.len());
+        assert_eq!(
+            received,
+            format!(
+                "{head}Hibernation could not be put back: denied\n{under}Fast startup could not be put back: denied\n"
+            ),
+            "(two-line detail): expected the second line under the first | received: {received:?}"
         );
     }
 
