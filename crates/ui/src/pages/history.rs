@@ -71,6 +71,10 @@ const TIME_COLUMN: f64 = 130.0;
 /// A line of the history: `when` in a column on the left of `what`, or, in a
 /// `narrow` window, over it, where a fixed column would leave the title and
 /// the detail half the row.
+///
+/// Both are one grid with the same two children, only placed differently,
+/// as in [`widgets::beside_or_below`]: the line is updated in place when the
+/// window crosses the width, and a selection in its detail is kept.
 fn history_row(narrow: bool, when: impl Into<View>, what: impl Into<View>) -> View {
     if narrow {
         return Grid::new()
