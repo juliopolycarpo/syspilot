@@ -22,9 +22,10 @@ pub const HIBERNATION_SWITCH: &str = "power:hibernation";
 pub const FAST_STARTUP_SWITCH: &str = "power:fast-startup";
 
 /// The timeouts offered for a screen, sleep or hibernation timeout, in
-/// seconds: the steps Windows Settings offers.
+/// seconds: the steps Windows Settings offers, with "Never" (0) last as
+/// there.
 pub const TIMEOUT_STEPS: [u32; 16] =
-    [0, 60, 120, 180, 300, 600, 900, 1200, 1500, 1800, 2700, 3600, 7200, 10_800, 14_400, 18_000];
+    [60, 120, 180, 300, 600, 900, 1200, 1500, 1800, 2700, 3600, 7200, 10_800, 14_400, 18_000, 0];
 
 /// The first item of the battery plan list, which follows the plugged-in
 /// plan.
@@ -115,7 +116,10 @@ pub fn value_choices(
     };
     if !values.contains(&current) {
         values.push(current);
-        values.sort_unstable();
+        // In order, but a timeout's "Never" (0) stays last.
+        values.sort_unstable_by_key(|value| {
+            (kind == PowerSettingKind::Timeout && *value == 0, *value)
+        });
     }
     let label = |value: u32| match (kind, value) {
         (PowerSettingKind::SaverThreshold, 0) => "Never".to_owned(),
@@ -590,6 +594,14 @@ mod tests {
         let index = choice_index(&odd, 420).expect("the current value is listed");
         assert_eq!(odd[index].1, "7 minutes");
         assert_eq!((odd[index - 1].0, odd[index + 1].0), (300, 600), "(420 s): expected sorted");
+        for (name, list) in [("600 s", &usual), ("420 s", &odd)] {
+            let last = list.last().map(|(_, label)| label.as_str());
+            assert_eq!(
+                last,
+                Some("Never"),
+                "({name}): expected Never last, as in Windows Settings"
+            );
+        }
 
         let percent = value_choices(PowerSettingKind::Percent, 7, &ChoiceLimits::open(true));
         assert_eq!(percent.len(), 22, "(percent): 0 to 100 in fives plus 7");
