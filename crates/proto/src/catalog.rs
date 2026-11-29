@@ -418,6 +418,23 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
     }
 
     #[test]
+    fn the_history_id_of_a_tuned_device_is_never_a_catalog_id() {
+        // The History page shows a line with this ID under the device's
+        // name and not under a tweak's, which only holds while no tweak can
+        // have it, whatever the device is called and whatever categories
+        // the catalog gets.
+        for key in ["gpu.amd-699f.bus-3", "gpu", "tuning"] {
+            let id = crate::message::tuning_history_id(key);
+            let text = with_change("privacy.advertising-id", &id);
+            assert_eq!(
+                problem_of(&text),
+                EntryProblem::InvalidId,
+                "(catalog id {id:?}): expected it refused as an ID"
+            );
+        }
+    }
+
+    #[test]
     fn invalid_action_names_the_field() {
         let text = with_change("key = 'Software", "key = 'HKCU\\Software");
         match problem_of(&text) {

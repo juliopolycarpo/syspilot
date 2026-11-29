@@ -139,6 +139,28 @@ page reloads, at most every ten seconds.
 With no setting on and no app open, SysPilot does not look at the devices at
 all.
 
+## In the history
+
+What SysPilot does to a card on its own is a line on the History page, titled
+"Tuning of" and the card's name:
+
+- **Restored**: values set again after a restart, a wake or a sign-in, or
+  because something else changed them. The line says how many.
+- **Contested**: SysPilot stopped setting the values, because something else
+  keeps changing them or because Windows did not shut down normally after
+  they were last set (**Held back**). A held-back card is listed when the app
+  first asks about the cards: after a start like that the service looks at
+  nothing by itself.
+- **Failed**: the values could not be set; the line says why.
+
+A failure or a give-up that comes back at every wake or sign-in is told once,
+and again only after the values were set or kept in between.
+
+Saving values, turning tuning on or off and **Apply again** leave no line for
+the cards they changed: the Tuning page shows the result. Another card set
+again then still gets its line. A failure does leave one, since it comes
+after the page was answered.
+
 ## With the driver's own app
 
 AMD Software keeps its own tuning profile and sets it when you sign in and

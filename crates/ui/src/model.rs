@@ -10,12 +10,13 @@ use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Reboot, Tweak
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, FanAvailability, FanChannelStatus, FanPhase, FanStatus,
     HistoryEvent, HistoryKind, POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo, UpdateState,
-    UpdateStatus,
+    UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
-    TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState, TuningUnit,
+    CONTESTED_TEXT, HELD_TEXT, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState,
+    TuningUnit,
 };
 
 pub mod power;
@@ -784,17 +785,35 @@ pub fn history_badge(kind: HistoryKind) -> Badge {
     Badge { text, tone }
 }
 
+/// What the History page calls the tuning of a device the service status
+/// doesn't list: gone since, or not looked at yet.
+const TUNING_HISTORY_TITLE: &str = "Tuning";
+
+/// What the History page calls the tuning of the device with `key`: its name
+/// as the Tuning page shows it, after "Tuning of", since a card's name alone
+/// beside tweak titles doesn't say what acted on it.
+fn tuning_history_title(snapshot: &Snapshot, key: &str) -> String {
+    let mut devices = snapshot.status.iter().flat_map(|status| &status.tuning.devices);
+    devices.find(|device| device.key == key).map_or_else(
+        || TUNING_HISTORY_TITLE.to_owned(),
+        |device| format!("{TUNING_HISTORY_TITLE} of {}", device.name),
+    )
+}
+
 /// The name of an entry: its catalog title, its custom action title, or
 /// (for an entry that no longer exists) its ID. A history line with no ID
 /// is about SysPilot itself, such as its saved originals being unreadable.
-/// The power settings are no entry, and the lines they write to the history
-/// carry an ID of their own.
+/// The power settings and the tuning of a device are no entry, and the
+/// lines they write to the history carry an ID of their own.
 pub fn entry_title(snapshot: &Snapshot, id: &str) -> String {
     if id.is_empty() {
         return "SysPilot".to_owned();
     }
     if id == POWER_HISTORY_ID {
         return power::HISTORY_TITLE.to_owned();
+    }
+    if let Some(key) = tuning_history_device(id) {
+        return tuning_history_title(snapshot, key);
     }
     let custom = || {
         snapshot.profile.iter().flat_map(|profile| &profile.custom).find(|custom| custom.id == id)
@@ -1178,17 +1197,10 @@ pub fn tuning_note(state: &TuningState) -> Option<(String, bool)> {
             "The device has other values right now. SysPilot is setting yours.".to_owned(),
             false,
         )),
-        TuningState::Contested => Some((
-            "Something else keeps changing these values, often the graphics driver's own \
-             app. SysPilot stopped setting them."
-                .to_owned(),
-            true,
-        )),
+        // The service writes the first sentences to the history too.
+        TuningState::Contested => Some((CONTESTED_TEXT.to_owned(), true)),
         TuningState::Held => Some((
-            "Windows did not shut down normally after these values were last set, so SysPilot \
-             has not set them again. Change them, or apply them again if they were not the \
-             cause."
-                .to_owned(),
+            format!("{HELD_TEXT} Change them, or apply them again if they were not the cause."),
             true,
         )),
         TuningState::Failed { reason } => {
@@ -1557,7 +1569,7 @@ pub fn tuning_draft_after(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_proto::message::{ActionStatus, FanStatus};
+    use syspilot_proto::message::{ActionStatus, FanStatus, tuning_history_id};
     use syspilot_proto::sensor::DeviceInfo;
 
     #[test]
@@ -2133,6 +2145,43 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
+    fn the_tuning_lines_of_a_device_are_titled_with_its_name_as_the_page_shows_it() {
+        let card = tuning_card();
+        let missing = TuningDevice::missing(&TuningSetting {
+            device: "gpu.amd-0000.bus-9".into(),
+            enabled: true,
+            values: BTreeMap::new(),
+        });
+        let mut status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
+        status.tuning.devices = vec![card.clone(), missing.clone()];
+        let snapshot = Snapshot { status: Some(status), ..snapshot(vec![]) };
+        let titled = |key: &str| entry_title(&snapshot, &tuning_history_id(key));
+        assert_eq!(
+            titled(&card.key),
+            "Tuning of Radeon RX 550 Series",
+            "(title of a listed card's lines): expected the name the Tuning page shows"
+        );
+        assert_eq!(
+            titled(&missing.key),
+            format!("Tuning of {}", missing.name),
+            "(title of a card that is not in the PC): expected what the Tuning page shows, its key"
+        );
+        assert_eq!(
+            titled("gpu.amd-1111.bus-1"),
+            "Tuning",
+            "(title of a card the status doesn't list): expected the generic title"
+        );
+
+        // Before the first status, and for a standard user, no card is known.
+        let unknown = Snapshot { status: None, ..Snapshot::default() };
+        assert_eq!(
+            entry_title(&unknown, &tuning_history_id(&card.key)),
+            "Tuning",
+            "(title without a status): expected the generic title"
+        );
+    }
+
+    #[test]
     fn category_counts_ignore_checks_and_hidden_tweaks() {
         let snapshot = snapshot(vec![
             status("security.mitigations", true, ActionState::Compliant),
@@ -2387,6 +2436,18 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(
             tuning_note(&failed),
             Some(("The values could not be set. The driver refused the voltage.".to_owned(), true))
+        );
+        // The sentences the service writes to the history are the page's.
+        assert_eq!(
+            tuning_note(&TuningState::Contested),
+            Some((CONTESTED_TEXT.to_owned(), true)),
+            "(note of a contested device): expected the shared sentence"
+        );
+        let held = tuning_note(&TuningState::Held).map(|(text, _)| text).unwrap_or_default();
+        assert_eq!(
+            held,
+            format!("{HELD_TEXT} Change them, or apply them again if they were not the cause."),
+            "(note of a held device): expected the shared sentence, then what to do"
         );
         // "Apply again" is offered where SysPilot stopped by itself.
         let offers = |state| tuning_note(&state).map(|(_, again)| again);

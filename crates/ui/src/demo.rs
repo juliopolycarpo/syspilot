@@ -14,6 +14,7 @@ use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
     FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, InfoSection, POWER_HISTORY_ID,
     Request, ServiceStatus, SystemInfo, SystemSummary, UpdateState, UpdateStatus,
+    tuning_history_id,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PowerChange, PowerConfig, PowerHardware, PowerPlanStatus,
@@ -22,8 +23,8 @@ use syspilot_proto::power::{
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, DeviceInfo, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
-    TunedDevice, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState, TuningStatus,
-    TuningUnit, check_values,
+    HELD_TEXT, TunedDevice, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState,
+    TuningStatus, TuningUnit, check_values,
 };
 
 use crate::backend::{Backend, Change, Failure, Listener};
@@ -346,6 +347,10 @@ fn profile_for(states: &[EntryStatus]) -> Profile {
 const SWITCHED_TO_BATTERY_PLAN: &str =
     r#"Switched to "Quiet on battery" because the PC is on battery"#;
 
+/// The demo card's line about values set again, in the service's words. The
+/// card's setting lists two values (see [`tuning_settings`]).
+const SET_AFTER_RESTART: &str = "Set 2 values again after a restart";
+
 fn history(scenario: Scenario) -> Vec<HistoryEvent> {
     let now = unix_now();
     let event = |ago: u64, id: &str, kind, detail: &str| HistoryEvent {
@@ -411,6 +416,19 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
         // banner does.
         let held = event(20, POWER_HISTORY_ID, HistoryKind::Contested, HELD_BACK_TEXT);
         events.insert(0, held);
+    }
+    // A PC with no card to tune has no lines about one.
+    if scenario != Scenario::TuningNone {
+        let card = tuning_history_id(DEMO_CARD);
+        // The driver forgot the card's two saved values over a restart.
+        events.push(event(4200, &card, HistoryKind::Restored, SET_AFTER_RESTART));
+        if scenario == Scenario::TuningHeld {
+            // The newest line, so that the history says what the card's
+            // badge does.
+            events.push(event(10, &card, HistoryKind::Contested, HELD_TEXT));
+        }
+        // The lines of the tuning go among the others by their time.
+        events.sort_by_key(|event| std::cmp::Reverse(event.unix_secs));
     }
     events
 }
@@ -1167,6 +1185,7 @@ impl Listener for DemoListener {
 mod tests {
     use super::*;
     use crate::model::{self, ViewLevel};
+    use syspilot_proto::message::tuning_history_device;
 
     #[test]
     fn demo_covers_the_whole_built_in_catalog() {
@@ -1407,6 +1426,55 @@ mod tests {
             held.len(),
             3,
             "(held demo): expected the put-back and switch lines kept | received: {held:?}"
+        );
+    }
+
+    #[test]
+    fn the_demo_history_shows_what_the_tuning_did_under_the_cards_name() {
+        let tuning_lines = |scenario| -> Vec<(HistoryKind, String)> {
+            let snapshot = DemoBackend::new(scenario).load().unwrap();
+            let lines = snapshot.history.into_iter();
+            let lines = lines.filter(|event| tuning_history_device(&event.id) == Some(DEMO_CARD));
+            lines.map(|event| (event.kind, event.detail)).collect()
+        };
+        assert_eq!(
+            tuning_lines(Scenario::Healthy),
+            [(HistoryKind::Restored, SET_AFTER_RESTART.to_owned())],
+            "(healthy demo): expected the values set again after a restart"
+        );
+        let held = tuning_lines(Scenario::TuningHeld);
+        assert_eq!(
+            held.first(),
+            Some(&(HistoryKind::Contested, HELD_TEXT.to_owned())),
+            "(held demo): expected the hold as the newest line of the card | received: {held:?}"
+        );
+        assert_eq!(
+            held.len(),
+            2,
+            "(held demo): expected the set-again line kept | received: {held:?}"
+        );
+        assert_eq!(
+            tuning_lines(Scenario::TuningNone),
+            [],
+            "(demo of a PC with no card to tune): expected no line about one"
+        );
+
+        // Newest first, whatever lines a scenario adds.
+        for scenario in [Scenario::Healthy, Scenario::TuningHeld, Scenario::PowerHeld] {
+            let history = DemoBackend::new(scenario).load().unwrap().history;
+            let times: Vec<u64> = history.iter().map(|event| event.unix_secs).collect();
+            assert!(
+                times.windows(2).all(|pair| pair[0] >= pair[1]),
+                "(history of {scenario:?}): expected newest first | received: {times:?}"
+            );
+        }
+
+        // The card is titled with the name the Tuning page shows.
+        let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
+        let title = model::entry_title(&snapshot, &tuning_history_id(DEMO_CARD));
+        assert_eq!(
+            title, "Tuning of Example Graphics 4070",
+            "(title of the card's lines): expected \"Tuning of\" and the card's name | received: {title:?}"
         );
     }
 

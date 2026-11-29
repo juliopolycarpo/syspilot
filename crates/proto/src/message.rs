@@ -324,14 +324,35 @@ pub enum HistoryKind {
 /// `custom.something` a custom action), this one has none.
 pub const POWER_HISTORY_ID: &str = "power";
 
+/// What the [`HistoryEvent::id`] of a line about the tuning of one device
+/// starts with; the device's key follows (see [`tuning_history_id`]). A
+/// colon cannot be in a catalog ID, which has only lowercase letters,
+/// digits, hyphens and dots, nor in a custom action ID, which starts with
+/// `custom.`. A dot would not do: `tuning.something` is a valid catalog ID
+/// the day a category is called `tuning`.
+pub const TUNING_HISTORY_PREFIX: &str = "tuning:";
+
+/// The [`HistoryEvent::id`] of a line about what the tuning of the device
+/// with `device_key` did on its own.
+pub fn tuning_history_id(device_key: &str) -> String {
+    format!("{TUNING_HISTORY_PREFIX}{device_key}")
+}
+
+/// The key of the device a history line is about, when `id` is
+/// [`tuning_history_id`] of it.
+pub fn tuning_history_device(id: &str) -> Option<&str> {
+    id.strip_prefix(TUNING_HISTORY_PREFIX)
+}
+
 /// One line of enforcement history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEvent {
     /// When, seconds since the Unix epoch.
     pub unix_secs: u64,
-    /// Tweak or custom action ID, or [`POWER_HISTORY_ID`] for a line the
-    /// power settings wrote. A line may also name an entry that is gone
-    /// since, or none (empty) when it is about the service's own state.
+    /// Tweak or custom action ID, [`POWER_HISTORY_ID`] for a line the power
+    /// settings wrote, or [`tuning_history_id`] of a device for a line its
+    /// tuning wrote. A line may also name an entry that is gone since, or
+    /// none (empty) when it is about the service's own state.
     pub id: String,
     /// What happened.
     pub kind: HistoryKind,
@@ -762,6 +783,27 @@ mod tests {
             (UpdateMode::Notify, UpdateState::Idle),
             "(update status): expected a fresh install to look and tell, nothing more"
         );
+    }
+
+    #[test]
+    fn a_tuned_devices_history_id_gives_back_its_key_and_no_other_id_does() {
+        for key in ["gpu.amd-699f.bus-3", "gpu", "a-b.c-1"] {
+            let id = tuning_history_id(key);
+            assert_eq!(
+                tuning_history_device(&id),
+                Some(key),
+                "(history id {id:?}): expected the device key {key:?} back"
+            );
+        }
+        // Tweaks, custom actions, the power settings and a `tuning.` ID
+        // (a catalog entry, were there a category of that name) are no device's.
+        for id in [POWER_HISTORY_ID, "privacy.advertising-id", "custom.mine", "tuning.gpu", ""] {
+            assert_eq!(
+                tuning_history_device(id),
+                None,
+                "(history id {id:?}): expected no tuned device | received: one"
+            );
+        }
     }
 
     #[test]
