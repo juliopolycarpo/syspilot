@@ -295,6 +295,12 @@ pub fn plan_use(
     }
 }
 
+/// Whether a name was typed, so that Add or Save can be pressed. A blank
+/// box needs no sentence: the disabled button says enough.
+pub fn name_entered(name: &str) -> bool {
+    !name.trim().is_empty()
+}
+
 /// The sentence for a plan name Windows would not take, or `None`.
 pub fn name_problem(name: &str) -> Option<&'static str> {
     validate_plan_name(name)
@@ -653,6 +659,14 @@ mod tests {
         let empty = PowerStatus::default();
         form.name = "Quiet".into();
         assert!(form.add_change(&empty).unwrap_err().contains("no plan to copy"));
+    }
+
+    #[test]
+    fn a_blank_name_leaves_add_and_save_disabled() {
+        for blank in ["", "   "] {
+            assert!(!name_entered(blank), "(name {blank:?}): expected the button disabled");
+        }
+        assert!(name_entered(" Quiet "));
     }
 
     #[test]

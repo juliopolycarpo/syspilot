@@ -137,7 +137,7 @@ fn plan_card(
             StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .is_enabled(enabled)
+                    .is_enabled(enabled && power_model::name_entered(name))
                     .on_click(context.message(input(PowerInput::SaveRename)))
                     .content("Save"),
                 Button::new()
@@ -216,7 +216,7 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
     ));
     let add = Button::new()
         .style(ButtonStyle::Accent)
-        .is_enabled(enabled)
+        .is_enabled(enabled && power_model::name_entered(&app.power_form.name))
         .vertical_alignment(VerticalAlignment::Bottom)
         .on_click(context.message(input(PowerInput::Add)))
         .content("Add");
