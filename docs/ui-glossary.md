@@ -36,6 +36,9 @@ does; the exact values are detail for the Advanced level.
 | State (of a device) | One of the steps a graphics processor or its memory moves through as it gets busier, each with a clock and a voltage. Numbered as the driver numbers them. | P-state, level, DPM state |
 | Power plan | A named set of power settings, such as Balanced. Windows uses one at a time; SysPilot can choose one for plugged in and one for on battery. Each setting has a value for each. | Power scheme, power profile, power mode |
 | Plugged in, on battery | The two power sources a plan has a value for. | AC, DC, mains |
+| Hibernation | Saving what is open to the disk and turning the PC off. One switch for the PC, in no plan; the plan's "Hibernate after" says when. | Hibernate mode, deep sleep |
+| Fast startup | Windows keeping part of itself on the disk at shutdown, to start faster. Needs hibernation. | Fast boot, hybrid boot |
+| Energy saver | The Windows feature that dims the screen and limits background activity; a plan says from which charge it turns on. Windows' own current name. | Battery saver, power saving mode |
 | Read-only board | A board whose fan speeds are shown while SysPilot does not control them: its catalog entry is not validated, it is not in the catalog, or PawnIO is missing. The page says which. | Locked, unsupported |
 
 ## States
