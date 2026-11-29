@@ -141,6 +141,7 @@ fn load_catalog() -> Catalog {
 fn category_name(category: Category) -> &'static str {
     match category {
         Category::Performance => "performance",
+        Category::Power => "power",
         Category::Privacy => "privacy",
         Category::Security => "security",
         Category::Reliability => "reliability",
@@ -360,8 +361,13 @@ fn simple_covers_performance_and_advanced_covers_the_rest() {
         count(Level::Simple, Category::Performance) > 0,
         "(catalog): expected simple performance entries | received: 0"
     );
-    for category in [Category::Privacy, Category::Security, Category::Reliability, Category::Other]
-    {
+    for category in [
+        Category::Power,
+        Category::Privacy,
+        Category::Security,
+        Category::Reliability,
+        Category::Other,
+    ] {
         assert!(
             count(Level::Advanced, category) > 0,
             "(catalog): expected advanced {} entries | received: 0",

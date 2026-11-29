@@ -9,11 +9,26 @@ use syspilot_proto::catalog::{Catalog, CatalogError};
 /// The catalog files, in the order their categories are shown.
 const SOURCES: &[&str] = &[
     include_str!("../../../catalog/tweaks/performance.toml"),
+    include_str!("../../../catalog/tweaks/power.toml"),
     include_str!("../../../catalog/tweaks/privacy.toml"),
     include_str!("../../../catalog/tweaks/security.toml"),
     include_str!("../../../catalog/tweaks/reliability.toml"),
     include_str!("../../../catalog/tweaks/other.toml"),
 ];
+
+/// Entries whose ID changed, as (old, new). A profile that enables an old ID
+/// is carried over to the new one, and what was applied stays applied.
+pub const RENAMED: &[(&str, &str)] = &[
+    ("performance.disk-idle-timeout-ac", "power.disk-idle-timeout-ac"),
+    ("performance.core-parking-ac", "power.core-parking-ac"),
+    ("performance.power-throttling", "power.power-throttling"),
+    ("performance.processor-minimum-state-ac", "power.processor-minimum-state-ac"),
+];
+
+/// The retired entry that turned fast startup off. The Power page's fast
+/// startup switch replaced it: a profile that enabled it keeps fast startup
+/// off through the power settings instead.
+pub const RETIRED_FAST_STARTUP_OFF: &str = "reliability.fast-startup";
 
 /// Parses the embedded catalog.
 pub fn builtin() -> Result<Catalog, CatalogError> {
@@ -29,6 +44,16 @@ mod tests {
     fn embedded_catalog_is_valid_and_not_empty() {
         let catalog = builtin().unwrap();
         assert!(catalog.tweaks.len() >= 50, "received: {} tweaks", catalog.tweaks.len());
+    }
+
+    #[test]
+    fn renamed_and_retired_ids_name_entries_that_are_gone_or_there() {
+        let catalog = builtin().unwrap();
+        for (old, new) in RENAMED {
+            assert!(catalog.get(old).is_none(), "(renamed {old}): expected the old id gone");
+            assert!(catalog.get(new).is_some(), "(renamed {old}): expected {new} in the catalog");
+        }
+        assert!(catalog.get(RETIRED_FAST_STARTUP_OFF).is_none());
     }
 
     /// A catalog file that is added to the directory but not to `SOURCES`

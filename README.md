@@ -140,9 +140,9 @@ elevated terminal:
 
 ```console
 > syspilot-svc list
-performance.disk-idle-timeout-ac  off                Keep the hard disk on while plugged in
-privacy.advertising-id            off (already set)  Turn off the advertising ID
-security.audit-secure-boot        ok                 Check that Secure Boot is on
+power.disk-idle-timeout-ac  off                Keep the hard disk on while plugged in
+privacy.advertising-id      off (already set)  Turn off the advertising ID
+security.audit-secure-boot  ok                 Check that Secure Boot is on
 ...
 
 > syspilot-svc show privacy.advertising-id

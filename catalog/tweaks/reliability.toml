@@ -2,19 +2,6 @@
 # Rules for every entry are in docs/tweak-catalog.md.
 
 [[tweak]]
-id = "reliability.fast-startup"
-title = "Turn off fast startup"
-summary = "Shut down fully shuts Windows down, so the next start loads everything fresh."
-detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled (REG_DWORD) to 0 (0 = disabled, 1 = enabled). Microsoft documents this value as the way to disable fast startup.'''
-level = "advanced"
-category = "reliability"
-side-effects = "Starting the PC after Shut down takes longer."
-source = "https://learn.microsoft.com/windows/configuration/unified-write-filter/hibernate-once-resume-many-horm"
-
-[[tweak.action]]
-registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Session Manager\Power', name = "HiberbootEnabled", data = { dword = 0 } }
-
-[[tweak]]
 id = "reliability.crash-dump-automatic"
 title = "Write an automatic memory dump on a crash"
 summary = "After a system crash, Windows saves an automatic memory dump that you can use to find the cause."

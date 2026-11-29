@@ -27,6 +27,8 @@ pub enum Level {
 pub enum Category {
     /// Responsiveness, latency and throughput.
     Performance,
+    /// Power plans, processor power management and sleep.
+    Power,
     /// Data sent to Microsoft or exposed to apps.
     Privacy,
     /// Attack surface and exploit mitigations.
@@ -39,8 +41,14 @@ pub enum Category {
 
 impl Category {
     /// Every category, in display order.
-    pub const ALL: [Self; 5] =
-        [Self::Performance, Self::Privacy, Self::Security, Self::Reliability, Self::Other];
+    pub const ALL: [Self; 6] = [
+        Self::Performance,
+        Self::Power,
+        Self::Privacy,
+        Self::Security,
+        Self::Reliability,
+        Self::Other,
+    ];
 }
 
 /// Effect of an entry on security or reliability.

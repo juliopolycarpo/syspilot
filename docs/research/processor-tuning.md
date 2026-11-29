@@ -122,11 +122,11 @@ processor device would offer only power plan settings, and no undervolt.
 ## Living with the tweaks
 
 The engine already owns this ground. A catalog entry can carry a `power`
-action, and two entries in `performance.toml` write processor settings of
+action, and two entries in `power.toml` write processor settings of
 the active plan on AC power:
 
-- `performance.core-parking-ac`: minimum cores at 100 %;
-- `performance.processor-minimum-state-ac`: minimum state at 100 %.
+- `power.core-parking-ac`: minimum cores at 100 %;
+- `power.processor-minimum-state-ac`: minimum state at 100 %.
 
 The engine watches the power schemes subtree for drift (decision 4) and puts
 those values back. [The catalog](../tweak-catalog.md#ownership) gives every
