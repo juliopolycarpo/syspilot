@@ -69,7 +69,10 @@ fn plan_choice(
     let Some(config) = config else {
         return vec![KeyedView::new(
             "plan",
-            setting(
+            // A plan's name has no limit: beside the text, a long one would
+            // squeeze the title to a few letters a line.
+            setting_with_wide_control(
+                app.narrow(),
                 "Power plan",
                 "In use now. Administrators can choose which plan Windows uses.",
                 widgets::strong(active),
