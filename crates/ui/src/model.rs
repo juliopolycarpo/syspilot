@@ -789,13 +789,15 @@ pub fn history_badge(kind: HistoryKind) -> Badge {
 /// doesn't list: gone since, or not looked at yet.
 const TUNING_HISTORY_TITLE: &str = "Tuning";
 
-/// What the History page calls the tuning of the device with `key`: its name,
-/// as the Tuning page shows it.
+/// What the History page calls the tuning of the device with `key`: its name
+/// as the Tuning page shows it, after "Tuning of", since a card's name alone
+/// beside tweak titles doesn't say what acted on it.
 fn tuning_history_title(snapshot: &Snapshot, key: &str) -> String {
     let mut devices = snapshot.status.iter().flat_map(|status| &status.tuning.devices);
-    devices
-        .find(|device| device.key == key)
-        .map_or_else(|| TUNING_HISTORY_TITLE.to_owned(), |device| device.name.clone())
+    devices.find(|device| device.key == key).map_or_else(
+        || TUNING_HISTORY_TITLE.to_owned(),
+        |device| format!("{TUNING_HISTORY_TITLE} of {}", device.name),
+    )
 }
 
 /// The name of an entry: its catalog title, its custom action title, or
@@ -2156,12 +2158,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let titled = |key: &str| entry_title(&snapshot, &tuning_history_id(key));
         assert_eq!(
             titled(&card.key),
-            "Radeon RX 550 Series",
+            "Tuning of Radeon RX 550 Series",
             "(title of a listed card's lines): expected the name the Tuning page shows"
         );
         assert_eq!(
             titled(&missing.key),
-            missing.name,
+            format!("Tuning of {}", missing.name),
             "(title of a card that is not in the PC): expected what the Tuning page shows, its key"
         );
         assert_eq!(

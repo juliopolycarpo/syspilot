@@ -142,7 +142,7 @@ all.
 ## In the history
 
 What SysPilot does to a card on its own is a line on the History page, titled
-with the card's name:
+"Tuning of" and the card's name:
 
 - **Restored**: values set again after a restart, a wake or a sign-in, or
   because something else changed them. The line says how many.

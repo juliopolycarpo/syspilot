@@ -1472,7 +1472,10 @@ mod tests {
         // The card is titled with the name the Tuning page shows.
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
         let title = model::entry_title(&snapshot, &tuning_history_id(DEMO_CARD));
-        assert_eq!(title, "Example Graphics 4070", "(title of the card's lines)");
+        assert_eq!(
+            title, "Tuning of Example Graphics 4070",
+            "(title of the card's lines): expected \"Tuning of\" and the card's name | received: {title:?}"
+        );
     }
 
     #[test]
