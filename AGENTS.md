@@ -38,6 +38,8 @@ cargo build --workspace
   `SysPilot-Test.msi` instance (elevated, needs a release build).
 - Build output is in `target\x86_64-pc-windows-msvc\{debug,release}`: `.cargo/config.toml` sets
   the target and the static CRT. Do not set `RUSTFLAGS`; it replaces those flags.
+- Search with `rg` (ripgrep), not `grep`: it is faster and skips `target/` and the rest of
+  `.gitignore`.
 - Crates under `crates/` are named `syspilot-<dir>` (the app's package is `syspilot-ui`, its
   binary `syspilot`); `xtask` is named `xtask` and excluded from `default-members`.
 
