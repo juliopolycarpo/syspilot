@@ -534,8 +534,9 @@ pub fn keep_detail(config: Option<&PowerConfig>) -> &'static str {
     }
 }
 
-/// What the page says when SysPilot stopped putting the settings back.
-pub const HELD_BACK_TEXT: &str = "Something kept changing the power settings, so SysPilot stopped putting them back until the PC restarts or wakes up.";
+/// What the page says when SysPilot stopped putting the settings back. The
+/// service writes the same words to the history.
+pub use syspilot_proto::power::HELD_BACK_TEXT;
 
 /// What the History page calls what the power settings do on their own.
 pub const HISTORY_TITLE: &str = "Power settings";

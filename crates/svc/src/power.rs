@@ -30,8 +30,8 @@ use syspilot_engine::os::{
 };
 use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
 use syspilot_proto::power::{
-    POWER_SETTINGS, PlanValue, PowerChange, PowerConfig, PowerPlanStatus, PowerSettingSpec,
-    PowerSettingValue, PowerStatus, power_setting,
+    HELD_BACK_TEXT, POWER_SETTINGS, PlanValue, PowerChange, PowerConfig, PowerPlanStatus,
+    PowerSettingSpec, PowerSettingValue, PowerStatus, power_setting,
 };
 
 /// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
@@ -54,9 +54,6 @@ pub enum PowerTrigger {
     /// The user asked to apply the settings again.
     ApplyAgain,
 }
-
-/// Why the settings are held back, as the Power page says it too.
-const HELD_BACK_DETAIL: &str = "Something kept changing the power settings, so SysPilot stopped putting them back until the PC restarts or wakes up.";
 
 /// One line for the History page: something the keeper did on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,7 +391,7 @@ impl PowerKeeper {
                 self.held_back = self.restores.len() >= CONTEST_THRESHOLD;
                 if self.held_back {
                     // Not through `problem`, so that it is told once, here.
-                    let detail = HELD_BACK_DETAIL.to_owned();
+                    let detail = HELD_BACK_TEXT.to_owned();
                     self.events.push(PowerEvent { kind: HistoryKind::Contested, detail });
                 }
                 true
@@ -1356,7 +1353,7 @@ mod tests {
             let lines = told(&mut keeper);
             let last = second + 1 == CONTEST_THRESHOLD as u64;
             let expected = if last {
-                vec![put_back.clone(), line(HistoryKind::Contested, HELD_BACK_DETAIL)]
+                vec![put_back.clone(), line(HistoryKind::Contested, HELD_BACK_TEXT)]
             } else {
                 vec![put_back.clone()]
             };
