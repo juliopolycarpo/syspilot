@@ -315,7 +315,11 @@ and turning the setting off puts the defaults back. A separate executable,
 `syspilot-tune.exe`, does the reading and the writing; the service starts it
 for one job and decides when ([tuning.md](tuning.md)). This narrows decision
 12: SysPilot still writes no register of its own accord, and fan curves stay
-behind their feature (decision 18).
+behind their feature (decision 18). What the service does to a device on its
+own, setting values again after a restart, a wake or a sign-in, giving up or
+holding back, and a failure, is a line in the history under the ID
+`tuning:<device key>`, which no entry can have. What the user saves or asks for
+again is not: the Tuning page shows it.
 
 **Why.** Decision 12 is about writes nobody validated: a wrong byte to a Super
 I/O chip can stop a fan. A driver interface is the opposite case. The vendor

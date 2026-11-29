@@ -17,7 +17,7 @@ use syspilot_hw::Hub;
 use syspilot_proto::Instance;
 use syspilot_proto::message::{
     DriverState, ErrorCode, Event as ClientEvent, FanAvailability, Request, Response, ServiceError,
-    ServiceStatus,
+    ServiceStatus, tuning_history_id,
 };
 use syspilot_proto::profile::FanCurve;
 use syspilot_proto::sensor::{SectionWriter, SensorList};
@@ -377,12 +377,29 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     }
 
     /// Lets `step` act on the tuning and tells subscribers when what they
-    /// are shown about it has changed.
+    /// are shown about it has changed, or the history has a new line about
+    /// what it did.
     fn tuning_step(&mut self, step: impl FnOnce(&mut Tuning)) {
         let before = self.tuning.status();
         step(&mut self.tuning);
         if self.tuning.status() != before {
             self.broadcast(ClientEvent::StatusChanged, false);
+        }
+        self.write_tuning_history();
+    }
+
+    /// Has what the tuning did on its own written to the history, under the
+    /// ID of each device, and tells subscribers when that added a line. The
+    /// tuning doesn't reach the enforcer, which owns the history.
+    fn write_tuning_history(&mut self) {
+        let events = self.tuning.take_events();
+        let told = !events.is_empty();
+        for event in events {
+            let id = tuning_history_id(&event.device);
+            self.core.enforcer().note(&id, event.kind, event.detail);
+        }
+        if told {
+            self.broadcast(ClientEvent::StatesChanged, false);
         }
     }
 
@@ -1167,6 +1184,67 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             current, -20,
             "(power-limit within 2 s of asking again): expected -20 | received: {current}"
         );
+    }
+
+    /// The history as id, kind and detail, newest first.
+    fn history_lines(client: &mut Client) -> Vec<(String, HistoryKind, String)> {
+        let history = client.history(10).unwrap();
+        history.into_iter().map(|event| (event.id, event.kind, event.detail)).collect()
+    }
+
+    #[test]
+    fn values_the_driver_lost_in_sleep_reach_the_history_and_subscribers_are_told() {
+        let host = RunningHost::start();
+        let mut client = host.client();
+        client.status().unwrap();
+        client.command(&Request::SetTuning(vec![power_limit(-20)])).unwrap();
+        let state = settled(
+            || client.status().unwrap().tuning.devices[0].state.clone(),
+            |state| *state == TuningState::Applied,
+        );
+        assert_eq!(state, TuningState::Applied, "(tuning state within 2 s): expected Applied");
+        let saved = history_lines(&mut client);
+        assert_eq!(saved, [], "(values saved by the user): expected no line");
+
+        // The driver forgets its values while the PC sleeps.
+        host.tuner.state().backend.devices[0].controls[0].current = 0;
+        let mut events = host.subscribe(false);
+        host.queue.push(Event::Resume);
+        let lines = settled(|| history_lines(&mut client), |lines| !lines.is_empty());
+        assert_eq!(
+            lines,
+            [(
+                tuning_history_id(CARD),
+                HistoryKind::Restored,
+                "Set 1 value again after the PC woke up".to_owned()
+            )],
+            "(values lost in sleep): expected one line under the card's ID within 2 s"
+        );
+        // The history is told about apart from the status: it is what the
+        // History page reads again.
+        wait_for(&mut events, ClientEvent::StatesChanged);
+    }
+
+    #[test]
+    fn a_failed_apply_reaches_the_history_even_when_the_user_asked_for_it() {
+        let host = RunningHost::start();
+        let mut client = host.client();
+        client.status().unwrap();
+        let reason = "(driver): expected ADL_OK (0) | received: -1";
+        host.tuner.state().backend.failing.insert(CARD.into(), reason.into());
+        let mut events = host.subscribe(false);
+        client.command(&Request::SetTuning(vec![power_limit(-20)])).unwrap();
+        let lines = settled(|| history_lines(&mut client), |lines| !lines.is_empty());
+        assert_eq!(
+            lines,
+            [(
+                tuning_history_id(CARD),
+                HistoryKind::Failed,
+                format!("The values could not be set: {reason}")
+            )],
+            "(apply refused by the driver): expected one failure under the card's ID within 2 s"
+        );
+        wait_for(&mut events, ClientEvent::StatesChanged);
     }
 
     #[test]

@@ -21,6 +21,15 @@
 //! A service that finds the mark at start holds every setting back until the
 //! user changes it or asks for it again.
 //!
+//! What the tuning does on its own is told to the user as [`TuningEvent`]s:
+//! values set again after a start, a wake or a sign-in, or because something
+//! else changed them; a device given up on or held back; a failure. The
+//! tuning only queues them: the host takes them with
+//! [`Tuning::take_events`] and has the enforcer, which owns the history,
+//! write them. What the user asked for, by saving settings or applying them
+//! again, queues none, except a failure: the page shows the result, and the
+//! failure arrives after the request is answered.
+//!
 //! [`Tuning`] is the state machine, free of processes and files so that it
 //! runs against `FakeTuner` and `FakeApplyMark` in tests. [`ProcessTuner`]
 //! and [`FileApplyMark`] are the real things.
@@ -34,9 +43,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use syspilot_proto::frame::{read_frame, write_frame};
+use syspilot_proto::message::HistoryKind;
 use syspilot_proto::tuning::{
-    TUNER_EXECUTABLE, TuneJob, TuneReport, TunedDevice, TuningDevice, TuningSetting, TuningState,
-    TuningStatus, check_values,
+    CONTESTED_TEXT, HELD_TEXT, TUNER_EXECUTABLE, TuneJob, TuneReport, TunedDevice, TuningControl,
+    TuningDevice, TuningSetting, TuningState, TuningStatus, check_values,
 };
 
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
@@ -239,6 +249,15 @@ fn differs(device: &TunedDevice, setting: &TuningSetting) -> bool {
             .any(|control| control.current != control.value_in(&setting.values))
 }
 
+/// How many controls of `device` hold something else than `setting` asks
+/// for: the values an apply has to set. A control the setting lists and the
+/// device lacks is not counted: there is no value to set, and the apply
+/// fails on it.
+fn differing_values(device: &TunedDevice, setting: &TuningSetting) -> usize {
+    let differing = |control: &&TuningControl| control.current != control.value_in(&setting.values);
+    device.controls.iter().filter(differing).count()
+}
+
 /// Why `settings` cannot be taken, judged against the devices in `report`:
 /// a value outside its range or for a control the device lacks. Devices the
 /// report does not list are not judged.
@@ -250,12 +269,63 @@ fn refusal(report: &TuneReport, settings: &[TuningSetting]) -> Option<String> {
     })
 }
 
+/// What began a round of looks, which is how the history words the values
+/// its first apply sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// The user saved settings or asked for them again. The page shows what
+    /// that did, so the history has nothing to add.
+    User,
+    /// The service started.
+    Start,
+    /// The machine woke up.
+    Wake,
+    /// A user signed in.
+    Logon,
+}
+
+impl Cause {
+    /// What the history says the values were set after, or `None` for a
+    /// round the user began.
+    fn after(self) -> Option<&'static str> {
+        match self {
+            Self::User => None,
+            Self::Start => Some("a restart"),
+            Self::Wake => Some("the PC woke up"),
+            Self::Logon => Some("someone signed in"),
+        }
+    }
+}
+
+/// One line for the History page: something the tuning of a device did on
+/// its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TuningEvent {
+    /// The device it is about, by key.
+    pub device: String,
+    /// What kind of line it is, which picks its badge.
+    pub kind: HistoryKind,
+    /// What happened, in plain words.
+    pub detail: String,
+}
+
+impl TuningEvent {
+    fn about(device: &str, kind: HistoryKind, detail: impl Into<String>) -> Self {
+        Self { device: device.to_owned(), kind, detail: detail.into() }
+    }
+}
+
 /// A job under way and the round it started in.
 #[derive(Default)]
 struct Running {
     job: TuneJob,
     /// [`Tuning::round`] when the job started.
     round: u64,
+    /// What the history says of a device once the apply to it has worked, by
+    /// device key. Decided with the job, from what the look found: the round
+    /// may have another cause by the time the job ends. A device that is not
+    /// listed is not told, because the user asked for that apply.
+    told: BTreeMap<String, String>,
 }
 
 /// When and whether tuning settings are applied.
@@ -293,6 +363,17 @@ pub struct Tuning {
     /// Devices whose last apply did not work, with the reason. They are not
     /// tried again until the next trigger.
     failed: BTreeMap<String, String>,
+    /// What began the round now running.
+    cause: Cause,
+    /// Devices found holding their values since the last trigger. One that
+    /// differs later was changed by something else, whatever began the round.
+    kept: BTreeSet<String>,
+    /// Devices a start's hold was told for. Every look of a round finds the
+    /// same device held, and the history says so once.
+    held_told: BTreeSet<String>,
+    /// What the tuning did on its own since [`Tuning::take_events`], oldest
+    /// first.
+    events: Vec<TuningEvent>,
 }
 
 impl Tuning {
@@ -320,6 +401,10 @@ impl Tuning {
             applied_at: None,
             managed: BTreeSet::new(),
             failed: BTreeMap::new(),
+            cause: Cause::Start,
+            kept: BTreeSet::new(),
+            held_told: BTreeSet::new(),
+            events: Vec::new(),
         };
         if !tuning.anything_in_effect() {
             // A mark with no setting left to hold back means nothing.
@@ -327,9 +412,15 @@ impl Tuning {
         } else if tuning.mark.is_set() {
             tuning.held = true;
         } else {
-            tuning.trigger(now);
+            tuning.trigger(now, Cause::Start);
         }
         tuning
+    }
+
+    /// The lines for the History page that the tuning queued since the last
+    /// call, oldest first. The caller writes them where the history lives.
+    pub fn take_events(&mut self) -> Vec<TuningEvent> {
+        std::mem::take(&mut self.events)
     }
 
     fn anything_in_effect(&self) -> bool {
@@ -351,11 +442,13 @@ impl Tuning {
     }
 
     /// Starts a new round: the devices are looked at now and twice more.
-    fn trigger(&mut self, now: Instant) {
+    fn trigger(&mut self, now: Instant, cause: Cause) {
         self.round += 1;
+        self.cause = cause;
         self.applies.clear();
         self.contested.clear();
         self.failed.clear();
+        self.kept.clear();
         for delay in LOOKS_AFTER_TRIGGER {
             self.look_at(now + delay);
         }
@@ -363,9 +456,9 @@ impl Tuning {
 
     /// A trigger from outside: only worth a round when something is, or
     /// was, in effect and is not held back.
-    fn trigger_if_wanted(&mut self, now: Instant) {
+    fn trigger_if_wanted(&mut self, now: Instant, cause: Cause) {
         if !self.held && (self.anything_in_effect() || !self.managed.is_empty()) {
-            self.trigger(now);
+            self.trigger(now, cause);
         }
     }
 
@@ -381,7 +474,7 @@ impl Tuning {
         self.settings = settings;
         self.release_hold();
         if self.anything_in_effect() || !self.managed.is_empty() {
-            self.trigger(now);
+            self.trigger(now, Cause::User);
         } else if self.looked() {
             // Nothing to apply, but what clients are shown changed.
             self.look_at(now);
@@ -400,17 +493,17 @@ impl Tuning {
     /// "Apply again": a new round, also for what was held back or contested.
     pub fn apply_again(&mut self, now: Instant) {
         self.release_hold();
-        self.trigger(now);
+        self.trigger(now, Cause::User);
     }
 
     /// The machine woke up: drivers may have put their defaults back.
     pub fn resumed(&mut self, now: Instant) {
-        self.trigger_if_wanted(now);
+        self.trigger_if_wanted(now, Cause::Wake);
     }
 
     /// A user logged on: a vendor tool may be about to write its values.
     pub fn logged_on(&mut self, now: Instant) {
-        self.trigger_if_wanted(now);
+        self.trigger_if_wanted(now, Cause::Logon);
     }
 
     /// The service stops in an orderly way: whatever was applied, the machine
@@ -448,10 +541,12 @@ impl Tuning {
         }
     }
 
-    fn start(&mut self, job: TuneJob) {
+    /// Starts `job`; `told` is what the history says of a device once the
+    /// apply to it has worked (see [`Running::told`]).
+    fn start(&mut self, job: TuneJob, told: BTreeMap<String, String>) {
         // Stamped as the job goes out: an apply decided by a look that ended
         // after a trigger belongs to the round that trigger began.
-        self.running = Some(Running { job: job.clone(), round: self.round });
+        self.running = Some(Running { job: job.clone(), round: self.round, told });
         self.tuner.start(job);
     }
 
@@ -461,7 +556,7 @@ impl Tuning {
             return;
         }
         self.looks.retain(|due| *due > now);
-        self.start(TuneJob::default());
+        self.start(TuneJob::default(), BTreeMap::new());
     }
 
     /// How long until [`Tuning::run_due`] has something to do. While a job
@@ -473,7 +568,7 @@ impl Tuning {
 
     /// A job ended.
     pub fn finished(&mut self, outcome: Outcome, now: Instant) {
-        let Running { job, round } = self.running.take().unwrap_or_default();
+        let Running { job, round, told } = self.running.take().unwrap_or_default();
         // A job from before the latest trigger still says what it did to the
         // devices, but its failure is not held against the round after it.
         let current = round == self.round;
@@ -490,6 +585,7 @@ impl Tuning {
                 for setting in &job.apply {
                     if current {
                         self.failed.insert(setting.device.clone(), reason.clone());
+                        self.tell_failure(&setting.device, &reason);
                     }
                     // Values may have been written: turning the setting off
                     // must still put the defaults back.
@@ -511,15 +607,31 @@ impl Tuning {
         if job.is_look() {
             self.after_look(&report);
         } else {
-            self.after_change(&job, &report, current, now);
+            self.after_change(&job, &report, current, told, now);
         }
         self.report = Some((report, now));
     }
 
+    /// Queues the line for an apply to `device` that did not work. It is
+    /// told when the user asked for the apply too: the failure comes after
+    /// their request was answered, and the page may not be open to show it.
+    fn tell_failure(&mut self, device: &str, reason: &str) {
+        let detail = format!("The values could not be set: {reason}");
+        self.events.push(TuningEvent::about(device, HistoryKind::Failed, detail));
+    }
+
     /// Records what an apply or a reset did and has the result looked at.
     /// `current` is whether the job began in the round that is now running;
-    /// only then is a device's problem held against it.
-    fn after_change(&mut self, job: &TuneJob, report: &TuneReport, current: bool, now: Instant) {
+    /// only then is a device's problem held against it. `told` is
+    /// [`Running::told`] of the job.
+    fn after_change(
+        &mut self,
+        job: &TuneJob,
+        report: &TuneReport,
+        current: bool,
+        mut told: BTreeMap<String, String>,
+        now: Instant,
+    ) {
         // A device's own problem, or else the report's: an interface that
         // could not list its devices skipped every change to them, so what
         // the job was to do there did not happen. Only one interface exists
@@ -540,10 +652,19 @@ impl Tuning {
             // power values are written one after another, so some may be on
             // the card. Turning the setting off must still reset it.
             self.managed.insert(setting.device.clone());
-            if let Some(problem) = problem_of(&setting.device)
-                && current
-            {
-                self.failed.insert(setting.device.clone(), problem);
+            match problem_of(&setting.device) {
+                Some(problem) => {
+                    if current {
+                        self.tell_failure(&setting.device, &problem);
+                        self.failed.insert(setting.device.clone(), problem);
+                    }
+                }
+                None => {
+                    if let Some(detail) = told.remove(&setting.device) {
+                        let kind = HistoryKind::Restored;
+                        self.events.push(TuningEvent::about(&setting.device, kind, detail));
+                    }
+                }
             }
         }
         if !job.apply.is_empty() {
@@ -575,27 +696,39 @@ impl Tuning {
         let mut apply: Vec<TuningSetting> = Vec::new();
         let mut holding: Vec<String> = Vec::new();
         let mut given_up: Vec<String> = Vec::new();
+        let mut told: BTreeMap<String, String> = BTreeMap::new();
         for setting in self.settings.iter().filter(|setting| setting.enabled) {
             let Some(device) = present(&setting.device) else { continue };
             let key = &setting.device;
             if !differs(device, setting) {
                 holding.push(key.clone());
             } else if self.held {
-                // Nothing is written while a start's hold stands.
+                // Nothing is written while a start's hold stands. That is
+                // news once: every look of the round finds the same.
+                if self.held_told.insert(key.clone()) {
+                    self.events.push(TuningEvent::about(key, HistoryKind::Contested, HELD_TEXT));
+                }
             } else if self.failed.contains_key(key) || self.contested.contains(key) {
                 // Not tried again until the next trigger.
             } else if self.applies.get(key).is_some_and(|&count| count >= MAX_APPLIES) {
                 given_up.push(key.clone());
             } else {
                 apply.push(setting.clone());
+                told.extend(self.told_apply(device, setting).map(|detail| (key.clone(), detail)));
             }
         }
+        // Remembered for this round, so that values lost later are told as
+        // another tool's doing, not as the round's cause.
+        self.kept.extend(holding.iter().cloned());
         // A device found holding its setting is ours too, also when this
         // service did not write the values: an earlier run of it did, before
         // a restart of the service the driver did not notice. That holds
         // under a hold as well, so that turning the setting off later still
         // resets the device.
         self.managed.extend(holding);
+        for key in &given_up {
+            self.events.push(TuningEvent::about(key, HistoryKind::Contested, CONTESTED_TEXT));
+        }
         self.contested.extend(given_up);
         if apply.is_empty() && reset.is_empty() {
             return;
@@ -608,7 +741,21 @@ impl Tuning {
             // mark is what the next start finds.
             self.mark.set();
         }
-        self.start(TuneJob { apply, reset });
+        self.start(TuneJob { apply, reset }, told);
+    }
+
+    /// What the history says once the apply of `setting` to `device` has
+    /// worked, or `None` when it is no news: the first apply of a round the
+    /// user began is what they asked for.
+    fn told_apply(&self, device: &TunedDevice, setting: &TuningSetting) -> Option<String> {
+        let key = &setting.device;
+        // Set earlier in the round, or found holding its values: whatever
+        // began the round, something else changed them since.
+        let changed = self.applies.contains_key(key) || self.kept.contains(key);
+        let after = if changed { "something else changed them" } else { self.cause.after()? };
+        let count = differing_values(device, setting);
+        let noun = if count == 1 { "value" } else { "values" };
+        (count > 0).then(|| format!("Set {count} {noun} again after {after}"))
     }
 
     /// Where one device stands.
@@ -919,6 +1066,11 @@ mod tests {
                     panic!("(fake device): expected a control {key} | received: {keys:?}")
                 }
             }
+        }
+
+        /// What the tuning queued for the History page since the last call.
+        fn told(&mut self) -> Vec<TuningEvent> {
+            self.tuning.take_events()
         }
 
         fn kinds_of_jobs(&self) -> Vec<&'static str> {
@@ -1843,6 +1995,321 @@ mod tests {
         fixture.tuning.resumed(fixture.now);
         fixture.pass(0);
         assert_eq!(fixture.current("power-limit"), -20);
+    }
+
+    /// A line about [`CARD`], as the tuning queues it.
+    fn line(kind: HistoryKind, detail: &str) -> TuningEvent {
+        TuningEvent::about(CARD, kind, detail)
+    }
+
+    #[test]
+    fn values_set_again_after_a_restart_are_told_with_how_many_and_only_once() {
+        let mut one = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        one.pass(0);
+        assert_eq!(
+            one.told(),
+            [line(HistoryKind::Restored, "Set 1 value again after a restart")],
+            "(service start, one value at its default): expected one line saying so"
+        );
+        assert_eq!(one.told(), [], "(second take): expected the lines handed over once");
+
+        let mut two =
+            Fixture::new(vec![setting(&[("power-limit", -20), ("core-p7-voltage", 800)])]);
+        two.pass(0);
+        assert_eq!(
+            two.told(),
+            [line(HistoryKind::Restored, "Set 2 values again after a restart")],
+            "(service start, two values at their defaults): expected one line with the count"
+        );
+        // The rest of the round finds the values in place.
+        two.pass(45);
+        two.pass(180);
+        assert_eq!(two.told(), [], "(later looks of the round): expected nothing to tell");
+    }
+
+    #[test]
+    fn a_service_start_that_finds_the_values_in_place_tells_nothing() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        // The driver kept what an earlier run set.
+        fixture.overwrite("power-limit", -20);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(values already in place): expected no line");
+    }
+
+    #[test]
+    fn values_set_after_a_wake_or_a_sign_in_say_which() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        fixture.pass(200);
+        fixture.told();
+
+        // The driver comes back from sleep with its defaults.
+        fixture.overwrite("power-limit", 0);
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Restored, "Set 1 value again after the PC woke up")],
+            "(values lost in sleep): expected the wake named"
+        );
+
+        fixture.pass(200);
+        fixture.overwrite("power-limit", 5);
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Restored, "Set 1 value again after someone signed in")],
+            "(values changed at sign-in): expected the sign-in named"
+        );
+    }
+
+    #[test]
+    fn what_the_user_saves_or_asks_for_again_is_not_told() {
+        let mut fixture = Fixture::new(Vec::new());
+        fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)])], fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.told(), [], "(values saved by the user): expected no line");
+
+        fixture.pass(200);
+        fixture.overwrite("power-limit", 5);
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.told(), [], "(apply again by the user): expected no line");
+
+        let off = TuningSetting { enabled: false, ..setting(&[("power-limit", -20)]) };
+        fixture.tuning.set_settings(vec![off], fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.current("power-limit"), 0);
+        assert_eq!(fixture.told(), [], "(setting turned off by the user): expected no line");
+    }
+
+    #[test]
+    fn values_another_tool_keeps_changing_are_told_each_time_and_the_give_up_once() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        fixture.overwrite("power-limit", 5);
+        fixture.pass(45);
+        fixture.overwrite("power-limit", 5);
+        fixture.pass(60);
+        fixture.overwrite("power-limit", 5);
+        fixture.pass(60);
+        let changed = "Set 1 value again after something else changed them";
+        assert_eq!(
+            fixture.told(),
+            [
+                line(HistoryKind::Restored, "Set 1 value again after a restart"),
+                line(HistoryKind::Restored, changed),
+                line(HistoryKind::Restored, changed),
+                line(HistoryKind::Contested, CONTESTED_TEXT),
+            ],
+            "(three applies, then a fourth change): expected the three sets and the give-up"
+        );
+
+        fixture.pass(3600);
+        assert_eq!(fixture.told(), [], "(a contested device): expected the give-up told once");
+
+        // Asking again is the user's: it starts over and says nothing of it.
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.told(), [], "(apply again after a give-up): expected no line");
+    }
+
+    #[test]
+    fn a_device_that_held_its_values_and_lost_them_later_was_changed_by_something_else() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.overwrite("power-limit", -20);
+        fixture.pass(0);
+        fixture.overwrite("power-limit", 5);
+        fixture.pass(45);
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Restored, "Set 1 value again after something else changed them")],
+            "(values lost after a look found them in place): expected it not blamed on the start"
+        );
+    }
+
+    #[test]
+    fn an_apply_is_worded_by_the_round_it_was_decided_in() {
+        let mut fixture = fixture_with_an_apply_under_way(vec![setting(&[("power-limit", -20)])]);
+        // The user asks again while the apply of the start runs: the apply
+        // is still the start's, and it did set the values.
+        fixture.tuning.apply_again(fixture.now);
+        end_running_job(&mut fixture);
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Restored, "Set 1 value again after a restart")],
+            "(apply of the start that ends after the user asked again)"
+        );
+    }
+
+    #[test]
+    fn a_start_that_holds_the_values_back_says_so_once_for_each_device() {
+        let mut fixture = Fixture::with_mark(
+            vec![setting(&[("core-p7-voltage", 800)])],
+            FakeApplyMark::left_behind(),
+        );
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Contested, HELD_TEXT)],
+            "(first look of a held start): expected the hold told"
+        );
+
+        // A client's later look finds the same hold.
+        fixture.now += REFRESH_AFTER + Duration::from_secs(1);
+        fixture.tuning.refresh_if_stale(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(later look of the same hold): expected nothing new");
+
+        // Lifting the hold is the user's: it sets the values and says nothing.
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.current("core-p7-voltage"), 800);
+        assert_eq!(fixture.told(), [], "(apply again after a hold): expected no line");
+    }
+
+    #[test]
+    fn a_held_device_that_has_its_values_anyway_is_not_told_as_held() {
+        let mut fixture = Fixture::with_mark(
+            vec![setting(&[("core-p7-voltage", 800)])],
+            FakeApplyMark::left_behind(),
+        );
+        fixture.overwrite("core-p7-voltage", 800);
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(held start, values in place): expected no line");
+    }
+
+    #[test]
+    fn a_failed_apply_is_told_with_the_reason_once_whoever_asked_for_it() {
+        let reason = "(driver): expected ADL_OK (0) | received: -1";
+        let mut fixture = Fixture::new(Vec::new());
+        fixture.tuner.state().backend.failing.insert(CARD.into(), reason.into());
+        fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)])], fixture.now);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Failed, &format!("The values could not be set: {reason}"))],
+            "(apply the user asked for, refused by the driver): expected only the failure"
+        );
+
+        // Not tried again before the next trigger, so not told again.
+        fixture.pass(45);
+        fixture.pass(180);
+        assert_eq!(fixture.told(), [], "(later looks of the round): expected nothing new");
+    }
+
+    #[test]
+    fn a_value_the_device_refuses_is_told_as_a_failure_with_the_devices_words() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", 90)])]);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [line(
+                HistoryKind::Failed,
+                "The values could not be set: (tuning.values.power-limit): expected -75..=75 | received: 90"
+            )],
+            "(value outside the range): expected a failure and no put-back line"
+        );
+    }
+
+    #[test]
+    fn a_tuner_that_fails_during_an_apply_is_told_for_the_round_it_belongs_to() {
+        let mut fixture = fixture_with_an_apply_under_way(vec![setting(&[("power-limit", -20)])]);
+        fixture.tuning.finished(Err("(tuner): hung".into()), fixture.now);
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Failed, "The values could not be set: (tuner): hung")],
+            "(tuner ended during the start's apply): expected the failure of the device"
+        );
+
+        // From before a trigger it is not held against the round after it.
+        let mut earlier = fixture_with_an_apply_under_way(vec![setting(&[("power-limit", -20)])]);
+        earlier.tuning.apply_again(earlier.now);
+        earlier.tuning.finished(Err("(tuner): hung".into()), earlier.now);
+        assert_eq!(earlier.told(), [], "(failure from before a trigger): expected no line");
+    }
+
+    #[test]
+    fn a_tuner_that_fails_during_a_look_tells_nothing_about_a_device() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.tuner.state().failure = Some("The tuner could not be started: not found".into());
+        fixture.pass(0);
+        assert_ne!(fixture.tuning.status().problem, None, "the look is meant to have failed");
+        assert_eq!(
+            fixture.told(),
+            [],
+            "(look that failed): expected no line, the status carries that problem"
+        );
+    }
+
+    #[test]
+    fn each_device_is_told_under_its_own_key() {
+        const OTHER: &str = "gpu.amd-67df.bus-4";
+        let mut fixture = Fixture::new(Vec::new());
+        fixture.tuner.state().backend.devices.push(TunedDevice { key: OTHER.into(), ..card() });
+        let other = TuningSetting {
+            device: OTHER.into(),
+            ..setting(&[("power-limit", 10), ("core-p7-voltage", 900)])
+        };
+        fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)]), other], fixture.now);
+        fixture.pass(0);
+        fixture.told();
+
+        // Both cards come back from sleep with their defaults.
+        for device in &mut fixture.tuner.state().backend.devices {
+            for control in &mut device.controls {
+                control.current = control.default;
+            }
+        }
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [
+                TuningEvent::about(
+                    CARD,
+                    HistoryKind::Restored,
+                    "Set 1 value again after the PC woke up"
+                ),
+                TuningEvent::about(
+                    OTHER,
+                    HistoryKind::Restored,
+                    "Set 2 values again after the PC woke up"
+                ),
+            ],
+            "(two cards after a wake): expected a line for each, under its own key"
+        );
+    }
+
+    #[test]
+    fn values_to_set_are_the_controls_that_differ() {
+        let device = card();
+        assert_eq!(differing_values(&device, &setting(&[])), 0, "(all at their defaults)");
+        assert_eq!(differing_values(&device, &setting(&[("power-limit", -20)])), 1);
+        assert_eq!(
+            differing_values(&device, &setting(&[("power-limit", -20), ("core-p7-voltage", 800)])),
+            2
+        );
+        // Listing the value a control holds is no difference.
+        assert_eq!(differing_values(&device, &setting(&[("power-limit", 0)])), 0);
+        let mut moved = card();
+        moved.controls[1].current = 900;
+        assert_eq!(
+            differing_values(&moved, &setting(&[])),
+            1,
+            "(a control away from its default that the setting does not list)"
+        );
+        assert_eq!(
+            differing_values(&device, &setting(&[("fan-max-speed", 3000)])),
+            0,
+            "(a listed control the device lacks): expected none counted"
+        );
     }
 
     #[test]
