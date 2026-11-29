@@ -324,7 +324,7 @@ fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<A
     let hibernation = app.power_switch(power_model::HIBERNATION_SWITCH, power.hibernation);
     let fast_startup = app.power_switch(power_model::FAST_STARTUP_SWITCH, power.fast_startup);
     let fast_startup_detail = if hibernation {
-        "Windows starts faster after a shut down by keeping part of itself on the disk. Turn it off if a device or a second operating system misbehaves after a shut down."
+        "Windows starts faster after a shutdown by keeping part of itself on the disk. Turn it off if a device or a second operating system misbehaves after a shutdown."
     } else {
         "Windows needs hibernation for fast startup. Turn hibernation on first."
     };
