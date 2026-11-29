@@ -260,13 +260,16 @@ impl Action {
                 format!("Service {} start type = {}", action.service, action.start)
             }
             Self::Power(action) => {
-                let index = |value: Option<u32>| value.map_or("-".to_owned(), |v| v.to_string());
+                // A source the action leaves alone says so, rather than "-".
+                let index = |source: &str, value: Option<u32>| {
+                    value.map_or(format!("{source} unchanged"), |v| format!("{source} = {v}"))
+                };
                 format!(
-                    "Power setting {}/{} AC = {}, DC = {}",
+                    "Power setting {}/{} {}, {}",
                     action.subgroup,
                     action.setting,
-                    index(action.ac),
-                    index(action.dc)
+                    index("AC", action.ac),
+                    index("DC", action.dc)
                 )
             }
             Self::Command(action) => {
@@ -667,6 +670,21 @@ mod tests {
     fn describe_shows_the_exact_target() {
         let action = registry(r"SOFTWARE\Policies\X", RegData::Dword(0));
         assert_eq!(action.describe(), r"HKLM\SOFTWARE\Policies\X\Value = dword:0");
+    }
+
+    #[test]
+    fn a_power_action_says_which_source_it_leaves_alone() {
+        let action = Action::Power(PowerAction {
+            subgroup: "sub".into(),
+            setting: "set".into(),
+            ac: Some(100),
+            dc: None,
+        });
+        let received = action.describe();
+        assert_eq!(
+            received, "Power setting sub/set AC = 100, DC unchanged",
+            "(ac only): expected the untouched source named | received: {received:?}"
+        );
     }
 
     #[test]
