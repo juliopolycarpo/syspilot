@@ -10,7 +10,7 @@ use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Reboot, Tweak
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, FanAvailability, FanChannelStatus, FanPhase, FanStatus,
     HistoryEvent, HistoryKind, POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo, UpdateState,
-    UpdateStatus,
+    UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -785,17 +785,33 @@ pub fn history_badge(kind: HistoryKind) -> Badge {
     Badge { text, tone }
 }
 
+/// What the History page calls the tuning of a device the service status
+/// doesn't list: gone since, or not looked at yet.
+const TUNING_HISTORY_TITLE: &str = "Tuning";
+
+/// What the History page calls the tuning of the device with `key`: its name,
+/// as the Tuning page shows it.
+fn tuning_history_title(snapshot: &Snapshot, key: &str) -> String {
+    let mut devices = snapshot.status.iter().flat_map(|status| &status.tuning.devices);
+    devices
+        .find(|device| device.key == key)
+        .map_or_else(|| TUNING_HISTORY_TITLE.to_owned(), |device| device.name.clone())
+}
+
 /// The name of an entry: its catalog title, its custom action title, or
 /// (for an entry that no longer exists) its ID. A history line with no ID
 /// is about SysPilot itself, such as its saved originals being unreadable.
-/// The power settings are no entry, and the lines they write to the history
-/// carry an ID of their own.
+/// The power settings and the tuning of a device are no entry, and the
+/// lines they write to the history carry an ID of their own.
 pub fn entry_title(snapshot: &Snapshot, id: &str) -> String {
     if id.is_empty() {
         return "SysPilot".to_owned();
     }
     if id == POWER_HISTORY_ID {
         return power::HISTORY_TITLE.to_owned();
+    }
+    if let Some(key) = tuning_history_device(id) {
+        return tuning_history_title(snapshot, key);
     }
     let custom = || {
         snapshot.profile.iter().flat_map(|profile| &profile.custom).find(|custom| custom.id == id)
@@ -1551,7 +1567,7 @@ pub fn tuning_draft_after(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_proto::message::{ActionStatus, FanStatus};
+    use syspilot_proto::message::{ActionStatus, FanStatus, tuning_history_id};
     use syspilot_proto::sensor::DeviceInfo;
 
     #[test]
@@ -2123,6 +2139,43 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             entry_title(&snapshot, "gone.tweak"),
             "gone.tweak",
             "(an ID that is no entry and not reserved): expected the ID itself"
+        );
+    }
+
+    #[test]
+    fn the_tuning_lines_of_a_device_are_titled_with_its_name_as_the_page_shows_it() {
+        let card = tuning_card();
+        let missing = TuningDevice::missing(&TuningSetting {
+            device: "gpu.amd-0000.bus-9".into(),
+            enabled: true,
+            values: BTreeMap::new(),
+        });
+        let mut status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
+        status.tuning.devices = vec![card.clone(), missing.clone()];
+        let snapshot = Snapshot { status: Some(status), ..snapshot(vec![]) };
+        let titled = |key: &str| entry_title(&snapshot, &tuning_history_id(key));
+        assert_eq!(
+            titled(&card.key),
+            "Radeon RX 550 Series",
+            "(title of a listed card's lines): expected the name the Tuning page shows"
+        );
+        assert_eq!(
+            titled(&missing.key),
+            missing.name,
+            "(title of a card that is not in the PC): expected what the Tuning page shows, its key"
+        );
+        assert_eq!(
+            titled("gpu.amd-1111.bus-1"),
+            "Tuning",
+            "(title of a card the status doesn't list): expected the generic title"
+        );
+
+        // Before the first status, and for a standard user, no card is known.
+        let unknown = Snapshot { status: None, ..Snapshot::default() };
+        assert_eq!(
+            entry_title(&unknown, &tuning_history_id(&card.key)),
+            "Tuning",
+            "(title without a status): expected the generic title"
         );
     }
 
