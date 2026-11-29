@@ -175,13 +175,20 @@ fn plan_card(
             ));
         }
         let (rename, remove) = (plan.guid.clone(), plan.guid.clone());
-        let buttons =
-            StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
+        let mut actions: Vec<KeyedView> = Vec::new();
+        // As with the add form: without administrator rights the buttons
+        // could only be greyed out, and the banner at the top says why.
+        if app.snapshot.elevated {
+            actions.push(KeyedView::new(
+                "rename",
                 Button::new()
                     .is_enabled(enabled)
                     .automation_name(format!("Rename {}", plan.name))
                     .on_click(context.callback(move |()| input(PowerInput::Rename(rename.clone()))))
                     .content("Rename"),
+            ));
+            actions.push(KeyedView::new(
+                "remove",
                 Button::new()
                     .is_enabled(enabled)
                     .automation_name(format!("Remove {}", plan.name))
@@ -190,6 +197,11 @@ fn plan_card(
                     )
                     .content("Remove"),
             ));
+        }
+        let buttons = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(GAP_SMALL)
+            .keyed_children(actions);
         // Centred, so that a plan with only its name lines up with the buttons.
         let text = StackPanel::new()
             .spacing(GAP_TIGHT)
