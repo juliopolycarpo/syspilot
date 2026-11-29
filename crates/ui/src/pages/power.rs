@@ -231,7 +231,8 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
     )
 }
 
-/// A value list of one setting, with its power source above it.
+/// A value list of one setting, with its power source above it when the PC
+/// has more than one.
 fn value_list(
     app: &App,
     row: &PowerRow,
@@ -241,20 +242,23 @@ fn value_list(
 ) -> View {
     let choices = power_model::value_choices(row.spec.kind, current);
     let selected = power_model::choice_index(&choices, current);
-    let source = if battery { "On battery" } else { "Plugged in" };
+    let source = power_model::source_label(row, battery);
     let setting = row.spec.key;
-    StackPanel::new().spacing(GAP_TIGHT).children((
-        widgets::caption(source),
-        ComboBox::new()
-            .items_source(choices.into_iter().map(|(_, label)| label))
-            .selected_index(selected)
-            .is_enabled(app.can_change())
-            .automation_name(format!("{} {}", row.spec.title, source.to_lowercase()))
-            .width(VALUE_WIDTH)
-            .on_selection_changed(
-                context.callback(move |index| input(PowerInput::Value { setting, battery, index })),
-            ),
-    ))
+    let name = match source {
+        Some(source) => format!("{} {}", row.spec.title, source.to_lowercase()),
+        None => row.spec.title.to_owned(),
+    };
+    let list = ComboBox::new()
+        .items_source(choices.into_iter().map(|(_, label)| label))
+        .selected_index(selected)
+        .is_enabled(app.can_change())
+        .automation_name(name)
+        .width(VALUE_WIDTH)
+        .on_selection_changed(
+            context.callback(move |index| input(PowerInput::Value { setting, battery, index })),
+        );
+    let Some(source) = source else { return list.into() };
+    StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(source), list))
 }
 
 /// One setting of the shown plan: its title, and a list per power source.

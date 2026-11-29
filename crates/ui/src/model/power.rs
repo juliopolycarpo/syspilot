@@ -190,6 +190,12 @@ pub struct PowerRow {
     pub battery: Option<u32>,
 }
 
+/// The power source named above one of `row`'s lists, or `None` on a PC
+/// without a battery: with one source, naming it only adds noise.
+pub fn source_label(row: &PowerRow, battery: bool) -> Option<&'static str> {
+    row.battery.is_some().then_some(if battery { "On battery" } else { "Plugged in" })
+}
+
 /// The rows of one section for `plan`: the settings this machine has a use
 /// for and the plan has a value for.
 pub fn setting_rows(
@@ -481,6 +487,17 @@ mod tests {
         assert_eq!(pick_plan(&power, shown, Some(2)), Some(POWER_SAVER.to_owned()));
         assert_eq!(pick_plan(&power, shown, Some(9)), None, "(past the end): expected no choice");
         assert_eq!(settings_index(&power, Some(HIGH)), Some(1));
+    }
+
+    #[test]
+    fn a_power_source_is_named_only_where_there_are_two() {
+        let labels = |power: &PowerStatus| {
+            let rows = setting_rows(power, &power.plans[0], PowerSection::ScreenAndSleep);
+            let row = rows.into_iter().next().expect("(screen and sleep): expected a row");
+            (source_label(&row, false), source_label(&row, true))
+        };
+        assert_eq!(labels(&laptop()), (Some("Plugged in"), Some("On battery")));
+        assert_eq!(labels(&desktop()), (None, None), "(no battery): expected no source named");
     }
 
     #[test]
