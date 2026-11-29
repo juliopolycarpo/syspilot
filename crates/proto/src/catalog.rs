@@ -405,6 +405,19 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
     }
 
     #[test]
+    fn the_history_id_of_the_power_settings_is_never_a_catalog_id() {
+        // The History page shows a line with this ID as the power settings'
+        // and not as a tweak's, which only holds while no tweak can have it.
+        let text = with_change("privacy.advertising-id", crate::message::POWER_HISTORY_ID);
+        assert_eq!(
+            problem_of(&text),
+            EntryProblem::InvalidId,
+            "(catalog id {:?}): expected it refused as an ID",
+            crate::message::POWER_HISTORY_ID
+        );
+    }
+
+    #[test]
     fn invalid_action_names_the_field() {
         let text = with_change("key = 'Software", "key = 'HKCU\\Software");
         match problem_of(&text) {

@@ -336,10 +336,14 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     }
 
     /// Lets the power settings react and tells subscribers when the status
-    /// they show changed.
+    /// they show changed, or the history has a new line about what they did.
     fn power_trigger(&mut self, trigger: PowerTrigger) {
-        if self.core.power_trigger(trigger, Instant::now()) {
+        let effects = self.core.power_trigger(trigger, Instant::now());
+        if effects.power {
             self.broadcast(ClientEvent::StatusChanged, false);
+        }
+        if effects.states {
+            self.broadcast(ClientEvent::StatesChanged, false);
         }
     }
 
@@ -688,6 +692,7 @@ mod tests {
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
+    use syspilot_proto::message::{HistoryKind, POWER_HISTORY_ID};
     use syspilot_proto::message::{UpdateState, UpdateStatus};
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange};
     use syspilot_proto::profile::UpdateMode;
@@ -1447,5 +1452,38 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         );
         let names: Vec<String> = status.power.plans.into_iter().map(|plan| plan.name).collect();
         assert_eq!(names, ["Balanced", "Power saver"]);
+    }
+
+    #[test]
+    fn a_plan_switched_with_the_power_source_reaches_the_history_and_subscribers_are_told() {
+        let host = RunningHost::start();
+        let mut client = host.client();
+        let plans = PowerChange::Plans {
+            plugged_in: Some(BALANCED_PLAN.into()),
+            battery: Some(SAVER_PLAN.into()),
+        };
+        client.command(&Request::ChangePower(plans)).unwrap();
+        assert_eq!(client.history(10).unwrap(), [], "(choosing plans by hand): expected no line");
+        let mut events = host.subscribe(false);
+
+        host.power.set_on_battery(true);
+        host.queue.push(Event::PowerSourceChanged);
+        // The history is told about apart from the status: it is what the
+        // History page reads again.
+        wait_for(&mut events, ClientEvent::StatesChanged);
+        let history = client.history(10).unwrap();
+        let lines: Vec<(&str, HistoryKind, &str)> = history
+            .iter()
+            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [(
+                POWER_HISTORY_ID,
+                HistoryKind::Applied,
+                r#"Switched to "Power saver" because the PC is on battery"#
+            )],
+            "(unplugged): expected the switch in the history"
+        );
     }
 }

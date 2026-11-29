@@ -9,7 +9,8 @@ use std::fmt::Write as _;
 use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, FanAvailability, FanChannelStatus, FanPhase, FanStatus,
-    HistoryEvent, HistoryKind, Request, ServiceStatus, SystemInfo, UpdateState, UpdateStatus,
+    HistoryEvent, HistoryKind, POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo, UpdateState,
+    UpdateStatus,
 };
 use syspilot_proto::profile::{CurvePoint, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -786,9 +787,14 @@ pub fn history_badge(kind: HistoryKind) -> Badge {
 /// The name of an entry: its catalog title, its custom action title, or
 /// (for an entry that no longer exists) its ID. A history line with no ID
 /// is about SysPilot itself, such as its saved originals being unreadable.
+/// The power settings are no entry, and the lines they write to the history
+/// carry an ID of their own.
 pub fn entry_title(snapshot: &Snapshot, id: &str) -> String {
     if id.is_empty() {
         return "SysPilot".to_owned();
+    }
+    if id == POWER_HISTORY_ID {
+        return power::HISTORY_TITLE.to_owned();
     }
     let custom = || {
         snapshot.profile.iter().flat_map(|profile| &profile.custom).find(|custom| custom.id == id)
@@ -2109,6 +2115,21 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn a_history_line_without_an_id_is_titled_syspilot() {
         let received = entry_title(&snapshot(vec![]), "");
         assert_eq!(received, "SysPilot", "(empty ID): expected SysPilot | received: {received:?}");
+    }
+
+    #[test]
+    fn the_power_settings_lines_are_titled_for_the_settings_and_an_unknown_id_shows_as_it_is() {
+        let snapshot = snapshot(vec![]);
+        assert_eq!(
+            entry_title(&snapshot, POWER_HISTORY_ID),
+            "Power settings",
+            "(title of the power settings' history lines)"
+        );
+        assert_eq!(
+            entry_title(&snapshot, "gone.tweak"),
+            "gone.tweak",
+            "(an ID that is no entry and not reserved): expected the ID itself"
+        );
     }
 
     #[test]

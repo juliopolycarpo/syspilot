@@ -20,6 +20,9 @@ pub const BALANCED_PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 pub const PLAN_NAME_MAX: usize = 64;
 /// Most plans the profile may name values for.
 pub const MAX_PLAN_VALUES: usize = 256;
+/// What the Power page and the history say when SysPilot stopped putting
+/// the settings back because something kept changing them ([`PowerStatus::held_back`]).
+pub const HELD_BACK_TEXT: &str = "Something kept changing the power settings, so SysPilot stopped putting them back until the PC restarts or wakes up.";
 
 /// Where a setting is shown on the Power page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

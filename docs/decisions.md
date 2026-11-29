@@ -402,7 +402,10 @@ source; the service switches to it when the PC is plugged in or unplugged,
 whether or not the rest is kept. The catalog's power tweaks move to a `power`
 category shown on the same page, and the fast startup tweak is retired in
 favour of the switch: a profile that enabled it keeps fast startup off
-through the power settings.
+through the power settings. What the service does on its own here, switching
+plans with the power source, putting settings back, holding them back and a
+failure while doing so, is a line in the history under the ID `power`, which
+no entry can have. What the user changes on the page is not: the page shows it.
 
 **Why.** A catalog entry has two states, the one it sets and the one it found,
 and turning it off puts the second back. Power settings are not like that:

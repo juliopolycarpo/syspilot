@@ -81,6 +81,13 @@ The profile and the history are privileged to read, not only to write: custom
 actions can contain command lines, and the history shows what changed on the
 machine.
 
+A history line's `id` is the tweak or custom action it is about, or `power` for
+what the power settings did on their own: switching plans with the power
+source, putting settings back, holding them back. `power` is no entry and no
+entry can have it: catalog IDs have a dot (`power.something` is a tweak of the
+Power category) and custom action IDs start with `custom.`. A client that
+doesn't know an ID, such as an entry removed since, shows it as it is.
+
 ### Events
 
 `Subscribe` turns the connection into a one-way stream of
