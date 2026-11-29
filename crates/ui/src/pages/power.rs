@@ -345,7 +345,7 @@ fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<A
             fast_startup_detail,
             switch(
                 "Fast startup",
-                fast_startup && hibernation,
+                power_model::fast_startup_switch(fast_startup, hibernation),
                 usable && hibernation,
                 context.callback(|on| input(PowerInput::FastStartup(on))),
             ),

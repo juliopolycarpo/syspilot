@@ -85,6 +85,13 @@ pub fn settings_plan<'a>(
     chosen.and_then(|guid| power.plan(guid)).or_else(|| power.plan(&power.active_plan))
 }
 
+/// Where the fast startup switch stands. Windows keeps fast startup's own
+/// value while hibernation is off, but it has no effect then, so the switch
+/// shows off.
+pub fn fast_startup_switch(fast_startup: bool, hibernation: bool) -> bool {
+    fast_startup && hibernation
+}
+
 /// The names of the plans, in the order Windows lists them.
 pub fn plan_names(power: &PowerStatus) -> Vec<String> {
     power.plans.iter().map(|plan| plan.name.clone()).collect()
@@ -447,6 +454,13 @@ mod tests {
             Some(BALANCED_PLAN),
             "(removed plan): expected the active plan instead"
         );
+    }
+
+    #[test]
+    fn fast_startup_shows_off_while_hibernation_is_off() {
+        assert!(fast_startup_switch(true, true));
+        assert!(!fast_startup_switch(true, false), "(hibernation off): expected the switch off");
+        assert!(!fast_startup_switch(false, true));
     }
 
     #[test]

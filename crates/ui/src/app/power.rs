@@ -121,7 +121,14 @@ impl App {
                 self.flip_power_switch(HIBERNATION_SWITCH, reported, on, change, context);
             }
             PowerInput::FastStartup(on) => {
-                let reported = self.power_status().map(|power| power.fast_startup);
+                // Compared with what the switch shows, not with what Windows
+                // reports: with hibernation off the switch shows off while
+                // Windows may still say on, and its echo of that must not
+                // turn fast startup off.
+                let reported = self.power_status().map(|power| {
+                    let hibernation = self.power_switch(HIBERNATION_SWITCH, power.hibernation);
+                    power_model::fast_startup_switch(power.fast_startup, hibernation)
+                });
                 let change = PowerChange::FastStartup(on);
                 self.flip_power_switch(FAST_STARTUP_SWITCH, reported, on, change, context);
             }
