@@ -17,6 +17,8 @@ use syspilot_proto::tuning::{
     TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState, TuningUnit,
 };
 
+pub mod power;
+
 /// Samples kept per sensor for the small trend lines: one minute.
 pub const TREND_LEN: usize = 60;
 
@@ -262,6 +264,7 @@ pub fn update_banner(update: &UpdateStatus) -> Option<(String, bool)> {
 pub fn category_name(category: Category) -> &'static str {
     match category {
         Category::Performance => "Performance",
+        Category::Power => "Power",
         Category::Privacy => "Privacy",
         Category::Security => "Security",
         Category::Reliability => "Reliability",
@@ -273,6 +276,7 @@ pub fn category_name(category: Category) -> &'static str {
 pub fn category_blurb(category: Category) -> &'static str {
     match category {
         Category::Performance => "Responsiveness, latency and background activity.",
+        Category::Power => "Power plans, sleep, hibernation and what the buttons do.",
         Category::Privacy => "What Windows sends to Microsoft and shares with apps.",
         Category::Security => "Attack surface, protections and checks of this PC's posture.",
         Category::Reliability => "Updates, recovery and long-term stability.",
@@ -2114,6 +2118,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             fans: FanStatus { availability, board: "Fake board".into(), channels: Vec::new() },
             update: UpdateStatus::default(),
             tuning: Default::default(),
+            power: Default::default(),
             problems: Vec::new(),
         }
     }

@@ -144,12 +144,12 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
     KeyedView::new(row.id.clone(), view)
 }
 
-/// The page of one category.
-pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
+/// The tweaks and checks of one category as they are listed on a page: a
+/// filter on a long list, then the tweaks, then the checks under their own
+/// heading. The Power page lists its category's tweaks with this too.
+pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec<KeyedView> {
     let level = app.level();
     let rows = model::tweak_rows(&app.snapshot, category, level, &app.filter);
-    let (on, all) = model::category_count(&app.snapshot, category, level);
-
     let mut content: Vec<KeyedView> = Vec::new();
     let unfiltered = model::tweak_rows(&app.snapshot, category, level, "").len();
     // A filter is only worth its space on a long list.
@@ -204,7 +204,13 @@ pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
         ));
         content.extend(checks.into_iter().map(|check| row(app, check, context)));
     }
+    content
+}
 
+/// The page of one category.
+pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
+    let (on, all) = model::category_count(&app.snapshot, category, app.level());
+    let content = listing(app, category, context);
     let count = if all == 0 { String::new() } else { format!(" {on} of {all} on.") };
     let subtitle = format!("{}{count}", model::category_blurb(category));
     widgets::page(model::category_name(category), &subtitle, content)

@@ -116,6 +116,15 @@ anything needs an administrator, so the app asks for administrator rights as
 it starts. If you decline, it shows everything read-only and offers to restart
 elevated.
 
+A Power page gathers what Windows spreads over Settings and the Control
+Panel: the power plans (add, rename, remove, pick one for when the PC is
+plugged in and one for battery), the screen and sleep timeouts, what the
+buttons and the lid do, the battery levels, hibernation and fast startup,
+each with a plugged-in and a battery value. A box at the top decides whether
+SysPilot keeps them: checked, it puts them back after another program or a
+Windows update changes them; unchecked, they are set once and left alone.
+The catalog's power tweaks are listed there too.
+
 The Advanced level also has a Fans page: each fan's speed and duty, its curve
 and whether SysPilot follows it. Releases only show fans; following curves
 waits for a board to be validated (see [fan curves](docs/fan-curves.md)).
@@ -286,6 +295,7 @@ everything they create. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [ ] Fan control validated on a real board, then enabled for that board only
 - [ ] A curve editor in the app
 - [x] Tuning through the vendor's driver: power limit, clocks and voltages of Radeon RX 400 and RX 500 cards, with a Tuning page
+- [x] A Power page: power plans per power source, sleep, buttons and lid, battery, hibernation and fast startup, kept on request
 - [ ] Tuning for newer Radeon cards, NVIDIA cards and processors that allow it
 
 ## Safety

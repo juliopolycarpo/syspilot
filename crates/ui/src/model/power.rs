@@ -1,0 +1,619 @@
+//! What the Power page shows, derived from the power status the service
+//! reports and the power part of the profile.
+//!
+//! Everything here is plain data and pure functions, like the rest of the
+//! model: the wording, the value lists, which rows show and which request a
+//! pick makes are tested without a window.
+
+use syspilot_proto::power::{
+    POWER_SETTINGS, PowerChange, PowerConfig, PowerPlanStatus, PowerSection, PowerSettingKind,
+    PowerSettingSpec, PowerStatus, validate_plan_name,
+};
+
+use super::{Badge, Tone, ViewLevel};
+
+/// Key under which the "Keep these settings" check box waits for the
+/// service, in the app's pending switches. The colon keeps these keys apart
+/// from the catalog's `power.*` entry IDs, which share that map.
+pub const KEEP_SWITCH: &str = "power:keep";
+/// Key under which the hibernation switch waits for the service.
+pub const HIBERNATION_SWITCH: &str = "power:hibernation";
+/// Key under which the fast startup switch waits for the service.
+pub const FAST_STARTUP_SWITCH: &str = "power:fast-startup";
+
+/// The timeouts offered for a screen, sleep or hibernation timeout, in
+/// seconds: the steps Windows Settings offers.
+pub const TIMEOUT_STEPS: [u32; 16] =
+    [0, 60, 120, 180, 300, 600, 900, 1200, 1500, 1800, 2700, 3600, 7200, 10_800, 14_400, 18_000];
+
+/// The first item of the battery plan list, which follows the plugged-in
+/// plan.
+pub const SAME_AS_PLUGGED_IN: &str = "Same as plugged in";
+
+/// A timeout in words: "Never", "1 minute", "10 minutes", "2 hours".
+pub fn timeout_text(seconds: u32) -> String {
+    let count = |number: u32, one: &str, many: &str| {
+        if number == 1 { format!("1 {one}") } else { format!("{number} {many}") }
+    };
+    match seconds {
+        0 => "Never".to_owned(),
+        _ if seconds.is_multiple_of(3600) => count(seconds / 3600, "hour", "hours"),
+        _ if seconds.is_multiple_of(60) => count(seconds / 60, "minute", "minutes"),
+        _ => count(seconds, "second", "seconds"),
+    }
+}
+
+/// The values a setting's list offers, with their labels, in order. The
+/// current value is always among them, also when it is not a usual step, so
+/// that the list can show what the plan holds.
+pub fn value_choices(kind: PowerSettingKind, current: u32) -> Vec<(u32, String)> {
+    let mut values: Vec<u32> = match kind {
+        PowerSettingKind::Timeout => TIMEOUT_STEPS.to_vec(),
+        PowerSettingKind::Percent => (0..=100).step_by(5).collect(),
+        PowerSettingKind::Choice(choices) => {
+            let mut listed: Vec<(u32, String)> =
+                choices.iter().map(|(value, label)| (*value, (*label).to_owned())).collect();
+            if !listed.iter().any(|(value, _)| *value == current) {
+                // A value Windows has and the list doesn't: shown as it is.
+                listed.push((current, format!("Value {current}")));
+            }
+            return listed;
+        }
+    };
+    if !values.contains(&current) {
+        values.push(current);
+        values.sort_unstable();
+    }
+    let label = |value: u32| match kind {
+        PowerSettingKind::Percent => format!("{value}%"),
+        _ => timeout_text(value),
+    };
+    values.into_iter().map(|value| (value, label(value))).collect()
+}
+
+/// Where `current` stands in `choices`.
+pub fn choice_index(choices: &[(u32, String)], current: u32) -> Option<usize> {
+    choices.iter().position(|(value, _)| *value == current)
+}
+
+/// The plan whose settings the page shows: the one the user chose, while it
+/// exists, otherwise the active plan.
+pub fn settings_plan<'a>(
+    power: &'a PowerStatus,
+    chosen: Option<&str>,
+) -> Option<&'a PowerPlanStatus> {
+    chosen.and_then(|guid| power.plan(guid)).or_else(|| power.plan(&power.active_plan))
+}
+
+/// The names of the plans, in the order Windows lists them.
+pub fn plan_names(power: &PowerStatus) -> Vec<String> {
+    power.plans.iter().map(|plan| plan.name.clone()).collect()
+}
+
+fn position(power: &PowerStatus, guid: &str) -> Option<usize> {
+    power.plans.iter().position(|plan| plan.guid == guid)
+}
+
+/// The plan the plugged-in list shows: the one SysPilot uses, or before the
+/// user chose one (and for someone who can't read the profile) the active
+/// plan.
+pub fn plugged_in_index(power: &PowerStatus, config: Option<&PowerConfig>) -> Option<usize> {
+    config
+        .and_then(|config| config.plugged_in_plan.as_deref())
+        .and_then(|guid| position(power, guid))
+        .or_else(|| position(power, &power.active_plan))
+}
+
+/// The item the battery list shows: 0 for [`SAME_AS_PLUGGED_IN`], else one
+/// past the plan's place in the plan list.
+pub fn battery_index(power: &PowerStatus, config: Option<&PowerConfig>) -> usize {
+    config
+        .and_then(|config| config.battery_plan.as_deref())
+        .and_then(|guid| position(power, guid))
+        .map_or(0, |index| index + 1)
+}
+
+/// The battery list's items: [`SAME_AS_PLUGGED_IN`], then the plans.
+pub fn battery_items(power: &PowerStatus) -> Vec<String> {
+    std::iter::once(SAME_AS_PLUGGED_IN.to_owned()).chain(plan_names(power)).collect()
+}
+
+/// The change a pick in the plugged-in list makes, or `None` when the list
+/// only echoes what it shows. The battery plan stays as it is.
+pub fn pick_plugged_in(
+    power: &PowerStatus,
+    config: &PowerConfig,
+    index: Option<usize>,
+) -> Option<PowerChange> {
+    let index = index.filter(|index| Some(*index) != plugged_in_index(power, Some(config)))?;
+    let plan = power.plans.get(index)?;
+    Some(PowerChange::Plans {
+        plugged_in: Some(plan.guid.clone()),
+        battery: config.battery_plan.clone(),
+    })
+}
+
+/// The change a pick in the battery list makes, or `None` when the list only
+/// echoes what it shows. A battery plan needs a plugged-in plan: the one
+/// chosen before, or else the plan active now, which the list showed.
+pub fn pick_battery(
+    power: &PowerStatus,
+    config: &PowerConfig,
+    index: Option<usize>,
+) -> Option<PowerChange> {
+    let index = index.filter(|index| *index != battery_index(power, Some(config)))?;
+    let battery = match index {
+        0 => None,
+        _ => Some(power.plans.get(index - 1)?.guid.clone()),
+    };
+    let plugged_in = config.plugged_in_plan.clone().or_else(|| {
+        // Only a battery plan needs one to be named.
+        battery.as_ref().map(|_| power.active_plan.clone())
+    });
+    Some(PowerChange::Plans { plugged_in, battery })
+}
+
+/// One setting of the shown plan, ready to draw. A source without a value
+/// has no list: the battery one on a PC without a battery, the plugged-in one
+/// for a setting that only matters on battery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerRow {
+    /// The setting.
+    pub spec: &'static PowerSettingSpec,
+    /// The value while plugged in, when it is shown.
+    pub plugged_in: Option<u32>,
+    /// The value on battery, when it is shown.
+    pub battery: Option<u32>,
+}
+
+/// The rows of one section for `plan`: the settings this machine has a use
+/// for and the plan has a value for.
+pub fn setting_rows(
+    power: &PowerStatus,
+    plan: &PowerPlanStatus,
+    section: PowerSection,
+) -> Vec<PowerRow> {
+    let battery = power.hardware.battery;
+    POWER_SETTINGS
+        .iter()
+        .filter(|spec| spec.section == section)
+        .filter(|spec| power.hardware.has(spec.needs, power.hibernation))
+        .filter(|spec| battery || !spec.battery_only)
+        .filter_map(|spec| {
+            let value = plan.value(spec.key)?;
+            Some(PowerRow {
+                spec,
+                plugged_in: (!spec.battery_only).then_some(value.plugged_in),
+                battery: battery.then_some(value.battery),
+            })
+        })
+        .collect()
+}
+
+/// The sections of plan settings shown at `level`, with their headings.
+pub fn sections(level: ViewLevel) -> Vec<(PowerSection, &'static str)> {
+    let mut sections = vec![
+        (PowerSection::ScreenAndSleep, "Screen and sleep"),
+        (PowerSection::ButtonsAndLid, "Buttons and lid"),
+        (PowerSection::Battery, "Battery"),
+    ];
+    if level == ViewLevel::Advanced {
+        sections.push((PowerSection::Advanced, "Advanced"));
+    }
+    sections
+}
+
+/// The change a pick in a setting's list makes, or `None` when it only
+/// echoes the value the plan holds. Only the picked power source changes.
+pub fn pick_value(
+    plan: &str,
+    spec: &PowerSettingSpec,
+    battery: bool,
+    current: u32,
+    index: Option<usize>,
+) -> Option<PowerChange> {
+    let (value, _) = value_choices(spec.kind, current).into_iter().nth(index?)?;
+    (value != current).then(|| PowerChange::Value {
+        plan: plan.to_owned(),
+        setting: spec.key.to_owned(),
+        plugged_in: (!battery).then_some(value),
+        battery: battery.then_some(value),
+    })
+}
+
+/// Why a plan can't be removed, or `None` when it can.
+pub fn removal_refusal(
+    power: &PowerStatus,
+    config: Option<&PowerConfig>,
+    guid: &str,
+) -> Option<&'static str> {
+    let used = config.is_some_and(|config| {
+        [&config.plugged_in_plan, &config.battery_plan]
+            .into_iter()
+            .flatten()
+            .any(|plan| plan == guid)
+    });
+    if guid == power.active_plan {
+        Some("Windows can't remove the plan it uses now.")
+    } else if used {
+        Some("SysPilot uses this plan. Choose another plan above first.")
+    } else {
+        None
+    }
+}
+
+/// The badge of a plan in the plan list: only the active plan has one.
+pub fn plan_badge(power: &PowerStatus, guid: &str) -> Option<Badge> {
+    (guid == power.active_plan).then_some(Badge { text: "Active", tone: Tone::Good })
+}
+
+/// What SysPilot uses a plan for, as a caption, or `None`.
+pub fn plan_use(
+    config: Option<&PowerConfig>,
+    guid: &str,
+    has_battery: bool,
+) -> Option<&'static str> {
+    let config = config?;
+    let plugged_in = config.plugged_in_plan.as_deref() == Some(guid);
+    let battery = config.plan_for(true) == Some(guid);
+    match (plugged_in, battery && has_battery) {
+        (true, true) => Some("Used plugged in and on battery"),
+        (true, false) if has_battery => Some("Used while plugged in"),
+        (true, false) => Some("Used by SysPilot"),
+        (false, true) => Some("Used on battery"),
+        (false, false) => None,
+    }
+}
+
+/// The sentence for a plan name Windows would not take, or `None`.
+pub fn name_problem(name: &str) -> Option<&'static str> {
+    validate_plan_name(name)
+        .err()
+        .map(|_| "A plan name needs 1 to 64 characters, without line breaks or tabs.")
+}
+
+/// The line under "Keep these settings".
+pub fn keep_detail(config: Option<&PowerConfig>) -> &'static str {
+    match config {
+        None => "Administrators can choose whether SysPilot keeps these settings.",
+        Some(_) => {
+            "SysPilot applies the plans, their settings, hibernation and fast startup again when the service starts and when the PC wakes up, and puts them back when Windows or an app changes them. Unticked, a change is made once."
+        }
+    }
+}
+
+/// What the page says when SysPilot stopped putting the settings back.
+pub const HELD_BACK_TEXT: &str =
+    "Something kept changing the power settings back, so SysPilot stopped putting them back.";
+
+/// What the user is entering on the Power page: a new plan, and a new name
+/// for one plan.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PowerForm {
+    /// The name of the plan to add.
+    pub name: String,
+    /// GUID of the plan the new one copies; `None` copies the active plan.
+    pub from: Option<String>,
+    /// The plan being renamed and the name entered for it.
+    pub renaming: Option<(String, String)>,
+}
+
+impl PowerForm {
+    /// The plan the new one copies: the chosen one while it exists, else the
+    /// active plan.
+    pub fn copied_index(&self, power: &PowerStatus) -> Option<usize> {
+        self.from
+            .as_deref()
+            .and_then(|guid| position(power, guid))
+            .or_else(|| position(power, &power.active_plan))
+    }
+
+    /// The change that adds the plan, or the sentence that says why not.
+    pub fn add_change(&self, power: &PowerStatus) -> Result<PowerChange, String> {
+        if let Some(problem) = name_problem(&self.name) {
+            return Err(problem.to_owned());
+        }
+        let from = self
+            .copied_index(power)
+            .and_then(|index| power.plans.get(index))
+            .ok_or("There is no plan to copy. Wait for the plans to load and try again.")?;
+        Ok(PowerChange::CreatePlan { from: from.guid.clone(), name: self.name.trim().to_owned() })
+    }
+
+    /// The change that renames the plan being renamed, or the sentence that
+    /// says why not.
+    pub fn rename_change(&self) -> Result<PowerChange, String> {
+        let (plan, name) = self.renaming.as_ref().ok_or("No plan is being renamed.")?;
+        if let Some(problem) = name_problem(name) {
+            return Err(problem.to_owned());
+        }
+        Ok(PowerChange::RenamePlan { plan: plan.clone(), name: name.trim().to_owned() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syspilot_proto::power::{BALANCED_PLAN, PowerHardware, PowerSettingValue, power_setting};
+
+    const POWER_SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+    const HIGH: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+
+    fn values(pairs: &[(&str, u32, u32)]) -> Vec<PowerSettingValue> {
+        pairs
+            .iter()
+            .map(|(setting, plugged_in, battery)| PowerSettingValue {
+                setting: (*setting).to_owned(),
+                plugged_in: *plugged_in,
+                battery: *battery,
+            })
+            .collect()
+    }
+
+    fn plan(guid: &str, name: &str) -> PowerPlanStatus {
+        PowerPlanStatus {
+            guid: guid.into(),
+            name: name.into(),
+            values: values(&[
+                ("display-off", 600, 300),
+                ("sleep-after", 1800, 900),
+                ("hibernate-after", 0, 0),
+                ("lid-close", 1, 1),
+                ("power-button", 1, 1),
+                ("energy-saver-at", 0, 30),
+                ("hybrid-sleep", 0, 0),
+            ]),
+        }
+    }
+
+    /// A laptop with three plans, Balanced active, hibernation off.
+    fn laptop() -> PowerStatus {
+        PowerStatus {
+            plans: vec![
+                plan(BALANCED_PLAN, "Balanced"),
+                plan(HIGH, "High performance"),
+                plan(POWER_SAVER, "Power saver"),
+            ],
+            active_plan: BALANCED_PLAN.into(),
+            hardware: PowerHardware {
+                battery: true,
+                lid: true,
+                power_button: true,
+                sleep_button: false,
+            },
+            ..PowerStatus::default()
+        }
+    }
+
+    fn desktop() -> PowerStatus {
+        PowerStatus {
+            hardware: PowerHardware { power_button: true, ..PowerHardware::default() },
+            ..laptop()
+        }
+    }
+
+    #[test]
+    fn timeouts_read_as_windows_settings_words_them() {
+        let cases = [
+            (0, "Never"),
+            (60, "1 minute"),
+            (600, "10 minutes"),
+            (2700, "45 minutes"),
+            (3600, "1 hour"),
+            (18_000, "5 hours"),
+            (5400, "90 minutes"),
+            (1, "1 second"),
+            (90, "90 seconds"),
+        ];
+        for (seconds, expected) in cases {
+            assert_eq!(timeout_text(seconds), expected, "(timeout {seconds} s)");
+        }
+    }
+
+    #[test]
+    fn a_value_off_the_usual_steps_is_listed_in_its_place() {
+        let usual = value_choices(PowerSettingKind::Timeout, 600);
+        assert_eq!(usual.len(), TIMEOUT_STEPS.len(), "(600 s): expected no extra entry");
+        let odd = value_choices(PowerSettingKind::Timeout, 420);
+        let index = choice_index(&odd, 420).expect("the current value is listed");
+        assert_eq!(odd[index].1, "7 minutes");
+        assert_eq!((odd[index - 1].0, odd[index + 1].0), (300, 600), "(420 s): expected sorted");
+
+        let percent = value_choices(PowerSettingKind::Percent, 7);
+        assert_eq!(percent.len(), 22, "(percent): 0 to 100 in fives plus 7");
+        assert_eq!(percent[2], (7, "7%".to_owned()));
+    }
+
+    #[test]
+    fn a_choice_windows_has_and_the_list_lacks_is_shown_by_number() {
+        let lid = power_setting("lid-close").unwrap();
+        let usual = value_choices(lid.kind, 1);
+        assert_eq!(usual[1], (1, "Sleep".to_owned()));
+        let unknown = value_choices(lid.kind, 9);
+        assert_eq!(unknown.last(), Some(&(9, "Value 9".to_owned())));
+    }
+
+    #[test]
+    fn the_settings_shown_are_of_the_chosen_plan_or_else_the_active_one() {
+        let power = laptop();
+        assert_eq!(
+            settings_plan(&power, Some(HIGH)).map(|p| p.name.as_str()),
+            Some("High performance")
+        );
+        assert_eq!(settings_plan(&power, None).map(|p| p.guid.as_str()), Some(BALANCED_PLAN));
+        let gone = "00000000-0000-4000-8000-000000000009";
+        assert_eq!(
+            settings_plan(&power, Some(gone)).map(|p| p.guid.as_str()),
+            Some(BALANCED_PLAN),
+            "(removed plan): expected the active plan instead"
+        );
+    }
+
+    #[test]
+    fn rows_follow_the_machine_and_the_level_of_detail() {
+        let power = laptop();
+        let balanced = power.plan(BALANCED_PLAN).unwrap();
+        let keys = |power: &PowerStatus, section| -> Vec<&str> {
+            setting_rows(power, balanced, section).iter().map(|row| row.spec.key).collect()
+        };
+        assert_eq!(
+            keys(&power, PowerSection::ScreenAndSleep),
+            ["display-off", "sleep-after"],
+            "(hibernation off): expected no hibernate-after row"
+        );
+        let hibernating = PowerStatus { hibernation: true, ..laptop() };
+        assert!(keys(&hibernating, PowerSection::ScreenAndSleep).contains(&"hibernate-after"));
+        assert_eq!(keys(&power, PowerSection::ButtonsAndLid), ["power-button", "lid-close"]);
+        assert_eq!(keys(&desktop(), PowerSection::ButtonsAndLid), ["power-button"]);
+        assert!(keys(&desktop(), PowerSection::Battery).is_empty(), "a desktop has no battery");
+
+        let saver = &setting_rows(&power, balanced, PowerSection::Battery)[0];
+        assert_eq!((saver.plugged_in, saver.battery), (None, Some(30)), "battery only");
+        let screen = &setting_rows(&desktop(), balanced, PowerSection::ScreenAndSleep)[0];
+        assert_eq!((screen.plugged_in, screen.battery), (Some(600), None), "no battery");
+
+        let headings =
+            |level| sections(level).into_iter().map(|(_, title)| title).collect::<Vec<_>>();
+        assert_eq!(headings(ViewLevel::Simple), ["Screen and sleep", "Buttons and lid", "Battery"]);
+        assert_eq!(headings(ViewLevel::Advanced).last(), Some(&"Advanced"));
+    }
+
+    #[test]
+    fn plan_lists_show_the_chosen_plans_or_the_active_one() {
+        let power = laptop();
+        assert_eq!(plugged_in_index(&power, None), Some(0), "(not chosen): the active plan");
+        let chosen = PowerConfig {
+            plugged_in_plan: Some(HIGH.into()),
+            battery_plan: Some(POWER_SAVER.into()),
+            ..PowerConfig::default()
+        };
+        assert_eq!(plugged_in_index(&power, Some(&chosen)), Some(1));
+        assert_eq!(battery_index(&power, Some(&chosen)), 3);
+        assert_eq!(battery_index(&power, None), 0);
+        assert_eq!(battery_items(&power)[0], SAME_AS_PLUGGED_IN);
+        assert_eq!(battery_items(&power).len(), 4);
+    }
+
+    #[test]
+    fn picking_a_plan_keeps_the_other_and_an_echo_changes_nothing() {
+        let power = laptop();
+        let none = PowerConfig::default();
+        assert_eq!(pick_plugged_in(&power, &none, Some(0)), None, "echo of the active plan");
+        assert_eq!(
+            pick_plugged_in(&power, &none, Some(1)),
+            Some(PowerChange::Plans { plugged_in: Some(HIGH.into()), battery: None })
+        );
+        assert_eq!(pick_battery(&power, &none, Some(0)), None, "echo of same as plugged in");
+        assert_eq!(
+            pick_battery(&power, &none, Some(3)),
+            Some(PowerChange::Plans {
+                plugged_in: Some(BALANCED_PLAN.into()),
+                battery: Some(POWER_SAVER.into())
+            }),
+            "(battery plan first): expected the active plan named for plugged in"
+        );
+        let both = PowerConfig {
+            plugged_in_plan: Some(HIGH.into()),
+            battery_plan: Some(POWER_SAVER.into()),
+            ..PowerConfig::default()
+        };
+        assert_eq!(
+            pick_battery(&power, &both, Some(0)),
+            Some(PowerChange::Plans { plugged_in: Some(HIGH.into()), battery: None })
+        );
+        assert_eq!(
+            pick_plugged_in(&power, &both, Some(0)),
+            Some(PowerChange::Plans {
+                plugged_in: Some(BALANCED_PLAN.into()),
+                battery: Some(POWER_SAVER.into())
+            })
+        );
+        assert_eq!(pick_plugged_in(&power, &both, None), None, "no selection");
+    }
+
+    #[test]
+    fn a_picked_value_changes_only_its_power_source() {
+        let screen = power_setting("display-off").unwrap();
+        let choices = value_choices(screen.kind, 600);
+        let five = choice_index(&choices, 300);
+        assert_eq!(
+            pick_value(BALANCED_PLAN, screen, true, 600, five),
+            Some(PowerChange::Value {
+                plan: BALANCED_PLAN.into(),
+                setting: "display-off".into(),
+                plugged_in: None,
+                battery: Some(300),
+            })
+        );
+        let same = choice_index(&choices, 600);
+        assert_eq!(pick_value(BALANCED_PLAN, screen, false, 600, same), None, "echo");
+        assert_eq!(pick_value(BALANCED_PLAN, screen, false, 600, Some(99)), None, "past the end");
+    }
+
+    #[test]
+    fn plans_windows_or_syspilot_needs_cannot_be_removed() {
+        let power = PowerStatus { active_plan: HIGH.into(), ..laptop() };
+        let used = PowerConfig {
+            plugged_in_plan: Some(HIGH.into()),
+            battery_plan: Some(POWER_SAVER.into()),
+            ..PowerConfig::default()
+        };
+        assert!(removal_refusal(&power, None, HIGH).unwrap().contains("uses now"));
+        assert!(
+            removal_refusal(&power, Some(&used), POWER_SAVER).unwrap().contains("SysPilot uses")
+        );
+        assert_eq!(removal_refusal(&power, None, POWER_SAVER), None);
+    }
+
+    #[test]
+    fn a_plan_says_what_it_is_used_for() {
+        let power = laptop();
+        assert_eq!(plan_badge(&power, BALANCED_PLAN).map(|badge| badge.text), Some("Active"));
+        assert_eq!(plan_badge(&power, HIGH), None);
+        let one = PowerConfig { plugged_in_plan: Some(HIGH.into()), ..PowerConfig::default() };
+        assert_eq!(plan_use(Some(&one), HIGH, true), Some("Used plugged in and on battery"));
+        assert_eq!(plan_use(Some(&one), HIGH, false), Some("Used by SysPilot"));
+        let two = PowerConfig { battery_plan: Some(POWER_SAVER.into()), ..one };
+        assert_eq!(plan_use(Some(&two), HIGH, true), Some("Used while plugged in"));
+        assert_eq!(plan_use(Some(&two), POWER_SAVER, true), Some("Used on battery"));
+        assert_eq!(plan_use(None, HIGH, true), None);
+    }
+
+    #[test]
+    fn a_new_plan_copies_the_chosen_plan_under_a_valid_name() {
+        let power = laptop();
+        let mut form = PowerForm { name: "  Quiet  ".into(), ..PowerForm::default() };
+        assert_eq!(
+            form.add_change(&power),
+            Ok(PowerChange::CreatePlan { from: BALANCED_PLAN.into(), name: "Quiet".into() }),
+            "(no plan chosen): expected a copy of the active plan, name trimmed"
+        );
+        form.from = Some(HIGH.into());
+        assert_eq!(form.copied_index(&power), Some(1));
+        form.name = "a\tb".into();
+        assert_eq!(form.add_change(&power), Err(name_problem("a\tb").unwrap().to_owned()));
+        let empty = PowerStatus::default();
+        form.name = "Quiet".into();
+        assert!(form.add_change(&empty).unwrap_err().contains("no plan to copy"));
+    }
+
+    #[test]
+    fn a_rename_needs_a_plan_and_a_valid_name() {
+        let mut form = PowerForm::default();
+        assert_eq!(form.rename_change(), Err("No plan is being renamed.".to_owned()));
+        form.renaming = Some((HIGH.into(), " ".into()));
+        assert!(form.rename_change().is_err(), "(blank name): expected a refusal");
+        form.renaming = Some((HIGH.into(), "Fast".into()));
+        assert_eq!(
+            form.rename_change(),
+            Ok(PowerChange::RenamePlan { plan: HIGH.into(), name: "Fast".into() })
+        );
+    }
+
+    #[test]
+    fn the_keep_line_says_who_can_choose() {
+        assert!(keep_detail(None).starts_with("Administrators"));
+        assert!(keep_detail(Some(&PowerConfig::default())).contains("puts them back"));
+        assert_eq!(name_problem("Quiet"), None);
+    }
+}

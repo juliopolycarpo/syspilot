@@ -19,7 +19,7 @@ pub const LOGGING_SWITCH: &str = "settings.logging";
 const PROJECT_LINK: &str = "https://github.com/juliopolycarpo/syspilot";
 
 /// A setting: what it is on the left, its control on the right.
-fn setting(title: &str, detail: impl Into<String>, control: impl Into<View>) -> View {
+pub(crate) fn setting(title: &str, detail: impl Into<String>, control: impl Into<View>) -> View {
     widgets::card().content(
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto])
