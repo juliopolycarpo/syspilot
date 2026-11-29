@@ -1634,6 +1634,34 @@ mod tests {
         );
     }
 
+    /// Review of #92: a plan switch that failed on a source change stayed
+    /// the status's problem after a later switch worked, and Home lists
+    /// that problem as a failure.
+    #[test]
+    fn a_switch_that_works_after_one_that_failed_clears_the_problem() {
+        let (options, mut keeper) = laptop();
+        let gone = "00000000-0000-4000-8000-0000000000ff";
+        let config = PowerConfig {
+            plugged_in_plan: Some(BALANCED_PLAN.into()),
+            battery_plan: Some(gone.into()),
+            ..PowerConfig::default()
+        };
+        keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
+        options.set_on_battery(true);
+        keeper.trigger(PowerTrigger::SourceChanged, &config, Instant::now());
+        assert!(
+            keeper.status().problem.is_some(),
+            "(unplugged, battery plan gone): expected a problem | received: none"
+        );
+        options.set_on_battery(false);
+        keeper.trigger(PowerTrigger::SourceChanged, &config, Instant::now());
+        let problem = keeper.status().problem;
+        assert_eq!(
+            problem, None,
+            "(plugged in again, plugged-in plan switched on): expected no problem"
+        );
+    }
+
     #[test]
     fn nothing_is_told_when_nothing_changed() {
         let (_, mut keeper) = laptop();
