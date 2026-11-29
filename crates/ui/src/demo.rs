@@ -73,6 +73,9 @@ pub enum Scenario {
     /// As `Healthy`, on a desktop PC: no battery and no lid, so the Power
     /// page has one plan and one value per setting.
     PowerDesktop,
+    /// As `Healthy`, but the service could not read the power plans: the
+    /// Power page says why and leaves the plan parts out.
+    PowerUnreadable,
 }
 
 impl Scenario {
@@ -92,6 +95,7 @@ impl Scenario {
             "tuning-none" => Some(Self::TuningNone),
             "power-held" => Some(Self::PowerHeld),
             "power-desktop" => Some(Self::PowerDesktop),
+            "power-unreadable" => Some(Self::PowerUnreadable),
             _ => None,
         }
     }
@@ -733,12 +737,18 @@ fn demo_plan(guid: &str, name: &str, screen: (u32, u32), sleep: (u32, u32)) -> P
 /// battery and High performance. A desktop in the `PowerDesktop` scenario.
 fn power_status(scenario: Scenario) -> PowerStatus {
     let laptop = scenario != Scenario::PowerDesktop;
-    PowerStatus {
-        plans: vec![
+    let unreadable = scenario == Scenario::PowerUnreadable;
+    let plans = if unreadable {
+        Vec::new()
+    } else {
+        vec![
             demo_plan(BALANCED_PLAN, "Balanced", (10, 5), (30, 15)),
             demo_plan(DEMO_HIGH_PLAN, "High performance", (15, 10), (0, 30)),
             demo_plan(DEMO_QUIET_PLAN, "Quiet on battery", (5, 3), (15, 10)),
-        ],
+        ]
+    };
+    PowerStatus {
+        plans,
         active_plan: BALANCED_PLAN.into(),
         on_battery: false,
         hardware: PowerHardware {
@@ -750,7 +760,10 @@ fn power_status(scenario: Scenario) -> PowerStatus {
         hibernation: true,
         fast_startup: true,
         held_back: scenario == Scenario::PowerHeld,
-        problem: None,
+        // The service's sentence for a failed read, with Windows' reason.
+        problem: unreadable.then(|| {
+            "The power settings could not be read: Access is denied. (0x80070005)".to_owned()
+        }),
     }
 }
 
@@ -1225,6 +1238,25 @@ mod tests {
     }
 
     #[test]
+    fn the_unreadable_power_demo_has_no_plans_and_says_why() {
+        let (power, _) = power_of(&DemoBackend::new(Scenario::PowerUnreadable));
+        assert!(
+            power.plans.is_empty(),
+            "(power-unreadable): expected no plans | received: {:?}",
+            power.plans.iter().map(|plan| &plan.name).collect::<Vec<_>>()
+        );
+        let problem = power.problem.clone().unwrap_or_default();
+        assert!(
+            problem.starts_with("The power settings could not be read: "),
+            "(power-unreadable problem): expected the service's sentence for a failed read | received: {problem:?}"
+        );
+        assert!(
+            crate::model::power::settings_plan(&power, None).is_none(),
+            "(power-unreadable): expected no plan whose settings the page shows"
+        );
+    }
+
+    #[test]
     fn demo_values_hibernation_and_keeping_change_as_the_service_would() {
         let demo = DemoBackend::new(Scenario::PowerHeld);
         let screen = PowerChange::Value {
@@ -1474,6 +1506,7 @@ mod tests {
         assert_eq!(Scenario::parse("standard-user"), Some(Scenario::StandardUser));
         assert_eq!(Scenario::parse("power-held"), Some(Scenario::PowerHeld));
         assert_eq!(Scenario::parse("power-desktop"), Some(Scenario::PowerDesktop));
+        assert_eq!(Scenario::parse("power-unreadable"), Some(Scenario::PowerUnreadable));
         assert_eq!(Scenario::parse("nonsense"), None);
     }
 }

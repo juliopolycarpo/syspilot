@@ -461,13 +461,18 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         ));
     }
 
-    content.push(KeyedView::new("plans-heading", widgets::heading("Power plans")));
-    content.extend(plan_choice(app, power, config, context));
-    content.extend(power.plans.iter().map(|plan| plan_card(app, power, config, plan, context)));
-    // Without administrator rights there is nothing to add with: a disabled
-    // form only reads as a name already typed in. The banner says why.
-    if app.snapshot.elevated {
-        content.push(KeyedView::new("add-plan", add_plan(app, power, context)));
+    // With no plans read, empty lists and a form with nothing to copy would
+    // only add noise under the problem banner, which says why.
+    if !power.plans.is_empty() {
+        content.push(KeyedView::new("plans-heading", widgets::heading("Power plans")));
+        content.extend(plan_choice(app, power, config, context));
+        content.extend(power.plans.iter().map(|plan| plan_card(app, power, config, plan, context)));
+        // Without administrator rights there is nothing to add with: a
+        // disabled form only reads as a name already typed in. The banner at
+        // the top says why.
+        if app.snapshot.elevated {
+            content.push(KeyedView::new("add-plan", add_plan(app, power, context)));
+        }
     }
 
     // Hibernation and fast startup come before the plan settings: the plan
