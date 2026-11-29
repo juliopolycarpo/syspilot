@@ -80,7 +80,7 @@ fn plan_choice(
     let plugged_in = plan_list(
         power_model::plan_names(power),
         power_model::plugged_in_index(power, Some(config)),
-        if power.hardware.battery { "Plan plugged in" } else { "Power plan" },
+        if power.hardware.battery { "Plan while plugged in" } else { "Power plan" },
         enabled,
         context.callback(|index| input(PowerInput::PluggedInPlan(index))),
     );
@@ -251,15 +251,11 @@ fn value_list(
     let selected = power_model::choice_index(&choices, current);
     let source = power_model::source_label(row, battery);
     let setting = row.spec.key;
-    let name = match source {
-        Some(source) => format!("{} {}", row.spec.title, source.to_lowercase()),
-        None => row.spec.title.to_owned(),
-    };
     let list = ComboBox::new()
         .items_source(choices.into_iter().map(|(_, label)| label))
         .selected_index(selected)
         .is_enabled(app.can_change())
-        .automation_name(name)
+        .automation_name(power_model::value_list_name(row, battery))
         .width(VALUE_WIDTH)
         .on_selection_changed(
             context.callback(move |index| input(PowerInput::Value { setting, battery, index })),

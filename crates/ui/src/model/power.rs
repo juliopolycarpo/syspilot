@@ -207,6 +207,16 @@ pub fn source_label(row: &PowerRow, battery: bool) -> Option<&'static str> {
     row.battery.is_some().then_some(if battery { "On battery" } else { "Plugged in" })
 }
 
+/// What a screen reader calls one of `row`'s lists. The comma keeps a title
+/// that ends in a preposition ("Turn energy saver on at") apart from the
+/// power source after it.
+pub fn value_list_name(row: &PowerRow, battery: bool) -> String {
+    match source_label(row, battery) {
+        Some(source) => format!("{}, {}", row.spec.title, source.to_lowercase()),
+        None => row.spec.title.to_owned(),
+    }
+}
+
 /// The rows of one section for `plan`: the settings this machine has a use
 /// for and the plan has a value for.
 pub fn setting_rows(
@@ -546,6 +556,30 @@ mod tests {
         };
         assert_eq!(labels(&laptop()), (Some("Plugged in"), Some("On battery")));
         assert_eq!(labels(&desktop()), (None, None), "(no battery): expected no source named");
+    }
+
+    #[test]
+    fn a_value_list_is_named_by_its_setting_then_its_source() {
+        let first_row = |power: &PowerStatus, section| {
+            let rows = setting_rows(power, &power.plans[0], section);
+            rows.into_iter().next().unwrap_or_else(|| panic!("({section:?}): expected a row"))
+        };
+        let laptop = laptop();
+        let battery = first_row(&laptop, PowerSection::Battery);
+        let received = value_list_name(&battery, true);
+        assert_eq!(
+            received, "Turn energy saver on at, on battery",
+            "(energy saver list): expected \"<title>, <source>\" | received: {received:?}"
+        );
+        let screen = first_row(&laptop, PowerSection::ScreenAndSleep);
+        assert_eq!(value_list_name(&screen, false), "Turn off the screen after, plugged in");
+        let desktop = desktop();
+        let screen = first_row(&desktop, PowerSection::ScreenAndSleep);
+        let received = value_list_name(&screen, false);
+        assert_eq!(
+            received, "Turn off the screen after",
+            "(no battery): expected the bare title | received: {received:?}"
+        );
     }
 
     #[test]
