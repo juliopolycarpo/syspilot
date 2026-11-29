@@ -53,7 +53,7 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ex
 id = "privacy.diagnostic-data-required"
 title = "Send only required diagnostic data"
 summary = "Windows sends only the diagnostic data it needs to stay secure and up to date, and the optional diagnostic data switch in Settings is disabled."
-detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Data Collection and Preview Builds > Allow Diagnostic Data (AllowTelemetry). Sets HKLM\Software\Policies\Microsoft\Windows\DataCollection\AllowTelemetry (REG_DWORD) to 1 (required diagnostic data, called Basic in older documentation). Values: 0 turns diagnostic data off and is supported only on Enterprise, Education and Server editions, where other editions treat it as 1; 1 sends required data; 3 sends optional data. This entry uses 1 so it behaves the same on every edition.'''
+detail = '''Policy: Computer Configuration > Administrative Templates > Windows Components > Data Collection and Preview Builds > Allow Diagnostic Data (AllowTelemetry). Sets HKLM\Software\Policies\Microsoft\Windows\DataCollection\AllowTelemetry (REG_DWORD) to 1 (required diagnostic data, which the policy's value table still calls Basic). Values: 0 turns diagnostic data off and is supported only on Enterprise, Education and Server editions, where other editions treat it as 1; 1 sends required data; 3 sends optional data. This entry uses 1 so it behaves the same on every edition.'''
 level = "advanced"
 category = "privacy"
 side-effects = "Required diagnostic data is still sent. Windows disables the Optional diagnostic data control in Settings while the policy is set."
@@ -271,7 +271,7 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\MRT', name = 
 id = "privacy.windows-error-reporting"
 title = "Turn off Windows Error Reporting"
 summary = "Windows stops collecting and sending problem reports when apps crash."
-detail = '''Sets HKLM\Software\Microsoft\Windows\Windows Error Reporting\Disabled (REG_DWORD) to 1 (0 = enabled, the default; 1 = disabled). The value enables or disables WER as a whole, including report queuing and archiving.'''
+detail = '''Sets HKLM\Software\Microsoft\Windows\Windows Error Reporting\Disabled (REG_DWORD) to 1 (0 = enabled, the default; 1 = disabled). The page lists report queuing (DisableQueue) and the archive (DisableArchive) as separate values, which this entry leaves alone.'''
 level = "advanced"
 category = "privacy"
 side-effects = "Problem reports, and the solution lookups that depend on them, stop."
