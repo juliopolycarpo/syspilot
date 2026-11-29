@@ -141,6 +141,14 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         Effects { power, states, ..Effects::default() }
     }
 
+    /// Brings the power options in line with the stored settings for
+    /// something the user did, so with no history line: the lines are for
+    /// what the keeper does on its own.
+    fn apply_power_for_the_user(&mut self) {
+        self.power.trigger(PowerTrigger::ApplyAgain, &self.profile.power, Instant::now());
+        self.power.take_events();
+    }
+
     /// The power options as the status shows them. Reads the system.
     pub fn power_status(&self) -> PowerStatus {
         self.power.status()
@@ -260,7 +268,14 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                         Some(power) => {
                             let mut profile = self.profile.clone();
                             profile.power = power;
-                            self.commit(profile, &mut effects)
+                            let response = self.commit(profile, &mut effects);
+                            if response != Response::Ok && self.profile.power.enforce {
+                                // Windows has the change but the profile
+                                // doesn't: undo it now, as the user's, before
+                                // the watch does as if something else had.
+                                self.apply_power_for_the_user();
+                            }
+                            response
                         }
                         None => Response::Ok,
                     }
@@ -379,10 +394,10 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let power_changed = profile.power != self.profile.power;
         let response = self.commit(profile, effects);
         if power_changed && response == Response::Ok {
-            // A profile from elsewhere is applied like a fresh start.
-            let applied = self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
+            // A profile from elsewhere is applied like a fresh start, and as
+            // the user's own change.
+            self.apply_power_for_the_user();
             effects.power = true;
-            effects.states |= applied.states;
         }
         response
     }
@@ -1018,17 +1033,56 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             "(apply again, fast startup off): expected the history told | received: {effects:?}"
         );
         assert_eq!(fixture.history()[0].detail, "Put back fast startup on");
+    }
 
-        // A profile applied from elsewhere starts keeping like a fresh start.
+    /// Review of #98: importing a profile wrote "Put back …" for settings
+    /// the user had just chosen.
+    #[test]
+    fn a_profile_the_user_imports_is_applied_without_a_history_line() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
         fixture.power.set_switches_externally(true, false);
         let mut profile = fixture.core.profile().clone();
         profile.power.hibernation = Some(false);
-        let effects = fixture.ok(Request::SetProfile(profile));
-        assert!(effects.states, "(profile applied, settings put back): expected the history told");
+        fixture.ok(Request::SetProfile(profile));
         assert_eq!(
-            fixture.history()[0].detail,
-            "Put back hibernation off and fast startup on",
-            "(profile applied): expected what the profile asked for put back"
+            fixture.power.hibernation().ok(),
+            Some(false),
+            "(profile imported with hibernation off): expected it applied"
+        );
+        let history = fixture.history();
+        assert!(
+            history.is_empty(),
+            "(profile imported by the user): expected no line | received: {history:?}"
+        );
+    }
+
+    /// Review of #98: a change whose profile couldn't be saved was undone
+    /// by the watch, with a line blaming "something else".
+    #[test]
+    fn a_power_change_that_could_not_be_saved_is_undone_without_a_history_line() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
+        fixture.store.fail_saves(true);
+        let (response, effects) =
+            fixture.core.handle(Request::ChangePower(PowerChange::Hibernation(false)), true);
+        assert!(
+            matches!(&response, Response::Error(error) if error.code == ErrorCode::Failed),
+            "(profile not saved): expected a Failed error | received: {response:?}"
+        );
+        // Windows was written and written back: the page reads it again.
+        assert!(effects.power, "(change undone): expected the status told | received: {effects:?}");
+        assert_eq!(
+            fixture.power.hibernation().ok(),
+            Some(true),
+            "(change not saved): expected Windows back to the kept value"
+        );
+        // The registry change the write set off finds everything in place.
+        fixture.core.power_trigger(PowerTrigger::Changed, Instant::now());
+        let history = fixture.history();
+        assert!(
+            history.is_empty(),
+            "(change not saved, then the watch): expected no line | received: {history:?}"
         );
     }
 

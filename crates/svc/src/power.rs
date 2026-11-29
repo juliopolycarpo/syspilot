@@ -84,7 +84,16 @@ pub struct PowerKeeper {
     /// When the settings were put back after a change, within the window.
     restores: VecDeque<Instant>,
     held_back: bool,
+    /// What the last attempt to keep the settings could not do.
     problem: Option<String>,
+    /// The failure of `problem` last written to the history. Only an
+    /// attempt that works clears it, not a change the user made, so that
+    /// the attempt the user's write sets off doesn't tell it again.
+    told: Option<String>,
+    /// Why the plan for the power source was not switched on. Apart from
+    /// `problem`, whose words differ, so that the two don't take turns
+    /// being told as new; a switch that works clears it.
+    source_problem: Option<String>,
     /// The power source last seen, so that a battery level change, which
     /// Windows reports like a source change, costs nothing.
     on_battery: Option<bool>,
@@ -140,6 +149,8 @@ impl PowerKeeper {
             restores: VecDeque::new(),
             held_back: false,
             problem: None,
+            told: None,
+            source_problem: None,
             on_battery: None,
             events: Vec::new(),
         }
@@ -159,7 +170,10 @@ impl PowerKeeper {
     /// hides behind the first: a switch left unread always finds its reason
     /// there.
     pub fn status(&self) -> PowerStatus {
-        let mut problems: Vec<String> = self.problem.iter().cloned().collect();
+        // The plan switch's failure, then what the keeper could not put
+        // back, then each failed read.
+        let mut problems: Vec<String> =
+            self.source_problem.iter().chain(&self.problem).cloned().collect();
         let mut unread = |what: &str, error: OsError| {
             problems.push(format!("{what} could not be read: {error}"));
         };
@@ -333,7 +347,10 @@ impl PowerKeeper {
         // A change the user made is a fresh start for keeping it.
         self.held_back = false;
         self.restores.clear();
+        // Not `told`: the attempt this write sets off may fail the same way,
+        // and that is no news.
         self.problem = None;
+        self.source_problem = None;
         if next == *config {
             return Ok(None);
         }
@@ -355,13 +372,12 @@ impl PowerKeeper {
                 if self.on_battery.replace(on_battery) == Some(on_battery) {
                     return false;
                 }
-                if let Err(problem) = self.follow_source(config, on_battery) {
-                    self.set_problem(Some(problem));
-                }
+                let failed = self.follow_source(config, on_battery).err();
+                self.set_source_problem(failed);
                 true
             }
             PowerTrigger::Boot | PowerTrigger::Resume | PowerTrigger::ApplyAgain => {
-                let was = (self.held_back, self.problem.clone());
+                let was = (self.held_back, self.problem.clone(), self.source_problem.clone());
                 let on_battery = self.options.on_battery();
                 let switched = match self.on_battery.replace(on_battery) {
                     // Plugged in or unplugged while asleep: the wake is the
@@ -373,17 +389,24 @@ impl PowerKeeper {
                 // Each is a fresh start for keeping the settings.
                 self.held_back = false;
                 self.restores.clear();
+                // `restore` switches the plan too, and says so in `problem`.
+                self.source_problem = None;
                 let restored = if config.enforce {
                     // Sets or clears the problem itself.
                     self.restore(config, switched, trigger.cause()) > 0
                 } else {
-                    // Nothing is kept, so the problem is only what following
+                    // Nothing is kept, so the only problem is what following
                     // the source says now; one told before is not told twice.
-                    let failed = switched.then(|| self.follow_source(config, on_battery));
-                    self.set_problem(failed.and_then(Result::err));
+                    self.set_problem(None);
+                    if switched {
+                        let failed = self.follow_source(config, on_battery).err();
+                        self.set_source_problem(failed);
+                    }
                     false
                 };
-                switched || restored || was != (self.held_back, self.problem.clone())
+                switched
+                    || restored
+                    || was != (self.held_back, self.problem.clone(), self.source_problem.clone())
             }
             PowerTrigger::Changed => {
                 if !config.enforce || self.held_back {
@@ -535,16 +558,28 @@ impl PowerKeeper {
         changed
     }
 
-    /// Makes `problem` the one the status shows. A problem that differs
-    /// from the one shown is queued as a line too, once: the registry
-    /// change that follows a failed attempt would otherwise repeat it.
+    /// Makes `problem` the one the status shows. A problem other than the
+    /// one last told is queued as a line too, once: the registry change
+    /// that follows a failed attempt would otherwise repeat it.
     fn set_problem(&mut self, problem: Option<String>) {
         if let Some(text) = &problem
-            && self.problem.as_ref() != Some(text)
+            && self.told.as_ref() != Some(text)
         {
             self.events.push(PowerEvent { kind: HistoryKind::Failed, detail: text.clone() });
         }
+        self.told.clone_from(&problem);
         self.problem = problem;
+    }
+
+    /// Makes `problem` why the plan for the power source isn't on, queued
+    /// as a line when it is new.
+    fn set_source_problem(&mut self, problem: Option<String>) {
+        if let Some(text) = &problem
+            && self.source_problem.as_ref() != Some(text)
+        {
+            self.events.push(PowerEvent { kind: HistoryKind::Failed, detail: text.clone() });
+        }
+        self.source_problem = problem;
     }
 
     /// Queues the line for switching to `plan` because the power source
@@ -1458,6 +1493,76 @@ mod tests {
         assert!(
             lines.iter().all(|(kind, _)| *kind == HistoryKind::Restored),
             "(five restores a minute apart): expected no hold-back line | received: {lines:?}"
+        );
+    }
+
+    /// Review of #98: a change on the Power page cleared the problem, so the
+    /// attempt its own write set off told the same failure again.
+    #[test]
+    fn a_change_on_the_page_does_not_tell_a_failure_again() {
+        let (options, mut keeper) = laptop();
+        let gone = "00000000-0000-4000-8000-0000000000ff";
+        let config = PowerConfig {
+            enforce: true,
+            plugged_in_plan: Some(gone.into()),
+            ..PowerConfig::default()
+        };
+        let now = Instant::now();
+        keeper.trigger(PowerTrigger::Boot, &config, now);
+        assert_eq!(told(&mut keeper).len(), 1, "(kept plan gone): expected one Failed line");
+
+        options.set_switches_externally(true, true);
+        let stored = keeper
+            .change(PowerChange::Hibernation(false), &config)
+            .unwrap_or_else(|error| panic!("(hibernation off): expected Ok | received: {error}"));
+        let config = stored.unwrap_or(config);
+        keeper.trigger(PowerTrigger::Changed, &config, now);
+        let lines = told(&mut keeper);
+        assert!(
+            lines.is_empty(),
+            "(user's change, then the same failure): expected no line | received: {lines:?}"
+        );
+    }
+
+    /// Review of #98: the failed switch on unplugging and the failed restore
+    /// worded the same failure differently, so each told the other as new.
+    #[test]
+    fn a_wake_or_change_after_a_failed_unplug_tells_nothing_new() {
+        let (options, mut keeper) = laptop();
+        let gone = "00000000-0000-4000-8000-0000000000ff";
+        let config = PowerConfig {
+            enforce: true,
+            plugged_in_plan: Some(BALANCED_PLAN.into()),
+            battery_plan: Some(gone.into()),
+            ..PowerConfig::default()
+        };
+        let now = Instant::now();
+        options.set_on_battery(true);
+        keeper.trigger(PowerTrigger::Boot, &config, now);
+        assert_eq!(
+            told(&mut keeper).len(),
+            1,
+            "(on battery, battery plan gone): expected one line"
+        );
+
+        options.set_on_battery(false);
+        keeper.trigger(PowerTrigger::SourceChanged, &config, now);
+        told(&mut keeper);
+        options.set_on_battery(true);
+        keeper.trigger(PowerTrigger::SourceChanged, &config, now);
+        let unplugged = told(&mut keeper);
+        assert_eq!(
+            unplugged.len(),
+            1,
+            "(unplugged, switch failed): expected one line | received: {unplugged:?}"
+        );
+
+        keeper.trigger(PowerTrigger::Resume, &config, now);
+        keeper.trigger(PowerTrigger::Changed, &config, now);
+        let lines = told(&mut keeper);
+        assert!(
+            lines.is_empty(),
+            "(wake and change, same failures): expected no line | received: {lines:?}"
         );
     }
 
