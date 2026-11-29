@@ -26,6 +26,9 @@ const CELL_BOX: f64 = 96.0;
 const SINGLE_VALUE_COLUMN: f64 = 420.0;
 /// Width of the column that names a state in a table.
 const STATE_COLUMN: f64 = 72.0;
+/// Width of that column in a narrow window: enough for "State" over a
+/// number, so that the sliders keep the rest.
+const NARROW_STATE_COLUMN: f64 = 44.0;
 
 /// A slider paired with a numeric box for `control`, showing `shown`.
 fn value_input(
@@ -159,9 +162,12 @@ fn cell(
 /// The columns of a state table: the state's number, then a column for the
 /// clocks and one for the voltages, or one column wide enough for a slider
 /// when the table has only one of them. In a `narrow` window that column
-/// takes what the row has: a fixed width would cut its box off.
+/// takes what the row has, as a fixed width would cut its box off, and the
+/// state column is narrower: with clocks and voltages side by side, each
+/// slider has only what is left beside two boxes.
 fn state_table_columns(narrow: bool, has_clocks: bool, has_voltages: bool) -> Vec<GridLength> {
-    let mut columns = vec![GridLength::Pixel(STATE_COLUMN)];
+    let state = if narrow { NARROW_STATE_COLUMN } else { STATE_COLUMN };
+    let mut columns = vec![GridLength::Pixel(state)];
     if has_clocks && has_voltages {
         columns.extend([GridLength::Star(1.0), GridLength::Star(1.0)]);
     } else if narrow {
@@ -170,6 +176,12 @@ fn state_table_columns(narrow: bool, has_clocks: bool, has_voltages: bool) -> Ve
         columns.push(GridLength::Pixel(SINGLE_VALUE_COLUMN));
     }
     columns
+}
+
+/// The gap between a state table's columns: smaller in a `narrow` window,
+/// for the same reason as its narrower state column.
+fn state_table_spacing(narrow: bool) -> f64 {
+    if narrow { GAP_SMALL } else { GAP_MEDIUM }
 }
 
 /// A table of performance states: a clock and a voltage per state.
@@ -187,7 +199,7 @@ fn state_table(
     let columns = || {
         Grid::new()
             .columns(state_table_columns(app.narrow(), has_clocks, has_voltages))
-            .column_spacing(GAP_MEDIUM)
+            .column_spacing(state_table_spacing(app.narrow()))
     };
     let voltage_column = if has_clocks { 2 } else { 1 };
     let mut header = vec![KeyedView::new("state", widgets::caption("State"))];
@@ -490,10 +502,11 @@ mod tests {
 
     #[test]
     fn a_table_with_one_kind_of_value_gives_its_column_the_row_in_a_narrow_window() {
-        let state = GridLength::Pixel(STATE_COLUMN);
-        for (narrow, expected) in
-            [(false, GridLength::Pixel(SINGLE_VALUE_COLUMN)), (true, GridLength::Star(1.0))]
-        {
+        for (narrow, state, expected) in [
+            (false, STATE_COLUMN, GridLength::Pixel(SINGLE_VALUE_COLUMN)),
+            (true, NARROW_STATE_COLUMN, GridLength::Star(1.0)),
+        ] {
+            let state = GridLength::Pixel(state);
             for (clocks, voltages) in [(true, false), (false, true)] {
                 let columns = state_table_columns(narrow, clocks, voltages);
                 assert_eq!(
@@ -507,12 +520,23 @@ mod tests {
 
     #[test]
     fn a_table_with_clocks_and_voltages_shares_the_row_between_them_at_any_width() {
-        for narrow in [false, true] {
+        for (narrow, state) in [(false, STATE_COLUMN), (true, NARROW_STATE_COLUMN)] {
             let columns = state_table_columns(narrow, true, true);
             assert_eq!(
                 columns,
-                [GridLength::Pixel(STATE_COLUMN), GridLength::Star(1.0), GridLength::Star(1.0)],
+                [GridLength::Pixel(state), GridLength::Star(1.0), GridLength::Star(1.0)],
                 "(narrow {narrow}): expected the state column and two shared ones"
+            );
+        }
+    }
+
+    #[test]
+    fn a_state_table_spaces_its_columns_closer_in_a_narrow_window() {
+        for (narrow, expected) in [(false, GAP_MEDIUM), (true, GAP_SMALL)] {
+            let spacing = state_table_spacing(narrow);
+            assert!(
+                (spacing - expected).abs() < f64::EPSILON,
+                "(narrow {narrow}): expected column spacing {expected} | received: {spacing}"
             );
         }
     }
