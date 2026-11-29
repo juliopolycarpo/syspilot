@@ -82,7 +82,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in pane order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Home,
         Self::Tweaks(Category::Performance),
         Self::Power,
@@ -90,6 +90,7 @@ impl Page {
         Self::Tweaks(Category::Security),
         Self::Tweaks(Category::Reliability),
         Self::Tweaks(Category::Other),
+        Self::Tweaks(Category::Edge),
         Self::Sensors,
         Self::Fans,
         Self::Tuning,
@@ -109,6 +110,7 @@ impl Page {
             Self::Tweaks(Category::Security) => "security",
             Self::Tweaks(Category::Reliability) => "reliability",
             Self::Tweaks(Category::Other) => "look-and-feel",
+            Self::Tweaks(Category::Edge) => "edge",
             Self::Sensors => "sensors",
             Self::Fans => "fans",
             Self::Tuning => "tuning",
@@ -157,6 +159,7 @@ impl Page {
             Self::Tweaks(Category::Security) => glyph::SECURITY,
             Self::Tweaks(Category::Reliability) => glyph::RELIABILITY,
             Self::Tweaks(Category::Other) => glyph::APPEARANCE,
+            Self::Tweaks(Category::Edge) => glyph::BROWSER,
             Self::Sensors => glyph::SENSORS,
             Self::Fans => glyph::FANS,
             Self::Tuning => glyph::TUNING,

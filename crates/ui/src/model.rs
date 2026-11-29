@@ -289,6 +289,7 @@ pub fn category_name(category: Category) -> &'static str {
         Category::Security => "Security",
         Category::Reliability => "Reliability",
         Category::Other => "Look and feel",
+        Category::Edge => "Microsoft Edge",
     }
 }
 
@@ -301,6 +302,7 @@ pub fn category_blurb(category: Category) -> &'static str {
         Category::Security => "Attack surface, protections and checks of this PC's posture.",
         Category::Reliability => "Updates, recovery and long-term stability.",
         Category::Other => "How Windows looks and what it suggests.",
+        Category::Edge => "How the Edge browser syncs, tracks, searches and runs.",
     }
 }
 
@@ -318,6 +320,8 @@ pub struct TweakRow {
     pub title: String,
     /// What the user will notice.
     pub summary: String,
+    /// Heading it is listed under, empty for none.
+    pub section: String,
     /// Whether it is turned on.
     pub enabled: bool,
     /// Whether the switch can be used at all.
@@ -371,6 +375,7 @@ fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
         id: tweak.id.clone(),
         title: tweak.title.clone(),
         summary: tweak.summary.clone(),
+        section: tweak.section.clone(),
         enabled: status.is_some_and(|status| status.enabled),
         available: !not_applicable && !tweak.audit,
         audit: tweak.audit,
@@ -406,6 +411,34 @@ pub fn tweak_rows(
         })
         .map(|tweak| tweak_row(tweak, snapshot.states.iter().find(|s| s.id == tweak.id)))
         .collect()
+}
+
+/// `rows` cut where their section changes, each run with its section name
+/// (empty for rows that have none), in the order the rows come.
+pub fn sections<'row>(rows: &[&'row TweakRow]) -> Vec<(&'row str, Vec<&'row TweakRow>)> {
+    let mut runs: Vec<(&str, Vec<&TweakRow>)> = Vec::new();
+    for &row in rows {
+        match runs.last_mut() {
+            Some((section, members)) if *section == row.section => members.push(row),
+            _ => runs.push((&row.section, vec![row])),
+        }
+    }
+    runs
+}
+
+/// What a category's page says under its title besides the blurb, if
+/// anything: what the user sees change outside SysPilot.
+pub fn category_note(category: Category) -> Option<&'static str> {
+    match category {
+        // Edge says so on its settings pages as soon as one of its policies
+        // is set. Most policies apply at once; the others say so in their
+        // side effects.
+        Category::Edge => Some(
+            "These switches set Edge's policies. While one is on, Edge says that it's managed \
+             by your organization and you can't change that setting in Edge.",
+        ),
+        _ => None,
+    }
 }
 
 /// Categories that have at least one tweak visible at `level`.
@@ -1764,6 +1797,41 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         assert!(tweak_rows(&snapshot, Category::Security, ViewLevel::Simple, "").is_empty());
         assert_eq!(tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "").len(), 2);
+    }
+
+    #[test]
+    fn rows_are_cut_into_runs_where_their_section_changes() {
+        let snapshot = snapshot(vec![]);
+        let base = tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "").remove(0);
+        let row = |id: &str, section: &str| TweakRow {
+            id: id.into(),
+            section: section.into(),
+            ..base.clone()
+        };
+        let rows = [row("a", ""), row("b", "Sync"), row("c", "Sync"), row("d", "Privacy")];
+        let refs: Vec<&TweakRow> = rows.iter().collect();
+        let runs: Vec<(&str, Vec<&str>)> = sections(&refs)
+            .into_iter()
+            .map(|(section, members)| (section, members.iter().map(|m| m.id.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            runs,
+            [("", vec!["a"]), ("Sync", vec!["b", "c"]), ("Privacy", vec!["d"])],
+            "(sections): expected one run per change of section, in order"
+        );
+        assert!(sections(&[]).is_empty(), "(no rows): expected no runs");
+    }
+
+    #[test]
+    fn only_the_edge_page_carries_a_note_and_it_names_the_managed_message() {
+        let noted: Vec<Category> =
+            Category::ALL.into_iter().filter(|c| category_note(*c).is_some()).collect();
+        assert_eq!(noted, [Category::Edge], "(category notes): expected Edge's only");
+        let note = category_note(Category::Edge).unwrap_or_default();
+        assert!(
+            note.contains("managed by your organization"),
+            "(Edge note): expected the words Edge shows | received: {note:?}"
+        );
     }
 
     #[test]

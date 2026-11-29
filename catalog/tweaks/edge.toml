@@ -1,0 +1,388 @@
+# Microsoft Edge: Edge's own settings, set through its mandatory policies under
+# HKLM\SOFTWARE\Policies\Microsoft\Edge. Every entry cites the policy's page in
+# Edge's policy reference. Entries are grouped by `section`, in the order the
+# page shows them. See docs/tweak-catalog.md.
+#
+# Each policy page says whether the policy applies to a profile signed in with
+# a personal Microsoft account. Where it says no, side-effects repeats it.
+
+# --- Sync and sign-in -------------------------------------------------------
+
+[[tweak]]
+id = "edge.sync"
+title = "Turn off sync in Edge"
+summary = "Edge stops syncing your favorites, passwords, history and other data across devices, and stops asking to turn sync on."
+detail = '''Sets the SyncDisabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\SyncDisabled (REG_DWORD), to 1. Set as mandatory, users can't turn sync on. It turns off cloud sync only and doesn't affect RoamingProfileSupportEnabled. Edge 77 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Sync and sign-in"
+side-effects = "What was synced stays in your account but no longer reaches this PC. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/syncdisabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "SyncDisabled", data = { dword = 1 } }
+
+[[tweak]]
+id = "edge.sign-in"
+title = "Turn off signing in to Edge"
+summary = "Edge profiles can't be signed in to an account, so nothing is tied to your Microsoft account in the browser."
+detail = '''Sets the BrowserSignin policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\BrowserSignin (REG_DWORD), to 0 (disable browser sign-in). 1 enables sign-in and 2 forces it. With 0, the ImplicitSignInEnabled policy has no effect. Microsoft suggests also turning off NonRemovableProfileEnabled; this entry doesn't. Edge 77 and later; needs Edge to be opened again.'''
+level = "advanced"
+category = "edge"
+section = "Sync and sign-in"
+side-effects = "Sync, and everything else that needs a signed-in profile, stops. Takes effect when Edge is opened again."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/browsersignin"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "BrowserSignin", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.implicit-sign-in"
+title = "Stop Edge signing in with your Windows account"
+summary = "Edge no longer signs your profile in by itself with the account you use for Windows."
+detail = '''Sets the ImplicitSignInEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\ImplicitSignInEnabled (REG_DWORD), to 0. Enabled or not configured, Edge tries to sign the user in based on how they sign in to Windows. Has no effect when BrowserSignin is 0. Edge 93 and later; needs Edge to be opened again.'''
+level = "simple"
+category = "edge"
+section = "Sync and sign-in"
+side-effects = "Takes effect when Edge is opened again. A profile that is already signed in stays signed in."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/implicitsigninenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "ImplicitSignInEnabled", data = { dword = 0 } }
+
+# --- Tracking prevention ----------------------------------------------------
+
+[[tweak]]
+id = "edge.tracking-prevention-strict"
+title = "Use strict tracking prevention in Edge"
+summary = "Edge blocks most trackers across sites, more than its default Balanced level does."
+detail = '''Sets the TrackingPrevention policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\TrackingPrevention (REG_DWORD), to 3 (strict). 0 is off, 1 basic, 2 balanced; not configured, the user chooses. Microsoft notes that with strict, some parts of sites might not work. Edge 78 and later, applied without a restart.'''
+level = "advanced"
+category = "edge"
+section = "Tracking prevention"
+side-effects = "Some parts of sites might not work, such as embedded videos or sign-in buttons from other sites. The level can't be changed in Edge while this is on. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/trackingprevention"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "TrackingPrevention", data = { dword = 3 } }
+
+[[tweak]]
+id = "edge.do-not-track"
+title = "Ask sites not to track you in Edge"
+summary = "Edge sends a Do Not Track request with every page it loads. Sites decide whether to honor it."
+detail = '''Sets the ConfigureDoNotTrack policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\ConfigureDoNotTrack (REG_DWORD), to 1: Do Not Track requests are always sent. 0 never sends them; not configured, the user chooses. Edge 77 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Tracking prevention"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/configuredonottrack"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "ConfigureDoNotTrack", data = { dword = 1 } }
+
+# --- Copilot and sidebar ----------------------------------------------------
+
+[[tweak]]
+id = "edge.sidebar"
+title = "Turn off the sidebar in Edge"
+summary = "The bar of apps on the right side of Edge's window is never shown."
+detail = '''Sets the HubsSidebarEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\HubsSidebarEnabled (REG_DWORD), to 0: the sidebar is never shown. 1 always shows it; not configured, the user decides. Since Edge 141 this policy doesn't control the Copilot button in the toolbar. Edge 99 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Copilot and sidebar"
+side-effects = "The Copilot button in the toolbar stays. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/hubssidebarenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "HubsSidebarEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.copilot-address-bar"
+title = "Turn off Copilot suggestions in Edge's address bar"
+summary = "What you type in the address bar no longer brings up suggestions to ask Copilot."
+detail = '''Sets the CopilotAddressBarSuggestionsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\CopilotAddressBarSuggestionsEnabled (REG_DWORD), to 0: Copilot chat suggestions don't appear in the address bar. Enabled or not configured, they do. Edge 149 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Copilot and sidebar"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/copilotaddressbarsuggestionsenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "CopilotAddressBarSuggestionsEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.copilot-browser-actions"
+title = "Stop Copilot from browsing for you in Edge"
+summary = "Copilot can't take browsing actions in Edge on your behalf."
+detail = '''Sets the CopilotCoworkToolActionsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\CopilotCoworkToolActionsEnabled (REG_DWORD), to 0: Copilot can't take browsing actions on behalf of the user, in Edge or in the Copilot app's built-in browser, and the setting is locked. Not configured, the user decides. Edge 152 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Copilot and sidebar"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/copilotcoworktoolactionsenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "CopilotCoworkToolActionsEnabled", data = { dword = 0 } }
+
+# --- Bars and new tab page --------------------------------------------------
+
+[[tweak]]
+id = "edge.favorites-bar"
+title = "Hide the favorites bar in Edge"
+summary = "The bar of favorites under the address bar is never shown."
+detail = '''Sets the FavoritesBarEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\FavoritesBarEnabled (REG_DWORD), to 0: the favorites bar is never shown. 1 always shows it; not configured, the user decides. Edge 77 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Bars and new tab page"
+side-effects = "Your favorites stay in the favorites menu. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/favoritesbarenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "FavoritesBarEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.shopping"
+title = "Turn off shopping features in Edge"
+summary = "Edge stops offering price comparisons, coupons, rebates and express checkout on shopping sites."
+detail = '''Sets the EdgeShoppingAssistantEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\EdgeShoppingAssistantEnabled (REG_DWORD), to 0: price comparison, coupons, rebates and express checkout are not applied automatically. Enabled or not configured, they are. Edge 87 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Bars and new tab page"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/edgeshoppingassistantenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "EdgeShoppingAssistantEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.rewards"
+title = "Turn off Microsoft Rewards in Edge"
+summary = "Edge no longer shows Microsoft Rewards offers and notifications, and its Rewards setting is off."
+detail = '''Sets the ShowMicrosoftRewards policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\ShowMicrosoftRewards (REG_DWORD), to 0: Microsoft account users in search, new tab page and earn markets don't see the Rewards experience, and the setting in Edge is disabled and off. Edge 88 and later; needs Edge to be opened again.'''
+level = "simple"
+category = "edge"
+section = "Bars and new tab page"
+side-effects = "Takes effect when Edge is opened again. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/showmicrosoftrewards"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "ShowMicrosoftRewards", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.new-tab-content"
+title = "Turn off Microsoft content on Edge's new tab page"
+summary = "A new tab no longer shows content from Microsoft."
+detail = '''Sets the NewTabPageContentEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\NewTabPageContentEnabled (REG_DWORD), to 0: no Microsoft content on the new tab page, and its content control is disabled and set to "Content off". Applies to every profile type. Edge 91 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Bars and new tab page"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/newtabpagecontentenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "NewTabPageContentEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.new-tab-quick-links"
+title = "Hide quick links on Edge's new tab page"
+summary = "A new tab no longer shows tiles of sites to open, and the search box on it no longer suggests top sites."
+detail = '''Sets the NewTabPageQuickLinksEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\NewTabPageQuickLinksEnabled (REG_DWORD), to 0: quick links are hidden and their control is disabled, and top sites in the new tab page's search box are hidden. Doesn't apply to work or school (Entra ID) profiles. Edge 91 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Bars and new tab page"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/newtabpagequicklinksenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "NewTabPageQuickLinksEnabled", data = { dword = 0 } }
+
+# --- Search -----------------------------------------------------------------
+#
+# The policies that pick the default search engine (DefaultSearchProvider*)
+# work only on a PC joined to a domain or enrolled in device management, so
+# they aren't entries: on a home PC they would do nothing.
+
+[[tweak]]
+id = "edge.search-suggestions"
+title = "Turn off search suggestions in Edge"
+summary = "What you type in the address bar is no longer sent to the search engine for suggestions. Your history and favorites are still suggested."
+detail = '''Sets the SearchSuggestEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\SearchSuggestEnabled (REG_DWORD), to 0: web search suggestions are never used. Suggestions from local history and favorites still appear, and typed text and URLs aren't included in telemetry to Microsoft. Not configured, they are on and the user can change it. Edge 77 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Search"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/searchsuggestenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "SearchSuggestEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.error-page-suggestions"
+title = "Turn off suggestions for pages Edge can't find"
+summary = "When an address doesn't work, Edge shows its plain error page instead of asking a Microsoft service for similar pages."
+detail = '''Sets the AlternateErrorPagesEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\AlternateErrorPagesEnabled (REG_DWORD), to 0: no web service is called and the standard error page is shown, with the setting locked off. Edge 80 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Search"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/alternateerrorpagesenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "AlternateErrorPagesEnabled", data = { dword = 0 } }
+
+# --- Privacy ----------------------------------------------------------------
+
+[[tweak]]
+id = "edge.diagnostic-data"
+title = "Send only required diagnostic data from Edge"
+summary = "Edge sends Microsoft only the data needed to keep it secure and up to date, and none of the optional data about how you use it."
+detail = '''Sets the DiagnosticData policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\DiagnosticData (REG_DWORD), to 1 (required data only). 0 turns diagnostic data off, which Microsoft doesn't recommend, and 2 adds optional data. Not configured, the user's preference applies. Edge 122 and later; needs Edge to be opened again.'''
+level = "simple"
+category = "edge"
+section = "Privacy"
+side-effects = "Takes effect when Edge is opened again."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/diagnosticdata"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "DiagnosticData", data = { dword = 1 } }
+
+[[tweak]]
+id = "edge.personalization"
+title = "Stop Microsoft using your Edge browsing to personalize"
+summary = "Microsoft no longer uses what you browse in Edge to personalize ads, search, news and its other services."
+detail = '''Sets the PersonalizationReportingEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\PersonalizationReportingEnabled (REG_DWORD), to 0: Microsoft can't use browsing history from Edge for personalization, and users can't override it. Not available for child accounts or enterprise accounts. Edge 80 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Privacy"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/personalizationreportingenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "PersonalizationReportingEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.feedback"
+title = "Turn off sending feedback from Edge"
+summary = "Edge's feedback tool, for sending suggestions and reporting problems to Microsoft, can't be opened."
+detail = '''Sets the UserFeedbackAllowed policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\UserFeedbackAllowed (REG_DWORD), to 0: users can't invoke Edge Feedback. Edge 77 and later; needs Edge to be opened again.'''
+level = "simple"
+category = "edge"
+section = "Privacy"
+side-effects = "Takes effect when Edge is opened again."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/userfeedbackallowed"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "UserFeedbackAllowed", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.recommendations"
+title = "Turn off feature recommendations in Edge"
+summary = "Edge stops suggesting its features in pop-ups and banners, such as vertical tabs when many tabs are open."
+detail = '''Sets the ShowRecommendationsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\ShowRecommendationsEnabled (REG_DWORD), to 0: users don't receive feature recommendations or browser assistance notifications (dialogs, flyouts, coach marks and banners). Edge 89 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Privacy"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/showrecommendationsenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "ShowRecommendationsEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.spotlight"
+title = "Turn off tips and suggestions for Microsoft services in Edge"
+summary = "Edge stops showing tailored backgrounds, suggestions, notifications and tips for Microsoft services."
+detail = '''Sets the SpotlightExperiencesAndRecommendationsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\SpotlightExperiencesAndRecommendationsEnabled (REG_DWORD), to 0: spotlight experiences and recommendations are turned off. Edge 86 and later; needs Edge to be opened again.'''
+level = "simple"
+category = "edge"
+section = "Privacy"
+side-effects = "Takes effect when Edge is opened again."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/spotlightexperiencesandrecommendationsenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "SpotlightExperiencesAndRecommendationsEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.preload"
+title = "Turn off loading pages ahead in Edge"
+summary = "Edge no longer looks up or connects to the sites behind links before you open them."
+detail = '''Sets the NetworkPredictionOptions policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\NetworkPredictionOptions (REG_DWORD), to 2: no network prediction (DNS prefetching, TCP and SSL preconnection, prerendering). 0 always predicts; 1 is unsupported and treated as 0. Edge 77 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Privacy"
+side-effects = "Pages can take a moment longer to open. Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/networkpredictionoptions"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "NetworkPredictionOptions", data = { dword = 2 } }
+
+[[tweak]]
+id = "edge.payment-method-query"
+title = "Stop sites asking Edge about your saved payment methods"
+summary = "Sites can no longer find out whether you have payment methods saved in Edge."
+detail = '''Sets the PaymentMethodQueryEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\PaymentMethodQueryEnabled (REG_DWORD), to 0: websites are told that no payment methods are available. Edge 80 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Privacy"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/paymentmethodqueryenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "PaymentMethodQueryEnabled", data = { dword = 0 } }
+
+# --- System -----------------------------------------------------------------
+
+[[tweak]]
+id = "edge.startup-boost"
+title = "Turn off startup boost in Edge"
+summary = "Edge no longer starts when you sign in to Windows, or starts again in the background after you close its last window."
+detail = '''Sets the StartupBoostEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\StartupBoostEnabled (REG_DWORD), to 0: startup boost is off. 1 turns it on; not configured, the user decides in edge://settings/system. Edge 88 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "System"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/startupboostenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "StartupBoostEnabled", data = { dword = 0 } }
+
+[[tweak]]
+id = "edge.background-mode"
+title = "Close Edge fully when its last window closes"
+summary = "Edge stops running in the background, with its extensions and apps, after you close it."
+detail = '''Sets the BackgroundModeEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\BackgroundModeEnabled (REG_DWORD), to 0: background mode is off. With 1, Edge starts at sign-in and keeps running after the last window closes. Not configured, it is off at first and the user can change it. Edge 77 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "System"
+side-effects = "Extensions and apps that work in the background stop when you close Edge."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/backgroundmodeenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "BackgroundModeEnabled", data = { dword = 0 } }
+
+# --- Performance ------------------------------------------------------------
+
+[[tweak]]
+id = "edge.sleeping-tabs"
+title = "Put tabs you don't use to sleep in Edge"
+summary = "Tabs you haven't used for a while are put to sleep, which saves processor time, battery and memory."
+detail = '''Sets the SleepingTabsEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\SleepingTabsEnabled (REG_DWORD), to 1: sleeping tabs is on. Edge avoids putting tabs to sleep that do useful work in the background, such as playing sound. Not configured, the user chooses; it is on by default. Edge 88 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Performance"
+side-effects = "Microsoft documents that it doesn't apply to an Edge profile signed in with a personal Microsoft account."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/sleepingtabsenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "SleepingTabsEnabled", data = { dword = 1 } }
+
+[[tweak]]
+id = "edge.efficiency-mode"
+title = "Turn off efficiency mode in Edge"
+summary = "Edge no longer holds back on computer resources to make the battery last longer."
+detail = '''Sets the EfficiencyModeEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\EfficiencyModeEnabled (REG_DWORD), to 0: efficiency mode is never active and the EfficiencyMode and EfficiencyModeOnPowerEnabled policies have no effect. 1 follows the user's setting. Not configured, it is on for devices with a battery and off otherwise. Edge 106 and later, applied without a restart.'''
+level = "simple"
+category = "edge"
+section = "Performance"
+side-effects = "Edge uses more power, so a laptop's battery runs down faster."
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/efficiencymodeenabled"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "EfficiencyModeEnabled", data = { dword = 0 } }

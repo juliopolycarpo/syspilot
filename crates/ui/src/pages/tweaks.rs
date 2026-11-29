@@ -185,7 +185,12 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
         content.push(KeyedView::new("empty", widgets::dim(nothing)));
     }
     let (checks, tweaks): (Vec<&TweakRow>, Vec<&TweakRow>) = rows.iter().partition(|row| row.audit);
-    content.extend(tweaks.into_iter().map(|tweak| row(app, tweak, context)));
+    for (section, members) in model::sections(&tweaks) {
+        if !section.is_empty() {
+            content.push(KeyedView::new(format!("section-{section}"), widgets::heading(section)));
+        }
+        content.extend(members.into_iter().map(|tweak| row(app, tweak, context)));
+    }
     if !checks.is_empty() {
         content.push(KeyedView::new("checks-heading", widgets::heading("Checks")));
         content.push(KeyedView::new(
@@ -202,7 +207,11 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
 /// The page of one category.
 pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
     let (on, all) = model::category_count(&app.snapshot, category, app.level());
-    let content = listing(app, category, context);
+    let mut content = Vec::new();
+    if let Some(note) = model::category_note(category) {
+        content.push(KeyedView::new("note", widgets::body(note)));
+    }
+    content.extend(listing(app, category, context));
     let count = if all == 0 { String::new() } else { format!(" {on} of {all} on.") };
     let subtitle = format!("{}{count}", model::category_blurb(category));
     widgets::page(model::category_name(category), &subtitle, content)
