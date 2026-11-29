@@ -30,11 +30,15 @@ machine whose antivirus scans every process that starts.
 ### Tests that touch the system
 
 Most tests run against fakes and need nothing. Some exercise the real
-operating system and need an **elevated terminal**:
+operating system:
 
-- the engine's `tests/os.rs` and the service's unit tests write scratch
-  registry values;
-- the service's `tests/service.rs` installs a real Windows service.
+- the engine's `tests/os.rs` and the service's `watch.rs` write scratch
+  registry values under the user's hive, which needs no elevation; the
+  engine's one `HKLM` test is skipped without it;
+- the service's `host.rs` tests create a `Global\` sensor section and need
+  an **elevated terminal**;
+- the service's `tests/service.rs` installs a real Windows service and needs
+  an **elevated terminal**.
 
 They keep to these rules, and so must new tests:
 
