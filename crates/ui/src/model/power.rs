@@ -176,15 +176,20 @@ pub const FAST_STARTUP_HIBERNATION_UNREAD: &str =
 /// Under a switch whose value the service could not read. The switch is off
 /// and disabled, and the banner at the top of the page names the failure.
 pub const UNREAD_TEXT: &str =
-    "Couldn't be read, so this switch can't be used. The problem above says why.";
+    "Couldn't be read, so it can't be changed here. The problem above says why.";
+
+/// What the page shows in place of a switch whose position isn't known.
+pub const UNKNOWN_STATE: &str = "Unknown";
 
 /// A switch of the Sleep and hibernation section, ready to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchShown {
-    /// Where the switch stands. A switch that could not be read stands at
-    /// off, as a disabled switch has nowhere else to stand; `unread` says
-    /// that this is not a value.
+    /// Where the switch stands, when `known`.
     pub on: bool,
+    /// Whether `on` is a value. When it isn't, the page shows
+    /// [`UNKNOWN_STATE`] in place of the switch: a disabled switch at off
+    /// would still read as off.
+    pub known: bool,
     /// Whether the switch can be flipped, rights apart.
     pub usable: bool,
     /// The sentence under the title.
@@ -197,6 +202,7 @@ pub struct SwitchShown {
 pub fn hibernation_switch(hibernation: Option<bool>) -> SwitchShown {
     SwitchShown {
         on: hibernation == Some(true),
+        known: hibernation.is_some(),
         usable: hibernation.is_some(),
         detail: HIBERNATION_DETAIL,
         unread: hibernation.is_none(),
@@ -210,8 +216,11 @@ pub fn hibernation_switch(hibernation: Option<bool>) -> SwitchShown {
 /// known; hibernation off settles the answer, so fast startup is not called
 /// unread then.
 pub fn fast_startup_switch(fast_startup: Option<bool>, hibernation: Option<bool>) -> SwitchShown {
+    let in_effect = fast_startup_in_effect(fast_startup, hibernation);
     SwitchShown {
-        on: fast_startup_in_effect(fast_startup, hibernation) == Some(true),
+        on: in_effect == Some(true),
+        // Read as on, with hibernation unread, is no answer either.
+        known: in_effect.is_some(),
         usable: hibernation == Some(true) && fast_startup.is_some(),
         detail: match hibernation {
             Some(true) => FAST_STARTUP_DETAIL,
@@ -967,18 +976,18 @@ mod tests {
     }
 
     #[test]
-    fn an_unread_hibernation_switch_is_off_disabled_and_says_so() {
+    fn an_unread_hibernation_switch_is_unknown_disabled_and_says_so() {
         let unread = hibernation_switch(None);
         assert_eq!(
-            (unread.on, unread.usable, unread.unread),
+            (unread.known, unread.usable, unread.unread),
             (false, false, true),
-            "(hibernation unread): expected off, disabled, flagged | received: {unread:?}"
+            "(hibernation unread): expected unknown, disabled, flagged | received: {unread:?}"
         );
         for (read, on) in [(true, true), (false, false)] {
             let shown = hibernation_switch(Some(read));
             assert_eq!(
-                (shown.on, shown.usable, shown.unread),
-                (on, true, false),
+                (shown.on, shown.known, shown.usable, shown.unread),
+                (on, true, true, false),
                 "(hibernation read as {read}): expected a usable switch, not flagged | received: {shown:?}"
             );
             assert_eq!(shown.detail, HIBERNATION_DETAIL);
@@ -987,24 +996,25 @@ mod tests {
 
     #[test]
     fn fast_startup_is_usable_only_when_both_values_are_known_and_hibernation_is_on() {
-        // (fast startup, hibernation) -> (on, usable, unread, detail)
+        // (fast startup, hibernation) -> (on, known, usable, unread, detail)
         let cases = [
-            (Some(true), Some(true), (true, true, false, FAST_STARTUP_DETAIL)),
-            (Some(false), Some(true), (false, true, false, FAST_STARTUP_DETAIL)),
-            (None, Some(true), (false, false, true, FAST_STARTUP_DETAIL)),
-            (Some(true), Some(false), (false, false, false, FAST_STARTUP_NEEDS_HIBERNATION)),
+            (Some(true), Some(true), (true, true, true, false, FAST_STARTUP_DETAIL)),
+            (Some(false), Some(true), (false, true, true, false, FAST_STARTUP_DETAIL)),
+            (None, Some(true), (false, false, false, true, FAST_STARTUP_DETAIL)),
+            (Some(true), Some(false), (false, true, false, false, FAST_STARTUP_NEEDS_HIBERNATION)),
             // Hibernation off settles it: off, whether or not it was read.
-            (None, Some(false), (false, false, false, FAST_STARTUP_NEEDS_HIBERNATION)),
-            (Some(true), None, (false, false, false, FAST_STARTUP_HIBERNATION_UNREAD)),
-            (Some(false), None, (false, false, false, FAST_STARTUP_HIBERNATION_UNREAD)),
-            (None, None, (false, false, true, FAST_STARTUP_HIBERNATION_UNREAD)),
+            (None, Some(false), (false, true, false, false, FAST_STARTUP_NEEDS_HIBERNATION)),
+            // On, but hibernation unread: whether it is in effect is unknown.
+            (Some(true), None, (false, false, false, false, FAST_STARTUP_HIBERNATION_UNREAD)),
+            (Some(false), None, (false, true, false, false, FAST_STARTUP_HIBERNATION_UNREAD)),
+            (None, None, (false, false, false, true, FAST_STARTUP_HIBERNATION_UNREAD)),
         ];
         for (fast_startup, hibernation, expected) in cases {
             let shown = fast_startup_switch(fast_startup, hibernation);
-            let received = (shown.on, shown.usable, shown.unread, shown.detail);
+            let received = (shown.on, shown.known, shown.usable, shown.unread, shown.detail);
             assert_eq!(
                 received, expected,
-                "(fast startup {fast_startup:?}, hibernation {hibernation:?}): expected (on, usable, unread, detail) = {expected:?} | received: {received:?}"
+                "(fast startup {fast_startup:?}, hibernation {hibernation:?}): expected (on, known, usable, unread, detail) = {expected:?} | received: {received:?}"
             );
         }
     }

@@ -415,6 +415,10 @@ fn switch_setting(
         let caution = widgets::body(power_model::UNREAD_TEXT);
         text.push(KeyedView::new("unread", widgets::toned(caution, Tone::Caution, palette)));
     }
+    // A disabled switch at off still reads as off, so a position that isn't
+    // a value is shown as a word.
+    let control =
+        if shown.known { control } else { widgets::dim(power_model::UNKNOWN_STATE).into() };
     widgets::card().content(
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto])
@@ -614,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_that_could_not_be_read_says_so_under_its_detail() {
+    fn a_switch_that_could_not_be_read_says_so_and_shows_unknown_in_its_place() {
         let palette = widgets::Palette::new(ColorScheme::Dark, false);
         let control: View = widgets::body("switch").into();
         let unread = power_model::hibernation_switch(None);
@@ -626,9 +630,9 @@ mod tests {
                 "Hibernation",
                 unread.detail,
                 Some(caution.into()),
-                control.clone()
+                widgets::dim(power_model::UNKNOWN_STATE).into()
             ),
-            "(hibernation unread): expected the caution under the detail"
+            "(hibernation unread): expected the caution under the detail and \"Unknown\" for the switch"
         );
 
         let read = power_model::hibernation_switch(Some(true));
