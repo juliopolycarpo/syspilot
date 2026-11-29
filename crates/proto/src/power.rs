@@ -73,6 +73,9 @@ pub struct PowerSettingSpec {
     pub setting: &'static str,
     /// The setting in plain words, in sentence case.
     pub title: &'static str,
+    /// One sentence on what the setting does, for one whose title doesn't
+    /// say it.
+    pub detail: Option<&'static str>,
     /// What the value means.
     pub kind: PowerSettingKind,
     /// Where the page shows it.
@@ -117,6 +120,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_VIDEO,
         setting: "3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e",
         title: "Turn off the screen after",
+        detail: None,
         kind: PowerSettingKind::Timeout,
         section: PowerSection::ScreenAndSleep,
         needs: PowerNeeds::Nothing,
@@ -127,6 +131,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_SLEEP,
         setting: "29f6c1db-86da-48c5-9fdb-f2b67b1f44da",
         title: "Put the PC to sleep after",
+        detail: None,
         kind: PowerSettingKind::Timeout,
         section: PowerSection::ScreenAndSleep,
         needs: PowerNeeds::Nothing,
@@ -137,6 +142,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_SLEEP,
         setting: "9d7815a6-7ee4-497e-8888-515a05f02364",
         title: "Hibernate after",
+        detail: None,
         kind: PowerSettingKind::Timeout,
         section: PowerSection::ScreenAndSleep,
         needs: PowerNeeds::Hibernation,
@@ -147,6 +153,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BUTTONS,
         setting: "7648efa3-dd9c-4e3e-b566-50f929386280",
         title: "Pressing the power button",
+        detail: None,
         kind: PowerSettingKind::Choice(BUTTON_ACTIONS),
         section: PowerSection::ButtonsAndLid,
         needs: PowerNeeds::PowerButton,
@@ -157,6 +164,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BUTTONS,
         setting: "96996bc0-ad50-47ec-923b-6f41874dd9eb",
         title: "Pressing the sleep button",
+        detail: None,
         kind: PowerSettingKind::Choice(BUTTON_ACTIONS),
         section: PowerSection::ButtonsAndLid,
         needs: PowerNeeds::SleepButton,
@@ -167,6 +175,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BUTTONS,
         setting: "5ca83367-6e45-459f-a27b-476b1d01c936",
         title: "Closing the lid",
+        detail: None,
         kind: PowerSettingKind::Choice(SYSTEM_ACTIONS),
         section: PowerSection::ButtonsAndLid,
         needs: PowerNeeds::Lid,
@@ -177,6 +186,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_ENERGY_SAVER,
         setting: "e69653ca-cf7f-4f05-aa73-cb833fa90ad4",
         title: "Turn energy saver on at",
+        detail: None,
         kind: PowerSettingKind::Percent,
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
@@ -187,6 +197,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BATTERY,
         setting: "8183ba9a-e910-48da-8769-14ae6dc1170a",
         title: "Low battery level",
+        detail: None,
         kind: PowerSettingKind::Percent,
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
@@ -197,6 +208,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BATTERY,
         setting: "9a66d8d7-4ff7-4ef9-b5a2-5a326ca2a469",
         title: "Critical battery level",
+        detail: None,
         kind: PowerSettingKind::Percent,
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
@@ -207,6 +219,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_BATTERY,
         setting: "637ea02f-bbcb-4015-8e2c-a1c7b9c0b546",
         title: "At the critical battery level",
+        detail: None,
         kind: PowerSettingKind::Choice(SYSTEM_ACTIONS),
         section: PowerSection::Battery,
         needs: PowerNeeds::Battery,
@@ -217,6 +230,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_SLEEP,
         setting: "94ac6d29-73ce-41a6-809f-6363ba21b47e",
         title: "Hybrid sleep",
+        detail: Some("Sleep also saves what is open to the disk, so a power cut loses nothing."),
         kind: PowerSettingKind::Choice(OFF_ON),
         section: PowerSection::Advanced,
         // Hybrid sleep saves to the hibernation file as well.
@@ -228,6 +242,7 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_SLEEP,
         setting: "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d",
         title: "Wake timers",
+        detail: Some("Lets scheduled tasks, such as Windows updates, wake the PC from sleep."),
         kind: PowerSettingKind::Choice(&[(0, "Off"), (1, "On"), (2, "Important ones only")]),
         section: PowerSection::Advanced,
         needs: PowerNeeds::Nothing,
@@ -238,6 +253,9 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_USB,
         setting: "48e6b7a6-50f5-4782-a5d4-53bb8f07e226",
         title: "USB selective suspend",
+        detail: Some(
+            "Windows turns off idle USB devices to save power. Turn it off if a USB device drops out.",
+        ),
         kind: PowerSettingKind::Choice(OFF_ON),
         section: PowerSection::Advanced,
         needs: PowerNeeds::Nothing,
@@ -248,6 +266,9 @@ pub const POWER_SETTINGS: &[PowerSettingSpec] = &[
         subgroup: SUB_PCI_EXPRESS,
         setting: "ee12f906-d277-404b-b6da-e5fa1a576df5",
         title: "PCI Express link state power saving",
+        detail: Some(
+            "Idle links to devices such as the graphics card use less power. Turn it off if a device misbehaves after waking.",
+        ),
         kind: PowerSettingKind::Choice(&[(0, "Off"), (1, "Moderate"), (2, "Maximum")]),
         section: PowerSection::Advanced,
         needs: PowerNeeds::Nothing,
@@ -606,6 +627,21 @@ mod tests {
                 );
             }
             assert_eq!(power_setting(spec.key), Some(spec));
+        }
+    }
+
+    /// The advanced settings have technical names; each says what it does.
+    #[test]
+    fn every_advanced_setting_explains_itself_in_a_sentence() {
+        for spec in POWER_SETTINGS.iter().filter(|spec| spec.section == PowerSection::Advanced) {
+            let detail = spec.detail.unwrap_or_else(|| {
+                panic!("({}): expected a detail sentence | received: None", spec.key)
+            });
+            assert!(
+                detail.ends_with('.') && detail.starts_with(char::is_uppercase),
+                "({}): expected a capitalised sentence ending in a period | received: {detail:?}",
+                spec.key
+            );
         }
     }
 

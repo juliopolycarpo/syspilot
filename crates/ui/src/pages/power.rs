@@ -2,7 +2,7 @@
 //! hibernation, fast startup and the power tweaks.
 
 use syspilot_proto::catalog::Category;
-use syspilot_proto::power::{PowerConfig, PowerPlanStatus, PowerStatus};
+use syspilot_proto::power::{PowerConfig, PowerPlanStatus, PowerSettingSpec, PowerStatus};
 use windows_reactor::*;
 
 use crate::app::{App, Message, PowerInput};
@@ -265,6 +265,19 @@ fn value_list(
     StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(source), list))
 }
 
+/// A setting's title, with the sentence on what it does when it has one,
+/// as `settings::setting` shows it.
+fn value_title(spec: &PowerSettingSpec) -> View {
+    let title = widgets::strong(spec.title);
+    let Some(detail) = spec.detail else {
+        return title.vertical_alignment(VerticalAlignment::Center).into();
+    };
+    StackPanel::new()
+        .spacing(GAP_TIGHT)
+        .vertical_alignment(VerticalAlignment::Center)
+        .children((title, widgets::dim(detail)))
+}
+
 /// One setting of the shown plan: its title, and a list per power source.
 fn value_row(app: &App, row: &PowerRow, context: &ViewContext<App>) -> KeyedView {
     let mut lists: Vec<KeyedView> = Vec::new();
@@ -279,7 +292,7 @@ fn value_row(app: &App, row: &PowerRow, context: &ViewContext<App>) -> KeyedView
             .columns([GridLength::Star(1.0), GridLength::Auto])
             .column_spacing(GAP_LARGE)
             .children((
-                widgets::strong(row.spec.title).vertical_alignment(VerticalAlignment::Center),
+                value_title(row.spec),
                 widgets::column(1).content(
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -431,4 +444,33 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         content.push(KeyedView::new("tweaks", tweaks));
     }
     widgets::page(title, subtitle, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syspilot_proto::power::power_setting;
+
+    fn spec(key: &str) -> &'static PowerSettingSpec {
+        power_setting(key).unwrap_or_else(|| panic!("({key}): expected a power setting"))
+    }
+
+    #[test]
+    fn a_setting_with_a_detail_shows_it_under_its_title() {
+        let wake = spec("wake-timers");
+        let detail = wake.detail.expect("(wake-timers): expected a detail");
+        let expected: View = StackPanel::new()
+            .spacing(GAP_TIGHT)
+            .vertical_alignment(VerticalAlignment::Center)
+            .children((widgets::strong(wake.title), widgets::dim(detail)));
+        assert_eq!(value_title(wake), expected, "(wake-timers): expected title over detail");
+    }
+
+    #[test]
+    fn a_setting_without_a_detail_shows_its_title_alone() {
+        let screen = spec("display-off");
+        let expected: View =
+            widgets::strong(screen.title).vertical_alignment(VerticalAlignment::Center).into();
+        assert_eq!(value_title(screen), expected, "(display-off): expected the bare title");
+    }
 }
