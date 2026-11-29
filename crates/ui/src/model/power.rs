@@ -363,19 +363,23 @@ pub fn plan_badge(power: &PowerStatus, guid: &str) -> Option<Badge> {
     (guid == power.active_plan).then_some(Badge { text: "Active", tone: Tone::Good })
 }
 
-/// What SysPilot uses a plan for, as a caption, or `None`.
+/// What SysPilot uses a plan for, as a caption, or `None`. A PC without a
+/// battery has one chosen plan; its "Active" badge says enough while it is
+/// in use, so the caption speaks only when another plan is.
 pub fn plan_use(
+    power: &PowerStatus,
     config: Option<&PowerConfig>,
     guid: &str,
-    has_battery: bool,
 ) -> Option<&'static str> {
     let config = config?;
+    let has_battery = power.hardware.battery;
     let plugged_in = config.plugged_in_plan.as_deref() == Some(guid);
     let battery = config.plan_for(true) == Some(guid);
     match (plugged_in, battery && has_battery) {
         (true, true) => Some("Used plugged in and on battery"),
         (true, false) if has_battery => Some("Used while plugged in"),
-        (true, false) => Some("Used by SysPilot"),
+        (true, false) if guid == power.active_plan => None,
+        (true, false) => Some("Chosen above, but another plan is in use now"),
         (false, true) => Some("Used on battery"),
         (false, false) => None,
     }
@@ -888,12 +892,23 @@ mod tests {
         assert_eq!(plan_badge(&power, BALANCED_PLAN).map(|badge| badge.text), Some("Active"));
         assert_eq!(plan_badge(&power, HIGH), None);
         let one = PowerConfig { plugged_in_plan: Some(HIGH.into()), ..PowerConfig::default() };
-        assert_eq!(plan_use(Some(&one), HIGH, true), Some("Used plugged in and on battery"));
-        assert_eq!(plan_use(Some(&one), HIGH, false), Some("Used by SysPilot"));
-        let two = PowerConfig { battery_plan: Some(POWER_SAVER.into()), ..one };
-        assert_eq!(plan_use(Some(&two), HIGH, true), Some("Used while plugged in"));
-        assert_eq!(plan_use(Some(&two), POWER_SAVER, true), Some("Used on battery"));
-        assert_eq!(plan_use(None, HIGH, true), None);
+        assert_eq!(plan_use(&power, Some(&one), HIGH), Some("Used plugged in and on battery"));
+        let two = PowerConfig { battery_plan: Some(POWER_SAVER.into()), ..one.clone() };
+        assert_eq!(plan_use(&power, Some(&two), HIGH), Some("Used while plugged in"));
+        assert_eq!(plan_use(&power, Some(&two), POWER_SAVER), Some("Used on battery"));
+        assert_eq!(plan_use(&power, None, HIGH), None);
+
+        // A desktop: the chosen plan in use needs no caption beside "Active".
+        let mut desktop = desktop();
+        desktop.active_plan = HIGH.into();
+        assert_eq!(plan_use(&desktop, Some(&one), HIGH), None, "(desktop, chosen and active)");
+        desktop.active_plan = BALANCED_PLAN.into();
+        let received = plan_use(&desktop, Some(&one), HIGH);
+        assert_eq!(
+            received,
+            Some("Chosen above, but another plan is in use now"),
+            "(desktop, chosen but Balanced active): expected the mismatch named | received: {received:?}"
+        );
     }
 
     #[test]

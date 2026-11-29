@@ -156,7 +156,7 @@ fn plan_card(
                 .spacing(GAP_SMALL)
                 .keyed_children(title),
         )];
-        if let Some(used) = power_model::plan_use(config, &plan.guid, power.hardware.battery) {
+        if let Some(used) = power_model::plan_use(power, config, &plan.guid) {
             lines.push(KeyedView::new("use", widgets::caption(used)));
         }
         if app.level() == model::ViewLevel::Advanced {
