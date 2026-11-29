@@ -982,7 +982,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             [(
                 POWER_HISTORY_ID,
                 HistoryKind::Restored,
-                "Put back hibernation on and fast startup on"
+                "Put back hibernation on and fast startup on after something else changed them"
             )],
             "(settings put back): expected one line under the power ID"
         );

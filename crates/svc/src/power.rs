@@ -55,6 +55,20 @@ pub enum PowerTrigger {
     ApplyAgain,
 }
 
+impl PowerTrigger {
+    /// Why settings were put back, as the end of the history line, in the
+    /// words the tuning's lines use. `None` when the user asked: the Power
+    /// page answers them, and the line says what was put back alone.
+    fn cause(self) -> Option<&'static str> {
+        match self {
+            Self::Boot => Some("after a restart"),
+            Self::Resume => Some("after the PC woke up"),
+            Self::Changed => Some("after something else changed them"),
+            Self::SourceChanged | Self::ApplyAgain => None,
+        }
+    }
+}
+
 /// One line for the History page: something the keeper did on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PowerEvent {
@@ -361,7 +375,7 @@ impl PowerKeeper {
                 self.restores.clear();
                 let restored = if config.enforce {
                     // Sets or clears the problem itself.
-                    self.restore(config, switched) > 0
+                    self.restore(config, switched, trigger.cause()) > 0
                 } else {
                     // Nothing is kept, so the problem is only what following
                     // the source says now; one told before is not told twice.
@@ -376,7 +390,7 @@ impl PowerKeeper {
                     return false;
                 }
                 let problem = self.problem.clone();
-                if self.restore(config, false) == 0 {
+                if self.restore(config, false, trigger.cause()) == 0 {
                     return self.problem != problem;
                 }
                 while self
@@ -432,8 +446,14 @@ impl PowerKeeper {
     ///
     /// `source_changed` says the power source is not the one the system was
     /// last on: then the plan going active is the plan following the source,
-    /// not one put back after something else changed it.
-    fn restore(&mut self, config: &PowerConfig, source_changed: bool) -> usize {
+    /// not one put back after something else changed it. `cause` ends the
+    /// line that says what was put back (see [`PowerTrigger::cause`]).
+    fn restore(
+        &mut self,
+        config: &PowerConfig,
+        source_changed: bool,
+        cause: Option<&str>,
+    ) -> usize {
         let on_battery = self.options.on_battery();
         let mut changed = 0;
         let mut problems = Vec::new();
@@ -505,7 +525,10 @@ impl PowerKeeper {
         }
         put_back.extend(switches);
         if !put_back.is_empty() {
-            let detail = format!("Put back {}", join_words(&put_back));
+            let mut detail = format!("Put back {}", join_words(&put_back));
+            if let Some(cause) = cause {
+                detail = format!("{detail} {cause}");
+            }
             self.events.push(PowerEvent { kind: HistoryKind::Restored, detail });
         }
         self.set_problem(problem);
@@ -1271,8 +1294,41 @@ mod tests {
         keeper.trigger(PowerTrigger::Changed, &config, Instant::now());
         assert_eq!(
             told(&mut keeper),
-            [line(HistoryKind::Restored, r#"Put back "Balanced" as the plan in use"#)],
+            [line(
+                HistoryKind::Restored,
+                r#"Put back "Balanced" as the plan in use after something else changed them"#
+            )],
             "(plan changed in Windows, kept): expected it told as put back"
+        );
+    }
+
+    #[test]
+    fn a_line_of_settings_put_back_says_what_caused_it_unless_the_user_asked() {
+        let expected = [
+            (PowerTrigger::Boot, Some("after a restart")),
+            (PowerTrigger::Resume, Some("after the PC woke up")),
+            (PowerTrigger::Changed, Some("after something else changed them")),
+            (PowerTrigger::ApplyAgain, None),
+            (PowerTrigger::SourceChanged, None),
+        ];
+        for (trigger, cause) in expected {
+            assert_eq!(
+                trigger.cause(),
+                cause,
+                "({trigger:?}): expected {cause:?} at the end of the line"
+            );
+        }
+
+        // Apply again is the user's: the line says what, not why.
+        let (options, mut keeper) = laptop();
+        let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
+        options.define(BALANCED_PLAN, VIDEO, DISPLAY_OFF, PowerValues { ac: 60, dc: 60 });
+        keeper.trigger(PowerTrigger::ApplyAgain, &config, Instant::now());
+        let lines = told(&mut keeper);
+        assert_eq!(
+            lines,
+            [line(HistoryKind::Restored, r#"Put back 1 setting of "Balanced""#)],
+            "(Apply again): expected the line without a cause | received: {lines:?}"
         );
     }
 
@@ -1308,7 +1364,7 @@ mod tests {
             told(&mut keeper),
             [line(
                 HistoryKind::Restored,
-                r#"Put back 2 settings of "Balanced" and 1 setting of "Power saver""#
+                r#"Put back 2 settings of "Balanced" and 1 setting of "Power saver" after something else changed them"#
             )],
             "(three values changed in two plans): expected one line counting each plan's"
         );
@@ -1326,7 +1382,7 @@ mod tests {
             told(&mut keeper),
             [line(
                 HistoryKind::Restored,
-                r#"Put back "Balanced" as the plan in use, 1 setting of "Balanced", hibernation on and fast startup on"#
+                r#"Put back "Balanced" as the plan in use, 1 setting of "Balanced", hibernation on and fast startup on after the PC woke up"#
             )],
             "(everything changed while asleep): expected one line listing it in the page's order"
         );
@@ -1336,7 +1392,10 @@ mod tests {
         keeper.trigger(PowerTrigger::Changed, &off, Instant::now());
         assert_eq!(
             told(&mut keeper),
-            [line(HistoryKind::Restored, "Put back hibernation off and fast startup off")],
+            [line(
+                HistoryKind::Restored,
+                "Put back hibernation off and fast startup off after something else changed them"
+            )],
             "(kept off, turned on elsewhere): expected the state put back named"
         );
     }
@@ -1346,7 +1405,10 @@ mod tests {
         let (options, mut keeper) = laptop();
         let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
         let start = Instant::now();
-        let put_back = line(HistoryKind::Restored, r#"Put back 1 setting of "Balanced""#);
+        let put_back = line(
+            HistoryKind::Restored,
+            r#"Put back 1 setting of "Balanced" after something else changed them"#,
+        );
         for second in 0..CONTEST_THRESHOLD as u64 {
             options.define(BALANCED_PLAN, VIDEO, DISPLAY_OFF, PowerValues { ac: 60, dc: 60 });
             keeper.trigger(PowerTrigger::Changed, &config, start + Duration::from_secs(second));
@@ -1373,8 +1435,8 @@ mod tests {
         keeper.trigger(PowerTrigger::ApplyAgain, &config, later);
         assert_eq!(
             told(&mut keeper),
-            [put_back],
-            "(apply again): expected the put back told and no new hold-back"
+            [line(HistoryKind::Restored, r#"Put back 1 setting of "Balanced""#)],
+            "(apply again): expected the put back told, without a cause, and no new hold-back"
         );
     }
 

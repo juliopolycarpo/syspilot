@@ -371,7 +371,7 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
             1500,
             POWER_HISTORY_ID,
             HistoryKind::Restored,
-            r#"Put back 2 settings of "Balanced""#,
+            r#"Put back 2 settings of "Balanced" after the PC woke up"#,
         ),
         // The line a laptop sees most: a plan switch when it's unplugged.
         event(3000, POWER_HISTORY_ID, HistoryKind::Applied, SWITCHED_TO_BATTERY_PLAN),
@@ -1389,7 +1389,10 @@ mod tests {
         assert_eq!(
             healthy,
             [
-                (HistoryKind::Restored, r#"Put back 2 settings of "Balanced""#.to_owned()),
+                (
+                    HistoryKind::Restored,
+                    r#"Put back 2 settings of "Balanced" after the PC woke up"#.to_owned(),
+                ),
                 (HistoryKind::Applied, SWITCHED_TO_BATTERY_PLAN.to_owned()),
             ],
             "(healthy demo): expected a put-back line, then an older plan switch"
