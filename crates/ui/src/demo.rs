@@ -32,13 +32,14 @@ use crate::model::Snapshot;
 use crate::model::power::HELD_BACK_TEXT;
 
 /// The built-in catalog, so the demo shows the real texts.
-const CATALOG_SOURCES: [&str; 6] = [
+const CATALOG_SOURCES: [&str; 7] = [
     include_str!("../../../catalog/tweaks/performance.toml"),
     include_str!("../../../catalog/tweaks/power.toml"),
     include_str!("../../../catalog/tweaks/privacy.toml"),
     include_str!("../../../catalog/tweaks/security.toml"),
     include_str!("../../../catalog/tweaks/reliability.toml"),
     include_str!("../../../catalog/tweaks/other.toml"),
+    include_str!("../../../catalog/tweaks/edge.toml"),
 ];
 
 /// Which situation the demo plays.
@@ -1258,7 +1259,7 @@ mod tests {
         assert_eq!((overview.checks_passed, overview.checks_total), (4, 5));
         assert_eq!(overview.problems, 2);
         assert_eq!(model::attention(&snapshot).len(), 3);
-        assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 6);
+        assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 7);
     }
 
     fn power_of(demo: &DemoBackend) -> (PowerStatus, PowerConfig) {

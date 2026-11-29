@@ -14,6 +14,7 @@ const SOURCES: &[&str] = &[
     include_str!("../../../catalog/tweaks/security.toml"),
     include_str!("../../../catalog/tweaks/reliability.toml"),
     include_str!("../../../catalog/tweaks/other.toml"),
+    include_str!("../../../catalog/tweaks/edge.toml"),
 ];
 
 /// Entries whose ID changed, as (old, new). A profile that enables an old ID

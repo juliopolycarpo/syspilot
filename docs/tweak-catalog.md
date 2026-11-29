@@ -17,6 +17,7 @@ One file per category, named after it:
 | `security.toml`    | security    | Attack surface, exploit mitigations and audits.    |
 | `reliability.toml` | reliability | Stability, recoverability and update behavior.     |
 | `other.toml`       | other       | Interface and quality-of-life adjustments.         |
+| `edge.toml`        | edge        | Microsoft Edge's own settings, through its policies. |
 
 Every entry is a `[[tweak]]` table with one or more `[[tweak.action]]` tables
 after it. Entry IDs are dot-separated lowercase words (`[a-z0-9-]`, at most 80
@@ -31,6 +32,23 @@ settings Windows offers there. Those plans and settings are not catalog
 entries: they are the user's own values, set directly and kept only when the
 user asks (the profile's `power` section).
 
+The Edge entries have a page of their own and are about one app, not one
+concern: Edge's privacy settings are Edge entries and not privacy entries.
+Each sets one of Edge's mandatory policies, a machine value under
+`SOFTWARE\Policies\Microsoft\Edge`, and cites that policy's page in Edge's
+policy reference (`https://learn.microsoft.com/deployedge/...`). No other entry
+writes Edge's policies. Edge says that it is managed by an organization while
+any of its policies is set, which the page tells the user. A policy that Edge
+honors only on a domain-joined or MDM-enrolled PC, such as the default search
+provider, does nothing on a home PC and is not an entry. Nor is one that
+applies only to work or school (Entra ID) profiles, such as the Copilot button
+in the toolbar. Don't go by a policy page's field "Applies to a profile that is
+signed in with a Microsoft account": on Edge 158, on a PC that isn't managed,
+policies whose page says no still applied to such a profile. Write "takes
+effect when Edge is opened again" in `side-effects` for a policy whose page
+says it needs a browser restart, and leave `reboot` out: that field is about
+Windows.
+
 ## Fields
 
 | Field          | Required         | Meaning                                                                                      |
@@ -40,7 +58,8 @@ user asks (the profile's `power` section).
 | `summary`      | yes              | What the user will notice, in plain words, ending with a period. Shown at both levels.       |
 | `detail`       | Advanced entries | The mechanism: policy name, key, value, what each value means, which editions honor it.      |
 | `level`        | yes              | `simple` or `advanced`.                                                                      |
-| `category`     | yes              | `performance`, `power`, `privacy`, `security`, `reliability` or `other`. Must match the file. |
+| `category`     | yes              | `performance`, `power`, `privacy`, `security`, `reliability`, `other` or `edge`. Must match the file. |
+| `section`      | Edge entries     | Heading the entry is listed under on its page, in sentence case. The entries of a section follow each other in the file. |
 | `direction`    | security entries | `hardens` or `weakens`. Allowed on other categories when it is meaningful.                   |
 | `risk`         | weakening        | The danger in plain words, ending with a period.                                             |
 | `side-effects` | optional         | What else changes or stops working. Leave it out when there is nothing to say.               |
@@ -187,7 +206,8 @@ cargo nextest run -p syspilot-proto --test builtin_catalog
 The test parses every `*.toml` file under `catalog/tweaks/` with
 `Catalog::parse_all` and then checks the rules above: one file per category,
 IDs, titles, summaries, wording, sources, levels, directions, risks, audit
-entries, `min-build`, no `command` actions and one owner per target. Each rule is
+entries, `min-build`, no `command` actions, one owner per target, Edge entries
+setting Edge policies only, and sections in one run each. Each rule is
 a separate test and lists every offending entry:
 
 ```

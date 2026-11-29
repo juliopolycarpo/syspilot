@@ -54,6 +54,8 @@ pub mod glyph {
     pub const RELIABILITY: &str = "\u{E95E}";
     /// A paint palette.
     pub const APPEARANCE: &str = "\u{E790}";
+    /// A globe. The font has no Edge logo, and Edge is the web browser.
+    pub const BROWSER: &str = "\u{E774}";
     /// A pulse line.
     pub const SENSORS: &str = "\u{E9D9}";
     /// A thermometer. Segoe Fluent Icons has no fan, and a fan curve is

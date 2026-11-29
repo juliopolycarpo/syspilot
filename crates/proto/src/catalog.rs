@@ -37,17 +37,20 @@ pub enum Category {
     Reliability,
     /// Interface and quality-of-life adjustments.
     Other,
+    /// Microsoft Edge's own settings, set through its policies.
+    Edge,
 }
 
 impl Category {
     /// Every category, in display order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Performance,
         Self::Power,
         Self::Privacy,
         Self::Security,
         Self::Reliability,
         Self::Other,
+        Self::Edge,
     ];
 }
 
@@ -91,6 +94,10 @@ pub struct Tweak {
     pub level: Level,
     /// Category the entry belongs to.
     pub category: Category,
+    /// Heading the entry is listed under on its category's page, empty for
+    /// none. The entries of one section follow each other in the file.
+    #[serde(default)]
+    pub section: String,
     /// Whether the entry hardens or weakens the system. Mandatory for
     /// security entries.
     pub direction: Option<Direction>,

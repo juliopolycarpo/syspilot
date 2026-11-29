@@ -427,3 +427,29 @@ a hundred powrprof calls. The power source change event also fires for every
 battery percentage step; it is ignored unless the source changed. Console
 runs get no power events, so they do not switch plans when the source
 changes. Protocol version 5 adds the power settings, status and requests.
+
+## 24. Edge settings are catalog entries on a page of their own
+
+**Decision.** Microsoft Edge gets an `edge` catalog category and a page in
+the pane. Each entry sets one of Edge's mandatory machine policies, under
+`HKLM\SOFTWARE\Policies\Microsoft\Edge`, and cites its page in Edge's policy
+reference. A new optional `section` field groups the entries under headings
+(sync and sign-in, tracking prevention, Copilot and sidebar, and so on); any
+category may use it, Edge entries must. A setting with several values gets an
+entry for the one choice worth enforcing: strict tracking prevention, required
+diagnostic data only. The default search engine, the Copilot button in the
+toolbar and the Copilot policies for work or school profiles are left out:
+Edge honors the first only on a managed PC and the others only for Entra ID
+profiles, so on a home PC they would do nothing.
+
+**Why.** Edge's policies are documented values with an on and an off, which
+is what the catalog and the enforcer already handle, reverts included. The
+page is about one app rather than one concern, because that is where a user
+looks for Edge's settings; spreading them over Privacy and Performance would
+hide them among Windows' own. Sections keep a page of about twenty-five
+switches readable without a page type of its own.
+
+**Cost.** While any policy is set, Edge says that it's managed by an
+organization and locks the setting, which the page tells the user. Tracking
+prevention can't be set to Basic or Balanced from SysPilot: one value has one
+owner. Protocol version 6 adds the category and `Tweak.section`.

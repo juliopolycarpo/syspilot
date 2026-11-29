@@ -14,7 +14,7 @@ use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use syspilot_proto::action::Action;
+use syspilot_proto::action::{Action, Scope};
 use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Tweak};
 
 /// Hosts a `source` URL may point to: primary Microsoft documentation only.
@@ -80,6 +80,7 @@ const PROPER_NOUNS: &[&str] = &[
     "Boot",
     "Spectre",
     "Meltdown",
+    "Rewards",
 ];
 
 /// Verbs a title must not start with: titles say "Turn on" and "Turn off".
@@ -87,6 +88,11 @@ const FORBIDDEN_TITLE_VERBS: [&str; 4] = ["Disable", "Enable", "Activate", "Deac
 
 /// Marketing words that never belong in a title or summary.
 const FORBIDDEN_WORDS: [&str; 5] = ["boost", "supercharge", "blazing", "turbo", "ultimate"];
+
+/// Microsoft's names for a feature that contain a marketing word, lower-cased.
+/// The text may name the feature as Microsoft does, so that a user finds it
+/// in the product's own settings.
+const FEATURE_NAMES: [&str; 2] = ["startup boost", "startupboostenabled"];
 
 /// British spellings that never belong in a text a user reads: the catalog is
 /// written in US English, as `docs/tweak-catalog.md` says.
@@ -146,7 +152,80 @@ fn category_name(category: Category) -> &'static str {
         Category::Security => "security",
         Category::Reliability => "reliability",
         Category::Other => "other",
+        Category::Edge => "edge",
     }
+}
+
+/// Where Edge reads its mandatory policies, lower-cased. The Edge page
+/// promises that its switches are Edge policies, and only it writes them.
+const EDGE_POLICY_KEY: &str = r"software\policies\microsoft\edge";
+
+/// Path of Edge's policy reference on learn.microsoft.com.
+const EDGE_POLICY_DOCS: &str = "https://learn.microsoft.com/deployedge/";
+
+/// An Edge entry writes Edge's machine policies only, cites Edge's policy
+/// reference and is listed under a section. Any other entry leaves Edge's
+/// policies alone.
+fn edge_problems(tweak: &Tweak) -> Vec<String> {
+    let mut found = Vec::new();
+    let is_edge_policy = |action: &Action| {
+        matches!(action, Action::Registry(registry)
+            if registry.key.eq_ignore_ascii_case(EDGE_POLICY_KEY)
+                && registry.scope == Scope::Machine)
+    };
+    // EdgeUpdate, a sibling key, is the updater's and not the browser's.
+    let writes_edge_policy = tweak.actions.iter().any(|action| {
+        matches!(action, Action::Registry(registry)
+            if registry.key.to_lowercase() == EDGE_POLICY_KEY
+                || registry.key.to_lowercase().starts_with(&format!("{EDGE_POLICY_KEY}\\")))
+    });
+    if tweak.category != Category::Edge {
+        if writes_edge_policy {
+            found.push(problem(&tweak.id, "Edge policies only in edge.toml", "an Edge policy"));
+        }
+        return found;
+    }
+    for action in tweak.actions.iter().filter(|action| !is_edge_policy(action)) {
+        found.push(problem(
+            &tweak.id,
+            format!("machine registry values under {EDGE_POLICY_KEY}"),
+            target_of(action).unwrap_or_else(|| "a command".into()),
+        ));
+    }
+    if !tweak.source.starts_with(EDGE_POLICY_DOCS) {
+        found.push(problem(&tweak.id, format!("source under {EDGE_POLICY_DOCS}"), &tweak.source));
+    }
+    if tweak.section.trim().is_empty() {
+        found.push(problem(&tweak.id, "a section", "none"));
+    }
+    found
+}
+
+/// Sections whose entries do not follow each other: the page would show the
+/// heading twice. Each problem names the first entry that comes back to a
+/// section already left.
+fn scattered_section_problems(tweaks: &[Tweak]) -> Vec<String> {
+    let mut left: BTreeSet<(Category, &str)> = BTreeSet::new();
+    let mut current: Option<(Category, &str)> = None;
+    let mut found = Vec::new();
+    for tweak in tweaks {
+        let section = (tweak.category, tweak.section.as_str());
+        if current == Some(section) {
+            continue;
+        }
+        if let Some(previous) = current {
+            left.insert(previous);
+        }
+        if !section.1.is_empty() && left.contains(&section) {
+            found.push(problem(
+                &tweak.id,
+                format!("section {:?} in one run of entries", section.1),
+                "a second run",
+            ));
+        }
+        current = Some(section);
+    }
+    found
 }
 
 fn problem(id: &str, expected: impl Display, received: impl Display) -> String {
@@ -187,6 +266,10 @@ fn title_problems(id: &str, title: &str) -> Vec<String> {
         .split_whitespace()
         .skip(1)
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+        // A name's possessive is still the name: "Edge's address bar".
+        .map(|word| {
+            word.strip_suffix("'s").or_else(|| word.strip_suffix("\u{2019}s")).unwrap_or(word)
+        })
         .filter(|word| is_title_cased(word) && !PROPER_NOUNS.contains(word))
         .collect();
     if !title_cased.is_empty() {
@@ -225,7 +308,10 @@ fn wording_problems(id: &str, field: &str, text: &str) -> Vec<String> {
     if text.contains('!') {
         found.push(problem(id, format!("{field} without exclamation marks"), format!("{text:?}")));
     }
-    let lowered = text.to_lowercase();
+    let mut lowered = text.to_lowercase();
+    for name in FEATURE_NAMES {
+        lowered = lowered.replace(name, "");
+    }
     for word in FORBIDDEN_WORDS {
         if lowered.contains(word) {
             found.push(problem(
@@ -367,6 +453,7 @@ fn simple_covers_performance_and_advanced_covers_the_rest() {
         Category::Security,
         Category::Reliability,
         Category::Other,
+        Category::Edge,
     ] {
         assert!(
             count(Level::Advanced, category) > 0,
@@ -574,6 +661,22 @@ fn no_two_entries_manage_the_same_setting() {
     assert_clean("shared targets", &shared_target_problems(&load_catalog().tweaks));
 }
 
+#[test]
+fn edge_entries_set_edge_policies_and_only_they_do() {
+    let problems: Vec<String> = load_catalog().tweaks.iter().flat_map(edge_problems).collect();
+    assert_clean("Edge policies", &problems);
+}
+
+#[test]
+fn sections_are_sentence_case_and_their_entries_follow_each_other() {
+    let catalog = load_catalog();
+    let mut problems = scattered_section_problems(&catalog.tweaks);
+    for tweak in catalog.tweaks.iter().filter(|tweak| !tweak.section.is_empty()) {
+        problems.extend(title_problems(&tweak.id, &tweak.section));
+    }
+    assert_clean("sections", &problems);
+}
+
 mod rule_checks {
     //! Proves each rule fires on a bad input, so a green catalog test means
     //! "compliant" and not "the rule never ran".
@@ -657,6 +760,12 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
     fn acronyms_and_proper_nouns_are_sentence_case() {
         assert!(title_problems("security.x", "Require SMB signing in Windows").is_empty());
         assert!(title_problems("security.x", "Turn off SMBv1 and NTLMv2 fallback").is_empty());
+        let possessive = title_problems("edge.x", "Hide quick links on Edge's new tab page");
+        assert!(possessive.is_empty(), "(Edge's): expected a name | received: {possessive:?}");
+        let curly = title_problems("edge.x", "Hide quick links on Edge\u{2019}s new tab page");
+        assert!(curly.is_empty(), "(Edge\u{2019}s): expected a name | received: {curly:?}");
+        let other = title_problems("edge.x", "Hide the Browser's new tab page");
+        assert!(other.len() == 1, "(Browser's): expected Title Case | received: {other:?}");
     }
 
     #[test]
@@ -723,6 +832,104 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         assert!(locale.is_some_and(|p| p.contains("locale-free")));
         assert!(source_problem(id, "http://learn.microsoft.com/x").is_some());
         assert!(source_problem(id, "https://learn.microsoft.com.evil.example/x").is_some());
+    }
+
+    /// An Edge entry on its own, for the Edge rules to bend one field at a
+    /// time.
+    const EDGE_ENTRY: &str = r#"
+[[tweak]]
+id = "edge.sync"
+title = "Turn off sync"
+summary = "Edge no longer syncs."
+level = "simple"
+category = "edge"
+section = "Sync"
+source = "https://learn.microsoft.com/deployedge/microsoft-edge-policies/syncdisabled"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name = "SyncDisabled", data = { dword = 1 } }
+"#;
+
+    fn edge_entry(from: &str, to: &str) -> Tweak {
+        assert!(EDGE_ENTRY.contains(from), "the fixture no longer contains {from:?}");
+        let text = EDGE_ENTRY.replacen(from, to, 1);
+        let catalog = Catalog::parse(&text).expect("the changed fixture is valid");
+        catalog.tweaks.into_iter().next().expect("one entry")
+    }
+
+    #[test]
+    fn an_edge_entry_needs_edge_policies_its_docs_and_a_section() {
+        let clean = edge_problems(&edge_entry("", ""));
+        assert!(clean.is_empty(), "(edge fixture): expected no problems | received: {clean:?}");
+
+        let user_scope = edge_problems(&edge_entry("scope = \"machine\"", "scope = \"user\""));
+        let other_key = edge_problems(&edge_entry(r"Microsoft\Edge'", r"Microsoft\EdgeUpdate'"));
+        let other_docs = edge_problems(&edge_entry("deployedge/", "windows/"));
+        let no_section = edge_problems(&edge_entry("section = \"Sync\"\n", ""));
+        for (case, found, expected) in [
+            ("user scope", &user_scope, "machine registry values"),
+            ("EdgeUpdate key", &other_key, "machine registry values"),
+            ("Windows docs", &other_docs, "source under"),
+            ("no section", &no_section, "a section"),
+        ] {
+            assert!(
+                found.len() == 1 && found[0].contains(expected),
+                "({case}): expected one problem with {expected:?} | received: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_entry_of_another_category_may_not_set_edge_policies() {
+        let elsewhere = edge_entry("category = \"edge\"", "category = \"privacy\"");
+        let found = edge_problems(&elsewhere);
+        assert!(
+            found.len() == 1 && found[0].contains("only in edge.toml"),
+            "(privacy entry with an Edge policy): expected one problem | received: {found:?}"
+        );
+        let mut updater = elsewhere;
+        if let Action::Registry(registry) = &mut updater.actions[0] {
+            registry.key = r"SOFTWARE\Policies\Microsoft\EdgeUpdate".into();
+        }
+        let found = edge_problems(&updater);
+        assert!(
+            found.is_empty(),
+            "(EdgeUpdate policy): expected no problems | received: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_section_that_comes_back_is_reported_at_its_return() {
+        let entry = |id: &str, section: &str| {
+            let mut tweak = edge_entry("", "");
+            tweak.id = id.into();
+            tweak.section = section.into();
+            tweak
+        };
+        let together =
+            [entry("edge.a", "Sync"), entry("edge.b", "Sync"), entry("edge.c", "Privacy")];
+        let found = scattered_section_problems(&together);
+        assert!(found.is_empty(), "(one run per section): expected none | received: {found:?}");
+
+        let apart = [entry("edge.a", "Sync"), entry("edge.b", "Privacy"), entry("edge.c", "Sync")];
+        let found = scattered_section_problems(&apart);
+        assert!(
+            found.len() == 1 && found[0].contains("\"edge.c\""),
+            "(Sync twice): expected one problem naming edge.c | received: {found:?}"
+        );
+
+        // Entries without a section have no heading to repeat.
+        let unsectioned = [entry("edge.a", ""), entry("edge.b", "Sync"), entry("edge.c", "")];
+        let found = scattered_section_problems(&unsectioned);
+        assert!(found.is_empty(), "(no section): expected none | received: {found:?}");
+    }
+
+    #[test]
+    fn a_feature_name_with_a_marketing_word_is_allowed() {
+        let named = "Turns off Startup boost (StartupBoostEnabled).";
+        let found = wording_problems("edge.x", "detail", named);
+        assert!(found.is_empty(), "({named:?}): expected no problems | received: {found:?}");
+        let found = wording_problems("edge.x", "summary", "Gives Edge a boost.");
+        assert!(found.len() == 1, "(\"a boost\"): expected one problem | received: {found:?}");
     }
 
     #[test]
