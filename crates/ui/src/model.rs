@@ -15,7 +15,8 @@ use syspilot_proto::message::{
 use syspilot_proto::profile::{CurvePoint, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
-    TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState, TuningUnit,
+    CONTESTED_TEXT, HELD_TEXT, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState,
+    TuningUnit,
 };
 
 pub mod power;
@@ -1178,17 +1179,10 @@ pub fn tuning_note(state: &TuningState) -> Option<(String, bool)> {
             "The device has other values right now. SysPilot is setting yours.".to_owned(),
             false,
         )),
-        TuningState::Contested => Some((
-            "Something else keeps changing these values, often the graphics driver's own \
-             app. SysPilot stopped setting them."
-                .to_owned(),
-            true,
-        )),
+        // The service writes the first sentences to the history too.
+        TuningState::Contested => Some((CONTESTED_TEXT.to_owned(), true)),
         TuningState::Held => Some((
-            "Windows did not shut down normally after these values were last set, so SysPilot \
-             has not set them again. Change them, or apply them again if they were not the \
-             cause."
-                .to_owned(),
+            format!("{HELD_TEXT} Change them, or apply them again if they were not the cause."),
             true,
         )),
         TuningState::Failed { reason } => {
@@ -2387,6 +2381,18 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(
             tuning_note(&failed),
             Some(("The values could not be set. The driver refused the voltage.".to_owned(), true))
+        );
+        // The sentences the service writes to the history are the page's.
+        assert_eq!(
+            tuning_note(&TuningState::Contested),
+            Some((CONTESTED_TEXT.to_owned(), true)),
+            "(note of a contested device): expected the shared sentence"
+        );
+        let held = tuning_note(&TuningState::Held).map(|(text, _)| text).unwrap_or_default();
+        assert_eq!(
+            held,
+            format!("{HELD_TEXT} Change them, or apply them again if they were not the cause."),
+            "(note of a held device): expected the shared sentence, then what to do"
         );
         // "Apply again" is offered where SysPilot stopped by itself.
         let offers = |state| tuning_note(&state).map(|(_, again)| again);
