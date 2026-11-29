@@ -23,7 +23,8 @@ whenever a message changes shape; there is no negotiation, the app and the
 service are released together. Version 2 added `ServiceStatus.fans`; version 3
 added `Profile.updates`, `ServiceStatus.update` and the three update requests;
 version 4 added `Profile.tuning`, `ServiceStatus.tuning` and the three tuning
-requests.
+requests; version 5 added `Profile.power`, `ServiceStatus.power`, the `power`
+catalog category and the two power requests.
 
 `elevated` tells the client how the service sees it. It is computed once per
 connection from the client's token and does not change afterwards.
@@ -61,6 +62,8 @@ strict alternation.
 | `SetTuning(settings)`           | `Ok`          | yes             |
 | `ApplyTuning`                   | `Ok`          | yes             |
 | `RefreshTuning`                 | `Ok`          | no              |
+| `ChangePower(change)`           | `Ok`          | yes             |
+| `ApplyPower`                    | `Ok`          | yes             |
 
 Any request can instead be answered with `Error { code, message }`. The message
 is written for the person using the app and can be shown as is.
@@ -186,6 +189,36 @@ round for every setting in effect, including one that is `Held` or
 again when the last look is more than ten seconds old, and answers `Ok`
 either way. The app sends it with every reload while its Tuning page is open;
 `Status` itself never starts a look after the first.
+
+### Power in the status
+
+`Status` carries `power`, a `PowerStatus` read from Windows on each request:
+
+| Field          | Content                                                                 |
+| -------------- | ----------------------------------------------------------------------- |
+| `plans`        | Every power plan: `guid`, `name` and `values`, the plugged-in and battery value of each setting the plan has, by key (`display-off`, `lid-close`, …; the list is `POWER_SETTINGS` in `crates/proto/src/power.rs`). |
+| `active_plan`  | The GUID of the plan in use.                                            |
+| `on_battery`   | Whether the PC runs on battery right now.                               |
+| `hardware`     | Whether it has a battery, a lid, a power button and a sleep button. The app hides settings for what is not there. |
+| `hibernation`, `fast_startup` | Whether each is on.                                      |
+| `held_back`    | The kept settings stopped being put back because something else keeps changing them. |
+| `problem`      | Why something could not be read or applied, in words.                  |
+
+`ChangePower` carries one `PowerChange`, done at once:
+
+| Change                                  | Effect                                                     |
+| --------------------------------------- | ---------------------------------------------------------- |
+| `Enforce(on)`                           | Start keeping the settings, recording the plans in use, their values, hibernation and fast startup as they are now; or stop keeping them, leaving the system as it is. |
+| `Plans { plugged_in, battery }`         | The plan for each power source. The one for the current source is activated now and whenever the source changes, kept or not. |
+| `Value { plan, setting, plugged_in, battery }` | Sets one setting of one plan; a missing side is left alone. |
+| `Hibernation(on)`, `FastStartup(on)`    | Fast startup can't be turned on while hibernation is off.  |
+| `CreatePlan { from, name }`             | A copy of `from` under a new name.                         |
+| `RenamePlan { plan, name }`, `DeletePlan { plan }` | The active plan and the plans chosen for a power source can't be deleted. |
+
+While the settings are kept (`Profile.power.enforce`), the service puts them
+back at start, on wake and when the power keys change; three restores within a
+minute hold them back until the next start or wake, `ApplyPower` or the next
+change.
 
 ## Sensor section
 

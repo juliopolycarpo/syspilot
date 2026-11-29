@@ -48,6 +48,9 @@ pub enum Event {
     Suspend,
     /// The machine woke up.
     Resume,
+    /// The power status changed: plugged in, unplugged, or the battery
+    /// level moved.
+    PowerSourceChanged,
     /// The updater ended a job.
     UpdateFinished {
         /// What it was asked to do.
