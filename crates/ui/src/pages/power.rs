@@ -461,13 +461,16 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let config = app.power_config();
     let mut content = vec![KeyedView::new("keep", keep(app, config, context))];
     if power.held_back {
-        let again = Button::new()
-            .is_enabled(app.can_change())
-            .on_click(context.message(input(PowerInput::ApplyAgain)))
-            .content("Apply again");
+        // Left out for a standard user, who could only see it greyed out,
+        // as on the Tuning page.
+        let again = app.can_change().then(|| {
+            Button::new()
+                .on_click(context.message(input(PowerInput::ApplyAgain)))
+                .content("Apply again")
+        });
         content.push(KeyedView::new(
             "held-back",
-            widgets::banner(Tone::Caution, app.palette, power_model::HELD_BACK_TEXT, Some(again)),
+            widgets::banner(Tone::Caution, app.palette, power_model::HELD_BACK_TEXT, again),
         ));
     }
     if let Some(problem) = &power.problem {
