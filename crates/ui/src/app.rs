@@ -280,6 +280,8 @@ pub enum Message {
     Go(Page),
     /// Windows switched between light and dark.
     Scheme(ColorScheme),
+    /// The window was resized.
+    Resized(WindowSize),
     /// The tweak filter text changed.
     Filter(String),
     /// A tweak switch was flipped.
@@ -433,6 +435,9 @@ pub struct App {
     pub rename_box: ElementRef<TextBox>,
     /// Whether the navigation pane is open, once the view has said so.
     pane_open: Option<bool>,
+    /// Whether the window is narrow enough for [`model::is_narrow`]. The
+    /// window opens wide, and a resize is reported only once it happens.
+    narrow: bool,
 }
 
 /// Records an expander being opened or closed. An expander must be told
@@ -509,6 +514,12 @@ impl App {
     /// The level in effect.
     pub fn level(&self) -> ViewLevel {
         self.preferences.level
+    }
+
+    /// Whether rows lay out for a narrow window, with a wide control under
+    /// its title instead of beside it.
+    pub fn narrow(&self) -> bool {
+        self.narrow
     }
 
     /// Whether the user may change things.
@@ -964,6 +975,7 @@ impl Component for App {
             power_form: model::power::PowerForm::default(),
             rename_box: ElementRef::new(),
             pane_open: None,
+            narrow: false,
         };
         app.go(Page::Home);
         app.go(launch.page);
@@ -999,6 +1011,7 @@ impl Component for App {
             Message::Scheme(scheme) => {
                 self.palette = Palette::new(scheme, contrast::high_contrast_on());
             }
+            Message::Resized(size) => self.narrow = model::is_narrow(size.width),
             Message::Filter(text) => self.filter = text,
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
@@ -1186,6 +1199,7 @@ impl Component for App {
         }
         context.window_visuals(visuals);
         context.on_color_scheme(context.callback(Message::Scheme));
+        context.on_window_size(context.callback(Message::Resized));
         // Renaming a plan starts in its name box, not on the Save button
         // that took the Rename button's place.
         let renaming = self.power_form.renaming.as_ref().map(|(guid, _)| guid.clone());

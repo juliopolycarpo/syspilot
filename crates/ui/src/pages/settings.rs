@@ -11,26 +11,33 @@ use crate::model::{self, ViewLevel};
 use crate::pages::sensors::hardware_access;
 use crate::pages::tweaks::switch;
 use crate::preferences::Theme;
-use crate::widgets::{self, GAP_LARGE, GAP_SMALL, GAP_TIGHT};
+use crate::widgets::{self, GAP_SMALL, GAP_TIGHT};
 
 /// Key under which the logging switch waits for the service's answer.
 pub const LOGGING_SWITCH: &str = "settings.logging";
 /// Where the project lives.
 const PROJECT_LINK: &str = "https://github.com/juliopolycarpo/syspilot";
 
-/// A setting: what it is on the left, its control on the right.
+/// What a setting is: its title and a line about it.
+fn setting_text(title: &str, detail: impl Into<String>) -> View {
+    StackPanel::new().spacing(GAP_TIGHT).children((widgets::strong(title), widgets::dim(detail)))
+}
+
+/// A setting: what it is on the left, its control on the right. For a
+/// control that is small, such as a switch; see [`setting_with_wide_control`].
 pub(crate) fn setting(title: &str, detail: impl Into<String>, control: impl Into<View>) -> View {
-    widgets::card().content(
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(GAP_LARGE)
-            .children((
-                StackPanel::new()
-                    .spacing(GAP_TIGHT)
-                    .children((widgets::strong(title), widgets::dim(detail))),
-                widgets::column(1).content(control),
-            )),
-    )
+    widgets::card().content(widgets::beside(setting_text(title, detail), control))
+}
+
+/// Like [`setting`], for a control that needs much of the row, such as a
+/// list or a slider: in a `narrow` window it goes under the text.
+pub(crate) fn setting_with_wide_control(
+    narrow: bool,
+    title: &str,
+    detail: impl Into<String>,
+    control: impl Into<View>,
+) -> View {
+    widgets::card().content(widgets::beside_or_below(narrow, setting_text(title, detail), control))
 }
 
 fn logging(app: &App, context: &ViewContext<App>) -> View {
@@ -53,7 +60,8 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                 context.callback(Message::LoggingEnabled),
             ),
         ),
-        setting(
+        setting_with_wide_control(
+            app.narrow(),
             "Seconds between rows",
             "How often a row is written (1 to 3600 s). Old files are removed automatically.",
             Grid::new()
@@ -116,7 +124,8 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
     };
     let mode = UpdateMode::ALL.iter().position(|mode| *mode == update.mode);
     StackPanel::new().spacing(GAP_SMALL).children((
-        setting(
+        setting_with_wide_control(
+            app.narrow(),
             "New versions",
             model::update_mode_detail(update.mode),
             ComboBox::new()
@@ -127,15 +136,8 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
                 .min_width(260.0)
                 .on_selection_changed(context.callback(Message::PickUpdateMode)),
         ),
-        widgets::card().content(
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(GAP_LARGE)
-                .children((
-                    standing.vertical_alignment(VerticalAlignment::Center),
-                    widgets::column(1).content(act),
-                )),
-        ),
+        widgets::card()
+            .content(widgets::beside(standing.vertical_alignment(VerticalAlignment::Center), act)),
     ))
 }
 
@@ -169,7 +171,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let mut content = vec![
         KeyedView::new(
             "level",
-            setting(
+            setting_with_wide_control(
+                app.narrow(),
                 "Advanced settings",
                 "Off by default; remembers your choice. Adds technical detail, fans, tuning, custom actions and history. You can also toggle this in the title bar.",
                 CheckBox::new()
@@ -182,7 +185,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         ),
         KeyedView::new(
             "theme",
-            setting(
+            setting_with_wide_control(
+                app.narrow(),
                 "Colors",
                 "Light, dark, or the same as Windows.",
                 ComboBox::new()
@@ -209,4 +213,46 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         "How SysPilot looks, what it records and how it stays current.",
         content,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn control() -> View {
+        TextBlock::new().text("Control").into()
+    }
+
+    #[test]
+    fn a_setting_with_a_wide_control_is_a_plain_setting_in_a_wide_window() {
+        assert_eq!(
+            setting_with_wide_control(false, "Colors", "Light or dark.", control()),
+            setting("Colors", "Light or dark.", control()),
+            "(wide window): expected the control beside the text, as for a small control"
+        );
+    }
+
+    #[test]
+    fn a_setting_with_a_wide_control_moves_it_under_the_text_in_a_narrow_window() {
+        assert_ne!(
+            setting_with_wide_control(true, "Colors", "Light or dark.", control()),
+            setting("Colors", "Light or dark.", control()),
+            "(narrow window): expected the control under the text"
+        );
+    }
+
+    #[test]
+    fn a_setting_has_its_small_control_beside_the_text_in_any_window() {
+        // `setting` takes no width: a switch is better off beside its text
+        // than under it, narrow window or not.
+        let expected = widgets::card().content(widgets::beside(
+            setting_text("Hibernation", "Saves what is open."),
+            control(),
+        ));
+        assert_eq!(
+            setting("Hibernation", "Saves what is open.", control()),
+            expected,
+            "(setting): expected the text and the control side by side"
+        );
+    }
 }

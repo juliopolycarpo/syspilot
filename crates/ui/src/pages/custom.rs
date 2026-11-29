@@ -7,18 +7,17 @@ use crate::app::{App, Message};
 use crate::form::{self, Choice, Field};
 use crate::model::{self, Tone};
 use crate::pages::tweaks::switch;
-use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
+use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
 
 fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> KeyedView {
     let status = app.snapshot.states.iter().find(|status| status.id == custom.id);
     let badge = status.and_then(|status| model::entry_badge(status, false));
-    let mut text: Vec<KeyedView> = vec![KeyedView::new(
-        "title-line",
-        StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
-            widgets::strong(&custom.title),
-            badge.as_ref().map_or_else(View::empty, |badge| widgets::badge(badge, app.palette)),
-        )),
-    )];
+    let mut title_line = vec![KeyedView::new("title", widgets::strong(&custom.title))];
+    if let Some(badge) = &badge {
+        title_line.push(KeyedView::new("badge", widgets::badge(badge, app.palette)));
+    }
+    let mut text: Vec<KeyedView> =
+        vec![KeyedView::new("title-line", widgets::title_line(app.narrow(), title_line))];
     text.push(KeyedView::new(
         "what",
         widgets::dim(custom.action.describe()).is_text_selection_enabled(true),
@@ -43,13 +42,7 @@ fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> K
                 context.callback(move |on| Message::ToggleCustom(toggle_id.clone(), on)),
             ),
         ));
-    let row = Grid::new()
-        .columns([GridLength::Star(1.0), GridLength::Auto])
-        .column_spacing(GAP_LARGE)
-        .children((
-            StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
-            widgets::column(1).content(controls),
-        ));
+    let row = widgets::beside(StackPanel::new().spacing(GAP_TIGHT).keyed_children(text), controls);
     KeyedView::new(custom.id.clone(), widgets::card().content(row))
 }
 

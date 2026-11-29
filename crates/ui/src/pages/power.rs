@@ -8,9 +8,9 @@ use windows_reactor::*;
 use crate::app::{App, Message, PowerInput};
 use crate::model::power::{self as power_model, PowerRow};
 use crate::model::{self, Tone};
-use crate::pages::settings::setting;
+use crate::pages::settings::{setting, setting_with_wide_control};
 use crate::pages::tweaks::{self, switch};
-use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
+use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
 /// Width of a value list, so that the lists of a section line up.
 const VALUE_WIDTH: f64 = 200.0;
@@ -69,7 +69,10 @@ fn plan_choice(
     let Some(config) = config else {
         return vec![KeyedView::new(
             "plan",
-            setting(
+            // A plan's name has no limit: beside the text, a long one would
+            // squeeze the title to a few letters a line.
+            setting_with_wide_control(
+                app.narrow(),
                 "Power plan",
                 "In use now. Administrators can choose which plan Windows uses.",
                 widgets::strong(active),
@@ -87,7 +90,12 @@ fn plan_choice(
     if !power.hardware.battery {
         return vec![KeyedView::new(
             "plan",
-            setting("Power plan", "The plan Windows uses.", plugged_in),
+            setting_with_wide_control(
+                app.narrow(),
+                "Power plan",
+                "The plan Windows uses.",
+                plugged_in,
+            ),
         )];
     }
     let battery = plan_list(
@@ -100,11 +108,17 @@ fn plan_choice(
     vec![
         KeyedView::new(
             "plan-plugged-in",
-            setting("Plugged in", "The plan Windows uses while the PC is plugged in.", plugged_in),
+            setting_with_wide_control(
+                app.narrow(),
+                "Plugged in",
+                "The plan Windows uses while the PC is plugged in.",
+                plugged_in,
+            ),
         ),
         KeyedView::new(
             "plan-battery",
-            setting(
+            setting_with_wide_control(
+                app.narrow(),
                 "On battery",
                 "The plan Windows uses on battery. SysPilot switches plans when the PC is plugged in or unplugged.",
                 battery,
@@ -158,13 +172,8 @@ fn plan_card(
         if let Some(badge) = power_model::plan_badge(power, &plan.guid) {
             title.push(KeyedView::new("badge", widgets::badge(&badge, app.palette)));
         }
-        let mut lines = vec![KeyedView::new(
-            "title-line",
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(GAP_SMALL)
-                .keyed_children(title),
-        )];
+        let mut lines =
+            vec![KeyedView::new("title-line", widgets::title_line(app.narrow(), title))];
         if let Some(used) = power_model::plan_use(power, config, &plan.guid) {
             lines.push(KeyedView::new("use", widgets::caption(used)));
         }
@@ -209,10 +218,12 @@ fn plan_card(
             .keyed_children(lines);
         (text, buttons)
     };
-    let row = Grid::new()
-        .columns([GridLength::Star(1.0), GridLength::Auto])
-        .column_spacing(GAP_LARGE)
-        .children((text, widgets::column(1).content(controls)));
+    // In a narrow window the buttons go under the name, as the rename box
+    // does: beside it, they leave the plan's ID so little room that it
+    // breaks inside its last group of digits. A standard user has no
+    // buttons, and an empty second row would still add its spacing.
+    let below = app.narrow() && (renaming.is_some() || app.snapshot.elevated);
+    let row = widgets::beside_or_below(below, text, controls);
     KeyedView::new(plan.guid.clone(), widgets::card().content(row))
 }
 
@@ -332,20 +343,13 @@ fn value_row(app: &App, row: &PowerRow, context: &ViewContext<App>) -> KeyedView
     if let Some(value) = row.battery {
         lists.push(KeyedView::new("battery", value_list(app, row, true, value, context)));
     }
-    let view = widgets::card().content(
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(GAP_LARGE)
-            .children((
-                value_text(row, app.palette),
-                widgets::column(1).content(
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(GAP_MEDIUM)
-                        .keyed_children(lists),
-                ),
-            )),
-    );
+    // Two lists side by side are wider than a narrow window's rows.
+    let orientation = if app.narrow() { Orientation::Vertical } else { Orientation::Horizontal };
+    let view = widgets::card().content(widgets::beside_or_below(
+        app.narrow(),
+        value_text(row, app.palette),
+        StackPanel::new().orientation(orientation).spacing(GAP_MEDIUM).keyed_children(lists),
+    ));
     KeyedView::new(row.spec.key, view)
 }
 
@@ -368,7 +372,8 @@ fn plan_settings(
         KeyedView::new("settings-heading", widgets::heading("Plan settings")),
         KeyedView::new(
             "settings-of",
-            setting(
+            setting_with_wide_control(
+                app.narrow(),
                 "Plan",
                 power_model::plan_settings_detail(tweaks_follow, app.snapshot.elevated),
                 picker,

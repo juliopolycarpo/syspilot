@@ -124,13 +124,13 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
                 .column_spacing(GAP_MEDIUM)
                 .children((
                     StackPanel::new().spacing(GAP_TIGHT).children((
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(GAP_SMALL)
-                            .children((
-                                widgets::strong(item.title),
-                                widgets::badge(&item.badge, app.palette),
-                            )),
+                        widgets::title_line(
+                            app.narrow(),
+                            vec![
+                                KeyedView::new("title", widgets::strong(item.title)),
+                                KeyedView::new("badge", widgets::badge(&item.badge, app.palette)),
+                            ],
+                        ),
                         widgets::dim(item.note),
                     )),
                     widgets::column(1).content(action),
