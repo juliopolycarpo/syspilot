@@ -359,11 +359,13 @@ fn power_section(power: &PowerStatus) -> String {
     let source = if power.on_battery { "on battery" } else { "plugged in" };
     let mut out = "Power\n".to_owned();
     let _ = writeln!(out, "  Plan           {active} ({source})");
+    // Windows keeps fast startup's value while hibernation is off, but it
+    // has no effect then, so it reads off, as on the Power page.
     let _ = writeln!(
         out,
         "  Hibernation    {}, fast startup {}",
         on_off(power.hibernation),
-        on_off(power.fast_startup)
+        on_off(power.fast_startup && power.hibernation)
     );
     if power.held_back {
         let _ = writeln!(
@@ -900,6 +902,18 @@ mod tests {
         assert!(text.contains("(on battery)"), "{text}");
         assert!(text.contains("  ! Something else keeps changing the power settings"), "{text}");
         assert!(text.contains("  ! The plan was not switched on"), "{text}");
+    }
+
+    #[test]
+    fn status_view_reads_fast_startup_off_without_hibernation() {
+        let mut view = status();
+        view.power.hibernation = false;
+        view.power.fast_startup = true;
+        let text = render_status(&view);
+        assert!(
+            text.contains("Hibernation    off, fast startup off"),
+            "(hibernation off, fast startup kept on): expected fast startup off | received:\n{text}"
+        );
     }
 
     #[test]
