@@ -342,6 +342,10 @@ fn profile_for(states: &[EntryStatus]) -> Profile {
     }
 }
 
+/// The demo's plan-switch line, in the service's words.
+const SWITCHED_TO_BATTERY_PLAN: &str =
+    r#"Switched to "Quiet on battery" because the PC is on battery"#;
+
 fn history(scenario: Scenario) -> Vec<HistoryEvent> {
     let now = unix_now();
     let event = |ago: u64, id: &str, kind, detail: &str| HistoryEvent {
@@ -369,6 +373,8 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
             HistoryKind::Restored,
             r#"Put back 2 settings of "Balanced""#,
         ),
+        // The line a laptop sees most: a plan switch when it's unplugged.
+        event(3000, POWER_HISTORY_ID, HistoryKind::Applied, SWITCHED_TO_BATTERY_PLAN),
         event(
             5400,
             "privacy.diagnostic-data-required",
@@ -1382,8 +1388,11 @@ mod tests {
         let healthy = power_lines(Scenario::Healthy);
         assert_eq!(
             healthy,
-            [(HistoryKind::Restored, r#"Put back 2 settings of "Balanced""#.to_owned())],
-            "(healthy demo): expected one put-back line from the power settings"
+            [
+                (HistoryKind::Restored, r#"Put back 2 settings of "Balanced""#.to_owned()),
+                (HistoryKind::Applied, SWITCHED_TO_BATTERY_PLAN.to_owned()),
+            ],
+            "(healthy demo): expected a put-back line, then an older plan switch"
         );
         let held = power_lines(Scenario::PowerHeld);
         assert_eq!(
@@ -1393,8 +1402,8 @@ mod tests {
         );
         assert_eq!(
             held.len(),
-            2,
-            "(held demo): expected the put-back line kept | received: {held:?}"
+            3,
+            "(held demo): expected the put-back and switch lines kept | received: {held:?}"
         );
     }
 
