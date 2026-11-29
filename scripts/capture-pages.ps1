@@ -23,8 +23,10 @@
     ./scripts/capture-pages.ps1 -Pages tuning -Levels advanced -Scenario tuning-none
 
 .EXAMPLE
-    # The power page after SysPilot stopped putting the settings back.
+    # The power page after SysPilot stopped putting the settings back, and on
+    # a desktop PC, without a battery or a lid.
     ./scripts/capture-pages.ps1 -Pages power -Scenario power-held
+    ./scripts/capture-pages.ps1 -Pages power -Scenario power-desktop
 #>
 [CmdletBinding()]
 param(

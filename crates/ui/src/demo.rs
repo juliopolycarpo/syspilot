@@ -70,6 +70,9 @@ pub enum Scenario {
     /// As `Healthy`, but something kept changing the power settings, so
     /// SysPilot stopped putting them back.
     PowerHeld,
+    /// As `Healthy`, on a desktop PC: no battery and no lid, so the Power
+    /// page has one plan and one value per setting.
+    PowerDesktop,
 }
 
 impl Scenario {
@@ -88,6 +91,7 @@ impl Scenario {
             "tuning-held" => Some(Self::TuningHeld),
             "tuning-none" => Some(Self::TuningNone),
             "power-held" => Some(Self::PowerHeld),
+            "power-desktop" => Some(Self::PowerDesktop),
             _ => None,
         }
     }
@@ -716,8 +720,9 @@ fn demo_plan(guid: &str, name: &str, screen: (u32, u32), sleep: (u32, u32)) -> P
 }
 
 /// A laptop with three plans: Balanced in use, a copy for quiet work on
-/// battery and High performance.
+/// battery and High performance. A desktop in the `PowerDesktop` scenario.
 fn power_status(scenario: Scenario) -> PowerStatus {
+    let laptop = scenario != Scenario::PowerDesktop;
     PowerStatus {
         plans: vec![
             demo_plan(BALANCED_PLAN, "Balanced", (10, 5), (30, 15)),
@@ -727,8 +732,8 @@ fn power_status(scenario: Scenario) -> PowerStatus {
         active_plan: BALANCED_PLAN.into(),
         on_battery: false,
         hardware: PowerHardware {
-            battery: true,
-            lid: true,
+            battery: laptop,
+            lid: laptop,
             power_button: true,
             sleep_button: false,
         },
@@ -1441,6 +1446,7 @@ mod tests {
         assert_eq!(Scenario::parse("no-driver"), Some(Scenario::NoDriver));
         assert_eq!(Scenario::parse("standard-user"), Some(Scenario::StandardUser));
         assert_eq!(Scenario::parse("power-held"), Some(Scenario::PowerHeld));
+        assert_eq!(Scenario::parse("power-desktop"), Some(Scenario::PowerDesktop));
         assert_eq!(Scenario::parse("nonsense"), None);
     }
 }
