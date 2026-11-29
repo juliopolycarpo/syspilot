@@ -887,6 +887,12 @@ impl App {
             Ok(snapshot) => {
                 self.snapshot = *snapshot;
                 self.link = Link::Ready;
+                // Show the settings of a plan just added: it was made to be changed.
+                if let Some(status) = &self.snapshot.status
+                    && let Some(guid) = self.power_form.take_added(&status.power)
+                {
+                    self.power_plan = Some(guid);
+                }
                 for id in self.settled.drain(..) {
                     self.pending.remove(&id);
                 }

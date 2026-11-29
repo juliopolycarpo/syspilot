@@ -183,6 +183,7 @@ impl App {
                 let made = self.power_status().map(|power| self.power_form.add_change(power));
                 match made {
                     Some(Ok(change)) => {
+                        self.power_form.added = Some(self.power_form.name.trim().to_owned());
                         self.power_form.name.clear();
                         self.notice = None;
                         self.send_power(None, change, context);

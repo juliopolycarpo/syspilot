@@ -439,9 +439,22 @@ pub struct PowerForm {
     pub from: Option<String>,
     /// The plan being renamed and the name entered for it.
     pub renaming: Option<(String, String)>,
+    /// The name of a plan just added, until the service lists it. Windows
+    /// gives the plan its GUID, so the name is all the page knows of it.
+    pub added: Option<String>,
 }
 
 impl PowerForm {
+    /// The GUID of the plan just added once `power` lists it, so that the
+    /// page can show its settings: it was copied to be changed. Names are
+    /// unique, since Add refuses a name another plan has.
+    pub fn take_added(&mut self, power: &PowerStatus) -> Option<String> {
+        let name = self.added.as_deref()?;
+        let plan = power.plans.iter().find(|plan| plan.name == name)?;
+        self.added = None;
+        Some(plan.guid.clone())
+    }
+
     /// The plan the new one copies: the chosen one while it exists, else the
     /// active plan.
     pub fn copied_index(&self, power: &PowerStatus) -> Option<usize> {
@@ -959,6 +972,24 @@ mod tests {
             assert!(!name_entered(blank), "(name {blank:?}): expected the button disabled");
         }
         assert!(name_entered(" Quiet "));
+    }
+
+    #[test]
+    fn a_plan_just_added_is_found_once_it_is_listed() {
+        let mut form = PowerForm { added: Some("Gaming".into()), ..PowerForm::default() };
+        let mut power = laptop();
+        assert_eq!(form.take_added(&power), None, "(not listed yet): expected nothing");
+        assert_eq!(form.added.as_deref(), Some("Gaming"), "(not listed yet): expected it kept");
+
+        let gaming = "00000000-0000-4000-8000-0000000000aa";
+        power.plans.push(plan(gaming, "Gaming"));
+        let found = form.take_added(&power);
+        assert_eq!(
+            found.as_deref(),
+            Some(gaming),
+            "(listed): expected its GUID | received: {found:?}"
+        );
+        assert_eq!(form.added, None, "(listed): expected it found only once");
     }
 
     #[test]
