@@ -118,12 +118,12 @@ elevated.
 
 A Power page gathers what Windows spreads over Settings and the Control
 Panel: the power plans (add, rename, remove, pick one for when the PC is
-plugged in and one for battery), the screen and sleep timeouts, what the
-buttons and the lid do, the battery levels, hibernation and fast startup,
-each with a plugged-in and a battery value. A box at the top decides whether
-SysPilot keeps them: checked, it puts them back after another program or a
-Windows update changes them; unchecked, they are set once and left alone.
-The catalog's power tweaks are listed there too.
+plugged in and one for battery), hibernation and fast startup, and each
+plan's screen and sleep timeouts, what the buttons and the lid do and the
+battery levels, with a plugged-in and a battery value. A box at the top
+decides whether SysPilot keeps them: ticked, it puts them back after another
+program or a Windows update changes them; unticked, they are set once and
+left alone. The catalog's power tweaks are listed there too.
 
 The Advanced level also has a Fans page: each fan's speed and duty, its curve
 and whether SysPilot follows it. Releases only show fans; following curves
