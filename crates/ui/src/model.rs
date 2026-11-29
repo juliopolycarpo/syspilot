@@ -146,10 +146,22 @@ fn sentence(text: &str) -> String {
     let mut characters = text.trim().chars();
     let Some(first) = characters.next() else { return String::new() };
     let mut out: String = first.to_uppercase().chain(characters).collect();
-    if !out.ends_with(['.', '!', '?']) {
+    if !ends_a_sentence(&out) {
         out.push('.');
     }
     out
+}
+
+/// Whether `text` already ends a sentence: with its own mark, or with a
+/// bracket after one, as Windows ends an error with its code ("Access is
+/// denied. (0x80070005)"), where one more full stop would dangle.
+fn ends_a_sentence(text: &str) -> bool {
+    const MARKS: [char; 3] = ['.', '!', '?'];
+    if text.ends_with(MARKS) {
+        return true;
+    }
+    text.ends_with(')')
+        && text.rfind('(').is_some_and(|open| text[..open].trim_end().ends_with(MARKS))
 }
 
 /// `2 d 4 h`, `2 h 5 min`, `41 s`: the two most significant units.
@@ -1583,6 +1595,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         assert_eq!(entry_note(&status("a.b", true, ActionState::Compliant)), None);
         assert_eq!(entry_note(&status("a.b", false, ActionState::Unknown)), None);
+    }
+
+    /// A Windows error ends with its code after the sentence; a full stop
+    /// added after the bracket dangled: "Access is denied. (0x80070005)."
+    #[test]
+    fn a_sentence_gets_no_second_full_stop_after_an_error_code() {
+        for (text, expected) in [
+            ("access is denied. (0x80070005)", "Access is denied. (0x80070005)"),
+            ("the driver refused", "The driver refused."),
+            ("done!", "Done!"),
+            // A bracket inside the sentence still needs its full stop.
+            ("needs a restart (or a sign-out)", "Needs a restart (or a sign-out)."),
+            ("", ""),
+        ] {
+            assert_eq!(sentence(text), expected, "(sentence of {text:?})");
+        }
     }
 
     #[test]
