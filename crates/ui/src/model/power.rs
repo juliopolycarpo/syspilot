@@ -173,8 +173,9 @@ pub const FAST_STARTUP_NEEDS_HIBERNATION: &str =
 /// Under the fast startup switch while hibernation could not be read.
 pub const FAST_STARTUP_HIBERNATION_UNREAD: &str =
     "Windows needs hibernation for fast startup, and hibernation couldn't be read.";
-/// Under a switch whose value the service could not read. The switch is off
-/// and disabled, and the banner at the top of the page names the failure.
+/// Under a switch whose value the service could not read. [`UNKNOWN_STATE`]
+/// stands in for the switch, and the banner at the top of the page names
+/// the failure.
 pub const UNREAD_TEXT: &str =
     "Couldn't be read, so it can't be changed here. The problem above says why.";
 

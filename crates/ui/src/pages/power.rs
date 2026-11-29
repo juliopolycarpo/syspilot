@@ -399,8 +399,8 @@ fn plan_settings(
 
 /// A switch of the sleep section, as `settings::setting` shows a setting,
 /// with the line that says the switch couldn't be read under its detail
-/// when it couldn't. The switch is disabled then, as it is for a user who
-/// can't change settings.
+/// when it couldn't. A switch whose position isn't known gives way to the
+/// word "Unknown".
 fn switch_setting(
     title: &str,
     shown: &SwitchShown,
@@ -431,7 +431,7 @@ fn switch_setting(
 }
 
 /// Hibernation and fast startup, which Windows keeps outside the plans. A
-/// switch the service could not read is shown disabled, with the reason
+/// switch the service could not read shows "Unknown", with the reason
 /// under it.
 fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View {
     let usable = app.can_change();
