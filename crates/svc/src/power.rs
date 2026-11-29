@@ -421,10 +421,16 @@ impl PowerKeeper {
     }
 
     /// Records the value of one setting of one plan as it is now, replacing
-    /// what was recorded. A plan without the setting records nothing.
+    /// what was recorded. A plan without the setting records nothing, and
+    /// neither does a value the setting's list doesn't hold (one a vendor
+    /// plan may carry): the profile would no longer load with it.
     fn record(&self, config: &mut PowerConfig, plan: &str, spec: &PowerSettingSpec) {
         config.values.retain(|value| !(value.plan == plan && value.setting == spec.key));
-        if let Ok(Some(values)) = self.options.read_value(plan, spec.subgroup, spec.setting) {
+        let read = self.options.read_value(plan, spec.subgroup, spec.setting);
+        if let Ok(Some(values)) = read
+            && spec.accepts(values.ac)
+            && spec.accepts(values.dc)
+        {
             config.values.push(PlanValue {
                 plan: plan.into(),
                 setting: spec.key.into(),
@@ -666,6 +672,21 @@ mod tests {
         };
         apply(&mut keeper, &PowerConfig::default(), plans);
         assert_eq!(keeper.status().active_plan, SAVER);
+    }
+
+    #[test]
+    fn a_value_outside_the_settings_list_is_not_recorded() {
+        let (options, mut keeper) = laptop();
+        let lid = power_setting("lid-close").unwrap();
+        // A vendor plan may hold a value the setting's list doesn't name.
+        options.define(BALANCED_PLAN, lid.subgroup, lid.setting, PowerValues { ac: 1, dc: 7 });
+        let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
+        assert!(
+            config.values.iter().all(|value| value.setting != "lid-close"),
+            "(kept values): expected no lid-close value | received: {:?}",
+            config.values
+        );
+        assert_eq!(config.validate(), Ok(()), "(kept settings): expected them to load again");
     }
 
     #[test]
