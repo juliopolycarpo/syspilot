@@ -294,11 +294,13 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 let effects =
                     self.core.region_finished(outcome, Instant::now(), unix_millis() / 1000);
                 self.after_region(effects);
+                self.sync_watches();
             }
             Event::SessionLogon(session) => {
                 if let Some(sid) = syspilot_engine::win::session_user_sid(session) {
                     self.trigger(&TriggerEvent::Logon { sid: sid.clone() });
                     self.region_trigger(&RegionTrigger::Logon(sid));
+                    self.sync_watches();
                 }
                 // The vendor's own tool starts with the session and may write
                 // its values over a setting.
@@ -315,6 +317,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 self.trigger(&TriggerEvent::Resume);
                 self.power_trigger(PowerTrigger::Resume);
                 self.region_trigger(&RegionTrigger::Resume);
+                self.sync_watches();
                 self.tuning_step(|tuning| tuning.resumed(Instant::now()));
             }
         }
@@ -368,12 +371,13 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
     }
 
-    /// Runs an enforcement trigger and reports what it changed.
+    /// Runs an enforcement trigger and reports what it changed. What it
+    /// watches afterwards is up to the caller ([`Self::sync_watches`], once
+    /// at the end of the handler): listing the keys opens each of them.
     fn trigger(&mut self, event: &TriggerEvent) {
         if self.core.enforcer().trigger(event) {
             self.broadcast(ClientEvent::StatesChanged, false);
         }
-        self.sync_watches();
     }
 
     /// Lets the power settings react and tells subscribers when the status
@@ -389,14 +393,14 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     }
 
     /// Lets the time and language settings react, and tells subscribers
-    /// what changed.
+    /// what changed. The caller syncs the watches, as for [`Self::trigger`].
     fn region_trigger(&mut self, trigger: &RegionTrigger) {
         let effects = self.core.region_trigger(trigger, Instant::now());
         self.after_region(effects);
     }
 
-    /// Tells subscribers what the time and language settings changed, and
-    /// watches what they now keep.
+    /// Tells subscribers what the time and language settings changed. The
+    /// caller syncs the watches to what they now keep.
     fn after_region(&mut self, effects: Effects) {
         if effects.region {
             self.broadcast(ClientEvent::StatusChanged, false);
@@ -404,7 +408,6 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if effects.states {
             self.broadcast(ClientEvent::StatesChanged, false);
         }
-        self.sync_watches();
     }
 
     /// A watched key changed: the enforcer, the power settings and the time
@@ -422,8 +425,13 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if let Some(trigger) = region {
             self.region_trigger(&trigger);
         }
+        self.sync_watches();
     }
 
+    /// Brings the registry watches in line with what the enforcer, the power
+    /// settings and the time and language settings keep now. Each handler
+    /// that can change that calls it once, when it is done: it opens every
+    /// applied unit's keys.
     fn sync_watches(&mut self) {
         let mut wanted = self.core.enforcer().watches();
         wanted.extend(self.core.power_watches());
@@ -715,6 +723,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
         if self.core.enforcer().time_until_deadline() == Some(Duration::ZERO) {
             self.trigger(&TriggerEvent::Timer);
+            self.sync_watches();
         }
         for spec in self.watches.resume_due(now) {
             self.key_changed(spec);
@@ -731,6 +740,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         let effects = self.core.region_run_due(now);
         if effects != Effects::default() {
             self.after_region(effects);
+            self.sync_watches();
         }
     }
 
@@ -811,8 +821,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::JoinHandle;
-    use syspilot_engine::fake::{FakeOs, FakePowerOptions, FakeTimeAndLanguage};
-    use syspilot_engine::os::{Hive, RegValue, reg_type};
+    use syspilot_engine::fake::{FakeOs, FakePowerOptions, FakeRegistry, FakeTimeAndLanguage};
+    use syspilot_engine::os::{Hive, OsError, RegValue, Registry, reg_type};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
@@ -853,12 +863,51 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
 
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 
+    /// The fake registry, counting the key lookups the enforcer makes to
+    /// list what to watch (`Enforcer::watches` looks at each applied
+    /// unit's key). The same registry, so everything else behaves alike.
+    struct CountingRegistry {
+        inner: FakeRegistry,
+        key_lookups: Arc<AtomicUsize>,
+    }
+
+    impl Registry for CountingRegistry {
+        fn read(&self, hive: &Hive, key: &str, name: &str) -> Result<Option<RegValue>, OsError> {
+            self.inner.read(hive, key, name)
+        }
+
+        fn write(
+            &self,
+            hive: &Hive,
+            key: &str,
+            name: &str,
+            value: &RegValue,
+        ) -> Result<(), OsError> {
+            self.inner.write(hive, key, name, value)
+        }
+
+        fn delete_value(&self, hive: &Hive, key: &str, name: &str) -> Result<(), OsError> {
+            self.inner.delete_value(hive, key, name)
+        }
+
+        fn key_exists(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
+            self.key_lookups.fetch_add(1, Ordering::Relaxed);
+            self.inner.key_exists(hive, key)
+        }
+
+        fn delete_key_if_empty(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
+            self.inner.delete_key_if_empty(hive, key)
+        }
+    }
+
     /// A host over a fake OS and fake hardware, served on a real pipe and
     /// section under a unique test instance.
     struct RunningHost {
         instance: Instance,
         queue: Arc<EventQueue>,
         fake: FakeOs,
+        /// How often the service looked whether a key exists.
+        key_lookups: Arc<AtomicUsize>,
         power: FakePowerOptions,
         hardware: FakeHardware,
         updater: FakeUpdater,
@@ -923,6 +972,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let instance = Instance::named(&name).unwrap();
             let queue = EventQueue::new().unwrap();
             let fake = FakeOs::default();
+            let key_lookups = Arc::new(AtomicUsize::new(0));
             // The enforcer's `Os` and the keeper reach the same machine.
             let power = fake.power.clone();
             power.add_plan(BALANCED_PLAN, "Balanced");
@@ -941,6 +991,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let (ready, started) = std::sync::mpsc::channel();
             let thread = std::thread::spawn({
                 let (instance, queue, fake) = (instance.clone(), queue.clone(), fake.clone());
+                let key_lookups = key_lookups.clone();
                 let (hardware, log_dir) = (hardware.clone(), log_dir.clone());
                 let (updater, tuner) = (updater.clone(), tuner.clone());
                 let options = Box::new(power.clone());
@@ -949,8 +1000,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                     let catalog = Catalog::parse(CATALOG).unwrap();
                     let store = MemoryStateStore::default();
                     let keeper = RegionKeeper::new(Box::new(region), Box::new(region_runner));
-                    let mut core =
-                        Core::new(fake.os(), options, keeper, store, catalog, 26100, true);
+                    let mut os = fake.os();
+                    os.registry =
+                        Box::new(CountingRegistry { inner: fake.registry.clone(), key_lookups });
+                    let mut core = Core::new(os, options, keeper, store, catalog, 26100, true);
                     if fan_curves {
                         core.accept_fan_curves_in_tests();
                     }
@@ -977,6 +1030,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 instance,
                 queue,
                 fake,
+                key_lookups,
                 power,
                 hardware,
                 updater,
@@ -1719,6 +1773,42 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             host.updater.jobs() == [Job::Install]
         });
         assert!(installing, "(update): expected the installation once the app had closed");
+    }
+
+    /// Listing the watches opens every applied unit's key, so a wake that
+    /// runs two handlers must still list them once. Regression: `trigger`
+    /// and the region trigger each synced, twice per `Resume`.
+    #[test]
+    fn waking_lists_the_watches_once() {
+        let host = RunningHost::start();
+        let mut client = host.client();
+        enable_scratch(&mut client);
+        // Whatever a status looks up by itself is not the watches' cost.
+        let lookups = || host.key_lookups.load(Ordering::Relaxed);
+        client.status().unwrap();
+        let before = lookups();
+        client.status().unwrap();
+        let status_cost = lookups() - before;
+
+        // A plain subscriber settles once, which syncs the watches once.
+        let before = lookups();
+        let _observer = host.subscribe(false);
+        client.status().unwrap();
+        let one_sync = lookups() - before - status_cost;
+        assert!(
+            one_sync > 0,
+            "(key lookups of one sync): expected some for the applied tweak | received: {one_sync}"
+        );
+
+        let before = lookups();
+        host.queue.push(Event::Resume);
+        // The status is answered after the wake, which the queue keeps in order.
+        client.status().unwrap();
+        let wake_cost = lookups() - before - status_cost;
+        assert_eq!(
+            wake_cost, one_sync,
+            "(key lookups for one wake): expected the cost of one sync ({one_sync}) | received: {wake_cost}"
+        );
     }
 
     #[test]
