@@ -1030,13 +1030,7 @@ impl App {
         if self.switch_position(&id) == on || !self.can_change() {
             return;
         }
-        let custom = self
-            .snapshot
-            .profile
-            .iter()
-            .flat_map(|profile| &profile.custom)
-            .find(|custom| custom.id == id)
-            .cloned();
+        let custom = self.snapshot.custom_action(&id).cloned();
         if let Some(mut custom) = custom {
             custom.enabled = on;
             self.pending.insert(id.clone(), on);
@@ -1413,10 +1407,7 @@ impl Component for App {
             Message::AskRemoveCustom(id) => {
                 let title = self
                     .snapshot
-                    .profile
-                    .iter()
-                    .flat_map(|profile| &profile.custom)
-                    .find(|custom| custom.id == id)
+                    .custom_action(&id)
                     .map_or_else(|| id.clone(), |custom| custom.title.clone());
                 self.dialog = Some(Dialog::RemoveCustom { id, title });
             }
@@ -1678,11 +1669,16 @@ impl App {
         let banners = StackPanel::new()
             .spacing(widgets::GAP_SMALL)
             .margin(if has_banners {
-                Thickness::new(36.0, widgets::GAP_MEDIUM, 36.0, 0.0)
+                Thickness::new(
+                    widgets::PAGE_PADDING,
+                    widgets::GAP_MEDIUM,
+                    widgets::PAGE_PADDING,
+                    0.0,
+                )
             } else {
                 Thickness::uniform(0.0)
             })
-            .max_width(widgets::PAGE_MAX_WIDTH + 72.0)
+            .max_width(widgets::PAGE_MAX_WIDTH + 2.0 * widgets::PAGE_PADDING)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .keyed_children(banners);
         Grid::new().rows([GridLength::Auto, GridLength::Star(1.0)]).children((
