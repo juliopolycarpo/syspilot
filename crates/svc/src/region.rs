@@ -33,6 +33,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use crate::keeper::{Restores, join_words, refused};
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, TIME_SERVICE_PARAMETERS_KEY, TIME_ZONE_KEY,
@@ -72,10 +73,6 @@ fn make_room_for(config: &mut RegionConfig, sid: &str) -> bool {
     config.users.len() < MAX_USERS
 }
 
-/// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
-const CONTEST_THRESHOLD: usize = 3;
-/// Window in which restores are counted.
-const CONTEST_WINDOW: Duration = Duration::from_secs(60);
 /// How long after a failed sync that SysPilot started on its own it tries
 /// again, doubled for each try after the first.
 const SYNC_RETRY: Duration = Duration::from_secs(60);
@@ -203,7 +200,7 @@ pub struct RegionKeeper {
     running: Option<Queued>,
     waiting: VecDeque<Queued>,
     /// When the settings were put back after a change, within the window.
-    restores: VecDeque<Instant>,
+    restores: Restores,
     held_back: bool,
     /// What the last attempt to keep the time settings could not put back.
     problem: Option<String>,
@@ -218,10 +215,6 @@ pub struct RegionKeeper {
     events: Vec<RegionEvent>,
 }
 
-fn refused(code: ErrorCode, message: impl Into<String>) -> ServiceError {
-    ServiceError { code, message: message.into() }
-}
-
 /// What a failed call tells the user: what did not happen, then Windows'
 /// own reason.
 fn failed(what: &str, error: &OsError) -> ServiceError {
@@ -230,15 +223,6 @@ fn failed(what: &str, error: &OsError) -> ServiceError {
         _ => ErrorCode::Failed,
     };
     refused(code, format!("Windows didn't {what}. {error}"))
-}
-
-/// The parts as a list in a sentence: "a", "a and b", "a, b and c".
-fn join_words(parts: &[&str]) -> String {
-    match parts {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
@@ -417,7 +401,7 @@ impl RegionKeeper {
             runner,
             running: None,
             waiting: VecDeque::new(),
-            restores: VecDeque::new(),
+            restores: Restores::default(),
             held_back: false,
             problem: None,
             told: None,
@@ -769,11 +753,7 @@ impl RegionKeeper {
     /// Counts a restore that something else made necessary, and holds back
     /// after too many in a minute.
     fn count_restore(&mut self, now: Instant) {
-        while self.restores.front().is_some_and(|at| now.duration_since(*at) > CONTEST_WINDOW) {
-            self.restores.pop_front();
-        }
-        self.restores.push_back(now);
-        if self.restores.len() >= CONTEST_THRESHOLD {
+        if self.restores.count(now) {
             self.held_back = true;
             self.events
                 .push(RegionEvent { kind: HistoryKind::Contested, detail: HELD_BACK_TEXT.into() });
@@ -1241,12 +1221,7 @@ mod tests {
                 user.format.as_deref(),
                 user.location
             ),
-            (
-                [portuguese(&[US_INTERNATIONAL])].as_slice(),
-                Some("pt-BR"),
-                Some("en-US"),
-                Some(244)
-            ),
+            ([portuguese(&[US_INTERNATIONAL])].as_slice(), Some("pt-BR"), Some("en-US"), Some(244)),
             "(kept user after three one-part changes): expected the recorded languages and each new part"
         );
     }
@@ -2147,6 +2122,5 @@ mod tests {
             "the languages and keyboards, the display language, the regional format and the country or region",
             "(what a job sets): expected every part named, the last after an and"
         );
-        assert_eq!(join_words(&["a", "b"]), "a and b", "(two words): expected them joined by and");
     }
 }

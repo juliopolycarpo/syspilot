@@ -11,6 +11,7 @@ mod fans;
 mod hardware;
 mod host;
 mod install;
+mod keeper;
 mod logger;
 mod pipe;
 mod power;

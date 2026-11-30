@@ -21,8 +21,8 @@
 //! which owns the history, write them. A [`PowerChange`] queues none: the
 //! user made it on the Power page, which shows the result.
 
-use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::time::Instant;
 
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
@@ -34,10 +34,7 @@ use syspilot_proto::power::{
     PowerSettingSpec, PowerSettingValue, PowerStatus, power_setting,
 };
 
-/// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
-const CONTEST_THRESHOLD: usize = 3;
-/// Window in which restores are counted.
-const CONTEST_WINDOW: Duration = Duration::from_secs(60);
+use crate::keeper::{Restores, join_words, refused};
 
 /// Something that happened that may call for the power settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +79,7 @@ pub struct PowerEvent {
 pub struct PowerKeeper {
     options: Box<dyn PowerOptions>,
     /// When the settings were put back after a change, within the window.
-    restores: VecDeque<Instant>,
+    restores: Restores,
     held_back: bool,
     /// What the last attempt to keep the settings could not put back.
     problem: Option<String>,
@@ -143,10 +140,6 @@ pub struct CreatedPlan {
     pub copy: String,
 }
 
-fn refused(code: ErrorCode, message: impl Into<String>) -> ServiceError {
-    ServiceError { code, message: message.into() }
-}
-
 /// What a failed call tells the user: what did not happen, then Windows'
 /// own reason.
 fn failed(what: &str, error: &OsError) -> ServiceError {
@@ -180,15 +173,6 @@ type PlanNames = HashMap<String, String>;
 fn plan_label(guid: &str, names: Option<&PlanNames>) -> String {
     let name = names.and_then(|names| names.get(guid)).map_or(guid, String::as_str);
     format!("\"{name}\"")
-}
-
-/// The parts as a list in a sentence: "a", "a and b", "a, b and c".
-fn join_words(parts: &[String]) -> String {
-    match parts {
-        [] => String::new(),
-        [only] => only.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
 }
 
 /// How many failures of one kind a problem names before it counts the rest.
@@ -247,7 +231,7 @@ impl PowerKeeper {
     pub fn new(options: Box<dyn PowerOptions>) -> Self {
         Self {
             options,
-            restores: VecDeque::new(),
+            restores: Restores::default(),
             held_back: false,
             problem: None,
             not_put_back: NotPutBack::default(),
@@ -572,16 +556,8 @@ impl PowerKeeper {
                 if self.restore(config, false, trigger.cause()) == 0 {
                     return self.problem != problem;
                 }
-                while self
-                    .restores
-                    .front()
-                    .is_some_and(|at| now.duration_since(*at) > CONTEST_WINDOW)
-                {
-                    self.restores.pop_front();
-                }
-                self.restores.push_back(now);
                 // The status says so through `held_back`, not `problem`.
-                self.held_back = self.restores.len() >= CONTEST_THRESHOLD;
+                self.held_back = self.restores.count(now);
                 if self.held_back {
                     // Not through `problem`, so that it is told once, here.
                     let detail = HELD_BACK_TEXT.to_owned();
@@ -870,6 +846,8 @@ impl PowerKeeper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keeper::CONTEST_THRESHOLD;
+    use std::time::Duration;
     use syspilot_engine::fake::{FakePowerOptions, PowerRead};
     use syspilot_engine::os::PowerValues;
     use syspilot_proto::power::{BALANCED_PLAN, MAX_PLAN_VALUES, PowerHardware};
@@ -2247,16 +2225,6 @@ mod tests {
         assert_eq!(queued(Some("a"), Some("a")), [], "(the problem told last): expected no line");
         assert_eq!(queued(Some("a"), None), [], "(no problem now): expected no line");
         assert_eq!(queued(None, None), [], "(no problem at all): expected no line");
-    }
-
-    #[test]
-    fn words_are_joined_as_a_list_in_a_sentence() {
-        let parts =
-            |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
-        assert_eq!(join_words(&parts(&[])), "");
-        assert_eq!(join_words(&parts(&["a"])), "a");
-        assert_eq!(join_words(&parts(&["a", "b"])), "a and b");
-        assert_eq!(join_words(&parts(&["a", "b", "c"])), "a, b and c");
     }
 
     /// The reported bug: only the first failure was kept, so the others went
