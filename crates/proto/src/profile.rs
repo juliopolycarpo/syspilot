@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, InvalidAction, Trigger, validate_triggers};
 use crate::power::PowerConfig;
+use crate::region::RegionConfig;
 use crate::tuning::{MAX_TUNING_DEVICES, MAX_TUNING_VALUES, TuningSetting, is_tuning_key};
 
 /// Current profile schema version.
@@ -50,6 +51,9 @@ pub struct Profile {
     /// Power plans and settings.
     #[serde(default)]
     pub power: PowerConfig,
+    /// The time zone, the clock and the users' languages.
+    #[serde(default)]
+    pub region: RegionConfig,
 }
 
 impl Default for Profile {
@@ -63,6 +67,7 @@ impl Default for Profile {
             fans: Vec::new(),
             tuning: Vec::new(),
             power: PowerConfig::default(),
+            region: RegionConfig::default(),
         }
     }
 }
@@ -327,6 +332,11 @@ impl Profile {
         validate_tuning(&self.tuning)?;
         self.power.validate().map_err(|error| ProfileError::Invalid {
             location: format!("power.{}", error.field),
+            expected: error.expected,
+            received: error.received,
+        })?;
+        self.region.validate().map_err(|error| ProfileError::Invalid {
+            location: format!("region.{}", error.field),
             expected: error.expected,
             received: error.received,
         })

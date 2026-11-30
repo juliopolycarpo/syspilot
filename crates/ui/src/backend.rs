@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use syspilot_proto::frame::FrameError;
 use syspilot_proto::message::{Event, Request};
+use syspilot_proto::region::RegionChoices;
 use syspilot_proto::sensor::{Sample, SectionReader};
 use syspilot_proto::win::MappedSection;
 use syspilot_proto::{Client, ClientError, EventStream, Instance};
@@ -86,6 +87,10 @@ pub trait Backend: Send + Sync {
     /// Starts listening for changes. While a listener exists, sensors are
     /// being sampled.
     fn listen(&self) -> Result<Box<dyn Listener>, Failure>;
+    /// What the Time and language page offers to pick from. Read apart from
+    /// [`Backend::load`]: Windows' lists are long and don't change while the
+    /// app runs. They need no privilege, so the app reads them itself.
+    fn region_choices(&self) -> Result<RegionChoices, Failure>;
 }
 
 /// An open stream of changes.
@@ -144,6 +149,10 @@ impl Backend for ServiceBackend {
     fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
         let stream = Client::connect(&self.instance)?.subscribe(true)?;
         Ok(Box::new(ServiceListener { stream, instance: self.instance.clone(), section: None }))
+    }
+
+    fn region_choices(&self) -> Result<RegionChoices, Failure> {
+        Ok(crate::locale::region_choices())
     }
 }
 

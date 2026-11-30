@@ -453,3 +453,97 @@ switches readable without a page type of its own.
 organization and locks the setting, which the page tells the user. Tracking
 prevention can't be set to Basic or Balanced from SysPilot: one value has one
 owner. Protocol version 6 adds the category and `Tweak.section`.
+
+## 25. Time and language are the user's values, set as the user, kept on request
+
+**Decision.** A Time and language page sets the time zone, whether Windows
+sets the zone and the time itself, and the signed-in user's languages,
+keyboards, default keyboard, display language, regional format and country or
+region. As with the power options (decision 23), each change is made once, and
+*Keep these settings* stores the values in the profile's `region` section:
+the machine's values, and per user, by SID, the language settings of whoever
+ticked it or changed one since. The service then puts them back at start, on
+wake, when the user signs in and when their keys change, and holds back after
+three restores in a minute. A second box, *Sync the clock after applying*,
+makes the service start the Windows Time service and run `w32tm /resync` at
+start, on wake, on "apply again", after each change made on the page (once
+that change's own job is done) and after a time setting is put back, kept or
+not. A sync the service started on its own is tried three more times, a
+minute or more apart, when it fails, since the network may not be up yet.
+The history lines are under the ID `region`.
+
+The time settings go through documented interfaces from the service:
+`SetDynamicTimeZoneInformation`, the start type of the `tzautoupdate` service
+for the automatic time zone, and the Windows Time service's `Type` parameter
+(`NTP` or `NoSync`) for the automatic time. A user's language settings have
+no API for another user: the service runs Windows PowerShell as that user, in
+their session, with the International module's cmdlets
+(`Set-WinUserLanguageList`, `Set-WinDefaultInputMethodOverride`,
+`Set-WinUILanguageOverride`, `Set-Culture`, `Set-WinHomeLocation`), passing a
+script it builds from validated values through `-EncodedCommand`. It reads the
+same settings from the user's hive to tell whether they changed, and only
+starts a job for the parts that differ. Jobs run one at a time on a thread of
+their own; key changes of a user whose job runs are ignored, so that the job
+doesn't count as something else changing the settings. The page's requests
+carry who asks: the pipe server impersonates the client once per connection
+to read its SID. The lists the page picks from (time zones, languages,
+keyboards, countries) need no privilege, so the app reads them itself and the
+service carries no code for them.
+
+Spelling (autocorrect, highlighting, text suggestions and the space after
+one) and two Windows Time settings are catalog entries in a `region` category
+on the same page: they are documented policy and service values with an on
+and an off. "Correct a far-off clock from secure connections" turns on Secure
+Time Seeding; "Correct the clock however far off it is" lifts the 15-hour
+limit on phase corrections, at the risk the entry names.
+
+**Why.** The settings that get lost when another operating system, a program
+or a BIOS reset changes them are the user's own, with as many values as
+Windows has languages; enforcing "what was there before" means nothing, as
+for power. Linux keeps the hardware clock in UTC and Windows in local time,
+so a dual-boot PC comes back hours off; syncing after start fixes that
+without `RealTimeIsUniversal`, which no Microsoft page documents and which is
+a [custom recipe](custom-recipes.md#keep-the-hardware-clock-in-utc) instead.
+A BIOS reset puts the clock years back, past the 15-hour limit outside a
+domain: that is what the two Windows Time entries are for. Past the limit,
+`w32tm /resync` still ends with 0 and the clock stays as it is; Windows only
+logs event 34 from the Time-Service. So after a sync the service looks for
+that event within the last *limit* seconds of the clock: a refusal leaves the
+clock as it was, and any correction since would have moved it past that
+window. Found, the sync is a failure that names the "however far off" entry,
+and it isn't tried again. `w32tm /resync /force` makes the correction anyway,
+but Microsoft doesn't document it, so the service doesn't use it. Running the cmdlets as the user is what
+Microsoft documents for these settings, and they do what Settings does,
+including the parts the registry alone doesn't (the input profiles that
+Windows loads at sign-in).
+
+**Cost.** A third keeper next to the enforcer and the power one. A user's
+change takes a PowerShell start, about a second, and can only be made while
+they are signed in; settings kept for someone who isn't are put back when
+they sign in. The settings belong to the account that runs the app elevated:
+with an administrator's credentials typed in for a standard user, it is the
+administrator's. The display language changes at the next sign-in. Protocol
+version 7 adds the `region` category, `Profile.region`,
+`ServiceStatus.region` and the two requests. The service grows by about
+120 KB; decision 26 keeps it within its budget.
+
+## 26. The service is built with `opt-level = "z"`
+
+**Decision.** `syspilot-svc`, `proto` and `engine` are built with
+`opt-level = "z"` in release, instead of `"s"`. The dependencies they share
+with the other executables keep the default.
+
+**Why.** The time and language keeper (decision 25) adds about 120 KB to the
+service: the profile's `region` section and its TOML parsing (about 26 KB),
+the keeper's restore and hold-back logic (about 29 KB), the per-user jobs and
+hive reads (about 16 KB), and its strings. Its pick lists were moved to the
+app, which saved 42 KB, but the service was still 1,643,520 bytes against the
+1.5 MB budget (1,572,864). `"z"` brings it to 1,528,832 bytes. Raising the
+budget instead would have given up the requirement; putting the keeper in a
+worker would move the jobs but not the profile, the status or the watches.
+
+**Cost.** `"z"` gives up some loop vectorisation and inlining. Nothing in the
+service is on a hot path: it waits on handles almost all the time, and the
+work it does on an event takes microseconds. 44 KB of headroom is left, so
+the next feature in the service has to pay for itself or move work into a
+worker.

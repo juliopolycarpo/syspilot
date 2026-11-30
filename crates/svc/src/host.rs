@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use syspilot_engine::enforcer::{StateStore, TriggerEvent};
 use syspilot_engine::ops::WatchSpec;
+use syspilot_engine::os::Hive;
 use syspilot_hw::Hub;
 use syspilot_proto::Instance;
 use syspilot_proto::message::{
@@ -31,6 +32,7 @@ use crate::fans;
 use crate::hardware::{DRIVER_URL, Hardware};
 use crate::logger::SensorLogger;
 use crate::power::PowerTrigger;
+use crate::region::RegionTrigger;
 use crate::tuning::{ApplyMark, Tuner, Tuning};
 use crate::updates::{Updater, Updates};
 use crate::watch::WatchSet;
@@ -125,7 +127,7 @@ pub struct Host<S> {
     logger_problem: Option<String>,
     /// Requests that need a look at the machine that is still under way.
     /// They are answered when it ends; the loop does not wait for it.
-    waiting: Vec<(Request, bool, Reply)>,
+    waiting: Vec<Parked>,
     /// Whether the hardware said "later" to something since the last check.
     look_pending: bool,
     started: Instant,
@@ -144,6 +146,14 @@ pub struct Host<S> {
 
 /// Where a request's answer goes.
 type Reply = SyncSender<Response>;
+
+/// A request waiting for a look at the machine, with who asked.
+struct Parked {
+    request: Request,
+    elevated: bool,
+    sid: Option<String>,
+    reply: Reply,
+}
 
 /// How often a look at the machine that is under way is checked on.
 const LOOK_POLL: Duration = Duration::from_millis(25);
@@ -234,8 +244,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     fn handle(&mut self, event: Event) -> Flow {
         match event {
             Event::Stop => return Flow::Stop,
-            Event::Request { request, elevated, reply } => {
-                return self.answer_or_park(*request, elevated, reply);
+            Event::Request { request, elevated, sid, reply } => {
+                return self.answer_or_park(*request, elevated, sid, reply);
             }
             Event::Subscribe { id, sensors, sink } => {
                 self.subscribers.push(Subscriber { id, sensors, sink });
@@ -263,9 +273,15 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             Event::TuningFinished(outcome) => {
                 self.tuning_step(|tuning| tuning.finished(outcome, Instant::now()));
             }
+            Event::RegionFinished(outcome) => {
+                let effects =
+                    self.core.region_finished(outcome, Instant::now(), unix_millis() / 1000);
+                self.after_region(effects);
+            }
             Event::SessionLogon(session) => {
                 if let Some(sid) = syspilot_engine::win::session_user_sid(session) {
-                    self.trigger(&TriggerEvent::Logon { sid });
+                    self.trigger(&TriggerEvent::Logon { sid: sid.clone() });
+                    self.region_trigger(&RegionTrigger::Logon(sid));
                 }
                 // The vendor's own tool starts with the session and may write
                 // its values over a setting.
@@ -281,6 +297,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 self.parts.hardware.set_fans_suspended(false);
                 self.trigger(&TriggerEvent::Resume);
                 self.power_trigger(PowerTrigger::Resume);
+                self.region_trigger(&RegionTrigger::Resume);
                 self.tuning_step(|tuning| tuning.resumed(Instant::now()));
             }
         }
@@ -290,7 +307,13 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// Answers a request, unless it needs a look at the machine that is
     /// still under way: then it is parked and answered when the look ends.
     /// The client waits either way, but the loop stays free to enforce.
-    fn answer_or_park(&mut self, request: Request, elevated: bool, reply: Reply) -> Flow {
+    fn answer_or_park(
+        &mut self,
+        request: Request,
+        elevated: bool,
+        sid: Option<String>,
+        reply: Reply,
+    ) -> Flow {
         let must_wait = match request {
             // Both looks are started before either is waited for.
             Request::Status => {
@@ -303,10 +326,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         };
         if must_wait {
             self.look_pending = true;
-            self.waiting.push((request, elevated, reply));
+            self.waiting.push(Parked { request, elevated, sid, reply });
             return Flow::Continue;
         }
-        let (response, effects) = self.respond(request, elevated);
+        let (response, effects) = self.respond(request, elevated, sid.as_deref());
         // The client may have gone; that is its business.
         let _ = reply.send(response);
         self.after_effects(effects);
@@ -317,9 +340,9 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// has to wait says so again and is checked at the next poll.
     fn resume_after_look(&mut self) {
         self.look_pending = false;
-        for (request, elevated, reply) in std::mem::take(&mut self.waiting) {
+        for parked in std::mem::take(&mut self.waiting) {
             // None of the requests that can be parked stops the service.
-            let _ = self.answer_or_park(request, elevated, reply);
+            let _ = self.answer_or_park(parked.request, parked.elevated, parked.sid, parked.reply);
         }
         self.settle();
         if !self.look_pending {
@@ -339,7 +362,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// they show changed, or the history has a new line about what they did.
     fn power_trigger(&mut self, trigger: PowerTrigger) {
         let effects = self.core.power_trigger(trigger, Instant::now());
-        if effects.power {
+        if effects.power || effects.region {
             self.broadcast(ClientEvent::StatusChanged, false);
         }
         if effects.states {
@@ -347,19 +370,46 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
     }
 
-    /// A watched key changed: the enforcer and the power settings each look
-    /// at what concerns them.
+    /// Lets the time and language settings react, and tells subscribers
+    /// what changed.
+    fn region_trigger(&mut self, trigger: &RegionTrigger) {
+        let effects = self.core.region_trigger(trigger, Instant::now());
+        self.after_region(effects);
+    }
+
+    /// Tells subscribers what the time and language settings changed, and
+    /// watches what they now keep.
+    fn after_region(&mut self, effects: Effects) {
+        if effects.region {
+            self.broadcast(ClientEvent::StatusChanged, false);
+        }
+        if effects.states {
+            self.broadcast(ClientEvent::StatesChanged, false);
+        }
+        self.sync_watches();
+    }
+
+    /// A watched key changed: the enforcer, the power settings and the time
+    /// and language settings each look at what concerns them.
     fn key_changed(&mut self, spec: WatchSpec) {
         let power = self.core.power_watches().contains(&spec);
+        let region = self.core.region_watches().contains(&spec).then(|| match &spec.hive {
+            Hive::Machine => RegionTrigger::Changed(None),
+            Hive::User(sid) => RegionTrigger::Changed(Some(sid.clone())),
+        });
         self.trigger(&TriggerEvent::Change(spec));
         if power {
             self.power_trigger(PowerTrigger::Changed);
+        }
+        if let Some(trigger) = region {
+            self.region_trigger(&trigger);
         }
     }
 
     fn sync_watches(&mut self) {
         let mut wanted = self.core.enforcer().watches();
         wanted.extend(self.core.power_watches());
+        wanted.extend(self.core.region_watches());
         // The enforcer's power tweaks watch the same plans key.
         wanted.sort();
         wanted.dedup();
@@ -418,7 +468,12 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
     }
 
-    fn respond(&mut self, request: Request, elevated: bool) -> (Response, Effects) {
+    fn respond(
+        &mut self,
+        request: Request,
+        elevated: bool,
+        sid: Option<&str>,
+    ) -> (Response, Effects) {
         if let Some(refused) = core::refusal(&request, elevated) {
             return (refused, Effects::default());
         }
@@ -448,7 +503,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 self.tuning.refresh_if_stale(Instant::now());
                 Response::Ok
             }
-            Request::Status => Response::Status(Box::new(self.status())),
+            Request::Status => Response::Status(Box::new(self.status(sid))),
             Request::Sensors => Response::Sensors(self.sensor_list()),
             Request::SystemInfo => Response::SystemInfo(self.parts.hardware.system_info()),
             Request::Hello { .. } | Request::Subscribe { .. } => {
@@ -456,7 +511,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 let message = "(request): expected the connection layer to handle this";
                 Response::Error(ServiceError { code: ErrorCode::Invalid, message: message.into() })
             }
-            request => return self.core.handle(request, elevated),
+            request => return self.core.handle_as(request, elevated, sid),
         };
         (response, Effects::default())
     }
@@ -477,7 +532,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if effects.profile {
             self.broadcast(ClientEvent::ProfileChanged, false);
         }
-        if effects.power {
+        if effects.power || effects.region {
             self.broadcast(ClientEvent::StatusChanged, false);
         }
         if effects.states {
@@ -488,7 +543,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
     }
 
-    fn status(&mut self) -> ServiceStatus {
+    fn status(&mut self, sid: Option<&str>) -> ServiceStatus {
         let report = self.parts.hardware.driver();
         // A driver that appeared or went away changes which sensors exist.
         if self.hub.is_some() && self.probed_driver.as_ref() != Some(&report.state) {
@@ -522,6 +577,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             update: self.updates.status(),
             tuning: self.tuning.status(),
             power: self.core.power_status(),
+            region: self.core.region_status(sid),
             problems,
         }
     }
@@ -642,6 +698,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
         self.update_step(|updates| updates.run_due(now));
         self.tuning.run_due(now);
+        let effects = self.core.region_run_due(now);
+        if effects != Effects::default() {
+            self.after_region(effects);
+        }
     }
 
     fn sample(&mut self, now: Instant) {
@@ -686,6 +746,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             self.look_pending.then_some(LOOK_POLL),
             self.updates.next_wake(now),
             self.tuning.next_wake(now),
+            self.core.region_next_wake(now),
         ]
         .into_iter()
         .flatten()
@@ -699,12 +760,13 @@ mod tests {
     use crate::hardware::FakeHardware;
     use crate::pipe;
     use crate::privilege::is_process_elevated;
+    use crate::region::{FakeRegionRunner, RegionJob, RegionKeeper};
     use crate::tuning::{FakeApplyMark, FakeTuner};
     use crate::updates::{FakeUpdater, Job};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::JoinHandle;
-    use syspilot_engine::fake::{FakeOs, FakePowerOptions};
+    use syspilot_engine::fake::{FakeOs, FakePowerOptions, FakeTimeAndLanguage};
     use syspilot_engine::os::{Hive, RegValue, reg_type};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::catalog::Catalog;
@@ -714,6 +776,7 @@ mod tests {
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange};
     use syspilot_proto::profile::UpdateMode;
     use syspilot_proto::profile::{LoggingConfig, Profile};
+    use syspilot_proto::region::RegionChange;
     use syspilot_proto::sensor::SectionReader;
     use syspilot_proto::tuning::{
         TunedDevice, TuningControl, TuningKind, TuningSetting, TuningState, TuningUnit,
@@ -755,6 +818,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         hardware: FakeHardware,
         updater: FakeUpdater,
         tuner: FakeTuner,
+        region: FakeTimeAndLanguage,
+        region_runner: FakeRegionRunner,
         log_dir: PathBuf,
         thread: Option<JoinHandle<()>>,
     }
@@ -821,6 +886,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let updater = FakeUpdater::default();
             let tuner = FakeTuner::answering(queue.clone());
             tuner.state().backend.devices = vec![tunable_card()];
+            let region = FakeTimeAndLanguage::default();
+            let region_runner = FakeRegionRunner::answering(queue.clone());
             let log_dir = std::env::temp_dir().join(&name);
             std::fs::create_dir_all(&log_dir).unwrap();
 
@@ -832,10 +899,13 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 let (hardware, log_dir) = (hardware.clone(), log_dir.clone());
                 let (updater, tuner) = (updater.clone(), tuner.clone());
                 let options = Box::new(power.clone());
+                let (region, region_runner) = (region.clone(), region_runner.clone());
                 move || {
                     let catalog = Catalog::parse(CATALOG).unwrap();
                     let store = MemoryStateStore::default();
-                    let mut core = Core::new(fake.os(), options, store, catalog, 26100, true);
+                    let keeper = RegionKeeper::new(Box::new(region), Box::new(region_runner));
+                    let mut core =
+                        Core::new(fake.os(), options, keeper, store, catalog, 26100, true);
                     if fan_curves {
                         core.accept_fan_curves_in_tests();
                     }
@@ -866,6 +936,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 hardware,
                 updater,
                 tuner,
+                region,
+                region_runner,
                 log_dir,
                 thread: Some(thread),
             }
@@ -1567,5 +1639,58 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             )],
             "(unplugged): expected the switch in the history"
         );
+    }
+
+    #[test]
+    fn a_language_change_is_for_the_user_on_the_pipe_and_its_end_is_told() {
+        let host = RunningHost::start();
+        let sid = syspilot_engine::win::process_user_sid()
+            .expect("(test environment): expected this process to have a user SID");
+        host.region.set_user_externally(&sid, Default::default());
+        let mut events = host.subscribe(false);
+        let mut client = host.client();
+        client.command(&Request::ChangeRegion(RegionChange::Format("pt-BR".into()))).unwrap();
+        // The fake runner says at once that the job worked.
+        wait_for(&mut events, ClientEvent::StatusChanged);
+        let started = host.region_runner.started();
+        assert!(
+            matches!(&started[..], [RegionJob::User { sid: own, settings }]
+                if own == &sid && settings.format.as_deref() == Some("pt-BR")),
+            "(jobs): expected the format set for {sid} | received: {started:?}"
+        );
+        let status = client.status().unwrap();
+        let user = status.region.user.expect("(status): expected the asking user's settings");
+        assert!(!user.applying, "(status): expected the job to have ended");
+    }
+
+    #[test]
+    fn a_time_change_is_told_to_every_client() {
+        let host = RunningHost::start();
+        let mut events = host.subscribe(false);
+        let mut client = host.client();
+        client.command(&Request::ChangeRegion(RegionChange::AutoTime(false))).unwrap();
+        // Clearing the history is told after it, so a missing event shows up
+        // as the wrong one rather than as a wait.
+        client.command(&Request::ClearHistory).unwrap();
+        let first = events.next_event().unwrap();
+        assert_eq!(
+            first,
+            ClientEvent::StatusChanged,
+            "(time change): expected the status told first | received: {first:?}"
+        );
+    }
+
+    #[test]
+    fn kept_time_settings_are_put_back_when_the_pc_wakes() {
+        let host = RunningHost::start();
+        host.region.set_time_externally("UTC", false, true);
+        let mut client = host.client();
+        client.command(&Request::ChangeRegion(RegionChange::Enforce(true))).unwrap();
+        let mut events = host.subscribe(false);
+        host.region.set_time_externally("Tokyo Standard Time", false, true);
+        host.queue.push(Event::Resume);
+        // The line in the history is what tells it was put back.
+        wait_for(&mut events, ClientEvent::StatesChanged);
+        assert_eq!(host.region.current_time_zone(), "UTC", "(changed zone): expected it put back");
     }
 }

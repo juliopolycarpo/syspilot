@@ -140,6 +140,23 @@ impl RegValue {
         }
     }
 
+    /// The text of a `REG_SZ` or `REG_EXPAND_SZ` value, unexpanded.
+    pub fn text(&self) -> Option<String> {
+        matches!(self.kind, reg_type::SZ | reg_type::EXPAND_SZ)
+            .then(|| self.strings().swap_remove(0))
+    }
+
+    /// The texts of a `REG_MULTI_SZ` value.
+    pub fn texts(&self) -> Option<Vec<String>> {
+        (self.kind == reg_type::MULTI_SZ).then(|| self.strings())
+    }
+
+    /// The number of a well-formed `REG_DWORD` value.
+    pub fn dword(&self) -> Option<u32> {
+        let bytes: [u8; 4] = self.data.as_slice().try_into().ok()?;
+        (self.kind == reg_type::DWORD).then(|| u32::from_le_bytes(bytes))
+    }
+
     /// Decodes string data into its elements (one for `REG_SZ`).
     fn strings(&self) -> Vec<String> {
         let units: Vec<u16> =
@@ -323,6 +340,72 @@ pub trait Launcher {
     /// [`OsErrorKind::Timeout`]. [`RunAs::User`] without a logged-on user is
     /// [`OsErrorKind::NotFound`].
     fn run(&self, command: &CommandLine, run_as: RunAs, timeout: Duration) -> Result<i32, OsError>;
+    /// Runs `command` as the user with `sid`, in a session of theirs (the
+    /// active one first), like [`Launcher::run`] otherwise. A user who isn't
+    /// signed in is [`OsErrorKind::NotFound`].
+    fn run_as_user(
+        &self,
+        sid: &str,
+        command: &CommandLine,
+        timeout: Duration,
+    ) -> Result<i32, OsError>;
+}
+
+/// Where Windows keeps the time zone.
+pub const TIME_ZONE_KEY: &str = r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation";
+/// The service that sets the time zone from the PC's location.
+pub const AUTO_TIME_ZONE_SERVICE: &str = "tzautoupdate";
+/// Where the Windows Time service keeps how it gets the time (`Type`).
+pub const TIME_SERVICE_PARAMETERS_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters";
+/// Where a user's languages, keyboards and formats are kept, under their
+/// hive.
+pub const USER_INTERNATIONAL_KEY: &str = r"Control Panel\International";
+/// Where a user's display language is kept, under their hive.
+pub const USER_DESKTOP_KEY: &str = r"Control Panel\Desktop";
+
+/// A user's language settings as Windows keeps them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UserLanguageSettings {
+    /// The languages, preferred first, with their keyboards.
+    pub languages: Vec<syspilot_proto::region::Language>,
+    /// The keyboard the user chose to start with, if any.
+    pub default_keyboard: Option<String>,
+    /// The display language the user chose, if any.
+    pub display_language: Option<String>,
+    /// The regional format.
+    pub format: Option<String>,
+    /// The country or region.
+    pub location: Option<u32>,
+}
+
+/// The machine's time settings, a user's language settings and the lists to
+/// pick them from. Setting a user's languages takes a process of theirs,
+/// which is not here: see [`Launcher::run_as_user`].
+pub trait TimeAndLanguage {
+    /// The time zone's ID, as Windows names its key.
+    fn time_zone(&self) -> Result<String, OsError>;
+    /// Sets the time zone by its ID.
+    fn set_time_zone(&self, id: &str) -> Result<(), OsError>;
+    /// Whether Windows sets the time zone from the PC's location.
+    fn auto_time_zone(&self) -> Result<bool, OsError>;
+    /// Turns setting the time zone automatically on or off.
+    fn set_auto_time_zone(&self, on: bool) -> Result<(), OsError>;
+    /// Whether Windows sets the clock from the internet.
+    fn auto_time(&self) -> Result<bool, OsError>;
+    /// Turns setting the clock automatically on or off.
+    fn set_auto_time(&self, on: bool) -> Result<(), OsError>;
+    /// The language settings of the user with `sid`. A user whose hive is
+    /// not loaded, because they aren't signed in, is
+    /// [`OsErrorKind::NotFound`].
+    fn user_settings(&self, sid: &str) -> Result<UserLanguageSettings, OsError>;
+    /// The tags of the display languages installed. Empty when they can't
+    /// be listed.
+    fn display_languages(&self) -> Vec<String>;
+    /// Whether the clock is still off by more than the Windows Time service
+    /// may correct (`MaxPosPhaseCorrection`, `MaxNegPhaseCorrection`), as it
+    /// logged when it refused. `w32tm /resync` ends with 0 all the same.
+    fn correction_refused(&self) -> Result<bool, OsError>;
 }
 
 /// Logged-on users.
@@ -418,6 +501,28 @@ mod tests {
             let stored = RegValue::from_data(&data).unwrap();
             assert_eq!(stored.describe(), data.to_string());
         }
+    }
+
+    #[test]
+    fn values_are_read_back_only_as_the_type_they_are() {
+        let text = RegValue::from_data(&RegData::Sz("pt-BR".into())).unwrap();
+        assert_eq!(text.text().as_deref(), Some("pt-BR"), "(sz): expected its text");
+        assert_eq!(text.texts(), None, "(sz): expected no list from a plain string");
+        let list = RegValue::from_data(&RegData::MultiSz(vec!["pt-BR".into(), "en-US".into()]));
+        let list = list.unwrap();
+        assert_eq!(
+            list.texts(),
+            Some(vec!["pt-BR".to_owned(), "en-US".to_owned()]),
+            "(multi_sz): expected its strings in order"
+        );
+        assert_eq!(list.text(), None, "(multi_sz): expected no plain string");
+        let number = RegValue::from_data(&RegData::Dword(2)).unwrap();
+        assert_eq!(number.dword(), Some(2), "(dword): expected its number");
+        assert_eq!(text.dword(), None, "(sz): expected no number");
+        let short = RegValue { kind: reg_type::DWORD, data: vec![1, 2] };
+        assert_eq!(short.dword(), None, "(dword of 2 bytes): expected no number");
+        let empty = RegValue { kind: reg_type::SZ, data: vec![] };
+        assert_eq!(empty.text().as_deref(), Some(""), "(empty sz): expected an empty string");
     }
 
     #[test]

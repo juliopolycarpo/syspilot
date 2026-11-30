@@ -11,6 +11,7 @@ use syspilot_proto::message::{
 };
 use syspilot_proto::power::{PowerStatus, fast_startup_in_effect};
 use syspilot_proto::profile::{Profile, UpdateMode};
+use syspilot_proto::region::RegionStatus;
 use syspilot_proto::sensor::{Sample, SectionReader, SensorList};
 use syspilot_proto::tuning::{TuningState, TuningStatus};
 use syspilot_proto::win::MappedSection;
@@ -298,6 +299,7 @@ pub fn render_status(status: &ServiceStatus) -> String {
     out.push_str(&fans_section(&status.fans));
     out.push_str(&tuning_section(&status.tuning));
     out.push_str(&power_section(&status.power));
+    out.push_str(&region_section(&status.region));
     if !status.problems.is_empty() {
         out.push_str("Problems\n");
     }
@@ -386,6 +388,52 @@ fn power_section(power: &PowerStatus) -> String {
     // The problem holds a failure a line; each gets its own mark.
     for line in power.problem.iter().flat_map(|problem| problem.lines()) {
         let _ = writeln!(out, "  ! {line}");
+    }
+    out
+}
+
+/// What the status says about the time and language settings: the time
+/// zone, whether Windows sets the zone and the time, when the clock was last
+/// synced, and the language settings of whoever asks.
+fn region_section(region: &RegionStatus) -> String {
+    let on_off = |on: Option<bool>| match on {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    };
+    let mut out = "Time and language
+"
+    .to_owned();
+    let zone = region.time_zone.as_deref().unwrap_or("unknown");
+    let _ = writeln!(
+        out,
+        "  Time zone      {zone} (set automatically: {})",
+        on_off(region.auto_time_zone)
+    );
+    let synced = match (region.clock.syncing, region.clock.synced_unix) {
+        (true, _) => "syncing now".to_owned(),
+        (false, Some(unix)) => format!("synced {}", iso_timestamp(unix)),
+        (false, None) => "not synced by SysPilot yet".to_owned(),
+    };
+    let _ =
+        writeln!(out, "  Clock          set automatically: {}, {synced}", on_off(region.auto_time));
+    if let Some(user) = &region.user {
+        let tags: Vec<&str> = user.languages.iter().map(|language| language.tag.as_str()).collect();
+        let _ = writeln!(
+            out,
+            "  Languages      {}",
+            if tags.is_empty() { "none".to_owned() } else { tags.join(", ") }
+        );
+        let _ = writeln!(out, "  Format         {}", user.format.as_deref().unwrap_or("unknown"));
+        if user.applying {
+            let _ = writeln!(out, "  Applying your language settings");
+        }
+    }
+    if region.held_back {
+        let _ = writeln!(out, "  ! {}", syspilot_proto::region::HELD_BACK_TEXT);
+    }
+    for problem in region.clock.problem.iter().chain(&region.problem) {
+        let _ = writeln!(out, "  ! {problem}");
     }
     out
 }
@@ -758,6 +806,7 @@ mod tests {
         ActionStatus, FanChannelStatus, Feature, HistoryKind, InfoSection, SystemSummary,
     };
     use syspilot_proto::power::{BALANCED_PLAN, PowerPlanStatus};
+    use syspilot_proto::region::RegionStatus;
     use syspilot_proto::sensor::{DeviceClass, DeviceInfo, SensorInfo, SensorKind};
 
     fn parse_words(line: &str) -> Result<Invocation, String> {
@@ -900,8 +949,40 @@ mod tests {
                 fast_startup: Some(false),
                 ..PowerStatus::default()
             },
+            region: RegionStatus {
+                time_zone: Some("UTC".into()),
+                auto_time_zone: Some(false),
+                auto_time: Some(true),
+                ..RegionStatus::default()
+            },
             problems: vec!["Settings could not be saved to disk: disk full".into()],
         }
+    }
+
+    #[test]
+    fn status_view_names_the_time_zone_and_marks_region_problems() {
+        let mut view = status();
+        view.region.time_zone = Some("E. South America Standard Time".into());
+        view.region.auto_time_zone = Some(false);
+        view.region.auto_time = None;
+        view.region.held_back = true;
+        view.region.clock.problem = Some("The clock couldn't be synced.".into());
+        let text = render_status(&view);
+        for expected in [
+            "  Time zone      E. South America Standard Time (set automatically: off)",
+            "  Clock          set automatically: unknown, not synced by SysPilot yet",
+            "  ! The clock couldn't be synced.",
+        ] {
+            assert!(
+                text.contains(expected),
+                "(region section): expected {expected:?} | received:
+{text}"
+            );
+        }
+        assert!(
+            text.contains(syspilot_proto::region::HELD_BACK_TEXT),
+            "(region section): expected the held-back line | received:\n{text}"
+        );
     }
 
     #[test]
@@ -998,6 +1079,9 @@ mod tests {
              Power\n\
              \x20 Plan           Balanced (plugged in)\n\
              \x20 Hibernation    on, fast startup off\n\
+             Time and language\n\
+             \x20 Time zone      UTC (set automatically: off)\n\
+             \x20 Clock          set automatically: on, not synced by SysPilot yet\n\
              Problems\n\
              \x20 ! Settings could not be saved to disk: disk full\n"
         );

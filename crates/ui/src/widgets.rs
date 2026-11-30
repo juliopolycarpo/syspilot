@@ -46,6 +46,8 @@ pub mod glyph {
     pub const PERFORMANCE: &str = "\u{EC4A}";
     /// A power button.
     pub const POWER: &str = "\u{E7E8}";
+    /// A clock beside a letter, Windows' own sign for time and language.
+    pub const TIME_AND_LANGUAGE: &str = "\u{E775}";
     /// A padlock.
     pub const PRIVACY: &str = "\u{E72E}";
     /// A shield.

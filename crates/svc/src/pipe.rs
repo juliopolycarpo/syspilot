@@ -36,7 +36,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 
 use crate::events::{Event, EventQueue};
-use crate::privilege::{is_process_elevated, pipe_client_is_elevated};
+use crate::privilege::{is_process_elevated, pipe_client_is_elevated, pipe_client_sid};
 
 /// LocalSystem and Administrators: full control. Authenticated users: read
 /// and write data, but not `FILE_CREATE_PIPE_INSTANCE` (which generic write
@@ -268,8 +268,10 @@ fn serve(mut stream: PipeStream, queue: &EventQueue, pending: &PendingWrites) {
         }
         Err(_) => return,
     }
-    // Decided once: a token cannot gain privileges during a connection.
+    // Decided once: a token cannot gain privileges during a connection, nor
+    // change hands.
     let elevated = pipe_client_is_elevated(&stream);
+    let sid = pipe_client_sid(&stream);
     let welcome =
         Welcome { protocol: PROTOCOL_VERSION, version: env!("CARGO_PKG_VERSION").into(), elevated };
     if write_frame(&mut stream, &Response::Hello(welcome)).is_err() {
@@ -309,7 +311,8 @@ fn serve(mut stream: PipeStream, queue: &EventQueue, pending: &PendingWrites) {
                 // answer is written, or the connection gives up on it.
                 let _owed = pending.owe();
                 let (reply, response) = sync_channel(1);
-                queue.push(Event::Request { request: Box::new(request), elevated, reply });
+                let sid = sid.clone();
+                queue.push(Event::Request { request: Box::new(request), elevated, sid, reply });
                 // A closed channel means the loop is shutting down.
                 let Ok(response) = response.recv() else { return };
                 if write_frame(&mut stream, &response).is_err() {

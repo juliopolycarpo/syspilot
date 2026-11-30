@@ -18,6 +18,7 @@ One file per category, named after it:
 | `reliability.toml` | reliability | Stability, recoverability and update behavior.     |
 | `other.toml`       | other       | Interface and quality-of-life adjustments.         |
 | `edge.toml`        | edge        | Microsoft Edge's own settings, through its policies. |
+| `region.toml`      | region      | The Windows Time service's corrections and spelling. |
 
 Every entry is a `[[tweak]]` table with one or more `[[tweak.action]]` tables
 after it. Entry IDs are dot-separated lowercase words (`[a-z0-9-]`, at most 80
@@ -31,6 +32,10 @@ The power entries are shown on the app's Power page, under the plans and
 settings Windows offers there. Those plans and settings are not catalog
 entries: they are the user's own values, set directly and kept only when the
 user asks (the profile's `power` section).
+
+The region entries are shown on the Time and language page, under the time
+zone, the clock and the user's languages, which are likewise the user's own
+values (the profile's `region` section) and not catalog entries.
 
 The Edge entries have a page of their own and are about one app, not one
 concern: Edge's privacy settings are Edge entries and not privacy entries.

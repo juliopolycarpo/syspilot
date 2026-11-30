@@ -16,6 +16,8 @@ mod pipe;
 mod power;
 mod privilege;
 mod processes;
+mod region;
+mod region_job;
 mod runtime;
 mod service;
 mod storage;

@@ -125,6 +125,14 @@ decides whether SysPilot keeps them: ticked, it puts them back after another
 program or a Windows update changes them; unticked, they are set once and
 left alone. The catalog's power tweaks are listed there too.
 
+A Time and language page sets the time zone, the clock, and your languages,
+keyboards, display language, regional format and country or region. Ticked,
+*Keep these settings* puts them back when another operating system, a
+program or a BIOS reset changes them, and *Sync the clock after applying*
+syncs the clock with the internet when Windows starts or wakes, which fixes
+the hours a Linux install on the same PC leaves it off by. Spelling options
+and two clock corrections are on the same page.
+
 A Microsoft Edge page sets Edge's own settings through the policies Edge
 documents for administrators: sync, tracking prevention, Copilot and the
 sidebar, search, privacy, and what Edge does in the background. While one of
@@ -303,6 +311,7 @@ everything they create. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Tuning through the vendor's driver: power limit, clocks and voltages of Radeon RX 400 and RX 500 cards, with a Tuning page
 - [x] A Power page: power plans per power source, sleep, buttons and lid, battery, hibernation and fast startup, kept on request
 - [x] A Microsoft Edge page: sync, tracking prevention, Copilot and the sidebar, search, privacy, system and performance, through Edge's policies
+- [x] A Time and language page: time zone, clock sync, languages, keyboards and formats, kept on request, and spelling
 - [ ] Tuning for newer Radeon cards, NVIDIA cards and processors that allow it
 
 ## Safety

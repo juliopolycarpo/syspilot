@@ -95,7 +95,11 @@ information.
 | ---- | --- | --- |
 | Turn on, turn off | A tweak, a custom action, sensor recording, tuning of a device. | Enable, disable, activate, apply |
 | Apply again | Retrying a tweak that is not in place, tuning values that are contested, held back or failed, or power settings SysPilot stopped putting back. | Reapply, retry, force |
-| Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unticked, a change is made once. | Enforce, lock |
+| Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unticked, a change is made once. The Time and language page has one too, for the time zone, the clock settings and your language settings. | Enforce, lock |
+| Sync the clock | Setting the clock from a time server on the internet, as Windows' own "Sync now" does. *Sync the clock after applying* does it when Windows starts, the PC wakes up, a setting on the page is changed or put back, and the settings are applied again. | Resync, NTP update |
+| Keyboard | A keyboard layout used for a language, as Windows Settings calls it. The default keyboard is the one every app starts with. | Input method, layout, IME, input locale |
+| Regional format | How dates, times, numbers and money are written. | Culture, locale |
+| Display language | The language of Windows' menus and messages. | UI language, MUI |
 | Save | Storing the tuning values entered for a device. They take effect at once if its tuning is on. | Apply, set, commit |
 | Discard | Forgetting tuning values that were entered and not saved. | Cancel, reset, revert |
 | Use defaults | Entering the driver's default for every tuning value of a device, to be saved or discarded like any other entry. | Reset, restore, factory settings |

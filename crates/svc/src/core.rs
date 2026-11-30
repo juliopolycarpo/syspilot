@@ -6,18 +6,22 @@
 //! against fakes in tests.
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use syspilot_engine::enforcer::{Enforcer, EnforcerConfig, Entry, StateStore, TriggerEvent};
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
-use syspilot_proto::message::{ErrorCode, POWER_HISTORY_ID, Request, Response, ServiceError};
+use syspilot_proto::message::{
+    ErrorCode, POWER_HISTORY_ID, REGION_HISTORY_ID, Request, Response, ServiceError,
+};
 use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
+use syspilot_proto::region::RegionStatus;
 
 use crate::catalog::{RENAMED, RETIRED_FAST_STARTUP_OFF};
 use crate::power::{self, CreatedPlan, PowerKeeper, PowerTrigger};
+use crate::region::{RegionKeeper, RegionOutcome, RegionTrigger};
 
 /// Name under which the profile is stored.
 pub const PROFILE_NAME: &str = "profile.toml";
@@ -41,6 +45,9 @@ pub struct Effects {
     pub tuning: bool,
     /// The power options or what is kept of them changed.
     pub power: bool,
+    /// The time and language settings, what is kept of them, or a job
+    /// setting them changed.
+    pub region: bool,
     /// The service should stop.
     pub stop: bool,
 }
@@ -51,6 +58,7 @@ pub struct Core<S> {
     profile: Profile,
     enforcer: Enforcer,
     power: PowerKeeper,
+    region: RegionKeeper,
     store: S,
     os_build: u32,
     console: bool,
@@ -75,10 +83,12 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     ///
     /// `console` allows [`Request::Shutdown`]. `power` is the keeper's own
     /// handle on the machine's power options, which `os` reaches too for the
-    /// enforcer's power actions.
+    /// enforcer's power actions. `region` keeps the time and language
+    /// settings.
     pub fn new(
         os: Os,
         power: Box<dyn PowerOptions>,
+        region: RegionKeeper,
         store: S,
         catalog: Catalog,
         os_build: u32,
@@ -111,6 +121,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             profile,
             enforcer,
             power: PowerKeeper::new(power),
+            region,
             store,
             os_build,
             console,
@@ -124,7 +135,68 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     pub fn boot(&mut self) -> bool {
         self.configure_enforcer();
         let changed = self.enforcer.trigger(&TriggerEvent::Boot);
-        self.power_trigger(PowerTrigger::Boot, Instant::now()).power || changed
+        let power = self.power_trigger(PowerTrigger::Boot, Instant::now()).power;
+        let region = self.region_trigger(&RegionTrigger::Boot, Instant::now()).region;
+        power || region || changed
+    }
+
+    /// Lets the time and language settings react to `trigger`, and has
+    /// what they did on their own written to the history. Returns what
+    /// changed, as [`Core::power_trigger`] does.
+    pub fn region_trigger(&mut self, trigger: &RegionTrigger, now: Instant) -> Effects {
+        let region = self.region.trigger(trigger, &self.profile.region, now);
+        let states = self.note_region_events();
+        Effects { region, states, ..Effects::default() }
+    }
+
+    /// Takes in how a time and language job ended.
+    pub fn region_finished(&mut self, outcome: RegionOutcome, now: Instant, unix: u64) -> Effects {
+        let region = self.region.finished(outcome, now, unix);
+        let states = self.note_region_events();
+        Effects { region, states, ..Effects::default() }
+    }
+
+    /// Does what the time and language settings have due: a sync tried
+    /// again.
+    pub fn region_run_due(&mut self, now: Instant) -> Effects {
+        let region = self.region.run_due(now);
+        let states = self.note_region_events();
+        Effects { region, states, ..Effects::default() }
+    }
+
+    /// How long until the time and language settings have something due.
+    pub fn region_next_wake(&self, now: Instant) -> Option<Duration> {
+        self.region.next_wake(now)
+    }
+
+    /// The time and language settings as the status shows them to the user
+    /// with `sid`. Reads the system.
+    pub fn region_status(&self, sid: Option<&str>) -> RegionStatus {
+        self.region.status(sid)
+    }
+
+    /// The registry keys whose changes the time and language settings react
+    /// to.
+    pub fn region_watches(&self) -> Vec<WatchSpec> {
+        self.region.watches(&self.profile.region)
+    }
+
+    /// Writes the lines the time and language keeper queued to the history.
+    /// Returns whether there were any.
+    fn note_region_events(&mut self) -> bool {
+        let events = self.region.take_events();
+        let any = !events.is_empty();
+        for event in events {
+            self.enforcer.note(REGION_HISTORY_ID, event.kind, event.detail);
+        }
+        any
+    }
+
+    /// Brings the time and language settings in line with the stored ones
+    /// for something the user did, with no history line.
+    fn apply_region_for_the_user(&mut self) {
+        self.region.trigger(&RegionTrigger::ApplyAgain, &self.profile.region, Instant::now());
+        self.region.take_events();
     }
 
     /// Lets the power settings react to `trigger`, and has what they did on
@@ -201,6 +273,17 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// of `SetTuning` against the devices before it passes the request on;
     /// here only the shape of the settings is checked.
     pub fn handle(&mut self, request: Request, elevated: bool) -> (Response, Effects) {
+        self.handle_as(request, elevated, None)
+    }
+
+    /// [`Core::handle`] for the user with `sid`, if the host knows who
+    /// asks: a change to the time and language settings is for them.
+    pub fn handle_as(
+        &mut self,
+        request: Request,
+        elevated: bool,
+        sid: Option<&str>,
+    ) -> (Response, Effects) {
         let mut effects = Effects::default();
         if let Some(refused) = refusal(&request, elevated) {
             return (refused, effects);
@@ -289,6 +372,35 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             Request::ApplyPower => {
                 let applied = self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
                 effects.power = true;
+                effects.states |= applied.states;
+                Response::Ok
+            }
+            Request::ChangeRegion(change) => {
+                match self.region.change(change, &self.profile.region, sid) {
+                    Ok(stored) => {
+                        effects.region = true;
+                        match stored {
+                            Some(region) => {
+                                let mut profile = self.profile.clone();
+                                profile.region = region;
+                                let response = self.commit(profile, &mut effects);
+                                if response != Response::Ok && self.profile.region.enforce {
+                                    // Windows has the change but the profile
+                                    // does not: undo it now, as the power
+                                    // settings do.
+                                    self.apply_region_for_the_user();
+                                }
+                                response
+                            }
+                            None => Response::Ok,
+                        }
+                    }
+                    Err(refusal) => Response::Error(refusal),
+                }
+            }
+            Request::ApplyRegion => {
+                let applied = self.region_trigger(&RegionTrigger::ApplyAgain, Instant::now());
+                effects.region = true;
                 effects.states |= applied.states;
                 Response::Ok
             }
@@ -403,12 +515,17 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         effects.updates = profile.updates != self.profile.updates;
         effects.tuning = profile.tuning != self.profile.tuning;
         let power_changed = profile.power != self.profile.power;
+        let region_changed = profile.region != self.profile.region;
         let response = self.commit(profile, effects);
         if power_changed && response == Response::Ok {
             // A profile from elsewhere is applied like a fresh start, and as
             // the user's own change.
             self.apply_power_for_the_user();
             effects.power = true;
+        }
+        if region_changed && response == Response::Ok {
+            self.apply_region_for_the_user();
+            effects.region = true;
         }
         response
     }
@@ -564,6 +681,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         core: Core<MemoryStateStore>,
     }
 
+    /// A time and language keeper over a fake machine, whose jobs never end.
+    fn test_region() -> RegionKeeper {
+        let system = syspilot_engine::fake::FakeTimeAndLanguage::default();
+        RegionKeeper::new(Box::new(system), Box::new(crate::region::FakeRegionRunner::default()))
+    }
+
     /// Gives `power` the Balanced plan, active, and fast startup on.
     fn balanced_only(power: &FakePowerOptions) {
         power.add_plan(BALANCED_PLAN, "Balanced");
@@ -581,7 +704,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             let power = fake.power.clone();
             balanced_only(&power);
             let options = Box::new(power.clone());
-            let mut core = Core::new(fake.os(), options, store.clone(), catalog, 26100, console);
+            let mut core = Core::new(
+                fake.os(),
+                options,
+                test_region(),
+                store.clone(),
+                catalog,
+                26100,
+                console,
+            );
             core.boot();
             Self { fake, power, store, core }
         }
@@ -983,8 +1114,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         fixture.power.set_switches_externally(false, false);
         let options = Box::new(fixture.power.clone());
         let catalog = Catalog::parse(CATALOG).unwrap();
-        let mut core =
-            Core::new(fixture.fake.os(), options, fixture.store.clone(), catalog, 26100, true);
+        let mut core = Core::new(
+            fixture.fake.os(),
+            options,
+            test_region(),
+            fixture.store.clone(),
+            catalog,
+            26100,
+            true,
+        );
         core.boot();
         assert_eq!(
             core.power_status().fast_startup,
@@ -1057,8 +1195,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         // The enforcer saved it: the next start of the service lists it too.
         let options = Box::new(fixture.power.clone());
         let catalog = Catalog::parse(CATALOG).unwrap();
-        let mut restarted =
-            Core::new(fixture.fake.os(), options, fixture.store.clone(), catalog, 26100, true);
+        let mut restarted = Core::new(
+            fixture.fake.os(),
+            options,
+            test_region(),
+            fixture.store.clone(),
+            catalog,
+            26100,
+            true,
+        );
         restarted.boot();
         let (Response::History(after), _) = restarted.handle(Request::History { limit: 10 }, true)
         else {

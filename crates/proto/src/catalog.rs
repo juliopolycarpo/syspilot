@@ -39,11 +39,13 @@ pub enum Category {
     Other,
     /// Microsoft Edge's own settings, set through its policies.
     Edge,
+    /// The clock, languages, typing and spelling.
+    Region,
 }
 
 impl Category {
     /// Every category, in display order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Performance,
         Self::Power,
         Self::Privacy,
@@ -51,6 +53,7 @@ impl Category {
         Self::Reliability,
         Self::Other,
         Self::Edge,
+        Self::Region,
     ];
 }
 

@@ -25,7 +25,9 @@ added `Profile.updates`, `ServiceStatus.update` and the three update requests;
 version 4 added `Profile.tuning`, `ServiceStatus.tuning` and the three tuning
 requests; version 5 added `Profile.power`, `ServiceStatus.power`, the `power`
 catalog category and the two power requests; version 6 added the `edge`
-catalog category and `Tweak.section`.
+catalog category and `Tweak.section`; version 7 added `Profile.region`,
+`ServiceStatus.region`, the `region` catalog category and the `ChangeRegion`
+and `ApplyRegion` requests.
 
 `elevated` tells the client how the service sees it. It is computed once per
 connection from the client's token and does not change afterwards.

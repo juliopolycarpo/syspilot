@@ -25,8 +25,9 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
-    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, PROCESS_INFORMATION,
-    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CreateProcessW, GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, OpenProcessToken,
+    OpenThreadToken, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 use super::{last_error, os_error};
@@ -114,10 +115,12 @@ fn expand_environment(text: &str) -> Result<String, OsError> {
     }
 }
 
-/// The primary token of a logged-on user, preferring the active session.
-/// `Ok(None)` when this process may not obtain user tokens (it is not
-/// running as LocalSystem, i.e. console mode).
-fn active_user_token() -> Result<Option<OwnedHandle>, OsError> {
+/// The primary token of a logged-on user, preferring the active session:
+/// any user, or the one with `sid`. `Ok(None)` when this process may not
+/// obtain user tokens (it is not running as LocalSystem, i.e. console mode)
+/// and the process's own user stands in: for any user, or when `sid` is
+/// that user.
+fn user_token(sid: Option<&str>) -> Result<Option<OwnedHandle>, OsError> {
     let mut sessions = session_ids();
     // Active sessions first: that is the user in front of the machine.
     sessions.sort_by_key(|(_, active)| !active);
@@ -125,16 +128,33 @@ fn active_user_token() -> Result<Option<OwnedHandle>, OsError> {
         let mut token: HANDLE = ptr::null_mut();
         // SAFETY: `token` is a valid out-pointer.
         if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
-            return OwnedHandle::new(token).map(Some).map_err(|error| {
+            let token = OwnedHandle::new(token).map_err(|error| {
                 os_error("query the user token", error.raw_os_error().unwrap_or(0) as u32)
+            })?;
+            let wanted = sid.is_none_or(|sid| {
+                token_user_sid(&token).is_some_and(|owner| owner.eq_ignore_ascii_case(sid))
             });
+            if wanted {
+                return Ok(Some(token));
+            }
+            continue;
         }
         // SAFETY: trivially safe; reads thread-local state.
         if unsafe { GetLastError() } == ERROR_PRIVILEGE_NOT_HELD {
-            return Ok(None);
+            let stands_in = sid.is_none_or(|sid| {
+                process_user_sid().is_some_and(|own| own.eq_ignore_ascii_case(sid))
+            });
+            if stands_in {
+                return Ok(None);
+            }
+            break;
         }
     }
-    Err(OsError::new(OsErrorKind::NotFound, "run as user: no user is logged on", ERROR_NO_TOKEN))
+    let context = match sid {
+        None => "run as user: no user is logged on".to_owned(),
+        Some(sid) => format!("run as user {sid}: not logged on"),
+    };
+    Err(OsError::new(OsErrorKind::NotFound, context, ERROR_NO_TOKEN))
 }
 
 /// IDs of all sessions, with whether each is the active one.
@@ -222,6 +242,21 @@ pub fn process_user_sid() -> Option<String> {
     token_user_sid(&OwnedHandle::new(token).ok()?)
 }
 
+/// The SID of the user the calling thread impersonates, if it does.
+pub fn thread_user_sid() -> Option<String> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: `GetCurrentThread` has no preconditions; it returns a
+    // pseudo-handle that is always valid and needs no closing.
+    let thread = unsafe { GetCurrentThread() };
+    // SAFETY: `thread` is the pseudo-handle from above; `token` is a valid
+    // out-pointer. Opening as self checks access with the process's own
+    // identity, which may read the impersonated user's token.
+    if unsafe { OpenThreadToken(thread, TOKEN_QUERY, 1, &mut token) } == 0 {
+        return None;
+    }
+    token_user_sid(&OwnedHandle::new(token).ok()?)
+}
+
 /// The SID of the user logged on to `session`, if any.
 ///
 /// Outside LocalSystem (console mode) user tokens cannot be queried; the
@@ -254,154 +289,171 @@ impl Sessions for WinSessions {
 
 impl Launcher for WinLauncher {
     fn run(&self, command: &CommandLine, run_as: RunAs, timeout: Duration) -> Result<i32, OsError> {
-        let program = expand_environment(&command.program)?;
-        let context = || format!("run {program}");
-        let application = wide(&program);
-        // `CreateProcessW` may modify the command line buffer in place.
-        let mut command_line = wide(&build_command_line(&program, &command.args));
-
         let user_token = match run_as {
             RunAs::System => None,
-            RunAs::User => active_user_token()?,
+            RunAs::User => user_token(None)?,
         };
-        let environment = match &user_token {
-            Some(token) => {
-                let mut block: *mut c_void = ptr::null_mut();
-                // SAFETY: `block` is a valid out-pointer; `token` is a valid
-                // primary token.
-                if unsafe { CreateEnvironmentBlock(&mut block, token.raw(), 0) } == 0 {
-                    return Err(last_error(context()));
-                }
-                Some(EnvironmentBlock(block))
-            }
-            None => None,
-        };
+        run_with_token(command, user_token, timeout)
+    }
 
-        // A job that kills its processes when closed: a timed-out command
-        // cannot leave children behind.
-        // SAFETY: null attributes and name create an anonymous job.
-        let job = OwnedHandle::new(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })
-            .map_err(|_| last_error(context()))?;
-        // SAFETY: the structure is plain data for which all-zero is valid.
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `limits` matches the information class and outlives the
-        // call; the size passed is its size.
-        let ok = unsafe {
-            SetInformationJobObject(
-                job.raw(),
-                JobObjectExtendedLimitInformation,
-                ptr::from_ref(&limits).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+    fn run_as_user(
+        &self,
+        sid: &str,
+        command: &CommandLine,
+        timeout: Duration,
+    ) -> Result<i32, OsError> {
+        run_with_token(command, user_token(Some(sid))?, timeout)
+    }
+}
+
+/// Runs `command` as the user `user_token` belongs to, in that user's
+/// session, or as this process without one; see [`Launcher::run`].
+fn run_with_token(
+    command: &CommandLine,
+    user_token: Option<OwnedHandle>,
+    timeout: Duration,
+) -> Result<i32, OsError> {
+    let program = expand_environment(&command.program)?;
+    let context = || format!("run {program}");
+    let application = wide(&program);
+    // `CreateProcessW` may modify the command line buffer in place.
+    let mut command_line = wide(&build_command_line(&program, &command.args));
+    let environment = match &user_token {
+        Some(token) => {
+            let mut block: *mut c_void = ptr::null_mut();
+            // SAFETY: `block` is a valid out-pointer; `token` is a valid
+            // primary token.
+            if unsafe { CreateEnvironmentBlock(&mut block, token.raw(), 0) } == 0 {
+                return Err(last_error(context()));
+            }
+            Some(EnvironmentBlock(block))
+        }
+        None => None,
+    };
+
+    // A job that kills its processes when closed: a timed-out command
+    // cannot leave children behind.
+    // SAFETY: null attributes and name create an anonymous job.
+    let job = OwnedHandle::new(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })
+        .map_err(|_| last_error(context()))?;
+    // SAFETY: the structure is plain data for which all-zero is valid.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `limits` matches the information class and outlives the
+    // call; the size passed is its size.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.raw(),
+            JobObjectExtendedLimitInformation,
+            ptr::from_ref(&limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error(context()));
+    }
+
+    let mut desktop = wide(r"winsta0\default");
+    // SAFETY: the structure is plain data for which all-zero is valid.
+    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    startup.cb = size_of::<STARTUPINFOW>() as u32;
+    if user_token.is_some() {
+        // The interactive desktop of the user's session.
+        startup.lpDesktop = desktop.as_mut_ptr();
+    }
+    // SAFETY: the structure is plain data for which all-zero is valid.
+    let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+    let environment_pointer =
+        environment.as_ref().map_or(ptr::null(), |block| block.0.cast_const());
+    let created = match &user_token {
+        // SAFETY: `token` is a valid primary token of the user's session;
+        // `application` and `command_line` are NUL-terminated and outlive
+        // the call; `environment_pointer` is the Unicode block
+        // `CreateEnvironmentBlock` built for this same token;
+        // `startup` and `process` are valid for the call.
+        Some(token) => unsafe {
+            CreateProcessAsUserW(
+                token.raw(),
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                flags,
+                environment_pointer,
+                ptr::null(),
+                &startup,
+                &mut process,
             )
-        };
-        if ok == 0 {
-            return Err(last_error(context()));
-        }
+        },
+        // SAFETY: `application` and `command_line` are NUL-terminated and
+        // outlive the call; no token means no environment block, so
+        // `environment_pointer` is null and the child inherits ours;
+        // `startup` and `process` are valid for the call.
+        None => unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                flags,
+                environment_pointer,
+                ptr::null(),
+                &startup,
+                &mut process,
+            )
+        },
+    };
+    if created == 0 {
+        return Err(last_error(context()));
+    }
+    let process_handle = OwnedHandle::new(process.hProcess).map_err(|_| last_error(context()))?;
+    let thread_handle = OwnedHandle::new(process.hThread).map_err(|_| last_error(context()))?;
 
-        let mut desktop = wide(r"winsta0\default");
-        // SAFETY: the structure is plain data for which all-zero is valid.
-        let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-        startup.cb = size_of::<STARTUPINFOW>() as u32;
-        if user_token.is_some() {
-            // The interactive desktop of the user's session.
-            startup.lpDesktop = desktop.as_mut_ptr();
-        }
-        // SAFETY: the structure is plain data for which all-zero is valid.
-        let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-        let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
-        let environment_pointer =
-            environment.as_ref().map_or(ptr::null(), |block| block.0.cast_const());
-        let created = match &user_token {
-            // SAFETY: `token` is a valid primary token of the user's session;
-            // `application` and `command_line` are NUL-terminated and outlive
-            // the call; `environment_pointer` is the Unicode block
-            // `CreateEnvironmentBlock` built for this same token;
-            // `startup` and `process` are valid for the call.
-            Some(token) => unsafe {
-                CreateProcessAsUserW(
-                    token.raw(),
-                    application.as_ptr(),
-                    command_line.as_mut_ptr(),
-                    ptr::null(),
-                    ptr::null(),
-                    0,
-                    flags,
-                    environment_pointer,
-                    ptr::null(),
-                    &startup,
-                    &mut process,
-                )
-            },
-            // SAFETY: `application` and `command_line` are NUL-terminated and
-            // outlive the call; no token means no environment block, so
-            // `environment_pointer` is null and the child inherits ours;
-            // `startup` and `process` are valid for the call.
-            None => unsafe {
-                CreateProcessW(
-                    application.as_ptr(),
-                    command_line.as_mut_ptr(),
-                    ptr::null(),
-                    ptr::null(),
-                    0,
-                    flags,
-                    environment_pointer,
-                    ptr::null(),
-                    &startup,
-                    &mut process,
-                )
-            },
-        };
-        if created == 0 {
-            return Err(last_error(context()));
-        }
-        let process_handle =
-            OwnedHandle::new(process.hProcess).map_err(|_| last_error(context()))?;
-        let thread_handle = OwnedHandle::new(process.hThread).map_err(|_| last_error(context()))?;
+    // The process is still suspended, so it cannot spawn a child that
+    // escapes the job. If assignment fails the process itself is still
+    // terminated on timeout.
+    // SAFETY: both handles are valid and owned here.
+    unsafe { AssignProcessToJobObject(job.raw(), process_handle.raw()) };
+    // SAFETY: `thread_handle` is the suspended primary thread.
+    unsafe { ResumeThread(thread_handle.raw()) };
 
-        // The process is still suspended, so it cannot spawn a child that
-        // escapes the job. If assignment fails the process itself is still
-        // terminated on timeout.
-        // SAFETY: both handles are valid and owned here.
-        unsafe { AssignProcessToJobObject(job.raw(), process_handle.raw()) };
-        // SAFETY: `thread_handle` is the suspended primary thread.
-        unsafe { ResumeThread(thread_handle.raw()) };
-
-        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
-        // SAFETY: `process_handle` is a valid process handle.
-        match unsafe { WaitForSingleObject(process_handle.raw(), timeout_ms) } {
-            WAIT_OBJECT_0 => {
-                let mut exit_code = 0u32;
-                // SAFETY: `process_handle` is valid; `exit_code` is a valid
-                // out-pointer.
-                if unsafe { GetExitCodeProcess(process_handle.raw(), &mut exit_code) } == 0 {
-                    return Err(last_error(context()));
-                }
-                Ok(exit_code as i32)
+    let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: `process_handle` is a valid process handle.
+    match unsafe { WaitForSingleObject(process_handle.raw(), timeout_ms) } {
+        WAIT_OBJECT_0 => {
+            let mut exit_code = 0u32;
+            // SAFETY: `process_handle` is valid; `exit_code` is a valid
+            // out-pointer.
+            if unsafe { GetExitCodeProcess(process_handle.raw(), &mut exit_code) } == 0 {
+                return Err(last_error(context()));
             }
-            WAIT_TIMEOUT => {
-                // Both results are ignored: the process is being killed on a
-                // timeout and there is nothing to recover if a call fails.
-                // SAFETY: `job` is the handle `CreateJobObjectW` returned
-                // (full access, so it may terminate), owned here and open
-                // until it drops. A job with no live process, because
-                // assignment failed or the process already exited, is
-                // terminated harmlessly.
-                unsafe { TerminateJobObject(job.raw(), 1) };
-                // SAFETY: `process_handle` is the handle the process creation
-                // returned (full access, so it may terminate), owned here and
-                // open until it drops. An already exited process makes the
-                // call fail without effect, and this call is what ends the
-                // process when it never joined the job.
-                unsafe { TerminateProcess(process_handle.raw(), 1) };
-                Err(OsError::new(
-                    OsErrorKind::Timeout,
-                    format!("{}: still running after {} s", context(), timeout.as_secs()),
-                    WAIT_TIMEOUT,
-                ))
-            }
-            _ => Err(last_error(context())),
+            Ok(exit_code as i32)
         }
+        WAIT_TIMEOUT => {
+            // Both results are ignored: the process is being killed on a
+            // timeout and there is nothing to recover if a call fails.
+            // SAFETY: `job` is the handle `CreateJobObjectW` returned
+            // (full access, so it may terminate), owned here and open
+            // until it drops. A job with no live process, because
+            // assignment failed or the process already exited, is
+            // terminated harmlessly.
+            unsafe { TerminateJobObject(job.raw(), 1) };
+            // SAFETY: `process_handle` is the handle the process creation
+            // returned (full access, so it may terminate), owned here and
+            // open until it drops. An already exited process makes the
+            // call fail without effect, and this call is what ends the
+            // process when it never joined the job.
+            unsafe { TerminateProcess(process_handle.raw(), 1) };
+            Err(OsError::new(
+                OsErrorKind::Timeout,
+                format!("{}: still running after {} s", context(), timeout.as_secs()),
+                WAIT_TIMEOUT,
+            ))
+        }
+        _ => Err(last_error(context())),
     }
 }
 
@@ -442,6 +494,11 @@ mod tests {
         assert!(!expanded.contains('%'), "{expanded}");
         assert!(expanded.to_ascii_lowercase().ends_with(r"\system32\cmd.exe"), "{expanded}");
         assert_eq!(expand_environment(r"C:\plain.exe").unwrap(), r"C:\plain.exe");
+    }
+
+    #[test]
+    fn a_thread_that_impersonates_no_one_has_no_user_sid() {
+        assert_eq!(thread_user_sid(), None, "(thread): expected no user SID without impersonation");
     }
 
     #[test]

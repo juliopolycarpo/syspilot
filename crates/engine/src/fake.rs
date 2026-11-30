@@ -11,7 +11,7 @@ use syspilot_proto::action::{CommandLine, RunAs};
 
 use crate::os::{
     Clock, Hive, Launcher, Os, OsError, OsErrorKind, PowerOptions, PowerValues, RegValue, Registry,
-    ServiceStart, Services, Sessions,
+    ServiceStart, Services, Sessions, TimeAndLanguage, UserLanguageSettings,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -525,6 +525,8 @@ pub struct LaunchedCommand {
     pub command: CommandLine,
     /// The account it ran under.
     pub run_as: RunAs,
+    /// The SID of the user it ran as, for [`Launcher::run_as_user`].
+    pub user: Option<String>,
     /// The timeout it was given.
     pub timeout: Duration,
 }
@@ -555,8 +557,212 @@ impl FakeLauncher {
 impl Launcher for FakeLauncher {
     fn run(&self, command: &CommandLine, run_as: RunAs, timeout: Duration) -> Result<i32, OsError> {
         let mut state = lock(&self.0);
-        state.launched.push(LaunchedCommand { command: command.clone(), run_as, timeout });
+        state.launched.push(LaunchedCommand {
+            command: command.clone(),
+            run_as,
+            user: None,
+            timeout,
+        });
         state.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+    }
+
+    fn run_as_user(
+        &self,
+        sid: &str,
+        command: &CommandLine,
+        timeout: Duration,
+    ) -> Result<i32, OsError> {
+        let mut state = lock(&self.0);
+        state.launched.push(LaunchedCommand {
+            command: command.clone(),
+            run_as: RunAs::User,
+            user: Some(sid.to_owned()),
+            timeout,
+        });
+        state.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+    }
+}
+
+/// What [`FakeTimeAndLanguage`] can be told to fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegionPart {
+    /// Reading or setting the time zone.
+    TimeZone,
+    /// Reading or setting the automatic time zone.
+    AutoTimeZone,
+    /// Reading or setting the automatic time.
+    AutoTime,
+    /// Reading a user's language settings.
+    User,
+}
+
+struct TimeAndLanguageState {
+    time_zone: String,
+    auto_time_zone: bool,
+    auto_time: bool,
+    /// The language settings of signed-in users, by upper-case SID.
+    users: HashMap<String, UserLanguageSettings>,
+    /// The time zones Windows lists, by ID.
+    time_zones: Vec<String>,
+    display_languages: Vec<String>,
+    /// Whether a sync is refused as too large a correction.
+    refusing_corrections: bool,
+    failing: std::collections::HashSet<RegionPart>,
+    writes: usize,
+}
+
+impl TimeAndLanguageState {
+    fn check(&self, part: RegionPart, context: &str) -> Result<(), OsError> {
+        if self.failing.contains(&part) {
+            return Err(OsError::new(OsErrorKind::Other, context, 1));
+        }
+        Ok(())
+    }
+}
+
+/// Time settings and signed-in users' language settings, in memory. Starts
+/// in UTC, with the clock set automatically and the time zone not, and no
+/// one signed in. Lists three time zones (Brasilia, UTC and western Europe)
+/// and English and Portuguese as display languages.
+#[derive(Clone)]
+pub struct FakeTimeAndLanguage(Arc<Mutex<TimeAndLanguageState>>);
+
+impl Default for FakeTimeAndLanguage {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(TimeAndLanguageState {
+            time_zone: "UTC".into(),
+            auto_time_zone: false,
+            auto_time: true,
+            users: HashMap::new(),
+            time_zones: ["E. South America Standard Time", "UTC", "W. Europe Standard Time"]
+                .map(str::to_owned)
+                .to_vec(),
+            display_languages: vec!["en-US".into(), "pt-BR".into()],
+            refusing_corrections: false,
+            failing: std::collections::HashSet::new(),
+            writes: 0,
+        })))
+    }
+}
+
+impl FakeTimeAndLanguage {
+    /// Changes the time settings as something other than the engine would.
+    pub fn set_time_externally(&self, time_zone: &str, auto_time_zone: bool, auto_time: bool) {
+        let mut state = lock(&self.0);
+        state.time_zone = time_zone.to_owned();
+        state.auto_time_zone = auto_time_zone;
+        state.auto_time = auto_time;
+    }
+
+    /// Signs a user in with `settings`, or changes the settings of one who
+    /// is, as the user or a program would.
+    pub fn set_user_externally(&self, sid: &str, settings: UserLanguageSettings) {
+        lock(&self.0).users.insert(sid.to_ascii_uppercase(), settings);
+    }
+
+    /// Signs a user out: their hive is no longer loaded.
+    pub fn sign_out(&self, sid: &str) {
+        lock(&self.0).users.remove(&sid.to_ascii_uppercase());
+    }
+
+    /// The settings of a signed-in user.
+    pub fn user(&self, sid: &str) -> Option<UserLanguageSettings> {
+        lock(&self.0).users.get(&sid.to_ascii_uppercase()).cloned()
+    }
+
+    /// The time zone now.
+    pub fn current_time_zone(&self) -> String {
+        lock(&self.0).time_zone.clone()
+    }
+
+    /// Makes reads and writes of `part` fail until [`Self::stop_failing`].
+    pub fn fail(&self, part: RegionPart) {
+        lock(&self.0).failing.insert(part);
+    }
+
+    /// Lets `part` work again.
+    pub fn stop_failing(&self, part: RegionPart) {
+        lock(&self.0).failing.remove(&part);
+    }
+
+    /// How many time settings were written through the trait.
+    pub fn writes(&self) -> usize {
+        lock(&self.0).writes
+    }
+
+    /// Has the Windows Time service refuse (or accept again) corrections
+    /// larger than its limit, as after a BIOS reset.
+    pub fn refuse_corrections(&self, refusing: bool) {
+        lock(&self.0).refusing_corrections = refusing;
+    }
+}
+
+impl TimeAndLanguage for FakeTimeAndLanguage {
+    fn time_zone(&self) -> Result<String, OsError> {
+        let state = lock(&self.0);
+        state.check(RegionPart::TimeZone, "read the time zone")?;
+        Ok(state.time_zone.clone())
+    }
+
+    fn set_time_zone(&self, id: &str) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        let context = format!("set the time zone to {id}");
+        state.check(RegionPart::TimeZone, &context)?;
+        if !state.time_zones.iter().any(|zone| zone == id) {
+            return Err(OsError::new(OsErrorKind::NotFound, context, 2));
+        }
+        state.time_zone = id.to_owned();
+        state.writes += 1;
+        Ok(())
+    }
+
+    fn auto_time_zone(&self) -> Result<bool, OsError> {
+        let state = lock(&self.0);
+        state.check(RegionPart::AutoTimeZone, "read service tzautoupdate")?;
+        Ok(state.auto_time_zone)
+    }
+
+    fn set_auto_time_zone(&self, on: bool) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        state.check(RegionPart::AutoTimeZone, "configure service tzautoupdate")?;
+        state.auto_time_zone = on;
+        state.writes += 1;
+        Ok(())
+    }
+
+    fn auto_time(&self) -> Result<bool, OsError> {
+        let state = lock(&self.0);
+        state.check(RegionPart::AutoTime, "read the time source")?;
+        Ok(state.auto_time)
+    }
+
+    fn set_auto_time(&self, on: bool) -> Result<(), OsError> {
+        let mut state = lock(&self.0);
+        state.check(RegionPart::AutoTime, "write the time source")?;
+        state.auto_time = on;
+        state.writes += 1;
+        Ok(())
+    }
+
+    fn user_settings(&self, sid: &str) -> Result<UserLanguageSettings, OsError> {
+        let state = lock(&self.0);
+        let context = format!("read the language settings of {sid}");
+        state.check(RegionPart::User, &context)?;
+        state
+            .users
+            .get(&sid.to_ascii_uppercase())
+            .cloned()
+            .ok_or_else(|| OsError::new(OsErrorKind::NotFound, context, 2))
+    }
+
+    fn display_languages(&self) -> Vec<String> {
+        lock(&self.0).display_languages.clone()
+    }
+
+    fn correction_refused(&self) -> Result<bool, OsError> {
+        let state = lock(&self.0);
+        state.check(RegionPart::AutoTime, "read the Windows Time service's events")?;
+        Ok(state.refusing_corrections)
     }
 }
 
@@ -645,6 +851,59 @@ mod tests {
 
     fn dword(value: u32) -> RegValue {
         RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
+    }
+
+    #[test]
+    fn the_fake_time_and_language_knows_users_by_sid_and_refuses_unlisted_zones() {
+        let system = FakeTimeAndLanguage::default();
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert_eq!(
+            system.user_settings(sid).map_err(|error| error.kind),
+            Err(OsErrorKind::NotFound),
+            "(signed out): expected NotFound"
+        );
+        let settings = UserLanguageSettings { format: Some("pt-BR".into()), ..Default::default() };
+        system.set_user_externally(sid, settings.clone());
+        assert_eq!(
+            system.user_settings(&sid.to_ascii_lowercase()),
+            Ok(settings),
+            "(lower-case SID): expected the settings of the same user"
+        );
+        system.sign_out(sid);
+        assert!(system.user(sid).is_none(), "(signed out): expected no settings");
+
+        let refused = system.set_time_zone("Mars Standard Time").unwrap_err();
+        assert_eq!(
+            refused.kind,
+            OsErrorKind::NotFound,
+            "(unlisted zone): expected NotFound | received: {refused}"
+        );
+        system.set_time_zone("W. Europe Standard Time").unwrap();
+        system.set_auto_time(false).unwrap();
+        assert_eq!(
+            system.current_time_zone(),
+            "W. Europe Standard Time",
+            "(time zone): expected the one set"
+        );
+        assert_eq!(
+            (system.auto_time(), system.writes()),
+            (Ok(false), 2),
+            "(automatic time and writes): expected it off after two writes"
+        );
+
+        system.fail(RegionPart::AutoTimeZone);
+        assert!(system.auto_time_zone().is_err(), "(failing): expected an error");
+        system.stop_failing(RegionPart::AutoTimeZone);
+        assert_eq!(
+            system.auto_time_zone(),
+            Ok(false),
+            "(automatic time zone): expected it read again once it stops failing"
+        );
+        assert_eq!(
+            system.display_languages(),
+            ["en-US", "pt-BR"],
+            "(display languages): expected the installed ones"
+        );
     }
 
     #[test]

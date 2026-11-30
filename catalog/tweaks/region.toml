@@ -1,0 +1,93 @@
+# Time and language: the clock, typing and spelling. Shown on the Time and
+# language page, under the time zone, languages and keyboards, which are the
+# user's own values and not entries. Entries are grouped by `section`, in the
+# order the page shows them. See docs/tweak-catalog.md.
+
+# --- Clock -------------------------------------------------------------------
+
+[[tweak]]
+id = "region.secure-time-seeding"
+title = "Correct a far-off clock from secure connections"
+summary = "When the clock is far off, for example after a BIOS reset or with a dead clock battery, Windows corrects it from the time secure websites report."
+detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Config\UtilizeSslTimeData (REG_DWORD) to 1, Secure Time Seeding. Microsoft lists 1 as the default on Windows clients and 0 on Windows Server 2025, and states that the computer has to be restarted for a change to take effect. The Windows Time service uses the time stamps of outgoing SSL connections to correct a clock that is grossly off, which the service can't do from a time server alone on a PC that isn't in a domain (see "Correct the clock however far off it is").'''
+level = "simple"
+category = "region"
+section = "Clock"
+reboot = "restart"
+source = "https://learn.microsoft.com/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Services\W32Time\Config', name = "UtilizeSslTimeData", data = { dword = 1 } }
+
+[[tweak]]
+id = "region.correct-any-offset"
+title = "Correct the clock however far off it is"
+summary = "Windows sets the clock from the internet even when it's off by more than 15 hours, as it is after a BIOS reset."
+detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Config\MaxPosPhaseCorrection and MaxNegPhaseCorrection (REG_DWORD) to 0xFFFFFFFF, which Microsoft documents as "always make time correction". On a PC that isn't in a domain both default to 54,000 seconds (15 hours): a larger correction is written to the event log instead of being made, so a clock reset to an old date stays wrong. Domain members already default to 0xFFFFFFFF. The Windows Time service reads the values when it starts.'''
+level = "advanced"
+category = "region"
+section = "Clock"
+direction = "weakens"
+risk = "A time server that sends a wrong time can move the clock by any amount, not only by up to 15 hours."
+reboot = "restart"
+source = "https://learn.microsoft.com/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings"
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Services\W32Time\Config', name = "MaxPosPhaseCorrection", data = { dword = 4294967295 } }
+
+[[tweak.action]]
+registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Services\W32Time\Config', name = "MaxNegPhaseCorrection", data = { dword = 4294967295 } }
+
+# --- Spelling and typing -------------------------------------------------------
+
+[[tweak]]
+id = "region.autocorrect"
+title = "Turn off autocorrect for misspelled words"
+summary = "Windows stops correcting misspelled words as you type, and the setting is grayed out in Settings."
+detail = '''Policy: User Configuration > Administrative Templates > Control Panel > Regional and Language Options > Turn off autocorrect misspelled words (TurnOffAutocorrectMisspelledWords). Sets HKCU\Software\Policies\Microsoft\Control Panel\International\TurnOffAutocorrectMisspelledWords (REG_DWORD) to 1. Microsoft states that the policy turns the feature off and that the user can't change the setting; it doesn't stop a program from changing it. Windows 10 2004 with KB5005101 and later, and Windows 11.'''
+level = "simple"
+category = "region"
+section = "Spelling and typing"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-globalization"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Policies\Microsoft\Control Panel\International', name = "TurnOffAutocorrectMisspelledWords", data = { dword = 1 } }
+
+[[tweak]]
+id = "region.highlight-misspelled"
+title = "Turn off highlighting of misspelled words"
+summary = "Windows stops underlining misspelled words as you type, and the setting is grayed out in Settings."
+detail = '''Policy: User Configuration > Administrative Templates > Control Panel > Regional and Language Options > Turn off highlight misspelled words (TurnOffHighlightMisspelledWords). Sets HKCU\Software\Policies\Microsoft\Control Panel\International\TurnOffHighlightMisspelledWords (REG_DWORD) to 1. Microsoft states that the policy turns the feature off and that the user can't change the setting. Windows 10 2004 with KB5005101 and later, and Windows 11.'''
+level = "simple"
+category = "region"
+section = "Spelling and typing"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-globalization"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Policies\Microsoft\Control Panel\International', name = "TurnOffHighlightMisspelledWords", data = { dword = 1 } }
+
+[[tweak]]
+id = "region.text-suggestions"
+title = "Turn off text suggestions"
+summary = "Windows stops suggesting words as you type, and the setting is grayed out in Settings."
+detail = '''Policy: User Configuration > Administrative Templates > Control Panel > Regional and Language Options > Turn off offer text predictions as I type (TurnOffOfferTextPredictions). Sets HKCU\Software\Policies\Microsoft\Control Panel\International\TurnOffOfferTextPredictions (REG_DWORD) to 1. Microsoft states that the policy turns the feature off and that the user can't change the setting. Windows 10 2004 with KB5005101 and later, and Windows 11.'''
+level = "simple"
+category = "region"
+section = "Spelling and typing"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-globalization"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Policies\Microsoft\Control Panel\International', name = "TurnOffOfferTextPredictions", data = { dword = 1 } }
+
+[[tweak]]
+id = "region.space-after-suggestion"
+title = "Turn off the space after a picked suggestion"
+summary = "Picking a suggested word no longer adds a space after it, and the setting is grayed out in Settings."
+detail = '''Policy: User Configuration > Administrative Templates > Control Panel > Regional and Language Options > Turn off insert a space after selecting a text prediction (TurnOffInsertSpace). Sets HKCU\Software\Policies\Microsoft\Control Panel\International\TurnOffInsertSpace (REG_DWORD) to 1. Microsoft states that the policy turns the feature off and that the user can't change the setting. Windows 10 2004 with KB5005101 and later, and Windows 11.'''
+level = "advanced"
+category = "region"
+section = "Spelling and typing"
+source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-globalization"
+
+[[tweak.action]]
+registry = { scope = "user", key = 'Software\Policies\Microsoft\Control Panel\International', name = "TurnOffInsertSpace", data = { dword = 1 } }
