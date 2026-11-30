@@ -467,16 +467,19 @@ impl PowerKeeper {
                 // Each is a fresh start for keeping the settings.
                 self.held_back = false;
                 self.restores.clear();
-                // `restore` switches the plan too, and says so in `problem`.
-                self.source_problem = None;
                 let restored = if config.enforce {
-                    // Sets or clears the problem itself.
+                    // `restore` switches the plan too, and says so in
+                    // `problem`, which it sets or clears itself.
+                    self.source_problem = None;
                     self.restore(config, switched, trigger.cause()) > 0
                 } else {
                     // Nothing is kept, so the only problem is what following
                     // the source says now; one told before is not told twice.
                     self.set_problem(None);
-                    if switched {
+                    // A switch that failed is tried again: clearing its
+                    // problem untried would hide a plan that still isn't on
+                    // until the next plug or unplug.
+                    if switched || self.source_problem.is_some() {
                         let failed = self.follow_source(config, on_battery).err();
                         self.set_source_problem(failed);
                     }
@@ -1984,6 +1987,57 @@ mod tests {
         assert_eq!(
             problem, None,
             "(plugged in again, plugged-in plan switched on): expected no problem"
+        );
+    }
+
+    /// #112: with nothing kept, a wake, a start or "Apply again" on the same
+    /// source dropped a failed switch from the status without trying it.
+    #[test]
+    fn a_failed_switch_is_tried_again_and_stays_named_while_it_fails() {
+        let (options, mut keeper) = laptop();
+        let travel = "00000000-0000-4000-8000-0000000000ff";
+        let config = PowerConfig {
+            plugged_in_plan: Some(BALANCED_PLAN.into()),
+            battery_plan: Some(travel.into()),
+            ..PowerConfig::default()
+        };
+        let now = Instant::now();
+        keeper.trigger(PowerTrigger::Boot, &config, now);
+        options.set_on_battery(true);
+        keeper.trigger(PowerTrigger::SourceChanged, &config, now);
+        let failure = keeper.status().problem;
+        assert!(
+            failure.as_deref().is_some_and(|text| text.starts_with("The plan for this power")),
+            "(unplugged, battery plan gone): expected the failed switch | received: {failure:?}"
+        );
+        told(&mut keeper);
+
+        for trigger in [PowerTrigger::Boot, PowerTrigger::Resume, PowerTrigger::ApplyAgain] {
+            keeper.trigger(trigger, &config, now);
+            assert_eq!(
+                keeper.status().problem,
+                failure,
+                "({trigger:?}, plan still gone): expected the failed switch still named"
+            );
+            let lines = told(&mut keeper);
+            assert!(
+                lines.is_empty(),
+                "({trigger:?}, same failure): expected it told once | received: {lines:?}"
+            );
+        }
+
+        options.add_plan(travel, "Travel");
+        assert!(
+            keeper.trigger(PowerTrigger::Resume, &config, now),
+            "(plan back, wake): expected the status to change"
+        );
+        assert_eq!(keeper.status().problem, None, "(plan back, wake): expected no problem");
+        assert_eq!(options.active_plan().as_deref(), Ok(travel), "(plan back, wake): active plan");
+        let lines = told(&mut keeper);
+        let switched = "Switched to \"Travel\" because the PC is on battery";
+        assert!(
+            matches!(lines.as_slice(), [(HistoryKind::Applied, detail)] if detail == switched),
+            "(plan back, wake): expected {switched:?} | received: {lines:?}"
         );
     }
 
