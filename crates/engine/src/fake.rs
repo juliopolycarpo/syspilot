@@ -66,6 +66,30 @@ impl RegistryState {
         self.notifications.push_back((hive.clone(), key.to_ascii_lowercase()));
     }
 
+    /// Whether `key` is a protected key or lies under one, in the same hive.
+    fn is_protected(&self, hive: &Hive, key: &str) -> bool {
+        let (_, path) = key_id(hive, key);
+        self.read_only.iter().any(|(protected_hive, root)| {
+            protected_hive == hive
+                && path
+                    .strip_prefix(root.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+        })
+    }
+
+    /// Access denied, worded by `context`, if `key` is protected.
+    fn check_writable(
+        &self,
+        hive: &Hive,
+        key: &str,
+        context: impl FnOnce() -> String,
+    ) -> Result<(), OsError> {
+        if self.is_protected(hive, key) {
+            return Err(OsError::new(OsErrorKind::AccessDenied, context(), 5));
+        }
+        Ok(())
+    }
+
     /// Applies an engine write, then lets a contesting writer undo it.
     fn engine_store(&mut self, hive: &Hive, key: &str, name: &str, value: Option<RegValue>) {
         self.writes += 1;
@@ -93,8 +117,8 @@ impl FakeRegistry {
         lock(&self.0).create_key(hive, key);
     }
 
-    /// Makes every write and delete under `key` fail with access denied, as
-    /// Windows does for protected settings.
+    /// Makes every write and delete of a value or an empty key at or under
+    /// `key` fail with access denied, as Windows does for protected settings.
     pub fn protect(&self, hive: &Hive, key: &str) {
         lock(&self.0).read_only.insert(key_id(hive, key));
     }
@@ -145,20 +169,14 @@ impl Registry for FakeRegistry {
 
     fn write(&self, hive: &Hive, key: &str, name: &str, value: &RegValue) -> Result<(), OsError> {
         let mut state = lock(&self.0);
-        if state.read_only.contains(&key_id(hive, key)) {
-            let context = format!(r"write {hive}\{key}\{name}");
-            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
-        }
+        state.check_writable(hive, key, || format!(r"write {hive}\{key}\{name}"))?;
         state.engine_store(hive, key, name, Some(value.clone()));
         Ok(())
     }
 
     fn delete_value(&self, hive: &Hive, key: &str, name: &str) -> Result<(), OsError> {
         let mut state = lock(&self.0);
-        if state.read_only.contains(&key_id(hive, key)) {
-            let context = format!(r"delete {hive}\{key}\{name}");
-            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
-        }
+        state.check_writable(hive, key, || format!(r"delete {hive}\{key}\{name}"))?;
         state.engine_store(hive, key, name, None);
         Ok(())
     }
@@ -169,6 +187,7 @@ impl Registry for FakeRegistry {
 
     fn delete_key_if_empty(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
         let mut state = lock(&self.0);
+        state.check_writable(hive, key, || format!(r"delete key {hive}\{key}"))?;
         let id = key_id(hive, key);
         let prefix = format!("{}\\", id.1);
         let has_subkeys =
@@ -990,6 +1009,73 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind, OsErrorKind::AccessDenied);
         assert_eq!(registry.engine_writes(), 0);
+    }
+
+    #[test]
+    fn a_protected_key_protects_what_lies_under_it_in_all_three_changes() {
+        let registry = FakeRegistry::default();
+        let hive = Hive::Machine;
+        registry.write(&hive, r"SOFTWARE\Protected\Child", "v", &RegValue::from_dword(1)).unwrap();
+        registry.delete_value(&hive, r"SOFTWARE\Protected\Child", "v").unwrap();
+        registry.create_key(&hive, r"SOFTWARE\Protected\Empty");
+        registry.create_key(&hive, r"SOFTWARE\ProtectedSibling");
+        let writes_before = registry.engine_writes();
+        registry.protect(&hive, r"software\protected");
+
+        let failure_of = |result: Result<(), OsError>| result.map_err(|error| error.kind);
+        let failure_of_bool = |result: Result<bool, OsError>| result.map_err(|error| error.kind);
+        assert_eq!(
+            failure_of(registry.write(
+                &hive,
+                r"SOFTWARE\Protected\Child",
+                "v",
+                &RegValue::from_dword(2)
+            )),
+            Err(OsErrorKind::AccessDenied),
+            "(write below a protected key): expected access denied"
+        );
+        assert_eq!(
+            failure_of(registry.delete_value(&hive, r"SOFTWARE\Protected\Child", "v")),
+            Err(OsErrorKind::AccessDenied),
+            "(delete value below a protected key): expected access denied"
+        );
+        assert_eq!(
+            failure_of_bool(registry.delete_key_if_empty(&hive, r"SOFTWARE\Protected\Empty")),
+            Err(OsErrorKind::AccessDenied),
+            "(delete empty key below a protected key): expected access denied"
+        );
+        assert_eq!(
+            failure_of_bool(registry.delete_key_if_empty(&hive, r"SOFTWARE\Protected")),
+            Err(OsErrorKind::AccessDenied),
+            "(delete the protected key itself): expected access denied"
+        );
+        assert!(
+            registry.has_key(&hive, r"SOFTWARE\Protected\Empty"),
+            "(refused delete): expected the key kept"
+        );
+
+        // A key that only shares the name's start, and another hive, are free.
+        assert_eq!(
+            failure_of(registry.write(
+                &hive,
+                r"SOFTWARE\ProtectedSibling",
+                "v",
+                &RegValue::from_dword(3)
+            )),
+            Ok(()),
+            "(write to a sibling that shares the prefix): expected it allowed"
+        );
+        let user = Hive::User("S-1-5-21-1".into());
+        assert_eq!(
+            failure_of(registry.write(&user, r"SOFTWARE\Protected", "v", &RegValue::from_dword(4))),
+            Ok(()),
+            "(write to the same path in another hive): expected it allowed"
+        );
+        assert_eq!(
+            registry.engine_writes() - writes_before,
+            2,
+            "(refused changes): expected only the two allowed writes counted"
+        );
     }
 
     #[test]
