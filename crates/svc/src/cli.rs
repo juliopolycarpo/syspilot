@@ -249,6 +249,13 @@ fn update_line(update: &UpdateStatus) -> String {
     format!("{}, {state}", update.mode.key())
 }
 
+/// What `update --check` reports once the check is over. A check that failed
+/// is an error, so that a script sees exit code 1.
+fn check_outcome(update: &UpdateStatus) -> Result<String, String> {
+    let line = update_line(update);
+    if matches!(update.state, UpdateState::Failed { .. }) { Err(line) } else { Ok(line + "\n") }
+}
+
 /// Asks the service to check for a new version and waits for what it finds.
 fn check_for_update(client: &mut Client) -> Result<String, String> {
     let problem = |error: ClientError| error.to_string();
@@ -258,7 +265,7 @@ fn check_for_update(client: &mut Client) -> Result<String, String> {
     for _ in 0..UPDATE_CHECK_POLLS {
         let update = client.status().map_err(problem)?.update;
         if update.state != UpdateState::Checking {
-            return Ok(format!("{}\n", update_line(&update)));
+            return check_outcome(&update);
         }
         std::thread::sleep(UPDATE_CHECK_POLL);
     }
@@ -1116,6 +1123,25 @@ mod tests {
         assert_eq!(
             line(UpdateMode::Automatic, UpdateState::Unavailable, None),
             "this copy does not update itself"
+        );
+    }
+
+    /// `update --check` printed "..., failed: ..." and exited 0 when the check
+    /// failed, so a script could not tell it from an up-to-date copy.
+    #[test]
+    fn a_failed_update_check_is_an_error_and_any_other_outcome_is_not() {
+        let status =
+            |state| UpdateStatus { mode: UpdateMode::Notify, state, checked_unix: Some(1) };
+        let failed = UpdateState::Failed { reason: "github.com could not be reached".into() };
+        assert_eq!(
+            check_outcome(&status(failed)),
+            Err("notify, failed: github.com could not be reached".to_owned())
+        );
+        assert_eq!(check_outcome(&status(UpdateState::Idle)), Ok("notify, up to date\n".into()));
+        let found = UpdateState::Available { version: "0.2.1".into() };
+        assert_eq!(
+            check_outcome(&status(found)),
+            Ok("notify, version 0.2.1 is available\n".into())
         );
     }
 
