@@ -311,7 +311,11 @@ mod tests {
     fn the_lists_hold_what_every_windows_has() {
         let choices = region_choices();
         let english = choices.language("en-US").expect("(languages): expected en-US");
-        assert_eq!((english.name.as_str(), english.id), ("English (United States)", 0x0409));
+        assert_eq!(
+            (english.name.as_str(), english.id),
+            ("English (United States)", 0x0409),
+            "(en-US): expected its display name and language ID"
+        );
         assert!(
             choices.keyboards.iter().any(|keyboard| keyboard.id == "00000409"),
             "(keyboards): expected the US layout, 00000409"
@@ -327,9 +331,20 @@ mod tests {
 
     #[test]
     fn a_missing_key_or_value_reads_as_nothing() {
-        assert_eq!(machine_text(r"SOFTWARE\SysPilot-Test\Never\Created", "Value"), None);
-        assert!(machine_subkeys(r"SOFTWARE\SysPilot-Test\Never\Created").is_empty());
-        assert_eq!(from_wide(&[0x41, 0, 0x42]), "A");
+        assert_eq!(
+            machine_text(r"SOFTWARE\SysPilot-Test\Never\Created", "Value"),
+            None,
+            "(missing value): expected no text"
+        );
+        assert!(
+            machine_subkeys(r"SOFTWARE\SysPilot-Test\Never\Created").is_empty(),
+            "(missing key): expected no subkeys"
+        );
+        assert_eq!(
+            from_wide(&[0x41, 0, 0x42]),
+            "A",
+            "(wide text with a null): expected it cut at the null"
+        );
     }
 
     #[test]

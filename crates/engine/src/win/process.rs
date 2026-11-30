@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_impersonates_no_one_has_no_user_sid() {
-        assert_eq!(thread_user_sid(), None);
+        assert_eq!(thread_user_sid(), None, "(thread): expected no user SID without impersonation");
     }
 
     #[test]

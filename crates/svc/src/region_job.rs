@@ -309,9 +309,13 @@ mod tests {
 
     #[test]
     fn quote_marks_are_doubled_whatever_their_shape() {
-        assert_eq!(quoted("pt-BR"), "'pt-BR'");
-        assert_eq!(quoted("a'b"), "'a''b'");
-        assert_eq!(quoted("a\u{2019}b"), "'a\u{2019}\u{2019}b'");
+        assert_eq!(quoted("pt-BR"), "'pt-BR'", "(quoted text): expected single quotes around it");
+        assert_eq!(quoted("a'b"), "'a''b'", "(quoted apostrophe): expected it doubled");
+        assert_eq!(
+            quoted("a\u{2019}b"),
+            "'a\u{2019}\u{2019}b'",
+            "(quoted curly apostrophe): expected it doubled, as PowerShell reads it as a quote"
+        );
     }
 
     #[test]
@@ -334,9 +338,13 @@ mod tests {
         let steps: Vec<&str> = script.lines().filter(|line| line.starts_with("$step = ")).collect();
         assert_eq!(
             steps,
-            ["$step = 0", "$step = 1", "$step = 2", "$step = 3", "$step = 4", "$step = 5"]
+            ["$step = 0", "$step = 1", "$step = 2", "$step = 3", "$step = 4", "$step = 5"],
+            "(steps): expected the six steps numbered in order | received:\n{script}"
         );
-        assert!(script.ends_with("exit 0\n"));
+        assert!(
+            script.ends_with("exit 0\n"),
+            "(script): expected it to end with exit 0 | received:\n{script}"
+        );
     }
 
     #[test]
@@ -346,7 +354,10 @@ mod tests {
             location: Some(244),
             ..UserRegion::default()
         });
-        assert!(script.contains("Set-WinHomeLocation -GeoId 244"), "{script}");
+        assert!(
+            script.contains("Set-WinHomeLocation -GeoId 244"),
+            "(script): expected the home location set | received:\n{script}"
+        );
         for absent in [
             "Set-WinUserLanguageList",
             "Set-WinDefaultInputMethodOverride",
@@ -364,7 +375,10 @@ mod tests {
     fn a_language_kept_without_keyboards_keeps_what_windows_gives_it() {
         // `everything` keeps en-US without keyboards and pt-BR with one.
         let script = user_script(&everything());
-        assert!(script.contains("$open = @('en-US')"), "(open languages): received:\n{script}");
+        assert!(
+            script.contains("$open = @('en-US')"),
+            "(open languages): expected only en-US, which has no keyboards | received:\n{script}"
+        );
         assert!(
             script.contains("if ($open -contains $_.LanguageTag) { '' }"),
             "(comparison): expected an open language's keyboards left out | received:\n{script}"
@@ -377,7 +391,10 @@ mod tests {
     fn no_default_keyboard_removes_the_override() {
         let settings = UserRegion { default_keyboard: None, ..everything() };
         let script = user_script(&settings);
-        assert!(script.lines().any(|line| line == "Set-WinDefaultInputMethodOverride"), "{script}");
+        assert!(
+            script.lines().any(|line| line == "Set-WinDefaultInputMethodOverride"),
+            "(script): expected a bare Set-WinDefaultInputMethodOverride | received:\n{script}"
+        );
     }
 
     #[test]
@@ -390,17 +407,31 @@ mod tests {
             ("foobar", "Zm9vYmFy"),
             ("\u{ff}\u{fe}", "w7/Dvg=="),
         ] {
-            assert_eq!(base64(input.as_bytes()), expected, "(base64 of {input:?})");
+            assert_eq!(
+                base64(input.as_bytes()),
+                expected,
+                "(base64 of {input:?}): expected {expected}"
+            );
         }
     }
 
     #[test]
     fn the_command_is_windows_powershell_with_the_script_encoded() {
         let command = powershell_command("exit 0");
-        assert_eq!(command.program, POWERSHELL);
-        assert_eq!(&command.args[..3], ["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+        assert_eq!(
+            command.program, POWERSHELL,
+            "(program): expected Windows PowerShell under System32"
+        );
+        assert_eq!(
+            &command.args[..3],
+            ["-NoProfile", "-NonInteractive", "-EncodedCommand"],
+            "(arguments): expected no profile, no prompts and an encoded command"
+        );
         // "exit 0" in UTF-16LE.
-        assert_eq!(command.args[3], "ZQB4AGkAdAAgADAA");
+        assert_eq!(
+            command.args[3], "ZQB4AGkAdAAgADAA",
+            "(encoded script): expected \"exit 0\" in UTF-16LE as base64"
+        );
     }
 
     #[test]
@@ -410,7 +441,10 @@ mod tests {
         launcher.script(POWERSHELL, Ok(14));
         let job = RegionJob::User { sid: SID.into(), settings: everything() };
         let problem = run_job(&job, &launcher, &system).unwrap_err();
-        assert_eq!(problem, "Windows refused the regional format (PowerShell exit code 14).");
+        assert_eq!(
+            problem, "Windows refused the regional format (PowerShell exit code 14).",
+            "(failed job): expected the step that failed and the exit code"
+        );
         let launched = launcher.launched();
         assert_eq!(launched[0].user.as_deref(), Some(SID), "(job): expected to run as the user");
         assert_eq!(run_job(&job, &launcher, &system), Ok(()), "(exit code 0): expected success");
@@ -423,7 +457,11 @@ mod tests {
         let gone = OsError::new(OsErrorKind::NotFound, "run as user: not logged on", 1008);
         launcher.script(POWERSHELL, Err(gone));
         let job = RegionJob::User { sid: SID.into(), settings: everything() };
-        assert_eq!(run_job(&job, &launcher, &system), Err("The user isn't signed in.".into()));
+        assert_eq!(
+            run_job(&job, &launcher, &system),
+            Err("The user isn't signed in.".into()),
+            "(user not logged on): expected a message saying they aren't signed in"
+        );
     }
 
     #[test]
@@ -434,16 +472,26 @@ mod tests {
         launcher.script(W32TM, Ok(0x8000_4005_u32 as i32));
         assert_eq!(
             run_job(&RegionJob::SyncClock, &launcher, &system),
-            Err("No time server answered in time.".into())
+            Err("No time server answered in time.".into()),
+            "(w32tm timed out): expected the plain-language timeout message"
         );
         assert_eq!(
             run_job(&RegionJob::SyncClock, &launcher, &system),
-            Err("w32tm ended with code 0x80004005.".into())
+            Err("w32tm ended with code 0x80004005.".into()),
+            "(w32tm unknown code): expected the code in hexadecimal"
         );
-        assert_eq!(run_job(&RegionJob::SyncClock, &launcher, &system), Ok(()));
+        assert_eq!(
+            run_job(&RegionJob::SyncClock, &launcher, &system),
+            Ok(()),
+            "(w32tm exit code 0): expected success"
+        );
         let launched = launcher.launched();
-        assert_eq!(launched[0].command.args, ["/resync"]);
-        assert_eq!((launched[0].run_as, launched[0].user.as_deref()), (RunAs::System, None));
+        assert_eq!(launched[0].command.args, ["/resync"], "(w32tm arguments): expected /resync");
+        assert_eq!(
+            (launched[0].run_as, launched[0].user.as_deref()),
+            (RunAs::System, None),
+            "(w32tm identity): expected the service's own, with no user"
+        );
     }
 
     #[test]
@@ -471,6 +519,10 @@ mod tests {
             "(refused correction): expected the clock named as too far off"
         );
         system.refuse_corrections(false);
-        assert_eq!(run_job(&RegionJob::SyncClock, &launcher, &system), Ok(()));
+        assert_eq!(
+            run_job(&RegionJob::SyncClock, &launcher, &system),
+            Ok(()),
+            "(accepted correction): expected success"
+        );
     }
 }

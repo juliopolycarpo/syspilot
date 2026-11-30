@@ -1466,38 +1466,69 @@ mod tests {
     fn the_demo_region_settings_are_valid_and_listed_in_its_choices() {
         let demo = DemoBackend::new(Scenario::Healthy);
         let (status, config) = region_of(&demo);
-        assert_eq!(config.validate(), Ok(()), "(demo region config)");
+        assert_eq!(
+            config.validate(),
+            Ok(()),
+            "(demo region config): expected it to pass the checks"
+        );
         let choices = demo.region_choices().unwrap();
         let user = status.user.unwrap();
         for language in &user.languages {
             assert!(
                 choices.language(&language.tag).is_some(),
-                "(demo languages): {} unlisted",
+                "(demo languages): expected {} among the choices",
                 language.tag
             );
         }
-        assert!(choices.time_zones.iter().any(|zone| Some(&zone.id) == status.time_zone.as_ref()));
-        assert!(choices.locations.iter().any(|location| Some(location.id) == user.location));
+        assert!(
+            choices.time_zones.iter().any(|zone| Some(&zone.id) == status.time_zone.as_ref()),
+            "(demo time zone): expected {:?} among the choices",
+            status.time_zone
+        );
+        assert!(
+            choices.locations.iter().any(|location| Some(location.id) == user.location),
+            "(demo location): expected {:?} among the choices",
+            user.location
+        );
     }
 
     #[test]
     fn demo_region_changes_reach_the_status_and_what_is_kept() {
         let demo = DemoBackend::new(Scenario::RegionHeld);
-        assert!(region_of(&demo).0.held_back);
+        assert!(
+            region_of(&demo).0.held_back,
+            "(region-held scenario): expected the settings held back at the start"
+        );
         demo.send(&Request::ApplyRegion).unwrap();
         assert!(!region_of(&demo).0.held_back, "(apply again): expected nothing held back");
         demo.send(&Request::ChangeRegion(RegionChange::TimeZone("Tokyo Standard Time".into())))
             .unwrap();
         demo.send(&Request::ChangeRegion(RegionChange::Format("en-GB".into()))).unwrap();
         let (status, config) = region_of(&demo);
-        assert_eq!(status.time_zone.as_deref(), Some("Tokyo Standard Time"));
-        assert_eq!(config.time_zone.as_deref(), Some("Tokyo Standard Time"), "(kept zone)");
-        assert_eq!(config.user(DEMO_SID).and_then(|user| user.format.as_deref()), Some("en-GB"));
+        assert_eq!(
+            status.time_zone.as_deref(),
+            Some("Tokyo Standard Time"),
+            "(status time zone): expected the one picked"
+        );
+        assert_eq!(
+            config.time_zone.as_deref(),
+            Some("Tokyo Standard Time"),
+            "(kept zone): expected the one picked"
+        );
+        assert_eq!(
+            config.user(DEMO_SID).and_then(|user| user.format.as_deref()),
+            Some("en-GB"),
+            "(kept format): expected the one picked"
+        );
         let refused = demo.send(&Request::ChangeRegion(RegionChange::TimeZone("Mars".into())));
         assert!(refused.is_err(), "(unknown zone): expected a refusal");
         demo.send(&Request::ChangeRegion(RegionChange::Enforce(false))).unwrap();
         let (_, config) = region_of(&demo);
-        assert_eq!(config, RegionConfig { sync_clock: true, ..RegionConfig::default() });
+        assert_eq!(
+            config,
+            RegionConfig { sync_clock: true, ..RegionConfig::default() },
+            "(kept config after turning keeping off): expected only the clock sync left"
+        );
     }
 
     #[test]

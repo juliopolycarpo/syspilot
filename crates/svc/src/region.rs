@@ -1034,12 +1034,21 @@ mod tests {
         let config = kept(&mut keeper);
         assert_eq!(
             (config.time_zone.as_deref(), config.auto_time_zone, config.auto_time),
-            (Some(BRASILIA), Some(false), Some(true))
+            (Some(BRASILIA), Some(false), Some(true)),
+            "(kept time settings): expected the zone, automatic zone and automatic time"
         );
         let user = config.user(SID).expect("(kept users): expected the asking user");
-        assert_eq!(user.languages, [portuguese(&[US_INTERNATIONAL])]);
-        assert_eq!((user.format.as_deref(), user.location), (Some("pt-BR"), Some(32)));
-        assert_eq!(config.validate(), Ok(()));
+        assert_eq!(
+            user.languages,
+            [portuguese(&[US_INTERNATIONAL])],
+            "(kept languages): expected the ones the user has"
+        );
+        assert_eq!(
+            (user.format.as_deref(), user.location),
+            (Some("pt-BR"), Some(32)),
+            "(kept format and location): expected the ones the user has"
+        );
+        assert_eq!(config.validate(), Ok(()), "(kept settings): expected them to pass the checks");
     }
 
     #[test]
@@ -1047,7 +1056,11 @@ mod tests {
         let (system, _, mut keeper) = keeper();
         system.set_time_externally(BRASILIA, true, true);
         let config = kept(&mut keeper);
-        assert_eq!((config.time_zone, config.auto_time_zone), (None, Some(true)));
+        assert_eq!(
+            (config.time_zone, config.auto_time_zone),
+            (None, Some(true)),
+            "(kept time zone): expected none while Windows sets it itself"
+        );
     }
 
     #[test]
@@ -1057,7 +1070,11 @@ mod tests {
         config.sync_clock = true;
         let writes = system.writes();
         let off = keeper.change(RegionChange::Enforce(false), &config, Some(SID)).unwrap().unwrap();
-        assert_eq!(off, RegionConfig { sync_clock: true, ..RegionConfig::default() });
+        assert_eq!(
+            off,
+            RegionConfig { sync_clock: true, ..RegionConfig::default() },
+            "(config after turning keeping off): expected only the clock sync left"
+        );
         assert_eq!(system.writes(), writes, "(time settings): expected nothing written");
         assert!(
             runner.started().is_empty(),
@@ -1073,16 +1090,24 @@ mod tests {
         let config = RegionConfig { enforce: true, ..RegionConfig::default() };
         let next = keeper.change(RegionChange::TimeZone(BRASILIA.into()), &config, Some(SID));
         let next = next.unwrap().unwrap();
-        assert_eq!(system.current_time_zone(), BRASILIA);
-        assert_eq!(system.auto_time_zone(), Ok(false));
-        assert_eq!((next.time_zone.as_deref(), next.auto_time_zone), (Some(BRASILIA), Some(false)));
+        assert_eq!(system.current_time_zone(), BRASILIA, "(time zone): expected the one picked");
+        assert_eq!(
+            system.auto_time_zone(),
+            Ok(false),
+            "(automatic time zone): expected it turned off by the pick"
+        );
+        assert_eq!(
+            (next.time_zone.as_deref(), next.auto_time_zone),
+            (Some(BRASILIA), Some(false)),
+            "(kept time zone): expected the one picked, with the automatic one off"
+        );
     }
 
     #[test]
     fn a_change_that_is_not_kept_stores_nothing() {
         let (system, _, mut keeper) = keeper();
         let next = keeper.change(RegionChange::AutoTime(false), &RegionConfig::default(), None);
-        assert_eq!(next, Ok(None));
+        assert_eq!(next, Ok(None), "(config): expected nothing stored while keeping is off");
         assert_eq!(system.auto_time(), Ok(false), "(automatic time): expected the change made");
     }
 
@@ -1096,8 +1121,17 @@ mod tests {
                 None,
             )
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::NotFound, "{}", error.message);
-        assert!(error.message.contains("Mars Standard Time"), "{}", error.message);
+        assert_eq!(
+            error.code,
+            ErrorCode::NotFound,
+            "(unlisted zone): expected NotFound | received: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains("Mars Standard Time"),
+            "(unlisted zone): expected the message to name it | received: {}",
+            error.message
+        );
     }
 
     #[test]
@@ -1115,9 +1149,13 @@ mod tests {
             default_keyboard: Some(US_INTERNATIONAL.into()),
             ..UserRegion::default()
         };
-        assert_eq!(runner.started(), [user_job(expected)]);
+        assert_eq!(
+            runner.started(),
+            [user_job(expected)],
+            "(jobs): expected one for the asking user, with the languages and default keyboard"
+        );
         let user = next.user(SID).unwrap();
-        assert_eq!(user.languages, languages);
+        assert_eq!(user.languages, languages, "(kept languages): expected the ones asked for");
         assert_eq!(
             (user.format.as_deref(), user.location),
             (Some("pt-BR"), Some(32)),
@@ -1132,8 +1170,13 @@ mod tests {
         let error = keeper
             .change(RegionChange::Format("pt-BR".into()), &RegionConfig::default(), None)
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::Invalid, "{}", error.message);
-        assert!(runner.started().is_empty());
+        assert_eq!(
+            error.code,
+            ErrorCode::Invalid,
+            "(unknown asker): expected Invalid | received: {}",
+            error.message
+        );
+        assert!(runner.started().is_empty(), "(unknown asker): expected no job");
     }
 
     #[test]
@@ -1141,8 +1184,13 @@ mod tests {
         let (_, runner, mut keeper) = keeper();
         let change = RegionChange::DisplayLanguage("fr-FR".into());
         let error = keeper.change(change, &RegionConfig::default(), Some(SID)).unwrap_err();
-        assert_eq!(error.code, ErrorCode::NotFound, "{}", error.message);
-        assert!(runner.started().is_empty());
+        assert_eq!(
+            error.code,
+            ErrorCode::NotFound,
+            "(display language not installed): expected NotFound | received: {}",
+            error.message
+        );
+        assert!(runner.started().is_empty(), "(display language not installed): expected no job");
     }
 
     #[test]
@@ -1159,7 +1207,10 @@ mod tests {
         }
         let first = user_job(UserRegion { format: Some("en-US".into()), ..UserRegion::default() });
         assert_eq!(runner.started(), std::slice::from_ref(&first), "(jobs): expected one running");
-        assert!(end(&mut keeper, first.clone(), Ok(())));
+        assert!(
+            end(&mut keeper, first.clone(), Ok(())),
+            "(status): expected it to have changed when the first job ended"
+        );
         let joined = user_job(UserRegion {
             display_language: Some("pt-BR".into()),
             location: Some(32),
@@ -1183,8 +1234,8 @@ mod tests {
         end(&mut keeper, job, Err("PowerShell ended with code 14.".into()));
         let problem = keeper.status(Some(SID)).problem.unwrap_or_default();
         assert_eq!(
-            problem,
-            "Windows didn't set the regional format. PowerShell ended with code 14."
+            problem, "Windows didn't set the regional format. PowerShell ended with code 14.",
+            "(status problem): expected the failed step, then the reason"
         );
         assert!(
             keeper.status(Some(OTHER_SID)).problem.is_none(),
@@ -1201,12 +1252,19 @@ mod tests {
         changed.languages = vec![portuguese(&[US_INTERNATIONAL, ABNT])];
         system.set_user_externally(SID, changed);
         let trigger = RegionTrigger::Changed(Some(SID.into()));
-        assert!(keeper.trigger(&trigger, &config, Instant::now()));
+        assert!(
+            keeper.trigger(&trigger, &config, Instant::now()),
+            "(status): expected it to have changed when the job started"
+        );
         let job = user_job(UserRegion {
             languages: vec![portuguese(&[US_INTERNATIONAL])],
             ..UserRegion::default()
         });
-        assert_eq!(runner.started(), std::slice::from_ref(&job));
+        assert_eq!(
+            runner.started(),
+            std::slice::from_ref(&job),
+            "(jobs): expected one that puts back the kept languages"
+        );
         assert_eq!(told(&mut keeper), [], "(history): expected nothing before the job ends");
         end(&mut keeper, job, Ok(()));
         assert_eq!(
@@ -1214,7 +1272,8 @@ mod tests {
             [(
                 HistoryKind::Restored,
                 "Put back the languages and keyboards after something else changed them".into()
-            )]
+            )],
+            "(history): expected one restored line once the job ended"
         );
     }
 
@@ -1252,12 +1311,16 @@ mod tests {
         let status = keeper.status(Some(SID));
         assert!(status.held_back, "(held back): expected after 3 restores in a minute");
         let lines = told(&mut keeper);
-        assert_eq!(lines.last(), Some(&(HistoryKind::Contested, HELD_BACK_TEXT.to_owned())));
+        assert_eq!(
+            lines.last(),
+            Some(&(HistoryKind::Contested, HELD_BACK_TEXT.to_owned())),
+            "(history): expected the last line to say the settings are held back"
+        );
         system.set_time_externally("UTC", false, true);
         keeper.trigger(&RegionTrigger::Changed(None), &config, now + Duration::from_secs(4));
         assert_eq!(system.current_time_zone(), "UTC", "(held back): expected the zone left alone");
         keeper.trigger(&RegionTrigger::Resume, &config, now + Duration::from_secs(5));
-        assert!(!keeper.status(Some(SID)).held_back);
+        assert!(!keeper.status(Some(SID)).held_back, "(held back): expected it lifted by the wake");
         assert_eq!(system.current_time_zone(), BRASILIA, "(wake): expected the zone put back");
     }
 
@@ -1271,7 +1334,10 @@ mod tests {
             let at = now + Duration::from_secs(61 * minute);
             keeper.trigger(&RegionTrigger::Changed(None), &config, at);
         }
-        assert!(!keeper.status(None).held_back);
+        assert!(
+            !keeper.status(None).held_back,
+            "(held back): expected no contest when the restores are over a minute apart"
+        );
     }
 
     #[test]
@@ -1281,13 +1347,18 @@ mod tests {
         let config = kept(&mut keeper);
         system.set_time_externally("UTC", false, false);
         keeper.trigger(&RegionTrigger::Boot, &config, Instant::now());
-        assert_eq!((system.current_time_zone().as_str(), system.auto_time()), (BRASILIA, Ok(true)));
+        assert_eq!(
+            (system.current_time_zone().as_str(), system.auto_time()),
+            (BRASILIA, Ok(true)),
+            "(time settings): expected the kept zone and automatic time put back"
+        );
         assert_eq!(
             told(&mut keeper),
             [(
                 HistoryKind::Restored,
                 "Put back the time zone and setting the time automatically after a restart".into()
-            )]
+            )],
+            "(history): expected one restored line naming the restart"
         );
     }
 
@@ -1299,8 +1370,12 @@ mod tests {
         system.set_time_externally("UTC", true, false);
         system.set_user_externally(SID, UserLanguageSettings::default());
         keeper.trigger(&RegionTrigger::Boot, &config, Instant::now());
-        assert_eq!(system.current_time_zone(), "UTC");
-        assert!(runner.started().is_empty());
+        assert_eq!(
+            system.current_time_zone(),
+            "UTC",
+            "(time zone): expected it left alone while keeping is off"
+        );
+        assert!(runner.started().is_empty(), "(jobs): expected none while keeping is off");
     }
 
     #[test]
@@ -1323,7 +1398,11 @@ mod tests {
                 ..UserRegion::default()
             },
         };
-        assert_eq!(runner.started(), [expected]);
+        assert_eq!(
+            runner.started(),
+            [expected],
+            "(jobs): expected one for the user who signed in, with only their settings"
+        );
         assert_eq!(
             system.current_time_zone(),
             "Tokyo Standard Time",
@@ -1337,8 +1416,11 @@ mod tests {
         let config = kept(&mut keeper);
         system.sign_out(SID);
         keeper.trigger(&RegionTrigger::Boot, &config, Instant::now());
-        assert!(runner.started().is_empty());
-        assert!(keeper.watches(&config).iter().all(|watch| watch.hive == Hive::Machine));
+        assert!(runner.started().is_empty(), "(jobs): expected none for a user not signed in");
+        assert!(
+            keeper.watches(&config).iter().all(|watch| watch.hive == Hive::Machine),
+            "(watches): expected none under the hive of a user not signed in"
+        );
     }
 
     #[test]
@@ -1373,9 +1455,18 @@ mod tests {
             subtree: true,
         };
         let watches = keeper.watches(&config);
-        assert!(watches.contains(&user_watch), "(watches): {watches:?}");
-        assert!(watches.iter().any(|watch| watch.key == TIME_ZONE_KEY));
-        assert!(keeper.watches(&RegionConfig::default()).is_empty());
+        assert!(
+            watches.contains(&user_watch),
+            "(watches): expected {user_watch:?} | received: {watches:?}"
+        );
+        assert!(
+            watches.iter().any(|watch| watch.key == TIME_ZONE_KEY),
+            "(watches): expected the time zone key | received: {watches:?}"
+        );
+        assert!(
+            keeper.watches(&RegionConfig::default()).is_empty(),
+            "(watches): expected none when nothing is kept"
+        );
     }
 
     #[test]
@@ -1410,14 +1501,19 @@ mod tests {
         let (_, runner, mut keeper) = keeper();
         let config = RegionConfig { sync_clock: true, ..RegionConfig::default() };
         keeper.trigger(&RegionTrigger::Boot, &config, Instant::now());
-        assert_eq!(runner.started(), [RegionJob::SyncClock]);
-        assert!(keeper.status(None).clock.syncing);
+        assert_eq!(runner.started(), [RegionJob::SyncClock], "(jobs): expected a sync at boot");
+        assert!(keeper.status(None).clock.syncing, "(status): expected the clock syncing");
         end(&mut keeper, RegionJob::SyncClock, Ok(()));
         let status = keeper.status(None);
-        assert_eq!((status.clock.syncing, status.clock.synced_unix), (false, Some(1_800_000_000)));
+        assert_eq!(
+            (status.clock.syncing, status.clock.synced_unix),
+            (false, Some(1_800_000_000)),
+            "(status): expected the sync done and the time it ended"
+        );
         assert_eq!(
             told(&mut keeper),
-            [(HistoryKind::Applied, "Synced the clock with the internet after a restart".into())]
+            [(HistoryKind::Applied, "Synced the clock with the internet after a restart".into())],
+            "(history): expected one applied line naming the restart"
         );
     }
 
@@ -1427,7 +1523,10 @@ mod tests {
         let config = RegionConfig { sync_clock: true, ..RegionConfig::default() };
         keeper.trigger(&RegionTrigger::Changed(None), &config, Instant::now());
         keeper.trigger(&RegionTrigger::Logon(SID.into()), &config, Instant::now());
-        assert!(runner.started().is_empty());
+        assert!(
+            runner.started().is_empty(),
+            "(jobs): expected no sync for a changed key or a sign-in"
+        );
     }
 
     #[test]
@@ -1452,14 +1551,19 @@ mod tests {
             [SYNC_RETRY, SYNC_RETRY * 2, SYNC_RETRY * 4],
             "(retries): expected three, each waiting twice as long"
         );
-        assert_eq!(runner.started().len(), 1 + SYNC_RETRIES as usize);
+        assert_eq!(
+            runner.started().len(),
+            1 + SYNC_RETRIES as usize,
+            "(jobs): expected the first sync and one for each retry"
+        );
         assert_eq!(keeper.next_wake(now), None, "(retries): expected none after giving up");
         assert_eq!(
             told(&mut keeper),
             [(
                 HistoryKind::Failed,
                 "The clock couldn't be synced. No time server answered.".into()
-            )]
+            )],
+            "(history): expected one failed line, once the retries ran out"
         );
     }
 
@@ -1495,7 +1599,7 @@ mod tests {
         config.sync_clock = true;
         system.set_time_externally("UTC", false, true);
         keeper.trigger(&RegionTrigger::Changed(None), &config, Instant::now());
-        assert_eq!(system.current_time_zone(), BRASILIA);
+        assert_eq!(system.current_time_zone(), BRASILIA, "(time zone): expected it put back");
         assert_eq!(runner.started(), [RegionJob::SyncClock], "(restore): expected a sync after it");
     }
 
@@ -1513,10 +1617,11 @@ mod tests {
             None,
             "(retries): expected none for a refused correction"
         );
-        assert_eq!(runner.started().len(), 1);
+        assert_eq!(runner.started().len(), 1, "(jobs): expected only the first sync");
         assert_eq!(
             told(&mut keeper),
-            [(HistoryKind::Failed, format!("The clock couldn't be synced. {CLOCK_TOO_FAR}"))]
+            [(HistoryKind::Failed, format!("The clock couldn't be synced. {CLOCK_TOO_FAR}"))],
+            "(history): expected one failed line naming the clock as too far off"
         );
     }
 
@@ -1568,13 +1673,22 @@ mod tests {
         let (_, _, mut keeper) = keeper();
         keeper.change(RegionChange::SyncNow, &RegionConfig::default(), None).unwrap();
         end(&mut keeper, RegionJob::SyncClock, Err("No time server answered.".into()));
-        assert_eq!(keeper.next_wake(Instant::now()), None);
+        assert_eq!(
+            keeper.next_wake(Instant::now()),
+            None,
+            "(retries): expected none for a sync the user asked for"
+        );
         let status = keeper.status(None);
         assert_eq!(
             status.clock.problem.as_deref(),
-            Some("The clock couldn't be synced. No time server answered.")
+            Some("The clock couldn't be synced. No time server answered."),
+            "(status problem): expected the clock named, then the reason"
         );
-        assert_eq!(told(&mut keeper), []);
+        assert_eq!(
+            told(&mut keeper),
+            [],
+            "(history): expected nothing for a sync asked for on the page"
+        );
     }
 
     #[test]
@@ -1638,14 +1752,21 @@ mod tests {
         let (system, _, keeper) = keeper();
         system.fail(RegionPart::AutoTime);
         let status = keeper.status(Some(SID));
-        assert_eq!(status.auto_time, None);
+        assert_eq!(
+            status.auto_time, None,
+            "(automatic time): expected none while it can't be read"
+        );
         let problem = status.problem.unwrap_or_default();
         assert!(
             problem.starts_with("Setting the time automatically couldn't be read"),
-            "{problem}"
+            "(status problem): expected the setting named as unread | received: {problem}"
         );
         system.stop_failing(RegionPart::AutoTime);
-        assert_eq!(keeper.status(Some(SID)).auto_time, Some(true));
+        assert_eq!(
+            keeper.status(Some(SID)).auto_time,
+            Some(true),
+            "(automatic time): expected the value once it can be read"
+        );
     }
 
     #[test]
@@ -1657,7 +1778,7 @@ mod tests {
         keeper.trigger(&RegionTrigger::Resume, &config, Instant::now());
         let lines = told(&mut keeper);
         assert_eq!(lines.len(), 1, "(history): expected the failure once | received: {lines:?}");
-        assert_eq!(lines[0].0, HistoryKind::Failed);
+        assert_eq!(lines[0].0, HistoryKind::Failed, "(history): expected a failed line");
     }
 
     #[test]
@@ -1685,7 +1806,7 @@ mod tests {
             (1, Some(US_INTERNATIONAL)),
             "(default keyboard gone): expected the languages with it"
         );
-        assert_eq!(missing.format, None);
+        assert_eq!(missing.format, None, "(format): expected it left out, as Windows has it");
     }
 
     #[test]
@@ -1736,7 +1857,11 @@ mod tests {
             languages: vec![portuguese(&[US_INTERNATIONAL])],
             ..now.clone()
         };
-        assert_eq!(differences(&kept, &english_gone).languages, kept.languages);
+        assert_eq!(
+            differences(&kept, &english_gone).languages,
+            kept.languages,
+            "(en-US gone from Windows): expected the kept languages named as missing"
+        );
     }
 
     #[test]
@@ -1750,8 +1875,9 @@ mod tests {
         };
         assert_eq!(
             what_it_sets(&all),
-            "the languages and keyboards, the display language, the regional format and the country or region"
+            "the languages and keyboards, the display language, the regional format and the country or region",
+            "(what a job sets): expected every part named, the last after an and"
         );
-        assert_eq!(join_words(&["a", "b"]), "a and b");
+        assert_eq!(join_words(&["a", "b"]), "a and b", "(two words): expected them joined by and");
     }
 }

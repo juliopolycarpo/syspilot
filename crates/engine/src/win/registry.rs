@@ -248,6 +248,10 @@ mod tests {
     #[test]
     fn a_missing_key_has_no_names() {
         let missing = r"SOFTWARE\SysPilot-Test\Never\Created";
-        assert_eq!(value_names(&Hive::Machine, missing).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            value_names(&Hive::Machine, missing).unwrap(),
+            Vec::<String>::new(),
+            "(missing key): expected no names, not an error"
+        );
     }
 }

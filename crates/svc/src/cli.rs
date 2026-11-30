@@ -979,7 +979,10 @@ mod tests {
 {text}"
             );
         }
-        assert!(text.contains(syspilot_proto::region::HELD_BACK_TEXT), "{text}");
+        assert!(
+            text.contains(syspilot_proto::region::HELD_BACK_TEXT),
+            "(region section): expected the held-back line | received:\n{text}"
+        );
     }
 
     #[test]

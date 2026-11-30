@@ -864,22 +864,46 @@ mod tests {
         );
         let settings = UserLanguageSettings { format: Some("pt-BR".into()), ..Default::default() };
         system.set_user_externally(sid, settings.clone());
-        assert_eq!(system.user_settings(&sid.to_ascii_lowercase()), Ok(settings));
+        assert_eq!(
+            system.user_settings(&sid.to_ascii_lowercase()),
+            Ok(settings),
+            "(lower-case SID): expected the settings of the same user"
+        );
         system.sign_out(sid);
         assert!(system.user(sid).is_none(), "(signed out): expected no settings");
 
         let refused = system.set_time_zone("Mars Standard Time").unwrap_err();
-        assert_eq!(refused.kind, OsErrorKind::NotFound, "(unlisted zone): {refused}");
+        assert_eq!(
+            refused.kind,
+            OsErrorKind::NotFound,
+            "(unlisted zone): expected NotFound | received: {refused}"
+        );
         system.set_time_zone("W. Europe Standard Time").unwrap();
         system.set_auto_time(false).unwrap();
-        assert_eq!(system.current_time_zone(), "W. Europe Standard Time");
-        assert_eq!((system.auto_time(), system.writes()), (Ok(false), 2));
+        assert_eq!(
+            system.current_time_zone(),
+            "W. Europe Standard Time",
+            "(time zone): expected the one set"
+        );
+        assert_eq!(
+            (system.auto_time(), system.writes()),
+            (Ok(false), 2),
+            "(automatic time and writes): expected it off after two writes"
+        );
 
         system.fail(RegionPart::AutoTimeZone);
         assert!(system.auto_time_zone().is_err(), "(failing): expected an error");
         system.stop_failing(RegionPart::AutoTimeZone);
-        assert_eq!(system.auto_time_zone(), Ok(false));
-        assert_eq!(system.display_languages(), ["en-US", "pt-BR"]);
+        assert_eq!(
+            system.auto_time_zone(),
+            Ok(false),
+            "(automatic time zone): expected it read again once it stops failing"
+        );
+        assert_eq!(
+            system.display_languages(),
+            ["en-US", "pt-BR"],
+            "(display languages): expected the installed ones"
+        );
     }
 
     #[test]

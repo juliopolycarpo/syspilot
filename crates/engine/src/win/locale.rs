@@ -495,7 +495,11 @@ mod tests {
             "(languages of {sid}): expected at least one | received: {settings:?}"
         );
         let missing = WinTimeAndLanguage.user_settings("S-1-5-21-0-0-0-999999").unwrap_err();
-        assert_eq!(missing.kind, OsErrorKind::NotFound, "(signed-out user): {missing}");
+        assert_eq!(
+            missing.kind,
+            OsErrorKind::NotFound,
+            "(signed-out user): expected not found | received: {missing}"
+        );
         // LocalSystem's hive is always loaded, but it has no session.
         let no_session = WinTimeAndLanguage.user_settings("S-1-5-18").unwrap_err();
         assert_eq!(

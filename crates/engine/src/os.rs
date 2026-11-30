@@ -506,11 +506,15 @@ mod tests {
     #[test]
     fn values_are_read_back_only_as_the_type_they_are() {
         let text = RegValue::from_data(&RegData::Sz("pt-BR".into())).unwrap();
-        assert_eq!(text.text().as_deref(), Some("pt-BR"));
+        assert_eq!(text.text().as_deref(), Some("pt-BR"), "(sz): expected its text");
         assert_eq!(text.texts(), None, "(sz): expected no list from a plain string");
         let list = RegValue::from_data(&RegData::MultiSz(vec!["pt-BR".into(), "en-US".into()]));
         let list = list.unwrap();
-        assert_eq!(list.texts(), Some(vec!["pt-BR".to_owned(), "en-US".to_owned()]));
+        assert_eq!(
+            list.texts(),
+            Some(vec!["pt-BR".to_owned(), "en-US".to_owned()]),
+            "(multi_sz): expected its strings in order"
+        );
         assert_eq!(list.text(), None, "(multi_sz): expected no plain string");
         let number = RegValue::from_data(&RegData::Dword(2)).unwrap();
         assert_eq!(number.dword(), Some(2), "(dword): expected its number");

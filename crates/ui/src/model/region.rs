@@ -398,38 +398,75 @@ mod tests {
 
     #[test]
     fn keeping_says_what_it_does_whoever_reads_it() {
-        assert!(keep_detail(None).starts_with("Administrators"));
+        assert!(
+            keep_detail(None).starts_with("Administrators"),
+            "(reader who can't see the profile): expected the line to start with Administrators"
+        );
         let kept = RegionConfig { enforce: true, ..RegionConfig::default() };
-        assert!(keep_detail(Some(&kept)).contains("puts these back"));
-        assert!(keep_detail(Some(&RegionConfig::default())).contains("BIOS reset"));
+        assert!(
+            keep_detail(Some(&kept)).contains("puts these back"),
+            "(keeping on): expected the line to say SysPilot puts these back"
+        );
+        assert!(
+            keep_detail(Some(&RegionConfig::default())).contains("BIOS reset"),
+            "(keeping off): expected the line to name a BIOS reset"
+        );
     }
 
     #[test]
     fn a_pick_that_echoes_what_is_in_effect_sends_nothing() {
         let choices = choices();
         let region = RegionStatus { time_zone: Some("UTC".into()), ..RegionStatus::default() };
-        assert_eq!(time_zone_index(&choices, &region), Some(1));
-        assert_eq!(pick_time_zone(&choices, &region, Some(1)), None);
+        assert_eq!(
+            time_zone_index(&choices, &region),
+            Some(1),
+            "(time zone in effect): expected its place in the list"
+        );
+        assert_eq!(
+            pick_time_zone(&choices, &region, Some(1)),
+            None,
+            "(time zone pick of the one in effect): expected no change"
+        );
         assert_eq!(
             pick_time_zone(&choices, &region, Some(0)),
-            Some(RegionChange::TimeZone("E. South America Standard Time".into()))
+            Some(RegionChange::TimeZone("E. South America Standard Time".into())),
+            "(time zone pick of another): expected a change to it"
         );
-        assert_eq!(pick_time_zone(&choices, &region, None), None);
+        assert_eq!(
+            pick_time_zone(&choices, &region, None),
+            None,
+            "(time zone pick of nothing): expected no change"
+        );
         let user = user();
-        assert_eq!(pick_format(&choices, &user, format_index(&choices, &user)), None);
-        assert_eq!(pick_location(&choices, &user, location_index(&choices, &user)), None);
+        assert_eq!(
+            pick_format(&choices, &user, format_index(&choices, &user)),
+            None,
+            "(format pick of the one in effect): expected no change"
+        );
+        assert_eq!(
+            pick_location(&choices, &user, location_index(&choices, &user)),
+            None,
+            "(location pick of the one in effect): expected no change"
+        );
         assert_eq!(
             pick_display_language(&choices, &user, display_language_index(&choices, &user)),
-            None
+            None,
+            "(display language pick of the one in effect): expected no change"
         );
-        assert_eq!(pick_location(&choices, &user, Some(1)), Some(RegionChange::Location(244)));
+        assert_eq!(
+            pick_location(&choices, &user, Some(1)),
+            Some(RegionChange::Location(244)),
+            "(location pick of another): expected a change to its geographical ID"
+        );
         assert_eq!(
             pick_display_language(&choices, &user, Some(1)),
-            Some(RegionChange::DisplayLanguage("pt-BR".into()))
+            Some(RegionChange::DisplayLanguage("pt-BR".into())),
+            "(display language pick of another): expected a change to its tag"
         );
         assert_eq!(
             pick_format(&choices, &user, Some(0)),
-            Some(RegionChange::Format("en-US".into()))
+            Some(RegionChange::Format("en-US".into())),
+            "(format pick of another): expected a change to its tag"
         );
     }
 
@@ -438,14 +475,39 @@ mod tests {
         let choices = choices();
         assert_eq!(
             display_language_names(&choices),
-            ["English (United States)", "Portuguese (Brazil)"]
+            ["English (United States)", "Portuguese (Brazil)"],
+            "(display languages): expected their names"
         );
-        assert_eq!(language_name(Some(&choices), "xx-YY"), "xx-YY");
-        assert_eq!(language_name(None, "pt-BR"), "pt-BR");
-        assert_eq!(time_zone_names(&choices)[0], "(UTC-03:00) Brasilia");
-        assert_eq!(location_names(&choices), ["Brazil", "United States"]);
-        assert_eq!(keyboard_names(&choices).len(), 3);
-        assert_eq!(all_language_names(&choices).len(), 3);
+        assert_eq!(
+            language_name(Some(&choices), "xx-YY"),
+            "xx-YY",
+            "(unknown tag): expected the tag itself"
+        );
+        assert_eq!(
+            language_name(None, "pt-BR"),
+            "pt-BR",
+            "(no choices loaded): expected the tag itself"
+        );
+        assert_eq!(
+            time_zone_names(&choices)[0],
+            "(UTC-03:00) Brasilia",
+            "(first time zone): expected its name"
+        );
+        assert_eq!(
+            location_names(&choices),
+            ["Brazil", "United States"],
+            "(locations): expected their names"
+        );
+        assert_eq!(
+            keyboard_names(&choices).len(),
+            3,
+            "(keyboards): expected one name for each layout"
+        );
+        assert_eq!(
+            all_language_names(&choices).len(),
+            3,
+            "(languages): expected one name for each language"
+        );
     }
 
     #[test]
@@ -473,16 +535,28 @@ mod tests {
     #[test]
     fn an_added_language_gets_its_own_layout_or_us() {
         let choices = choices();
-        assert_eq!(first_keyboard(&choices, 0x0416), ABNT);
-        assert_eq!(first_keyboard(&choices, 0x0454), "0454:00000409");
+        assert_eq!(
+            first_keyboard(&choices, 0x0416),
+            ABNT,
+            "(Portuguese keyboard): expected the layout of its own name"
+        );
+        assert_eq!(
+            first_keyboard(&choices, 0x0454),
+            "0454:00000409",
+            "(Lao keyboard): expected the US layout, as Windows has none of its own"
+        );
         let (languages, _) =
             languages_of(edit_languages(&choices, &user(), LanguageEdit::Add(2)).unwrap());
         assert_eq!(
             languages.last().map(|l| (l.tag.as_str(), l.keyboards.clone())),
-            Some(("lo-LA", vec!["0454:00000409".into()]))
+            Some(("lo-LA", vec!["0454:00000409".into()])),
+            "(added language): expected it last, with the US layout"
         );
         let twice = edit_languages(&choices, &user(), LanguageEdit::Add(1)).unwrap_err();
-        assert_eq!(twice, "Portuguese (Brazil) is already in your languages.");
+        assert_eq!(
+            twice, "Portuguese (Brazil) is already in your languages.",
+            "(language added twice): expected it refused"
+        );
     }
 
     #[test]
@@ -490,10 +564,17 @@ mod tests {
         let choices = choices();
         let edit = LanguageEdit::AddKeyboard("pt-BR".into(), 1);
         let (languages, _) = languages_of(edit_languages(&choices, &user(), edit).unwrap());
-        assert_eq!(languages[0].keyboards, [US_INTERNATIONAL, ABNT]);
+        assert_eq!(
+            languages[0].keyboards,
+            [US_INTERNATIONAL, ABNT],
+            "(added keyboard): expected it after the language's own"
+        );
         let again = LanguageEdit::AddKeyboard("pt-BR".into(), 2);
         let error = edit_languages(&choices, &user(), again).unwrap_err();
-        assert_eq!(error, "United States-International is already a keyboard of this language.");
+        assert_eq!(
+            error, "United States-International is already a keyboard of this language.",
+            "(keyboard added twice): expected it refused"
+        );
     }
 
     #[test]
@@ -503,10 +584,16 @@ mod tests {
         alone.languages.truncate(1);
         let error =
             edit_languages(&choices, &alone, LanguageEdit::Remove("pt-BR".into())).unwrap_err();
-        assert_eq!(error, "Windows needs at least one language.");
+        assert_eq!(
+            error, "Windows needs at least one language.",
+            "(last language removed): expected it refused"
+        );
         let edit = LanguageEdit::RemoveKeyboard("pt-BR".into(), US_INTERNATIONAL.into());
         let error = edit_languages(&choices, &alone, edit).unwrap_err();
-        assert!(error.starts_with("A language needs at least one keyboard"), "{error}");
+        assert!(
+            error.starts_with("A language needs at least one keyboard"),
+            "(last keyboard removed): expected it refused | received: {error}"
+        );
     }
 
     #[test]
@@ -516,10 +603,15 @@ mod tests {
             edit_languages(&choices, &user(), LanguageEdit::MoveUp("en-US".into())).unwrap(),
         );
         let tags: Vec<&str> = languages.iter().map(|l| l.tag.as_str()).collect();
-        assert_eq!(tags, ["en-US", "pt-BR"]);
+        assert_eq!(
+            tags,
+            ["en-US", "pt-BR"],
+            "(move up): expected en-US swapped with the one above"
+        );
         assert_eq!(
             edit_languages(&choices, &user(), LanguageEdit::MoveUp("pt-BR".into())),
-            Ok(None)
+            Ok(None),
+            "(move up of the first): expected no change"
         );
     }
 
@@ -534,17 +626,34 @@ mod tests {
                 FIRST_KEYBOARD,
                 "United States-International, Portuguese (Brazil)",
                 "US, English (United States)"
-            ]
+            ],
+            "(default keyboard items): expected the first-keyboard line, then each keyboard"
         );
-        assert_eq!(default_keyboard_index(&user), 0);
-        assert_eq!(edit_languages(&choices, &user, LanguageEdit::Default(0)), Ok(None), "(echo)");
+        assert_eq!(
+            default_keyboard_index(&user),
+            0,
+            "(no default keyboard): expected the first-keyboard line"
+        );
+        assert_eq!(
+            edit_languages(&choices, &user, LanguageEdit::Default(0)),
+            Ok(None),
+            "(default keyboard echoed): expected no change"
+        );
         let (_, default) =
             languages_of(edit_languages(&choices, &user, LanguageEdit::Default(2)).unwrap());
-        assert_eq!(default.as_deref(), Some("0409:00000409"));
+        assert_eq!(
+            default.as_deref(),
+            Some("0409:00000409"),
+            "(default keyboard picked): expected the tip of the third item"
+        );
 
         let with_default =
             UserRegionStatus { default_keyboard: Some("0409:00000409".into()), ..user };
-        assert_eq!(default_keyboard_index(&with_default), 2);
+        assert_eq!(
+            default_keyboard_index(&with_default),
+            2,
+            "(default keyboard set): expected its place in the list"
+        );
         let removed = LanguageEdit::Remove("en-US".into());
         let (_, default) = languages_of(edit_languages(&choices, &with_default, removed).unwrap());
         assert_eq!(default, None, "(default's language removed): expected the first keyboard");
@@ -553,11 +662,25 @@ mod tests {
     #[test]
     fn the_clock_line_says_when_it_last_synced() {
         let mut clock = ClockStatus::default();
-        assert!(clock_text(&clock, 100).starts_with("SysPilot hasn't synced"));
+        assert!(
+            clock_text(&clock, 100).starts_with("SysPilot hasn't synced"),
+            "(never synced): expected the line to say SysPilot hasn't synced"
+        );
         clock.synced_unix = Some(1_000);
-        assert_eq!(clock_text(&clock, 1_030), "Synced with the internet just now.");
-        assert_eq!(clock_text(&clock, 1_000 + 3_600), "Synced with the internet 1 h ago.");
+        assert_eq!(
+            clock_text(&clock, 1_030),
+            "Synced with the internet just now.",
+            "(synced 30 s ago): expected just now"
+        );
+        assert_eq!(
+            clock_text(&clock, 1_000 + 3_600),
+            "Synced with the internet 1 h ago.",
+            "(synced an hour ago): expected the time in hours"
+        );
         clock.syncing = true;
-        assert!(clock_text(&clock, 0).starts_with("Syncing"));
+        assert!(
+            clock_text(&clock, 0).starts_with("Syncing"),
+            "(sync in progress): expected the line to say it is syncing"
+        );
     }
 }

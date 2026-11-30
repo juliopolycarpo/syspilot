@@ -578,7 +578,10 @@ mod tests {
         }
         for bad in ["", "p", "pt_BR", "pt-", "-BR", "pt-BR'; Remove-Item", "1a-BR", "a-b-c-d-e-f"] {
             let error = validate_tag("tag", bad).expect_err(bad);
-            assert_eq!(error.received, bad, "(rejected tag): {error}");
+            assert_eq!(
+                error.received, bad,
+                "(rejected tag {bad:?}): expected the error to carry the tag | received: {error}"
+            );
         }
     }
 
@@ -602,7 +605,7 @@ mod tests {
 
     #[test]
     fn sids_are_numbers_after_s_1() {
-        assert_eq!(validate_sid(SID), Ok(()));
+        assert_eq!(validate_sid(SID), Ok(()), "(sid {SID}): expected it accepted");
         for bad in ["", "S-1-", "S-1-5-x", "s-1-5-18", "S-1-5--18", "HKLM"] {
             assert!(validate_sid(bad).is_err(), "(sid {bad:?}): expected a refusal");
         }
@@ -610,7 +613,11 @@ mod tests {
 
     #[test]
     fn time_zone_ids_are_key_names() {
-        assert_eq!(validate_time_zone("E. South America Standard Time"), Ok(()));
+        assert_eq!(
+            validate_time_zone("E. South America Standard Time"),
+            Ok(()),
+            "(time zone): expected a registry key name accepted"
+        );
         for bad in ["", "  ", r"..\Other", "a\nb", &"x".repeat(TIME_ZONE_ID_MAX + 1)] {
             assert!(validate_time_zone(bad).is_err(), "(time zone {bad:?}): expected a refusal");
         }
@@ -665,7 +672,10 @@ mod tests {
         ];
         for (config, field) in cases {
             let error = config.validate().expect_err(field);
-            assert_eq!(error.field, field, "(rejected config): {error}");
+            assert_eq!(
+                error.field, field,
+                "(rejected config): expected the error to name {field} | received: {error}"
+            );
         }
         let fine = RegionConfig {
             enforce: true,
@@ -675,7 +685,7 @@ mod tests {
             auto_time: Some(true),
             users: vec![kept_user()],
         };
-        assert_eq!(fine.validate(), Ok(()));
+        assert_eq!(fine.validate(), Ok(()), "(complete config): expected it accepted");
     }
 
     #[test]
@@ -685,27 +695,52 @@ mod tests {
             default_keyboard: Some(US_INTERNATIONAL.into()),
             ..UserRegion::default()
         };
-        assert_eq!(user.validate().unwrap_err().field, "default-keyboard");
+        assert_eq!(
+            user.validate().unwrap_err().field,
+            "default-keyboard",
+            "(default keyboard with no languages): expected the error to name default-keyboard"
+        );
     }
 
     #[test]
     fn a_default_keyboard_matches_its_language_whatever_the_case() {
         let user =
             UserRegion { default_keyboard: Some(US_INTERNATIONAL.to_lowercase()), ..kept_user() };
-        assert_eq!(user.validate(), Ok(()));
+        assert_eq!(
+            user.validate(),
+            Ok(()),
+            "(lower-case default keyboard): expected it to match its language"
+        );
     }
 
     #[test]
     fn a_change_is_checked_before_it_reaches_windows() {
         let empty = RegionChange::Languages { languages: vec![], default_keyboard: None };
-        assert_eq!(empty.validate().unwrap_err().field, "language");
-        assert_eq!(RegionChange::Format("pt BR".into()).validate().unwrap_err().field, "format");
-        assert_eq!(RegionChange::Location(0).validate().unwrap_err().field, "location");
+        assert_eq!(
+            empty.validate().unwrap_err().field,
+            "language",
+            "(empty language list): expected the error to name language"
+        );
+        assert_eq!(
+            RegionChange::Format("pt BR".into()).validate().unwrap_err().field,
+            "format",
+            "(format with a space): expected the error to name format"
+        );
+        assert_eq!(
+            RegionChange::Location(0).validate().unwrap_err().field,
+            "location",
+            "(location 0): expected the error to name location"
+        );
         assert_eq!(
             RegionChange::TimeZone(String::new()).validate().unwrap_err().field,
-            "time-zone"
+            "time-zone",
+            "(empty time zone): expected the error to name time-zone"
         );
-        assert_eq!(RegionChange::SyncNow.validate(), Ok(()));
+        assert_eq!(
+            RegionChange::SyncNow.validate(),
+            Ok(()),
+            "(sync now): expected it accepted, as it carries no value"
+        );
     }
 
     #[test]
@@ -725,7 +760,11 @@ mod tests {
         .iter()
         .map(RegionChange::is_per_user)
         .collect();
-        assert_eq!(per_user, [false, false, false, false, false, false, true, true, true, true]);
+        assert_eq!(
+            per_user,
+            [false, false, false, false, false, false, true, true, true, true],
+            "(per-user changes): expected only languages, display language, format and location"
+        );
     }
 
     #[test]
@@ -735,9 +774,16 @@ mod tests {
         config.user_mut(&SID.to_lowercase()).location = Some(32);
         assert_eq!(config.users.len(), 1, "(users): expected one entry | received: {config:?}");
         let user = config.user(SID).unwrap();
-        assert_eq!((user.format.as_deref(), user.location), (Some("pt-BR"), Some(32)));
-        assert!(!user.is_empty());
-        assert!(UserRegion { sid: SID.into(), ..UserRegion::default() }.is_empty());
+        assert_eq!(
+            (user.format.as_deref(), user.location),
+            (Some("pt-BR"), Some(32)),
+            "(user): expected both writes to land on the one entry"
+        );
+        assert!(!user.is_empty(), "(user with a format and a location): expected not empty");
+        assert!(
+            UserRegion { sid: SID.into(), ..UserRegion::default() }.is_empty(),
+            "(user with only a SID): expected empty"
+        );
     }
 
     #[test]
@@ -749,10 +795,26 @@ mod tests {
             }],
             ..RegionChoices::default()
         };
-        assert_eq!(choices.keyboard_name(US_INTERNATIONAL), "United States-International");
-        assert_eq!(choices.keyboard_name(JAPANESE_IME), JAPANESE_IME);
-        assert_eq!(input_tip(0x0416, "00020409"), US_INTERNATIONAL);
-        assert_eq!(input_tip(0x0411, "e0200411"), "0411:E0200411");
+        assert_eq!(
+            choices.keyboard_name(US_INTERNATIONAL),
+            "United States-International",
+            "(keyboard name): expected the name of the layout"
+        );
+        assert_eq!(
+            choices.keyboard_name(JAPANESE_IME),
+            JAPANESE_IME,
+            "(keyboard name of an input method): expected the tip itself, as it has no layout"
+        );
+        assert_eq!(
+            input_tip(0x0416, "00020409"),
+            US_INTERNATIONAL,
+            "(input tip): expected the language ID and the layout joined by a colon"
+        );
+        assert_eq!(
+            input_tip(0x0411, "e0200411"),
+            "0411:E0200411",
+            "(input tip): expected the layout in upper case"
+        );
     }
 
     #[test]
@@ -766,9 +828,20 @@ mod tests {
             users: vec![kept_user()],
         };
         let text = toml::to_string(&config).unwrap();
-        assert!(text.contains("[[user]]") && text.contains("[[user.language]]"), "{text}");
-        assert_eq!(toml::from_str::<RegionConfig>(&text).unwrap(), config);
+        assert!(
+            text.contains("[[user]]") && text.contains("[[user.language]]"),
+            "(toml): expected the user and language tables | received: {text}"
+        );
+        assert_eq!(
+            toml::from_str::<RegionConfig>(&text).unwrap(),
+            config,
+            "(toml): expected the config read back unchanged"
+        );
         let wire = postcard::to_stdvec(&config).unwrap();
-        assert_eq!(postcard::from_bytes::<RegionConfig>(&wire).unwrap(), config);
+        assert_eq!(
+            postcard::from_bytes::<RegionConfig>(&wire).unwrap(),
+            config,
+            "(wire): expected the config read back unchanged"
+        );
     }
 }
