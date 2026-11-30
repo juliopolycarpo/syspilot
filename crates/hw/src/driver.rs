@@ -154,6 +154,14 @@ pub struct PchAccess {
     pub description: String,
 }
 
+/// The two buses an AMD processor's provider reads, from one loaded module.
+pub struct AmdBuses {
+    /// Model-specific registers.
+    pub msr: Box<dyn Msr>,
+    /// The system management network.
+    pub smn: Box<dyn Smn>,
+}
+
 /// What the probe needs from the machine. Every method that returns a bus
 /// gives a fresh handle with the module loaded; the Super I/O one is called
 /// twice, because the module remembers the chip it scanned.
@@ -168,10 +176,11 @@ pub trait Platform {
     fn clock(&self) -> Box<dyn Clock>;
     /// The shared bus mutexes.
     fn locks(&self) -> Arc<dyn BusLocks>;
-    /// Model-specific registers through `IntelMsr` or `AmdFamily17`.
+    /// Model-specific registers through `IntelMsr`.
     fn msr(&self, module: Module) -> Result<Box<dyn Msr>, ModuleError>;
-    /// The AMD SMN through `AmdFamily17`.
-    fn smn(&self) -> Result<Box<dyn Smn>, ModuleError>;
+    /// Model-specific registers and the SMN of an AMD processor. Both come
+    /// from `AmdFamily17`, which is loaded once and shared by the two.
+    fn amd_buses(&self) -> Result<AmdBuses, ModuleError>;
     /// The Super I/O ports through `LpcIo`.
     fn super_io(&self) -> Result<Box<dyn SuperIo>, ModuleError>;
     /// The SMBus through `SmbusI801`.
@@ -340,12 +349,8 @@ fn probe_cpu(platform: &dyn Platform) -> Outcome {
             }
         }
         Vendor::Amd => {
-            let msr = match platform.msr(Module::AmdFamily17) {
-                Ok(msr) => msr,
-                Err(error) => return Outcome::unavailable(&error.plain()),
-            };
-            let smn = match platform.smn() {
-                Ok(smn) => smn,
+            let AmdBuses { msr, smn } = match platform.amd_buses() {
+                Ok(buses) => buses,
                 Err(error) => return Outcome::unavailable(&error.plain()),
             };
             match AmdCpuProvider::probe(
@@ -543,8 +548,14 @@ impl Platform for SystemPlatform {
         Ok(Box::new(PawnMsr::new(self.load(module)?)))
     }
 
-    fn smn(&self) -> Result<Box<dyn Smn>, ModuleError> {
-        Ok(Box::new(PawnSmn::new(self.load(Module::AmdFamily17)?)))
+    fn amd_buses(&self) -> Result<AmdBuses, ModuleError> {
+        // One handle serves both: the module keeps no state between an MSR
+        // read and an SMN read, and each call is one driver request.
+        let module = self.load(Module::AmdFamily17)?;
+        Ok(AmdBuses {
+            msr: Box::new(PawnMsr::new(module.clone())),
+            smn: Box::new(PawnSmn::new(module)),
+        })
     }
 
     fn super_io(&self) -> Result<Box<dyn SuperIo>, ModuleError> {
@@ -687,9 +698,12 @@ mod tests {
             self.gate(module)?;
             Ok(Box::new(ReplayMsr::from_fixture(&self.msr)))
         }
-        fn smn(&self) -> Result<Box<dyn Smn>, ModuleError> {
+        fn amd_buses(&self) -> Result<AmdBuses, ModuleError> {
             self.gate(Module::AmdFamily17)?;
-            Ok(Box::new(ReplaySmn::from_fixture(&self.smn)))
+            Ok(AmdBuses {
+                msr: Box::new(ReplayMsr::from_fixture(&self.msr)),
+                smn: Box::new(ReplaySmn::from_fixture(&self.smn)),
+            })
         }
         fn super_io(&self) -> Result<Box<dyn SuperIo>, ModuleError> {
             self.gate(Module::LpcIo)?;
@@ -937,9 +951,10 @@ mod tests {
         assert!(cpu.available, "{cpu:?}");
         assert!(cpu.detail.starts_with("family 0x19 model 0x21"), "(cpu-sensors): {}", cpu.detail);
         let loaded = platform.loaded();
-        assert!(
-            loaded.starts_with(&["AMDFamily17.bin", "AMDFamily17.bin"]),
-            "(modules): expected AMDFamily17 for the MSRs and the SMN | received: {loaded:?}"
+        let amd_loads = loaded.iter().filter(|file| **file == "AMDFamily17.bin").count();
+        assert_eq!(
+            amd_loads, 1,
+            "(AMDFamily17 loads): expected one, shared by the MSRs and the SMN | received: {loaded:?}"
         );
         assert!(!loaded.contains(&"IntelMSR.bin"), "{loaded:?}");
     }
