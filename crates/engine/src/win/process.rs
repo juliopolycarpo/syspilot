@@ -30,7 +30,7 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-use super::{last_error, os_error};
+use super::{last_error, os_error, text_at};
 use crate::os::{Launcher, OsError, OsErrorKind, Sessions};
 
 /// Runs commands with `CreateProcess`, as the service account or as the
@@ -206,22 +206,9 @@ fn token_user_sid(token: &OwnedHandle) -> Option<String> {
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return None;
     }
-    // On success `text` is a NUL-terminated string, so the scan stops at the
-    // terminator and never reads past it.
-    let length = (0..)
-        .take_while(|&index| {
-            // SAFETY: `take_while` only reaches `index` after every earlier
-            // unit was non-NUL, so `index` is at most the terminator's
-            // position and `text.add(index)` stays inside the string's
-            // allocation.
-            let unit = unsafe { text.add(index) };
-            // SAFETY: `unit` points at an initialised UTF-16 unit of the
-            // string: either a character or the terminator itself.
-            unsafe { *unit != 0 }
-        })
-        .count();
-    // SAFETY: `text` is valid for `length` UTF-16 units (measured above).
-    let sid_string = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+    // SAFETY: on success `text` is a NUL-terminated string, alive until
+    // it is freed below.
+    let sid_string = unsafe { text_at(text) };
     // SAFETY: `text` was allocated with `LocalAlloc` by the conversion and
     // is freed exactly once, after its last use.
     unsafe { LocalFree(text.cast()) };

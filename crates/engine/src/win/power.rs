@@ -5,15 +5,9 @@ use std::ptr;
 
 use syspilot_proto::action::parse_guid;
 use syspilot_proto::power::PowerHardware;
-use syspilot_proto::win::{OwnedHandle, wide};
-use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_NOT_ALL_ASSIGNED,
-    GetLastError, LUID, LocalFree,
-};
-use windows_sys::Win32::Security::{
-    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_CREATE_PAGEFILE_NAME,
-    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
-};
+use syspilot_proto::win::wide;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, LocalFree};
+use windows_sys::Win32::Security::SE_CREATE_PAGEFILE_NAME;
 use windows_sys::Win32::System::Power::{
     ACCESS_SCHEME, CallNtPowerInformation, GetPwrCapabilities, GetSystemPowerStatus,
     PowerDeleteScheme, PowerDuplicateScheme, PowerEnumerate, PowerGetActiveScheme,
@@ -21,10 +15,9 @@ use windows_sys::Win32::System::Power::{
     PowerWriteACValueIndex, PowerWriteDCValueIndex, PowerWriteFriendlyName,
     SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS, SystemReserveHiberFile,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::GUID;
 
-use super::{WinRegistry, last_error, os_error};
+use super::{WinRegistry, last_error, os_error, with_privilege};
 use crate::os::{
     FAST_STARTUP_KEY, FAST_STARTUP_VALUE, Hive, OsError, OsErrorKind, PowerOptions, PowerPlan,
     PowerValues, RegValue, Registry, reg_type,
@@ -208,46 +201,6 @@ fn capabilities() -> Option<SYSTEM_POWER_CAPABILITIES> {
     let mut capabilities: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
     // SAFETY: `capabilities` is a valid out-pointer.
     unsafe { GetPwrCapabilities(&mut capabilities) }.then_some(capabilities)
-}
-
-/// Enables a privilege the process's token holds but has disabled, as
-/// LocalSystem's token does with most of its privileges.
-fn enable_privilege(name: windows_sys::core::PCWSTR, what: &str) -> Result<(), OsError> {
-    let context = || format!("enable the privilege to {what}");
-    let mut token = ptr::null_mut();
-    // SAFETY: trivially safe; returns a pseudo handle that needs no closing.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is the current process; `token` is a valid
-    // out-pointer.
-    if unsafe { OpenProcessToken(process, TOKEN_ADJUST_PRIVILEGES, &mut token) } == 0 {
-        return Err(last_error(context()));
-    }
-    let token = OwnedHandle::new(token).map_err(|_| last_error(context()))?;
-    let mut luid = LUID { LowPart: 0, HighPart: 0 };
-    // SAFETY: `name` is a NUL-terminated constant; a null system name means
-    // the local machine; `luid` is a valid out-pointer.
-    if unsafe { LookupPrivilegeValueW(ptr::null(), name, &mut luid) } == 0 {
-        return Err(last_error(context()));
-    }
-    let privileges = TOKEN_PRIVILEGES {
-        PrivilegeCount: 1,
-        Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
-    };
-    // SAFETY: the token was opened with TOKEN_ADJUST_PRIVILEGES; the new
-    // state is a valid structure; the previous state is not asked for.
-    let adjusted = unsafe {
-        AdjustTokenPrivileges(token.raw(), 0, &privileges, 0, ptr::null_mut(), ptr::null_mut())
-    };
-    // It succeeds without enabling a privilege the token does not hold,
-    // and says so only through the last error.
-    // SAFETY: trivially safe; reads thread-local state.
-    let code = unsafe { GetLastError() };
-    if adjusted == 0 || code == ERROR_NOT_ALL_ASSIGNED {
-        // A privilege the token lacks is a refusal like any other.
-        let code = if adjusted == 0 { code } else { ERROR_ACCESS_DENIED };
-        return Err(os_error(context(), code));
-    }
-    Ok(())
 }
 
 /// The machine's power options.
@@ -444,21 +397,23 @@ impl PowerOptions for WinPowerOptions {
 
     fn set_hibernation(&self, on: bool) -> Result<(), OsError> {
         let what = if on { "turn hibernation on" } else { "turn hibernation off" };
-        enable_privilege(SE_CREATE_PAGEFILE_NAME, what)?;
         // A BOOLEAN: one byte, 1 to reserve the hibernation file, 0 to
         // remove it.
         let reserve = u8::from(on);
-        // SAFETY: the input is one byte that outlives the call, as its
-        // length says; this level returns no output.
-        let status = unsafe {
-            CallNtPowerInformation(
-                SystemReserveHiberFile,
-                (&raw const reserve).cast(),
-                1,
-                ptr::null_mut(),
-                0,
-            )
-        };
+        let context = format!("enable the privilege to {what}");
+        let status = with_privilege(SE_CREATE_PAGEFILE_NAME, &context, || {
+            // SAFETY: the input is one byte that outlives the call, as its
+            // length says; this level returns no output.
+            Ok(unsafe {
+                CallNtPowerInformation(
+                    SystemReserveHiberFile,
+                    (&raw const reserve).cast(),
+                    1,
+                    ptr::null_mut(),
+                    0,
+                )
+            })
+        })?;
         if status == 0 {
             return Ok(());
         }
