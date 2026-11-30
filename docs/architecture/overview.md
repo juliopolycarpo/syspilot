@@ -54,7 +54,8 @@ else only puts events on a queue:
 - **Pipe threads** (`pipe.rs`). One listener and one thread per connection do
   the blocking pipe I/O. A request is forwarded with a reply channel; the thread
   writes the answer back. A client that stops reading stalls only its own
-  thread.
+  thread. A watchdog thread closes a connection that sends no `Hello` within
+  5 seconds; it has no timer while none is pending.
 - **Registry watches** (`watch.rs`). Each watched key has an event handle armed
   with `RegNotifyChangeKeyValue` and a thread-pool wait. The pool multiplexes
   any number of handles on its own threads, so there is no 64-handle limit and
@@ -114,7 +115,11 @@ worker is told to exit and sampling stops.
 The event loop never waits for a worker to probe the machine, which takes
 over a second. A request that needs the result (`Status`, `Sensors`,
 `SystemInfo`) is parked and answered when the report arrives; drift is
-handled in the meantime.
+handled in the meantime. The loop does not poll for the report: the thread
+that reads the worker's output queues a `LookEnded` event when the report
+arrives or the worker ends, and a worker that never reports is given up on
+by a timer set for its 20-second limit. A `Status` also waits for the
+tuner's first look, which ends with its own `TuningFinished` event.
 
 The split keeps the resident service small (see the
 [overhead budget](overhead.md)) and keeps its event loop out of reach of a

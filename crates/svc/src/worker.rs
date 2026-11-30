@@ -24,7 +24,7 @@ use syspilot_proto::worker::{
     WORKER_EXECUTABLE, WorkerFrame,
 };
 
-use crate::hardware::{DriverReport, Hardware};
+use crate::hardware::{DriverReport, Hardware, LookEnded};
 
 /// How long a worker may take to probe the machine. The first use of the
 /// Windows performance counters alone takes over a second.
@@ -186,15 +186,30 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(link: WorkerLink, fans: SharedFans) -> Self {
+    /// Starts the thread that reads the worker's frames. `probed` is called
+    /// once, after the worker's report is queued or, when it never comes,
+    /// after its output has closed; nothing after that calls it.
+    fn start(link: WorkerLink, fans: SharedFans, probed: LookEnded) -> Self {
         let (sender, frames) = mpsc::channel();
         let mut source = link.frames;
         // Ends when the worker closes its output or the receiver is gone.
         std::thread::spawn(move || {
+            let mut reported = false;
             while let Ok(frame) = read_frame::<_, WorkerFrame>(&mut source) {
+                let is_report = matches!(frame, WorkerFrame::Probed(_));
                 if sender.send(frame).is_err() {
                     break;
                 }
+                if is_report && !reported {
+                    reported = true;
+                    probed();
+                }
+            }
+            // The receiver sees the end of the stream only once the sender
+            // is gone, so it goes before the call that has it look.
+            drop(sender);
+            if !reported {
+                probed();
             }
         });
         let pipe = WorkerPipe { writer: link.requests, sent_serial: 0, sent_suspended: false };
@@ -354,7 +369,7 @@ impl WorkerProvider {
             Link::Down { retry_at, delay } if Instant::now() >= retry_at => {
                 match self.spawner.spawn() {
                     Ok(link) => {
-                        let worker = Worker::start(link, self.fans.clone());
+                        let worker = Worker::start(link, self.fans.clone(), nobody_to_tell());
                         (Link::Restarting { worker, since: Instant::now(), delay }, None)
                     }
                     Err(_) => (Self::down(delay), None),
@@ -407,6 +422,8 @@ pub struct WorkerHardware {
     spawner: Arc<dyn WorkerSpawner>,
     /// Wait before a failed worker is replaced; see [`WorkerProvider`].
     restart_delay: Duration,
+    /// How long a worker started without waiting may take to report.
+    probe_timeout: Duration,
     /// Reads the installed driver version without opening the driver. A
     /// change means the last report is out of date.
     installed_driver: fn() -> Option<String>,
@@ -422,6 +439,13 @@ pub struct WorkerHardware {
     failed: bool,
     /// What the service wants of the fans and what the controller said.
     fans: SharedFans,
+    /// Called when a worker started without waiting has reported or ended.
+    look_ended: LookEnded,
+}
+
+/// A worker's end-of-look call for one that is waited for in place.
+fn nobody_to_tell() -> LookEnded {
+    Arc::new(|| {})
 }
 
 impl WorkerHardware {
@@ -430,12 +454,14 @@ impl WorkerHardware {
         Self {
             spawner,
             restart_delay: RESTART_DELAY,
+            probe_timeout: PROBE_TIMEOUT,
             installed_driver,
             report: None,
             probing: None,
             ready: None,
             failed: false,
             fans: SharedFans::default(),
+            look_ended: nobody_to_tell(),
         }
     }
 
@@ -457,7 +483,7 @@ impl WorkerHardware {
             Some(None) => {
                 self.fail("(sensor worker): expected a report | received: the worker ended")
             }
-            None if since.elapsed() > PROBE_TIMEOUT => {
+            None if since.elapsed() >= self.probe_timeout => {
                 self.fail("(sensor worker): expected a report in time | received: nothing");
             }
             None => {
@@ -479,7 +505,8 @@ impl WorkerHardware {
     fn probe_without_waiting(&mut self) -> bool {
         match self.spawner.spawn() {
             Ok(link) => {
-                self.probing = Some((Worker::start(link, self.fans.clone()), Instant::now()));
+                let worker = Worker::start(link, self.fans.clone(), self.look_ended.clone());
+                self.probing = Some((worker, Instant::now()));
                 true
             }
             Err(error) => {
@@ -499,7 +526,8 @@ impl WorkerHardware {
             .spawner
             .spawn()
             .map_err(|error| format!("The sensor worker could not be started: {error}"))?;
-        let mut worker = Worker::start(link, self.fans.clone());
+        // Waited for right here: nobody needs telling.
+        let mut worker = Worker::start(link, self.fans.clone(), nobody_to_tell());
         let probed = worker.probed()?;
         Ok((worker, probed))
     }
@@ -553,6 +581,17 @@ impl Hardware for WorkerHardware {
             return true;
         }
         self.ready.is_none() && !self.failed && self.probe_without_waiting()
+    }
+
+    fn notify_when_look_ends(&mut self, notify: LookEnded) {
+        self.look_ended = notify;
+    }
+
+    /// A worker that never reports is given up on at the probe timeout; no
+    /// call tells of that, so the loop is woken for it.
+    fn look_deadline(&self, now: Instant) -> Option<Duration> {
+        let (_, since) = self.probing.as_ref()?;
+        Some((*since + self.probe_timeout).saturating_duration_since(now))
     }
 
     fn release(&mut self) {
@@ -729,6 +768,10 @@ mod tests {
         OnlyFirstStopsAnswering,
         /// Cannot be started.
         FailsToStart,
+        /// Starts and ends without a report.
+        EndsAtOnce,
+        /// Starts and never reports or ends.
+        NeverReports,
     }
 
     /// Starts fake workers over in-memory pipes.
@@ -758,9 +801,19 @@ mod tests {
             let works = match self.behaviour {
                 Behaviour::Works => true,
                 Behaviour::OnlyFirstStopsAnswering => earlier > 0,
-                Behaviour::StopsAnswering | Behaviour::FailsToStart => false,
+                Behaviour::StopsAnswering
+                | Behaviour::FailsToStart
+                | Behaviour::EndsAtOnce
+                | Behaviour::NeverReports => false,
             };
-            if works {
+            if self.behaviour == Behaviour::EndsAtOnce {
+                // Both far ends close: the reader finds the end of the stream.
+                drop((request_reader, frame_writer));
+            } else if self.behaviour == Behaviour::NeverReports {
+                let mut held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                held.push(Box::new(request_reader));
+                held.push(Box::new(frame_writer));
+            } else if works {
                 std::thread::spawn(move || fake_worker(request_reader, frame_writer));
             } else {
                 write_frame(&mut frame_writer, &WorkerFrame::Probed(Box::new(fake_report())))
@@ -878,6 +931,80 @@ mod tests {
         assert_eq!(started.load(Ordering::Relaxed), 2);
     }
 
+    /// Has `hardware` call a channel when a look ends, as the service does
+    /// with its event queue.
+    fn calls_when_a_look_ends(hardware: &mut WorkerHardware) -> mpsc::Receiver<()> {
+        let (told, calls) = mpsc::channel();
+        let told = Mutex::new(told);
+        hardware.notify_when_look_ends(Arc::new(move || {
+            let _ = told.lock().unwrap_or_else(PoisonError::into_inner).send(());
+        }));
+        calls
+    }
+
+    #[test]
+    fn a_worker_that_reports_calls_the_notifier_once_and_the_look_is_then_over() {
+        let (mut hardware, _started) = hardware(Behaviour::Works);
+        let calls = calls_when_a_look_ends(&mut hardware);
+        assert!(hardware.report_pending(), "the worker has yet to report");
+        calls.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|error| {
+            panic!("(look ended by a report): expected a call within 5 s | received: {error}")
+        });
+        assert!(!hardware.report_pending(), "(look after the call): expected it over");
+        assert_eq!(hardware.system_info().summary.computer, "FAKE-PC");
+
+        // The worker goes on to answer samples; those are not looks.
+        let mut providers = hardware.providers();
+        let mut values = Vec::new();
+        providers[0].sample(&mut values);
+        assert_eq!(
+            calls.try_recv().ok(),
+            None,
+            "(call after the report): expected none while the worker samples"
+        );
+    }
+
+    #[test]
+    fn a_worker_that_ends_without_a_report_calls_the_notifier_and_the_look_fails() {
+        let (mut hardware, _started) = hardware(Behaviour::EndsAtOnce);
+        let calls = calls_when_a_look_ends(&mut hardware);
+        assert!(hardware.report_pending(), "the worker has yet to be found gone");
+        calls.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|error| {
+            panic!(
+                "(look ended by the worker's end): expected a call within 5 s | received: {error}"
+            )
+        });
+        assert!(!hardware.report_pending(), "(look after the call): expected it over");
+        assert_eq!(hardware.driver().state, DriverState::Missing);
+    }
+
+    #[test]
+    fn a_worker_that_never_reports_is_given_up_on_at_the_probe_timeout() {
+        let (mut hardware, _started) = hardware(Behaviour::NeverReports);
+        hardware.probe_timeout = Duration::from_millis(100);
+        let calls = calls_when_a_look_ends(&mut hardware);
+        assert_eq!(hardware.look_deadline(Instant::now()), None, "(deadline with no look)");
+        assert!(hardware.report_pending());
+        let deadline = hardware
+            .look_deadline(Instant::now())
+            .unwrap_or_else(|| panic!("(deadline of a look under way): expected one"));
+        assert!(
+            deadline <= Duration::from_millis(100),
+            "(deadline of a look under way): expected at most 100 ms | received: {deadline:?}"
+        );
+        assert_eq!(
+            calls.try_recv().ok(),
+            None,
+            "(call from a worker that is silent): expected none"
+        );
+
+        // The loop sleeps until the deadline and asks again then.
+        std::thread::sleep(deadline + Duration::from_millis(20));
+        assert_eq!(hardware.look_deadline(Instant::now()), Some(Duration::ZERO));
+        assert!(!hardware.report_pending(), "(look past its deadline): expected given up on");
+        assert_eq!(hardware.look_deadline(Instant::now()), None, "(deadline once given up)");
+    }
+
     #[test]
     fn a_look_that_cannot_start_is_not_pending_and_gives_no_providers() {
         let (mut hardware, _started) = hardware(Behaviour::FailsToStart);
@@ -973,7 +1100,7 @@ mod tests {
             frames: Box::new(frame_reader),
             process: None,
         };
-        let mut worker = Worker::start(link, SharedFans::default());
+        let mut worker = Worker::start(link, SharedFans::default(), nobody_to_tell());
         worker.probed().unwrap();
         drop(worker);
         // The fake returns when its input ends; a join that never returns

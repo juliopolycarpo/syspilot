@@ -128,7 +128,11 @@ pub struct Host<S> {
     /// Requests that need a look at the machine that is still under way.
     /// They are answered when it ends; the loop does not wait for it.
     waiting: Vec<Parked>,
-    /// Whether the hardware said "later" to something since the last check.
+    /// Whether the hardware or the tuning said "later" to something since
+    /// the last check. Nothing polls for the end: the hardware's notifier
+    /// queues [`Event::LookEnded`], the tuner's job ends with
+    /// [`Event::TuningFinished`], and a worker that never reports is
+    /// asked about at [`Hardware::look_deadline`].
     look_pending: bool,
     started: Instant,
     /// The curves the hardware was last told to follow; `None` until the
@@ -155,9 +159,6 @@ struct Parked {
     reply: Reply,
 }
 
-/// How often a look at the machine that is under way is checked on.
-const LOOK_POLL: Duration = Duration::from_millis(25);
-
 fn unix_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
@@ -177,6 +178,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         let tuner = parts.tuner.take().unwrap_or_else(|| Box::new(NoTuner(queue.clone())));
         let mark = parts.tuning_mark.take().unwrap_or_else(|| Box::new(NoMark));
         let tuning = Tuning::new(tuner, mark, core.profile().tuning.clone(), Instant::now());
+        let for_hardware = queue.clone();
+        parts.hardware.notify_when_look_ends(Arc::new(move || for_hardware.push(Event::LookEnded)));
         Ok(Self {
             updates,
             tuning,
@@ -272,6 +275,15 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             Event::PowerSourceChanged => self.power_trigger(PowerTrigger::SourceChanged),
             Event::TuningFinished(outcome) => {
                 self.tuning_step(|tuning| tuning.finished(outcome, Instant::now()));
+                // The end of the first look is what a parked status waits for.
+                if self.look_pending {
+                    self.resume_after_look();
+                }
+            }
+            Event::LookEnded => {
+                if self.look_pending {
+                    self.resume_after_look();
+                }
             }
             Event::RegionFinished(outcome) => {
                 let effects =
@@ -337,7 +349,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     }
 
     /// Takes up what was put off for a look at the machine. Whatever still
-    /// has to wait says so again and is checked at the next poll.
+    /// has to wait says so again and is taken up when the look it waits for
+    /// ends, which queues an event of its own.
     fn resume_after_look(&mut self) {
         self.look_pending = false;
         for parked in std::mem::take(&mut self.waiting) {
@@ -684,7 +697,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
 
     /// Does whatever has become due: retries, resumed watches, a sample.
     fn run_due(&mut self, now: Instant) {
-        if self.look_pending {
+        // A look that has gone on too long: its end is the worker's silence.
+        if self.look_pending && self.parts.hardware.look_deadline(now) == Some(Duration::ZERO) {
             self.resume_after_look();
         }
         if self.core.enforcer().time_until_deadline() == Some(Duration::ZERO) {
@@ -746,7 +760,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             self.core.enforcer().time_until_deadline(),
             self.watches.next_resume().map(until),
             self.next_sample.map(until),
-            self.look_pending.then_some(LOOK_POLL),
+            self.look_pending.then(|| self.parts.hardware.look_deadline(now)).flatten(),
             self.updates.next_wake(now),
             self.tuning.next_wake(now),
             self.core.region_next_wake(now),
@@ -1146,6 +1160,41 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert_eq!(answers.try_iter().count(), 3, "every parked request was answered");
         let status = client.status().unwrap();
         assert!(status.sampling, "the subscriber's sampling started once the look ended");
+    }
+
+    /// The regression behind the poll this replaced: a parked request used
+    /// to be asked again every 25 ms. A look that ends without calling the
+    /// notifier must now leave it parked, with no timer wake in between, and
+    /// the call must be what answers it.
+    #[test]
+    fn a_parked_request_is_answered_by_the_end_of_the_look_not_by_a_timer() {
+        let host = RunningHost::start();
+        host.hardware.set_looking(true);
+        let mut client = host.client();
+        let asking = std::thread::spawn(move || client.request(&Request::SystemInfo));
+        let parked = settled(|| host.hardware.questions_asked(), |asked| *asked >= 1);
+        assert_eq!(parked, 1, "(questions before the look ended): expected one, from the request");
+
+        // The look ends and nobody says so. A loop that polled would ask
+        // again within a few timer periods and answer.
+        host.hardware.end_look_silently();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            host.hardware.questions_asked(),
+            parked,
+            "(questions while the look was over but not announced): expected none | received: a timer woke the loop"
+        );
+        assert!(
+            !asking.is_finished(),
+            "(request parked for a look): expected it waiting for the call | received: answered"
+        );
+
+        host.hardware.set_looking(false);
+        let response = asking.join().unwrap().unwrap();
+        assert!(
+            matches!(response, Response::SystemInfo(_)),
+            "(answer after the call): expected SystemInfo | received: {response:?}"
+        );
     }
 
     #[test]

@@ -64,6 +64,9 @@ pub enum Event {
     TuningFinished(crate::tuning::Outcome),
     /// A time and language job ended.
     RegionFinished(crate::region::RegionOutcome),
+    /// A look at the machine that the hardware had put off has ended: the
+    /// requests parked for it can be asked again.
+    LookEnded,
 }
 
 /// A multi-producer queue with a Win32 event that is signalled while the

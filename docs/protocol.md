@@ -29,6 +29,9 @@ catalog category and `Tweak.section`; version 7 added `Profile.region`,
 `ServiceStatus.region`, the `region` catalog category and the `ChangeRegion`
 and `ApplyRegion` requests.
 
+The service closes a connection whose `Hello` has not arrived complete within
+5 seconds (decision 30). A client sends it as soon as it connects.
+
 `elevated` tells the client how the service sees it. It is computed once per
 connection from the client's token and does not change afterwards.
 
