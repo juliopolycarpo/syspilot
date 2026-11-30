@@ -23,6 +23,7 @@
 //! - [`ReplayPchThermal`]: scripted raw readings of the chipset temperature.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use syspilot_pawnio::Error as DriverError;
@@ -161,6 +162,18 @@ impl<M: Msr> Msr for RecordingMsr<M> {
         let value = self.inner.read(cpu, register)?;
         record(&self.fixture, msr_key(cpu, register), value);
         Ok(value)
+    }
+
+    fn read_many(&mut self, requests: &[(LogicalCpu, u32)], out: &mut Vec<Result<u64, BusError>>) {
+        // Forward the whole batch so a wrapped `PawnMsr` still pins once per
+        // run, then record what came back.
+        let first = out.len();
+        self.inner.read_many(requests, out);
+        for (&(cpu, register), result) in requests.iter().zip(&out[first..]) {
+            if let Ok(value) = result {
+                record(&self.fixture, msr_key(cpu, register), *value);
+            }
+        }
     }
 }
 
@@ -338,6 +351,7 @@ pub struct ReplaySuperIo {
     hwm_bank: u8,
     bank_select_armed: bool,
     writes: Arc<Mutex<Vec<SuperIoWrite>>>,
+    hwm_accesses: Arc<AtomicUsize>,
 }
 
 impl ReplaySuperIo {
@@ -353,6 +367,7 @@ impl ReplaySuperIo {
             hwm_bank: 0,
             bank_select_armed: false,
             writes: Arc::default(),
+            hwm_accesses: Arc::default(),
         }
     }
 
@@ -360,6 +375,15 @@ impl ReplaySuperIo {
     /// into a provider.
     pub fn write_log(&self) -> Arc<Mutex<Vec<SuperIoWrite>>> {
         self.writes.clone()
+    }
+
+    /// Handle to the number of hardware-monitor port accesses so far: every
+    /// [`SuperIo::hwm_set_index`], [`SuperIo::hwm_write_bank`],
+    /// [`SuperIo::hwm_read_index`] and [`SuperIo::hwm_read_data`] call, which
+    /// is one driver call each on the real bus. Stays valid after the replay
+    /// moves into a provider, so a test can pin what a sample costs.
+    pub fn hwm_access_count(&self) -> Arc<AtomicUsize> {
+        self.hwm_accesses.clone()
     }
 
     fn log(&self, write: SuperIoWrite) {
@@ -507,6 +531,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
+        self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
         self.bank_select_armed = false;
         self.slot("hwm_set_index")?;
         self.require_discovered_ranges(base.wrapping_add(5))?;
@@ -517,6 +542,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
+        self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
         let armed = std::mem::take(&mut self.bank_select_armed);
         self.slot("hwm_write_bank")?;
         self.require_discovered_ranges(base.wrapping_add(6))?;
@@ -540,6 +566,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
+        self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
         self.bank_select_armed = false;
         self.slot("hwm_read_index")?;
         self.require_discovered_ranges(base.wrapping_add(5))?;
@@ -547,6 +574,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
+        self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
         self.bank_select_armed = false;
         let slot = self.slot("hwm_read_data")?;
         self.require_discovered_ranges(base.wrapping_add(6))?;
@@ -985,6 +1013,34 @@ mod tests {
         let mut replay = ReplayMsr::from_fixture(&recorded);
         assert_eq!(replay.read(CPU1, 0x1A2), Ok(0x0064_0000));
         assert!(replay.read(CPU0, 0x10).is_err());
+    }
+
+    #[test]
+    fn a_recorded_batch_stores_each_value_it_read_and_nothing_it_did_not() {
+        let mut source = ReplayMsr::new();
+        source.set(CPU0, 0x1B1, 5).set(CPU1, 0x19C, 6);
+        let fixture: SharedFixture = Arc::default();
+        let mut recorder = RecordingMsr::new(source, fixture.clone());
+        let mut out = vec![Ok(99)];
+        recorder.read_many(&[(CPU0, 0x1B1), (CPU0, 0x10), (CPU1, 0x19C)], &mut out);
+        assert_eq!(out.len(), 4, "(batch results): expected the old entry and three more");
+        assert_eq!(out[0], Ok(99));
+        assert_eq!(out[1], Ok(5));
+        assert!(
+            out[2].is_err(),
+            "(result 2): expected the unrecorded register to fail | received: {:?}",
+            out[2]
+        );
+        assert_eq!(out[3], Ok(6));
+        let recorded = fixture.lock().unwrap().clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "(recorded entries): expected only the two reads that worked"
+        );
+        let mut replay = ReplayMsr::from_fixture(&recorded);
+        assert_eq!(replay.read(CPU0, 0x1B1), Ok(5));
+        assert_eq!(replay.read(CPU1, 0x19C), Ok(6));
     }
 
     // -- SMN ---------------------------------------------------------------

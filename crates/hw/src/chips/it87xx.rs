@@ -317,6 +317,53 @@ struct Snapshot {
     duty: Vec<Option<f64>>,
 }
 
+/// Which channels a pass reads: every one the chip has while discovering,
+/// the declared ones afterwards. A channel that is not wanted costs no
+/// register read, and its entry of the [`Snapshot`] is `None`.
+#[derive(Debug, Clone)]
+struct Wanted {
+    temperatures: Vec<bool>,
+    voltages: Vec<bool>,
+    fans: Vec<bool>,
+    duty: Vec<bool>,
+}
+
+impl Wanted {
+    fn none(spec: &Spec) -> Self {
+        Self {
+            temperatures: vec![false; spec.temperatures],
+            voltages: vec![false; spec.voltages],
+            fans: vec![false; spec.fans],
+            duty: vec![false; spec.controls],
+        }
+    }
+
+    fn everything(spec: &Spec) -> Self {
+        Self {
+            temperatures: vec![true; spec.temperatures],
+            voltages: vec![true; spec.voltages],
+            fans: vec![true; spec.fans],
+            duty: vec![true; spec.controls],
+        }
+    }
+
+    fn declared(spec: &Spec, declared: &[Source]) -> Self {
+        let mut wanted = Self::none(spec);
+        for &source in declared {
+            let flag = match source {
+                Source::Temperature(index) => wanted.temperatures.get_mut(index),
+                Source::Voltage(index) => wanted.voltages.get_mut(index),
+                Source::Fan(index) => wanted.fans.get_mut(index),
+                Source::Duty(index) => wanted.duty.get_mut(index),
+            };
+            if let Some(flag) = flag {
+                *flag = true;
+            }
+        }
+        wanted
+    }
+}
+
 /// A detected ITE chip.
 #[derive(Debug)]
 pub struct It87xx {
@@ -329,6 +376,7 @@ pub struct It87xx {
     /// Fan inputs that are not enabled for 16-bit counting.
     fans_disabled: Vec<bool>,
     declared: Vec<Source>,
+    wanted: Wanted,
 }
 
 impl It87xx {
@@ -345,6 +393,7 @@ impl It87xx {
             sixteen_bit_fans,
             fans_disabled: vec![false; spec.fans],
             declared: Vec::new(),
+            wanted: Wanted::everything(&spec),
         }
     }
 
@@ -379,7 +428,11 @@ impl It87xx {
 
     fn read_voltages(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
         let mut values = Vec::with_capacity(self.spec.voltages);
-        for &register in &VOLTAGE_REGISTERS[..self.spec.voltages] {
+        for (index, &register) in VOLTAGE_REGISTERS[..self.spec.voltages].iter().enumerate() {
+            if !self.wanted.voltages[index] {
+                values.push(None);
+                continue;
+            }
             values.push(
                 self.read_register(io, register)?
                     .filter(|&raw| raw != 0 && raw != VOLTAGE_CLIPPED)
@@ -392,6 +445,10 @@ impl It87xx {
     fn read_temperatures(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
         let mut values = Vec::with_capacity(self.spec.temperatures);
         for index in 0..self.spec.temperatures {
+            if !self.wanted.temperatures[index] {
+                values.push(None);
+                continue;
+            }
             let register = TEMPERATURE_BASE + index as u8;
             // 0 and 127 and above are "no sensor"; negative values do not occur.
             values.push(
@@ -406,15 +463,18 @@ impl It87xx {
 
     fn read_fans(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
         let mut values = Vec::with_capacity(self.spec.fans);
+        // The divisor register serves fans 1 and 2 of one pass: read it once,
+        // when the first 8-bit fan needs it.
+        let mut divisors = None;
         for index in 0..self.spec.fans {
-            if self.fans_disabled[index] {
+            if self.fans_disabled[index] || !self.wanted.fans[index] {
                 values.push(None);
                 continue;
             }
             values.push(if self.sixteen_bit_fans {
                 self.read_fan_16_bit(io, index)?
             } else {
-                self.read_fan_8_bit(io, index)?
+                self.read_fan_8_bit(io, index, &mut divisors)?
             });
         }
         Ok(values)
@@ -437,14 +497,22 @@ impl It87xx {
         })
     }
 
-    fn read_fan_8_bit(&self, io: &mut dyn SuperIo, index: usize) -> Result<Option<f64>, BusError> {
+    /// `divisors` is the divisor register as this pass read it, `None` until
+    /// a read took: one that did not is tried again for the next fan.
+    fn read_fan_8_bit(
+        &self,
+        io: &mut dyn SuperIo,
+        index: usize,
+        divisors: &mut Option<u8>,
+    ) -> Result<Option<f64>, BusError> {
         let Some(count) = self.read_register(io, TACHOMETER[index])? else { return Ok(None) };
         // Fans 1 and 2 have a programmable divisor, three bits each; the
         // rest divide by 2.
         let divisor = if index < 2 {
-            let Some(divisors) = self.read_register(io, FAN_DIVISOR_REGISTER)? else {
-                return Ok(None);
-            };
+            if divisors.is_none() {
+                *divisors = self.read_register(io, FAN_DIVISOR_REGISTER)?;
+            }
+            let Some(divisors) = *divisors else { return Ok(None) };
             1u32 << ((divisors >> (3 * index)) & 0x7)
         } else {
             2
@@ -460,6 +528,10 @@ impl It87xx {
         let registers = self.chip.duty_registers();
         let mut values = Vec::with_capacity(self.spec.controls);
         for index in 0..self.spec.controls {
+            if !self.wanted.duty[index] {
+                values.push(None);
+                continue;
+            }
             let Some(control) = self.read_register(io, registers[index])? else {
                 values.push(None);
                 continue;
@@ -506,6 +578,9 @@ impl MonitorChip for It87xx {
 
     fn discover(&mut self, io: &mut dyn SuperIo) -> Result<Vec<Channel>, BusError> {
         self.read_fan_enables(io)?;
+        // Discovery reads every channel the chip has; only later passes are
+        // narrowed to what it declared.
+        self.wanted = Wanted::everything(&self.spec);
         let snapshot = self.snapshot(io)?;
         let mut declared = Vec::new();
         let mut channels = Vec::new();
@@ -549,6 +624,7 @@ impl MonitorChip for It87xx {
                 ));
             }
         }
+        self.wanted = Wanted::declared(&self.spec, &declared);
         self.declared = declared;
         Ok(channels)
     }
@@ -585,6 +661,54 @@ mod tests {
     /// A chip whose address port does not read back the index it was given,
     /// as a stuck bus would behave.
     struct StaleIndexSuperIo(ReplaySuperIo);
+
+    /// A chip whose address port reads back wrong the first time `register`
+    /// is selected, as when something else moved the port in between, and
+    /// right from then on.
+    struct StaleOnceSuperIo {
+        io: ReplaySuperIo,
+        register: u8,
+        selected: u8,
+        was_stale: bool,
+    }
+
+    impl SuperIo for StaleOnceSuperIo {
+        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
+            self.io.select_slot(slot)
+        }
+        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.io.enter_config_mode(unlock)
+        }
+        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.io.exit_config_mode(unlock)
+        }
+        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
+            self.io.select_logical_device(device)
+        }
+        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
+            self.io.config_read(register)
+        }
+        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
+            self.io.discover_io_ranges()
+        }
+        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
+            self.selected = index;
+            self.io.hwm_set_index(base, index)
+        }
+        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
+            self.io.hwm_write_bank(base, bank)
+        }
+        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
+            if self.selected == self.register && !self.was_stale {
+                self.was_stale = true;
+                return Ok(0xFF);
+            }
+            self.io.hwm_read_index(base)
+        }
+        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
+            self.io.hwm_read_data(base)
+        }
+    }
 
     impl SuperIo for StaleIndexSuperIo {
         fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
@@ -917,6 +1041,90 @@ mod tests {
                 Some(0.0),
                 Some(0.0)
             ]
+        );
+    }
+
+    /// A discovered IT8613E with one fan, two temperatures, one voltage and
+    /// four manual duty controls, its replay and what `discover` returned.
+    fn discovered_it8613e() -> (It87xx, ReplaySuperIo) {
+        let mut chip = It87xx::new(Chip::It8613E, 0, BASE);
+        let mut io = replay(&registers(&[
+            (0x29, 33),
+            (0x2B, 45),
+            (0x20, 120),
+            (0x0C, 0xFF),
+            (0x0D, 0x58),
+            (0x18, 0x02),
+            (0x63, 0xFF),
+        ]));
+        chip.discover(&mut io).unwrap();
+        (chip, io)
+    }
+
+    #[test]
+    fn a_steady_state_pass_reads_only_the_registers_of_declared_channels() {
+        let (mut chip, mut io) = discovered_it8613e();
+        let log = io.write_log();
+        log.lock().unwrap().clear();
+        let accesses = io.hwm_access_count();
+        let before = accesses.load(std::sync::atomic::Ordering::Relaxed);
+        chip.read(&mut io).unwrap();
+        let calls = accesses.load(std::sync::atomic::Ordering::Relaxed) - before;
+
+        let mut read: Vec<u8> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|write| match write {
+                SuperIoWrite::HwmIndex { index, .. } => Some(*index),
+                _ => None,
+            })
+            .collect();
+        read.sort_unstable();
+        let mut expected = vec![0x29, 0x2B, 0x20, 0x0D, 0x18];
+        let duty = Chip::It8613E.duty_registers();
+        expected.extend(&duty[..4]);
+        expected.extend(&DUTY_EXTENDED[..4]);
+        expected.sort_unstable();
+        assert_eq!(read, expected, "(registers of one steady-state pass)");
+        // Three driver calls per register: set index, read data, read index.
+        // Reading every register of the chip made 32 * 3 = 96.
+        assert_eq!(calls, 39, "(it8613e steady-state pass): expected 39 driver calls");
+    }
+
+    #[test]
+    fn the_fan_divisor_register_is_read_once_per_pass_for_both_eight_bit_fans() {
+        let chip = It87xx::new(Chip::It8705F, 2, BASE);
+        let mut io = replay(&registers(&[(0x0B, 0), (0x0D, 100), (0x0E, 100), (0x0F, 100)]));
+        let log = io.write_log();
+        log.lock().unwrap().clear();
+        chip.read_fans(&mut io).unwrap();
+        let divisor_reads = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|write| {
+                matches!(write, SuperIoWrite::HwmIndex { index, .. } if *index == FAN_DIVISOR_REGISTER)
+            })
+            .count();
+        assert_eq!(divisor_reads, 1, "(divisor register reads): expected one per pass");
+    }
+
+    #[test]
+    fn a_divisor_read_that_did_not_take_is_tried_again_for_the_next_fan() {
+        let chip = It87xx::new(Chip::It8705F, 2, BASE);
+        // Divisor bits 0b001_001: both fans divide by 2. 1350000 / (100 * 2).
+        let mut io = StaleOnceSuperIo {
+            io: replay(&registers(&[(0x0B, 0b00_1001), (0x0D, 100), (0x0E, 100), (0x0F, 100)])),
+            register: FAN_DIVISOR_REGISTER,
+            selected: 0,
+            was_stale: false,
+        };
+        let fans = chip.read_fans(&mut io).unwrap();
+        assert_eq!(
+            fans[..2],
+            [None, Some(6750.0)],
+            "(fans 1 and 2 of a pass whose first divisor read did not take)"
         );
     }
 

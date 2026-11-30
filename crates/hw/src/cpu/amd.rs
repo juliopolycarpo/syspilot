@@ -29,8 +29,9 @@ use std::sync::Arc;
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
+use super::PLAUSIBLE_TEMPERATURE;
 use super::identity::{CpuIdentity, Vendor};
-use super::rapl::{Clock, EnergyMeter};
+use super::rapl::{COUNTER_MASK, Clock, EnergyMeter, energy_unit};
 use super::topology::CpuTopology;
 use crate::backoff::Backoff;
 use crate::bus::{BusError, BusKind, BusLocks, LogicalCpu, Msr, Smn};
@@ -55,10 +56,6 @@ const CCD_TEMPERATURE_MASK: u32 = 0x7FF;
 const DEGREES_PER_COUNT: f64 = 0.125;
 /// The shifted range subtracts this many degrees.
 const RANGE_SHIFT_DEGREES: f64 = 49.0;
-/// Temperatures outside this range are not a measurement.
-const PLAUSIBLE_TEMPERATURE: std::ops::RangeInclusive<f64> = -10.0..=150.0;
-/// The energy counters are 32 bits wide; the upper bits are reserved.
-const COUNTER_MASK: u64 = 0xFFFF_FFFF;
 /// Seconds between samples.
 const PERIOD_SECS: u32 = 2;
 /// The longest pause after repeated bus errors, in skipped samples.
@@ -209,7 +206,7 @@ pub struct AmdCpuProvider {
     ccds: Vec<Ccd>,
     power: Option<EnergyMeter>,
     backoff: Backoff,
-    last_problem: Option<String>,
+    last_problem: Option<BusError>,
     summary: String,
 }
 
@@ -376,9 +373,7 @@ impl AmdCpuProvider {
 /// `MSR_RAPL_PWR_UNIT`. `None` when the register is unreadable or its energy
 /// field is zero or implausibly large.
 fn package_energy_unit(msr: &mut dyn Msr, cpu: LogicalCpu) -> Option<f64> {
-    let raw = msr.read(cpu, MSR_RAPL_POWER_UNIT).ok()?;
-    let exponent = (raw >> 8) & 0x1F;
-    (1..=24).contains(&exponent).then(|| 1.0 / (1u64 << exponent) as f64)
+    energy_unit(msr.read(cpu, MSR_RAPL_POWER_UNIT).ok()?)
 }
 
 impl Provider for AmdCpuProvider {
@@ -433,7 +428,7 @@ impl Provider for AmdCpuProvider {
                     if !error.is_contended() {
                         self.backoff.record_failure();
                     }
-                    self.last_problem = Some(error.to_string());
+                    self.last_problem = Some(error);
                     out.extend(std::iter::repeat_n(None, temperature_values));
                 }
             }
@@ -460,8 +455,8 @@ impl Provider for AmdCpuProvider {
     }
 
     /// Why the most recent temperature read had no values, if it had none.
-    fn last_problem(&self) -> Option<&str> {
-        self.last_problem.as_deref()
+    fn last_problem(&self) -> Option<String> {
+        self.last_problem.as_ref().map(ToString::to_string)
     }
 }
 

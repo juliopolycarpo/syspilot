@@ -216,6 +216,13 @@ pub enum AdlError {
         /// What it returned.
         code: i32,
     },
+    /// The capabilities report no performance state. The levels structure of
+    /// the SDK holds at least one, so a buffer for none is smaller than the
+    /// library may write.
+    NoLevels {
+        /// The state count the capabilities gave.
+        count: i32,
+    },
 }
 
 impl fmt::Display for AdlError {
@@ -230,6 +237,11 @@ impl fmt::Display for AdlError {
             Self::Call { function, code } => {
                 write!(f, "({function}): expected ADL_OK (0) | received: {code}")
             }
+            Self::NoLevels { count } => write!(
+                f,
+                "(ADL2_OverdriveN_CapabilitiesX2_Get): expected at least one performance state | \
+                 received: {count}"
+            ),
         }
     }
 }
@@ -377,7 +389,13 @@ fn usable(range: OdnRange, divisor: i32) -> Option<(i32, i32, i32)> {
 impl CardState {
     fn read(adl: &mut dyn AdlApi, adapter: i32) -> Result<Self, AdlError> {
         let capabilities = adl.capabilities(adapter)?;
-        let count = usize::try_from(capabilities.maximum_levels).unwrap_or(0);
+        // The library fills at least one state whatever the buffer holds, so
+        // a count of zero (or a negative one) is a failed read, not an empty
+        // card.
+        let count = match usize::try_from(capabilities.maximum_levels) {
+            Ok(count) if count > 0 => count,
+            _ => return Err(AdlError::NoLevels { count: capabilities.maximum_levels }),
+        };
         Ok(Self {
             capabilities,
             core: adl.system_clocks(adapter, mode::CURRENT, count)?,
@@ -1193,6 +1211,30 @@ mod tests {
         let expected = "(ADL2_Adapter_AdapterInfo_Get): expected ADL_OK (0) | received: -1";
         assert_eq!(radeon.devices(), Err(expected.to_owned()), "(devices)");
         assert_eq!(radeon.apply(CARD, &BTreeMap::new()), Err(expected.to_owned()), "(apply)");
+    }
+
+    #[test]
+    fn a_card_that_reports_no_performance_state_is_unreadable_not_empty() {
+        for maximum_levels in [0, -1] {
+            let mut adl = FakeAdl::rx550();
+            adl.capabilities.maximum_levels = maximum_levels;
+            let card = only_card(&mut Radeon::new(adl));
+            assert_eq!(
+                card.problem,
+                Some(
+                    "(ADL2_OverdriveN_CapabilitiesX2_Get): expected at least one performance \
+                     state | received: "
+                        .to_owned()
+                        + &maximum_levels.to_string()
+                ),
+                "(problem of a card with {maximum_levels} levels)"
+            );
+            assert!(
+                card.controls.is_empty(),
+                "(controls with {maximum_levels} levels): expected none | received: {:?}",
+                card.controls
+            );
+        }
     }
 
     #[test]

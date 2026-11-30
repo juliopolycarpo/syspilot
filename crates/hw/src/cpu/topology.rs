@@ -8,13 +8,14 @@
 use std::fmt;
 use std::mem::{offset_of, size_of};
 
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows_sys::Win32::System::SystemInformation::{
-    GROUP_AFFINITY, GetLogicalProcessorInformationEx, PROCESSOR_RELATIONSHIP, RelationAll,
-    RelationProcessorCore, RelationProcessorPackage, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    GROUP_AFFINITY, PROCESSOR_RELATIONSHIP, RelationProcessorCore, RelationProcessorPackage,
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 
 use crate::bus::LogicalCpu;
+use crate::os::bytes::{read_i32, read_u16, read_u32, read_u64};
+use crate::os::processor_records::read_processor_records;
 
 /// One physical processor package (socket) and the first thread of each of
 /// its cores.
@@ -70,34 +71,8 @@ impl std::error::Error for TopologyError {}
 impl CpuTopology {
     /// Asks the OS.
     pub fn read() -> Result<Self, TopologyError> {
-        let mut bytes = 0u32;
-        // SAFETY: a null buffer with a zero length is the documented way to
-        // ask for the required size.
-        unsafe { GetLogicalProcessorInformationEx(RelationAll, std::ptr::null_mut(), &mut bytes) };
-        // SAFETY: reads the calling thread's last error.
-        let win32 = unsafe { GetLastError() };
-        if win32 != ERROR_INSUFFICIENT_BUFFER || bytes == 0 {
-            return Err(TopologyError::Os { win32 });
-        }
-        // `u64` elements give the 8-byte alignment the records need.
-        let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
-        // SAFETY: `buffer` holds at least `bytes` bytes and is suitably
-        // aligned for `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX`.
-        let ok = unsafe {
-            GetLogicalProcessorInformationEx(
-                RelationAll,
-                buffer.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
-                &mut bytes,
-            )
-        };
-        if ok == 0 {
-            // SAFETY: reads the calling thread's last error.
-            return Err(TopologyError::Os { win32: unsafe { GetLastError() } });
-        }
-        // SAFETY: the OS wrote `bytes` bytes into the buffer, which is large enough.
-        let raw =
-            unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), bytes as usize) };
-        Self::parse(raw)
+        let records = read_processor_records().map_err(|win32| TopologyError::Os { win32 })?;
+        Self::parse(&records)
     }
 
     /// Decodes the records `GetLogicalProcessorInformationEx(RelationAll)`
@@ -184,26 +159,6 @@ fn group_masks(record: &[u8]) -> Option<Vec<GroupMask>> {
             })
         })
         .collect()
-}
-
-fn read_array<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
-    bytes.get(at..at + N)?.try_into().ok()
-}
-
-fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
-    read_array(bytes, at).map(u16::from_le_bytes)
-}
-
-fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
-    read_array(bytes, at).map(u32::from_le_bytes)
-}
-
-fn read_i32(bytes: &[u8], at: usize) -> Option<i32> {
-    read_array(bytes, at).map(i32::from_le_bytes)
-}
-
-fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
-    read_array(bytes, at).map(u64::from_le_bytes)
 }
 
 #[cfg(test)]

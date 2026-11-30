@@ -436,6 +436,11 @@ fn ioctl(handle: &OwnedHandle, code: u32, input: &[u8], output: &mut [u8]) -> Op
 struct PhysicalDrive {
     handle: OwnedHandle,
     is_nvme: bool,
+    /// The source the last health read got a temperature from; `None` until
+    /// one has, and again after a read where none did.
+    answered: Option<TemperatureSource>,
+    /// Health reads since the sources were last asked in their order.
+    reads_since_walk: u32,
 }
 
 impl PhysicalDrive {
@@ -491,20 +496,88 @@ trait TemperatureSources {
     fn statistics_temperature(&self) -> Option<f64>;
 }
 
-/// Temperature and wear of a drive from the first source that answers.
+/// Where a drive's temperature can come from, in the order
+/// [`read_health`] tries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemperatureSource {
+    /// The NVMe health log (NVMe only).
+    NvmeHealth,
+    /// `StorageDeviceTemperatureProperty`.
+    Property,
+    /// SMART attribute 194 (SATA only).
+    Smart,
+    /// ACS-3 Device Statistics (SATA only).
+    Statistics,
+}
+
+impl TemperatureSource {
+    const IN_ORDER: [Self; 4] = [Self::NvmeHealth, Self::Property, Self::Smart, Self::Statistics];
+
+    /// Whether a drive of this kind is ever asked this source.
+    fn applies_to(self, is_nvme: bool) -> bool {
+        match self {
+            Self::NvmeHealth => is_nvme,
+            Self::Property => true,
+            Self::Smart | Self::Statistics => !is_nvme,
+        }
+    }
+}
+
+/// Temperature and wear of a drive from the first source that answers, and
+/// which source that was.
 ///
 /// Every source is one more command sent to the drive, so the order is the
 /// cost and the trust: the NVMe log, then the generic property, then (SATA
 /// only) SMART attribute 194, which is what Windows reports, and last the
 /// Device Statistics value, which on some drives measures another sensor.
-fn read_health(is_nvme: bool, sources: &dyn TemperatureSources) -> Health {
+///
+/// `preferred` is the source that answered the last time. It is asked first,
+/// so a SATA drive whose driver rejects the property query on every read is
+/// not sent that query again; only when it fails does the walk start over
+/// from the top, skipping it. An NVMe drive's log is read anyway, so its
+/// temperature always comes first. [`remembered_source`] decides how long a
+/// source is preferred.
+fn read_health(
+    is_nvme: bool,
+    sources: &dyn TemperatureSources,
+    preferred: Option<TemperatureSource>,
+) -> (Health, Option<TemperatureSource>) {
     let nvme = if is_nvme { sources.nvme_health() } else { None };
-    let temperature = nvme
-        .and_then(|health| health.temperature)
-        .or_else(|| sources.property_temperature())
-        .or_else(|| if is_nvme { None } else { sources.smart_temperature() })
-        .or_else(|| if is_nvme { None } else { sources.statistics_temperature() });
-    Health { temperature, life_remaining: nvme.map(|health| health.life_remaining) }
+    let ask = |source| match source {
+        TemperatureSource::NvmeHealth => nvme.and_then(|health| health.temperature),
+        TemperatureSource::Property => sources.property_temperature(),
+        TemperatureSource::Smart => sources.smart_temperature(),
+        TemperatureSource::Statistics => sources.statistics_temperature(),
+    };
+    let log = is_nvme.then_some(TemperatureSource::NvmeHealth);
+    let first = preferred.filter(|&source| source.applies_to(is_nvme) && Some(source) != log);
+    let mut order =
+        log.into_iter().chain(first).chain(TemperatureSource::IN_ORDER.into_iter().filter(
+            |&source| Some(source) != log && Some(source) != first && source.applies_to(is_nvme),
+        ));
+    let (temperature, answered) = order
+        .find_map(|source| ask(source).map(|degrees| (Some(degrees), Some(source))))
+        .unwrap_or((None, None));
+    (Health { temperature, life_remaining: nvme.map(|health| health.life_remaining) }, answered)
+}
+
+/// Health reads a drive stays on the source that answered before the
+/// sources are asked in their order again.
+const READS_PER_WALK: u32 = 30;
+
+/// The source to ask first on a read that follows `reads_since_walk` reads
+/// since the last walk in order: the one that `answered`, or none when a
+/// walk is due.
+///
+/// A source can fail once (a busy drive, another tool's command in the way)
+/// and the walk then lands on a later one, which on some drives measures
+/// another sensor. Without a walk now and then the drive would report that
+/// sensor for as long as it answers.
+fn remembered_source(
+    answered: Option<TemperatureSource>,
+    reads_since_walk: u32,
+) -> Option<TemperatureSource> {
+    answered.filter(|_| reads_since_walk < READS_PER_WALK)
 }
 
 impl DriveBackend for PhysicalDrive {
@@ -519,7 +592,11 @@ impl DriveBackend for PhysicalDrive {
     }
 
     fn health(&mut self) -> Health {
-        read_health(self.is_nvme, self)
+        let preferred = remembered_source(self.answered, self.reads_since_walk);
+        self.reads_since_walk = if preferred.is_some() { self.reads_since_walk + 1 } else { 1 };
+        let (health, answered) = read_health(self.is_nvme, self, preferred);
+        self.answered = answered;
+        health
     }
 }
 
@@ -545,7 +622,10 @@ impl DriveOpener for WindowsDrives {
         let handle = OwnedHandle::new(handle).ok()?;
         let identity = read_identity(&handle, index);
         let is_nvme = identity.bus == "NVMe";
-        Some((identity, Box::new(PhysicalDrive { handle, is_nvme })))
+        Some((
+            identity,
+            Box::new(PhysicalDrive { handle, is_nvme, answered: None, reads_since_walk: 0 }),
+        ))
     }
 }
 
@@ -703,6 +783,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1029,7 +1110,7 @@ mod tests {
     fn a_sata_drive_reports_smart_attribute_194_not_the_device_statistics_value() {
         let xraydisk =
             FakeSources { smart: Some(41.0), statistics: Some(46.0), ..FakeSources::default() };
-        assert_eq!(read_health(false, &xraydisk), health(Some(41.0), None));
+        assert_eq!(first_health(false, &xraydisk), health(Some(41.0), None));
     }
 
     /// The CT500BX500SSD1 has no Device Statistics log (the read fails), so it
@@ -1037,19 +1118,19 @@ mod tests {
     #[test]
     fn a_sata_drive_without_device_statistics_still_has_a_temperature() {
         let bx500 = FakeSources { smart: Some(38.0), ..FakeSources::default() };
-        assert_eq!(read_health(false, &bx500), health(Some(38.0), None));
+        assert_eq!(first_health(false, &bx500), health(Some(38.0), None));
     }
 
     #[test]
     fn device_statistics_are_the_last_resort_for_a_sata_drive_without_attribute_194() {
         let no_attribute = FakeSources { statistics: Some(46.0), ..FakeSources::default() };
-        assert_eq!(read_health(false, &no_attribute), health(Some(46.0), None));
+        assert_eq!(first_health(false, &no_attribute), health(Some(46.0), None));
     }
 
     #[test]
     fn the_generic_property_comes_before_smart() {
         let both = FakeSources { property: Some(40.0), smart: Some(41.0), ..Default::default() };
-        assert_eq!(read_health(false, &both), health(Some(40.0), None));
+        assert_eq!(first_health(false, &both), health(Some(40.0), None));
     }
 
     #[test]
@@ -1072,9 +1153,186 @@ mod tests {
             }
         }
         let log = NvmeHealth { temperature: None, life_remaining: 88.0 };
-        assert_eq!(read_health(true, &NvmeOnly(log)), health(None, Some(88.0)));
+        assert_eq!(first_health(true, &NvmeOnly(log)), health(None, Some(88.0)));
         let log = NvmeHealth { temperature: Some(40.0), life_remaining: 88.0 };
-        assert_eq!(read_health(true, &NvmeOnly(log)), health(Some(40.0), Some(88.0)));
+        assert_eq!(first_health(true, &NvmeOnly(log)), health(Some(40.0), Some(88.0)));
+    }
+
+    /// A drive that counts the commands sent to it, one counter per source.
+    #[derive(Default)]
+    struct CountingSources {
+        answers: FakeSources,
+        property_calls: Cell<u32>,
+        smart_calls: Cell<u32>,
+        statistics_calls: Cell<u32>,
+        nvme_calls: Cell<u32>,
+    }
+
+    impl CountingSources {
+        fn new(answers: FakeSources) -> Self {
+            Self { answers, ..Self::default() }
+        }
+
+        /// The commands sent so far: (NVMe log, property, SMART, statistics).
+        fn commands(&self) -> (u32, u32, u32, u32) {
+            (
+                self.nvme_calls.get(),
+                self.property_calls.get(),
+                self.smart_calls.get(),
+                self.statistics_calls.get(),
+            )
+        }
+    }
+
+    impl TemperatureSources for CountingSources {
+        fn nvme_health(&self) -> Option<NvmeHealth> {
+            self.nvme_calls.set(self.nvme_calls.get() + 1);
+            self.answers.nvme_health()
+        }
+        fn property_temperature(&self) -> Option<f64> {
+            self.property_calls.set(self.property_calls.get() + 1);
+            self.answers.property_temperature()
+        }
+        fn smart_temperature(&self) -> Option<f64> {
+            self.smart_calls.set(self.smart_calls.get() + 1);
+            self.answers.smart_temperature()
+        }
+        fn statistics_temperature(&self) -> Option<f64> {
+            self.statistics_calls.set(self.statistics_calls.get() + 1);
+            self.answers.statistics_temperature()
+        }
+    }
+
+    #[test]
+    fn a_sata_drive_is_not_sent_the_property_query_again_once_smart_answered() {
+        // An AHCI drive: the property query always fails, SMART answers.
+        let drive = CountingSources::new(FakeSources {
+            smart: Some(41.0),
+            statistics: Some(46.0),
+            ..FakeSources::default()
+        });
+        let (health_now, answered) = read_health(false, &drive, None);
+        assert_eq!(
+            (health_now, answered),
+            (health(Some(41.0), None), Some(TemperatureSource::Smart))
+        );
+        assert_eq!(drive.commands(), (0, 1, 1, 0), "(commands of the probe read)");
+
+        let (health_now, answered) = read_health(false, &drive, answered);
+        assert_eq!(
+            (health_now, answered),
+            (health(Some(41.0), None), Some(TemperatureSource::Smart))
+        );
+        assert_eq!(
+            drive.commands(),
+            (0, 1, 2, 0),
+            "(commands after the second read): expected only SMART to be sent again"
+        );
+    }
+
+    #[test]
+    fn a_drive_that_only_has_device_statistics_is_asked_for_them_first() {
+        let drive =
+            CountingSources::new(FakeSources { statistics: Some(46.0), ..FakeSources::default() });
+        read_health(false, &drive, Some(TemperatureSource::Statistics));
+        assert_eq!(drive.commands(), (0, 0, 0, 1), "(commands): expected one, the statistics log");
+    }
+
+    #[test]
+    fn when_the_remembered_source_fails_the_walk_starts_over_without_asking_it_twice() {
+        // SMART answered at the probe and stopped answering; statistics work.
+        let drive =
+            CountingSources::new(FakeSources { statistics: Some(46.0), ..FakeSources::default() });
+        let (health_now, answered) = read_health(false, &drive, Some(TemperatureSource::Smart));
+        assert_eq!(
+            (health_now, answered),
+            (health(Some(46.0), None), Some(TemperatureSource::Statistics))
+        );
+        assert_eq!(drive.commands(), (0, 1, 1, 1), "(commands): expected each source once");
+    }
+
+    #[test]
+    fn a_drive_nobody_answers_for_is_walked_in_full_and_remembers_nothing() {
+        let drive = CountingSources::new(FakeSources::default());
+        let (health_now, answered) = read_health(false, &drive, Some(TemperatureSource::Smart));
+        assert_eq!((health_now, answered), (health(None, None), None));
+        assert_eq!(drive.commands(), (0, 1, 1, 1));
+    }
+
+    #[test]
+    fn an_nvme_drive_reads_its_log_once_whichever_source_it_remembers() {
+        let log = NvmeHealth { temperature: Some(40.0), life_remaining: 88.0 };
+        for remembered in [None, Some(TemperatureSource::NvmeHealth)] {
+            let drive =
+                CountingSources::new(FakeSources { nvme: Some(log), ..FakeSources::default() });
+            let (health_now, answered) = read_health(true, &drive, remembered);
+            assert_eq!(
+                (health_now, answered),
+                (health(Some(40.0), Some(88.0)), Some(TemperatureSource::NvmeHealth))
+            );
+            assert_eq!(drive.commands(), (1, 0, 0, 0), "(commands for {remembered:?})");
+        }
+    }
+
+    #[test]
+    fn an_nvme_log_that_answers_again_is_used_over_the_remembered_property() {
+        let log = NvmeHealth { temperature: Some(40.0), life_remaining: 88.0 };
+        let drive = CountingSources::new(FakeSources {
+            nvme: Some(log),
+            property: Some(45.0),
+            ..FakeSources::default()
+        });
+        let (health_now, answered) = read_health(true, &drive, Some(TemperatureSource::Property));
+        assert_eq!(
+            (health_now, answered),
+            (health(Some(40.0), Some(88.0)), Some(TemperatureSource::NvmeHealth))
+        );
+        assert_eq!(drive.commands(), (1, 0, 0, 0), "(commands): expected the log alone");
+    }
+
+    #[test]
+    fn a_source_is_remembered_for_30_reads_and_then_the_walk_is_in_order_again() {
+        let smart = Some(TemperatureSource::Smart);
+        let preferred: Vec<_> =
+            [0, 1, 29, 30, 31].map(|reads| remembered_source(smart, reads)).to_vec();
+        assert_eq!(preferred, [smart, smart, smart, None, None], "(after 0, 1, 29, 30, 31 reads)");
+        assert_eq!(remembered_source(None, 0), None, "(nothing answered yet)");
+    }
+
+    #[test]
+    fn a_walk_in_order_goes_back_to_smart_after_statistics_stood_in_for_it() {
+        // SMART failed once, so the drive is on Device Statistics, which
+        // reads another sensor. Both answer now.
+        let drive = CountingSources::new(FakeSources {
+            smart: Some(41.0),
+            statistics: Some(46.0),
+            ..FakeSources::default()
+        });
+        let statistics = Some(TemperatureSource::Statistics);
+        let (health_now, answered) =
+            read_health(false, &drive, remembered_source(statistics, READS_PER_WALK - 1));
+        assert_eq!((health_now, answered), (health(Some(46.0), None), statistics));
+        let (health_now, answered) =
+            read_health(false, &drive, remembered_source(statistics, READS_PER_WALK));
+        assert_eq!(
+            (health_now, answered),
+            (health(Some(41.0), None), Some(TemperatureSource::Smart)),
+            "(read where a walk is due): expected SMART's value again"
+        );
+    }
+
+    #[test]
+    fn a_remembered_sata_source_is_ignored_on_an_nvme_drive() {
+        let drive =
+            CountingSources::new(FakeSources { property: Some(39.0), ..FakeSources::default() });
+        let (_, answered) = read_health(true, &drive, Some(TemperatureSource::Smart));
+        assert_eq!(answered, Some(TemperatureSource::Property));
+        assert_eq!(drive.commands(), (1, 1, 0, 0), "(commands): no SMART on an NVMe drive");
+    }
+
+    /// The first read of a drive: nothing is remembered yet.
+    fn first_health(is_nvme: bool, sources: &dyn TemperatureSources) -> Health {
+        read_health(is_nvme, sources, None).0
     }
 
     // ---- ATA Device Statistics ----------------------------------------------

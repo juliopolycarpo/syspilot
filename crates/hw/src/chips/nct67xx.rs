@@ -148,10 +148,7 @@ impl Chip {
 
     /// How many fan tachometer inputs the chip has.
     pub fn fan_tachometers(self) -> usize {
-        match layout(self).fans {
-            Fans::Counter13(registers) => registers.len(),
-            Fans::Rpm16 { registers, .. } => registers.len(),
-        }
+        layout(self).fans.len()
     }
 }
 
@@ -245,6 +242,15 @@ enum Fans {
     Counter13(&'static [u16]),
     /// 16-bit RPM registers (high, low); `minimum_rpm` and below is "stopped".
     Rpm16 { registers: &'static [u16], minimum_rpm: u16 },
+}
+
+impl Fans {
+    /// How many tachometer inputs.
+    fn len(self) -> usize {
+        match self {
+            Self::Counter13(registers) | Self::Rpm16 { registers, .. } => registers.len(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -477,6 +483,63 @@ enum Source {
     Duty(usize),
 }
 
+/// The most temperature slots any layout has ([`NCT679X_D_SLOTS`]).
+const MAX_SLOTS: usize = 20;
+
+/// Which channels a pass reads: all the layout has while discovering, the
+/// declared ones afterwards. Registers of the others are not touched, and
+/// their entries of the [`Snapshot`] stay `None`.
+#[derive(Debug, Clone)]
+struct Wanted {
+    /// Indexed by source number.
+    temperatures: [bool; 32],
+    voltages: Vec<bool>,
+    fans: Vec<bool>,
+    duty: Vec<bool>,
+}
+
+impl Wanted {
+    /// Every channel of `layout`.
+    fn everything(layout: &Layout) -> Self {
+        let mut temperatures = [false; 32];
+        for entry in layout.named {
+            temperatures[usize::from(entry.source)] = true;
+        }
+        Self {
+            temperatures,
+            voltages: vec![true; layout.voltages.len()],
+            fans: vec![true; layout.fans.len()],
+            duty: vec![true; layout.duty.len()],
+        }
+    }
+
+    /// Only the channels of `declared`.
+    fn declared(layout: &Layout, declared: &[Source]) -> Self {
+        let mut wanted = Self {
+            temperatures: [false; 32],
+            voltages: vec![false; layout.voltages.len()],
+            fans: vec![false; layout.fans.len()],
+            duty: vec![false; layout.duty.len()],
+        };
+        for &source in declared {
+            let flag = match source {
+                Source::Temperature(number) => wanted.temperatures.get_mut(usize::from(number)),
+                Source::Voltage(index) => wanted.voltages.get_mut(index),
+                Source::Fan(index) => wanted.fans.get_mut(index),
+                Source::Duty(index) => wanted.duty.get_mut(index),
+            };
+            if let Some(flag) = flag {
+                *flag = true;
+            }
+        }
+        wanted
+    }
+
+    fn any_temperature(&self) -> bool {
+        self.temperatures.contains(&true)
+    }
+}
+
 /// A detected Nuvoton chip.
 #[derive(Debug)]
 pub struct Nct67xx {
@@ -484,6 +547,11 @@ pub struct Nct67xx {
     base: u16,
     layout: Layout,
     declared: Vec<Source>,
+    wanted: Wanted,
+    /// The slots whose source comes from a register, in the order of that
+    /// register's address: the selects of one bank are read together, and
+    /// each bank is entered once.
+    select_order: Vec<usize>,
     /// The bank last selected during the current pass; `None` before the
     /// first read of a pass.
     bank: Option<u8>,
@@ -492,7 +560,27 @@ pub struct Nct67xx {
 impl Nct67xx {
     /// A reader for `chip` whose monitor ports start at `base`.
     pub fn new(chip: Chip, base: u16) -> Self {
-        Self { chip, base, layout: layout(chip), declared: Vec::new(), bank: None }
+        let layout = layout(chip);
+        let mut select_order: Vec<usize> = layout
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| matches!(slot.select, Select::Register(_)))
+            .map(|(index, _)| index)
+            .collect();
+        select_order.sort_by_key(|&index| match layout.slots[index].select {
+            Select::Register(register) => register,
+            Select::Fixed(_) => 0,
+        });
+        Self {
+            chip,
+            base,
+            layout,
+            declared: Vec::new(),
+            wanted: Wanted::everything(&layout),
+            select_order,
+            bank: None,
+        }
     }
 
     /// Reads one byte at the 16-bit `address`, selecting its bank first
@@ -509,18 +597,47 @@ impl Nct67xx {
         io.hwm_read_data(self.base)
     }
 
-    fn read_temperatures(&mut self, io: &mut dyn SuperIo) -> Result<[Option<f64>; 32], BusError> {
+    /// The source each temperature slot shows now. Reads the select
+    /// registers in address order, so each bank is entered once, and none
+    /// when no temperature is wanted. A slot with no entry is not routed.
+    fn read_routing(&mut self, io: &mut dyn SuperIo) -> Result<[Option<u8>; MAX_SLOTS], BusError> {
+        let layout = self.layout;
+        let mut routed = [None; MAX_SLOTS];
+        if !self.wanted.any_temperature() {
+            return Ok(routed);
+        }
+        for (index, slot) in layout.slots.iter().enumerate() {
+            if let Select::Fixed(source) = slot.select {
+                routed[index] = Some(source);
+            }
+        }
+        for position in 0..self.select_order.len() {
+            let index = self.select_order[position];
+            if let Select::Register(register) = layout.slots[index].select {
+                routed[index] = Some(self.read_register(io, register)? & SOURCE_MASK);
+            }
+        }
+        Ok(routed)
+    }
+
+    /// The temperatures of the wanted sources, from the slots `routed` sends
+    /// to them and the alternate registers of those no slot shows.
+    fn read_temperature_values(
+        &mut self,
+        io: &mut dyn SuperIo,
+        routed: &[Option<u8>; MAX_SLOTS],
+    ) -> Result<[Option<f64>; 32], BusError> {
         let mut found = [None; 32];
         let layout = self.layout;
-        for slot in layout.slots {
-            let source = match slot.select {
-                Select::Register(register) => self.read_register(io, register)? & SOURCE_MASK,
-                Select::Fixed(source) => source,
-            };
-            // The first slot with a plausible reading wins; slots routed
-            // to sources this layout reports nothing for are not read.
-            let wanted = layout.named.iter().any(|entry| entry.source == source);
-            if !wanted || found[usize::from(source)].is_some() {
+        for (index, slot) in layout.slots.iter().enumerate() {
+            let Some(source) = routed[index] else { continue };
+            // The first slot with a plausible reading wins; slots routed to
+            // sources that are not wanted (a layout reports nothing for
+            // some, a pass after discovery only reads what was declared)
+            // are not read.
+            if !self.wanted.temperatures[usize::from(source)]
+                || found[usize::from(source)].is_some()
+            {
                 continue;
             }
             let integer = self.read_register(io, slot.value)? as i8;
@@ -535,7 +652,9 @@ impl Nct67xx {
         }
         for entry in layout.named {
             let Some(register) = entry.alternate else { continue };
-            if found[usize::from(entry.source)].is_some() {
+            if !self.wanted.temperatures[usize::from(entry.source)]
+                || found[usize::from(entry.source)].is_some()
+            {
                 continue;
             }
             // Integer degrees only; 0 and below mean "not connected".
@@ -547,18 +666,34 @@ impl Nct67xx {
         Ok(found)
     }
 
-    fn read_voltages(&mut self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
+    /// Whether the battery monitor is enabled. Only read when the battery
+    /// input is wanted; the register is in bank 0, so the pass reads it
+    /// next to the other bank 0 registers and not between the bank 4
+    /// voltages.
+    fn read_battery_monitor(&mut self, io: &mut dyn SuperIo) -> Result<bool, BusError> {
+        if !self.wanted.voltages.get(BATTERY_INPUT).copied().unwrap_or(false) {
+            return Ok(false);
+        }
+        Ok(self.read_register(io, BATTERY_MONITOR_REGISTER)? & 1 != 0)
+    }
+
+    fn read_voltages(
+        &mut self,
+        io: &mut dyn SuperIo,
+        battery_monitored: bool,
+    ) -> Result<Vec<Option<f64>>, BusError> {
         let layout = self.layout;
         let mut values = Vec::with_capacity(layout.voltages.len());
         for (index, &register) in layout.voltages.iter().enumerate() {
+            if !self.wanted.voltages[index] {
+                values.push(None);
+                continue;
+            }
             let raw = self.read_register(io, register)?;
             let mut value =
                 (raw != 0 && raw != VOLTAGE_CLIPPED).then(|| f64::from(raw) * VOLTS_PER_COUNT);
-            if index == BATTERY_INPUT {
-                let monitored = self.read_register(io, BATTERY_MONITOR_REGISTER)? & 1 != 0;
-                if !monitored {
-                    value = None;
-                }
+            if index == BATTERY_INPUT && !battery_monitored {
+                value = None;
             }
             if DIVIDED_INPUTS.contains(&index) {
                 value = value.map(|volts| volts * 2.0);
@@ -573,7 +708,11 @@ impl Nct67xx {
         let mut values = Vec::new();
         match layout.fans {
             Fans::Counter13(registers) => {
-                for &register in registers {
+                for (index, &register) in registers.iter().enumerate() {
+                    if !self.wanted.fans[index] {
+                        values.push(None);
+                        continue;
+                    }
                     let high = u16::from(self.read_register(io, register)?);
                     let low = u16::from(self.read_register(io, register + 1)?);
                     let count = (high << 5) | (low & 0x1F);
@@ -587,7 +726,11 @@ impl Nct67xx {
                 }
             }
             Fans::Rpm16 { registers, minimum_rpm } => {
-                for &register in registers {
+                for (index, &register) in registers.iter().enumerate() {
+                    if !self.wanted.fans[index] {
+                        values.push(None);
+                        continue;
+                    }
                     let high = u16::from(self.read_register(io, register)?);
                     let low = u16::from(self.read_register(io, register + 1)?);
                     let rpm = (high << 8) | low;
@@ -601,7 +744,11 @@ impl Nct67xx {
     fn read_duty(&mut self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
         let layout = self.layout;
         let mut values = Vec::with_capacity(layout.duty.len());
-        for &register in layout.duty {
+        for (index, &register) in layout.duty.iter().enumerate() {
+            if !self.wanted.duty[index] {
+                values.push(None);
+                continue;
+            }
             let raw = self.read_register(io, register)?;
             values.push(Some(f64::from(raw) / DUTY_COUNTS_PER_PERCENT));
         }
@@ -609,9 +756,14 @@ impl Nct67xx {
     }
 
     fn read_all(&mut self, io: &mut dyn SuperIo) -> Result<Snapshot, BusError> {
+        // Bank order: the temperature selects (banks 1 to 0xC), then the
+        // bank 0 registers (battery monitor, slot values), then the bank 4
+        // alternates, voltages and fan counters, then the duty registers.
+        let routed = self.read_routing(io)?;
+        let battery_monitored = self.read_battery_monitor(io)?;
         Ok(Snapshot {
-            temperatures: self.read_temperatures(io)?,
-            voltages: self.read_voltages(io)?,
+            temperatures: self.read_temperature_values(io, &routed)?,
+            voltages: self.read_voltages(io, battery_monitored)?,
             fans: self.read_fans(io)?,
             duty: self.read_duty(io)?,
         })
@@ -661,6 +813,9 @@ impl MonitorChip for Nct67xx {
     }
 
     fn discover(&mut self, io: &mut dyn SuperIo) -> Result<Vec<Channel>, BusError> {
+        // Discovery reads everything the layout has; only later passes are
+        // narrowed to what it declared.
+        self.wanted = Wanted::everything(&self.layout);
         let snapshot = self.snapshot(io)?;
         let mut declared = Vec::new();
         let mut channels = Vec::new();
@@ -704,6 +859,7 @@ impl MonitorChip for Nct67xx {
                 ));
             }
         }
+        self.wanted = Wanted::declared(&self.layout, &declared);
         self.declared = declared;
         Ok(channels)
     }
@@ -975,6 +1131,99 @@ mod tests {
         assert_eq!(last_bank, Some(0));
     }
 
+    /// Driver calls one `read` pass of the reference machine makes.
+    fn calls_of_one_reference_pass() -> usize {
+        let (mut chip, mut io, _) = discover_reference();
+        let accesses = io.hwm_access_count();
+        let before = accesses.load(std::sync::atomic::Ordering::Relaxed);
+        chip.read(&mut io).unwrap();
+        accesses.load(std::sync::atomic::Ordering::Relaxed) - before
+    }
+
+    #[test]
+    fn a_steady_state_pass_costs_the_driver_calls_of_its_declared_channels() {
+        // The replay counts each port access, which is one driver call. The
+        // pass that read every register of the layout, in slot order, made
+        // 138 of them on this machine.
+        let calls = calls_of_one_reference_pass();
+        assert_eq!(
+            calls, 98,
+            "(nct6779d steady-state pass): expected 98 driver calls | received: {calls}"
+        );
+    }
+
+    #[test]
+    fn a_steady_state_pass_reads_no_register_of_an_undeclared_channel() {
+        let (mut chip, mut io, channels) = discover_reference();
+        let full = chip.read(&mut io).unwrap();
+        // The recording lacks what a declared channel does not need: voltage
+        // inputs 1, 4, 5, 12 and 15, the CPUTIN and AUXTIN0 alternates, the
+        // slots routed to sources nobody declared (17, CPUTIN, AUXTIN0) and
+        // the second PECI slot, whose source the first one already gave. A
+        // read of one fails the replay with "no recording".
+        let undeclared = [
+            0x481, 0x484, 0x485, 0x48C, 0x48F, 0x491, 0x492, 0x073, 0x074, 0x077, 0x078, 0x079,
+            0x07A, 0x07B, 0x07C, 0x150, 0x151,
+        ];
+        let narrowed: Vec<(u16, u8)> = reference_registers()
+            .into_iter()
+            .filter(|(address, _)| !undeclared.contains(address))
+            .collect();
+        let mut narrowed_io = replay(&narrowed);
+        assert_eq!(
+            chip.read(&mut narrowed_io).unwrap(),
+            full,
+            "(steady-state values of {} channels): expected the same as a full pass",
+            channels.len()
+        );
+    }
+
+    #[test]
+    fn the_select_registers_are_read_in_address_order_so_each_bank_is_entered_once() {
+        let (mut chip, mut io, _) = discover_reference();
+        let log = io.write_log();
+        log.lock().unwrap().clear();
+        let routed = chip.read_routing(&mut io).unwrap();
+        assert_eq!(routed.iter().flatten().count(), 7, "one source per NCT6779D slot");
+        let banks: Vec<u8> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|write| match write {
+                SuperIoWrite::HwmBank { bank, .. } => Some(*bank),
+                _ => None,
+            })
+            .collect();
+        // Selects 0x100, 0x200, 0x300, 0x621 and 0x622, 0x800, 0x900.
+        assert_eq!(banks, [1, 2, 3, 6, 8, 9], "(select banks): expected each bank once, ascending");
+    }
+
+    #[test]
+    fn the_battery_monitor_is_not_read_when_the_battery_input_is_undeclared() {
+        let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
+        chip.wanted = Wanted::declared(&chip.layout, &[Source::Voltage(0)]);
+        // Without register 0x05D in the recording, a read of it would fail.
+        let mut io = replay(&[(0x480, 0x40)]);
+        assert_eq!(chip.read_battery_monitor(&mut io), Ok(false));
+        let values = chip.read(&mut io);
+        assert!(
+            values.is_ok(),
+            "(declared voltage 0 only): expected one value | received: {values:?}"
+        );
+    }
+
+    #[test]
+    fn every_layout_fits_the_slot_table_of_a_pass() {
+        for chip in Chip::ALL {
+            let slots = layout(chip).slots.len();
+            assert!(
+                slots <= MAX_SLOTS,
+                "({}): expected at most {MAX_SLOTS} temperature slots | received: {slots}",
+                chip.name()
+            );
+        }
+    }
+
     #[test]
     fn a_pass_writes_only_indices_and_banks() {
         let (mut chip, mut io, _) = discover_reference();
@@ -1027,7 +1276,16 @@ mod tests {
         registers.retain(|(address, _)| !overrides.iter().any(|(set, _)| set == address));
         registers.extend_from_slice(overrides);
         let mut io = replay(&registers);
-        Nct67xx::new(Chip::Nct6779D, BASE).read_temperatures(&mut io).unwrap()
+        read_temperatures(&mut Nct67xx::new(Chip::Nct6779D, BASE), &mut io).unwrap()
+    }
+
+    /// The temperature half of a pass: where the slots route, then the values.
+    fn read_temperatures(
+        chip: &mut Nct67xx,
+        io: &mut dyn SuperIo,
+    ) -> Result<[Option<f64>; 32], BusError> {
+        let routed = chip.read_routing(io)?;
+        chip.read_temperature_values(io, &routed)
     }
 
     #[test]
@@ -1206,7 +1464,7 @@ mod tests {
         registers.push((0x05D, 0x01));
         let mut io = replay(&registers);
         let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
-        let volts = chip.read_voltages(&mut io).unwrap();
+        let volts = chip.read_voltages(&mut io, true).unwrap();
         assert_eq!(volts[0], None, "zero");
         assert_eq!(volts[1], None, "full scale is clipped");
         assert!((volts[4].unwrap() - 0xFE as f64 * 0.008).abs() < 1e-9);
@@ -1219,7 +1477,8 @@ mod tests {
             registers.push((0x05D, enable));
             let mut io = replay(&registers);
             let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
-            let volts = chip.read_voltages(&mut io).unwrap();
+            let monitored = chip.read_battery_monitor(&mut io).unwrap();
+            let volts = chip.read_voltages(&mut io, monitored).unwrap();
             assert_eq!(volts[8].is_some(), present, "monitor register {enable:#x}");
             assert!(volts[7].is_some(), "other inputs do not depend on it");
         }
@@ -1343,7 +1602,7 @@ mod tests {
         let log = io.write_log();
         log.lock().unwrap().clear();
         let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
-        assert!(chip.read_temperatures(&mut io).is_err());
+        assert!(read_temperatures(&mut chip, &mut io).is_err());
         assert!(chip.snapshot(&mut io).is_err());
         let last_bank = log.lock().unwrap().iter().rev().find_map(|w| match w {
             SuperIoWrite::HwmBank { bank, .. } => Some(*bank),

@@ -13,6 +13,7 @@ pub mod gpu;
 pub mod memory;
 pub mod network;
 pub(crate) mod pdh;
+pub(crate) mod processor_records;
 pub(crate) mod rate;
 pub(crate) mod registry;
 pub mod storage;

@@ -24,6 +24,7 @@ use windows_sys::Win32::Foundation::{LUID, STATUS_BUFFER_TOO_SMALL};
 
 use super::pdh::{CounterId, Query};
 use super::text::{clean_utf16, number_repeated_names};
+use crate::cpu::{Clock, SystemClock};
 use crate::hub::{Provider, SensorSpec};
 
 const ENGINE_COUNTER: &str = r"\GPU Engine(*)\Utilization Percentage";
@@ -119,9 +120,34 @@ impl Drop for AdapterHandle {
     }
 }
 
-/// Reads `T` from `D3DKMTQueryAdapterInfo`. `T` is one of the plain C
-/// structures of `d3dkmthk.h`, for which every bit pattern is valid.
-fn query_adapter_info<T: Copy>(
+/// A plain C structure of `d3dkmthk.h` that `D3DKMTQueryAdapterInfo` fills in.
+///
+/// # Safety
+///
+/// Every bit pattern of the type must be a valid value, and the type must
+/// contain no pointer the driver could write and the caller would later
+/// follow. [`query_adapter_info`] lets the driver write `size_of::<Self>()`
+/// bytes through a pointer to it.
+unsafe trait AdapterInfoRecord: Copy {}
+
+// SAFETY: integers and integer arrays only (and, for the type query, a union
+// of 32-bit integers); any bit pattern is valid.
+unsafe impl AdapterInfoRecord for D3DKMT_SEGMENTSIZEINFO {}
+// SAFETY: see the first impl.
+unsafe impl AdapterInfoRecord for D3DKMT_ADAPTERTYPE {}
+// SAFETY: see the first impl; the description is a UTF-16 array.
+unsafe impl AdapterInfoRecord for D3DKMT_DRIVER_DESCRIPTION {}
+// SAFETY: see the first impl; the strings are UTF-16 arrays.
+unsafe impl AdapterInfoRecord for D3DKMT_ADAPTERREGISTRYINFO {}
+// SAFETY: see the first impl.
+unsafe impl AdapterInfoRecord for D3DKMT_ADAPTER_PERFDATACAPS {}
+// SAFETY: see the first impl.
+unsafe impl AdapterInfoRecord for D3DKMT_ADAPTER_PERFDATA {}
+
+/// Reads `T` from `D3DKMTQueryAdapterInfo`. The bound limits `T` to the
+/// structures the driver is known to fill, so safe code cannot point the
+/// driver at memory with another layout.
+fn query_adapter_info<T: AdapterInfoRecord>(
     adapter: &AdapterHandle,
     kind: KMTQUERYADAPTERINFOTYPE,
     data: &mut T,
@@ -506,12 +532,13 @@ const DECLARATION_RETRY_DELAY: std::time::Duration = std::time::Duration::from_m
 /// several threads query at once), and a temperature sensor that is missed
 /// at probe time stays missing for the whole session, so a reading without a
 /// temperature is read again a few times. An adapter that really has no
-/// sensor pays [`DECLARATION_ATTEMPTS`] cheap kernel calls, once.
-fn read_for_declaration(source: &mut dyn PerfSource) -> PerfReading {
+/// sensor pays [`DECLARATION_ATTEMPTS`] cheap kernel calls, once. The pauses
+/// go through `clock`, so a test does not wait for them.
+fn read_for_declaration(source: &mut dyn PerfSource, clock: &dyn Clock) -> PerfReading {
     let mut latest = PerfReading::default();
     for attempt in 0..DECLARATION_ATTEMPTS {
         if attempt > 0 {
-            std::thread::sleep(DECLARATION_RETRY_DELAY);
+            clock.wait(DECLARATION_RETRY_DELAY);
         }
         if let Some(reading) = source.read() {
             latest = reading;
@@ -543,7 +570,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
     for (adapter, name) in hardware.into_iter().zip(names) {
         let max_fan_rpm = max_fan_rpm(&adapter.handle);
         let mut perf = KernelPerf { handle: adapter.handle };
-        let reading = read_for_declaration(&mut perf);
+        let reading = read_for_declaration(&mut perf, &SystemClock);
         let declared = Declared {
             temperature: reading.temperature().is_some(),
             fan: declares_fan(&reading, max_fan_rpm),
@@ -572,6 +599,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::ManualClock;
     use std::collections::VecDeque;
 
     const LUID_A: Luid = Luid { high: 0, low: 0xD5B5 };
@@ -701,31 +729,51 @@ mod tests {
     const EMPTY_READING: PerfReading = PerfReading { deci_celsius: 0, fan_rpm: 0 };
     const WARM_READING: PerfReading = PerfReading { deci_celsius: 412, fan_rpm: 900 };
 
+    /// Reads for a declaration on a clock that only moves when waited on, and
+    /// returns the reading with the time spent pausing.
+    fn declaration_with_pause(source: &mut ScriptedPerf) -> (PerfReading, std::time::Duration) {
+        let clock = ManualClock::new();
+        let start = clock.now();
+        let reading = read_for_declaration(source, &clock);
+        (reading, clock.now() - start)
+    }
+
     #[test]
     fn declaration_reading_stops_at_the_first_one_with_a_temperature() {
         let mut source = scripted_perf(&[Some(WARM_READING)]);
-        assert_eq!(read_for_declaration(&mut source), WARM_READING);
+        let (reading, paused) = declaration_with_pause(&mut source);
+        assert_eq!(reading, WARM_READING);
         assert_eq!(source.reads, 1);
+        assert_eq!(paused, std::time::Duration::ZERO, "(pause before the first read)");
     }
 
     #[test]
     fn declaration_reading_retries_an_empty_answer_until_a_temperature_appears() {
         let mut source = scripted_perf(&[Some(EMPTY_READING), None, Some(WARM_READING)]);
-        assert_eq!(read_for_declaration(&mut source), WARM_READING);
+        let (reading, paused) = declaration_with_pause(&mut source);
+        assert_eq!(reading, WARM_READING);
         assert_eq!(source.reads, 3, "empty answer and failed query are both retried");
+        assert_eq!(paused, 2 * DECLARATION_RETRY_DELAY, "(pause before each retry)");
     }
 
     #[test]
     fn declaration_reading_gives_up_after_the_attempt_limit() {
         let mut source = scripted_perf(&[Some(EMPTY_READING)]);
-        assert_eq!(read_for_declaration(&mut source), EMPTY_READING);
+        let (reading, paused) = declaration_with_pause(&mut source);
+        assert_eq!(reading, EMPTY_READING);
         assert_eq!(source.reads, DECLARATION_ATTEMPTS);
+        assert_eq!(
+            paused,
+            (DECLARATION_ATTEMPTS as u32 - 1) * DECLARATION_RETRY_DELAY,
+            "(pause before each retry)"
+        );
     }
 
     #[test]
     fn declaration_reading_of_an_adapter_whose_query_always_fails_is_empty() {
         let mut source = scripted_perf(&[None]);
-        assert_eq!(read_for_declaration(&mut source), PerfReading::default());
+        let (reading, _) = declaration_with_pause(&mut source);
+        assert_eq!(reading, PerfReading::default());
         assert_eq!(source.reads, DECLARATION_ATTEMPTS);
     }
 
@@ -734,7 +782,7 @@ mod tests {
         // No temperature sensor, but the fan spins: the reading still counts.
         let fan_only = PerfReading { deci_celsius: 0, fan_rpm: 700 };
         let mut source = scripted_perf(&[Some(fan_only), None]);
-        assert_eq!(read_for_declaration(&mut source), fan_only);
+        assert_eq!(declaration_with_pause(&mut source).0, fan_only);
     }
 
     #[test]

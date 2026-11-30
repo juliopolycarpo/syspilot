@@ -6,14 +6,14 @@
 
 use std::mem::offset_of;
 
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows_sys::Win32::System::SystemInformation::{
     CACHE_RELATIONSHIP, CacheData, CacheInstruction, CacheTrace, CacheUnified, GROUP_AFFINITY,
-    GetLogicalProcessorInformationEx, PROCESSOR_RELATIONSHIP, RelationAll, RelationCache,
-    RelationProcessorCore, RelationProcessorPackage, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    PROCESSOR_RELATIONSHIP, RelationCache, RelationProcessorCore, RelationProcessorPackage,
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 
 use crate::os::bytes::{read_u8, read_u16, read_u32, read_u64};
+use crate::os::processor_records::read_processor_records;
 
 /// Offset of the relationship-specific part of a record.
 const BODY: usize = offset_of!(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Anonymous);
@@ -38,11 +38,6 @@ const _: () = {
     assert!(GROUP_AFFINITY_BYTES == 16);
     assert!(offset_of!(GROUP_AFFINITY, Mask) == 0);
 };
-
-/// Initial buffer for the query; a machine with many cores asks for more.
-const INITIAL_BUFFER_BYTES: usize = 4096;
-/// How many times the query is retried with the size the OS asked for.
-const QUERY_ATTEMPTS: usize = 3;
 
 /// What a cache stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -148,33 +143,7 @@ pub(crate) fn parse_topology(bytes: &[u8]) -> Topology {
 
 /// Asks the OS for the topology of this machine.
 pub(crate) fn read_topology() -> Option<Topology> {
-    // `u64` words keep the buffer 8-byte aligned, as the API's structures need.
-    let mut words = vec![0u64; INITIAL_BUFFER_BYTES / 8];
-    for _ in 0..QUERY_ATTEMPTS {
-        let mut length = (words.len() * 8) as u32;
-        // SAFETY: the pointer addresses `words`, which is aligned for the
-        // record type and valid for writes of `length` bytes; `length` is a
-        // valid in/out pointer.
-        let ok = unsafe {
-            GetLogicalProcessorInformationEx(
-                RelationAll,
-                words.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
-                &mut length,
-            )
-        };
-        if ok != 0 {
-            let bytes: Vec<u8> =
-                words.iter().flat_map(|word| word.to_ne_bytes()).take(length as usize).collect();
-            return Some(parse_topology(&bytes));
-        }
-        // SAFETY: reads the calling thread's last error; no arguments.
-        if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
-            return None;
-        }
-        // On this error `length` holds the size needed.
-        words = vec![0u64; (length as usize).div_ceil(8)];
-    }
-    None
+    read_processor_records().ok().map(|records| parse_topology(&records))
 }
 
 #[cfg(test)]
