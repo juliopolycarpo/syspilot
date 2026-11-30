@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1PathGeometry, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -37,7 +38,7 @@ use windows::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetClientRect};
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::layout::{BADGE, BAR, Layout, MARK, Measure, Rect, Style};
 use crate::progress::BAR_END;
@@ -100,18 +101,40 @@ pub struct Painter {
     /// The text laid out lately, kept because every frame draws the same
     /// few strings.
     layouts: RefCell<Vec<(LayoutKey, IDWriteTextLayout)>>,
+    /// The spinner's arc, which only the position it is drawn at changes
+    /// from frame to frame.
+    arc: RefCell<Option<(ArcKey, ID2D1PathGeometry)>>,
+}
+
+/// What a kept arc was made for: its radius and sweep, as the bits of
+/// their floats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArcKey {
+    radius: u32,
+    sweep: u32,
 }
 
 /// What a kept text layout was made for: the text, its style, the width
 /// it wraps at, and for text centred in a box, that box's height. Layouts
 /// are never changed once kept, as every caller with the same key gets the
 /// same one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct LayoutKey {
     text: String,
     style: Style,
     width: u32,
     centred_in: Option<u32>,
+}
+
+impl LayoutKey {
+    /// Whether this is the key of a layout of `text` in `style`, with the
+    /// widths as the bits of their floats.
+    fn is(&self, text: &str, style: Style, width: u32, centred_in: Option<u32>) -> bool {
+        self.text == text
+            && self.style == style
+            && self.width == width
+            && self.centred_in == centred_in
+    }
 }
 
 /// How many text layouts are kept: more than one screen has strings, so
@@ -128,6 +151,14 @@ fn d2d_rect(rect: &Rect) -> D2D_RECT_F {
 
 fn point(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
+}
+
+/// Where the arc of [`Painter::arc_geometry`] goes: turned clockwise by
+/// `turn` of a circle around the origin, then moved to `center`.
+fn arc_transform(center: Vector2, turn: f32) -> Matrix3x2 {
+    let (sin, cos) = (turn * 2.0 * PI).sin_cos();
+    // Row vectors, y down: a clockwise turn on screen.
+    Matrix3x2 { M11: cos, M12: sin, M21: -sin, M22: cos, M31: center.X, M32: center.Y }
 }
 
 fn utf16(text: &str) -> Vec<u16> {
@@ -221,7 +252,46 @@ impl Painter {
             round,
             target: None,
             layouts: RefCell::default(),
+            arc: RefCell::default(),
         })
+    }
+
+    /// The arc of the circle of `radius` around the origin, from twelve
+    /// o'clock for `sweep` turns clockwise. It is made once: drawing it
+    /// elsewhere or turned is a matter of [`arc_transform`].
+    fn arc_geometry(&self, radius: f32, sweep: f32) -> Result<ID2D1PathGeometry> {
+        let key = ArcKey { radius: radius.to_bits(), sweep: sweep.to_bits() };
+        let mut kept = self.arc.borrow_mut();
+        if let Some((made_for, path)) = kept.as_ref()
+            && *made_for == key
+        {
+            return Ok(path.clone());
+        }
+        let at = |turn: f32| {
+            let angle = turn * 2.0 * PI;
+            point(radius * angle.sin(), -radius * angle.cos())
+        };
+        // SAFETY: a live factory.
+        let path = unsafe { self.factory.CreatePathGeometry() }?;
+        // SAFETY: a new, empty path.
+        let sink = unsafe { path.Open() }?;
+        // SAFETY: the sink is open; one figure is begun and ended.
+        unsafe { sink.BeginFigure(at(0.0), D2D1_FIGURE_BEGIN_HOLLOW) };
+        let segment = D2D1_ARC_SEGMENT {
+            point: at(sweep),
+            size: D2D_SIZE_F { width: radius, height: radius },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: if sweep > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+        };
+        // SAFETY: `segment` is valid for the call, inside the open figure.
+        unsafe { sink.AddArc(&segment) };
+        // SAFETY: ends the figure begun above.
+        unsafe { sink.EndFigure(D2D1_FIGURE_END_OPEN) };
+        // SAFETY: the figure is complete.
+        unsafe { sink.Close() }?;
+        *kept = Some((key, path.clone()));
+        Ok(path)
     }
 
     /// A text layout of `text` in `style`, wrapped at `width`, and when
@@ -233,16 +303,18 @@ impl Painter {
         width: f32,
         centred_in: Option<f32>,
     ) -> Result<IDWriteTextLayout> {
-        let key = LayoutKey {
-            text: text.to_owned(),
-            style,
-            width: width.to_bits(),
-            centred_in: centred_in.map(f32::to_bits),
-        };
+        let (width_bits, centred_bits) = (width.to_bits(), centred_in.map(f32::to_bits));
         let mut layouts = self.layouts.borrow_mut();
-        if let Some((_, layout)) = layouts.iter().find(|(kept, _)| *kept == key) {
+        // Looked up by the borrowed fields: this runs for every string of
+        // every frame, and the key's own copy of the text is only made on a
+        // miss.
+        if let Some((_, layout)) =
+            layouts.iter().find(|(kept, _)| kept.is(text, style, width_bits, centred_bits))
+        {
             return Ok(layout.clone());
         }
+        let key =
+            LayoutKey { text: text.to_owned(), style, width: width_bits, centred_in: centred_bits };
         // SAFETY: the text and format live through the call.
         let layout = unsafe {
             self.write.CreateTextLayout(&utf16(text), self.fonts.of(style), width, f32::MAX)
@@ -491,33 +563,13 @@ impl Canvas<'_> {
     /// An arc of the circle around `center`, from `start` for `sweep`
     /// turns, clockwise from twelve o'clock.
     fn arc(&self, center: Vector2, radius: f32, start: f32, sweep: f32, width: f32, color: Color) {
-        let at = |turn: f32| {
-            let angle = turn * 2.0 * PI;
-            point(center.X + radius * angle.sin(), center.Y - radius * angle.cos())
-        };
-        // SAFETY: a live factory.
-        let Ok(path) = (unsafe { self.painter.factory.CreatePathGeometry() }) else { return };
-        // SAFETY: a new, empty path.
-        let Ok(sink) = (unsafe { path.Open() }) else { return };
-        // SAFETY: the sink is open; one figure is begun and ended.
-        unsafe { sink.BeginFigure(at(start), D2D1_FIGURE_BEGIN_HOLLOW) };
-        let segment = D2D1_ARC_SEGMENT {
-            point: at(start + sweep),
-            size: D2D_SIZE_F { width: radius, height: radius },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            arcSize: if sweep > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
-        };
-        // SAFETY: `segment` is valid for the call, inside the open figure.
-        unsafe { sink.AddArc(&segment) };
-        // SAFETY: ends the figure begun above.
-        unsafe { sink.EndFigure(D2D1_FIGURE_END_OPEN) };
-        // SAFETY: the figure is complete.
-        if unsafe { sink.Close() }.is_err() {
-            return;
-        }
+        let Ok(path) = self.painter.arc_geometry(radius, sweep) else { return };
+        // SAFETY: a valid matrix on a live target; undone below.
+        unsafe { self.target.SetTransform(&arc_transform(center, start)) };
         // SAFETY: a closed path; brush and stroke style are live.
         unsafe { self.target.DrawGeometry(&path, self.color(color), width, &self.painter.round) };
+        // SAFETY: a valid matrix on a live target.
+        unsafe { self.target.SetTransform(&Matrix3x2::identity()) };
     }
 
     fn text(&self, text: &str, style: Style, rect: &Rect, color: Color) {
@@ -748,6 +800,88 @@ mod tests {
             kept <= KEPT_LAYOUTS,
             "(many strings): expected at most {KEPT_LAYOUTS} kept | received: {kept}"
         );
+    }
+
+    #[test]
+    fn a_layout_key_matches_only_the_text_and_sizes_it_was_made_for() {
+        let key = LayoutKey {
+            text: "Install it".to_owned(),
+            style: Style::Body,
+            width: 400.0_f32.to_bits(),
+            centred_in: None,
+        };
+        let width = 400.0_f32.to_bits();
+        assert!(key.is("Install it", Style::Body, width, None), "(same fields): expected a match");
+        for (what, text, style, width, centred_in) in [
+            ("other text", "Install", Style::Body, width, None),
+            ("other style", "Install it", Style::Caption, width, None),
+            ("other width", "Install it", Style::Body, 300.0_f32.to_bits(), None),
+            ("centred", "Install it", Style::Body, width, Some(32.0_f32.to_bits())),
+        ] {
+            assert!(
+                !key.is(text, style, width, centred_in),
+                "({what}): expected no match with the key of the plain 400 wide body text"
+            );
+        }
+    }
+
+    #[test]
+    fn the_spinners_arc_is_made_once_and_made_again_only_for_another_shape() {
+        let painter = test_painter();
+        let first = painter.arc_geometry(6.0, 0.3).expect("an arc").as_raw();
+        assert_eq!(
+            painter.arc_geometry(6.0, 0.3).expect("an arc").as_raw(),
+            first,
+            "(same shape, next frame): expected the kept geometry"
+        );
+        assert_ne!(
+            painter.arc_geometry(6.0, 0.6).expect("an arc").as_raw(),
+            first,
+            "(other sweep): expected a new geometry"
+        );
+    }
+
+    #[test]
+    fn the_arc_turned_by_its_transform_lands_where_the_arc_drawn_in_place_would() {
+        // The spinner used to build the arc at its place on every frame,
+        // from `at(start)` for `sweep` turns. Direct2D's own bounds of the
+        // kept arc under the transform must be those of the points along it.
+        let painter = test_painter();
+        let (center, radius, sweep) = (point(40.0, 25.0), 6.0, 0.3);
+        let path = painter.arc_geometry(radius, sweep).expect("an arc");
+        for start in [0.0, 0.125, 0.25, 0.5, 0.75, 0.99] {
+            let (mut left, mut top, mut right, mut bottom) =
+                (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for step in 0..=300 {
+                let turn = start + sweep * step as f32 / 300.0;
+                let angle = turn * 2.0 * PI;
+                let (x, y) = (center.X + radius * angle.sin(), center.Y - radius * angle.cos());
+                (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
+            }
+            let transform = arc_transform(center, start);
+            // A hollow figure has no area, so its bounds are those of a hairline
+            // along it.
+            // SAFETY: a live geometry and a valid matrix; no stroke style.
+            let bounds = unsafe {
+                path.GetWidenedBounds(0.01, None::<&ID2D1StrokeStyle>, Some(&transform), 0.01)
+            }
+            .expect("the arc's bounds");
+            let off = [
+                bounds.left - left,
+                bounds.top - top,
+                bounds.right - right,
+                bounds.bottom - bottom,
+            ];
+            assert!(
+                off.iter().all(|distance| distance.abs() < 0.05),
+                "(start {start}): expected bounds ({left}, {top}, {right}, {bottom}) | received: \
+                 ({}, {}, {}, {})",
+                bounds.left,
+                bounds.top,
+                bounds.right,
+                bounds.bottom
+            );
+        }
     }
 
     #[test]
