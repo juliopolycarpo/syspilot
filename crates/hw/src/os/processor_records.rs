@@ -2,7 +2,7 @@
 //! the two parsers of it: `cpu::topology` (the cores that CPU sensors are
 //! read on) and `sysinfo::topology` (the system information page).
 
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::System::SystemInformation::{
     GetLogicalProcessorInformationEx, RelationAll, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
@@ -45,8 +45,9 @@ fn read_with_initial_buffer(initial_bytes: usize) -> Result<Vec<u8>, u32> {
                 .take(length as usize)
                 .collect());
         }
-        // SAFETY: reads the calling thread's last error; no arguments.
-        win32 = unsafe { GetLastError() };
+        // The last error of the calling thread, which nothing has touched
+        // since the call: the standard library reads it with `GetLastError`.
+        win32 = std::io::Error::last_os_error().raw_os_error().map_or(0, i32::cast_unsigned);
         if win32 != ERROR_INSUFFICIENT_BUFFER {
             return Err(win32);
         }

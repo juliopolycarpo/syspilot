@@ -129,7 +129,11 @@ mod tests {
         broken.commit_available = broken.commit_limit + 1;
         let values = memory_values(&broken);
         assert_eq!(values[3], None);
-        assert!(values[0].is_some(), "the physical figures stay valid");
+        assert_eq!(
+            values[..3],
+            [Some(25.0), Some((16 * GIB) as f64), Some((48 * GIB) as f64)],
+            "the physical figures stay valid"
+        );
     }
 
     #[test]

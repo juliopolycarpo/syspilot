@@ -150,19 +150,18 @@ pub(crate) fn read_topology() -> Option<Topology> {
 mod tests {
     use super::*;
 
-    /// A record: relationship, size, then `body` from offset 8 (zero-padded to
-    /// `size`).
-    fn record(relationship: i32, size: usize, body: &[u8]) -> Vec<u8> {
+    /// A record: relationship, size, then zeros up to `size`; the tests that
+    /// need a body write it in at the offsets of its fields.
+    fn record(relationship: i32, size: usize) -> Vec<u8> {
         let mut bytes = vec![0u8; size];
         bytes[..4].copy_from_slice(&relationship.to_le_bytes());
         bytes[4..8].copy_from_slice(&(size as u32).to_le_bytes());
-        bytes[BODY..BODY + body.len()].copy_from_slice(body);
         bytes
     }
 
     /// A core with the hardware threads in `mask` of processor group 0.
     fn core(mask: u64) -> Vec<u8> {
-        let mut bytes = record(RelationProcessorCore, 48, &[]);
+        let mut bytes = record(RelationProcessorCore, 48);
         bytes[PROCESSOR_GROUP_COUNT..PROCESSOR_GROUP_COUNT + 2]
             .copy_from_slice(&1u16.to_le_bytes());
         bytes[PROCESSOR_GROUP_MASKS..PROCESSOR_GROUP_MASKS + 8]
@@ -171,7 +170,7 @@ mod tests {
     }
 
     fn cache(level: u8, kind: i32, size: u32) -> Vec<u8> {
-        let mut bytes = record(RelationCache, 56, &[]);
+        let mut bytes = record(RelationCache, 56);
         bytes[CACHE_LEVEL] = level;
         bytes[CACHE_SIZE..CACHE_SIZE + 4].copy_from_slice(&size.to_le_bytes());
         bytes[CACHE_TYPE..CACHE_TYPE + 4].copy_from_slice(&kind.to_le_bytes());
@@ -179,7 +178,7 @@ mod tests {
     }
 
     fn package() -> Vec<u8> {
-        record(RelationProcessorPackage, 80, &[])
+        record(RelationProcessorPackage, 80)
     }
 
     fn reply(records: &[Vec<u8>]) -> Vec<u8> {
@@ -228,7 +227,7 @@ mod tests {
 
     #[test]
     fn core_spanning_two_groups_counts_the_threads_of_both() {
-        let mut bytes = record(RelationProcessorCore, 64, &[]);
+        let mut bytes = record(RelationProcessorCore, 64);
         bytes[PROCESSOR_GROUP_COUNT..PROCESSOR_GROUP_COUNT + 2]
             .copy_from_slice(&2u16.to_le_bytes());
         bytes[PROCESSOR_GROUP_MASKS..PROCESSOR_GROUP_MASKS + 8]
@@ -241,7 +240,7 @@ mod tests {
     #[test]
     fn unknown_relationships_are_skipped_by_their_size() {
         // NUMA node (1) and processor group (4) records sit between the ones read.
-        let bytes = reply(&[core(0b1), record(1, 72, &[]), record(4, 96, &[]), core(0b1)]);
+        let bytes = reply(&[core(0b1), record(1, 72), record(4, 96), core(0b1)]);
         let topology = parse_topology(&bytes);
         assert_eq!((topology.cores, topology.logical_processors), (2, 2));
     }
@@ -259,7 +258,7 @@ mod tests {
     #[test]
     fn record_declaring_a_size_below_its_header_ends_the_walk() {
         let mut bytes = core(0b1);
-        bytes.extend(record(RelationProcessorCore, 8, &[]));
+        bytes.extend(record(RelationProcessorCore, 8));
         // Patch the second record's size to 4, below the 8-byte header.
         let second = bytes.len() - 8;
         bytes[second + 4..second + 8].copy_from_slice(&4u32.to_le_bytes());
@@ -283,7 +282,7 @@ mod tests {
 
     #[test]
     fn core_record_too_short_for_its_masks_counts_the_core_but_no_threads() {
-        let bytes = record(RelationProcessorCore, 16, &[]);
+        let bytes = record(RelationProcessorCore, 16);
         let topology = parse_topology(&bytes);
         assert_eq!((topology.cores, topology.logical_processors), (1, 0));
     }

@@ -3,7 +3,6 @@
 //! Volumes mounted only as folders have no letter and are not listed.
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
-use syspilot_proto::win::wide;
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
 };
@@ -45,8 +44,15 @@ fn used_percent(space: VolumeSpace) -> Option<f64> {
 struct WindowsVolumes;
 
 impl WindowsVolumes {
-    fn root(letter: char) -> Vec<u16> {
-        wide(&format!("{letter}:\\"))
+    /// The NUL-terminated root path `X:\` of a drive letter. The letters come
+    /// from [`letters_from_mask`], so they are ASCII; a fixed-size buffer
+    /// spares an allocation for every drive on every sample.
+    fn root(letter: char) -> [u16; 4] {
+        debug_assert!(
+            letter.is_ascii_uppercase(),
+            "(drive letter): expected A-Z | received: {letter:?}"
+        );
+        [u16::from(letter as u8), u16::from(b':'), u16::from(b'\\'), 0]
     }
 }
 
@@ -132,6 +138,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use syspilot_proto::win::wide;
 
     /// A machine with scripted volumes. A letter without space is "locked".
     struct FakeVolumes {
@@ -167,6 +174,18 @@ mod tests {
             ('A'..='Z').collect::<Vec<_>>(),
             "bits 26..31 are ignored"
         );
+    }
+
+    #[test]
+    fn a_drive_root_is_the_letter_a_colon_a_backslash_and_a_terminator() {
+        for letter in ['A', 'C', 'Z'] {
+            assert_eq!(
+                WindowsVolumes::root(letter).to_vec(),
+                wide(&format!("{letter}:\\")),
+                "(root of drive {letter})"
+            );
+        }
+        assert_eq!(WindowsVolumes::root('C'), [0x43, 0x3A, 0x5C, 0]);
     }
 
     #[test]

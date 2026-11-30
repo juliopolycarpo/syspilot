@@ -565,6 +565,12 @@ mod tests {
     /// text fields at the placeholder `Default string`.
     const FIXTURE: &[u8] = include_bytes!("fixtures/smbios-sanitized.bin");
 
+    /// The fixture's system UUID, 11111111-2222-3333-4444-555555555555.
+    const FAKE_UUID: [u8; 16] = [
+        0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55, 0x55,
+        0x55,
+    ];
+
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
 
@@ -633,11 +639,7 @@ mod tests {
         assert_eq!(system.manufacturer.as_deref(), Some("Default string"));
         assert!(is_placeholder(system.manufacturer.as_deref().unwrap()));
         assert_eq!(system.serial.as_deref(), Some("FAKE-1-7-00000"));
-        let fake_uuid = [
-            0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55,
-            0x55, 0x55,
-        ];
-        assert_eq!(system.uuid, Some(fake_uuid));
+        assert_eq!(system.uuid, Some(FAKE_UUID));
     }
 
     #[test]
@@ -713,13 +715,7 @@ mod tests {
                 "fixture identifier: expected a FAKE- value or placeholder | received: {identifier:?}"
             );
         }
-        assert_eq!(
-            system.uuid,
-            Some([
-                0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55,
-                0x55, 0x55
-            ])
-        );
+        assert_eq!(system.uuid, Some(FAKE_UUID));
     }
 
     // ---- sizes -------------------------------------------------------------------
@@ -906,7 +902,7 @@ mod tests {
         table.extend(structure(0, 0x18, &[(0x04, &[1])], &["Ignored"]));
         let parsed = parse(&table);
         assert_eq!(parsed.error, None);
-        assert!(parsed.tables.board.is_some());
+        assert_eq!(parsed.tables.board.unwrap().manufacturer.as_deref(), Some("Board"));
         assert!(parsed.tables.bios.is_none(), "structures after type 127 are not read");
     }
 
@@ -915,7 +911,7 @@ mod tests {
         let table = structure(2, 0x0F, &[(0x04, &[1])], &["Board"]);
         let parsed = parse(&table);
         assert_eq!(parsed.error, None);
-        assert!(parsed.tables.board.is_some());
+        assert_eq!(parsed.tables.board.unwrap().manufacturer.as_deref(), Some("Board"));
     }
 
     #[test]

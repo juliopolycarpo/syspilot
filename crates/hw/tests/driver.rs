@@ -71,6 +71,28 @@ fn load_module(test: &str, file: &str) -> Option<Arc<dyn Executor>> {
     }
 }
 
+/// What the module's `ioctl_identity` fills in: `N` cells it found at load
+/// time. `what` names the test in the failure.
+fn read_identity<const N: usize>(module: &Arc<dyn Executor>, what: &str) -> [u64; N] {
+    let mut identity = [0u64; N];
+    module.execute("ioctl_identity", &[], &mut identity).unwrap_or_else(|error| {
+        panic!("({what}): expected ioctl_identity to answer | received: {error}")
+    });
+    identity
+}
+
+/// The plausible range of a sensor's value, by kind.
+fn plausible_range(kind: SensorKind) -> std::ops::RangeInclusive<f64> {
+    match kind {
+        SensorKind::Temperature => -55.0..=125.0,
+        SensorKind::Voltage => 0.0..=20.0,
+        SensorKind::Fan => 0.0..=30_000.0,
+        SensorKind::Duty => 0.0..=100.0,
+        SensorKind::Power => 0.0..=1000.0,
+        other => panic!("(driver test): expected a hardware sensor kind | received: {other:?}"),
+    }
+}
+
 #[test]
 fn the_super_io_provider_reads_plausible_board_sensors() {
     let test = "the_super_io_provider_reads_plausible_board_sensors";
@@ -109,16 +131,16 @@ fn the_super_io_provider_reads_plausible_board_sensors() {
     let mut plausible_temperatures = 0;
     for (sensor, value) in sensors.iter().zip(&values) {
         eprintln!("{:<24} {:<16} {:?}", sensor.key, sensor.label, value);
+        assert!(
+            matches!(
+                sensor.kind,
+                SensorKind::Temperature | SensorKind::Voltage | SensorKind::Fan | SensorKind::Duty
+            ),
+            "(super io provider): expected a board sensor kind | received: {:?}",
+            sensor.kind
+        );
         let Some(value) = *value else { continue };
-        let range = match sensor.kind {
-            SensorKind::Temperature => -55.0..=125.0,
-            SensorKind::Voltage => 0.0..=20.0,
-            SensorKind::Fan => 0.0..=30_000.0,
-            SensorKind::Duty => 0.0..=100.0,
-            other => {
-                panic!("(super io provider): expected a board sensor kind | received: {other:?}")
-            }
-        };
+        let range = plausible_range(sensor.kind);
         assert!(range.contains(&value), "({}): expected {range:?} | received: {value}", sensor.key);
         if sensor.kind == SensorKind::Temperature {
             plausible_temperatures += 1;
@@ -137,10 +159,7 @@ fn the_dimm_scan_reports_what_the_platform_smbus_holds() {
     let Some(module) = load_module(test, "SmbusI801.bin") else { return };
     // The controller's identity is informational: three cells the module
     // fills with what it found at load time.
-    let mut identity = [0u64; 3];
-    module.execute("ioctl_identity", &[], &mut identity).unwrap_or_else(|error| {
-        panic!("(dimm scan): expected ioctl_identity to answer | received: {error}")
-    });
+    let identity = read_identity::<3>(&module, "dimm scan");
     let controller = describe_controller(identity);
     eprintln!("controller: {controller} (raw {identity:#x?})");
     let locks: Arc<dyn BusLocks> = Arc::new(SystemBusLocks::new());
@@ -183,10 +202,7 @@ fn the_chipset_provider_reads_a_plausible_temperature() {
     }
     let Some(module) = load_module(test, "IntelPCHThermal.bin") else { return };
     // The identity is informational: five cells the module filled at load.
-    let mut identity = [0u64; 5];
-    module.execute("ioctl_identity", &[], &mut identity).unwrap_or_else(|error| {
-        panic!("(chipset provider): expected ioctl_identity to answer | received: {error}")
-    });
+    let identity = read_identity::<5>(&module, "chipset provider");
     let description = describe_identity(identity);
     eprintln!("identity: {description} (raw {identity:#x?})");
 
@@ -279,7 +295,13 @@ fn the_intel_provider_reads_plausible_temperatures_and_power() {
             );
         }
     }
-    let package = sensors.iter().position(|s| s.key == "cpu.package.temp").expect("package sensor");
+    // The loop above asserted a value for every `.temp` sensor, so the
+    // package sensor only has to exist.
+    assert!(
+        sensors.iter().any(|s| s.key == "cpu.package.temp"),
+        "(intel provider): expected a cpu.package.temp sensor | received: {:?}",
+        sensors.iter().map(|s| s.key.as_str()).collect::<Vec<_>>()
+    );
     let hottest = sensors.iter().position(|s| s.key == "cpu.core-max.temp").expect("max sensor");
     let core_values: Vec<f64> = sensors
         .iter()
@@ -296,19 +318,6 @@ fn the_intel_provider_reads_plausible_temperatures_and_power() {
         core_values.iter().copied().reduce(f64::max),
         "(cpu.core-max.temp): expected the maximum of the core temperatures"
     );
-    assert!(values[package].is_some());
-}
-
-/// The plausible range of a sensor's value, by kind.
-fn plausible_range(kind: SensorKind) -> std::ops::RangeInclusive<f64> {
-    match kind {
-        SensorKind::Temperature => -55.0..=125.0,
-        SensorKind::Voltage => 0.0..=20.0,
-        SensorKind::Fan => 0.0..=30_000.0,
-        SensorKind::Duty => 0.0..=100.0,
-        SensorKind::Power => 0.0..=1000.0,
-        other => panic!("(driver probe): expected a hardware sensor kind | received: {other:?}"),
-    }
 }
 
 #[test]

@@ -145,24 +145,20 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
+    use crate::os::script::Script;
 
     /// Replays scripted states, then repeats the last one. `None` entries
     /// simulate a failed query.
-    struct ScriptedBattery(VecDeque<Option<BatteryState>>);
+    struct ScriptedBattery(Script<Option<BatteryState>>);
 
     impl BatterySource for ScriptedBattery {
         fn read(&mut self) -> Option<BatteryState> {
-            if self.0.len() > 1 {
-                self.0.pop_front().flatten()
-            } else {
-                self.0.front().copied().flatten()
-            }
+            self.0.next()
         }
     }
 
     fn scripted(states: &[Option<BatteryState>]) -> Box<ScriptedBattery> {
-        Box::new(ScriptedBattery(states.iter().copied().collect()))
+        Box::new(ScriptedBattery(Script::new(states.iter().copied())))
     }
 
     fn state(max: u32, remaining: u32, rate_milliwatts: i32) -> BatteryState {
