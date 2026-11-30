@@ -643,10 +643,13 @@ fn migrate_profile(profile: &mut Profile) -> bool {
         }
     }
     if let Some(at) = profile.enabled.iter().position(|id| id == RETIRED_FAST_STARTUP_OFF) {
-        // The fast startup switch keeps it off from now on.
         profile.enabled.remove(at);
-        profile.power.enforce = true;
-        profile.power.fast_startup = Some(false);
+        // The fast startup switch keeps it off from now on, unless the
+        // profile makes its own choice there: that one is newer than the ID.
+        if profile.power.fast_startup.is_none() {
+            profile.power.enforce = true;
+            profile.power.fast_startup = Some(false);
+        }
         changed = true;
     }
     changed
@@ -1456,6 +1459,33 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             PowerConfig { enforce: true, fast_startup: Some(false), ..PowerConfig::default() },
             "(retired fast startup tweak): expected fast startup kept off by the power settings"
         );
+    }
+
+    /// #133: the retired ID forced fast startup off over the profile's own
+    /// `[power] fast-startup`.
+    #[test]
+    fn the_retired_fast_startup_id_yields_to_the_profiles_own_choice() {
+        for chosen in [true, false] {
+            let power = PowerConfig { fast_startup: Some(chosen), ..PowerConfig::default() };
+            let mut profile = Profile {
+                enabled: vec![RETIRED_FAST_STARTUP_OFF.into()],
+                power: power.clone(),
+                ..Profile::default()
+            };
+            assert!(migrate_profile(&mut profile), "(retired id): expected a change");
+            assert_eq!(
+                profile.enabled,
+                Vec::<String>::new(),
+                "(retired id): expected it dropped | received: {:?}",
+                profile.enabled
+            );
+            assert_eq!(
+                profile.power, power,
+                "(fast startup chosen as {chosen}): expected the power settings as written \
+                 | received: {:?}",
+                profile.power
+            );
+        }
     }
 
     #[test]
