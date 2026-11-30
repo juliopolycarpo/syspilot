@@ -120,6 +120,20 @@ struct NotPutBack {
     values: Vec<(String, String)>,
 }
 
+/// One machine-wide switch `restore` puts back, and what it needs to.
+struct KeptSwitch<'a> {
+    /// What the settings keep; `None` when they keep nothing.
+    wanted: Option<bool>,
+    /// How the line of what was put back names it.
+    name: &'static str,
+    /// The sentence for a failure to read or write it.
+    failure: &'static str,
+    read: fn(&dyn PowerOptions) -> Result<bool, OsError>,
+    write: fn(&dyn PowerOptions, bool) -> Result<(), OsError>,
+    /// Set when it could not be put back.
+    not_put_back: &'a mut bool,
+}
+
 /// A plan a change copied from another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedPlan {
@@ -682,35 +696,37 @@ impl PowerKeeper {
             }
         }
         let mut switches = Vec::new();
-        if let Some(on) = config.hibernation {
-            let result = self.options.hibernation().and_then(|now| {
-                (now != on)
-                    .then(|| self.options.set_hibernation(on))
-                    .transpose()
-                    .map(|w| w.is_some())
+        // The machine-wide switches, in the order of the line that names them.
+        let kept_switches = [
+            KeptSwitch {
+                wanted: config.hibernation,
+                name: "hibernation",
+                failure: "Hibernation could not be put back",
+                read: |options| options.hibernation(),
+                write: |options, on| options.set_hibernation(on),
+                not_put_back: &mut not_put_back.hibernation,
+            },
+            KeptSwitch {
+                wanted: config.fast_startup,
+                name: "fast startup",
+                failure: "Fast startup could not be put back",
+                read: |options| options.fast_startup(),
+                write: |options, on| options.set_fast_startup(on),
+                not_put_back: &mut not_put_back.fast_startup,
+            },
+        ];
+        for switch in kept_switches {
+            let Some(on) = switch.wanted else { continue };
+            let options = &*self.options;
+            let result = (switch.read)(options).and_then(|now| {
+                (now != on).then(|| (switch.write)(options, on)).transpose().map(|w| w.is_some())
             });
-            match attempt(result, "Hibernation could not be put back") {
-                Ok(true) => switches.push(format!("hibernation {}", on_or_off(on))),
+            match attempt(result, switch.failure) {
+                Ok(true) => switches.push(format!("{} {}", switch.name, on_or_off(on))),
                 Ok(false) => {}
                 Err(failure) => {
                     named.push(failure);
-                    not_put_back.hibernation = true;
-                }
-            }
-        }
-        if let Some(on) = config.fast_startup {
-            let result = self.options.fast_startup().and_then(|now| {
-                (now != on)
-                    .then(|| self.options.set_fast_startup(on))
-                    .transpose()
-                    .map(|w| w.is_some())
-            });
-            match attempt(result, "Fast startup could not be put back") {
-                Ok(true) => switches.push(format!("fast startup {}", on_or_off(on))),
-                Ok(false) => {}
-                Err(failure) => {
-                    named.push(failure);
-                    not_put_back.fast_startup = true;
+                    *switch.not_put_back = true;
                 }
             }
         }
