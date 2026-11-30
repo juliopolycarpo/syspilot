@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `0x1A2` `IA32_TEMPERATURE_TARGET` | bits 23:16 = TjMax in °C | temperature = TjMax - readout |
 //! | `0x19C` `IA32_THERM_STATUS` (per core) | bit 31 = reading valid, bits 22:16 = digital readout (degrees below TjMax) | core temperature |
-//! | `0x1B1` `IA32_PACKAGE_THERM_STATUS` | same layout, package scope | package temperature |
+//! | `0x1B1` `IA32_PACKAGE_THERM_STATUS` | same layout, package scope; declared only if the probe could read it | package temperature |
 //! | `0x606` `MSR_RAPL_POWER_UNIT` | bits 3:0 = power unit, 1/2^n W; bits 12:8 = energy unit, 1/2^n J | energy per count |
 //! | `0x611` / `0x639` / `0x619` | package / cores (PP0) / DRAM energy, 32-bit wrapping counters | power = delta * unit / time |
 //! | `0x614` `MSR_PKG_POWER_INFO` | bits 14:0 = thermal spec power (TDP), in power units | floor for the plausibility check below |
@@ -51,7 +51,11 @@ const MSR_PP0_ENERGY_STATUS: u32 = 0x639;
 const FALLBACK_TJMAX: f64 = 100.0;
 /// Range of TjMax values taken at face value.
 const PLAUSIBLE_TJMAX: std::ops::RangeInclusive<u64> = 70..=125;
-/// Digital readout valid bit in `IA32_THERM_STATUS`.
+/// Digital readout valid bit. The SDM documents it for `IA32_THERM_STATUS`
+/// only, but the package register implements it too: Linux's
+/// `x86_pkg_temp_thermal` and `coretemp` (commit f63aaa529cbc, "Return
+/// -ENODATA for invalid temperature readings") require it for both, so a
+/// package reading without it is not a temperature either.
 const READING_VALID: u64 = 1 << 31;
 /// Seconds between samples.
 const PERIOD_SECS: u32 = 2;
@@ -169,10 +173,14 @@ pub struct IntelCpuProvider {
     clock: Box<dyn Clock>,
     cores: Vec<Core>,
     package_tjmax: f64,
+    /// The probe could read `IA32_PACKAGE_THERM_STATUS`. Without it the
+    /// package temperature is not declared: a sensor that can never read
+    /// would only sit in the list empty.
+    has_package_temperature: bool,
     domains: Vec<PowerDomain>,
     /// What one sample reads, grouped by processor: the package register
-    /// and the power counters (package-scope registers are read on the first
-    /// core), then each core's status.
+    /// (when it exists) and the power counters (package-scope registers are
+    /// read on the first core), then each core's status.
     requests: Vec<(LogicalCpu, u32)>,
     /// The results of `requests`, kept to reuse its allocation.
     results: Vec<Result<u64, BusError>>,
@@ -185,10 +193,14 @@ pub struct IntelCpuProvider {
 /// other cores.
 fn sample_requests(
     package_cpu: LogicalCpu,
+    has_package_temperature: bool,
     cores: &[Core],
     domains: &[PowerDomain],
 ) -> Vec<(LogicalCpu, u32)> {
-    let mut requests = vec![(package_cpu, MSR_PACKAGE_THERM_STATUS)];
+    let mut requests = Vec::new();
+    if has_package_temperature {
+        requests.push((package_cpu, MSR_PACKAGE_THERM_STATUS));
+    }
     requests.extend(domains.iter().map(|domain| (package_cpu, domain.register)));
     requests.extend(cores.iter().map(|core| (core.cpu, MSR_THERM_STATUS)));
     requests
@@ -234,15 +246,23 @@ impl IntelCpuProvider {
             return Err(IntelProbeError::NoCores);
         };
         let package_cpu = package.cores[0];
-        if let Err(first_error) = msr.read(package_cpu, MSR_PACKAGE_THERM_STATUS) {
-            // A part without the package register still has per-core
-            // status; only give up when neither can be read.
-            if let Err(core_error) = msr.read(package_cpu, MSR_THERM_STATUS) {
-                return Err(IntelProbeError::NoThermalRegisters {
-                    first_error: if first_error == core_error { first_error } else { core_error },
-                });
+        let has_package_temperature = match msr.read(package_cpu, MSR_PACKAGE_THERM_STATUS) {
+            Ok(_) => true,
+            Err(first_error) => {
+                // A part without the package register still has per-core
+                // status; only give up when neither can be read.
+                if let Err(core_error) = msr.read(package_cpu, MSR_THERM_STATUS) {
+                    return Err(IntelProbeError::NoThermalRegisters {
+                        first_error: if first_error == core_error {
+                            first_error
+                        } else {
+                            core_error
+                        },
+                    });
+                }
+                false
             }
-        }
+        };
 
         let cores: Vec<Core> = package
             .cores
@@ -254,8 +274,13 @@ impl IntelCpuProvider {
         let capabilities = rapl_domains(identity.model);
         let mut domains = Vec::new();
         let mut summary = format!(
-            "{} cores, package and per-core temperature (TjMax {package_tjmax} °C)",
-            cores.len()
+            "{} cores, {} (TjMax {package_tjmax} °C)",
+            cores.len(),
+            if has_package_temperature {
+                "package and per-core temperature"
+            } else {
+                "per-core temperature"
+            }
         );
         let unit_register = msr.read(package_cpu, MSR_RAPL_POWER_UNIT).ok();
         if let Some(unit) = unit_register.and_then(energy_unit) {
@@ -321,13 +346,14 @@ impl IntelCpuProvider {
             }
         }
 
-        let requests = sample_requests(package_cpu, &cores, &domains);
+        let requests = sample_requests(package_cpu, has_package_temperature, &cores, &domains);
         Ok(Self {
             device: identity.brand.clone(),
             msr,
             clock,
             cores,
             package_tjmax,
+            has_package_temperature,
             domains,
             results: Vec::with_capacity(requests.len()),
             requests,
@@ -404,8 +430,14 @@ impl Provider for IntelCpuProvider {
             label,
             kind,
         };
-        let mut sensors =
-            vec![spec("cpu.package.temp".into(), "Package".into(), SensorKind::Temperature)];
+        let mut sensors = Vec::new();
+        if self.has_package_temperature {
+            sensors.push(spec(
+                "cpu.package.temp".into(),
+                "Package".into(),
+                SensorKind::Temperature,
+            ));
+        }
         for index in 0..self.cores.len() {
             sensors.push(spec(
                 format!("cpu.core{index}.temp"),
@@ -432,16 +464,19 @@ impl Provider for IntelCpuProvider {
         let now = self.clock.now();
         self.results.clear();
         self.msr.read_many(&self.requests, &mut self.results);
-        // The layout of `sample_requests`: the package register, the
-        // counters, then the cores.
+        // The layout of `sample_requests`: the package register when there
+        // is one, the counters, then the cores.
         let value = |index: usize| self.results.get(index).and_then(|read| read.as_ref().ok());
-        let first_core = 1 + self.domains.len();
+        let first_counter = usize::from(self.has_package_temperature);
+        let first_core = first_counter + self.domains.len();
 
-        let package = value(0)
-            .copied()
-            .and_then(readout)
-            .and_then(|degrees_below| plausible(self.package_tjmax - degrees_below));
-        out.push(package);
+        if self.has_package_temperature {
+            let package = value(0)
+                .copied()
+                .and_then(readout)
+                .and_then(|degrees_below| plausible(self.package_tjmax - degrees_below));
+            out.push(package);
+        }
 
         let mut hottest: Option<f64> = None;
         for (index, core) in self.cores.iter().enumerate() {
@@ -458,7 +493,8 @@ impl Provider for IntelCpuProvider {
         out.push(hottest);
 
         for (index, domain) in self.domains.iter_mut().enumerate() {
-            let watts = value(1 + index).and_then(|&counter| domain.meter.watts(now, counter));
+            let watts =
+                value(first_counter + index).and_then(|&counter| domain.meter.watts(now, counter));
             out.push(watts);
         }
     }
@@ -554,6 +590,55 @@ mod tests {
         msr.set(cpu(0), MSR_THERM_STATUS, 30 << 16); // valid bit clear
         let (mut provider, _) = provider(0x4F, msr);
         assert_eq!(&sample(&mut provider)[..4], [Some(45.0), None, Some(54.0), Some(54.0)]);
+    }
+
+    #[test]
+    fn a_package_reading_without_the_valid_bit_is_none_and_the_cores_are_unaffected() {
+        // Linux requires bit 31 of the package register too (see
+        // `READING_VALID`), so a clear bit is no reading, not 85 - 40 = 45.
+        let mut msr = replay(2);
+        msr.set(cpu(0), MSR_PACKAGE_THERM_STATUS, 40 << 16);
+        let (mut provider, _) = provider(0x4F, msr);
+        assert_eq!(&sample(&mut provider)[..4], [None, Some(55.0), Some(54.0), Some(55.0)]);
+    }
+
+    /// Regression: the package sensor was declared even when the probe could
+    /// not read `IA32_PACKAGE_THERM_STATUS`, so it stayed empty for good.
+    #[test]
+    fn a_part_without_the_package_register_does_not_declare_the_package_temperature() {
+        let mut msr = replay(2);
+        msr.remove(cpu(0), MSR_PACKAGE_THERM_STATUS);
+        // 2^-14 J per count: 32 J in 2 s is 16 W; the probe consumes the first.
+        msr.set_sequence(cpu(0), MSR_PKG_ENERGY_STATUS, &[7, 1000, 1000 + 32 * 16384]);
+        let (mut provider, clock) = provider(0x4F, msr);
+        let declared = keys(&provider);
+        assert!(
+            !declared.contains(&"cpu.package.temp".to_owned()),
+            "(sensors of a part without the package register): expected no cpu.package.temp | received: {declared:?}"
+        );
+        assert_eq!(
+            declared[..3],
+            ["cpu.core0.temp", "cpu.core1.temp", "cpu.core-max.temp"],
+            "(sensors of a part without the package register): expected the cores first"
+        );
+        assert!(
+            provider.summary().starts_with("2 cores, per-core temperature (TjMax 85 °C)"),
+            "(summary): expected no mention of the package | received: {}",
+            provider.summary()
+        );
+
+        // The values still line up with the declared sensors, power included.
+        let first = sample(&mut provider);
+        assert_eq!(first.len(), declared.len(), "(values): expected one per sensor");
+        assert_eq!(first[..3], [Some(55.0), Some(54.0), Some(55.0)]);
+        clock.advance(Duration::from_secs(2));
+        let second = sample(&mut provider);
+        let package_power = declared.iter().position(|key| key == "cpu.package.power").unwrap();
+        let watts = second[package_power].unwrap_or(f64::NAN);
+        assert!(
+            (watts - 16.0).abs() < 1e-9,
+            "(package power): expected 16 W from the counter, not a neighbour's register | received: {watts}"
+        );
     }
 
     #[test]

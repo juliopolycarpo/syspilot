@@ -39,6 +39,8 @@ const TACHOMETER_ALT_SIXTH: (u8, u8) = (0x93, 0x94);
 const FAN_16_BIT_REGISTER: u8 = 0x0C;
 const FAN_16_BIT_REGISTER_IT8665E: u8 = 0x0B;
 const FAN_DIVISOR_REGISTER: u8 = 0x0B;
+/// Bit of [`FAN_DIVISOR_REGISTER`] that makes fan 3 divide by 8 instead of 2.
+const FAN_THREE_DIVIDES_BY_EIGHT: u8 = 0x40;
 const DUTY_CONTROL: [u8; 6] = [0x15, 0x16, 0x17, 0x7F, 0xA7, 0xAF];
 const DUTY_CONTROL_ALT: [u8; 6] = [0x15, 0x16, 0x17, 0x1E, 0x1F, 0x92];
 const DUTY_EXTENDED: [u8; 6] = [0x63, 0x6B, 0x73, 0x7B, 0xA3, 0xAB];
@@ -506,16 +508,18 @@ impl It87xx {
         divisors: &mut Option<u8>,
     ) -> Result<Option<f64>, BusError> {
         let Some(count) = self.read_register(io, TACHOMETER[index])? else { return Ok(None) };
-        // Fans 1 and 2 have a programmable divisor, three bits each; the
-        // rest divide by 2.
-        let divisor = if index < 2 {
-            if divisors.is_none() {
-                *divisors = self.read_register(io, FAN_DIVISOR_REGISTER)?;
-            }
-            let Some(divisors) = *divisors else { return Ok(None) };
-            1u32 << ((divisors >> (3 * index)) & 0x7)
-        } else {
-            2
+        // Fans 1 and 2 have a programmable divisor, three bits each. Fan 3
+        // divides by 2, or by 8 when bit 6 is set (Linux's `it87` has
+        // `fan_div[2] = (reg & 0x40) ? 3 : 1`, a divisor of 2^3 or 2^1).
+        // Any other fan divides by 2.
+        if divisors.is_none() {
+            *divisors = self.read_register(io, FAN_DIVISOR_REGISTER)?;
+        }
+        let Some(divisors) = *divisors else { return Ok(None) };
+        let divisor = match index {
+            0 | 1 => 1u32 << ((divisors >> (3 * index)) & 0x7),
+            2 if divisors & FAN_THREE_DIVIDES_BY_EIGHT != 0 => 8,
+            _ => 2,
         };
         Ok(match count {
             0 => None,
@@ -952,6 +956,38 @@ mod tests {
         assert_eq!(fans[0], Some(1_350_000.0 / 400.0));
         assert_eq!(fans[1], Some(1_350_000.0 / 100.0));
         assert_eq!(fans[2], Some(1_350_000.0 / 200.0), "fan 3 divides by 2");
+    }
+
+    /// Regression: fan 3 always divided by 2, so with bit 6 of the divisor
+    /// register set (divide by 8, as Linux's `it87` reads it) the speed came
+    /// out four times too high.
+    #[test]
+    fn eight_bit_fan_three_divides_by_eight_when_bit_six_of_the_divisor_register_is_set() {
+        for (version, chip_kind) in [(2, Chip::It8705F), (7, Chip::It8712F)] {
+            let chip = It87xx::new(chip_kind, version, BASE);
+            assert!(!chip.sixteen_bit_fans, "(8-bit fans of {chip_kind:?} version {version})");
+            let read = |divisors: u8| {
+                let mut io =
+                    replay(&registers(&[(0x0B, divisors), (0x0D, 100), (0x0E, 100), (0x0F, 100)]));
+                chip.read_fans(&mut io).unwrap()[2]
+            };
+            assert_eq!(
+                read(0x00),
+                Some(1_350_000.0 / 200.0),
+                "(fan 3 of {chip_kind:?}, bit 6 clear): expected a divisor of 2"
+            );
+            assert_eq!(
+                read(0x40),
+                Some(1_350_000.0 / 800.0),
+                "(fan 3 of {chip_kind:?}, bit 6 set): expected a divisor of 8"
+            );
+            // The other bits of the register are fans 1 and 2's.
+            assert_eq!(
+                read(0x3F),
+                Some(1_350_000.0 / 200.0),
+                "(fan 3 of {chip_kind:?}, bit 6 clear, fans 1 and 2 at /128): expected a divisor of 2"
+            );
+        }
     }
 
     #[test]
