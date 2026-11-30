@@ -115,7 +115,11 @@ mod tests {
         flip(&mut settling, &mut pending, "a", true);
         settling.answered("a", true, &mut pending);
         settling.load_started();
-        assert_eq!(pending.get("a"), Some(&true), "(load running): expected the flip to stand");
+        assert_eq!(
+            pending.get("a"),
+            Some(&true),
+            "(load running): expected the flip to stand | received: {pending:?}"
+        );
         settling.load_finished(&mut pending, None);
         assert!(
             pending.is_empty(),
@@ -138,7 +142,7 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("b".to_owned(), true)]),
-            "(load 1 done, B answered while it ran): expected only A released"
+            "(load 1 done, B answered while it ran): expected only A released | received: {pending:?}"
         );
 
         settling.load_started();
@@ -157,7 +161,7 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), false)]),
-            "(on answered, off still out): expected the switch to stay off"
+            "(on answered, off still out): expected the switch to stay off | received: {pending:?}"
         );
 
         settling.answered("a", true, &mut pending);
@@ -183,7 +187,7 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), false)]),
-            "(second answer during the load): expected the switch held for the next load"
+            "(second answer during the load): expected the switch held for the next load | received: {pending:?}"
         );
     }
 
@@ -192,7 +196,10 @@ mod tests {
         let (mut settling, mut pending) = (Settling::default(), HashMap::new());
         flip(&mut settling, &mut pending, "a", true);
         settling.answered("a", false, &mut pending);
-        assert!(pending.is_empty(), "(only request refused): expected the flip undone");
+        assert!(
+            pending.is_empty(),
+            "(only request refused): expected the flip undone | received: {pending:?}"
+        );
 
         flip(&mut settling, &mut pending, "a", true);
         flip(&mut settling, &mut pending, "a", false);
@@ -200,7 +207,7 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), false)]),
-            "(first refused, second out): expected the second's choice to stand"
+            "(first refused, second out): expected the second's choice to stand | received: {pending:?}"
         );
         settling.answered("a", false, &mut pending);
         assert!(
@@ -224,7 +231,7 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), true)]),
-            "(flip made after a refusal, no request out): expected it to stand"
+            "(flip made after a refusal, no request out): expected it to stand | received: {pending:?}"
         );
     }
 
@@ -243,7 +250,7 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), true)]),
-            "(load done while a dialog holds the flip): expected the flip to stand"
+            "(load done while a dialog holds the flip): expected the flip to stand | received: {pending:?}"
         );
     }
 
@@ -260,7 +267,7 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), true)]),
-            "(off answered under the dialog): expected the flip to stand"
+            "(off answered under the dialog): expected the flip to stand | received: {pending:?}"
         );
 
         // The user agrees: the request goes out and its answer releases the
@@ -287,18 +294,19 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("b".to_owned(), true)]),
-            "(dialog holds b): expected a released and b held"
+            "(dialog holds b): expected a released and b held | received: {pending:?}"
         );
     }
 
     #[test]
     fn a_request_is_out_from_its_sending_until_its_answer() {
         let (mut settling, mut pending) = (Settling::default(), HashMap::new());
-        assert!(!settling.is_out("interval"), "(nothing sent): expected no request out");
+        let out = |settling: &Settling| settling.is_out("interval");
+        assert!(!out(&settling), "(nothing sent): expected no request out | received: out");
         settling.sent("interval");
-        assert!(settling.is_out("interval"), "(sent): expected a request out");
+        assert!(out(&settling), "(sent): expected a request out | received: none out");
         settling.answered("interval", true, &mut pending);
-        assert!(!settling.is_out("interval"), "(answered): expected no request out");
+        assert!(!out(&settling), "(answered): expected no request out | received: out");
     }
 
     #[test]
@@ -312,9 +320,12 @@ mod tests {
         assert_eq!(
             pending,
             HashMap::from([("switch".to_owned(), true)]),
-            "(interval refused): expected the switch's flip to stand"
+            "(interval refused): expected the switch's flip to stand | received: {pending:?}"
         );
-        assert!(!settling.is_out("interval"), "(interval refused): expected no request out");
+        assert!(
+            !settling.is_out("interval"),
+            "(interval refused): expected no request out | received: out"
+        );
     }
 
     #[test]

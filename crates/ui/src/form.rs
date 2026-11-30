@@ -326,9 +326,16 @@ mod tests {
     fn a_refused_form_comes_back_with_what_was_entered() {
         let sent = registry_form();
         let mut form = sent.after_sending();
-        assert_eq!(form, CustomForm::default(), "(after sending): expected an empty form");
+        assert_eq!(
+            form,
+            CustomForm::default(),
+            "(after sending): expected an empty form | received: {form:?}"
+        );
         form.refused(sent.clone());
-        assert_eq!(form, sent, "(refused, nothing typed since): expected the entered form back");
+        assert_eq!(
+            form, sent,
+            "(refused, nothing typed since): expected the entered form back | received: {form:?}"
+        );
     }
 
     #[test]
@@ -349,7 +356,12 @@ mod tests {
     fn a_sent_form_keeps_the_kind_of_action_only() {
         let sent =
             CustomForm { kind: 2, title: "Run it".into(), account: 1, ..CustomForm::default() };
-        assert_eq!(sent.after_sending(), CustomForm { kind: 2, ..CustomForm::default() });
+        let received = sent.after_sending();
+        assert_eq!(
+            received,
+            CustomForm { kind: 2, ..CustomForm::default() },
+            "(form after sending): expected the kind kept and nothing else | received: {received:?}"
+        );
     }
 
     #[test]

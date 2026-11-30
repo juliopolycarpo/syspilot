@@ -162,8 +162,16 @@ mod tests {
     #[test]
     fn the_wanted_logging_follows_the_switch_and_the_draft_over_the_report() {
         let wanted = wanted_logging(&saved(true, 5), &flipped(false), Some(9));
-        assert_eq!(wanted, saved(false, 9), "(both pending): expected the user's positions");
+        assert_eq!(
+            wanted,
+            saved(false, 9),
+            "(both pending): expected the user's positions | received: {wanted:?}"
+        );
         let wanted = wanted_logging(&saved(true, 5), &HashMap::new(), None);
-        assert_eq!(wanted, saved(true, 5), "(nothing pending): expected the report");
+        assert_eq!(
+            wanted,
+            saved(true, 5),
+            "(nothing pending): expected the report | received: {wanted:?}"
+        );
     }
 }

@@ -1959,18 +1959,22 @@ mod tests {
         let load = rejection(Work::Load);
         assert!(
             matches!(&load, Message::Loaded(Err(Failure::Other(text))) if !text.is_empty()),
-            "(rejected load): expected a failed load that says why"
+            "(rejected load): expected a failed load that says why | received: {}",
+            describe(&load)
         );
         let listen = rejection(Work::Listen);
         assert!(
             matches!(&listen, Message::Signal(Err(Failure::Other(text))) if !text.is_empty()),
-            "(rejected listen): expected a failed listener that says why"
+            "(rejected listen): expected a failed listener that says why | received: {}",
+            describe(&listen)
         );
         // Not `Retry`: a load refused for the same reason would ask for a
         // wait again, and the two would follow each other without pause.
+        let wait = rejection(Work::Retry);
         assert!(
-            matches!(rejection(Work::Retry), Message::RetryRefused),
-            "(rejected wait): expected the wait given up, not a try at once"
+            matches!(wait, Message::RetryRefused),
+            "(rejected wait): expected the wait given up, not a try at once | received: {}",
+            describe(&wait)
         );
     }
 
@@ -2001,10 +2005,19 @@ mod tests {
 
     #[test]
     fn with_the_service_reached_only_the_pages_that_look_again_load_on_arrival() {
-        assert!(!arrival_loads(Page::Home, Page::Sensors, &Link::Ready, false));
-        assert!(arrival_loads(Page::Home, Page::Power, &Link::Ready, false));
-        // Staying on the page is not an arrival.
-        assert!(!arrival_loads(Page::Power, Page::Power, &Link::Ready, false));
+        let cases = [
+            (Page::Home, Page::Sensors, false, "a page that doesn't look again"),
+            (Page::Home, Page::Power, true, "a page that looks again"),
+            // Staying on the page is not an arrival.
+            (Page::Power, Page::Power, false, "the same page"),
+        ];
+        for (before, page, expected, case) in cases {
+            let received = arrival_loads(before, page, &Link::Ready, false);
+            assert_eq!(
+                received, expected,
+                "({case}, service reached): expected a load: {expected} | received: {received}"
+            );
+        }
     }
 
     #[test]
@@ -2080,7 +2093,8 @@ mod tests {
             received, refused,
             "(request never accepted): expected the refusal to stand | received: {received:?}"
         );
-        assert_eq!(confirmed(Ok(()), false), Ok(()), "(accepted answer): expected Ok");
+        let received = confirmed(Ok(()), false);
+        assert_eq!(received, Ok(()), "(plain Ok): expected Ok | received: {received:?}");
     }
 
     /// A backend whose service turns every request down.
@@ -2110,10 +2124,11 @@ mod tests {
         let backend = ScriptedBackend(Mutex::new(None));
         let sent = send_and_mark(&backend, &Request::ClearHistory, &taken);
         assert_eq!(sent, Ok(()), "(service takes it): expected Ok | received: {sent:?}");
+        let received = taken.confirm(Err(Failure::NotRunning));
         assert_eq!(
-            taken.confirm(Err(Failure::NotRunning)),
+            received,
             Ok(()),
-            "(service took it, rejection delivered): expected the request to count as accepted"
+            "(service took it, rejection delivered): expected Ok | received: {received:?}"
         );
 
         let turned_down = Accepted::default();
