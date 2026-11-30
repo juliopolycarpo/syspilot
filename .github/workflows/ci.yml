@@ -22,7 +22,7 @@ env:
 
 jobs:
   check:
-    name: Format, lint, test, build
+    name: Format, lint, test
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -117,6 +117,24 @@ jobs:
           cargo nextest run -p syspilot-hw -p syspilot-sensors -p syspilot-svc
           --lib --bins --test driver --test worker --locked --profile ci
           --features syspilot-svc/fan-control,syspilot-sensors/fan-control
+
+  # The fat-LTO release build is the slowest part and needs nothing the checks
+  # above produce, so it runs beside them, not after them.
+  package:
+    name: Build and test the package
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the toolchain
+        run: rustup show active-toolchain
+
+      # Saved from main only: a cache saved by a PR run is visible to that PR
+      # alone and takes room from main's in the repository's 10 GB.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release
         run: cargo build --release --workspace --locked
