@@ -1598,7 +1598,13 @@ mod tests {
             "(kept format): expected the one picked"
         );
         let refused = demo.send(&Request::ChangeRegion(RegionChange::TimeZone("Mars".into())));
-        assert!(refused.is_err(), "(unknown zone): expected a refusal");
+        assert_eq!(
+            refused,
+            Err(Failure::Other(
+                "Windows didn't set the time zone. There is no time zone Mars.".into()
+            )),
+            "(unknown zone): expected a refusal | received: {refused:?}"
+        );
         demo.send(&Request::ChangeRegion(RegionChange::Enforce(false))).unwrap();
         let (_, config) = region_of(&demo);
         assert_eq!(
@@ -1669,7 +1675,11 @@ mod tests {
         assert_eq!(power_of(&demo).0.plan(&copy).unwrap().name, "Renamed");
 
         let in_use = change(&demo, PowerChange::DeletePlan { plan: DEMO_HIGH_PLAN.into() });
-        assert!(in_use.is_err(), "(active plan): expected a refusal | received: {in_use:?}");
+        assert_eq!(
+            in_use,
+            Err(Failure::Other("SysPilot can't remove a plan that is in use.".into())),
+            "(active plan): expected a refusal | received: {in_use:?}"
+        );
         change(&demo, PowerChange::DeletePlan { plan: copy.clone() }).unwrap();
         assert!(power_of(&demo).0.plan(&copy).is_none());
     }
@@ -1721,8 +1731,11 @@ mod tests {
         let unread = DemoBackend::new(Scenario::PowerUnreadable);
         change(&unread, PowerChange::Enforce(false)).unwrap();
         let refused = change(&unread, PowerChange::Enforce(true));
-        assert!(
-            refused.is_err(),
+        assert_eq!(
+            refused,
+            Err(Failure::Other(
+                "Windows did not say whether hibernation or fast startup is on.".into()
+            )),
             "(keep, switches unread): expected a refusal | received: {refused:?}"
         );
         assert!(!power_of(&unread).1.enforce, "(refused): expected nothing kept");
@@ -1942,7 +1955,12 @@ mod tests {
         assert_eq!(phases, [FanPhase::Manual, FanPhase::Manual, FanPhase::FailSafe]);
         let held = &fans.channels[2];
         assert_eq!(held.target_duty_pct, Some(100));
-        assert!(held.problem.is_some(), "(held channel): expected a problem text | received: none");
+        assert_eq!(
+            held.problem.as_deref(),
+            Some("The temperature sensor board.temp2 stopped answering"),
+            "(held channel): expected a problem text | received: {:?}",
+            held.problem
+        );
         for channel in &fans.channels {
             assert!(channel.active, "(active of {}): expected true", channel.channel);
             let temperatures: Vec<u8> = channel.curve.iter().map(|point| point.temp_c()).collect();
