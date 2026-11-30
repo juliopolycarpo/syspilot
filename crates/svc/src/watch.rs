@@ -232,7 +232,8 @@ impl WatchSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_engine::os::{Hive, RegValue, Registry, reg_type};
+    use crate::testing::{EVENT_PATIENCE, wait_for_event};
+    use syspilot_engine::os::{Hive, RegValue, Registry};
     use syspilot_engine::win::{WinRegistry, process_user_sid};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
@@ -253,8 +254,7 @@ mod tests {
         }
 
         fn write(&self, name: &str, value: u32) {
-            let value = RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() };
-            WinRegistry.write(&self.hive, &self.key, name, &value).unwrap();
+            WinRegistry.write(&self.hive, &self.key, name, &RegValue::from_dword(value)).unwrap();
         }
 
         fn spec(&self) -> WatchSpec {
@@ -285,17 +285,10 @@ mod tests {
 
     /// Waits for the next `RegistryChanged` event, up to ten seconds.
     fn next_change(queue: &EventQueue) -> Option<u64> {
-        loop {
-            match queue.pop() {
-                Some(Event::RegistryChanged(id)) => return Some(id),
-                Some(_) => continue,
-                None => {}
-            }
-            // SAFETY: the handle is valid for the lifetime of `queue`.
-            if unsafe { WaitForSingleObject(queue.signal(), 10_000) } != WAIT_OBJECT_0 {
-                return None;
-            }
-        }
+        wait_for_event(queue, EVENT_PATIENCE, |event| match event {
+            Event::RegistryChanged(id) => Some(id),
+            _ => None,
+        })
     }
 
     #[test]

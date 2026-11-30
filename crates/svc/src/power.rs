@@ -847,12 +847,14 @@ impl PowerKeeper {
 mod tests {
     use super::*;
     use crate::keeper::CONTEST_THRESHOLD;
+    use crate::testing::{SAVER_PLAN as SAVER, balanced_when_plugged_in_saver_on_battery};
     use std::time::Duration;
     use syspilot_engine::fake::{FakePowerOptions, PowerRead};
     use syspilot_engine::os::PowerValues;
     use syspilot_proto::power::{BALANCED_PLAN, MAX_PLAN_VALUES, PowerHardware};
 
-    const SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+    /// A plan GUID no fake has: the plan a test says was deleted.
+    const GONE_PLAN: &str = "00000000-0000-4000-8000-0000000000ff";
     const VIDEO: &str = "7516b95f-f776-4464-8c53-06167f40cc99";
     const DISPLAY_OFF: &str = "3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e";
 
@@ -1103,16 +1105,15 @@ mod tests {
     #[test]
     fn a_failed_read_is_named_next_to_a_problem_already_kept() {
         let (options, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let config = PowerConfig {
             enforce: true,
-            plugged_in_plan: Some(gone.into()),
+            plugged_in_plan: Some(GONE_PLAN.into()),
             ..PowerConfig::default()
         };
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
         options.fail_reads(PowerRead::Hibernation);
         let problem = keeper.status().problem.unwrap_or_default();
-        for named in [gone, "Hibernation could not be read: "] {
+        for named in [GONE_PLAN, "Hibernation could not be read: "] {
             assert!(
                 problem.contains(named),
                 "(kept plan missing, hibernation unread): expected {named:?} in the problem | received: {problem:?}"
@@ -1312,10 +1313,7 @@ mod tests {
     #[test]
     fn the_plan_follows_the_power_source_whether_or_not_it_is_kept() {
         let (options, mut keeper) = laptop();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         let config = apply(&mut keeper, &PowerConfig::default(), plans);
         assert!(!config.enforce);
         let now = Instant::now();
@@ -1338,10 +1336,7 @@ mod tests {
     #[test]
     fn unplugging_while_asleep_switches_the_plan_on_wake() {
         let (options, mut keeper) = laptop();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         let config = apply(&mut keeper, &PowerConfig::default(), plans);
         let now = Instant::now();
         keeper.trigger(PowerTrigger::Boot, &config, now);
@@ -1409,10 +1404,7 @@ mod tests {
     fn choosing_plans_activates_the_one_for_the_current_source() {
         let (options, mut keeper) = laptop();
         options.set_on_battery(true);
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         apply(&mut keeper, &PowerConfig::default(), plans);
         assert_eq!(keeper.status().active_plan, SAVER);
     }
@@ -1567,15 +1559,17 @@ mod tests {
     #[test]
     fn a_kept_plan_that_was_deleted_elsewhere_is_reported() {
         let (_, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let config = PowerConfig {
             enforce: true,
-            plugged_in_plan: Some(gone.into()),
+            plugged_in_plan: Some(GONE_PLAN.into()),
             ..PowerConfig::default()
         };
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
         let problem = keeper.status().problem.unwrap_or_default();
-        assert!(problem.contains(gone), "(missing plan): expected it named | received: {problem}");
+        assert!(
+            problem.contains(GONE_PLAN),
+            "(missing plan): expected it named | received: {problem}"
+        );
     }
 
     /// What the keeper queued for the History page since the last call, as
@@ -1592,10 +1586,7 @@ mod tests {
     /// keeper started on the power source the laptop has.
     fn following_plans() -> (FakePowerOptions, PowerKeeper, PowerConfig) {
         let (options, mut keeper) = laptop();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         let config = apply(&mut keeper, &PowerConfig::default(), plans);
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
         assert!(told(&mut keeper).is_empty(), "(fixture): expected a start on the right plan");
@@ -1676,10 +1667,7 @@ mod tests {
     #[test]
     fn a_kept_plan_following_the_source_is_a_switch_and_not_a_put_back() {
         let (options, mut keeper) = laptop();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         let config = apply(&mut keeper, &PowerConfig::default(), plans);
         let config = apply(&mut keeper, &config, PowerChange::Enforce(true));
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
@@ -1756,10 +1744,7 @@ mod tests {
             sleep.setting,
             PowerValues { ac: 1800, dc: 900 },
         );
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         let config = apply(&mut keeper, &PowerConfig::default(), plans);
         let config = apply(&mut keeper, &config, PowerChange::Enforce(true));
         assert_eq!(config.values.len(), 3, "(fixture): expected three kept values {config:?}");
@@ -1812,10 +1797,7 @@ mod tests {
     #[test]
     fn following_the_power_source_lists_the_plans_once() {
         let (options, mut keeper) = laptop();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         let config = apply(&mut keeper, &PowerConfig::default(), plans);
         let now = Instant::now();
         keeper.trigger(PowerTrigger::Boot, &config, now);
@@ -1933,10 +1915,9 @@ mod tests {
     #[test]
     fn a_change_on_the_page_does_not_tell_a_failure_again() {
         let (options, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let config = PowerConfig {
             enforce: true,
-            plugged_in_plan: Some(gone.into()),
+            plugged_in_plan: Some(GONE_PLAN.into()),
             ..PowerConfig::default()
         };
         let now = Instant::now();
@@ -1961,11 +1942,10 @@ mod tests {
     #[test]
     fn a_wake_or_change_after_a_failed_unplug_tells_nothing_new() {
         let (options, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let config = PowerConfig {
             enforce: true,
             plugged_in_plan: Some(BALANCED_PLAN.into()),
-            battery_plan: Some(gone.into()),
+            battery_plan: Some(GONE_PLAN.into()),
             ..PowerConfig::default()
         };
         let now = Instant::now();
@@ -2001,17 +1981,16 @@ mod tests {
     #[test]
     fn a_failed_attempt_is_told_once_until_the_problem_changes() {
         let (_, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let config = PowerConfig {
             enforce: true,
-            plugged_in_plan: Some(gone.into()),
+            plugged_in_plan: Some(GONE_PLAN.into()),
             ..PowerConfig::default()
         };
         let now = Instant::now();
         keeper.trigger(PowerTrigger::Boot, &config, now);
         let lines = told(&mut keeper);
         // A plan that is gone has no name to give, so the GUID stands in.
-        let expected = format!("The plan {gone} could not be switched on: ");
+        let expected = format!("The plan {GONE_PLAN} could not be switched on: ");
         assert!(
             matches!(lines.as_slice(), [(HistoryKind::Failed, detail)] if detail.starts_with(&expected)),
             "(kept plan that is gone): expected one Failed line starting {expected:?} | received: {lines:?}"
@@ -2048,10 +2027,9 @@ mod tests {
     #[test]
     fn a_plan_that_could_not_follow_the_source_is_told_as_failed() {
         let (options, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let config = PowerConfig {
             plugged_in_plan: Some(BALANCED_PLAN.into()),
-            battery_plan: Some(gone.into()),
+            battery_plan: Some(GONE_PLAN.into()),
             ..PowerConfig::default()
         };
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
@@ -2072,10 +2050,9 @@ mod tests {
     #[test]
     fn a_switch_that_works_after_one_that_failed_clears_the_problem() {
         let (options, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let config = PowerConfig {
             plugged_in_plan: Some(BALANCED_PLAN.into()),
-            battery_plan: Some(gone.into()),
+            battery_plan: Some(GONE_PLAN.into()),
             ..PowerConfig::default()
         };
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
@@ -2099,7 +2076,7 @@ mod tests {
     #[test]
     fn a_failed_switch_is_tried_again_and_stays_named_while_it_fails() {
         let (options, mut keeper) = laptop();
-        let travel = "00000000-0000-4000-8000-0000000000ff";
+        let travel = GONE_PLAN;
         let config = PowerConfig {
             plugged_in_plan: Some(BALANCED_PLAN.into()),
             battery_plan: Some(travel.into()),
@@ -2195,11 +2172,10 @@ mod tests {
     fn a_plan_windows_does_not_list_is_named_by_its_guid() {
         let (options, keeper) = laptop();
         let names = keeper.plan_names();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         assert_eq!(plan_label(SAVER, names.as_ref()), r#""Power saver""#);
         assert_eq!(
-            plan_label(gone, names.as_ref()),
-            format!("\"{gone}\""),
+            plan_label(GONE_PLAN, names.as_ref()),
+            format!("\"{GONE_PLAN}\""),
             "(plan Windows doesn't list): expected the GUID, which still says which"
         );
 
@@ -2232,13 +2208,12 @@ mod tests {
     #[test]
     fn every_failure_of_putting_settings_back_is_named_not_only_the_first() {
         let (options, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         options.fail_value_reads(SAVER, VIDEO, DISPLAY_OFF);
         options.fail_reads(PowerRead::Hibernation);
         let screen_setting = power_setting("display-off").unwrap();
         let config = PowerConfig {
             enforce: true,
-            plugged_in_plan: Some(gone.into()),
+            plugged_in_plan: Some(GONE_PLAN.into()),
             values: vec![kept(SAVER, screen_setting)],
             hibernation: Some(true),
             ..PowerConfig::default()
@@ -2250,7 +2225,7 @@ mod tests {
         let saver = power_status_plan_name(&keeper, SAVER);
         for line in [
             format!(
-                "The plan {gone} could not be switched on: activate power plan {gone}: not found"
+                "The plan {GONE_PLAN} could not be switched on: activate power plan {GONE_PLAN}: not found"
             ),
             format!(
                 "\"{}\" could not be put back in plan \"{saver}\": read power setting {VIDEO}/{DISPLAY_OFF}: access denied",
@@ -2374,10 +2349,9 @@ mod tests {
         define_every_setting(&options, BALANCED_PLAN);
         let failing = fail_first_settings(&options, BALANCED_PLAN, NAMED_FAILURES + 3);
         options.fail_reads(PowerRead::Hibernation);
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let mut values: Vec<PlanValue> =
             failing.iter().map(|spec| kept(BALANCED_PLAN, spec)).collect();
-        values.push(kept(gone, &failing[0]));
+        values.push(kept(GONE_PLAN, &failing[0]));
         let config = PowerConfig {
             enforce: true,
             values,
@@ -2387,7 +2361,7 @@ mod tests {
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
         let problem = keeper.problem.clone().unwrap_or_default();
         for named in [
-            format!("The kept plan {gone} is no longer in Windows"),
+            format!("The kept plan {GONE_PLAN} is no longer in Windows"),
             "Hibernation could not be put back: ".to_owned(),
             "And 3 more kept power settings could not be put back".to_owned(),
         ] {
@@ -2465,10 +2439,9 @@ mod tests {
     #[test]
     fn a_kept_plan_that_is_gone_is_named_once_not_once_per_setting() {
         let (_, mut keeper) = laptop();
-        let gone = "00000000-0000-4000-8000-0000000000ff";
         let config = PowerConfig {
             enforce: true,
-            values: POWER_SETTINGS.iter().map(|spec| kept(gone, spec)).collect(),
+            values: POWER_SETTINGS.iter().map(|spec| kept(GONE_PLAN, spec)).collect(),
             ..PowerConfig::default()
         };
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
@@ -2476,7 +2449,7 @@ mod tests {
         assert_eq!(
             problem,
             format!(
-                "The kept plan {gone} is no longer in Windows, so its settings could not be put back"
+                "The kept plan {GONE_PLAN} is no longer in Windows, so its settings could not be put back"
             ),
             "(every setting of a deleted plan kept): expected one sentence | received: {problem:?}"
         );

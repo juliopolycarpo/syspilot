@@ -818,6 +818,7 @@ mod tests {
     use crate::pipe;
     use crate::privilege::is_process_elevated;
     use crate::region::{FakeRegionRunner, RegionJob, RegionKeeper};
+    use crate::testing::{SAVER_PLAN, balanced_when_plugged_in_saver_on_battery};
     use crate::tuning::{FakeApplyMark, FakeTuner};
     use crate::updates::{FakeUpdater, Job};
     use std::path::PathBuf;
@@ -830,7 +831,7 @@ mod tests {
     use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
     use syspilot_proto::message::{HistoryKind, POWER_HISTORY_ID};
     use syspilot_proto::message::{UpdateState, UpdateStatus};
-    use syspilot_proto::power::{BALANCED_PLAN, PowerChange};
+    use syspilot_proto::power::BALANCED_PLAN;
     use syspilot_proto::profile::UpdateMode;
     use syspilot_proto::profile::{LoggingConfig, Profile};
     use syspilot_proto::region::RegionChange;
@@ -859,9 +860,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     const FAN_STORE: &str = r"C:\fake\SysPilot\state";
     /// Where the fake updater's installer would log.
     const UPDATE_LOG: &str = r"C:\fake\SysPilot\updates\install.log";
-
-    /// The second plan of the fake power options.
-    const SAVER_PLAN: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
 
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1834,10 +1832,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     fn unplugging_switches_to_the_battery_plan_and_subscribers_are_told() {
         let host = RunningHost::start();
         let mut client = host.client();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER_PLAN.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         client.command(&Request::ChangePower(plans)).unwrap();
         let mut events = host.subscribe(false);
 
@@ -1858,10 +1853,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     fn a_plan_switched_with_the_power_source_reaches_the_history_and_subscribers_are_told() {
         let host = RunningHost::start();
         let mut client = host.client();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER_PLAN.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         client.command(&Request::ChangePower(plans)).unwrap();
         assert_eq!(client.history(10).unwrap(), [], "(choosing plans by hand): expected no line");
         let mut events = host.subscribe(false);
