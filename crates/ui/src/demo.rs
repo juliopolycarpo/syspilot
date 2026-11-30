@@ -1448,7 +1448,20 @@ mod tests {
     #[test]
     fn demo_covers_the_whole_built_in_catalog() {
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
-        assert!(snapshot.catalog.tweaks.len() >= 50, "{}", snapshot.catalog.tweaks.len());
+        // Counted in the files of the catalog folder, not in the demo's own
+        // list of them or by its parser: a file left out of the list, or one
+        // that lost tweaks, would otherwise go unnoticed.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog/tweaks");
+        let in_files: usize = std::fs::read_dir(&folder)
+            .unwrap_or_else(|error| panic!("(catalog folder {folder:?}): {error}"))
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .map(|file| file.lines().filter(|line| line.trim() == "[[tweak]]").count())
+            .sum();
+        assert_eq!(
+            snapshot.catalog.tweaks.len(),
+            in_files,
+            "(demo catalog): expected a tweak for every [[tweak]] of the files in catalog/tweaks"
+        );
         for tweak in &snapshot.catalog.tweaks {
             assert!(
                 snapshot.states.iter().any(|status| status.id == tweak.id),
