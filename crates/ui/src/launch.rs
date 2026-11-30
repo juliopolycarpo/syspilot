@@ -287,6 +287,29 @@ fn data_directory(instance: &Instance) -> io::Result<PathBuf> {
 /// while it is held nobody can swap the directory, or one of its parents,
 /// for something else.
 fn open_privileged_directory(directory: &Path, what: &str) -> io::Result<OwnedHandle> {
+    let handle = open_real_directory(directory, what)?;
+    if is_owned_by_system_or_administrators(&handle)? {
+        Ok(handle)
+    } else {
+        Err(foreign_owner(directory, what))
+    }
+}
+
+/// The refusal of a directory that SYSTEM and Administrators don't own.
+fn foreign_owner(directory: &Path, what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "({what} {}): expected owner SYSTEM or Administrators | received: another owner",
+            directory.display()
+        ),
+    )
+}
+
+/// The first half of [`open_privileged_directory`]: opens `directory`
+/// itself, held as described there, and refuses a link or a file. Whose it is
+/// is left to the caller.
+fn open_real_directory(directory: &Path, what: &str) -> io::Result<OwnedHandle> {
     // A directory opens only with backup semantics; reading its owner needs
     // READ_CONTROL, and its attributes FILE_READ_ATTRIBUTES. FILE_LIST_DIRECTORY
     // is there for the share mode: Windows holds an open to its sharing rules
@@ -311,18 +334,7 @@ fn open_privileged_directory(directory: &Path, what: &str) -> io::Result<OwnedHa
             format!("({what} {}): expected a directory | received: {found}", directory.display()),
         ));
     }
-    let handle = OwnedHandle::new(opened.into_raw_handle() as HANDLE)?;
-    if is_owned_by_system_or_administrators(&handle)? {
-        Ok(handle)
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "({what} {}): expected owner SYSTEM or Administrators | received: another owner",
-                directory.display()
-            ),
-        ))
-    }
+    OwnedHandle::new(opened.into_raw_handle() as HANDLE)
 }
 
 /// The companion's folder, checked and held open together with the data
@@ -349,9 +361,42 @@ fn open_companion_folder(data_directory: &Path) -> io::Result<CompanionFolder> {
         _ => {}
     }
     // Whatever is at the path now, made by this call or by someone else
-    // before it, is looked at through the handle that then holds it.
-    let folder = open_privileged_directory(&path, "companion folder")?;
+    // before it, is looked at through the handle that then holds it. A link
+    // or a file is refused here and is never removed.
+    let mut folder = open_real_directory(&path, "companion folder")?;
+    if !is_owned_by_system_or_administrators(&folder)? {
+        // Older versions made this folder with plain `create_dir`, so its owner
+        // is the administrator's own account, and that account's unelevated
+        // session can rewrite its access list. It sits in the data directory
+        // checked above and held open, which only SYSTEM and administrators can
+        // write: nobody else can have put it there or can swap it while this
+        // runs. Replace it by one that Administrators own.
+        drop(folder);
+        replace_companion_folder(&path)?;
+        folder = open_privileged_directory(&path, "companion folder")?;
+    }
     Ok(CompanionFolder { path, _data_directory: data, _folder: folder })
+}
+
+/// Removes the real directory `path` with what is in it and makes it again
+/// with Administrators as the owner. Fails, with the reason, when something
+/// in it can't be removed, such as a companion still running from it.
+///
+/// Nothing is followed: `remove_dir_all` deletes a link inside the folder as
+/// the link, never what it points at, so a junction that someone put in there
+/// costs only the junction.
+fn replace_companion_folder(path: &Path) -> io::Result<()> {
+    let refused = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "(companion folder {}): expected the folder an older version made replaced | received: {error}",
+                path.display()
+            ),
+        )
+    };
+    std::fs::remove_dir_all(path).map_err(refused)?;
+    create_administrators_directory(path).map_err(refused)
 }
 
 /// Makes the directory `path`, owned by Administrators.
@@ -778,6 +823,7 @@ mod tests {
         // Owned by Administrators, so that only the link check can refuse it.
         let target = scratch.root.join("target");
         create_administrators_directory(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"not the companion's").unwrap();
         let link = data.join(COMPANION_FOLDER);
         make_junction(&link, &target);
 
@@ -795,6 +841,14 @@ mod tests {
         assert!(
             !target.join(COMPANION_EXECUTABLE).exists(),
             "(junction target): expected no companion copied into it"
+        );
+        // Refused, not removed through: the link is still there and what it
+        // points at is as it was.
+        assert!(link.is_dir(), "(junction as companion folder): expected it left in place");
+        assert_eq!(
+            std::fs::read(target.join("keep.txt")).unwrap(),
+            b"not the companion's",
+            "(junction target): expected its content untouched"
         );
         std::fs::remove_dir(&link).unwrap();
     }
@@ -846,33 +900,85 @@ mod tests {
         );
     }
 
-    /// The data directory is the service's, but the `companion` folder in it
-    /// was made by someone else before the app came: it is checked as well.
+    /// Older versions made the `companion` folder with the administrator's
+    /// own account as its owner, and every install that has run an update has
+    /// one. It is replaced by a folder Administrators own, and the launch goes
+    /// on. A junction someone put inside it is removed as the junction: what
+    /// it points at is left alone.
     #[test]
-    fn a_companion_folder_the_user_owns_is_refused() {
+    fn a_companion_folder_an_older_version_made_is_replaced_and_the_launch_goes_on() {
         if !can_make_administrator_owned_directories() {
             return;
         }
-        let scratch = CompanionScratch::new("user-owned-folder");
+        let scratch = CompanionScratch::new("older-folder");
         let data = scratch.root.join("data");
         create_administrators_directory(&data).unwrap();
-        make_user_owned_directory(&data.join(COMPANION_FOLDER));
+        let elsewhere = scratch.root.join("elsewhere");
+        create_administrators_directory(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), b"not the companion's").unwrap();
+        let older = data.join(COMPANION_FOLDER);
+        make_user_owned_directory(&older);
+        std::fs::write(older.join(COMPANION_EXECUTABLE), b"older build").unwrap();
+        std::fs::create_dir(older.join("leftover")).unwrap();
+        std::fs::write(older.join("leftover").join("note.txt"), b"x").unwrap();
+        make_junction(&older.join("link-out"), &elsewhere);
+
+        let placed = place_companion(&scratch.source, &data).unwrap_or_else(|error| {
+            panic!("(older companion folder): expected it replaced | received: {error}")
+        });
+        assert_eq!(placed.copy, older.join(COMPANION_EXECUTABLE));
+        assert_eq!(std::fs::read(&placed.copy).unwrap(), b"first build");
+        let left: Vec<_> =
+            std::fs::read_dir(&older).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(
+            left,
+            [std::ffi::OsString::from(COMPANION_EXECUTABLE)],
+            "(replaced companion folder): expected only the new copy in it"
+        );
+        assert_eq!(
+            std::fs::read(elsewhere.join("keep.txt")).unwrap(),
+            b"not the companion's",
+            "(junction inside the older folder): expected its target untouched"
+        );
+        drop(placed);
+        let owned = open_privileged_directory(&older, "companion folder");
+        assert!(
+            owned.is_ok(),
+            "(replaced companion folder): expected a privileged owner | received: {owned:?}"
+        );
+    }
+
+    /// What can't be removed keeps the old folder, and the launch is refused
+    /// with the reason, as it was before folders were replaced.
+    #[test]
+    fn an_older_companion_folder_that_cannot_be_removed_refuses_the_launch() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("older-stuck");
+        let data = scratch.root.join("data");
+        create_administrators_directory(&data).unwrap();
+        let older = data.join(COMPANION_FOLDER);
+        make_user_owned_directory(&older);
+        // A companion still running from its copy holds the file the same way.
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(older.join(COMPANION_EXECUTABLE))
+            .unwrap();
 
         let refused = place_companion(&scratch.source, &data).unwrap_err();
-        assert_eq!(
-            refused.kind(),
-            io::ErrorKind::PermissionDenied,
-            "(user-owned folder): {refused}"
+        assert!(
+            refused.to_string().contains("expected the folder an older version made replaced"),
+            "(older companion folder held open): expected the reason | received: {refused}"
         );
         assert!(
-            refused.to_string().contains("companion folder")
-                && refused.to_string().contains("expected owner SYSTEM or Administrators"),
-            "(user-owned companion folder): expected the owner rule | received: {refused}"
+            older.is_dir(),
+            "(older companion folder): expected it kept when it can't be removed"
         );
-        assert!(
-            !data.join(COMPANION_FOLDER).join(COMPANION_EXECUTABLE).exists(),
-            "(user-owned companion folder): expected nothing copied into it"
-        );
+        drop(held);
     }
 
     #[test]

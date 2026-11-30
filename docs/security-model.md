@@ -107,7 +107,13 @@ LocalSystem on every machine that has it. What a release must get past:
   even when it leads to a folder SYSTEM owns. It makes the folder with
   Administrators as its owner, since an elevated administrator's own folders
   are otherwise owned by their account, which their unelevated session can
-  then change the access list of. It never creates the data directory itself,
+  then change the access list of. Older versions made it that way, so a real
+  `companion` directory with another owner, inside the data directory just
+  checked and held, is removed and made again with the right owner; nothing is
+  followed while removing, a link inside it goes as the link and not what it
+  points at, and a link named `companion` is refused, never removed. If
+  something in it can't be removed, such as a companion still running from it,
+  the launch is refused with that reason. It never creates the data directory itself,
   which would take the open permissions of `%ProgramData%`. Both folders stay
   open, shared for reading and writing but not for renaming or deleting,
   until the copy has started, so nothing along the path can be swapped

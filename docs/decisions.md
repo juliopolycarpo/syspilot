@@ -689,11 +689,24 @@ folders owned by their own account, which the unelevated session of the same
 account can then re-ACL; the owner rule would otherwise refuse the folder the
 app had just made.
 
+An earlier version made that folder with `create_dir`, so every install that
+has run an update holds one owned by the administrator's account, which the
+new owner rule refuses. Refusing it would end the companion's progress window
+for all of them until someone deleted the folder by hand. So a real directory
+named `companion` with another owner is removed with `remove_dir_all` and made
+again with `O:BA`, under the data directory handle already held and verified.
+`remove_dir_all` deletes a link inside as the link, not what it points at. A
+link named `companion` is still refused, never removed. When removal fails,
+for example because a companion still runs from the folder, the launch is
+refused with the reason, as before.
+
 **Cost.** The owner is read, not the access list, so a data directory with
-the right owner and a wrong ACL is still trusted; the service sets both. A
-`companion` folder that an earlier version made, and so is owned by the
-administrator's account, is refused until it is deleted. Copy and start still
-name the file by path, held in place by the two handles.
+the right owner and a wrong ACL is still trusted; the service sets both. The
+app deletes a folder on the strength of its owner and its place under the
+checked data directory, so a data directory that someone else can write would
+let them have the app delete a `companion` folder: only the folder and what is
+in it, never through a link. Copy and start still name the file by path, held
+in place by the two handles.
 
 ## 32. The tuning keeps what it told in a small file, written by hand
 
