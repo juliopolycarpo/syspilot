@@ -25,7 +25,10 @@
 //!    minimum duty if below, then handed back to the BIOS. A channel found in
 //!    manual mode with no stored original is never recorded as an original
 //!    (that state is the crashed program's, or another tool's): it is raised
-//!    to at least its minimum duty and left alone, blocked from control. Every
+//!    to at least its minimum duty and left alone, blocked from control. The
+//!    same holds at takeover: a channel that is in manual mode when control
+//!    would be taken (after a resume, say, with no record) is blocked, not
+//!    saved. Every
 //!    channel in the store is visited, with a curve in the plan or not
 //!    ([`ChannelPlan::restore_only`]).
 //!
@@ -546,6 +549,19 @@ impl ManagedChannel {
         let original = match store.load(&self.plan.id) {
             Ok(Some(stored)) => stored,
             Ok(None) => {
+                // No record, so what the registers hold now would become the
+                // BIOS mode. Another tool (or a crashed predecessor whose
+                // record was lost) may have put the channel in manual mode:
+                // that is never recorded as an original, or every later
+                // release would "restore" it. Same rule as `recover`.
+                match self.io.read_state() {
+                    Ok(state) if state.manual => {
+                        self.raise_to_minimum(state, out);
+                        return self.block(state, out);
+                    }
+                    Ok(_) => {}
+                    Err(error) => return self.problem(out, "reading the channel state", error),
+                }
                 let read = match self.io.read_original() {
                     Ok(read) => read,
                     Err(error) => {
@@ -678,33 +694,42 @@ impl ManagedChannel {
         // Whatever the original, a channel in manual mode never stays below
         // its minimum duty.
         if let Some(state) = state.filter(|state| state.manual) {
-            let minimum = self.plan.minimum_duty();
-            if state.duty_percent < minimum {
-                match self.io.set_duty(minimum) {
-                    Ok(()) => self.say(out, ChannelEvent::RaisedToMinimum { duty: minimum }),
-                    Err(error) => self.problem(out, "raising to the minimum duty", error),
-                }
-            }
+            self.raise_to_minimum(state, out);
         }
         match (stored, state) {
             (Some(stored), _) => {
                 self.original.set(Some(stored));
                 self.release(store, ReleaseReason::Recovery, out);
             }
-            (None, Some(state)) if state.manual => {
-                self.phase = Phase::Blocked;
-                self.say(
-                    out,
-                    ChannelEvent::Blocked {
-                        reason: format!(
-                            "manual mode at {:.0} % with no stored original; not recorded as the BIOS mode",
-                            state.duty_percent
-                        ),
-                    },
-                );
-            }
+            (None, Some(state)) if state.manual => self.block(state, out),
             (None, _) => {}
         }
+    }
+
+    /// Raises a channel found in manual mode below its minimum duty to it.
+    fn raise_to_minimum(&mut self, state: ChannelState, out: &mut Vec<Event>) {
+        let minimum = self.plan.minimum_duty();
+        if state.duty_percent < minimum {
+            match self.io.set_duty(minimum) {
+                Ok(()) => self.say(out, ChannelEvent::RaisedToMinimum { duty: minimum }),
+                Err(error) => self.problem(out, "raising to the minimum duty", error),
+            }
+        }
+    }
+
+    /// Leaves a channel found in manual mode with no stored original alone,
+    /// and never controls it: its registers are not the BIOS mode.
+    fn block(&mut self, state: ChannelState, out: &mut Vec<Event>) {
+        self.phase = Phase::Blocked;
+        self.say(
+            out,
+            ChannelEvent::Blocked {
+                reason: format!(
+                    "manual mode at {:.0} % with no stored original; not recorded as the BIOS mode",
+                    state.duty_percent
+                ),
+            },
+        );
     }
 }
 
@@ -1028,6 +1053,7 @@ mod tests {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum FanOperation {
         ReadOriginal,
+        ReadState,
         TakeManual,
         SetDuty,
         Restore,
@@ -1135,6 +1161,7 @@ mod tests {
         }
 
         fn read_state(&mut self) -> Result<ChannelState, BusError> {
+            self.check(FanOperation::ReadState)?;
             Ok(ChannelState { manual: self.is_manual(), duty_percent: self.duty_percent() })
         }
 
@@ -1830,6 +1857,76 @@ may-stop = true
         // A stop leaves the blocked channel as found.
         restarted.stop();
         assert!(channels[0].is_manual());
+    }
+
+    #[test]
+    fn a_channel_found_in_manual_mode_at_takeover_is_blocked_and_never_saved() {
+        // No `recover` here: the channel was under the BIOS when the
+        // controller started (after a resume, say) and another tool set
+        // manual mode before the third good reading.
+        let mut rig = rig();
+        rig.channels[0].leave_manual_at(30.0);
+        let events = tick(&mut rig, &good(), 3);
+
+        assert_eq!(
+            rig.controller.phase("pwm1"),
+            Some(Phase::Blocked),
+            "(takeover of a manual channel): expected Blocked | received: {:?}",
+            rig.controller.phase("pwm1")
+        );
+        assert!(
+            events.iter().any(|e| e.channel == "pwm1"
+                && matches!(&e.event, ChannelEvent::Blocked { reason }
+                    if reason.contains("no stored original"))),
+            "{events:?}"
+        );
+        assert_eq!(
+            rig.store.record("pwm1"),
+            None,
+            "(takeover of a manual channel): expected no saved original | received a record"
+        );
+        let entries = rig.log.entries();
+        assert!(
+            !entries.iter().any(|entry| entry.starts_with("pwm1: take_manual")),
+            "pwm1 was taken: {entries:?}"
+        );
+        assert_eq!(rig.controller.phase("pwm2"), Some(Phase::Manual), "other channels run");
+
+        // Ticks keep leaving it alone, and a stop writes none of its registers.
+        let before = rig.channels[0].registers();
+        tick(&mut rig, &good(), 5);
+        rig.controller.stop();
+        assert_eq!(rig.channels[0].registers(), before, "a blocked channel is left as found");
+        assert_eq!(rig.store.record("pwm1"), None);
+    }
+
+    #[test]
+    fn a_manual_channel_found_at_takeover_below_its_minimum_is_raised_then_blocked() {
+        let mut rig = rig();
+        rig.channels[0].leave_manual_at(10.0);
+        let events = tick(&mut rig, &good(), 3);
+        assert!(events.contains(&event("pwm1", ChannelEvent::RaisedToMinimum { duty: 20.0 })));
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Blocked));
+        assert!(rig.channels[0].duty_percent() >= 19.7, "held at least at the minimum");
+        assert_eq!(rig.store.record("pwm1"), None);
+    }
+
+    #[test]
+    fn a_channel_whose_state_cannot_be_read_at_takeover_is_not_saved_or_taken() {
+        let mut rig = rig();
+        rig.channels[0].make_fail(FanOperation::ReadState);
+        let events = tick(&mut rig, &good(), 3);
+        assert!(
+            problems(&events).iter().any(|p| p.starts_with("pwm1: reading the channel state")),
+            "{events:?}"
+        );
+        assert_eq!(rig.store.record("pwm1"), None, "nothing is saved without knowing the mode");
+        assert!(rig.channels[0].registers() == (BIOS_MODE, BIOS_DUTY));
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios), "retried on the next tick");
+
+        rig.channels[0].make_work(FanOperation::ReadState);
+        tick(&mut rig, &good(), 1);
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Manual));
     }
 
     #[test]

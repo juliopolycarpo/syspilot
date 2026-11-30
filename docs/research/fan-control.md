@@ -122,7 +122,9 @@ leaves bank 0 selected, also when a step fails.
 - A restart after a crash with a stored original raises the channel to at
   least its minimum duty and restores the BIOS mode. A channel found in
   manual mode with no stored original is never recorded as the BIOS mode: it
-  is raised to its minimum if below and left blocked.
+  is raised to its minimum if below and left blocked. The same holds when
+  control is about to be taken: the controller reads the channel's state first,
+  and a channel another tool put in manual mode meanwhile is blocked, not saved.
 - Recovery visits every channel in `fan-originals.toml`, not only the ones
   the new plan has a curve for. The session lists the store
   (`OriginalStore::channels`) and gives each recorded channel that has no
