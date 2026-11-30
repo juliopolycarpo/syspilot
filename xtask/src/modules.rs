@@ -96,6 +96,39 @@ pub trait Transport {
     fn extract(&self, archive: &Path, members: &[&str], into: &Path) -> Result<(), String>;
 }
 
+/// Seconds `curl` may take to connect. A host that doesn't answer would
+/// otherwise hold the release job until its own timeout.
+const CURL_CONNECT_TIMEOUT_SECONDS: &str = "30";
+
+/// Seconds one `curl` attempt may take in all. The archive is about 80 KB;
+/// a transfer that stalls part-way would otherwise never end.
+const CURL_MAX_TIME_SECONDS: &str = "300";
+
+/// The command line of `curl.exe` that saves `url` to `destination`.
+fn curl_arguments(url: &str, destination: &Path) -> Vec<OsString> {
+    let mut arguments: Vec<OsString> = [
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--retry",
+        "3",
+        "--connect-timeout",
+        CURL_CONNECT_TIMEOUT_SECONDS,
+        "--max-time",
+        CURL_MAX_TIME_SECONDS,
+        "--proto",
+        "=https",
+        "--output",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    arguments.push(destination.into());
+    arguments.push(url.into());
+    arguments
+}
+
 /// Uses `curl.exe` and `tar.exe`, both part of Windows 10 and later.
 pub struct WindowsTools;
 
@@ -141,11 +174,7 @@ impl WindowsTools {
 impl Transport for WindowsTools {
     fn download(&self, url: &str, destination: &Path) -> Result<(), String> {
         let mut command = Command::new(Self::system_tool("curl.exe")?);
-        command
-            .args(["--fail", "--silent", "--show-error", "--location", "--retry", "3"])
-            .args(["--proto", "=https", "--output"])
-            .arg(destination)
-            .arg(url);
+        command.args(curl_arguments(url, destination));
         Self::run(command, &format!("download of {url}"))
     }
 
@@ -429,6 +458,28 @@ mod tests {
         fx.transport.members.remove(1);
         let error = fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap_err();
         assert!(error.contains("COPYING missing from the archive"), "{error}");
+    }
+
+    /// The argument that follows `flag` in `arguments`.
+    fn value_after<'a>(arguments: &'a [OsString], flag: &str) -> Option<&'a OsString> {
+        let at = arguments.iter().position(|argument| argument == flag)?;
+        arguments.get(at + 1)
+    }
+
+    #[test]
+    fn curl_gives_up_on_a_host_that_does_not_answer_or_a_stalled_transfer() {
+        let arguments = curl_arguments("https://example.invalid/a.zip", Path::new("a.zip"));
+        assert_eq!(value_after(&arguments, "--connect-timeout"), Some(&OsString::from("30")));
+        assert_eq!(value_after(&arguments, "--max-time"), Some(&OsString::from("300")));
+    }
+
+    #[test]
+    fn curl_saves_to_the_destination_and_takes_https_only() {
+        let arguments = curl_arguments("https://example.invalid/a.zip", Path::new("out dir/a.zip"));
+        assert_eq!(value_after(&arguments, "--output"), Some(&OsString::from("out dir/a.zip")));
+        assert_eq!(value_after(&arguments, "--proto"), Some(&OsString::from("=https")));
+        assert_eq!(arguments.last(), Some(&OsString::from("https://example.invalid/a.zip")));
+        assert!(arguments.contains(&OsString::from("--fail")), "{arguments:?}");
     }
 
     #[test]
