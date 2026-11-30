@@ -307,9 +307,11 @@ one command and reads one line from its standard output.
 
 A failure is a non-zero exit code and a sentence on standard error, which
 becomes the `reason` of `Failed`. After `installing` the updater has started
-Windows Installer and exits; the service is stopped by the installation. If it
-is still running half an hour later, the state becomes `Failed` and names the
-installer's log.
+Windows Installer and exits; the service is stopped by the installation. It
+starts the installer without its own standard handles, so the service sees
+the updater end, and reads `installing`, while the installation is still
+running. If the service is still running half an hour later, the state becomes
+`Failed` and names the installer's log.
 
 ## Tuner
 
