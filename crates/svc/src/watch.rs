@@ -278,6 +278,16 @@ mod tests {
         fn spec(&self) -> WatchSpec {
             WatchSpec { hive: self.hive.clone(), key: self.key.clone(), subtree: false }
         }
+
+        /// Deletes the key itself, while a watch may hold it open.
+        fn delete(&self) {
+            let registry = WinRegistry;
+            for name in ["Value", "Other"] {
+                registry.delete_value(&self.hive, &self.key, name).unwrap();
+            }
+            let deleted = registry.delete_key_if_empty(&self.hive, &self.key).unwrap();
+            assert!(deleted, "(scratch key {}): expected it deleted | received: kept", self.key);
+        }
     }
 
     impl Drop for ScratchKey {
@@ -340,6 +350,107 @@ mod tests {
             Some(first.spec()),
             "only the kept key reports"
         );
+    }
+
+    #[test]
+    fn a_watch_whose_key_was_deleted_is_reported_once_and_dropped() {
+        let scratch = ScratchKey::new("deleted");
+        let queue = EventQueue::new().unwrap();
+        let mut watches = WatchSet::new(queue.clone());
+        watches.reconcile(&[scratch.spec()]);
+        assert_eq!(watches.len(), 1);
+
+        scratch.delete();
+        let id = next_change(&queue).expect("a change notification within ten seconds");
+        // Re-arming a deleted key fails: the change is still reported, so
+        // the caller looks at the key, and the watch is gone for the next
+        // reconcile to replace.
+        assert_eq!(
+            watches.fired(id, Instant::now()),
+            Some(scratch.spec()),
+            "(fired for a deleted key): expected the change reported"
+        );
+        assert_eq!(
+            watches.len(),
+            0,
+            "(watches after the key was deleted): expected the watch dropped"
+        );
+        assert_eq!(watches.fired(id, Instant::now()), None, "(second fire): expected a stale id");
+    }
+
+    #[test]
+    fn a_paused_watch_whose_key_vanished_is_reported_as_changed_and_dropped() {
+        let scratch = ScratchKey::new("vanished");
+        let queue = EventQueue::new().unwrap();
+        let mut watches = WatchSet::new(queue.clone());
+        watches.reconcile(&[scratch.spec()]);
+
+        let burst_time = Instant::now();
+        for round in 0..=BURST_LIMIT {
+            scratch.write("Value", round + 1);
+            let id = next_change(&queue).unwrap();
+            watches.fired(id, burst_time);
+        }
+        let resume_at = watches.next_resume().expect("a paused watch has a resume time");
+
+        // The key goes while the watch sleeps; nothing was armed to see it.
+        scratch.delete();
+        assert_eq!(
+            watches.resume_due(resume_at),
+            [scratch.spec()],
+            "(resume of a paused watch): expected its key reported as changed"
+        );
+        assert_eq!(watches.len(), 0, "(watches after resume): expected the vanished key dropped");
+        assert_eq!(watches.next_resume(), None, "(resume time of a dropped watch)");
+    }
+
+    #[test]
+    fn a_change_queued_for_a_watch_that_was_reconciled_away_is_ignored() {
+        let scratch = ScratchKey::new("stale");
+        let queue = EventQueue::new().unwrap();
+        let mut watches = WatchSet::new(queue.clone());
+        watches.reconcile(&[scratch.spec()]);
+
+        // The callback has run and its event is queued when the watch goes.
+        scratch.write("Value", 1);
+        // SAFETY: the handle is valid for the lifetime of `queue`.
+        let signalled = unsafe { WaitForSingleObject(queue.signal(), 10_000) };
+        assert_eq!(signalled, WAIT_OBJECT_0, "(change notification): expected one within 10 s");
+        watches.reconcile(&[]);
+        assert_eq!(watches.len(), 0);
+        let Some(Event::RegistryChanged(id)) = queue.pop() else {
+            panic!("(queue): expected the change queued before the watch went");
+        };
+        assert_eq!(
+            watches.fired(id, Instant::now()),
+            None,
+            "(fired for a reconciled-away watch): expected it ignored"
+        );
+    }
+
+    #[test]
+    fn dropping_a_watch_while_its_callback_may_be_queued_is_safe() {
+        // Dropping waits for callbacks that are running and cancels the ones
+        // queued, which is what lets it free the context they read. A
+        // callback that wins the race leaves an event behind; one that loses
+        // leaves none. Either way, nothing crashes and the id is stale.
+        for round in 0..50 {
+            let scratch = ScratchKey::new(&format!("race{round}"));
+            let queue = EventQueue::new().unwrap();
+            let mut watches = WatchSet::new(queue.clone());
+            watches.reconcile(&[scratch.spec()]);
+            scratch.write("Value", round + 1);
+            watches.reconcile(&[]);
+            while let Some(event) = queue.pop() {
+                if let Event::RegistryChanged(id) = event {
+                    assert_eq!(
+                        watches.fired(id, Instant::now()),
+                        None,
+                        "(round {round}, fired for a dropped watch): expected it ignored"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

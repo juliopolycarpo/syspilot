@@ -338,6 +338,13 @@ impl Updates {
         }
     }
 
+    /// Whether [`Updates::run_due`] has something to do at `now`. The loop
+    /// asks before it, so that a wake for anything else (every sample tick)
+    /// does not copy the status twice to find nothing changed.
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.next_wake(now) == Some(Duration::ZERO)
+    }
+
     /// How long until [`Updates::run_due`] has something to do.
     pub fn next_wake(&self, now: Instant) -> Option<Duration> {
         // While a job runs or an installation is under way the look waits;
@@ -470,6 +477,33 @@ mod tests {
         let status = fixture.updates.status();
         assert_eq!((status.state, status.checked_unix), (UpdateState::Idle, Some(UNIX)));
         assert_eq!(fixture.updates.next_wake(due), Some(CHECK_PERIOD));
+    }
+
+    #[test]
+    fn work_is_due_exactly_when_run_due_would_do_something() {
+        let mut fixture = Fixture::new(UpdateMode::Notify);
+        let start = fixture.start;
+        let first = start + FIRST_CHECK_DELAY;
+        assert!(!fixture.updates.is_due(start), "(daily look): expected not due at the start");
+        assert!(!fixture.updates.is_due(first - Duration::from_secs(1)), "(daily look): 1 s early");
+        assert!(fixture.updates.is_due(first), "(daily look): expected due at its time");
+
+        // While the job runs the look waits, however late it is.
+        fixture.updates.run_due(first);
+        assert!(!fixture.updates.is_due(first + CHECK_PERIOD), "(look under way): expected idle");
+
+        // The installation's deadline is work of its own.
+        fixture.finish(Job::Check, Ok(UpdaterReport::Available("0.2.1".into())), 1);
+        fixture.updates.install_now().unwrap();
+        fixture.finish(Job::Install, Ok(UpdaterReport::Installing("0.2.1".into())), 0);
+        assert!(!fixture.updates.is_due(start + INSTALL_TIMEOUT - Duration::from_secs(1)));
+        assert!(
+            fixture.updates.is_due(start + INSTALL_TIMEOUT),
+            "(install deadline): expected due"
+        );
+
+        let off = Fixture::new(UpdateMode::Off);
+        assert!(!off.updates.is_due(off.start + CHECK_PERIOD), "(off): expected nothing due");
     }
 
     #[test]
