@@ -694,9 +694,9 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn directwrite_measures_text_and_wraps_it_in_a_narrow_column() {
-        // The WIC factory needs COM on the thread, as `Window::open` sets up.
+    /// A painter on this test's thread, which gets the COM the WIC factory
+    /// needs, as `Window::open` sets it up.
+    fn test_painter() -> Painter {
         // SAFETY: initialises COM on this test thread.
         _ = unsafe {
             windows::Win32::System::Com::CoInitializeEx(
@@ -704,7 +704,12 @@ mod tests {
                 windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
             )
         };
-        let painter = Painter::new().expect("Direct2D and DirectWrite are part of Windows");
+        Painter::new().expect("Direct2D and DirectWrite are part of Windows")
+    }
+
+    #[test]
+    fn directwrite_measures_text_and_wraps_it_in_a_narrow_column() {
+        let painter = test_painter();
         let text = "SysPilot opens again by itself when the update is done, unless this \
                     window is closed first.";
         let (wide_width, wide_height) = painter.measure(text, Style::Body, 2000.0);
@@ -725,14 +730,7 @@ mod tests {
 
     #[test]
     fn text_drawn_again_reuses_its_layout() {
-        // SAFETY: initialises COM on this test thread, for the WIC factory.
-        _ = unsafe {
-            windows::Win32::System::Com::CoInitializeEx(
-                None,
-                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-            )
-        };
-        let painter = Painter::new().expect("Direct2D and DirectWrite are part of Windows");
+        let painter = test_painter();
         let layout = |text: &str, width| {
             painter
                 .text_layout(text, Style::Body, width, None)
@@ -768,14 +766,7 @@ mod tests {
 
     #[test]
     fn a_centred_label_leaves_the_same_text_laid_out_plainly_alone() {
-        // SAFETY: initialises COM on this test thread, for the WIC factory.
-        _ = unsafe {
-            windows::Win32::System::Com::CoInitializeEx(
-                None,
-                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-            )
-        };
-        let painter = Painter::new().expect("Direct2D and DirectWrite are part of Windows");
+        let painter = test_painter();
         let plain = painter.text_layout("Close", Style::Body, 120.0, None).expect("plain layout");
         let centred =
             painter.text_layout("Close", Style::Body, 120.0, Some(32.0)).expect("centred layout");
