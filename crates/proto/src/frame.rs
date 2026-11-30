@@ -63,15 +63,16 @@ impl From<io::Error> for FrameError {
 
 /// Encodes `message` and writes it as one frame.
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, message: &T) -> Result<(), FrameError> {
-    let payload = postcard::to_stdvec(message).map_err(FrameError::Malformed)?;
-    let len = u32::try_from(payload.len())
+    // Encode after four placeholder bytes, so the frame is built in one
+    // buffer and the length is filled in once the payload size is known.
+    let mut frame = postcard::to_extend(message, vec![0u8; 4]).map_err(FrameError::Malformed)?;
+    let payload_len = frame.len() - 4;
+    let len = u32::try_from(payload_len)
         .ok()
         .filter(|len| *len <= MAX_FRAME_LEN)
-        .ok_or(FrameError::Oversized { len: u32::try_from(payload.len()).unwrap_or(u32::MAX) })?;
+        .ok_or(FrameError::Oversized { len: u32::try_from(payload_len).unwrap_or(u32::MAX) })?;
+    frame[..4].copy_from_slice(&len.to_le_bytes());
     // One write per frame keeps a frame atomic on a pipe.
-    let mut frame = Vec::with_capacity(4 + payload.len());
-    frame.extend_from_slice(&len.to_le_bytes());
-    frame.extend_from_slice(&payload);
     writer.write_all(&frame)?;
     writer.flush()?;
     Ok(())
@@ -119,12 +120,50 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    /// A sink that counts `write` calls, to pin one write per frame.
+    #[derive(Default)]
+    struct CountingWriter {
+        calls: usize,
+    }
+
+    impl Write for CountingWriter {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.calls += 1;
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn frame_round_trips() {
         let mut wire = Vec::new();
         write_frame(&mut wire, &("hello".to_owned(), 42u32)).unwrap();
         let decoded: (String, u32) = read_frame(&mut Cursor::new(wire)).unwrap();
         assert_eq!(decoded, ("hello".to_owned(), 42));
+    }
+
+    /// The wire format is a contract with every released app and service:
+    /// a little-endian length, then the postcard payload.
+    #[test]
+    fn frame_bytes_are_the_length_then_the_payload() {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &"hi".to_owned()).unwrap();
+        assert_eq!(wire, [3, 0, 0, 0, 2, b'h', b'i'], "(frame bytes)");
+    }
+
+    /// One `write` call per frame keeps it atomic on a pipe.
+    #[test]
+    fn a_frame_is_written_with_one_call() {
+        let mut writer = CountingWriter::default();
+        write_frame(&mut writer, &("hello".to_owned(), 42u32)).unwrap();
+        assert_eq!(
+            writer.calls, 1,
+            "(write calls per frame): expected 1 | received: {}",
+            writer.calls
+        );
     }
 
     #[test]
