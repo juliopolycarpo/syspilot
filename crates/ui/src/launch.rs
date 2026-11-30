@@ -617,9 +617,8 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::scratch::ScratchDirectory;
-    use syspilot_proto::win::SecurityDescriptor;
+    use syspilot_proto::win::{SecurityDescriptor, text_at};
     use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Globalization::lstrlenW;
     use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -877,10 +876,9 @@ mod tests {
             )
         };
         assert_ne!(converted, 0, "(SDDL of {}): {}", path.display(), io::Error::last_os_error());
-        // SAFETY: on success `text` is a NUL-terminated string.
-        let length = usize::try_from(unsafe { lstrlenW(text) }).unwrap_or(0);
-        // SAFETY: `text` is valid for `length` units (measured above).
-        let sddl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+        // SAFETY: on success `text` is a NUL-terminated string, alive until
+        // the `LocalFree` below.
+        let sddl = unsafe { text_at(text) };
         // SAFETY: both buffers were allocated by the calls above with
         // `LocalAlloc` and are freed once, after the last use.
         unsafe { LocalFree(text.cast()) };
