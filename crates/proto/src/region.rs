@@ -486,7 +486,7 @@ pub fn validate_sid(sid: &str) -> Result<(), InvalidRegion> {
 }
 
 /// Checks a geographical ID: Windows numbers them from 1.
-fn validate_location(location: u32) -> Result<(), InvalidRegion> {
+pub fn validate_location(location: u32) -> Result<(), InvalidRegion> {
     if location == 0 {
         return Err(invalid("location", "a geographical ID from 1", location));
     }
