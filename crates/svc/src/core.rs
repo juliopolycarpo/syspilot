@@ -788,7 +788,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         }
 
         fn history(&mut self) -> Vec<HistoryEvent> {
-            match self.core.handle(Request::History { limit: 50 }, true) {
+            self.history_with_limit(50)
+        }
+
+        fn history_with_limit(&mut self, limit: u32) -> Vec<HistoryEvent> {
+            match self.core.handle(Request::History { limit }, true) {
                 (Response::History(events), _) => events,
                 (other, _) => panic!("expected History | received: {other:?}"),
             }
@@ -1117,20 +1121,39 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     #[test]
     fn history_limit_is_capped_and_clearable() {
         let mut fixture = Fixture::new();
-        fixture.ok(set_tweak("other.first", true));
-        let (Response::History(history), _) =
-            fixture.core.handle(Request::History { limit: u32::MAX }, true)
-        else {
-            panic!("expected History");
-        };
-        assert_eq!(history.len(), 1);
+        // One line more than the cap. The enforcer keeps at most as many
+        // lines as one response may hold, so this checks the size of what a
+        // client can get back, not which of the two limits dropped a line.
+        let cap = HISTORY_LIMIT as usize;
+        for count in 0..=cap {
+            fixture.core.enforcer().note("test.cap", HistoryKind::Applied, format!("line {count}"));
+        }
+
+        let everything = fixture.history_with_limit(u32::MAX);
+        assert_eq!(
+            everything.len(),
+            cap,
+            "(history after {} lines, limit u32::MAX): expected the cap of {cap} lines",
+            cap + 1
+        );
+        assert_eq!(everything[0].detail, format!("line {cap}"), "(newest line): expected it first");
+        assert_eq!(
+            everything[cap - 1].detail,
+            "line 1",
+            "(oldest line kept): expected line 0 dropped"
+        );
+
+        let newest: Vec<String> =
+            fixture.history_with_limit(2).into_iter().map(|event| event.detail).collect();
+        assert_eq!(
+            newest,
+            [format!("line {cap}"), format!("line {}", cap - 1)],
+            "(history, limit 2): expected the newest two, newest first"
+        );
+
         fixture.ok(Request::ClearHistory);
-        let (Response::History(history), _) =
-            fixture.core.handle(Request::History { limit: 10 }, true)
-        else {
-            panic!("expected History");
-        };
-        assert!(history.is_empty());
+        let cleared = fixture.history_with_limit(10);
+        assert!(cleared.is_empty(), "(cleared history): expected no lines | received: {cleared:?}");
     }
 
     #[test]
