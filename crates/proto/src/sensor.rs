@@ -410,6 +410,10 @@ mod tests {
         let words = section();
         let mut writer = SectionWriter::new(&words).unwrap();
         let done = AtomicBool::new(false);
+        // Set by the reader after its first whole sample. The writer waits
+        // for it after round 1, so the reader is running while the other
+        // rounds are published instead of starting after the last one.
+        let seen = AtomicBool::new(false);
 
         std::thread::scope(|scope| {
             let reader_thread = scope.spawn(|| {
@@ -433,6 +437,7 @@ mod tests {
                         );
                     }
                     consistent_reads += 1;
+                    seen.store(true, Ordering::Relaxed);
                 }
                 consistent_reads
             });
@@ -440,6 +445,10 @@ mod tests {
             for round in 1..=ROUNDS {
                 let samples = (0..ENTRIES).map(|id| Sample { id, value: Some(round as f64) });
                 writer.publish(round, (round & 0xFFFF) as u32, samples);
+                // A reader that panicked on a torn sample never sets it.
+                while round == 1 && !seen.load(Ordering::Relaxed) && !reader_thread.is_finished() {
+                    std::hint::spin_loop();
+                }
             }
             done.store(true, Ordering::Relaxed);
             let consistent_reads = reader_thread.join().unwrap();
