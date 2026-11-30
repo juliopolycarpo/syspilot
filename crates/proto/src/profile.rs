@@ -421,14 +421,21 @@ pub const FAN_CHANNEL_PREFIX: &str = "board.pwm";
 
 impl FanCurve {
     /// The chip's duty output the channel names (`board.pwm2` is output 2),
-    /// or `None` when the key does not have that shape.
+    /// or `None` when the key does not have that shape. One output has one
+    /// spelling: `board.pwm02` is refused, because it would name output 2
+    /// under a second key and the fan controller, which names a channel by its
+    /// output, would see output 2 twice.
     pub fn pwm_output(&self) -> Option<u8> {
         let digits = self.channel.strip_prefix(FAN_CHANNEL_PREFIX)?;
-        // Digits only: `+2` and ` 2` parse as numbers but are not keys.
-        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        // Digits only: `+2` and ` 2` parse as numbers but are not keys. No
+        // leading zero either (which also rules out output 0).
+        if digits.is_empty()
+            || digits.starts_with('0')
+            || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
             return None;
         }
-        digits.parse().ok().filter(|output| *output > 0)
+        digits.parse().ok()
     }
 
     /// Checks that the curve is well formed and can never stop a fan.
@@ -437,7 +444,7 @@ impl FanCurve {
         if self.pwm_output().is_none() {
             return Err(invalid(
                 "fan.channel".into(),
-                "a channel key like board.pwm2",
+                "a channel key like board.pwm2 (no leading zeros)",
                 &self.channel,
             ));
         }
@@ -688,6 +695,8 @@ core-p7-voltage = 1000
             "",
             "board.pwm",
             "board.pwm0",
+            "board.pwm00",
+            "board.pwm02",
             "board.pwm+2",
             "board.fan2",
             "nct6779.fan2",
@@ -703,8 +712,37 @@ core-p7-voltage = 1000
         profile.fans[0].channel = "nct6779.fan2".into();
         assert_eq!(
             profile.validate().unwrap_err().to_string(),
-            "(profile.fan.channel): expected a channel key like board.pwm2 | received: \"nct6779.fan2\""
+            "(profile.fan.channel): expected a channel key like board.pwm2 (no leading zeros) | \
+             received: \"nct6779.fan2\""
         );
+    }
+
+    #[test]
+    fn two_spellings_of_one_output_are_refused_not_validated_as_two_curves() {
+        // `board.pwm02` used to pass: it parses as output 2, so the controller
+        // saw `pwm2` twice and the whole fan session failed to start.
+        let mut profile = Profile::parse(SAMPLE).unwrap();
+        let mut alias = profile.fans[0].clone();
+        alias.channel = "board.pwm02".into();
+        profile.fans.push(alias);
+        assert_eq!(
+            profile.validate().unwrap_err().to_string(),
+            "(profile.fan.channel): expected a channel key like board.pwm2 (no leading zeros) | \
+             received: \"board.pwm02\""
+        );
+        // The alias alone is refused too, not only beside its twin.
+        profile.fans.remove(0);
+        assert_eq!(invalid_location(&profile), "fan.channel");
+        // Parsing a document refuses it the same way.
+        let document = format!(
+            "{SAMPLE}\n[[fan]]\nchannel = \"board.pwm02\"\nsources = [\"gpu0.temp\"]\npoints = [[40, 30], [80, 100]]\n"
+        );
+        match Profile::parse(&document) {
+            Err(ProfileError::Invalid { location, .. }) => assert_eq!(location, "fan.channel"),
+            other => panic!(
+                "(profile with board.pwm02): expected a fan.channel error | received: {other:?}"
+            ),
+        }
     }
 
     fn tuning_of(device: &str, values: &[(&str, i32)]) -> TuningSetting {
