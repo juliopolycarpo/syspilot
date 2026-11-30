@@ -6,7 +6,7 @@
 //! tests need no driver and run everywhere; they pin what the providers
 //! decode from real register contents and which writes they issue.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use syspilot_hw::Provider;
@@ -43,6 +43,25 @@ fn close(actual: Option<f64>, expected: f64, key: &str) {
 // Super I/O: NCT6779D
 // ---------------------------------------------------------------------------
 
+/// The reference machine's Super I/O after detection and `open`: the provider,
+/// the bus locks it took and the log of every write the replay saw (the
+/// detection's and the open's).
+struct OpenedSuperIo {
+    provider: SuperIoProvider,
+    locks: Arc<FakeBusLocks>,
+    log: Arc<Mutex<Vec<SuperIoWrite>>>,
+}
+
+fn open_reference_super_io() -> OpenedSuperIo {
+    let mut io = ReplaySuperIo::new(fixture(NCT6779D_FIXTURE));
+    let log = io.write_log();
+    let detection = detect(&mut io);
+    let locks = Arc::new(FakeBusLocks::free());
+    let provider = SuperIoProvider::open(&detection.chips[0], Box::new(io), locks.clone())
+        .unwrap_or_else(|error| panic!("(replay): expected a provider | {error}"));
+    OpenedSuperIo { provider, locks, log }
+}
+
 #[test]
 fn detection_finds_the_nct6779d_on_the_primary_slot_and_nothing_on_the_secondary() {
     let mut io = ReplaySuperIo::new(fixture(NCT6779D_FIXTURE));
@@ -63,11 +82,7 @@ fn detection_finds_the_nct6779d_on_the_primary_slot_and_nothing_on_the_secondary
 
 #[test]
 fn the_provider_decodes_the_recorded_registers() {
-    let mut io = ReplaySuperIo::new(fixture(NCT6779D_FIXTURE));
-    let detection = detect(&mut io);
-    let locks = Arc::new(FakeBusLocks::free());
-    let mut provider = SuperIoProvider::open(&detection.chips[0], Box::new(io), locks.clone())
-        .unwrap_or_else(|error| panic!("(replay): expected a provider | {error}"));
+    let OpenedSuperIo { mut provider, locks, .. } = open_reference_super_io();
     // The replay answers from the recording: a provider that read a register
     // the live pass did not would fail here with the missing key.
     let mut values = Vec::new();
@@ -102,11 +117,7 @@ fn the_provider_decodes_the_recorded_registers() {
 
 #[test]
 fn the_voltage_inputs_the_chip_reports_as_zero_or_clipped_are_not_declared() {
-    let mut io = ReplaySuperIo::new(fixture(NCT6779D_FIXTURE));
-    let detection = detect(&mut io);
-    let provider =
-        SuperIoProvider::open(&detection.chips[0], Box::new(io), Arc::new(FakeBusLocks::free()))
-            .expect("(replay): expected a provider");
+    let OpenedSuperIo { provider, .. } = open_reference_super_io();
     let keys: Vec<String> = provider.sensors().into_iter().map(|sensor| sensor.key).collect();
     // Inputs 1, 4 and 5 read 0x00 and input 12 reads the clipped 0xFF.
     for absent in ["board.vin1", "board.vin4", "board.vin5", "board.vin12"] {
@@ -117,13 +128,7 @@ fn the_voltage_inputs_the_chip_reports_as_zero_or_clipped_are_not_declared() {
 
 #[test]
 fn every_write_of_a_detection_open_and_sample_is_on_the_allowed_list() {
-    let mut io = ReplaySuperIo::new(fixture(NCT6779D_FIXTURE));
-    let log = io.write_log();
-    let detection = detect(&mut io);
-    let locks = Arc::new(FakeBusLocks::free());
-    let mut provider = SuperIoProvider::open(&detection.chips[0], Box::new(io), locks)
-        .expect("(replay): expected a provider");
-    // `open` moved the replay; its log handle still sees the writes.
+    let OpenedSuperIo { mut provider, log, .. } = open_reference_super_io();
     provider.sample(&mut Vec::new());
 
     let writes = log.lock().expect("write log").clone();
@@ -157,13 +162,19 @@ fn every_write_of_a_detection_open_and_sample_is_on_the_allowed_list() {
                 in_config_mode = None;
             }
             SuperIoWrite::LogicalDevice(device) => {
-                assert!(in_config_mode.is_some());
+                assert!(
+                    in_config_mode.is_some(),
+                    "(logical device {device:#x}): expected it selected inside configuration mode | received: outside"
+                );
                 assert!(
                     [0x0B, 0x04].contains(&device),
                     "(logical device): expected the hardware monitor 0x0b or 0x04 | received: {device:#x}"
                 );
             }
-            SuperIoWrite::DiscoverRanges => assert!(in_config_mode.is_some()),
+            SuperIoWrite::DiscoverRanges => assert!(
+                in_config_mode.is_some(),
+                "(range discovery): expected it inside configuration mode | received: outside"
+            ),
             SuperIoWrite::HwmIndex { index, .. } => last_index = Some(index),
             SuperIoWrite::HwmBank { bank, .. } => {
                 assert_eq!(
@@ -220,12 +231,7 @@ fn the_detection_scan_of_the_reference_machine_writes_exactly_this() {
 
 #[test]
 fn a_sample_leaves_the_monitor_on_bank_zero() {
-    let mut io = ReplaySuperIo::new(fixture(NCT6779D_FIXTURE));
-    let log = io.write_log();
-    let detection = detect(&mut io);
-    let mut provider =
-        SuperIoProvider::open(&detection.chips[0], Box::new(io), Arc::new(FakeBusLocks::free()))
-            .expect("(replay): expected a provider");
+    let OpenedSuperIo { mut provider, log, .. } = open_reference_super_io();
     log.lock().expect("write log").clear();
     provider.sample(&mut Vec::new());
     let last_bank = log.lock().expect("write log").iter().rev().find_map(|write| match write {
@@ -237,11 +243,7 @@ fn a_sample_leaves_the_monitor_on_bank_zero() {
 
 #[test]
 fn a_sample_takes_the_isa_bus_mutex_and_nothing_else() {
-    let mut io = ReplaySuperIo::new(fixture(NCT6779D_FIXTURE));
-    let detection = detect(&mut io);
-    let locks = Arc::new(FakeBusLocks::free());
-    let mut provider = SuperIoProvider::open(&detection.chips[0], Box::new(io), locks.clone())
-        .expect("(replay): expected a provider");
+    let OpenedSuperIo { mut provider, locks, .. } = open_reference_super_io();
     provider.sample(&mut Vec::new());
     assert_eq!(locks.acquired(), [BusKind::Isa, BusKind::Isa], "one for open, one for the sample");
     assert_eq!(locks.live_guards(), 0);
@@ -320,12 +322,16 @@ fn the_intel_probe_withholds_the_reference_machines_package_power_and_says_why()
             ),
             "({load})"
         );
-        let keys: Vec<String> = provider.sensors().into_iter().map(|sensor| sensor.key).collect();
-        assert_eq!(keys.len(), 1 + 14 + 1, "({load}) package, 14 cores, hottest: {keys:?}");
-        assert!(
-            keys.iter().all(|key| !key.ends_with(".power")),
-            "({load}) expected no power sensor | received: {keys:?}"
-        );
+        let mut keys: Vec<String> =
+            provider.sensors().into_iter().map(|sensor| sensor.key).collect();
+        keys.sort();
+        let mut expected: Vec<String> = ["cpu.package.temp", "cpu.core-max.temp"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain((0..14).map(|core| format!("cpu.core{core}.temp")))
+            .collect();
+        expected.sort();
+        assert_eq!(keys, expected, "({load}): expected the temperatures and no power sensor");
     }
 }
 
