@@ -22,7 +22,7 @@ use windows_sys::core::GUID;
 use super::{WinRegistry, last_error, os_error, with_privilege};
 use crate::os::{
     FAST_STARTUP_KEY, FAST_STARTUP_VALUE, Hive, OsError, OsErrorKind, PowerOptions, PowerPlan,
-    PowerValues, RegValue, Registry, reg_type,
+    PowerValues, RegValue, Registry,
 };
 
 fn guid(text: &str, what: &str) -> Result<GUID, OsError> {
@@ -477,12 +477,11 @@ impl PowerOptions for WinPowerOptions {
         let value = WinRegistry.read(&Hive::Machine, FAST_STARTUP_KEY, FAST_STARTUP_VALUE)?;
         // Windows sets the value up as 1; a missing or other value reads as
         // off, as the control panel shows it.
-        let on = RegValue { kind: reg_type::DWORD, data: 1u32.to_le_bytes().to_vec() };
-        Ok(value == Some(on))
+        Ok(value == Some(RegValue::from_dword(1)))
     }
 
     fn set_fast_startup(&self, on: bool) -> Result<(), OsError> {
-        let value = RegValue { kind: reg_type::DWORD, data: u32::from(on).to_le_bytes().to_vec() };
+        let value = RegValue::from_dword(u32::from(on));
         WinRegistry.write(&Hive::Machine, FAST_STARTUP_KEY, FAST_STARTUP_VALUE, &value)
     }
 }
