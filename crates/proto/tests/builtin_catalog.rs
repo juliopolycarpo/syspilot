@@ -767,7 +767,7 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         let curly = title_problems("edge.x", "Hide quick links on Edge\u{2019}s new tab page");
         assert!(curly.is_empty(), "(Edge\u{2019}s): expected a name | received: {curly:?}");
         let other = title_problems("edge.x", "Hide the Browser's new tab page");
-        assert!(other.len() == 1, "(Browser's): expected Title Case | received: {other:?}");
+        assert_eq!(other.len(), 1, "(Browser's): expected Title Case | received: {other:?}");
     }
 
     #[test]
@@ -830,10 +830,23 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
         assert!(source_problem(id, "https://learn.microsoft.com/windows/x#anchor").is_none());
         let host = source_problem(id, "https://example.com/x").expect("a host problem");
         assert!(host.contains("received: example.com"), "{host}");
-        let locale = source_problem(id, "https://learn.microsoft.com/en-us/windows/x");
-        assert!(locale.is_some_and(|p| p.contains("locale-free")));
-        assert!(source_problem(id, "http://learn.microsoft.com/x").is_some());
-        assert!(source_problem(id, "https://learn.microsoft.com.evil.example/x").is_some());
+        // Each refusal is pinned to its own message: any other problem would
+        // also be `Some`.
+        let refused = [
+            ("https://learn.microsoft.com/en-us/windows/x", "locale-free"),
+            ("http://learn.microsoft.com/x", "source starting with https://"),
+            (
+                "https://learn.microsoft.com.evil.example/x",
+                "received: learn.microsoft.com.evil.example",
+            ),
+        ];
+        for (source, expected) in refused {
+            let found = source_problem(id, source);
+            assert!(
+                found.as_deref().is_some_and(|text| text.contains(expected)),
+                "({source}): expected a problem containing {expected:?} | received: {found:?}"
+            );
+        }
     }
 
     /// An Edge entry on its own, for the Edge rules to bend one field at a
