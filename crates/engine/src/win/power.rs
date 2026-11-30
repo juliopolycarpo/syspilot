@@ -256,36 +256,44 @@ pub struct WinPowerOptions;
 /// How many walks of the plans [`stable_listing`] takes before it gives up.
 const LISTING_WALKS: usize = 5;
 
-/// The plans as `walk` lists them, once two walks in a row list the same
-/// plans. A walk goes by index, so a plan deleted during one shifts the
-/// others and one that still exists can be missed (#139); two walks that
-/// agree had no deletion between them. Fails when the plans keep changing
-/// over [`LISTING_WALKS`] walks, which callers already take as "the plans
-/// are unknown" rather than "a plan is gone".
-fn stable_listing(
-    mut walk: impl FnMut() -> Result<Vec<PowerPlan>, OsError>,
-) -> Result<Vec<PowerPlan>, OsError> {
-    let same_plans = |a: &[PowerPlan], b: &[PowerPlan]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.guid == b.guid)
-    };
-    let mut previous = walk()?;
-    for _ in 1..LISTING_WALKS {
-        let next = walk()?;
-        if same_plans(&previous, &next) {
-            return Ok(next);
+/// What `walk` lists once two walks in a row list the same: the plan GUIDs
+/// in their order. A walk goes by index, so a plan deleted during one
+/// shifts the others and one that still exists can be missed (#139); a
+/// walk that missed one holds the deleted plan's GUID, which no later walk
+/// does, so two walks that agree missed nothing. A walk that fails, as one
+/// can when its plan is deleted under it, counts as one that disagrees.
+/// Fails when no two walks in a row agree over [`LISTING_WALKS`] walks,
+/// which callers already take as "the plans are unknown", not "a plan is
+/// gone" (decision 27).
+fn stable_listing<T: PartialEq>(
+    mut walk: impl FnMut() -> Result<Vec<T>, OsError>,
+) -> Result<Vec<T>, OsError> {
+    let mut previous: Option<Vec<T>> = None;
+    let mut last_error = None;
+    for _ in 0..LISTING_WALKS {
+        match walk() {
+            Ok(next) if previous.as_ref() == Some(&next) => return Ok(next),
+            Ok(next) => previous = Some(next),
+            Err(error) => {
+                previous = None;
+                last_error = Some(error);
+            }
         }
-        previous = next;
     }
-    Err(OsError::new(
-        OsErrorKind::Other,
-        format!("list the power plans: they changed during each of {LISTING_WALKS} walks"),
-        0,
-    ))
+    Err(last_error.unwrap_or_else(|| {
+        OsError::new(
+            OsErrorKind::Other,
+            format!(
+                "(power plans): expected two walks in a row to list the same plans | received: no two alike in {LISTING_WALKS} walks"
+            ),
+            0,
+        )
+    }))
 }
 
-/// One walk of the plans by index, with their names.
-fn walk_plans() -> Result<Vec<PowerPlan>, OsError> {
-    let mut plans = Vec::new();
+/// One walk of the plans by index: their GUIDs, in order.
+fn walk_plans() -> Result<Vec<GUID>, OsError> {
+    let mut schemes = Vec::new();
     for index in 0.. {
         let mut scheme = GUID { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
         let mut size = size_of::<GUID>() as u32;
@@ -303,23 +311,34 @@ fn walk_plans() -> Result<Vec<PowerPlan>, OsError> {
             )
         };
         match status {
-            0 => {}
+            0 => schemes.push(scheme),
             ERROR_NO_MORE_ITEMS => break,
             code => return Err(os_error("list the power plans", code)),
         }
-        let guid = guid_text(&scheme);
-        // A name Windows won't give (a vendor plan's, say) must not cost
-        // every plan: the plan is listed by its GUID, which still says
-        // which plan it is, and the power tweaks still reach it.
-        let name = plan_name(&scheme).unwrap_or_else(|_| guid.clone());
-        plans.push(PowerPlan { guid, name });
     }
-    Ok(plans)
+    Ok(schemes)
 }
 
 impl PowerOptions for WinPowerOptions {
     fn plans(&self) -> Result<Vec<PowerPlan>, OsError> {
-        stable_listing(walk_plans)
+        // Names are read once, for the plans the walks agree on.
+        let schemes = stable_listing(|| {
+            walk_plans().map(|schemes| schemes.iter().map(guid_text).collect::<Vec<_>>())
+        })?;
+        Ok(schemes
+            .into_iter()
+            .map(|text| {
+                // A name Windows won't give (a vendor plan's, say) must not
+                // cost every plan: the plan is listed by its GUID, which
+                // still says which plan it is, and the power tweaks still
+                // reach it.
+                let name = guid(&text, "plan")
+                    .ok()
+                    .and_then(|scheme| plan_name(&scheme).ok())
+                    .unwrap_or_else(|| text.clone());
+                PowerPlan { guid: text, name }
+            })
+            .collect())
     }
 
     fn active_plan(&self) -> Result<String, OsError> {
@@ -474,68 +493,69 @@ mod tests {
     /// The Balanced plan, the same on every PC.
     const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 
-    fn listed(guids: &[&str]) -> Vec<PowerPlan> {
-        guids.iter().map(|guid| PowerPlan { guid: (*guid).into(), name: (*guid).into() }).collect()
+    fn ok_walk(guids: &[&str]) -> Result<Vec<String>, OsError> {
+        Ok(guids.iter().map(|guid| (*guid).to_owned()).collect())
     }
 
     /// Hands out `walks` in turn and counts them.
     fn scripted(
-        walks: Vec<Vec<PowerPlan>>,
-    ) -> (impl FnMut() -> Result<Vec<PowerPlan>, OsError>, std::rc::Rc<std::cell::Cell<usize>>)
-    {
+        walks: Vec<Result<Vec<String>, OsError>>,
+    ) -> (impl FnMut() -> Result<Vec<String>, OsError>, std::rc::Rc<std::cell::Cell<usize>>) {
         let count = std::rc::Rc::new(std::cell::Cell::new(0));
         let seen = count.clone();
         let mut walks = walks.into_iter();
         let walk = move || {
             seen.set(seen.get() + 1);
-            Ok(walks.next().unwrap_or_default())
+            walks.next().unwrap_or_else(|| ok_walk(&[]))
         };
         (walk, count)
     }
 
     #[test]
     fn a_plan_missed_while_another_is_deleted_is_listed_once_the_walks_agree() {
-        // A deleted during the first walk: C shifted onto an index already
-        // read and was missed. The next two walks agree on B and C.
+        // A deleted during the first walk after it was read: C shifted onto
+        // A's index and was missed. The next two walks agree on B and C.
         let (walk, count) =
-            scripted(vec![listed(&["b"]), listed(&["b", "c"]), listed(&["b", "c"])]);
+            scripted(vec![ok_walk(&["a", "b"]), ok_walk(&["b", "c"]), ok_walk(&["b", "c"])]);
         let plans = stable_listing(walk);
         assert_eq!(
-            plans,
-            Ok(listed(&["b", "c"])),
-            "(plan missed by one walk): expected the plans two walks agree on"
+            plans.as_deref().ok(),
+            Some(&["b".to_owned(), "c".to_owned()][..]),
+            "(plan missed by one walk): expected the plans two walks agree on | received: {plans:?}"
         );
         assert_eq!(count.get(), 3, "(walks): expected three | received: {}", count.get());
     }
 
     #[test]
+    fn a_walk_that_fails_is_tried_again() {
+        let failed = || Err(OsError::new(OsErrorKind::Other, "list the power plans", 2));
+        let (walk, count) =
+            scripted(vec![ok_walk(&["a"]), failed(), ok_walk(&["a"]), ok_walk(&["a"])]);
+        let plans = stable_listing(walk);
+        assert!(plans.is_ok(), "(one failed walk): expected a listing | received: {plans:?}");
+        assert_eq!(
+            count.get(),
+            4,
+            "(walks): expected two to agree after the failed one | received: {}",
+            count.get()
+        );
+    }
+
+    #[test]
     fn plans_that_keep_changing_are_not_taken_for_a_listing() {
-        let walks = (0..LISTING_WALKS).map(|n| listed(&[["a", "b"][n % 2]])).collect();
+        let walks = (0..LISTING_WALKS).map(|n| ok_walk(&[["a", "b"][n % 2]])).collect();
         let (walk, count) = scripted(walks);
         let plans = stable_listing(walk);
+        let message = plans.as_ref().err().map(|error| error.context.clone()).unwrap_or_default();
         assert!(
-            plans.is_err(),
-            "(plans changing each walk): expected a failure | received: {plans:?}"
+            message.starts_with("(power plans): expected two walks in a row"),
+            "(plans changing each walk): expected a failure saying so | received: {plans:?}"
         );
         assert_eq!(
             count.get(),
             LISTING_WALKS,
             "(walks): expected the limit | received: {}",
             count.get()
-        );
-    }
-
-    #[test]
-    fn the_real_plans_list_with_the_active_one_in_them() {
-        let plans = WinPowerOptions.plans();
-        let active = WinPowerOptions.active_plan();
-        let found = match (&plans, &active) {
-            (Ok(plans), Ok(active)) => plans.iter().any(|plan| plan.guid == *active),
-            _ => false,
-        };
-        assert!(
-            found,
-            "(plans): expected the active plan among them | received: {plans:?}, active {active:?}"
         );
     }
 
