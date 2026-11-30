@@ -152,6 +152,11 @@ impl AppliedUnit {
         (self.entry.clone(), self.index, self.target())
     }
 
+    /// A power action stored without a plan, as an older version did.
+    fn is_legacy_power(&self) -> bool {
+        ops::is_per_plan(&self.action) && !matches!(self.target(), Target::Plan(_))
+    }
+
     /// Whether `key` names this unit: `self.key() == *key` without building
     /// a key, for the searches that run once per unit and trigger.
     fn is(&self, key: &UnitKey) -> bool {
@@ -326,7 +331,9 @@ impl Enforcer {
         if plans_may_be_new {
             changed |= self.apply_missing(true);
         }
-        let keys: Vec<(UnitKey, bool)> = match event {
+        // "Apply again" enforces even a unit whose value already matches.
+        let forced = matches!(event, TriggerEvent::Reapply { .. });
+        let keys: Vec<UnitKey> = match event {
             TriggerEvent::Boot => {
                 changed |= self.reconcile();
                 self.units_with(|triggers, _| {
@@ -348,20 +355,16 @@ impl Enforcer {
             TriggerEvent::Resume => {
                 self.units_with(|triggers, _| triggers.contains(&Trigger::Resume))
             }
-            TriggerEvent::Change(watch) => self
-                .watch_map
-                .get(watch)
-                .map(|keys| keys.iter().map(|key| (key.clone(), false)).collect())
-                .unwrap_or_default(),
+            TriggerEvent::Change(watch) => self.watch_map.get(watch).cloned().unwrap_or_default(),
             TriggerEvent::Timer => self.due_units(),
             TriggerEvent::Reapply { id } => self
                 .applied
                 .iter()
                 .filter(|unit| unit.entry == *id && !unit.revert_pending)
-                .map(|unit| (unit.key(), true))
+                .map(AppliedUnit::key)
                 .collect(),
         };
-        for (key, forced) in keys {
+        for key in keys {
             changed |= self.enforce(&key, forced);
         }
         self.flush();
@@ -519,24 +522,23 @@ impl Enforcer {
         self.enabled.contains(&entry.id) && !entry.audit && entry.not_applicable.is_none()
     }
 
-    fn triggers_of(&self, unit: &AppliedUnit) -> Vec<Trigger> {
+    fn triggers_of(&self, unit: &AppliedUnit) -> &[Trigger] {
         self.entry(&unit.entry)
             .and_then(|entry| entry.triggers.get(unit.index as usize))
-            .cloned()
-            .unwrap_or_default()
+            .map_or(&[], Vec::as_slice)
     }
 
-    fn units_with(&self, select: impl Fn(&[Trigger], &Target) -> bool) -> Vec<(UnitKey, bool)> {
+    fn units_with(&self, select: impl Fn(&[Trigger], &Target) -> bool) -> Vec<UnitKey> {
         self.applied
             .iter()
             .filter(|unit| !unit.revert_pending)
-            .filter(|unit| select(&self.triggers_of(unit), &unit.target()))
-            .map(|unit| (unit.key(), false))
+            .filter(|unit| select(self.triggers_of(unit), &unit.target()))
+            .map(AppliedUnit::key)
             .collect()
     }
 
     /// Units whose contested back-off or interval has elapsed.
-    fn due_units(&self) -> Vec<(UnitKey, bool)> {
+    fn due_units(&self) -> Vec<UnitKey> {
         let now = self.os.clock.monotonic();
         self.applied
             .iter()
@@ -547,7 +549,7 @@ impl Enforcer {
                         || runtime.next_interval.is_some_and(|at| now >= at)
                 })
             })
-            .map(|unit| (unit.key(), false))
+            .map(AppliedUnit::key)
             .collect()
     }
 
@@ -561,9 +563,7 @@ impl Enforcer {
             // A power unit stored without a plan (by an older version) is
             // not wanted in that shape: it is reverted once, into the plan
             // that is active now, and units per plan take over.
-            let legacy_power =
-                ops::is_per_plan(&unit.action) && !matches!(unit.target(), Target::Plan(_));
-            let wanted = !legacy_power
+            let wanted = !unit.is_legacy_power()
                 && self.entry(&unit.entry).is_some_and(|entry| {
                     self.is_wanted(entry)
                         && entry.actions.get(unit.index as usize) == Some(&unit.action)
@@ -576,10 +576,7 @@ impl Enforcer {
                 }
                 continue;
             }
-            let reachable = match &unit.user {
-                Some(sid) => users.contains(sid),
-                None => true,
-            };
+            let reachable = unit.user.as_ref().is_none_or(|sid| users.contains(sid));
             if !reachable {
                 if !unit.revert_pending {
                     self.applied[position].revert_pending = true;
@@ -956,12 +953,9 @@ impl Enforcer {
     /// Whether a power unit an older version stored without a plan is still
     /// waiting to be reverted for this action.
     fn legacy_power_unit_pending(&self, entry: &str, index: u32) -> bool {
-        self.applied.iter().any(|unit| {
-            unit.entry == entry
-                && unit.index == index
-                && ops::is_per_plan(&unit.action)
-                && !matches!(unit.target(), Target::Plan(_))
-        })
+        self.applied
+            .iter()
+            .any(|unit| unit.entry == entry && unit.index == index && unit.is_legacy_power())
     }
 
     /// [`Action::describe`], and for a unit of one power plan, which plan:
@@ -1261,6 +1255,36 @@ mod tests {
                 }
             }
             delivered
+        }
+    }
+
+    #[test]
+    fn only_a_power_unit_without_a_plan_is_legacy() {
+        let unit = |action: Action, plan: Option<&str>| AppliedUnit {
+            entry: "test.value".into(),
+            index: 0,
+            user: None,
+            plan: plan.map(str::to_owned),
+            action,
+            snapshot: Snapshot::Command,
+            original_unknown: false,
+            revert_pending: false,
+            drift_count: 0,
+            last_drift_unix: None,
+        };
+        let power = power_entry().actions.remove(0);
+        let registry = registry_entry("test.value", Scope::Machine, "Value", 1).actions.remove(0);
+        for (name, unit, expected) in [
+            ("power without a plan", unit(power.clone(), None), true),
+            ("power in a plan", unit(power, Some(BALANCED)), false),
+            ("registry without a plan", unit(registry, None), false),
+        ] {
+            assert_eq!(
+                unit.is_legacy_power(),
+                expected,
+                "({name}): expected is_legacy_power to be {expected} | received: {}",
+                !expected
+            );
         }
     }
 
