@@ -39,13 +39,33 @@ fn require_elevation() {
     );
 }
 
+/// `ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION`: what starting a program fails
+/// with while Windows App Control has not yet cleared it.
+const APP_CONTROL_BLOCK: i32 = 4551;
+
+/// What a test says when `syspilot-svc.exe` does not start. Windows App
+/// Control blocks a freshly linked executable now and then; the same file
+/// runs once it is linked again, so that cause is named with its remedy
+/// rather than left as a bare OS error.
+fn start_failure(error: &std::io::Error) -> String {
+    if error.raw_os_error() == Some(APP_CONTROL_BLOCK) {
+        format!(
+            "(syspilot-svc.exe): expected it to start | received: Windows App Control blocked \
+             the freshly linked file ({error}); relink it (touch crates/svc/src/main.rs) and \
+             run again"
+        )
+    } else {
+        format!("(syspilot-svc.exe): expected it to start | received: {error}")
+    }
+}
+
 /// Runs the executable against `instance` and returns its output.
 fn run(instance: &Instance, arguments: &[&str]) -> Output {
     Command::new(EXECUTABLE)
         .args(["--instance", instance.name()])
         .args(arguments)
         .output()
-        .expect("the executable starts")
+        .unwrap_or_else(|error| panic!("{}", start_failure(&error)))
 }
 
 /// Runs a command that must succeed and returns what it printed.
@@ -270,7 +290,7 @@ impl InstalledFolder {
             .args(["--instance", instance.name(), "uninstall"])
             .args(flags)
             .output()
-            .expect("the executable starts")
+            .unwrap_or_else(|error| panic!("{}", start_failure(&error)))
     }
 }
 
@@ -306,7 +326,7 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
         .args(["--instance", instance.name(), "run"])
         .stdout(Stdio::null())
         .spawn()
-        .expect("the executable starts");
+        .unwrap_or_else(|error| panic!("{}", start_failure(&error)));
     let mut console = ConsoleRun(child);
     wait_until("the console run to accept connections", || Client::connect(&instance).is_ok());
 
@@ -478,5 +498,30 @@ fn uninstall_waits_for_the_programs_of_its_folder_only_when_asked() {
     assert!(
         state.is_some(),
         "(uninstall --wait-for-processes): expected the app ended when it returned | received: still running"
+    );
+}
+
+#[test]
+fn a_start_blocked_by_app_control_names_the_cause_and_the_remedy() {
+    let blocked = std::io::Error::from_raw_os_error(APP_CONTROL_BLOCK);
+    let message = start_failure(&blocked);
+    for part in ["Windows App Control", "os error 4551", "touch crates/svc/src/main.rs"] {
+        assert!(
+            message.contains(part),
+            "(start failure 4551): expected the message to contain {part:?} | received: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_start_that_fails_otherwise_shows_the_plain_error() {
+    // ERROR_FILE_NOT_FOUND
+    let missing = std::io::Error::from_raw_os_error(2);
+    let message = start_failure(&missing);
+    assert!(
+        message.starts_with("(syspilot-svc.exe): expected it to start | received: ")
+            && message.contains("os error 2")
+            && !message.contains("App Control"),
+        "(start failure 2): expected the plain error without a mention of App Control | received: {message}"
     );
 }
