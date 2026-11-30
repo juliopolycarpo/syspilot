@@ -294,6 +294,8 @@ pub enum Message {
     Signal(Result<Signal, Failure>),
     /// Time to try the service again.
     Retry,
+    /// The wait before [`Message::Retry`] could not start.
+    RetryRefused,
     /// The pane selection changed.
     Navigate(Option<String>),
     /// Go to a page.
@@ -506,28 +508,27 @@ enum Work {
     Retry,
 }
 
-/// The message that stands for `work` when Windows won't start it, which it
-/// refuses with too many tasks running or queued. Without one the app
-/// would wait for an answer that never comes: `loading`, `listening` and
-/// `retrying` would stay set, and the window would stay as it was.
+/// The message that stands for `work` when the toolkit won't start it,
+/// which it refuses while too much of the app's background work is running
+/// or waiting to be taken up. Without one the app would wait for an answer
+/// that never comes: `loading`, `listening` and `retrying` would stay set,
+/// and the window would stay as it was.
 ///
-/// Each is the message that work would have ended with had it failed, so
-/// the app handles it as it does a failure: a load or a listener that
-/// fails shows why and tries again; a wait that fails tries at once, which
-/// is the most that can be done for it.
+/// A load or a listener ends as it would have had it failed, so the app
+/// shows why and tries again. A wait before that try only gives up its
+/// claim: trying at once would be refused too, and the two would follow
+/// each other without pause. The next page opened tries again.
 fn rejection(work: Work) -> Message {
-    let failure = || {
-        Failure::Other(
-            "SysPilot couldn't start its work because Windows has too many tasks waiting."
-                .to_owned(),
-        )
-    };
+    let failure = || Failure::Other(TOO_BUSY.to_owned());
     match work {
         Work::Load => Message::Loaded(Err(failure())),
         Work::Listen => Message::Signal(Err(failure())),
-        Work::Retry => Message::Retry,
+        Work::Retry => Message::RetryRefused,
     }
 }
+
+/// What the app says when its own background work could not be started.
+const TOO_BUSY: &str = "SysPilot is too busy to check on the service right now.";
 
 /// Wakes the app with [`Message::LoggingIntervalTimer`] after `wait`.
 fn wait_for_logging_interval(wait: Duration, context: &ComponentContext<App>) {
@@ -1133,6 +1134,7 @@ impl Component for App {
                 self.retrying = false;
                 self.load(context);
             }
+            Message::RetryRefused => self.retrying = false,
             Message::Navigate(tag) => {
                 if let Some(page) = tag.as_deref().and_then(Page::from_tag) {
                     self.open(page, context);
@@ -1733,9 +1735,11 @@ mod tests {
             matches!(&listen, Message::Signal(Err(Failure::Other(text))) if !text.is_empty()),
             "(rejected listen): expected a failed listener that says why"
         );
+        // Not `Retry`: a load refused for the same reason would ask for a
+        // wait again, and the two would follow each other without pause.
         assert!(
-            matches!(rejection(Work::Retry), Message::Retry),
-            "(rejected wait): expected the retry itself, so that `retrying` is cleared"
+            matches!(rejection(Work::Retry), Message::RetryRefused),
+            "(rejected wait): expected the wait given up, not a try at once"
         );
     }
 
