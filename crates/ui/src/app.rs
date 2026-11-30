@@ -26,9 +26,12 @@ use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages};
 
 mod power;
+mod press;
 mod region;
 
 pub use power::PowerInput;
+pub use press::Press;
+use press::Presses;
 pub use region::RegionInput;
 
 /// Pause before trying to reach the service again.
@@ -58,7 +61,7 @@ pub struct Launch {
 }
 
 /// A destination in the navigation pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     /// Overview.
     Home,
@@ -409,6 +412,8 @@ pub struct App {
     /// Whether the listener should ask for a redraw on every reading.
     wants_readings: Arc<AtomicBool>,
     trends: Arc<Mutex<Trends>>,
+    /// The callbacks of the buttons on pages that draw every second.
+    presses: Presses,
     loading: bool,
     reload_wanted: bool,
     listening: bool,
@@ -554,6 +559,13 @@ impl App {
     /// Whether the user may change things.
     pub fn can_change(&self) -> bool {
         self.link == Link::Ready && self.snapshot.elevated
+    }
+
+    /// The callback of a button on a page that draws every second. The same
+    /// one comes back for the same `press` on every draw, so the toolkit
+    /// finds the button unchanged and leaves it alone; see [`Press`].
+    pub fn press(&self, press: Press, context: &ViewContext<Self>) -> Callback<()> {
+        self.presses.callback(press, |message| context.message(message))
     }
 
     /// Where a switch should stand: the user's choice while a request is
@@ -995,6 +1007,7 @@ impl Component for App {
             listener: ListenerSlot::default(),
             wants_readings: Arc::new(AtomicBool::new(false)),
             trends: Arc::default(),
+            presses: Presses::default(),
             loading: false,
             reload_wanted: false,
             listening: false,
@@ -1329,7 +1342,9 @@ impl App {
         let mut banners: Vec<KeyedView> = Vec::new();
         if !self.snapshot.elevated {
             let restart = Button::new()
-                .on_click(context.message(Message::Elevate))
+                // A mapper that captures nothing: the toolkit finds a callback made
+                // by one unchanged from draw to draw, and so the button too.
+                .on_click(context.callback(|()| Message::Elevate))
                 .content("Restart as administrator");
             banners.push(KeyedView::new(
                 "read-only",
@@ -1348,7 +1363,7 @@ impl App {
             let install = (offer && self.can_change()).then(|| {
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .on_click(context.message(Message::InstallUpdate))
+                    .on_click(context.callback(|()| Message::InstallUpdate))
                     .content("Update now")
             });
             banners.push(KeyedView::new(
@@ -1366,7 +1381,7 @@ impl App {
         if let Some((tone, text)) = &self.notice {
             let dismiss = Button::new()
                 .style(ButtonStyle::Subtle)
-                .on_click(context.message(Message::DismissNotice))
+                .on_click(context.callback(|()| Message::DismissNotice))
                 .content("Dismiss");
             banners.push(KeyedView::new(
                 "notice",

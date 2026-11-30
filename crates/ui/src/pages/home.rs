@@ -3,7 +3,7 @@
 use syspilot_proto::message::DriverState;
 use windows_reactor::*;
 
-use crate::app::{App, Message, Page};
+use crate::app::{App, Page, Press};
 use crate::model::{self, AttentionPlace, CHART_POINTS, CategoryCount, Overview, Tone, ViewLevel};
 use crate::widgets::{
     self, CARD_PADDING, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_FIGURE, TEXT_SUBTITLE,
@@ -121,7 +121,7 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
         };
         let action: View = if destination.exists_at(level) {
             Button::new()
-                .on_click(context.message(Message::Go(destination)))
+                .on_click(app.press(Press::Go(destination), context))
                 .content(format!("Open {}", destination.label()))
         } else {
             View::empty()
@@ -155,9 +155,8 @@ fn driver(app: &App, context: &ViewContext<App>) -> View {
         return View::empty();
     }
     let (text, tone) = model::driver_text(&status.driver);
-    let link = status.driver_url.clone();
     let get = Button::new()
-        .on_click(context.callback(move |()| Message::OpenLink(link.clone())))
+        .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
         .content("Get PawnIO");
     widgets::banner(tone, app.palette, text, Some(get))
 }
@@ -174,7 +173,7 @@ fn categories(app: &App, context: &ViewContext<App>) -> View {
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .vertical_content_alignment(VerticalAlignment::Stretch)
             .automation_name(model::category_name(category))
-            .on_click(context.message(Message::Go(page)))
+            .on_click(app.press(Press::Go(page), context))
             .content(widgets::card().content(StackPanel::new().spacing(GAP_TIGHT).children((
                 widgets::strong(model::category_name(category)),
                 widgets::caption(model::category_blurb(category)),
@@ -227,7 +226,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 widgets::column(1).content(
                     Button::new()
                         .style(ButtonStyle::Subtle)
-                        .on_click(context.message(Message::Go(Page::Sensors)))
+                        .on_click(app.press(Press::Go(Page::Sensors), context))
                         .content("All sensors"),
                 ),
             )),
