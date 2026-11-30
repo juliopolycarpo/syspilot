@@ -92,6 +92,12 @@ fn registry_values_of_every_type_round_trip() {
         ("multi", RegData::MultiSz(vec!["first".into(), "second".into()])),
         ("binary", RegData::Binary(vec![0, 1, 2, 254, 255])),
         ("", RegData::Sz("the default value".into())),
+        // Past the 256 bytes a read tries first, so that it has to grow.
+        ("long sz", RegData::Sz("long ".repeat(60))),
+        ("long multi", RegData::MultiSz(vec!["first".repeat(40), "second".repeat(40)])),
+        ("long binary", RegData::Binary((0..=255).cycle().take(1024).collect())),
+        ("binary of the first size", RegData::Binary(vec![7; 256])),
+        ("binary one past it", RegData::Binary(vec![7; 257])),
     ];
     for (name, data) in &values {
         let value = RegValue::from_data(data).unwrap();

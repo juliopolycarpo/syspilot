@@ -484,6 +484,24 @@ mod tests {
     }
 
     #[test]
+    fn an_expansion_longer_than_the_first_buffer_is_whole() {
+        let root = expand_environment("%SystemRoot%").unwrap();
+        // Around the 512 units tried first, and well past them.
+        for (plain, variables) in [(511 - root.len(), 1), (512 - root.len(), 1), (0, 80)] {
+            let text = format!("{}{}", "x".repeat(plain), "%SystemRoot%".repeat(variables));
+            let expected = format!("{}{}", "x".repeat(plain), root.repeat(variables));
+            let expanded = expand_environment(&text).unwrap();
+            assert_eq!(
+                expanded,
+                expected,
+                "({plain} characters and {variables} variables, {} units expanded): \
+                 expected every unit",
+                expected.len()
+            );
+        }
+    }
+
+    #[test]
     fn a_thread_that_impersonates_no_one_has_no_user_sid() {
         assert_eq!(thread_user_sid(), None, "(thread): expected no user SID without impersonation");
     }

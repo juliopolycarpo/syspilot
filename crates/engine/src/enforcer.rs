@@ -2390,6 +2390,75 @@ dc = 5
         assert!(fixture.enforcer.watches().is_empty());
     }
 
+    /// An entry wanting the service `SysPilotTestSvc` disabled.
+    fn service_entry() -> Entry {
+        let action = Action::Service(syspilot_proto::action::ServiceAction {
+            service: "SysPilotTestSvc".into(),
+            start: syspilot_proto::action::StartType::Disabled,
+        });
+        let triggers = vec![action.default_triggers()];
+        Entry {
+            id: "test.service".into(),
+            actions: vec![action],
+            triggers,
+            audit: false,
+            not_applicable: None,
+        }
+    }
+
+    fn service_enforcer(fake: &FakeOs) -> Enforcer {
+        let mut enforcer = Enforcer::new(
+            fake.os(),
+            Box::new(MemoryStateStore::default()),
+            EnforcerConfig::default(),
+        );
+        enforcer.configure(vec![service_entry()], ["test.service".to_owned()]);
+        enforcer
+    }
+
+    #[test]
+    fn a_service_start_type_is_applied_once_and_put_back() {
+        use crate::os::{ServiceStart, Services};
+        let fake = FakeOs::default();
+        fake.services.install("SysPilotTestSvc", ServiceStart::Manual);
+        let mut enforcer = service_enforcer(&fake);
+        assert!(enforcer.reconcile());
+        let start = |fake: &FakeOs| fake.services.start_type("SysPilotTestSvc");
+        assert_eq!(start(&fake), Ok(Some(ServiceStart::Disabled)));
+        assert_eq!(enforcer.status()[0].state, ActionState::Compliant);
+        enforcer.trigger(&TriggerEvent::Boot);
+        assert_eq!(fake.services.engine_changes(), 1, "(already disabled): expected no write");
+
+        enforcer.configure(vec![service_entry()], []);
+        enforcer.reconcile();
+        assert_eq!(start(&fake), Ok(Some(ServiceStart::Manual)), "(turned off): the original");
+        assert_eq!(fake.services.engine_changes(), 2);
+    }
+
+    #[test]
+    fn a_protected_service_is_not_enforceable_and_left_alone() {
+        use crate::os::{ServiceStart, Services};
+        let fake = FakeOs::default();
+        fake.services.install("SysPilotTestSvc", ServiceStart::Automatic);
+        fake.services.protect("SysPilotTestSvc");
+        let mut enforcer = service_enforcer(&fake);
+        enforcer.reconcile();
+        let state = enforcer.status()[0].state.clone();
+        assert_eq!(
+            state,
+            ActionState::NotEnforceable {
+                reason: "configure service SysPilotTestSvc: access denied (error 5)".into()
+            },
+            "(protected service): expected the refusal as the state"
+        );
+        assert_eq!(fake.services.start_type("SysPilotTestSvc"), Ok(Some(ServiceStart::Automatic)));
+        assert_eq!(fake.services.engine_changes(), 0, "(protected service): expected no change");
+        assert_eq!(enforcer.pending_reverts(), 0, "(nothing applied): expected nothing to revert");
+        enforcer.trigger(&TriggerEvent::Boot);
+        let kinds: Vec<HistoryKind> = enforcer.history(10).iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, [HistoryKind::Refused], "(protected service): expected one line");
+    }
+
     fn command_entry(triggers: Vec<Trigger>) -> Entry {
         let action = Action::Command(CommandAction {
             apply: CommandLine { program: r"C:\apply.exe".into(), args: vec![] },
