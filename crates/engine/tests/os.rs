@@ -249,8 +249,10 @@ fn power_setting_is_read_and_rewritten_with_its_own_value() {
 }
 
 /// Reading the active plan and listing the plans failed intermittently while
-/// another test activated or copied a plan, so the tests that touch plans
-/// take turns.
+/// another test activated, copied or deleted a plan, so the tests that touch
+/// plans take turns. This lock does that under `cargo test`, where they are
+/// threads of one process; nextest runs each in a process of its own and
+/// keeps them apart with the `power-plans` group in `.config/nextest.toml`.
 static PLAN_TESTS: Mutex<()> = Mutex::new(());
 
 fn one_plan_test_at_a_time() -> MutexGuard<'static, ()> {
