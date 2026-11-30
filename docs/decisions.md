@@ -566,3 +566,35 @@ call that lists the plans at once, and no lock against a user deleting one.
 **Cost.** Every listing takes at least two walks of a handful of
 `PowerEnumerate` calls each. A listing that fails is already read as "the
 plans are unknown": the units stay and the next reconcile lists again.
+
+## 28. A plan that already holds the tweak has no known original
+
+**Decision.** When a power plan gets its first unit for an action, already
+holds the value the action writes, and other plans had units of that action
+before the pass began, the unit is marked `original-unknown`. The snapshot
+still holds what was read, which is the tweaked value. Turning the entry off
+writes nothing to that plan, drops the unit and adds a line to the history of
+kind Failed: "Could not revert ... in plan X: the plan already had this value
+when SysPilot first saw it, so its own value is unknown. It keeps whatever it
+holds now." A plan that is the first to get a unit, or gets it in the same
+pass as the others, is read as before. The field is stored only when set.
+
+**Why.** A plan copied outside SysPilot (`powercfg /duplicatescheme`, Control
+Panel) from a tweaked plan holds the tweaked value, and the first read took
+it as the plan's original: turning the tweak off wrote it back and left the
+copy tweaked for good, with no word (#114). Copies made through SysPilot
+take the source's unit instead (`adopt_plan_copy`); nothing can say which
+plan an outside copy came from, so borrowing another plan's original would
+be a guess. Windows has defaults for its built-in schemes only (the
+`PowerRead*DefaultIndex` calls take a scheme personality, not a plan), and
+the engine reads none, so a default can't be offered either. The unit is
+dropped because retrying the revert would fail the same way forever.
+
+**Cost.** A plan that is genuinely at the tweaked value when it first gets a
+unit in a later pass (created outside SysPilot, or its unit lost) is read as
+unknown too, and keeps that value on revert, which is what it held. An older
+service reading the file ignores the field and reverts the snapshot, the
+tweaked value: the behaviour it always had. The check for a plan missed by a
+listing (#114, second case) needs no change here: decision 27 already
+refuses a listing two walks don't agree on, and if a unit were lost anyway,
+the plan's next unit lands in this rule.

@@ -122,6 +122,14 @@ struct AppliedUnit {
     /// definition, so a catalog update cannot break a revert.
     action: Action,
     snapshot: Snapshot,
+    /// The snapshot of a power plan's unit is not the plan's original: the
+    /// plan already held the tweaked value when it got its unit, though other
+    /// plans had units already, which is what a plan copied from a tweaked one
+    /// outside SysPilot looks like. The snapshot then holds the tweaked value,
+    /// so that an older service, which doesn't know this field, reverts as it
+    /// always did; this one writes nothing back and says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    original_unknown: bool,
     /// The unit is no longer wanted but could not be reverted yet (its
     /// user is logged off, or the revert failed).
     #[serde(default)]
@@ -581,6 +589,24 @@ impl Enforcer {
             }
             let unit = self.applied[position].clone();
             let described = self.describe_unit(&unit.action, &unit.target());
+            if unit.original_unknown {
+                // Nothing is written: the snapshot holds the tweaked value,
+                // and putting that back is what this must not do silently.
+                // Retrying would fail the same way, so the unit is dropped
+                // and the history says what was left.
+                self.applied.remove(position);
+                self.runtime.remove(&unit.key());
+                self.record(
+                    &unit.entry,
+                    HistoryKind::Failed,
+                    format!(
+                        "Could not revert {described}: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now."
+                    ),
+                );
+                self.applied_dirty = true;
+                changed = true;
+                continue;
+            }
             match ops::revert(&self.os, &unit.action, &unit.target(), &unit.snapshot) {
                 Ok(()) => {
                     self.applied.remove(position);
@@ -629,7 +655,10 @@ impl Enforcer {
     fn apply_missing(&mut self, plans_only: bool) -> bool {
         let users = self.os.sessions.interactive_user_sids();
         let plans = PlanTargets::new();
-        let mut wanted: Vec<(String, u32, Action, Target)> = Vec::new();
+        // Each target to apply, with whether the plans already held units of
+        // the action before this pass: a plan that gets its unit then and
+        // holds the tweaked value already may be a copy of a tweaked plan.
+        let mut wanted: Vec<(String, u32, Action, Target, bool)> = Vec::new();
         // Actions whose targets couldn't be listed, with why.
         let mut unlisted: Vec<(UnitKey, Action, Option<Problem>)> = Vec::new();
         for entry in self.entries.iter().filter(|entry| self.is_wanted(entry)) {
@@ -650,8 +679,17 @@ impl Enforcer {
                     let problem = listing.as_ref().err().map(Problem::from_error);
                     unlisted.push((Self::listing_key(&entry.id, index), action.clone(), problem));
                 }
+                let plans_hold_units = self.applied.iter().any(|unit| {
+                    unit.entry == entry.id && unit.index == index && unit.plan.is_some()
+                });
                 for target in listing.unwrap_or_default() {
-                    wanted.push((entry.id.clone(), index, action.clone(), target));
+                    wanted.push((
+                        entry.id.clone(),
+                        index,
+                        action.clone(),
+                        target,
+                        plans_hold_units,
+                    ));
                 }
             }
         }
@@ -659,18 +697,20 @@ impl Enforcer {
         for (key, action, problem) in unlisted {
             changed |= self.set_problem(&key, &action, problem);
         }
-        for (entry, index, action, target) in wanted {
+        for (entry, index, action, target, plans_hold_units) in wanted {
             let key = (entry, index, target);
             if self.applied.iter().any(|unit| unit.is(&key)) {
                 continue;
             }
-            changed |= self.first_apply(key, action);
+            changed |= self.first_apply(key, action, plans_hold_units);
         }
         changed
     }
 
     /// Snapshots and applies a unit that has never been applied.
-    fn first_apply(&mut self, key: UnitKey, action: Action) -> bool {
+    /// `plans_hold_units` says whether other plans had units of the action
+    /// before this pass began.
+    fn first_apply(&mut self, key: UnitKey, action: Action, plans_hold_units: bool) -> bool {
         let (entry, index, target) = key.clone();
         let detection = match ops::detect(&self.os, &action, &target) {
             Ok(detection) => detection,
@@ -692,6 +732,14 @@ impl Enforcer {
             Target::User(sid) => (Some(sid.clone()), None),
             Target::Plan(guid) => (None, Some(guid.clone())),
         };
+        // A plan that holds the tweaked value when it gets its unit, while
+        // other plans got theirs earlier, was most likely copied from a
+        // tweaked plan outside SysPilot: what was read is the tweak, not the
+        // plan's own value, and writing it back would leave the plan tweaked
+        // with no word. A plan that is the first to get a unit, or one that
+        // gets it in the same pass as the others, is read as it is.
+        let original_unknown =
+            plan.is_some() && plans_hold_units && matches!(detection, Detection::Compliant { .. });
         self.applied.push(AppliedUnit {
             entry: entry.clone(),
             index,
@@ -699,6 +747,7 @@ impl Enforcer {
             plan,
             action: action.clone(),
             snapshot,
+            original_unknown,
             revert_pending: false,
             drift_count: 0,
             last_drift_unix: None,
@@ -1223,6 +1272,7 @@ mod tests {
             plan: plan.map(str::to_owned),
             action: registry_entry("test.value", Scope::Machine, "Value", 1).actions.remove(0),
             snapshot: Snapshot::Command,
+            original_unknown: false,
             revert_pending: false,
             drift_count: 0,
             last_drift_unix: None,
@@ -2130,6 +2180,125 @@ mod tests {
         fixture.assert_ac(&copy, "quiet", 30);
         fixture.assert_ac(SAVER, "saver", 30);
         fixture.assert_ac(BALANCED, "balanced", 5);
+    }
+
+    /// The details of the Failed lines of the history, newest first.
+    fn failures(enforcer: &Enforcer) -> Vec<String> {
+        let failed = enforcer.history(20).into_iter().filter(|e| e.kind == HistoryKind::Failed);
+        failed.map(|event| event.detail).collect()
+    }
+
+    /// #114: a plan duplicated outside SysPilot from a tweaked plan holds the
+    /// tweaked value. Taken as its original, turning the tweak off would
+    /// leave the copy tweaked for good with no word.
+    #[test]
+    fn a_plan_copied_from_a_tweaked_plan_outside_syspilot_is_not_reverted_silently() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+
+        // powercfg /duplicatescheme: no call of SysPilot's, no adopt_plan_copy.
+        let copy = fixture.fake.power.create_plan(SAVER, "Copied in powercfg").unwrap();
+        fixture.assert_ac(&copy, "copied", 100);
+        fixture.enforcer.trigger(&TriggerEvent::Resume);
+        assert_eq!(fixture.unit_plans().len(), 3, "(units): expected one for the copy");
+        assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced", 5);
+        fixture.assert_ac(SAVER, "saver", 30);
+        fixture.assert_ac(&copy, "copied", 100);
+        let failures = failures(&fixture.enforcer);
+        assert!(
+            failures.len() == 1 && failures[0].contains("in plan Copied in powercfg"),
+            "(history): expected one failure naming the copy | received: {failures:?}"
+        );
+        assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left to retry");
+        assert_eq!(fixture.enforcer.pending_reverts(), 0);
+    }
+
+    /// The same read for a plan that is the first to get a unit, or gets it
+    /// with the others, is the plan's own value: nothing is unknown.
+    #[test]
+    fn a_plan_already_at_the_tweaked_value_that_gets_its_unit_first_keeps_it_on_revert() {
+        // Balanced holds the value before the tweak is on; Saver gets its
+        // unit in the same pass, so does a single plan.
+        for with_saver in [true, false] {
+            let mut fixture = PowerFixture::new();
+            fixture.fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 100, dc: 5 });
+            if !with_saver {
+                fixture.fake.power.delete_plan(SAVER).unwrap();
+            }
+            fixture.enforcer.reconcile();
+            assert!(
+                fixture.enforcer.applied.iter().all(|unit| !unit.original_unknown),
+                "(with saver: {with_saver}): expected every original known"
+            );
+
+            fixture.enforcer.configure(vec![power_entry()], []);
+            fixture.enforcer.reconcile();
+            fixture.assert_ac(BALANCED, "balanced", 100);
+            let failures = failures(&fixture.enforcer);
+            assert!(
+                failures.is_empty(),
+                "(with saver: {with_saver}): expected a plain revert | received: {failures:?}"
+            );
+            if with_saver {
+                fixture.assert_ac(SAVER, "saver", 30);
+            }
+        }
+    }
+
+    /// A plan made outside SysPilot with a value of its own keeps the
+    /// original it had, as before.
+    #[test]
+    fn a_plan_made_outside_syspilot_with_its_own_value_is_reverted_to_it() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let made = fixture.fake.power.create_plan(BALANCED, "Made").unwrap();
+        fixture.fake.power.define(&made, SUBGROUP, SETTING, PowerValues { ac: 40, dc: 40 });
+        fixture.enforcer.trigger(&TriggerEvent::Resume);
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(&made, "made", 40);
+        assert!(failures(&fixture.enforcer).is_empty(), "(history): expected no failure");
+    }
+
+    /// The flag is stored only when set, so the file stays what an older
+    /// service reads, and a file without it loads as "known".
+    #[test]
+    fn an_unknown_original_is_stored_and_a_file_without_the_field_loads_as_known() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        let stored = fixture.store.load(APPLIED_STATE_NAME).unwrap_or_default();
+        assert!(
+            !stored.contains("original-unknown"),
+            "(stored units): expected no field while every original is known | received: {stored}"
+        );
+        let copy = fixture.fake.power.create_plan(SAVER, "Copied").unwrap();
+        fixture.enforcer.trigger(&TriggerEvent::Resume);
+        let stored = fixture.store.load(APPLIED_STATE_NAME).unwrap_or_default();
+        assert_eq!(
+            stored.matches("original-unknown = true").count(),
+            1,
+            "(stored units): expected the field on the copy's unit only | received: {stored}"
+        );
+
+        // A restart keeps the doubt: the revert still says what it left.
+        let mut restarted = Enforcer::new(
+            fixture.fake.os(),
+            Box::new(fixture.store.clone()),
+            EnforcerConfig::default(),
+        );
+        restarted.configure(vec![power_entry()], []);
+        restarted.reconcile();
+        fixture.assert_ac(&copy, "copied", 100);
+        assert_eq!(failures(&restarted).len(), 1, "(history): {:?}", failures(&restarted));
+
+        // What an older version stored has no field.
+        let loaded: AppliedFile = toml::from_str(&stored_power_unit(Some(BALANCED))).unwrap();
+        assert!(!loaded.units[0].original_unknown, "(unit without the field): expected known");
     }
 
     #[test]

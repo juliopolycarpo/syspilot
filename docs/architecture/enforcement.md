@@ -51,6 +51,16 @@ waiting for a restart. Units that an older version stored for a power action wit
 are reverted once, into whichever plan is active then, and replaced by units
 per plan.
 
+A plan copied from a tweaked plan outside SysPilot holds the tweaked value, so
+reading it would record the tweak as its original. When a plan gets its first
+unit for an action already at the value the action writes, and other plans had
+units of it before that pass, the unit is marked `original-unknown`. Reverting
+it writes nothing: the unit is dropped and the history says that the plan keeps
+the value it holds (decision 28). A plan that is the first to get a unit, or
+gets it in the same pass as the others, is read as it is. The field is saved
+only when set, and a file without it loads as before; an older service ignores
+it and reverts the tweaked value.
+
 ## Triggers
 
 Each action is re-evaluated on its triggers:
