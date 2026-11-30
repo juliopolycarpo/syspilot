@@ -416,8 +416,17 @@ mod tests {
                 let reader = SectionReader::new(&words).unwrap();
                 let mut out = Vec::new();
                 let mut consistent_reads = 0u64;
-                while !done.load(Ordering::Relaxed) {
-                    let Ok(header) = reader.read(&mut out) else { continue };
+                // One read after `done` too: the writer may publish every
+                // round before this thread first runs, and the last round
+                // is there to read by then. A read the writer interrupted
+                // is tried again, as the writer no longer runs.
+                let mut last = false;
+                while !last {
+                    last = done.load(Ordering::Acquire);
+                    let Ok(header) = reader.read(&mut out) else {
+                        last = false;
+                        continue;
+                    };
                     let round = header.timestamp_ms;
                     assert_eq!(u64::from(header.generation), round & 0xFFFF, "header is torn");
                     if round == 0 {
@@ -441,7 +450,7 @@ mod tests {
                 let samples = (0..ENTRIES).map(|id| Sample { id, value: Some(round as f64) });
                 writer.publish(round, (round & 0xFFFF) as u32, samples);
             }
-            done.store(true, Ordering::Relaxed);
+            done.store(true, Ordering::Release);
             let consistent_reads = reader_thread.join().unwrap();
             assert!(consistent_reads > 0, "the reader never obtained a sample");
         });
