@@ -24,7 +24,7 @@
 //! the words it copied belong to one sample.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering, fence};
 
 use serde::{Deserialize, Serialize};
 
@@ -251,7 +251,10 @@ impl<'a> SectionWriter<'a> {
         // Odd sequence: readers back off until the matching even store.
         // `&mut self` guarantees a single writer, so a plain add suffices.
         let start = sequence.load(Ordering::Relaxed).wrapping_add(1);
-        sequence.store(start, Ordering::SeqCst);
+        sequence.store(start, Ordering::Relaxed);
+        // Keeps the data stores below from moving before the odd sequence
+        // becomes visible. Pairs with the reader's acquire fence.
+        fence(Ordering::Release);
 
         let mut count = 0;
         for sample in samples.into_iter().take(SECTION_CAPACITY) {
@@ -265,7 +268,8 @@ impl<'a> SectionWriter<'a> {
         self.words[3].store(timestamp_ms, Ordering::Relaxed);
         self.words[4].store(pack(count as u32, generation), Ordering::Relaxed);
 
-        sequence.store(start.wrapping_add(1), Ordering::SeqCst);
+        // Release: a reader that sees the even value also sees the data above.
+        sequence.store(start.wrapping_add(1), Ordering::Release);
         count
     }
 }
@@ -296,7 +300,7 @@ impl<'a> SectionReader<'a> {
     pub fn read(&self, out: &mut Vec<Sample>) -> Result<SampleHeader, SectionError> {
         let sequence = &self.words[2];
         for _ in 0..READ_ATTEMPTS {
-            let before = sequence.load(Ordering::SeqCst);
+            let before = sequence.load(Ordering::Acquire);
             if before & 1 == 1 {
                 std::hint::spin_loop();
                 continue;
@@ -307,6 +311,7 @@ impl<'a> SectionReader<'a> {
             // it so the copy below stays in bounds either way.
             let count = (low(counts) as usize).min(SECTION_CAPACITY);
             out.clear();
+            out.reserve(count);
             for index in 0..count {
                 let base = HEADER_WORDS + index * 2;
                 let head = self.words[base].load(Ordering::Relaxed);
@@ -314,7 +319,10 @@ impl<'a> SectionReader<'a> {
                 let value = (head & FLAG_VALID != 0).then(|| f64::from_bits(bits));
                 out.push(Sample { id: low(head), value });
             }
-            if sequence.load(Ordering::SeqCst) == before {
+            // The fence keeps the data loads above from moving after the
+            // second sequence load, which may then be relaxed.
+            fence(Ordering::Acquire);
+            if sequence.load(Ordering::Relaxed) == before {
                 return Ok(SampleHeader { timestamp_ms, generation: high(counts) });
             }
         }
@@ -381,6 +389,19 @@ mod tests {
         let header = reader.read(&mut out).unwrap();
         assert_eq!(header, SampleHeader { timestamp_ms: 1_700_000_000_123, generation: 3 });
         assert_eq!(out, samples);
+    }
+
+    #[test]
+    fn read_returns_every_entry_of_a_sample_larger_than_one_growth_step() {
+        const ENTRIES: u32 = 200;
+        let words = section();
+        let mut writer = SectionWriter::new(&words).unwrap();
+        writer.publish(1, 1, (0..ENTRIES).map(|id| Sample { id, value: Some(1.0) }));
+        // Entries a caller left in the buffer must go, not be added to.
+        let mut out = vec![Sample { id: 9_999, value: None }];
+        SectionReader::new(&words).unwrap().read(&mut out).unwrap();
+        let ids: Vec<u32> = out.iter().map(|sample| sample.id).collect();
+        assert_eq!(ids, (0..ENTRIES).collect::<Vec<_>>(), "(ids read)");
     }
 
     #[test]

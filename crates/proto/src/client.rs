@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::message::{ErrorCode, Event, Request, Response, ServiceError, Welcome};
 use crate::product::{Instance, PROTOCOL_VERSION};
-use crate::win::{PipeCanceller, PipeStream, is_owned_by_system_or_administrators};
+use crate::win::{PipeStream, is_owned_by_system_or_administrators};
 
 /// Milliseconds to wait for a free pipe instance when the service is busy.
 const CONNECT_TIMEOUT_MS: u32 = 3000;
@@ -63,14 +63,6 @@ impl From<FrameError> for ClientError {
     }
 }
 
-impl ClientError {
-    /// Whether the failure is the service refusing a mutating request from
-    /// a client that is not elevated.
-    pub fn is_access_denied(&self) -> bool {
-        matches!(self, Self::Service(error) if error.code == ErrorCode::AccessDenied)
-    }
-}
-
 /// A request/response connection to the service.
 ///
 /// Generic over the transport so the protocol logic is testable without a
@@ -97,12 +89,6 @@ impl Client<PipeStream> {
             return Err(ClientError::UntrustedServer);
         }
         Self::handshake(stream)
-    }
-
-    /// A token that aborts a blocked call on this connection from another
-    /// thread.
-    pub fn canceller(&self) -> PipeCanceller {
-        self.stream.canceller()
     }
 }
 
@@ -148,14 +134,6 @@ impl<S: Read + Write> Client<S> {
 #[derive(Debug)]
 pub struct EventStream<S = PipeStream> {
     stream: S,
-}
-
-impl EventStream<PipeStream> {
-    /// A token that aborts a blocked [`EventStream::next_event`] from
-    /// another thread.
-    pub fn canceller(&self) -> PipeCanceller {
-        self.stream.canceller()
-    }
 }
 
 impl<S: Read> EventStream<S> {
@@ -292,7 +270,10 @@ mod tests {
             ScriptedTransport::replying(&[welcome(false), service_error(ErrorCode::AccessDenied)]);
         let mut client = Client::handshake(transport).unwrap();
         let error = client.command(&Request::ClearHistory).unwrap_err();
-        assert!(error.is_access_denied(), "{error:?}");
+        assert!(
+            matches!(&error, ClientError::Service(refusal) if refusal.code == ErrorCode::AccessDenied),
+            "(service error): expected Service(AccessDenied) | received: {error:?}"
+        );
     }
 
     #[test]
