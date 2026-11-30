@@ -462,7 +462,7 @@ fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<A
 
 /// The power category's tweaks, as on a tweak page.
 fn power_tweaks(app: &App, context: &ViewContext<App>) -> Option<View> {
-    if model::tweak_rows(&app.snapshot, Category::Power, app.level(), "").is_empty() {
+    if model::tweak_count(&app.snapshot, Category::Power, app.level()) == 0 {
         return None;
     }
     Some(

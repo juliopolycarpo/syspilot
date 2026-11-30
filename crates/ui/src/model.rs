@@ -344,7 +344,14 @@ pub struct TweakRow {
     pub note: Option<String>,
     /// How often it was restored after something changed it.
     pub restored: u32,
-    /// Extra facts for the Advanced level, as label and value.
+}
+
+/// What the Advanced level shows when a tweak's details are open. Apart
+/// from [`TweakRow`] because most rows are never opened: it is built for
+/// the open ones only (see [`tweak_details`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TweakDetails {
+    /// Extra facts, as label and value.
     pub facts: Vec<(&'static str, String)>,
     /// The settings it writes with their current values.
     pub settings: Vec<(String, String)>,
@@ -352,7 +359,21 @@ pub struct TweakRow {
     pub source: String,
 }
 
-fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
+/// The state of each entry by ID. The first state of an ID wins, as with a
+/// search of the list.
+fn state_index(snapshot: &Snapshot) -> HashMap<&str, &EntryStatus> {
+    let mut index = HashMap::with_capacity(snapshot.states.len());
+    for status in &snapshot.states {
+        index.entry(status.id.as_str()).or_insert(status);
+    }
+    index
+}
+
+/// The details of the tweak `id`, or `None` when the catalog has no such
+/// tweak.
+pub fn tweak_details(snapshot: &Snapshot, id: &str) -> Option<TweakDetails> {
+    let tweak = snapshot.catalog.get(id)?;
+    let status = snapshot.states.iter().find(|status| status.id == id);
     let mut facts = Vec::new();
     if !tweak.detail.is_empty() {
         facts.push(("How it works", tweak.detail.clone()));
@@ -377,6 +398,10 @@ fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
             (action.describe(), current.map(|c| c.current.clone()).unwrap_or_default())
         })
         .collect();
+    Some(TweakDetails { facts, settings, source: tweak.source.clone() })
+}
+
+fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
     let not_applicable =
         status.is_some_and(|s| matches!(s.state, ActionState::NotApplicable { .. }));
     TweakRow {
@@ -391,10 +416,18 @@ fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
         badge: status.and_then(|status| entry_badge(status, tweak.audit)),
         note: status.and_then(entry_note),
         restored: status.map_or(0, |status| status.drift_count),
-        facts,
-        settings,
-        source: tweak.source.clone(),
     }
+}
+
+/// How many tweaks and checks of one category are visible at `level`, which
+/// is what [`tweak_rows`] returns with no filter, without building them.
+pub fn tweak_count(snapshot: &Snapshot, category: Category, level: ViewLevel) -> usize {
+    snapshot
+        .catalog
+        .tweaks
+        .iter()
+        .filter(|tweak| tweak.category == category && visible_at(tweak, level))
+        .count()
 }
 
 /// The tweaks of one category that are visible at `level`, matching
@@ -406,6 +439,7 @@ pub fn tweak_rows(
     filter: &str,
 ) -> Vec<TweakRow> {
     let needle = filter.trim().to_lowercase();
+    let states = state_index(snapshot);
     snapshot
         .catalog
         .tweaks
@@ -417,7 +451,7 @@ pub fn tweak_rows(
                     .iter()
                     .any(|text| text.to_lowercase().contains(&needle))
         })
-        .map(|tweak| tweak_row(tweak, snapshot.states.iter().find(|s| s.id == tweak.id)))
+        .map(|tweak| tweak_row(tweak, states.get(tweak.id.as_str()).copied()))
         .collect()
 }
 
@@ -1927,19 +1961,74 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(row.enabled && row.available && !row.audit && !row.weakens);
         assert_eq!(row.badge.as_ref().unwrap().text, "Applied");
         assert_eq!(row.restored, 3);
+
+        let rows = tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "");
+        assert!(rows[0].weakens, "a weakening tweak is flagged for confirmation");
+        assert!(rows[1].audit && !rows[1].available, "a check has no switch");
+    }
+
+    #[test]
+    fn details_carry_the_facts_the_settings_and_the_source() {
+        let mut ads = status("privacy.ads", true, ActionState::Compliant);
+        ads.drift_count = 3;
+        let snapshot = snapshot(vec![ads]);
+        let details = tweak_details(&snapshot, "privacy.ads");
+        let details = details.expect("(tweak_details): expected details of a tweak in the catalog");
         assert_eq!(
-            row.facts,
+            details.facts,
             [
                 ("Side effects", "Ads are less relevant.".to_owned()),
                 ("Takes effect", "After you sign out and back in".to_owned()),
             ]
         );
-        assert_eq!(row.settings.len(), 1);
-        assert_eq!(row.settings[0].1, "dword:1");
+        assert_eq!(details.settings.len(), 1);
+        assert_eq!(details.settings[0].1, "dword:1");
+        assert_eq!(
+            Some(details.source.as_str()),
+            snapshot.catalog.get("privacy.ads").map(|tweak| tweak.source.as_str()),
+            "(details source): expected the tweak's own source"
+        );
+    }
 
-        let rows = tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "");
-        assert!(rows[0].weakens, "a weakening tweak is flagged for confirmation");
-        assert!(rows[1].audit && !rows[1].available, "a check has no switch");
+    #[test]
+    fn details_of_a_tweak_the_catalog_does_not_know_are_none() {
+        let snapshot = snapshot(vec![]);
+        assert_eq!(
+            tweak_details(&snapshot, "no.such.tweak"),
+            None,
+            "(tweak_details): expected none for an ID that is not in the catalog"
+        );
+    }
+
+    #[test]
+    fn the_count_of_tweaks_is_the_number_of_rows_at_each_level() {
+        let snapshot = snapshot(vec![]);
+        for category in Category::ALL {
+            for level in [ViewLevel::Simple, ViewLevel::Advanced] {
+                assert_eq!(
+                    tweak_count(&snapshot, category, level),
+                    tweak_rows(&snapshot, category, level, "").len(),
+                    "(tweak_count of {category:?} at {level:?}): expected the number of rows"
+                );
+            }
+        }
+        assert_eq!(tweak_count(&snapshot, Category::Security, ViewLevel::Advanced), 2);
+    }
+
+    #[test]
+    fn the_first_state_of_an_id_is_the_one_a_row_shows() {
+        let snapshot = snapshot(vec![
+            status("privacy.ads", true, ActionState::Compliant),
+            status("privacy.ads", false, ActionState::Different),
+        ]);
+        let index = state_index(&snapshot);
+        assert_eq!(index.len(), 1, "(state_index): expected one entry for one ID");
+        assert!(
+            index["privacy.ads"].enabled,
+            "(state_index): expected the first state of the ID to win"
+        );
+        let row = &tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "")[0];
+        assert!(row.enabled, "(row of privacy.ads): expected the first state, which is on");
     }
 
     #[test]
