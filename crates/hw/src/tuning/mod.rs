@@ -28,7 +28,8 @@ pub trait TuningBackend {
 
     /// Puts `values` in effect on the device with `key`, and the default on
     /// every control `values` does not list. Nothing is written when a value
-    /// does not fit.
+    /// does not fit. A write the device refuses after others went through
+    /// leaves it part way, and the error says which were written.
     fn apply(&mut self, key: &str, values: &BTreeMap<String, i32>) -> Result<(), String>;
 
     /// Puts every control of the device with `key` back to its default:

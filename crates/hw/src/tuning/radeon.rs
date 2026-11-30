@@ -666,6 +666,7 @@ impl<A: AdlApi> Radeon<A> {
     }
 
     /// Writes one of the level structures if it does not hold `wanted`.
+    /// Whether it wrote.
     fn write_levels(
         &mut self,
         adapter: i32,
@@ -673,18 +674,19 @@ impl<A: AdlApi> Radeon<A> {
         current: &OdnLevels,
         defaults: &OdnLevels,
         wanted: &OdnLevels,
-    ) -> Result<(), AdlError> {
+    ) -> Result<bool, AdlError> {
         if same_states(current, wanted) {
-            return Ok(());
+            return Ok(false);
         }
         // Back to the defaults is the driver's own reset: its defaults
         // written back in default mode, as its sample does.
         let levels = if same_states(defaults, wanted) { defaults } else { wanted };
         if memory {
-            self.adl.set_memory_clocks(adapter, levels)
+            self.adl.set_memory_clocks(adapter, levels)?;
         } else {
-            self.adl.set_system_clocks(adapter, levels)
+            self.adl.set_system_clocks(adapter, levels)?;
         }
+        Ok(true)
     }
 }
 
@@ -763,25 +765,44 @@ impl<A: AdlApi> TuningBackend for Radeon<A> {
             value_of(Slot::TemperatureLimit).unwrap_or(power.max_operating_temperature);
         power.mode = if set_in(Group::Power) { mode::MANUAL } else { mode::AUTO };
 
-        let written = (|| {
-            if has(Group::Core) {
-                self.write_levels(adapter, false, &state.core, &state.core_default, &core)?;
+        // The structures this call wrote, in order. The driver takes each as a
+        // whole and cannot take several at once, so a write that fails after
+        // another went through leaves the card part way: the error says so.
+        let mut written: Vec<&'static str> = Vec::new();
+        let outcome = (|| {
+            if has(Group::Core)
+                && self.write_levels(adapter, false, &state.core, &state.core_default, &core)?
+            {
+                written.push("core states");
             }
-            if has(Group::Memory) {
-                self.write_levels(adapter, true, &state.memory, &state.memory_default, &memory)?;
+            if has(Group::Memory)
+                && self.write_levels(
+                    adapter,
+                    true,
+                    &state.memory,
+                    &state.memory_default,
+                    &memory,
+                )?
+            {
+                written.push("memory states");
             }
             // The mode is not compared: the driver does not report it back.
             let same_fan = OdnFan { mode: state.fan.mode, ..fan } == state.fan;
             if has(Group::Fan) && !same_fan {
                 self.adl.set_fan(adapter, &fan)?;
+                written.push("fan");
             }
             let same_power = OdnPower { mode: state.power.mode, ..power } == state.power;
             if has(Group::Power) && !same_power {
                 self.adl.set_power(adapter, &power)?;
+                written.push("power");
             }
             Ok(())
         })();
-        written.map_err(|error: AdlError| error.to_string())
+        outcome.map_err(|error: AdlError| match written.as_slice() {
+            [] => error.to_string(),
+            done => format!("{error} | already written: {}", done.join(", ")),
+        })
     }
 }
 
@@ -1395,6 +1416,41 @@ mod tests {
         assert_eq!(
             radeon.apply("gpu.amd-0000.bus-9", &BTreeMap::new()).unwrap_err(),
             "(tuning device): expected a Radeon card on Overdrive N | received: \"gpu.amd-0000.bus-9\""
+        );
+    }
+
+    #[test]
+    fn a_write_that_fails_after_others_went_through_names_what_was_written() {
+        let mut adl = FakeAdl::rx550();
+        adl.failing.insert("ADL2_OverdriveN_PowerLimit_Set", -1);
+        let mut radeon = Radeon::new(adl);
+        let wanted = values(&[
+            ("core-p7-clock", 1150),
+            ("memory-p2-clock", 1600),
+            ("quiet-clock-floor", 700),
+            ("power-limit", -20),
+        ]);
+        assert_eq!(
+            radeon.apply(CARD, &wanted),
+            Err("(ADL2_OverdriveN_PowerLimit_Set): expected ADL_OK (0) | received: -1 | \
+                 already written: core states, memory states, fan"
+                .to_owned())
+        );
+        // What the message says is what the card holds.
+        assert_eq!(radeon.adl.core.0.levels[7].clock, 115_000, "(core state 7 clock)");
+        assert_eq!(radeon.adl.memory.0.levels[2].clock, 160_000, "(memory state 2 clock)");
+        assert_eq!(radeon.adl.fan.min_performance_clock, 700, "(quiet clock floor)");
+        assert_eq!(radeon.adl.power.tdp_limit, 0, "(power limit): expected unchanged");
+
+        // A structure that already held its value was not written and is not
+        // listed.
+        radeon.adl.memory.0 = radeon.adl.memory.1.clone();
+        let again = radeon.apply(CARD, &wanted).unwrap_err();
+        assert_eq!(
+            again,
+            "(ADL2_OverdriveN_PowerLimit_Set): expected ADL_OK (0) | received: -1 | \
+             already written: memory states",
+            "(second attempt)"
         );
     }
 
