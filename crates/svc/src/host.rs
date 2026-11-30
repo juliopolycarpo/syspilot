@@ -532,7 +532,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if effects.profile {
             self.broadcast(ClientEvent::ProfileChanged, false);
         }
-        if effects.power {
+        if effects.power || effects.region {
             self.broadcast(ClientEvent::StatusChanged, false);
         }
         if effects.states {
@@ -1661,6 +1661,23 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let status = client.status().unwrap();
         let user = status.region.user.expect("(status): expected the asking user's settings");
         assert!(!user.applying, "(status): expected the job to have ended");
+    }
+
+    #[test]
+    fn a_time_change_is_told_to_every_client() {
+        let host = RunningHost::start();
+        let mut events = host.subscribe(false);
+        let mut client = host.client();
+        client.command(&Request::ChangeRegion(RegionChange::AutoTime(false))).unwrap();
+        // Clearing the history is told after it, so a missing event shows up
+        // as the wrong one rather than as a wait.
+        client.command(&Request::ClearHistory).unwrap();
+        let first = events.next_event().unwrap();
+        assert_eq!(
+            first,
+            ClientEvent::StatusChanged,
+            "(time change): expected the status told first | received: {first:?}"
+        );
     }
 
     #[test]
