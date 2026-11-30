@@ -25,15 +25,20 @@ jobs:
     timeout-minutes: 45
     steps:
       # The whole history and its tags: git-cliff reads them to write the
-      # changelog.
+      # changelog. The job's token can write to the repository, so it is not
+      # left in .git/config for the actions below to read: nothing here
+      # pushes, and gh takes its token from GH_TOKEN.
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install the toolchain
         run: rustup show active-toolchain
 
-      - uses: Swatinem/rust-cache@v2
+      # Third-party actions are pinned to the commit their tag pointed at
+      # when this was written: this job's token can write to the repository.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Check that the tag is the workspace version
         shell: pwsh
@@ -44,7 +49,7 @@ jobs:
             throw "(tag): expected v$version, the version in Cargo.toml | received: $env:GITHUB_REF_NAME"
           }
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: git-cliff@2.14.2
 
@@ -76,7 +81,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "(git cliff): expected exit code 0 | received: $LASTEXITCODE" }
 
       # The version .config/nextest.toml requires.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-nextest@0.9.152
 
