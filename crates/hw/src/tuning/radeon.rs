@@ -666,6 +666,7 @@ impl<A: AdlApi> Radeon<A> {
     }
 
     /// Writes one of the level structures if it does not hold `wanted`.
+    /// Whether it wrote.
     fn write_levels(
         &mut self,
         adapter: i32,
@@ -673,18 +674,19 @@ impl<A: AdlApi> Radeon<A> {
         current: &OdnLevels,
         defaults: &OdnLevels,
         wanted: &OdnLevels,
-    ) -> Result<(), AdlError> {
+    ) -> Result<bool, AdlError> {
         if same_states(current, wanted) {
-            return Ok(());
+            return Ok(false);
         }
         // Back to the defaults is the driver's own reset: its defaults
         // written back in default mode, as its sample does.
         let levels = if same_states(defaults, wanted) { defaults } else { wanted };
         if memory {
-            self.adl.set_memory_clocks(adapter, levels)
+            self.adl.set_memory_clocks(adapter, levels)?;
         } else {
-            self.adl.set_system_clocks(adapter, levels)
+            self.adl.set_system_clocks(adapter, levels)?;
         }
+        Ok(true)
     }
 }
 
@@ -709,6 +711,13 @@ impl<A: AdlApi> TuningBackend for Radeon<A> {
                 }
             })
             .collect())
+    }
+
+    /// The cards the driver lists, without reading what each one allows: a
+    /// job that only needs to know a card is there saves the seven calls a
+    /// card costs.
+    fn device_keys(&mut self) -> Result<Vec<String>, String> {
+        Ok(self.cards()?.into_iter().map(|(key, _)| key).collect())
     }
 
     fn apply(&mut self, key: &str, values: &BTreeMap<String, i32>) -> Result<(), String> {
@@ -763,25 +772,44 @@ impl<A: AdlApi> TuningBackend for Radeon<A> {
             value_of(Slot::TemperatureLimit).unwrap_or(power.max_operating_temperature);
         power.mode = if set_in(Group::Power) { mode::MANUAL } else { mode::AUTO };
 
-        let written = (|| {
-            if has(Group::Core) {
-                self.write_levels(adapter, false, &state.core, &state.core_default, &core)?;
+        // The structures this call wrote, in order. The driver takes each as a
+        // whole and cannot take several at once, so a write that fails after
+        // another went through leaves the card part way: the error says so.
+        let mut written: Vec<&'static str> = Vec::new();
+        let outcome = (|| {
+            if has(Group::Core)
+                && self.write_levels(adapter, false, &state.core, &state.core_default, &core)?
+            {
+                written.push("core states");
             }
-            if has(Group::Memory) {
-                self.write_levels(adapter, true, &state.memory, &state.memory_default, &memory)?;
+            if has(Group::Memory)
+                && self.write_levels(
+                    adapter,
+                    true,
+                    &state.memory,
+                    &state.memory_default,
+                    &memory,
+                )?
+            {
+                written.push("memory states");
             }
             // The mode is not compared: the driver does not report it back.
             let same_fan = OdnFan { mode: state.fan.mode, ..fan } == state.fan;
             if has(Group::Fan) && !same_fan {
                 self.adl.set_fan(adapter, &fan)?;
+                written.push("fan");
             }
             let same_power = OdnPower { mode: state.power.mode, ..power } == state.power;
             if has(Group::Power) && !same_power {
                 self.adl.set_power(adapter, &power)?;
+                written.push("power");
             }
             Ok(())
         })();
-        written.map_err(|error: AdlError| error.to_string())
+        outcome.map_err(|error: AdlError| match written.as_slice() {
+            [] => error.to_string(),
+            done => format!("{error} | already written: {}", done.join(", ")),
+        })
     }
 }
 
@@ -808,10 +836,14 @@ pub struct FakeAdl {
     /// Every write, by function name with the mode it was written in, in
     /// order.
     pub writes: Vec<(&'static str, i32)>,
+    /// Every call that reached a card or the adapter list (not the Overdrive
+    /// version probe), by function name, in order.
+    pub calls: Vec<&'static str>,
 }
 
 impl FakeAdl {
-    fn check(&self, function: &'static str) -> Result<(), AdlError> {
+    fn check(&mut self, function: &'static str) -> Result<(), AdlError> {
+        self.calls.push(function);
         match self.failing.get(function) {
             Some(&code) => Err(AdlError::Call { function, code }),
             None => Ok(()),
@@ -977,6 +1009,7 @@ impl FakeAdl {
             power: OdnPower { mode: 0, tdp_limit: 0, max_operating_temperature: 93 },
             failing: BTreeMap::new(),
             writes: Vec::new(),
+            calls: Vec::new(),
         }
     }
 }
@@ -1015,6 +1048,21 @@ mod tests {
         assert_eq!(card.name, "Radeon RX550/550 Series");
         assert_eq!(card.interface, INTERFACE);
         assert_eq!(card.problem, None);
+    }
+
+    #[test]
+    fn the_keys_come_from_the_adapter_list_without_reading_any_card() {
+        let mut radeon = Radeon::new(FakeAdl::rx550());
+        assert_eq!(radeon.device_keys(), Ok(vec![CARD.to_owned()]));
+        assert_eq!(
+            radeon.adl.calls,
+            ["ADL2_Adapter_AdapterInfo_Get"],
+            "(calls): expected the adapter list only"
+        );
+        // The default reads every card, which is what the override saves.
+        radeon.adl.calls.clear();
+        assert_eq!(only_card(&mut radeon).key, CARD);
+        assert_eq!(radeon.adl.calls.len(), 1 + 7, "(calls of a full listing)");
     }
 
     #[test]
@@ -1364,8 +1412,14 @@ mod tests {
         );
         // State 0 is fixed on this card and the fan speed is not offered.
         for key in ["core-p0-clock", "fan-max-speed", "memory-p0-clock"] {
-            let problem = radeon.apply(CARD, &values(&[(key, 800)])).unwrap_err();
-            assert!(problem.contains("expected a control of the device"), "{key}: {problem}");
+            let problem = radeon.apply(CARD, &values(&[(key, 800)]));
+            assert_eq!(
+                problem,
+                Err(format!(
+                    "(tuning.values): expected a control of the device | received: {key:?}"
+                )),
+                "({key})"
+            );
         }
         assert_eq!(radeon.adl.writes, []);
     }
@@ -1399,6 +1453,41 @@ mod tests {
     }
 
     #[test]
+    fn a_write_that_fails_after_others_went_through_names_what_was_written() {
+        let mut adl = FakeAdl::rx550();
+        adl.failing.insert("ADL2_OverdriveN_PowerLimit_Set", -1);
+        let mut radeon = Radeon::new(adl);
+        let wanted = values(&[
+            ("core-p7-clock", 1150),
+            ("memory-p2-clock", 1600),
+            ("quiet-clock-floor", 700),
+            ("power-limit", -20),
+        ]);
+        assert_eq!(
+            radeon.apply(CARD, &wanted),
+            Err("(ADL2_OverdriveN_PowerLimit_Set): expected ADL_OK (0) | received: -1 | \
+                 already written: core states, memory states, fan"
+                .to_owned())
+        );
+        // What the message says is what the card holds.
+        assert_eq!(radeon.adl.core.0.levels[7].clock, 115_000, "(core state 7 clock)");
+        assert_eq!(radeon.adl.memory.0.levels[2].clock, 160_000, "(memory state 2 clock)");
+        assert_eq!(radeon.adl.fan.min_performance_clock, 700, "(quiet clock floor)");
+        assert_eq!(radeon.adl.power.tdp_limit, 0, "(power limit): expected unchanged");
+
+        // A structure that already held its value was not written and is not
+        // listed.
+        radeon.adl.memory.0 = radeon.adl.memory.1.clone();
+        let again = radeon.apply(CARD, &wanted).unwrap_err();
+        assert_eq!(
+            again,
+            "(ADL2_OverdriveN_PowerLimit_Set): expected ADL_OK (0) | received: -1 | \
+             already written: memory states",
+            "(second attempt)"
+        );
+    }
+
+    #[test]
     fn states_are_compared_by_clock_and_voltage_and_must_rise() {
         let levels = |clocks: &[i32]| OdnLevels {
             mode: mode::CURRENT,
@@ -1420,8 +1509,12 @@ mod tests {
         // Equal clocks are fine, and the zeroed states of a short list do
         // not count as a fall.
         assert_eq!(check_rising(&levels(&[100, 100, 300, 0, 0]), "memory"), Ok(()));
-        let fall = check_rising(&levels(&[300, 0, 200]), "memory");
-        assert!(fall.is_err(), "(300, 0, 200): expected a fall | received: {fall:?}");
+        assert_eq!(
+            check_rising(&levels(&[30_000, 0, 20_000]), "memory"),
+            Err("(memory-p2-clock): expected at least the 300 MHz of state 0 | received: 200 MHz"
+                .to_owned()),
+            "(30000, 0, 20000)"
+        );
     }
 
     #[test]

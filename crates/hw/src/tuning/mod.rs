@@ -26,9 +26,17 @@ pub trait TuningBackend {
     /// devices at all, which is not the same as having none.
     fn devices(&mut self) -> Result<Vec<TunedDevice>, String>;
 
+    /// The keys of [`devices`](Self::devices) only, for a caller that asks
+    /// which devices exist and reads none of them. An interface that can list
+    /// devices without reading their controls should say so by overriding it.
+    fn device_keys(&mut self) -> Result<Vec<String>, String> {
+        Ok(self.devices()?.into_iter().map(|device| device.key).collect())
+    }
+
     /// Puts `values` in effect on the device with `key`, and the default on
     /// every control `values` does not list. Nothing is written when a value
-    /// does not fit.
+    /// does not fit. A write the device refuses after others went through
+    /// leaves it part way, and the error says which were written.
     fn apply(&mut self, key: &str, values: &BTreeMap<String, i32>) -> Result<(), String>;
 
     /// Puts every control of the device with `key` back to its default:
@@ -43,6 +51,11 @@ pub trait TuningBackend {
 impl<T: TuningBackend + ?Sized> TuningBackend for &mut T {
     fn devices(&mut self) -> Result<Vec<TunedDevice>, String> {
         (**self).devices()
+    }
+
+    // Forwarded too: the default would read every device to list its key.
+    fn device_keys(&mut self) -> Result<Vec<String>, String> {
+        (**self).device_keys()
     }
 
     fn apply(&mut self, key: &str, values: &BTreeMap<String, i32>) -> Result<(), String> {
@@ -84,8 +97,8 @@ pub fn run(job: &TuneJob, backends: &mut [Box<dyn TuningBackend + '_>]) -> TuneR
     // A look only reads, so it skips the reading this needs to find devices.
     if !job.is_look() {
         for backend in backends.iter_mut() {
-            let known: Vec<String> = match backend.devices() {
-                Ok(devices) => devices.into_iter().map(|device| device.key).collect(),
+            let known = match backend.device_keys() {
+                Ok(keys) => keys,
                 Err(problem) => {
                     note(problem);
                     continue;
@@ -328,7 +341,11 @@ mod tests {
         backend.reset(CARD).unwrap();
         backend.apply(CARD, &[("power-limit".to_owned(), 3)].into()).unwrap();
         let unknown = backend.apply("gpu.none", &BTreeMap::new());
-        assert!(unknown.is_err(), "(gpu.none): expected an error | received: {unknown:?}");
+        assert_eq!(
+            unknown,
+            Err("(tuning device): expected a known device | received: \"gpu.none\"".to_owned()),
+            "(gpu.none)"
+        );
         let keys: Vec<_> =
             backend.calls.iter().map(|(key, values)| (key.as_str(), values.len())).collect();
         assert_eq!(keys, [(CARD, 0), (CARD, 1), ("gpu.none", 0)]);
@@ -364,6 +381,51 @@ mod tests {
             self.resets.push(key.to_owned());
             Ok(())
         }
+    }
+
+    /// A backend that counts how often its devices are read and how often
+    /// only their keys are asked for.
+    #[derive(Default)]
+    struct CountingBackend {
+        reads: usize,
+        key_lists: usize,
+    }
+
+    impl TuningBackend for CountingBackend {
+        fn devices(&mut self) -> Result<Vec<TunedDevice>, String> {
+            self.reads += 1;
+            Ok(vec![card(CARD, 0)])
+        }
+
+        fn device_keys(&mut self) -> Result<Vec<String>, String> {
+            self.key_lists += 1;
+            Ok(vec![CARD.to_owned()])
+        }
+
+        fn apply(&mut self, _key: &str, _values: &BTreeMap<String, i32>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_job_reads_the_devices_once_and_only_lists_the_keys_to_find_them() {
+        let mut counting = CountingBackend::default();
+        let job = TuneJob { apply: vec![setting(CARD, -20)], reset: vec![CARD.into()] };
+        let report = run(&job, &mut [Box::new(&mut counting)]);
+        assert_eq!(report.devices.len(), 1);
+        assert_eq!(
+            (counting.reads, counting.key_lists),
+            (1, 1),
+            "(reads, key lists): expected the devices read once, after the job"
+        );
+
+        let mut counting = CountingBackend::default();
+        run(&TuneJob::default(), &mut [Box::new(&mut counting)]);
+        assert_eq!(
+            (counting.reads, counting.key_lists),
+            (1, 0),
+            "(reads, key lists): expected a look to read once and list no keys"
+        );
     }
 
     #[test]
