@@ -453,7 +453,7 @@ mod tests {
         let values = sampled(&mut provider);
         assert_eq!(values, vec![None; channels]);
         assert_eq!(locks.live_guards(), 0, "the mutex is released on the error path");
-        let problem = provider.last_problem().unwrap().to_owned();
+        let problem = provider.last_problem().unwrap();
         assert!(problem.contains("ioctl_pio_inb"), "{problem}");
 
         // One failure: the next sample is skipped without taking the bus.

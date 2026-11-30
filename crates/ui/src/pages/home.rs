@@ -100,7 +100,7 @@ fn readings(app: &App) -> View {
                         widgets::toned(text, tone, app.palette),
                         chart,
                     )));
-                KeyedView::new(vital.sensor.key.clone(), tile)
+                KeyedView::new(vital.sensor.key, tile)
             })
             .collect()
     });

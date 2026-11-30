@@ -323,7 +323,7 @@ mod tests {
             ("disconnected", Interface { connected: false, ..base.clone() }),
             ("tunnel", Interface { if_type: 131, ..base.clone() }),
             ("loopback", Interface { if_type: 24, ..base.clone() }),
-            ("ppp", Interface { if_type: 23, ..base.clone() }),
+            ("ppp", Interface { if_type: 23, ..base }),
         ];
         for (name, adapter) in cases {
             assert!(!is_connected_physical(&adapter), "{name}: expected not physical");
