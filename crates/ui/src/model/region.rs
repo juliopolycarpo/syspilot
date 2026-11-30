@@ -1,7 +1,7 @@
 //! What the Time and language page shows and which change each control
 //! makes, without a window.
 //!
-//! Lists are built from the [`RegionChoices`] the service sends once, and a
+//! Lists are built from the [`RegionChoices`] the app reads once, and a
 //! pick is turned into a [`RegionChange`] only when it differs from what the
 //! status says: a list that is filled in again raises the same event as a
 //! click, and its echo must not send anything.
@@ -40,7 +40,7 @@ pub fn keep_detail(config: Option<&RegionConfig>) -> &'static str {
     }
 }
 
-/// The names of the time zones, in the service's order (west to east).
+/// The names of the time zones, in the order of the choices (west to east).
 pub fn time_zone_names(choices: &RegionChoices) -> Vec<String> {
     choices.time_zones.iter().map(|zone| zone.name.clone()).collect()
 }
@@ -71,7 +71,8 @@ pub fn language_name(choices: Option<&RegionChoices>, tag: &str) -> String {
         .map_or_else(|| tag.to_owned(), |l| l.name.clone())
 }
 
-/// The names of the display languages installed, in the service's order.
+/// The names of the display languages installed, in the order of the
+/// choices.
 pub fn display_language_names(choices: &RegionChoices) -> Vec<String> {
     choices.display_languages.iter().map(|tag| language_name(Some(choices), tag)).collect()
 }
@@ -118,7 +119,7 @@ pub fn pick_format(
     (!same).then(|| RegionChange::Format(language.tag.clone()))
 }
 
-/// The names of the countries and regions, in the service's order.
+/// The names of the countries and regions, in the order of the choices.
 pub fn location_names(choices: &RegionChoices) -> Vec<String> {
     choices.locations.iter().map(|location| location.name.clone()).collect()
 }

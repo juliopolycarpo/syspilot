@@ -69,9 +69,10 @@ fn quoted(text: &str) -> String {
 }
 
 /// The script that sets the parts of `settings` that are there for the
-/// user who runs it. Each part is compared with what the user has first, so
-/// that a part already in place isn't written again. A failing step ends
-/// the script with its code (see [`STEPS`]).
+/// user who runs it. Each part but the default keyboard is compared with
+/// what the user has first, so that a part already in place isn't written
+/// again; the default keyboard is set whenever the languages are. A failing
+/// step ends the script with its code (see [`STEPS`]).
 pub fn user_script(settings: &UserRegion) -> String {
     let mut script = String::from(
         "$ErrorActionPreference = 'Stop'\n$step = 0\ntrap { exit (10 + $step) }\nImport-Module International\n",
