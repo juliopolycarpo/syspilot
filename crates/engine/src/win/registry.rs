@@ -188,47 +188,35 @@ impl Registry for WinRegistry {
     }
 }
 
-/// The names under an open key that `enumerate` lists one by one: its
-/// values (`RegEnumValueW`) or its subkeys (`RegEnumKeyExW`). Names are at
-/// most 16,383 characters, the registry's limit.
-fn names(
-    handle: &Key,
-    enumerate: impl Fn(HKEY, u32, *mut u16, *mut u32) -> u32,
-) -> Result<Vec<String>, u32> {
-    let mut found = Vec::new();
-    let mut buffer = vec![0u16; 16_384];
-    for index in 0.. {
-        let mut length = buffer.len() as u32;
-        match enumerate(handle.0, index, buffer.as_mut_ptr(), &mut length) {
-            0 => found.push(String::from_utf16_lossy(&buffer[..length as usize])),
-            ERROR_NO_MORE_ITEMS => break,
-            code => return Err(code),
-        }
-    }
-    Ok(found)
-}
-
 /// The names of the values of `key`. Empty when the key does not exist.
 pub(super) fn value_names(hive: &Hive, key: &str) -> Result<Vec<String>, OsError> {
     let Some(handle) = open(hive, key, KEY_QUERY_VALUE)? else { return Ok(Vec::new()) };
-    names(&handle, |raw, index, name, length| {
-        // SAFETY: `raw` is an open key; `name` is valid for writes of
-        // `*length` units; the type and data outputs are null (not
-        // requested).
-        unsafe {
+    let mut found = Vec::new();
+    // A value name has at most 16,383 characters, the registry's limit.
+    let mut buffer = vec![0u16; 16_384];
+    for index in 0.. {
+        let mut length = buffer.len() as u32;
+        // SAFETY: `handle` is an open key; `buffer` is valid for writes of
+        // `length` units; the type and data outputs are null (not requested).
+        let status = unsafe {
             RegEnumValueW(
-                raw,
+                handle.0,
                 index,
-                name,
-                length,
+                buffer.as_mut_ptr(),
+                &mut length,
                 ptr::null(),
                 ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null_mut(),
             )
+        };
+        match status {
+            0 => found.push(String::from_utf16_lossy(&buffer[..length as usize])),
+            ERROR_NO_MORE_ITEMS => break,
+            code => return Err(os_error(format!(r"list the values of {hive}\{key}"), code)),
         }
-    })
-    .map_err(|code| os_error(format!(r"list the values of {hive}\{key}"), code))
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

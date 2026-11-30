@@ -6,7 +6,9 @@ use std::ptr;
 use syspilot_proto::action::parse_guid;
 use syspilot_proto::power::PowerHardware;
 use syspilot_proto::win::wide;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, LocalFree,
+};
 use windows_sys::Win32::Security::SE_CREATE_PAGEFILE_NAME;
 use windows_sys::Win32::System::Power::{
     ACCESS_SCHEME, CallNtPowerInformation, GetPwrCapabilities, GetSystemPowerStatus,
@@ -51,8 +53,19 @@ fn active_scheme() -> Result<GUID, OsError> {
     Ok(copy)
 }
 
+/// What `PowerReadACValueIndex` and `PowerReadDCValueIndex` made of a
+/// missing setting: the same code as for a plan that doesn't exist, so the
+/// plan has to be looked at to tell them apart.
+fn read_missing(
+    scheme: &GUID,
+    context: impl FnOnce() -> String,
+) -> Result<Option<PowerValues>, OsError> {
+    if plan_exists(scheme) { Ok(None) } else { Err(os_error(context(), ERROR_FILE_NOT_FOUND)) }
+}
+
 /// Reads a setting's values in `scheme`; `Ok(None)` when it has no such
-/// setting. The GUIDs are checked before the system is asked anything.
+/// setting, and a not-found error when the plan itself is gone. The GUIDs
+/// are checked before the system is asked anything.
 fn read_values(
     scheme: &GUID,
     subgroup: &str,
@@ -68,7 +81,7 @@ fn read_values(
     };
     match status {
         0 => {}
-        ERROR_FILE_NOT_FOUND => return Ok(None),
+        ERROR_FILE_NOT_FOUND => return read_missing(scheme, context),
         code => return Err(os_error(context(), code)),
     }
     // SAFETY: as above, with `dc` as the out-pointer.
@@ -77,9 +90,30 @@ fn read_values(
     };
     match status {
         0 => Ok(Some(PowerValues { ac, dc })),
-        ERROR_FILE_NOT_FOUND => Ok(None),
+        ERROR_FILE_NOT_FOUND => read_missing(scheme, context),
         code => Err(os_error(context(), code)),
     }
+}
+
+/// Whether Windows has a plan `scheme`. Asks for the size of its name and
+/// nothing more: "file not found" says the plan is gone. Any other answer
+/// (a vendor plan's name can be unreadable) leaves it as existing, so a
+/// plan is never taken for deleted on a guess.
+fn plan_exists(scheme: &GUID) -> bool {
+    let mut size = 0u32;
+    // SAFETY: a null buffer asks for the size, written to `size`; the GUID
+    // refers to a value that outlives the call.
+    let status = unsafe {
+        PowerReadFriendlyName(
+            ptr::null_mut(),
+            scheme,
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            &mut size,
+        )
+    };
+    status != ERROR_FILE_NOT_FOUND
 }
 
 /// Writes a setting's values in `scheme`; `None` leaves that power source
@@ -136,43 +170,51 @@ fn name_bytes(name: &str) -> Vec<u8> {
     wide(name).into_iter().flat_map(u16::to_le_bytes).collect()
 }
 
+/// How many times [`read_utf16_name`] asks for a name that keeps growing.
+const NAME_READS: usize = 3;
+
+/// Reads a UTF-16 name the way `PowerReadFriendlyName` hands it out: `read`
+/// is called with no buffer to get the size in bytes, then with a buffer of
+/// that size. A name that grew in between makes the second call answer
+/// `ERROR_MORE_DATA`; the size is then asked again, up to [`NAME_READS`]
+/// times. Fails with the last status.
+fn read_utf16_name(
+    mut read: impl FnMut(Option<&mut [u16]>, &mut u32) -> u32,
+) -> Result<String, u32> {
+    let mut status = 0;
+    for _ in 0..NAME_READS {
+        let mut size = 0u32;
+        status = read(None, &mut size);
+        if status != 0 {
+            return Err(status);
+        }
+        // `u16` elements keep the buffer aligned for the UTF-16 text.
+        let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+        status = read(Some(&mut buffer), &mut size);
+        match status {
+            0 => {
+                let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+                return Ok(String::from_utf16_lossy(&buffer[..end]));
+            }
+            ERROR_MORE_DATA => {}
+            code => return Err(code),
+        }
+    }
+    Err(status)
+}
+
 /// The name Windows shows for a plan.
 fn plan_name(scheme: &GUID) -> Result<String, OsError> {
-    let context = || format!("read the name of power plan {}", guid_text(scheme));
-    let mut size = 0u32;
-    // SAFETY: a null buffer asks for the size, written to `size`; the GUID
-    // refers to a local that outlives the call.
-    let status = unsafe {
-        PowerReadFriendlyName(
-            ptr::null_mut(),
-            scheme,
-            ptr::null(),
-            ptr::null(),
-            ptr::null_mut(),
-            &mut size,
-        )
-    };
-    if status != 0 {
-        return Err(os_error(context(), status));
-    }
-    // `u16` elements keep the buffer aligned for the UTF-16 text.
-    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
-    // SAFETY: `buffer` is writable for `size` bytes, as `size` says.
-    let status = unsafe {
-        PowerReadFriendlyName(
-            ptr::null_mut(),
-            scheme,
-            ptr::null(),
-            ptr::null(),
-            buffer.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    if status != 0 {
-        return Err(os_error(context(), status));
-    }
-    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
-    Ok(String::from_utf16_lossy(&buffer[..end]))
+    read_utf16_name(|buffer, size| {
+        let target = buffer.map_or(ptr::null_mut(), |buffer| buffer.as_mut_ptr().cast());
+        // SAFETY: a null buffer asks for the size, written to `size`; a
+        // buffer is writable for the `size` bytes the size call reported;
+        // the GUID refers to a value that outlives the call.
+        unsafe {
+            PowerReadFriendlyName(ptr::null_mut(), scheme, ptr::null(), ptr::null(), target, size)
+        }
+    })
+    .map_err(|code| os_error(format!("read the name of power plan {}", guid_text(scheme)), code))
 }
 
 fn write_plan_name(scheme: &GUID, name: &str) -> Result<(), OsError> {
@@ -275,10 +317,8 @@ fn walk_plans() -> Result<Vec<GUID>, OsError> {
 impl PowerOptions for WinPowerOptions {
     fn plans(&self) -> Result<Vec<PowerPlan>, OsError> {
         // Names are read once, for the plans the walks agree on.
-        let schemes = stable_listing(|| {
-            walk_plans().map(|schemes| schemes.iter().map(guid_text).collect::<Vec<_>>())
-        })?;
-        Ok(schemes
+        Ok(self
+            .plan_guids()?
             .into_iter()
             .map(|text| {
                 // A name Windows won't give (a vendor plan's, say) must not
@@ -292,6 +332,13 @@ impl PowerOptions for WinPowerOptions {
                 PowerPlan { guid: text, name }
             })
             .collect())
+    }
+
+    fn plan_guids(&self) -> Result<Vec<String>, OsError> {
+        // The stable listing only: no name is read, so no allocation per plan.
+        stable_listing(|| {
+            walk_plans().map(|schemes| schemes.iter().map(guid_text).collect::<Vec<_>>())
+        })
     }
 
     fn active_plan(&self) -> Result<String, OsError> {
@@ -518,6 +565,91 @@ mod tests {
         );
     }
 
+    /// Stands for `PowerReadFriendlyName`: holds the name it has now, which
+    /// grows by one character after each size call, as when another program
+    /// renames the plan between the two calls, until `growth` is spent.
+    struct GrowingName {
+        name: String,
+        growth: usize,
+        calls: usize,
+    }
+
+    impl GrowingName {
+        fn new(name: &str, growth: usize) -> Self {
+            Self { name: name.to_owned(), growth, calls: 0 }
+        }
+
+        /// The shape `read_utf16_name` takes.
+        fn read(&mut self, buffer: Option<&mut [u16]>, size: &mut u32) -> u32 {
+            self.calls += 1;
+            let text: Vec<u16> = self.name.encode_utf16().chain([0]).collect();
+            let needed = (text.len() * 2) as u32;
+            let Some(buffer) = buffer else {
+                *size = needed;
+                if self.growth > 0 {
+                    self.growth -= 1;
+                    self.name.push('x');
+                }
+                return 0;
+            };
+            if (buffer.len() * 2) as u32 >= needed {
+                buffer[..text.len()].copy_from_slice(&text);
+                0
+            } else {
+                *size = needed;
+                ERROR_MORE_DATA
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_grew_between_the_size_and_the_read_is_read_again() {
+        let mut source = GrowingName::new("Balanced", 1);
+        let name = read_utf16_name(|buffer, size| source.read(buffer, size));
+        assert_eq!(
+            name.as_deref(),
+            Ok("Balancedx"),
+            "(name grown by one character): expected the grown name | received: {name:?}"
+        );
+        assert_eq!(source.calls, 4, "(calls): expected two size calls and two reads");
+    }
+
+    #[test]
+    fn a_name_that_keeps_growing_fails_after_a_few_reads() {
+        let mut source = GrowingName::new("Balanced", usize::MAX);
+        let name = read_utf16_name(|buffer, size| source.read(buffer, size));
+        assert_eq!(
+            name,
+            Err(ERROR_MORE_DATA),
+            "(name growing on every read): expected ERROR_MORE_DATA | received: {name:?}"
+        );
+        assert_eq!(
+            source.calls,
+            2 * NAME_READS,
+            "(calls): expected a size call and a read per attempt | received: {}",
+            source.calls
+        );
+    }
+
+    #[test]
+    fn a_name_that_holds_still_is_read_in_one_attempt() {
+        let mut source = GrowingName::new("Balanced", 0);
+        let name = read_utf16_name(|buffer, size| source.read(buffer, size));
+        assert_eq!(name.as_deref(), Ok("Balanced"), "(steady name): {name:?}");
+        assert_eq!(source.calls, 2, "(calls): expected a size call and a read");
+    }
+
+    #[test]
+    fn a_failing_size_call_is_not_retried() {
+        let mut calls = 0;
+        let name = read_utf16_name(|_, _| {
+            calls += 1;
+            ERROR_FILE_NOT_FOUND
+        });
+        assert_eq!(name, Err(ERROR_FILE_NOT_FOUND), "(size call failing): {name:?}");
+        assert_eq!(calls, 1, "(calls): expected the failure to end the read");
+    }
+
     #[test]
     fn malformed_guid_is_rejected_before_any_call() {
         let error = WinPowerOptions.read_value(BALANCED, "not-a-guid", "also-not").unwrap_err();
@@ -535,6 +667,27 @@ mod tests {
     #[test]
     fn a_plan_name_is_written_as_utf16_with_its_terminator() {
         assert_eq!(name_bytes("Aé"), [0x41, 0, 0xe9, 0, 0, 0]);
+    }
+
+    /// Reads only: the size of a plan's name says whether the plan exists.
+    #[test]
+    fn a_plan_exists_when_windows_has_it_and_not_when_it_does_not() {
+        let active = guid(&WinPowerOptions.active_plan().unwrap(), "plan").unwrap();
+        assert!(plan_exists(&active), "(active plan): expected it to exist");
+        // Version-4 GUID no plan has.
+        let missing = guid("00000000-0000-4000-8000-5359534e4f50", "plan").unwrap();
+        assert!(!plan_exists(&missing), "(plan 5359534e4f50): expected it not to exist");
+    }
+
+    /// Reads only: the GUID listing is the listing of `plans`, without names.
+    #[test]
+    fn the_plan_guids_are_those_of_the_listed_plans_in_order() {
+        let guids = WinPowerOptions.plan_guids().unwrap();
+        let listed: Vec<String> =
+            WinPowerOptions.plans().unwrap().into_iter().map(|plan| plan.guid).collect();
+        assert_eq!(guids, listed, "(plan GUIDs): expected the GUIDs `plans` lists, in order");
+        let active = WinPowerOptions.active_plan().unwrap();
+        assert!(guids.contains(&active), "(plan GUIDs): expected {active} among {guids:?}");
     }
 
     /// Reads only: lists the plans of this machine and the active one.

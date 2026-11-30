@@ -277,6 +277,48 @@ impl Drop for ScratchPlan {
     }
 }
 
+/// A GUID no power plan or setting has: random version-4 text built from
+/// the clock and the process ID.
+fn unused_guid() -> String {
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("(clock): expected a time after 1970");
+    let nanos = since_epoch.as_nanos();
+    format!(
+        "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+        nanos as u32,
+        (nanos >> 32) as u16,
+        (nanos >> 48) as u16 & 0xfff,
+        std::process::id() & 0xfff,
+        (nanos >> 64) as u64 ^ 0x5953_5049_4c4f
+    )
+}
+
+/// Reads only. Windows answers "file not found" for a setting a plan lacks
+/// and for a plan that doesn't exist; the contract keeps the two apart.
+#[test]
+fn reading_a_setting_of_a_missing_plan_is_not_found_and_of_a_missing_setting_is_none() {
+    let options = WinPowerOptions;
+    let missing_plan = unused_guid();
+    let error = options
+        .read_value(&missing_plan, PROCESSOR_SUBGROUP, MINIMUM_PROCESSOR_STATE)
+        .expect_err("(missing plan): expected an error | received: a read that succeeded");
+    assert_eq!(
+        error.kind,
+        OsErrorKind::NotFound,
+        "(missing plan {missing_plan}): expected NotFound | received: {error}"
+    );
+
+    let active = options.active_plan().unwrap();
+    let missing_setting = unused_guid();
+    let read = options.read_value(&active, PROCESSOR_SUBGROUP, &missing_setting);
+    assert_eq!(
+        read.as_ref().ok(),
+        Some(&None),
+        "(missing setting {missing_setting}): expected Ok(None) | received: {read:?}"
+    );
+}
+
 #[test]
 fn a_scratch_plan_is_created_renamed_written_and_deleted() {
     let _turn = one_plan_test_at_a_time();

@@ -157,6 +157,22 @@ fn user_token(sid: Option<&str>) -> Result<Option<OwnedHandle>, OsError> {
     Err(OsError::new(OsErrorKind::NotFound, context, ERROR_NO_TOKEN))
 }
 
+/// The `count` entries an enumeration call returned at `first`. A call that
+/// succeeds with no entries may hand back a null pointer, which
+/// `slice::from_raw_parts` must not be given even for a length of 0.
+///
+/// # Safety
+///
+/// When `count` is not 0, `first` must point to `count` initialised values
+/// that stay valid and unchanged for `'a`.
+unsafe fn entries<'a, T>(first: *const T, count: u32) -> &'a [T] {
+    if first.is_null() || count == 0 {
+        return &[];
+    }
+    // SAFETY: not null, and the caller promises `count` valid values.
+    unsafe { std::slice::from_raw_parts(first, count as usize) }
+}
+
 /// IDs of all sessions, with whether each is the active one.
 fn session_ids() -> Vec<(u32, bool)> {
     let mut info: *mut WTS_SESSION_INFOW = ptr::null_mut();
@@ -166,8 +182,9 @@ fn session_ids() -> Vec<(u32, bool)> {
     if unsafe { WTSEnumerateSessionsW(ptr::null_mut(), 0, 1, &mut info, &mut count) } == 0 {
         return Vec::new();
     }
-    // SAFETY: on success `info` points to `count` initialised entries.
-    let sessions = unsafe { std::slice::from_raw_parts(info, count as usize) }
+    // SAFETY: on success `info` is null or points to `count` initialised
+    // entries, and stays allocated until the `WTSFreeMemory` below.
+    let sessions = unsafe { entries(info, count) }
         .iter()
         .map(|session| (session.SessionId, session.State == WTSActive))
         .collect();
@@ -455,6 +472,32 @@ mod tests {
         let mut out = String::new();
         quote_argument(argument, &mut out);
         out
+    }
+
+    #[test]
+    fn no_entries_come_from_a_null_pointer_or_a_count_of_zero() {
+        // SAFETY: a null pointer is never read.
+        let from_null = unsafe { entries::<u32>(ptr::null(), 0) };
+        assert!(from_null.is_empty(), "(null, 0 entries): expected an empty slice");
+        // A null pointer with a count is as much "nothing to read".
+        // SAFETY: a null pointer is never read.
+        let counted_null = unsafe { entries::<u32>(ptr::null(), 3) };
+        assert!(counted_null.is_empty(), "(null, 3 entries): expected an empty slice");
+        let values = [7u32, 8];
+        // SAFETY: a count of 0 reads nothing.
+        let none = unsafe { entries(values.as_ptr(), 0) };
+        assert!(
+            none.is_empty(),
+            "(2 values, count 0): expected an empty slice | received: {none:?}"
+        );
+    }
+
+    #[test]
+    fn the_counted_entries_are_those_at_the_pointer() {
+        let values = [7u32, 8, 9];
+        // SAFETY: `values` holds at least 2 initialised values and outlives the slice.
+        let first_two = unsafe { entries(values.as_ptr(), 2) };
+        assert_eq!(first_two, [7, 8], "(count 2 of 3): expected the first two values");
     }
 
     #[test]
