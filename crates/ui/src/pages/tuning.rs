@@ -435,8 +435,10 @@ mod tests {
 
     #[test]
     fn an_empty_page_says_whether_there_is_nothing_or_nothing_could_be_read() {
-        let nothing = nothing_to_tune(&TuningStatus::default());
-        assert!(nothing.starts_with("No device in this PC"), "{nothing}");
+        assert_eq!(
+            nothing_to_tune(&TuningStatus::default()),
+            "No device in this PC has a driver interface SysPilot can tune. Today that is AMD Radeon cards of the RX 400 and RX 500 series, through the Radeon driver."
+        );
         let unread = TuningStatus { devices: Vec::new(), problem: Some("no tuner".into()) };
         assert_eq!(nothing_to_tune(&unread), "The devices could not be looked at.");
     }

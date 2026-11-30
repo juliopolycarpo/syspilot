@@ -887,18 +887,40 @@ mod tests {
 
     #[test]
     fn a_slider_without_a_width_takes_the_space_the_number_box_leaves() {
+        let (on_slider, on_box) = (Callback::new(|_: f64| {}), Callback::new(|_: Option<f64>| {}));
         let view = slider_with_number_box(
             NumericRange { min: 0.0, max: 10.0, value: 5.0 },
             true,
             None,
             96.0,
             ("Slider".into(), "Box".into()),
-            (Callback::new(|_: f64| {}), Callback::new(|_: Option<f64>| {})),
+            (on_slider.clone(), on_box.clone()),
         );
-        let drawn = format!("{view:?}");
-        assert!(
-            drawn.contains("Star(1.0)") && drawn.contains("Pixel(96.0)"),
-            "(columns of a slider with no width): expected Star(1.0) then Pixel(96.0) | received: {drawn}"
+        let slider = Slider::new()
+            .minimum(0.0)
+            .maximum(10.0)
+            .value(5.0)
+            .step_frequency(1.0)
+            .is_enabled(true)
+            .automation_name("Slider")
+            .vertical_alignment(VerticalAlignment::Center)
+            .on_value_changed(on_slider);
+        let number_box = NumberBox::new()
+            .minimum(0.0)
+            .maximum(10.0)
+            .value(5.0)
+            .is_enabled(true)
+            .automation_name("Box")
+            .width(96.0)
+            .vertical_alignment(VerticalAlignment::Center)
+            .on_value_changed(on_box);
+        let expected = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Pixel(96.0)])
+            .column_spacing(GAP_SMALL)
+            .children((slider, number_box.grid_column(1)));
+        assert_eq!(
+            view, expected,
+            "(slider with no width): expected the slider in a Star(1.0) column, then the box in Pixel(96.0)"
         );
     }
 
