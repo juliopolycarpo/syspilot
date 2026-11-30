@@ -13,7 +13,7 @@ use syspilot_proto::power::{
 };
 use windows_reactor::ComponentContext;
 
-use super::{App, Dialog, Message, Work, rejection};
+use super::{Accepted, App, Dialog, Message, Work, rejection, send_and_mark};
 use crate::backend::Failure;
 use crate::model;
 use crate::model::power::{
@@ -114,9 +114,13 @@ impl App {
     ) {
         let backend = Arc::clone(&self.backend);
         let request = Request::ChangePower(change);
-        let refused = rejection(Work::PlanRequest(draft.clone()));
+        let accepted = Accepted::default();
+        let refused = rejection(Work::PlanRequest(draft.clone(), accepted.clone()));
         _ = context.spawn_background_with_rejection(
-            move |_| Message::PlanSent(draft, backend.send(&request)),
+            move |_| {
+                let result = send_and_mark(&*backend, &request, &accepted);
+                Message::PlanSent(draft, result, accepted)
+            },
             refused,
         );
     }

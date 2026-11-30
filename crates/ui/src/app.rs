@@ -321,10 +321,10 @@ pub enum Message {
     /// draft the request was made from, and the outcome.
     TuningSent(String, BTreeMap<String, i32>, Result<(), Failure>),
     /// A plan's add or rename finished, with what the user typed for it.
-    PlanSent(model::power::PlanDraft, Result<(), Failure>),
+    PlanSent(model::power::PlanDraft, Result<(), Failure>, Accepted),
     /// A new custom action was sent and answered, with the form it was built
     /// from.
-    CustomSent(CustomForm, Result<(), Failure>),
+    CustomSent(CustomForm, Result<(), Failure>, Accepted),
     /// The open dialog was answered.
     Answered(ContentDialogResult),
     /// The message banner was closed.
@@ -376,7 +376,7 @@ pub enum Message {
     InstallUpdate,
     /// The service answered "Update now": what the update companion is
     /// to be told, if there is one to hand over to, and the answer.
-    UpdateStarted(Option<launch::Handover>, Result<(), Failure>),
+    UpdateStarted(Option<launch::Handover>, Result<(), Failure>, Accepted),
     /// A tuning value was entered: device key, control key, the number.
     TuningValue(String, String, Option<f64>),
     /// The tuning switch of a device was flipped.
@@ -520,11 +520,12 @@ enum Work {
     /// draft it was made from (see [`Message::TuningSent`]).
     DeviceRequest(String, BTreeMap<String, i32>),
     /// A plan's add or rename, with what the user typed for it.
-    PlanRequest(model::power::PlanDraft),
+    PlanRequest(model::power::PlanDraft, Accepted),
     /// A new custom action, with the form it was built from.
-    CustomRequest(CustomForm),
-    /// The request to update now.
-    Update,
+    CustomRequest(CustomForm, Accepted),
+    /// The request to update now, with what the update companion is to be
+    /// told.
+    Update(Option<launch::Handover>, Accepted),
     /// Reading the lists of the Time and language page.
     RegionChoices,
     /// The wait that lets a logging interval settle.
@@ -544,7 +545,11 @@ enum Work {
 /// claim: trying at once would be refused too, and the two would follow
 /// each other without pause. The next page opened tries again, and so does
 /// a retry of the lists. A request ends as the service's refusal would end
-/// it: the switch goes back and the user is told why. The wait for a
+/// it: the switch goes back and the user is told why. The toolkit also
+/// delivers this message when the work ran and only its answer found the
+/// queue full, so a request whose outcome the app acts on (a form to give
+/// back, an update to hand over) carries an [`Accepted`] that tells the two
+/// apart. The wait for a
 /// logging interval ends at once and sends it, as the wait only keeps a
 /// drag from sending one request per pixel.
 fn rejection(work: Work) -> Message {
@@ -557,9 +562,15 @@ fn rejection(work: Work) -> Message {
         Work::DeviceRequest(entry, draft) => {
             Message::TuningSent(entry, draft, Err(busy(TOO_BUSY_TO_SEND)))
         }
-        Work::PlanRequest(draft) => Message::PlanSent(draft, Err(busy(TOO_BUSY_TO_SEND))),
-        Work::CustomRequest(form) => Message::CustomSent(form, Err(busy(TOO_BUSY_TO_SEND))),
-        Work::Update => Message::UpdateStarted(None, Err(busy(TOO_BUSY_TO_SEND))),
+        Work::PlanRequest(draft, accepted) => {
+            Message::PlanSent(draft, Err(busy(TOO_BUSY_TO_SEND)), accepted)
+        }
+        Work::CustomRequest(form, accepted) => {
+            Message::CustomSent(form, Err(busy(TOO_BUSY_TO_SEND)), accepted)
+        }
+        Work::Update(handover, accepted) => {
+            Message::UpdateStarted(handover, Err(busy(TOO_BUSY_TO_SEND)), accepted)
+        }
         Work::RegionChoices => Message::RegionChoicesLoaded(Err(busy(TOO_BUSY))),
         Work::LoggingTimer => Message::LoggingIntervalTimerRefused,
     }
@@ -577,9 +588,53 @@ fn arrival_loads(before: Page, page: Page, link: &Link, on_its_way: bool) -> boo
 /// What the app says when its own background work could not be started.
 const TOO_BUSY: &str = "SysPilot is too busy to check on the service right now.";
 
-/// What the app says when a request could not be started.
+/// What the app says when the answer to a request is lost to the same
+/// shortage. The request may or may not have been sent: the toolkit also
+/// delivers this in place of the answer of a request that ran, when its
+/// queue is full at that moment.
 const TOO_BUSY_TO_SEND: &str =
-    "SysPilot is too busy to send that to the service right now. Try again in a moment.";
+    "SysPilot couldn't confirm that the service got that. Check the page before you try again.";
+
+/// Set by the background work of a request once the service has taken it,
+/// and shared with the message that stands for the work if the toolkit
+/// refuses it. The toolkit delivers that message in place of the real answer
+/// when its queue is full as the work ends, so a refusal does not say the
+/// request was not made: only this does.
+#[derive(Debug, Clone, Default)]
+pub struct Accepted(Arc<AtomicBool>);
+
+impl Accepted {
+    /// Records that the service took the request.
+    fn mark(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// `result` as the app is to treat it: see [`confirmed`].
+    fn confirm(&self, result: Result<(), Failure>) -> Result<(), Failure> {
+        confirmed(result, self.0.load(Ordering::Acquire))
+    }
+}
+
+/// The answer to a request, given that the service `accepted` it or not. A
+/// refusal that arrives for a request the service took is not one: the
+/// form is not given back for an action that was saved, and an update that
+/// started still hands over to the companion.
+fn confirmed(result: Result<(), Failure>, accepted: bool) -> Result<(), Failure> {
+    if accepted { Ok(()) } else { result }
+}
+
+/// Sends `request` and records in `accepted` that the service took it.
+fn send_and_mark(
+    backend: &dyn Backend,
+    request: &Request,
+    accepted: &Accepted,
+) -> Result<(), Failure> {
+    let result = backend.send(request);
+    if result.is_ok() {
+        accepted.mark();
+    }
+    result
+}
 
 /// Wakes the app with [`Message::LoggingIntervalTimer`] after `wait`.
 fn wait_for_logging_interval(wait: Duration, context: &ComponentContext<App>) {
@@ -1115,9 +1170,13 @@ impl App {
         context: &ComponentContext<Self>,
     ) {
         let backend = Arc::clone(&self.backend);
-        let refused = rejection(Work::CustomRequest(entered.clone()));
+        let accepted = Accepted::default();
+        let refused = rejection(Work::CustomRequest(entered.clone(), accepted.clone()));
         _ = context.spawn_background_with_rejection(
-            move |_| Message::CustomSent(entered, backend.send(&Request::PutCustom(custom))),
+            move |_| {
+                let result = send_and_mark(&*backend, &Request::PutCustom(custom), &accepted);
+                Message::CustomSent(entered, result, accepted)
+            },
             refused,
         );
     }
@@ -1252,8 +1311,11 @@ impl Component for App {
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
             Message::Reapply(id) => self.send(None, Request::Reapply { id }, context),
             Message::Sent(entry, result) => self.request_done(entry, result, context),
-            Message::PlanSent(draft, result) => self.plan_sent(draft, result, context),
-            Message::CustomSent(entered, result) => {
+            Message::PlanSent(draft, result, accepted) => {
+                self.plan_sent(draft, accepted.confirm(result), context);
+            }
+            Message::CustomSent(entered, result, accepted) => {
+                let result = accepted.confirm(result);
                 if result.is_err() {
                     self.form.refused(entered);
                 }
@@ -1394,15 +1456,18 @@ impl Component for App {
                     launch::Handover::for_update(instance, status, theme)
                 });
                 let backend = Arc::clone(&self.backend);
+                let accepted = Accepted::default();
+                let refused = rejection(Work::Update(handover.clone(), accepted.clone()));
                 _ = context.spawn_background_with_rejection(
                     move |_| {
-                        Message::UpdateStarted(handover, backend.send(&Request::InstallUpdate))
+                        let result = send_and_mark(&*backend, &Request::InstallUpdate, &accepted);
+                        Message::UpdateStarted(handover, result, accepted)
                     },
-                    rejection(Work::Update),
+                    refused,
                 );
             }
-            Message::UpdateStarted(handover, result) => {
-                self.update_started(handover, result, context);
+            Message::UpdateStarted(handover, result, accepted) => {
+                self.update_started(handover, accepted.confirm(result), context);
             }
             Message::TuningValue(device, control, entered) => {
                 self.enter_tuning_value(&device, &control, entered);
@@ -1908,26 +1973,99 @@ mod tests {
         );
 
         let plan = model::power::PlanDraft::Add("Quiet".to_owned());
-        let received = rejection(Work::PlanRequest(plan.clone()));
+        let received = rejection(Work::PlanRequest(plan.clone(), Accepted::default()));
         assert!(
-            matches!(&received, Message::PlanSent(sent, Err(Failure::Other(_))) if *sent == plan),
+            matches!(&received, Message::PlanSent(sent, Err(Failure::Other(_)), _) if *sent == plan),
             "(rejected plan request): expected the typed name back with a refusal | received: {}",
             describe(&received)
         );
 
         let entered = CustomForm { title: "Keep Num Lock on".to_owned(), ..CustomForm::default() };
-        let received = rejection(Work::CustomRequest(entered.clone()));
+        let received = rejection(Work::CustomRequest(entered.clone(), Accepted::default()));
         assert!(
-            matches!(&received, Message::CustomSent(sent, Err(Failure::Other(_))) if *sent == entered),
+            matches!(&received, Message::CustomSent(sent, Err(Failure::Other(_)), _) if *sent == entered),
             "(rejected custom action): expected the entered form back with a refusal | received: {}",
             describe(&received)
         );
 
-        let received = rejection(Work::Update);
+        let received = rejection(Work::Update(None, Accepted::default()));
         assert!(
-            matches!(&received, Message::UpdateStarted(None, Err(Failure::Other(_)))),
-            "(rejected update): expected a refused update with no hand-over | received: {}",
+            matches!(&received, Message::UpdateStarted(None, Err(Failure::Other(_)), _)),
+            "(rejected update): expected a refused update | received: {}",
             describe(&received)
+        );
+    }
+
+    #[test]
+    fn the_refusal_text_does_not_claim_the_request_was_not_sent() {
+        // The toolkit also delivers it in place of the answer of a request
+        // that ran.
+        assert!(
+            !TOO_BUSY_TO_SEND.contains("too busy to send")
+                && TOO_BUSY_TO_SEND.contains("couldn't confirm"),
+            "(refusal text): expected it to say the answer is unconfirmed | received: {TOO_BUSY_TO_SEND:?}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_in_place_of_the_answer_of_a_request_the_service_took_is_a_yes() {
+        // The toolkit delivered the rejection because its queue was full
+        // when the work ended, after `backend.send` had returned `Ok`.
+        let refused = Err(Failure::Other(TOO_BUSY_TO_SEND.to_owned()));
+        let received = confirmed(refused.clone(), true);
+        assert_eq!(
+            received,
+            Ok(()),
+            "(rejection after the service took the request): expected Ok | received: {received:?}"
+        );
+        let received = confirmed(refused.clone(), false);
+        assert_eq!(
+            received, refused,
+            "(request never accepted): expected the refusal to stand | received: {received:?}"
+        );
+        assert_eq!(confirmed(Ok(()), false), Ok(()), "(accepted answer): expected Ok");
+    }
+
+    /// A backend whose service turns every request down.
+    struct RefusingBackend;
+
+    impl Backend for RefusingBackend {
+        fn load(&self) -> Result<Snapshot, Failure> {
+            Ok(Snapshot::default())
+        }
+
+        fn send(&self, _request: &Request) -> Result<(), Failure> {
+            Err(Failure::Other("The service refused that.".to_owned()))
+        }
+
+        fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
+            Err(Failure::NotRunning)
+        }
+
+        fn region_choices(&self) -> Result<RegionChoices, Failure> {
+            Ok(RegionChoices::default())
+        }
+    }
+
+    #[test]
+    fn a_request_is_marked_accepted_only_when_the_service_took_it() {
+        let taken = Accepted::default();
+        let backend = ScriptedBackend(Mutex::new(None));
+        let sent = send_and_mark(&backend, &Request::ClearHistory, &taken);
+        assert_eq!(sent, Ok(()), "(service takes it): expected Ok | received: {sent:?}");
+        assert_eq!(
+            taken.confirm(Err(Failure::NotRunning)),
+            Ok(()),
+            "(service took it, rejection delivered): expected the request to count as accepted"
+        );
+
+        let turned_down = Accepted::default();
+        let sent = send_and_mark(&RefusingBackend, &Request::ClearHistory, &turned_down);
+        assert!(sent.is_err(), "(service refuses): expected Err | received: {sent:?}");
+        let received = turned_down.confirm(sent.clone());
+        assert_eq!(
+            received, sent,
+            "(service refused it): expected the refusal to stand | received: {received:?}"
         );
     }
 
