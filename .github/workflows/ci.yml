@@ -8,9 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels that PR's older run. A run on main that has
+# started is not cancelled: two merges close together would otherwise leave
+# the first commit without a result.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # RUSTFLAGS is deliberately not set here: it would replace the flags in
 # .cargo/config.toml (static CRT) instead of adding to them.
