@@ -307,10 +307,8 @@ fn walk_plans() -> Result<Vec<GUID>, OsError> {
 impl PowerOptions for WinPowerOptions {
     fn plans(&self) -> Result<Vec<PowerPlan>, OsError> {
         // Names are read once, for the plans the walks agree on.
-        let schemes = stable_listing(|| {
-            walk_plans().map(|schemes| schemes.iter().map(guid_text).collect::<Vec<_>>())
-        })?;
-        Ok(schemes
+        Ok(self
+            .plan_guids()?
             .into_iter()
             .map(|text| {
                 // A name Windows won't give (a vendor plan's, say) must not
@@ -324,6 +322,13 @@ impl PowerOptions for WinPowerOptions {
                 PowerPlan { guid: text, name }
             })
             .collect())
+    }
+
+    fn plan_guids(&self) -> Result<Vec<String>, OsError> {
+        // The stable listing only: no name is read, so no allocation per plan.
+        stable_listing(|| {
+            walk_plans().map(|schemes| schemes.iter().map(guid_text).collect::<Vec<_>>())
+        })
     }
 
     fn active_plan(&self) -> Result<String, OsError> {
@@ -577,6 +582,17 @@ mod tests {
         // Version-4 GUID no plan has.
         let missing = guid("00000000-0000-4000-8000-5359534e4f50", "plan").unwrap();
         assert!(!plan_exists(&missing), "(plan 5359534e4f50): expected it not to exist");
+    }
+
+    /// Reads only: the GUID listing is the listing of `plans`, without names.
+    #[test]
+    fn the_plan_guids_are_those_of_the_listed_plans_in_order() {
+        let guids = WinPowerOptions.plan_guids().unwrap();
+        let listed: Vec<String> =
+            WinPowerOptions.plans().unwrap().into_iter().map(|plan| plan.guid).collect();
+        assert_eq!(guids, listed, "(plan GUIDs): expected the GUIDs `plans` lists, in order");
+        let active = WinPowerOptions.active_plan().unwrap();
+        assert!(guids.contains(&active), "(plan GUIDs): expected {active} among {guids:?}");
     }
 
     /// Reads only: lists the plans of this machine and the active one.

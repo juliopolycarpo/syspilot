@@ -1027,6 +1027,21 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_guids_of_the_fake_follow_its_plans_and_its_failing_listing() {
+        let options = FakePowerOptions::default();
+        options.add_plan(PLAN, "Balanced");
+        let copy = options.create_plan(PLAN, "Quiet").unwrap();
+        let guids = options.plan_guids();
+        assert_eq!(
+            guids.as_deref().ok(),
+            Some(&[PLAN.to_owned(), copy][..]),
+            "(plan GUIDs): expected the plans' GUIDs in order | received: {guids:?}"
+        );
+        options.fail_reads(PowerRead::Plans);
+        assert!(options.plan_guids().is_err(), "(failing plans read): expected Err");
+    }
+
+    #[test]
     fn the_active_plan_cannot_be_deleted_and_a_missing_one_is_not_found() {
         let options = FakePowerOptions::default();
         options.add_plan(PLAN, "Balanced");

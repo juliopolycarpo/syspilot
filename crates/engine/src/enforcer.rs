@@ -989,13 +989,14 @@ impl Enforcer {
         // A listing that fails, or lists nothing though Windows always has a
         // plan, says nothing about the plans: keep the units and their
         // originals.
-        let Ok(listed) = self.os.power.plans() else { return false };
+        // Only the GUIDs matter here, so the names are not read.
+        let Ok(listed) = self.os.power.plan_guids() else { return false };
         if listed.is_empty() {
             return false;
         }
         let mut forgotten: Vec<UnitKey> = Vec::new();
         self.applied.retain(|unit| match unit.target() {
-            Target::Plan(guid) if listed.iter().all(|plan| plan.guid != guid) => {
+            Target::Plan(guid) if !listed.contains(&guid) => {
                 forgotten.push(unit.key());
                 false
             }

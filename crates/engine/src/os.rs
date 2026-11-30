@@ -289,6 +289,12 @@ pub trait PowerOptions {
     /// be read is listed with its GUID as the name; only a failure to list
     /// the plans themselves is an error.
     fn plans(&self) -> Result<Vec<PowerPlan>, OsError>;
+    /// The GUIDs of [`PowerOptions::plans`], in the same order, for a caller
+    /// that has no use for the names: an implementation can skip reading
+    /// them. Fails as `plans` does when the plans can't be listed.
+    fn plan_guids(&self) -> Result<Vec<String>, OsError> {
+        Ok(self.plans()?.into_iter().map(|plan| plan.guid).collect())
+    }
     /// The GUID of the active plan.
     fn active_plan(&self) -> Result<String, OsError>;
     /// Makes `plan` the active plan.
