@@ -1030,13 +1030,7 @@ impl App {
         if self.switch_position(&id) == on || !self.can_change() {
             return;
         }
-        let custom = self
-            .snapshot
-            .profile
-            .iter()
-            .flat_map(|profile| &profile.custom)
-            .find(|custom| custom.id == id)
-            .cloned();
+        let custom = self.snapshot.custom_action(&id).cloned();
         if let Some(mut custom) = custom {
             custom.enabled = on;
             self.pending.insert(id.clone(), on);
@@ -1413,10 +1407,7 @@ impl Component for App {
             Message::AskRemoveCustom(id) => {
                 let title = self
                     .snapshot
-                    .profile
-                    .iter()
-                    .flat_map(|profile| &profile.custom)
-                    .find(|custom| custom.id == id)
+                    .custom_action(&id)
                     .map_or_else(|| id.clone(), |custom| custom.title.clone());
                 self.dialog = Some(Dialog::RemoveCustom { id, title });
             }

@@ -13,7 +13,7 @@ use syspilot_proto::message::{
     HistoryEvent, HistoryKind, POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo, UpdateState,
     UpdateStatus, tuning_history_device,
 };
-use syspilot_proto::profile::{CurvePoint, Profile, UpdateMode};
+use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
     CONTESTED_TEXT, HELD_TEXT, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState,
@@ -55,6 +55,14 @@ pub struct Snapshot {
     pub sensors: SensorList,
     /// Hardware and software inventory.
     pub system: SystemInfo,
+}
+
+impl Snapshot {
+    /// The custom action with this ID. `None` when there is none, and when
+    /// the profile isn't readable (not elevated).
+    pub fn custom_action(&self, id: &str) -> Option<&CustomAction> {
+        self.profile.iter().flat_map(|profile| &profile.custom).find(|custom| custom.id == id)
+    }
 }
 
 /// Whether the app has data to show.
@@ -916,14 +924,11 @@ pub fn entry_title(snapshot: &Snapshot, id: &str) -> String {
     if let Some(key) = tuning_history_device(id) {
         return tuning_history_title(snapshot, key);
     }
-    let custom = || {
-        snapshot.profile.iter().flat_map(|profile| &profile.custom).find(|custom| custom.id == id)
-    };
     snapshot
         .catalog
         .get(id)
         .map(|tweak| tweak.title.clone())
-        .or_else(|| custom().map(|custom| custom.title.clone()))
+        .or_else(|| snapshot.custom_action(id).map(|custom| custom.title.clone()))
         .unwrap_or_else(|| id.to_owned())
 }
 
@@ -2448,7 +2453,6 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn entries_are_named_by_catalog_then_profile_then_id() {
         use syspilot_proto::action::{Action, ServiceAction, StartType};
-        use syspilot_proto::profile::CustomAction;
         let mut snapshot = snapshot(vec![]);
         assert_eq!(entry_title(&snapshot, "privacy.ads"), "Turn off the advertising ID");
         assert_eq!(entry_title(&snapshot, "custom.mine"), "custom.mine");
@@ -2466,6 +2470,41 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             ..Profile::default()
         });
         assert_eq!(entry_title(&snapshot, "custom.mine"), "My action");
+    }
+
+    #[test]
+    fn a_custom_action_is_found_by_its_id_and_only_with_a_readable_profile() {
+        use syspilot_proto::action::{Action, ServiceAction, StartType};
+        let action = |id: &str| CustomAction {
+            id: id.into(),
+            title: format!("Title of {id}"),
+            enabled: true,
+            action: Action::Service(ServiceAction {
+                service: "Spooler".into(),
+                start: StartType::Manual,
+            }),
+            triggers: Vec::new(),
+        };
+        let mut snapshot = snapshot(vec![]);
+        assert_eq!(
+            snapshot.custom_action("custom.second"),
+            None,
+            "(snapshot without a readable profile): expected no custom action"
+        );
+        snapshot.profile = Some(Profile {
+            custom: vec![action("custom.first"), action("custom.second")],
+            ..Profile::default()
+        });
+        assert_eq!(
+            snapshot.custom_action("custom.second"),
+            Some(&action("custom.second")),
+            "(second of two custom actions): expected it found by its ID"
+        );
+        assert_eq!(
+            snapshot.custom_action("custom.third"),
+            None,
+            "(ID of no custom action): expected none"
+        );
     }
 
     #[test]
