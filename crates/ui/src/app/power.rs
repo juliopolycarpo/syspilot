@@ -13,7 +13,7 @@ use syspilot_proto::power::{
 };
 use windows_reactor::ComponentContext;
 
-use super::{App, Dialog, Message};
+use super::{App, Dialog, Message, Work, rejection};
 use crate::backend::Failure;
 use crate::model;
 use crate::model::power::{
@@ -114,7 +114,11 @@ impl App {
     ) {
         let backend = Arc::clone(&self.backend);
         let request = Request::ChangePower(change);
-        _ = context.spawn_background(move |_| Message::PlanSent(draft, backend.send(&request)));
+        let refused = rejection(Work::PlanRequest(draft.clone()));
+        _ = context.spawn_background_with_rejection(
+            move |_| Message::PlanSent(draft, backend.send(&request)),
+            refused,
+        );
     }
 
     /// A plan's add or rename finished.
