@@ -227,8 +227,9 @@ mod tests {
         let mut out = Vec::new();
         provider.sample(&mut out);
         assert_eq!(out.len(), 3);
-        assert!(out[0].is_some());
         assert_eq!((out[1], out[2]), (None, None));
+        let first = out[0].unwrap();
+        assert!((first - 46.85).abs() < 1e-9, "(zone A): expected 46.85 | received {first}");
     }
 
     #[test]

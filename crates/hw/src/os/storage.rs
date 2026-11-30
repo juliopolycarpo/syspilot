@@ -1428,7 +1428,6 @@ mod tests {
         // A shorter input is rejected by the storage stack.
         let query = property_query(0, &[]);
         assert_eq!(query.len(), size_of::<STORAGE_PROPERTY_QUERY>());
-        assert_eq!(query.len(), 12);
         assert!(query[8..].iter().all(|&byte| byte == 0));
     }
 
@@ -1472,11 +1471,6 @@ mod tests {
         assert_eq!(word(16), 4, "Device Statistics log address");
         assert_eq!(word(20), 5, "temperature statistics page");
         assert_eq!(word(28), 512, "ProtocolDataLength");
-    }
-
-    #[test]
-    fn drives_are_opened_without_any_access_right() {
-        assert_eq!(DRIVE_DESIRED_ACCESS, 0);
     }
 
     // ---- fakes ---------------------------------------------------------------

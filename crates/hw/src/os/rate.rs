@@ -86,7 +86,7 @@ mod tests {
     fn interval_shorter_than_the_minimum_has_no_rate() {
         assert_eq!(rate_per_second(0, 100, Duration::ZERO), None);
         assert_eq!(rate_per_second(0, 100, MIN_INTERVAL - Duration::from_nanos(1)), None);
-        assert!(rate_per_second(0, 100, MIN_INTERVAL).is_some());
+        assert_eq!(rate_per_second(0, 100, MIN_INTERVAL), Some(2_000.0), "exactly the minimum");
     }
 
     #[test]
