@@ -23,6 +23,7 @@
 //! - [`ReplayPchThermal`]: scripted raw readings of the chipset temperature.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use syspilot_pawnio::Error as DriverError;
@@ -350,6 +351,7 @@ pub struct ReplaySuperIo {
     hwm_bank: u8,
     bank_select_armed: bool,
     writes: Arc<Mutex<Vec<SuperIoWrite>>>,
+    hwm_accesses: Arc<AtomicUsize>,
 }
 
 impl ReplaySuperIo {
@@ -365,6 +367,7 @@ impl ReplaySuperIo {
             hwm_bank: 0,
             bank_select_armed: false,
             writes: Arc::default(),
+            hwm_accesses: Arc::default(),
         }
     }
 
@@ -372,6 +375,15 @@ impl ReplaySuperIo {
     /// into a provider.
     pub fn write_log(&self) -> Arc<Mutex<Vec<SuperIoWrite>>> {
         self.writes.clone()
+    }
+
+    /// Handle to the number of hardware-monitor port accesses so far: every
+    /// [`SuperIo::hwm_set_index`], [`SuperIo::hwm_write_bank`],
+    /// [`SuperIo::hwm_read_index`] and [`SuperIo::hwm_read_data`] call, which
+    /// is one driver call each on the real bus. Stays valid after the replay
+    /// moves into a provider, so a test can pin what a sample costs.
+    pub fn hwm_access_count(&self) -> Arc<AtomicUsize> {
+        self.hwm_accesses.clone()
     }
 
     fn log(&self, write: SuperIoWrite) {
@@ -519,6 +531,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
+        self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
         self.bank_select_armed = false;
         self.slot("hwm_set_index")?;
         self.require_discovered_ranges(base.wrapping_add(5))?;
@@ -529,6 +542,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
+        self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
         let armed = std::mem::take(&mut self.bank_select_armed);
         self.slot("hwm_write_bank")?;
         self.require_discovered_ranges(base.wrapping_add(6))?;
@@ -552,6 +566,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
+        self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
         self.bank_select_armed = false;
         self.slot("hwm_read_index")?;
         self.require_discovered_ranges(base.wrapping_add(5))?;
@@ -559,6 +574,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
+        self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
         self.bank_select_armed = false;
         let slot = self.slot("hwm_read_data")?;
         self.require_discovered_ranges(base.wrapping_add(6))?;
