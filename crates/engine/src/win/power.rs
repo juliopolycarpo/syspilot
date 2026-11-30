@@ -5,7 +5,7 @@ use std::ptr;
 
 use syspilot_proto::action::parse_guid;
 use syspilot_proto::power::PowerHardware;
-use syspilot_proto::win::wide;
+use syspilot_proto::win::{from_wide, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, LocalFree,
 };
@@ -193,8 +193,7 @@ fn read_utf16_name(
         status = read(Some(&mut buffer), &mut size);
         match status {
             0 => {
-                let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
-                return Ok(String::from_utf16_lossy(&buffer[..end]));
+                return Ok(from_wide(&buffer));
             }
             ERROR_MORE_DATA => {}
             code => return Err(code),

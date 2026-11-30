@@ -44,6 +44,13 @@ pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// The text in a UTF-16 buffer up to its first NUL, or the whole buffer when
+/// it has none. Unpaired surrogates become U+FFFD.
+pub fn from_wide(buffer: &[u16]) -> String {
+    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..length])
+}
+
 /// The Windows directory, from the kernel (`GetSystemWindowsDirectoryW`),
 /// not from `%SystemRoot%` or any other variable: an elevated process takes
 /// its environment from the signed-in user's profile, which the user can set.
@@ -450,8 +457,7 @@ pub fn machine_text(key: &str, name: &str) -> Option<String> {
         return None;
     }
     // `RegGetValueW` guarantees NUL termination of `REG_SZ` data.
-    let length = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
-    Some(String::from_utf16_lossy(&units[..length]))
+    Some(from_wide(&units))
 }
 
 /// A registry key opened for enumeration, closed on drop.
@@ -611,6 +617,25 @@ mod tests {
     #[test]
     fn wide_strings_are_nul_terminated() {
         assert_eq!(wide("ab"), [0x61, 0x62, 0]);
+    }
+
+    #[test]
+    fn a_wide_buffer_is_read_up_to_its_first_nul() {
+        let cases: [(&str, &[u16], &str); 5] = [
+            ("no NUL", &[0x61, 0x62], "ab"),
+            ("NUL in the middle", &[0x61, 0, 0x62, 0], "a"),
+            ("only a NUL", &[0, 0x61], ""),
+            ("empty buffer", &[], ""),
+            // An unpaired high surrogate, as a corrupt name may hold.
+            ("lone surrogate", &[0x61, 0xD800, 0x62, 0], "a\u{FFFD}b"),
+        ];
+        for (what, buffer, expected) in cases {
+            assert_eq!(
+                from_wide(buffer),
+                expected,
+                "({what}): expected the text before the first NUL | buffer: {buffer:?}"
+            );
+        }
     }
 
     #[test]
