@@ -16,13 +16,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'checksum.ps1')
-
-$failures = @()
-function Assert-Equal($Case, $Expected, $Received) {
-    if ($Expected -ne $Received) {
-        $script:failures += "($Case): expected $Expected | received: $Received"
-    }
-}
+. (Join-Path $PSScriptRoot 'assert.ps1')
 
 # The bytes as text a failure can show: a carriage return or a byte order
 # mark is otherwise invisible.
@@ -61,8 +55,4 @@ try {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-if ($failures) {
-    $failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
-    exit 1
-}
-'checksum: all cases passed'
+Complete-Assertion 'checksum'

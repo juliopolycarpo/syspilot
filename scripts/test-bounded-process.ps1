@@ -17,13 +17,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'bounded-process.ps1')
-
-$failures = @()
-function Assert-Equal($Case, $Expected, $Received) {
-    if ($Expected -ne $Received) {
-        $script:failures += "($Case): expected $Expected | received: $Received"
-    }
-}
+. (Join-Path $PSScriptRoot 'assert.ps1')
 
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
@@ -53,8 +47,4 @@ Remove-Item -LiteralPath $pidFile -ErrorAction SilentlyContinue
 $code = Invoke-BoundedProcess -What 'program without arguments' -FilePath (Join-Path $env:SystemRoot 'System32\whoami.exe') -Seconds 60
 Assert-Equal 'exit code of a program run without arguments' 0 $code
 
-if ($failures) {
-    $failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
-    exit 1
-}
-'bounded process: all cases passed'
+Complete-Assertion 'bounded process'

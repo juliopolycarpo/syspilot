@@ -17,15 +17,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'leftovers.ps1')
-
-$failures = @()
-function Assert-Equal($Case, $Expected, $Received) {
-    if ($Expected -ne $Received) {
-        # An empty string is what "nothing left" looks like after -join.
-        $shown = foreach ($value in $Expected, $Received) { if ("$value" -eq '') { 'nothing' } else { $value } }
-        $script:failures += "($Case): expected $($shown[0]) | received: $($shown[1])"
-    }
-}
+. (Join-Path $PSScriptRoot 'assert.ps1')
 
 $root = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-leftovers-$PID"
 $closed = Join-Path $root 'locked\closed'
@@ -56,16 +48,20 @@ try {
     # named, not skipped, and not a failure of its own.
     New-Item -ItemType Directory -Force $closed | Out-Null
     icacls $closed /deny "${user}:(RD)" | Out-Null
+    # A failed deny would otherwise show as a listing that differs.
+    if ($LASTEXITCODE -ne 0) {
+        throw "(icacls deny): expected exit code 0 | received: $LASTEXITCODE, for $closed"
+    }
     Assert-Equal 'folder with an unreadable subfolder' "closed, unreadable: $closed" ((Get-LeftoverName (Split-Path $closed)) -join ', ')
 } finally {
     if (Test-Path -LiteralPath $closed) {
         icacls $closed /remove:d $user | Out-Null
+        # Without the deny removed the folder stays, and so does this exit code.
+        if ($LASTEXITCODE -ne 0) {
+            Add-AssertionFailure "(icacls remove deny): expected exit code 0 | received: $LASTEXITCODE, for $closed"
+        }
     }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-if ($failures) {
-    $failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
-    exit 1
-}
-'leftovers: all cases passed'
+Complete-Assertion 'leftovers'

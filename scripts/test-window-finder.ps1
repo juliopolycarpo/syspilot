@@ -17,13 +17,7 @@ param()
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
-
-$failures = @()
-function Assert-Equal($Case, $Expected, $Received) {
-    if ($Expected -ne $Received) {
-        $script:failures += "($Case): expected $Expected | received: $Received"
-    }
-}
+. (Join-Path $PSScriptRoot 'assert.ps1')
 
 function New-TestWindow([string] $Title, [bool] $Visible) {
     $form = New-Object System.Windows.Forms.Form
@@ -51,7 +45,7 @@ try {
     Assert-Equal 'only decoys' ([IntPtr]::Zero) ([SysPilot.WindowFinder]::FindMainWindow([uint32]$PID))
     try {
         Wait-SysPilotWindow -ProcessId $PID -TimeoutSeconds 1 | Out-Null
-        $failures += "(timeout): expected an error naming process $PID | received: a window"
+        Add-AssertionFailure "(timeout): expected an error naming process $PID | received: a window"
     } catch {
         Assert-Equal '(timeout) message' $true ($_.Exception.Message -like "(window): expected process $PID to show*within 1 seconds*")
     }
@@ -68,8 +62,4 @@ try {
     foreach ($form in $forms) { $form.Dispose() }
 }
 
-if ($failures) {
-    $failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
-    exit 1
-}
-'window-finder: all cases passed'
+Complete-Assertion 'window-finder'

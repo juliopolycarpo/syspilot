@@ -1,0 +1,42 @@
+<#
+.SYNOPSIS
+    The assertions of the scripts' own tests. Dot-source it; it is not run
+    directly.
+
+.DESCRIPTION
+    A failed assertion is recorded, not thrown, so one run lists every case
+    that failed. End the test script with Complete-Assertion, which reports
+    them and sets the exit code CI checks.
+
+.EXAMPLE
+    . (Join-Path $PSScriptRoot 'assert.ps1')
+    Assert-Equal 'sum' 4 (2 + 2)
+    Complete-Assertion 'arithmetic'
+#>
+
+$script:failures = @()
+
+# Records a failure unless `$Received` is `$Expected`, as
+# "(case): expected X | received: Y". An empty string is shown as "nothing",
+# which is how a check that joins what is left says that none is.
+function Assert-Equal($Case, $Expected, $Received) {
+    if ($Expected -ne $Received) {
+        $shown = foreach ($value in $Expected, $Received) { if ("$value" -eq '') { 'nothing' } else { $value } }
+        Add-AssertionFailure "($Case): expected $($shown[0]) | received: $($shown[1])"
+    }
+}
+
+# Records a failure that is not a comparison, with its whole message.
+function Add-AssertionFailure([string] $Message) {
+    $script:failures += $Message
+}
+
+# Ends the script: prints "<name>: all cases passed", or every recorded
+# failure and exit code 1.
+function Complete-Assertion([string] $Name) {
+    if ($script:failures) {
+        $script:failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
+        exit 1
+    }
+    "${Name}: all cases passed"
+}
