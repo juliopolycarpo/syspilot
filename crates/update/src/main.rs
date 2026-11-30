@@ -145,10 +145,11 @@ mod tests {
     fn anything_else_shows_what_was_received_and_the_usage() {
         for line in ["", "install", "check now", "update", "verify"] {
             let problem = command(line).unwrap_err();
-            assert!(
-                problem.starts_with("(arguments): expected a command | received: ")
-                    && problem.contains("Usage: syspilot-update"),
-                "{line:?}: {problem}"
+            let words: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(
+                problem,
+                format!("(arguments): expected a command | received: {words:?}\n{USAGE}"),
+                "{line:?}"
             );
         }
     }

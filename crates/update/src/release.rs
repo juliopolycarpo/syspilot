@@ -365,7 +365,10 @@ mod tests {
         let (signer, stranger) = (TestSigner::new(1), TestSigner::new(2));
         let mut releases = FakeReleases::signed("v0.2.1", PACKAGE, &stranger);
         let problem = check(&mut releases, &[signer.key()], version("0.2.0")).unwrap_err();
-        assert!(problem.contains("expected a key SysPilot releases are signed with"), "{problem}");
+        assert_eq!(
+            problem,
+            "(signature): expected a key SysPilot releases are signed with | received: another key"
+        );
     }
 
     #[test]
@@ -469,7 +472,7 @@ mod tests {
         let endless = vec![b'A'; SIGNATURE_FILE_MAX as usize + 1];
         releases.publish("v0.2.1", "SysPilot-0.2.1-x64.msi.sig", &endless);
         let problem = check(&mut releases, &[signer.key()], version("0.2.0")).unwrap_err();
-        assert!(problem.contains("larger than a release can be"), "{problem}");
+        assert_eq!(problem, "the download is larger than a release can be");
     }
 
     #[test]
@@ -482,8 +485,18 @@ mod tests {
         assert_eq!(verify_file(&file, &signature, &[signer.key()]), Ok(()));
 
         fs::write(&file, b"changed").unwrap();
-        assert!(verify_file(&file, &signature, &[signer.key()]).is_err());
-        let missing = verify_file(&file, &scratch.0.join("absent.sig"), &[signer.key()]);
-        assert!(missing.unwrap_err().starts_with("read "), "the missing file is named");
+        assert_eq!(
+            verify_file(&file, &signature, &[signer.key()]),
+            Err("(signature): expected a signature that matches the file | received: one that does not"
+                .to_owned())
+        );
+        let absent = scratch.0.join("absent.sig");
+        // ERROR_FILE_NOT_FOUND, spelled by the system in its own language.
+        let not_found = io::Error::from_raw_os_error(2);
+        assert_eq!(
+            verify_file(&file, &absent, &[signer.key()]),
+            Err(format!("read {}: {not_found}", absent.display())),
+            "the missing file is named"
+        );
     }
 }
