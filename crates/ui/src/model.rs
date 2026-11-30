@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Reboot, Tweak};
 use syspilot_proto::message::{
@@ -40,8 +41,10 @@ pub struct Snapshot {
     pub elevated: bool,
     /// Service, driver and feature status.
     pub status: Option<ServiceStatus>,
-    /// The built-in tweaks.
-    pub catalog: Catalog,
+    /// The built-in tweaks. Shared: the catalog is compiled into the service
+    /// and does not change while it runs, so each load hands out the copy
+    /// the first one fetched.
+    pub catalog: Arc<Catalog>,
     /// State of every tweak and custom action.
     pub states: Vec<EntryStatus>,
     /// The stored profile. Only readable when elevated.
@@ -1752,7 +1755,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     fn snapshot(states: Vec<EntryStatus>) -> Snapshot {
-        Snapshot { catalog: Catalog::parse(CATALOG).unwrap(), states, ..Snapshot::default() }
+        Snapshot {
+            catalog: Arc::new(Catalog::parse(CATALOG).unwrap()),
+            states,
+            ..Snapshot::default()
+        }
     }
 
     #[test]

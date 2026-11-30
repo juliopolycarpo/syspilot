@@ -5,7 +5,7 @@
 //! fake the app's tests run on.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
@@ -1215,7 +1215,7 @@ impl DemoState {
             history: if elevated { history(scenario) } else { Vec::new() },
             sensors: sensors(scenario),
             system: system(),
-            catalog,
+            catalog: Arc::new(catalog),
             states,
         };
         Self { snapshot, listeners: Vec::new() }
