@@ -112,6 +112,8 @@ pub struct Nct677xFanBus {
     /// Time source of the contention run, so a test needs no sleep.
     clock: Box<dyn Clock>,
     contention: Option<Contention>,
+    /// Attempts at the ISA mutex that got it, whichever channel made them.
+    acquisitions: u64,
 }
 
 /// What the bus is doing for one operation: holds the ISA mutex, so the
@@ -192,6 +194,7 @@ impl Nct677xFanBus {
             chip: *chip,
             clock: Box::new(SystemClock),
             contention: None,
+            acquisitions: 0,
         })))
     }
 
@@ -208,6 +211,7 @@ impl Nct677xFanBus {
         let _bus = match locks.acquire(BusKind::Isa) {
             Ok(guard) => {
                 self.contention = None;
+                self.acquisitions = self.acquisitions.saturating_add(1);
                 guard
             }
             Err(error) => {
@@ -470,6 +474,12 @@ impl FanChannel for Nct677xChannel {
         // the middle of a transaction sees the chip's index and bank change
         // at most once per write.
         self.transact_without_mutex(|bus, this| Self::write_restore(bus, this, duty, mode))
+    }
+
+    fn bus_mutex_acquisitions(&self) -> u64 {
+        // A bus that can't be locked now counts as no news: the answer is
+        // only used to see a count go up.
+        lock(&self.bus).map_or(0, |bus| bus.acquisitions)
     }
 
     fn forget_bus_contention(&mut self) {
@@ -957,6 +967,7 @@ may-stop = false
             chip: Chip::Nct6779D,
             clock: Box::new(SystemClock),
             contention: None,
+            acquisitions: 0,
         }));
         let mut channel = Nct677xChannel::new(held, grant.channel(1).unwrap()).unwrap();
         let before = writes.lock().unwrap().len();
@@ -1258,6 +1269,38 @@ may-stop = false
             "(a run forgotten at its end): expected contention | received: {error}"
         );
         assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn the_bus_counts_the_attempts_that_get_the_mutex_and_no_other() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        let opened = channel.bus_mutex_acquisitions();
+        let mut other_channel = rig.channel(3);
+        channel.read_state().unwrap();
+        other_channel.read_state().unwrap();
+        assert_eq!(
+            channel.bus_mutex_acquisitions(),
+            opened + 2,
+            "(two reads on two channels): expected both counted on the shared bus"
+        );
+
+        rig.hold_for(&mut channel, 3, Duration::from_secs(2));
+        assert_eq!(
+            channel.bus_mutex_acquisitions(),
+            opened + 2,
+            "(three refused attempts): expected none counted"
+        );
+        channel.restore_without_bus_mutex(&original()).unwrap();
+        assert_eq!(
+            channel.bus_mutex_acquisitions(),
+            opened + 2,
+            "(a write without the mutex): expected none counted"
+        );
+
+        rig.free_the_bus();
+        channel.read_state().unwrap();
+        assert_eq!(channel.bus_mutex_acquisitions(), opened + 3);
     }
 
     #[test]

@@ -129,7 +129,9 @@ leaves bank 0 selected, also when a step fails.
   `fan/nct677x.rs`),
   through `FanChannel::restore_without_bus_mutex` and
   `full_duty_without_bus_mutex`. The controller asks only straight after the
-  normal write failed with contention, reports it in the channel's status, and
+  normal write failed with contention, reports it in the channel's status
+  (withdrawn by `ChannelEvent::ProblemCleared` when the bus gets the mutex
+  again), writes 100 % only to a channel known to be in manual mode, and
   never uses it for a curve duty, a takeover or a read. Decision 36 has the
   numbers and what it can do to the other program.
 - A restart after a crash with a stored original raises the channel to at

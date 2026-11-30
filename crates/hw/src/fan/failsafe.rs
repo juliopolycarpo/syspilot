@@ -125,6 +125,11 @@ pub trait FanChannel: Send {
     /// the machine slept says nothing about the mutex after it.
     fn forget_bus_contention(&mut self);
 
+    /// How many attempts at the bus mutex have got it, since the bus was
+    /// opened and counting every channel on it. The controller compares two
+    /// readings to tell that another program let go of the mutex in between.
+    fn bus_mutex_acquisitions(&self) -> u64;
+
     /// A second handle on the same output, for the panic path
     /// ([`PanicRelease`]): it must restore without anything the controller
     /// holds across its own I/O, so it shares the bus and nothing else.
@@ -372,6 +377,13 @@ pub enum ChannelEvent {
         /// What.
         detail: String,
     },
+    /// A [`ChannelEvent::Problem`] that no longer holds: the bus mutex is
+    /// being obtained again. Whoever shows problems drops the one with this
+    /// text, and only that one.
+    ProblemCleared {
+        /// The text of the problem, as it was reported.
+        detail: String,
+    },
 }
 
 /// A [`ChannelEvent`] and the channel it happened to.
@@ -546,6 +558,18 @@ struct ManagedChannel {
     /// channel the BIOS runs. A restore that failed, a contended attempt to
     /// take the channel and a failed read prove nothing and leave it as it was.
     known_manual: bool,
+    /// The problem a restore without the bus mutex reported, until the mutex is
+    /// obtained again. The channel is back with the BIOS and may have no curve,
+    /// so nothing else would ever replace the text.
+    bus_note: Option<BusNote>,
+}
+
+/// What [`ManagedChannel::bus_note`] remembers.
+struct BusNote {
+    /// The problem text as it was reported.
+    detail: String,
+    /// [`FanChannel::bus_mutex_acquisitions`] when it was reported.
+    acquisitions: u64,
 }
 
 impl ManagedChannel {
@@ -610,14 +634,15 @@ impl ManagedChannel {
                 self.release_error = None;
                 self.phase = Phase::Bios;
                 self.say(out, ChannelEvent::Released { reason });
+                self.bus_note = None;
                 if without_bus_mutex {
                     // After `Released`, which clears a channel's problem.
-                    self.say(
-                        out,
-                        ChannelEvent::Problem {
-                            detail: format!("{}: {RESTORED_WITHOUT_BUS_NOTE}", self.plan.id),
-                        },
-                    );
+                    let detail = format!("{}: {RESTORED_WITHOUT_BUS_NOTE}", self.plan.id);
+                    self.bus_note = Some(BusNote {
+                        detail: detail.clone(),
+                        acquisitions: self.io.bus_mutex_acquisitions(),
+                    });
+                    self.say(out, ChannelEvent::Problem { detail });
                 }
             }
             Err((what, error)) => {
@@ -725,6 +750,8 @@ impl ManagedChannel {
             Ok(()) => {
                 self.phase = Phase::Manual;
                 self.known_manual = true;
+                // Taking control clears the problem on its own.
+                self.bus_note = None;
                 self.say(out, ChannelEvent::TookControl { duty });
             }
             Err(error) => {
@@ -761,6 +788,22 @@ impl ManagedChannel {
         }
     }
 
+    /// Drops the note of a restore without the bus mutex once an attempt on the
+    /// bus, this channel's or another's, has got the mutex: the other program
+    /// has let go, so the note is out of date. Reads a counter and does no bus
+    /// I/O.
+    fn clear_bus_note_if_mutex_is_back(&mut self, out: &mut Vec<Event>) {
+        let Some(note) = &self.bus_note else {
+            return;
+        };
+        if self.io.bus_mutex_acquisitions() <= note.acquisitions {
+            return;
+        }
+        if let Some(BusNote { detail, .. }) = self.bus_note.take() {
+            self.say(out, ChannelEvent::ProblemCleared { detail });
+        }
+    }
+
     fn tick(
         &mut self,
         store: &mut dyn OriginalStore,
@@ -769,6 +812,7 @@ impl ManagedChannel {
         elapsed_seconds: f64,
         out: &mut Vec<Event>,
     ) {
+        self.clear_bus_note_if_mutex_is_back(out);
         match self.phase {
             Phase::Blocked => return,
             Phase::ReleasePending => {
@@ -984,6 +1028,7 @@ impl FanController {
                     good_readings: 0,
                     release_error: None,
                     known_manual: false,
+                    bus_note: None,
                 }
             })
             .collect();
@@ -1398,6 +1443,9 @@ mod tests {
         /// How often the controller asked the channel to forget how long the
         /// bus mutex has been held.
         contention_forgotten: u32,
+        /// Operations that got the bus mutex, which is the count the real
+        /// bus keeps for all its channels.
+        acquisitions: u64,
     }
 
     const MODE_REGISTER: u16 = 0x102;
@@ -1433,6 +1481,7 @@ mod tests {
                     failures_left: BTreeMap::new(),
                     manual_duties: Vec::new(),
                     contention_forgotten: 0,
+                    acquisitions: 0,
                 })),
                 log: log.clone(),
                 bus_wait: Arc::default(),
@@ -1506,6 +1555,12 @@ mod tests {
             locked(&self.registers).bypass_allowed = true;
         }
 
+        /// Another channel on the same bus gets the mutex, as the real bus
+        /// shares it between channels.
+        fn another_channel_gets_the_mutex(&self) {
+            locked(&self.registers).acquisitions += 1;
+        }
+
         fn contention_forgotten(&self) -> u32 {
             locked(&self.registers).contention_forgotten
         }
@@ -1524,6 +1579,9 @@ mod tests {
             }
             let fails = {
                 let mut registers = locked(&self.registers);
+                if !operation.is_without_bus_mutex() {
+                    registers.acquisitions += 1;
+                }
                 let counted = registers.failures_left.get_mut(&operation).is_some_and(|left| {
                     let failing = *left > 0;
                     *left = left.saturating_sub(1);
@@ -1639,6 +1697,10 @@ mod tests {
 
         fn forget_bus_contention(&mut self) {
             locked(&self.registers).contention_forgotten += 1;
+        }
+
+        fn bus_mutex_acquisitions(&self) -> u64 {
+            locked(&self.registers).acquisitions
         }
 
         fn duplicate(&self) -> Box<dyn FanChannel> {
@@ -2826,6 +2888,81 @@ may-stop = true
         );
         assert_eq!(channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
         assert_eq!(store.record("pwm1"), None);
+    }
+
+    const HANDED_BACK_WITHOUT_WAITING: &str = "pwm2: another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it";
+
+    #[test]
+    fn the_note_of_a_restore_without_the_mutex_clears_when_the_bus_gets_the_mutex_again() {
+        // A channel with no curve is never attempted again, so no event of its
+        // own would replace the note: the bus getting the mutex for any
+        // channel does.
+        let (store, channels, log) = crashed_while_controlling();
+        channels[1].hold_the_bus(true);
+        let mut restarted = restore_only_controller(&store, &channels[1], 2);
+        let events = restarted.recover();
+        assert_eq!(
+            status_texts(&events, "pwm2").last().map(String::as_str),
+            Some(HANDED_BACK_WITHOUT_WAITING)
+        );
+        assert_eq!(restarted.phase("pwm2"), Some(Phase::Bios), "setup");
+
+        log.clear();
+        for _ in 0..3 {
+            let events = restarted.tick(&good(), 1.0);
+            assert!(events.is_empty(), "(no attempt got the mutex): expected no news | {events:?}");
+        }
+        channels[1].release_the_bus();
+        let events = restarted.tick(&good(), 1.0);
+        assert!(
+            events.is_empty(),
+            "(released but not yet attempted): expected no news | {events:?}"
+        );
+
+        channels[1].another_channel_gets_the_mutex();
+        let events = restarted.tick(&good(), 1.0);
+        assert_eq!(
+            events,
+            [event(
+                "pwm2",
+                ChannelEvent::ProblemCleared { detail: HANDED_BACK_WITHOUT_WAITING.to_owned() }
+            )],
+            "(an attempt got the mutex): expected the note withdrawn"
+        );
+        assert!(restarted.tick(&good(), 1.0).is_empty(), "(a later tick): expected it said once");
+        assert!(
+            log.entries().is_empty(),
+            "(restore-only channel): expected no I/O | {:?}",
+            log.entries()
+        );
+    }
+
+    #[test]
+    fn a_restore_through_the_mutex_leaves_no_note_to_clear() {
+        let (store, channels, _log) = crashed_while_controlling();
+        let mut restarted = restore_only_controller(&store, &channels[1], 2);
+        restarted.recover();
+        channels[1].another_channel_gets_the_mutex();
+        let events = restarted.tick(&good(), 1.0);
+        assert!(events.is_empty(), "(a restore through the mutex): expected no news | {events:?}");
+    }
+
+    #[test]
+    fn taking_control_drops_the_note_without_a_second_clearing() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        rig.controller.suspend();
+        rig.channels[0].release_the_bus();
+        rig.controller.resume();
+        // The resume needs three good readings before control, and the one
+        // that takes it is itself an attempt at the mutex, after the check.
+        let events = tick(&mut rig, &good(), 3);
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Manual), "setup");
+        assert!(
+            events.iter().all(|event| !matches!(event.event, ChannelEvent::ProblemCleared { .. })),
+            "(note when control is retaken): expected the takeover to clear it, not a withdrawal | {events:?}"
+        );
     }
 
     // -- Failures while taking control -----------------------------------

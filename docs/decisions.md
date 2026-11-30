@@ -904,7 +904,10 @@ found the mutex held, and the run has lasted at least 3 seconds across at least
 3 attempts, the write is repeated without the mutex,
 holding the in-process bus lock. The channel's status then says that another
 program is holding the hardware bus and that SysPilot handed the fan back (or
-set it to full speed) without waiting for it. Curve duties, taking control and
+set it to full speed) without waiting for it. The note of a hand-back stays
+until some attempt on that bus gets the mutex again, whichever channel makes
+it (the bus counts them), and is then withdrawn: a channel with no curve is
+never attempted again, so nothing else would replace the text. Curve duties, taking control and
 every read keep refusing on contention, as before. An abandoned mutex (the
 owner died) is still acquired as before, so the run ends. The write without
 the mutex is the two writes of a restore, duty then mode, or the duty register
