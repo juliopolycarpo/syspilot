@@ -546,13 +546,10 @@ mod tests {
         assert_eq!(events.next_event().unwrap(), ClientEvent::StatesChanged);
 
         drop(events);
-        // The connection thread notices the closed pipe on its next write,
-        // drops the receiving end and tells the loop.
-        let departed = (0..1000).any(|_| {
-            std::thread::yield_now();
-            sink.send(ClientEvent::Sampled).is_err()
-        });
-        assert!(departed, "the subscriber was never detected as gone");
+        // The connection thread notices the closed pipe on its next write
+        // and tells the loop. Waited for through the loop's queue, not by
+        // yielding: under load the thread may not run for a while.
+        sink.send(ClientEvent::Sampled).unwrap();
         match server.next_event() {
             Event::Unsubscribed(gone) => assert_eq!(gone, id),
             _ => panic!("expected an Unsubscribed event"),
