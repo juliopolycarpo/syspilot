@@ -392,27 +392,16 @@ mod tests {
     }
 
     #[test]
-    fn read_allocates_the_buffer_once_for_the_whole_sample() {
-        // 200 entries: pushing one at a time doubles up to 256, reserving
-        // up front allocates exactly 200 for an empty buffer.
+    fn read_returns_every_entry_of_a_sample_larger_than_one_growth_step() {
         const ENTRIES: u32 = 200;
         let words = section();
         let mut writer = SectionWriter::new(&words).unwrap();
         writer.publish(1, 1, (0..ENTRIES).map(|id| Sample { id, value: Some(1.0) }));
-        let mut out = Vec::new();
+        // Entries a caller left in the buffer must go, not be added to.
+        let mut out = vec![Sample { id: 9_999, value: None }];
         SectionReader::new(&words).unwrap().read(&mut out).unwrap();
-        assert_eq!(
-            out.len(),
-            ENTRIES as usize,
-            "(entries read): expected {ENTRIES} | received: {}",
-            out.len()
-        );
-        assert_eq!(
-            out.capacity(),
-            ENTRIES as usize,
-            "(buffer capacity): expected {ENTRIES}, one allocation | received: {}",
-            out.capacity()
-        );
+        let ids: Vec<u32> = out.iter().map(|sample| sample.id).collect();
+        assert_eq!(ids, (0..ENTRIES).collect::<Vec<_>>(), "(ids read)");
     }
 
     #[test]

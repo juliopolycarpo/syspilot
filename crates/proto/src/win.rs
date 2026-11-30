@@ -319,8 +319,7 @@ mod tests {
     use super::*;
     use crate::sensor::{Sample, SectionReader, SectionWriter};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
-        SetLastError,
+        ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, SetLastError,
     };
 
     /// World-readable, so the test also passes for a non-elevated user.
@@ -353,20 +352,34 @@ mod tests {
 
     #[test]
     fn dropping_a_handle_wrapper_closes_the_handle() {
+        use std::fs::OpenOptions;
+        use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::IntoRawHandle;
 
-        let raw = std::fs::File::open("NUL").unwrap().into_raw_handle();
+        // A file opened without sharing: a second open works only once the
+        // first handle is closed, which shows the close without touching a
+        // handle value that another thread may have been given since.
+        let path = std::env::temp_dir()
+            .join(format!("SysPilot-Test-owned-handle-{}.tmp", std::process::id()));
+        let unshared = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(&path)
+        };
+        let raw = unshared().unwrap().into_raw_handle();
         let owned = OwnedHandle::new(raw).unwrap();
         assert_eq!(owned.raw(), raw, "(OwnedHandle::raw): expected the wrapped handle");
+        let while_held = unshared().map(drop).map_err(|error| error.raw_os_error());
         drop(owned);
-        // SAFETY: `raw` is no longer open, so this only reports
-        // `ERROR_INVALID_HANDLE`; the process has no other thread opening
-        // handles that could have reused the value.
-        let closed_again = unsafe { CloseHandle(raw) };
-        assert_eq!(
-            closed_again, 0,
-            "(CloseHandle after drop): expected failure | received: success"
-        );
+        let after_drop = unshared().map(drop).map_err(|error| error.raw_os_error());
+        let _ = std::fs::remove_file(&path);
+        // 32 is ERROR_SHARING_VIOLATION.
+        assert_eq!(while_held, Err(Some(32)), "(second open while the handle is held)");
+        assert_eq!(after_drop, Ok(()), "(second open after the drop): expected the file free");
     }
 
     #[test]
