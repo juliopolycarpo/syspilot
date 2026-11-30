@@ -843,6 +843,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     #[test]
     fn every_privileged_request_is_refused_without_elevation() {
         let mut fixture = Fixture::new();
+        // The keeper's machine and runner, kept to see that nothing reached them.
+        let system = FakeTimeAndLanguage::default();
+        let runner = FakeRegionRunner::default();
+        fixture.core.region = RegionKeeper::new(Box::new(system.clone()), Box::new(runner.clone()));
         let privileged = [
             Request::Profile,
             Request::History { limit: 10 },
@@ -862,6 +866,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Request::ApplyTuning,
             Request::ChangePower(PowerChange::Hibernation(false)),
             Request::ApplyPower,
+            Request::ChangeRegion(RegionChange::Enforce(true)),
+            Request::ApplyRegion,
         ];
         for request in privileged {
             assert!(request.requires_elevation(), "{request:?}");
@@ -870,6 +876,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         }
         assert_eq!(fixture.fake.registry.engine_writes(), 0);
         assert_eq!(fixture.power.writes(), 0, "(power options): expected nothing written");
+        assert_eq!(system.writes(), 0, "(time and language): expected nothing written");
+        let started = runner.started();
+        assert!(started.is_empty(), "(time and language): expected no job | received: {started:?}");
         assert_eq!(fixture.store.load(PROFILE_NAME), None, "nothing was saved");
     }
 

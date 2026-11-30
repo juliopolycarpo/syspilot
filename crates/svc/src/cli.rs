@@ -249,6 +249,27 @@ fn update_line(update: &UpdateStatus) -> String {
     format!("{}, {state}", update.mode.key())
 }
 
+/// What `enable` and `disable` did to a tweak, in the glossary's words.
+fn turned(enabled: bool) -> &'static str {
+    if enabled { "Turned on" } else { "Turned off" }
+}
+
+/// The error of `enable` or `disable` that stopped after `done`: it names
+/// them, as they stay changed and the problem is only about the next one.
+fn stopped_at(done: &[String], enabled: bool, problem: &str) -> String {
+    if done.is_empty() {
+        return problem.to_owned();
+    }
+    format!("{problem}\n{} before this error: {}", turned(enabled), done.join(", "))
+}
+
+/// What `update --check` reports once the check is over. A check that failed
+/// is an error, so that a script sees exit code 1.
+fn check_outcome(update: &UpdateStatus) -> Result<String, String> {
+    let line = update_line(update);
+    if matches!(update.state, UpdateState::Failed { .. }) { Err(line) } else { Ok(line + "\n") }
+}
+
 /// Asks the service to check for a new version and waits for what it finds.
 fn check_for_update(client: &mut Client) -> Result<String, String> {
     let problem = |error: ClientError| error.to_string();
@@ -258,7 +279,7 @@ fn check_for_update(client: &mut Client) -> Result<String, String> {
     for _ in 0..UPDATE_CHECK_POLLS {
         let update = client.status().map_err(problem)?.update;
         if update.state != UpdateState::Checking {
-            return Ok(format!("{}\n", update_line(&update)));
+            return check_outcome(&update);
         }
         std::thread::sleep(UPDATE_CHECK_POLL);
     }
@@ -745,11 +766,12 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
         Command::History { limit } => Ok(render_history(&client.history(limit).map_err(problem)?)),
         Command::Info => Ok(render_info(&client.system_info().map_err(problem)?)),
         Command::SetTweaks { ids, enabled } => {
-            for id in &ids {
-                client.command(&Request::SetTweak { id: id.clone(), enabled }).map_err(problem)?;
+            for (done, id) in ids.iter().enumerate() {
+                client
+                    .command(&Request::SetTweak { id: id.clone(), enabled })
+                    .map_err(|error| stopped_at(&ids[..done], enabled, &error.to_string()))?;
             }
-            let verb = if enabled { "Turned on" } else { "Turned off" };
-            Ok(format!("{verb}: {}\n", ids.join(", ")))
+            Ok(format!("{}: {}\n", turned(enabled), ids.join(", ")))
         }
         Command::Reapply { id } => {
             client.command(&Request::Reapply { id: id.clone() }).map_err(problem)?;
@@ -1116,6 +1138,46 @@ mod tests {
         assert_eq!(
             line(UpdateMode::Automatic, UpdateState::Unavailable, None),
             "this copy does not update itself"
+        );
+    }
+
+    /// `enable a b c` with `b` refused printed only the refusal, so the user
+    /// did not learn that `a` had been turned on.
+    #[test]
+    fn a_stopped_enable_or_disable_names_what_was_changed_before_it() {
+        let done = ["privacy.ads".to_owned(), "privacy.tips".to_owned()];
+        let refusal = "There is no tweak with the ID privacy.nope.";
+        assert_eq!(
+            stopped_at(&done, true, refusal),
+            "There is no tweak with the ID privacy.nope.\n\
+             Turned on before this error: privacy.ads, privacy.tips"
+        );
+        assert_eq!(
+            stopped_at(&done[..1], false, refusal),
+            "There is no tweak with the ID privacy.nope.\n\
+             Turned off before this error: privacy.ads"
+        );
+        assert_eq!(stopped_at(&[], true, refusal), refusal, "nothing was changed: only the error");
+        assert_eq!(turned(true), "Turned on");
+        assert_eq!(turned(false), "Turned off");
+    }
+
+    /// `update --check` printed "..., failed: ..." and exited 0 when the check
+    /// failed, so a script could not tell it from an up-to-date copy.
+    #[test]
+    fn a_failed_update_check_is_an_error_and_any_other_outcome_is_not() {
+        let status =
+            |state| UpdateStatus { mode: UpdateMode::Notify, state, checked_unix: Some(1) };
+        let failed = UpdateState::Failed { reason: "github.com could not be reached".into() };
+        assert_eq!(
+            check_outcome(&status(failed)),
+            Err("notify, failed: github.com could not be reached".to_owned())
+        );
+        assert_eq!(check_outcome(&status(UpdateState::Idle)), Ok("notify, up to date\n".into()));
+        let found = UpdateState::Available { version: "0.2.1".into() };
+        assert_eq!(
+            check_outcome(&status(found)),
+            Ok("notify, version 0.2.1 is available\n".into())
         );
     }
 

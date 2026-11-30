@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::time::Duration;
 
 use syspilot_engine::enforcer::StateStore;
 use syspilot_proto::Instance;
@@ -239,9 +240,33 @@ impl FileStore {
     }
 }
 
+/// How often, and how far apart, a stored file that exists but can't be read
+/// is tried before the failure is reported.
+const READ_ATTEMPTS: u32 = 5;
+const READ_RETRY: Duration = Duration::from_millis(100);
+
 impl StateStore for FileStore {
+    /// `None` only for a file that isn't there. A file that isn't UTF-8 comes
+    /// back as lossy text, and one that can't be read (another program holds
+    /// it open, access is denied) as a sentence saying why. Neither parses,
+    /// so the caller reports it as a damaged document rather than starting as
+    /// if nothing had been stored, and then overwriting it.
     fn load(&self, name: &str) -> Option<String> {
-        fs::read_to_string(self.path_of(name)).ok()
+        let path = self.path_of(name);
+        let mut tried = 1;
+        loop {
+            match fs::read(&path) {
+                Ok(bytes) => return Some(String::from_utf8_lossy(&bytes).into_owned()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+                Err(error) if tried == READ_ATTEMPTS => {
+                    return Some(format!("{name} could not be read: {error}"));
+                }
+                Err(_) => {
+                    tried += 1;
+                    std::thread::sleep(READ_RETRY);
+                }
+            }
+        }
     }
 
     fn save(&self, name: &str, content: &str) -> Result<(), String> {
@@ -266,7 +291,12 @@ pub fn replace_file(path: &Path, content: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{Core, REJECTED_PROFILE_NAME};
     use crate::privilege::is_process_elevated;
+    use crate::region::RegionKeeper;
+    use syspilot_proto::catalog::Catalog;
+    use syspilot_proto::message::{Request, Response};
+    use syspilot_proto::profile::Profile;
 
     /// A unique directory under the system temp directory, removed on drop.
     struct TempDir(PathBuf);
@@ -416,6 +446,130 @@ mod tests {
         assert!(dir.root().join(PROFILE_NAME).is_file());
         assert!(dir.state().join("applied.toml").is_file());
         assert!(!dir.state().join("applied.tmp").exists(), "no temporary file is left behind");
+    }
+
+    /// Opens `path` for reading, shared for everything but deletion and
+    /// writing, as a program that holds a file exclusively would.
+    fn hold_exclusively(path: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap_or_else(|error| {
+            panic!("(hold {}): expected it open | received: {error}", path.display())
+        })
+    }
+
+    /// What Windows PowerShell 5.1 writes for `"schema = 1" > profile.toml`.
+    fn utf16_with_byte_order_mark(text: &str) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_loads_as_text_that_does_not_parse() {
+        let temp = TempDir::new("utf16");
+        let dir = DataDir::at(temp.0.clone());
+        fs::create_dir_all(dir.state()).unwrap();
+        let store = FileStore::new(dir.clone());
+        fs::write(dir.root().join(PROFILE_NAME), utf16_with_byte_order_mark("schema = 1\n"))
+            .unwrap();
+
+        let text = store.load(PROFILE_NAME).expect("a file that exists is not `None`");
+        assert!(
+            Profile::parse(&text).is_err(),
+            "(UTF-16 profile): expected text that fails to parse | received: {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_loads_as_a_reason_and_is_left_alone() {
+        let temp = TempDir::new("held");
+        let dir = DataDir::at(temp.0.clone());
+        fs::create_dir_all(dir.state()).unwrap();
+        let store = FileStore::new(dir.clone());
+        let path = dir.state().join("applied.toml");
+        fs::write(&path, "units = []\n").unwrap();
+        let held = hold_exclusively(&path);
+
+        let text = store.load("applied.toml").expect("a held file is not `None`");
+        assert!(
+            text.starts_with("applied.toml could not be read: "),
+            "(held file): expected the reason | received: {text:?}"
+        );
+        drop(held);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "units = []\n", "the file is untouched");
+        assert_eq!(store.load("applied.toml").as_deref(), Some("units = []\n"));
+    }
+
+    #[test]
+    fn a_file_held_for_a_moment_is_read_once_it_is_released() {
+        let temp = TempDir::new("released");
+        let dir = DataDir::at(temp.0.clone());
+        fs::create_dir_all(dir.state()).unwrap();
+        let store = FileStore::new(dir.clone());
+        let path = dir.state().join("applied.toml");
+        fs::write(&path, "units = []\n").unwrap();
+        let held = hold_exclusively(&path);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(READ_RETRY * 2);
+            drop(held);
+        });
+
+        let text = store.load("applied.toml");
+        release.join().unwrap();
+        assert_eq!(text.as_deref(), Some("units = []\n"), "(file held briefly): expected its text");
+    }
+
+    /// A [`Core`] over `store` and a fake machine, with nothing in the catalog.
+    fn core_over(store: FileStore) -> Core<FileStore> {
+        let fake = syspilot_engine::fake::FakeOs::default();
+        let region = RegionKeeper::new(
+            Box::new(syspilot_engine::fake::FakeTimeAndLanguage::default()),
+            Box::new(crate::region::FakeRegionRunner::default()),
+        );
+        let catalog = Catalog::parse("").expect("an empty catalog parses");
+        Core::new(fake.os(), Box::new(fake.power.clone()), region, store, catalog, 26100, true)
+    }
+
+    /// The profile saved from Windows PowerShell 5.1 with `>` is UTF-16.
+    /// It loaded as no profile at all: the service started with nothing
+    /// enabled, said nothing, kept no copy, and the next change overwrote it.
+    #[test]
+    fn a_utf16_profile_is_set_aside_and_reported_at_start() {
+        let temp = TempDir::new("start-profile");
+        let dir = DataDir::at(temp.0.clone());
+        fs::create_dir_all(dir.state()).unwrap();
+        let bytes = utf16_with_byte_order_mark("schema = 1\nenabled = []\n");
+        fs::write(dir.root().join(PROFILE_NAME), bytes).unwrap();
+
+        let core = core_over(FileStore::new(dir.clone()));
+        let problems = core.problems();
+        assert!(
+            problems.len() == 1 && problems[0].starts_with("The saved profile could not be read"),
+            "(UTF-16 profile): expected one problem about the saved profile | received: {problems:?}"
+        );
+        assert!(
+            dir.state().join(REJECTED_PROFILE_NAME).is_file(),
+            "(UTF-16 profile): expected a copy set aside | received: none"
+        );
+    }
+
+    #[test]
+    fn a_utf16_original_state_is_reported_in_the_history_at_start() {
+        let temp = TempDir::new("start-applied");
+        let dir = DataDir::at(temp.0.clone());
+        fs::create_dir_all(dir.state()).unwrap();
+        fs::write(dir.state().join("applied.toml"), utf16_with_byte_order_mark("units = []\n"))
+            .unwrap();
+
+        let mut core = core_over(FileStore::new(dir));
+        let (Response::History(history), _) = core.handle(Request::History { limit: 10 }, true)
+        else {
+            panic!("(history): expected a History response");
+        };
+        assert!(
+            history.iter().any(|event| event.detail.starts_with("The saved original settings")),
+            "(UTF-16 applied.toml): expected a line that they couldn't be read | received: {history:?}"
+        );
     }
 
     #[test]

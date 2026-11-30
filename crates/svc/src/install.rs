@@ -423,6 +423,14 @@ fn remove_user_preferences(instance: &Instance, profiles: &Path) -> usize {
     removed
 }
 
+/// Deletes `data` and says what stopped it, if anything did: a user may
+/// hold a file open in the logs, which they can read.
+fn unremovable_data_note(data: &DataDir) -> Option<String> {
+    data.remove()
+        .err()
+        .map(|error| format!("Some data couldn't be removed ({}: {error}).", data.root().display()))
+}
+
 /// Stops and removes the service of `instance` and deletes its data: the
 /// profile, the state, the logs, downloaded updates and what the app kept
 /// for each user. Unless `keep_tweaks` is set, every setting it changed is
@@ -491,13 +499,16 @@ pub fn uninstall(
     if wait_for_processes && let Some(report) = processes::wait_for_own_folder() {
         eprintln!("{report}");
     }
-    data.remove().map_err(|error| format!("remove {}: {error}", data.root().display()))?;
+    // The service is gone: failing now would leave the installer rolling back
+    // with nothing to bring it back, and a retry could not succeed while a
+    // user holds a handle in `logs`. What stays is reported.
+    notes.extend(unremovable_data_note(&data));
     remove_user_preferences(instance, &profiles_root());
 
     let summary = match (service.is_some(), keep_tweaks) {
         (true, false) => "service removed and settings restored.",
         (true, true) => "service removed. Settings were left as they are.",
-        (false, _) => "was not installed as a service; its data was removed.",
+        (false, _) => "was not installed as a service.",
     };
     notes.insert(0, format!("{} {summary}", instance.name()));
     Ok(notes.join("\n"))
@@ -586,6 +597,29 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn data_a_user_holds_open_is_reported_and_removed_once_released() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let scratch = FakeProfiles::new("held-data");
+        let data = DataDir::at(scratch.0.join("SysPilot-Test.held"));
+        fs::create_dir_all(data.logs()).unwrap();
+        let log = data.logs().join("held.csv");
+        fs::write(&log, "time\n").unwrap();
+        // Shared for reading and writing but not for deletion, as a reader
+        // that opens a log with a restrictive share mode does.
+        let held = fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&log).unwrap();
+
+        let note = unremovable_data_note(&data).expect("a held file stops the removal");
+        let root = data.root().display().to_string();
+        assert!(
+            note.starts_with("Some data couldn't be removed (") && note.contains(&root),
+            "(note): expected the cause and {root} | received: {note}"
+        );
+        drop(held);
+        assert_eq!(unremovable_data_note(&data), None);
+        assert!(!data.root().exists());
     }
 
     #[test]
