@@ -212,6 +212,16 @@ mod tests {
     use syspilot_hw::FakeProvider;
     use syspilot_proto::message::SystemSummary;
 
+    /// Asserts that `frames` holds nothing more: the worker closed its output
+    /// instead of sending another frame or failing.
+    #[track_caller]
+    fn assert_no_more_frames(frames: &mut Cursor<Vec<u8>>, context: &str) {
+        match read_frame::<_, WorkerFrame>(frames) {
+            Err(FrameError::Closed) => {}
+            other => panic!("({context}): expected Err(Closed) | received: {other:?}"),
+        }
+    }
+
     fn fake_machine() -> Machine {
         Machine {
             driver: DriverState::Ready { version: "2.2.0".into() },
@@ -331,7 +341,7 @@ mod tests {
         run(fake_machine, std::io::empty(), &mut output).unwrap();
         let mut frames = Cursor::new(output);
         assert!(matches!(read_frame(&mut frames).unwrap(), WorkerFrame::Probed(_)));
-        assert!(read_frame::<_, WorkerFrame>(&mut frames).is_err());
+        assert_no_more_frames(&mut frames, "worker without requests");
     }
 
     #[test]
@@ -375,7 +385,7 @@ mod tests {
             read_frame::<_, WorkerFrame>(&mut frames).unwrap(),
             WorkerFrame::Sample(vec![Some(41.0), None])
         );
-        assert!(read_frame::<_, WorkerFrame>(&mut frames).is_err());
+        assert_no_more_frames(&mut frames, "worker after a plan, suspend, resume and sample");
     }
 
     /// The worker on a validated, replayed board: fan control, end to end.
@@ -679,9 +689,6 @@ mod tests {
         run(fake_machine, Cursor::new(wire), &mut output).unwrap();
         let mut frames = Cursor::new(output);
         assert!(matches!(read_frame(&mut frames).unwrap(), WorkerFrame::Probed(_)));
-        assert!(
-            read_frame::<_, WorkerFrame>(&mut frames).is_err(),
-            "(worker): expected no sample after a plan that did not decode"
-        );
+        assert_no_more_frames(&mut frames, "worker after a plan that did not decode");
     }
 }

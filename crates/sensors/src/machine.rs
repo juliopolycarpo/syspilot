@@ -200,7 +200,7 @@ mod tests {
 
         describe_fan_feature(&mut row, &status(FanAvailability::NotInBuild));
         assert!(!row.available, "{row:?}");
-        assert!(row.detail.contains("this build leaves it out"), "{}", row.detail);
+        assert_eq!(row.detail, "ACME B550 is validated for fan control; this build leaves it out");
 
         let reason = "the board's entry has not been validated".to_owned();
         describe_fan_feature(&mut row, &status(FanAvailability::ReadOnly { reason }));

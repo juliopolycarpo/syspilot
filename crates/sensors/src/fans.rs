@@ -589,13 +589,13 @@ mod active {
 
         #[test]
         fn a_session_that_cannot_open_is_reported_per_channel_and_writes_nothing() {
-            let (access, handles) =
-                refusing_access("(fan session): expected the fan bus to open | received: busy");
+            const REFUSAL: &str = "(fan session): expected the fan bus to open | received: busy";
+            let (access, handles) = refusing_access(REFUSAL);
             let mut fans = Fans::new(Some(access), vec![CPU.to_owned()]);
             fans.set_plan(plan(vec![curve(true)]));
             let runtime = fans.take_changes().unwrap();
             assert_eq!(runtime[0].phase, FanPhase::Bios);
-            assert!(runtime[0].problem.as_deref().unwrap().contains("busy"), "{runtime:?}");
+            assert_eq!(runtime[0].problem.as_deref(), Some(REFUSAL), "{runtime:?}");
             assert!(!fans.needs_steps());
             assert!(handles.fan_writes().is_empty());
         }
