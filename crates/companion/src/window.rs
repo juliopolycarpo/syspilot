@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -147,8 +148,11 @@ struct State {
 /// See the module documentation.
 pub struct Window {
     handle: HWND,
-    /// Boxed, so that its address, which the window keeps, never moves.
-    state: Box<RefCell<State>>,
+    /// Shared with the window procedure through the pointer the window
+    /// keeps (`Rc::as_ptr`), which stays valid when `Window` is moved.
+    /// A `Box` would not do: moving one by value asserts unique access to
+    /// the state and invalidates that pointer under Stacked Borrows.
+    state: Rc<RefCell<State>>,
 }
 
 /// The window's outer size for content `width` × `height` DIPs at `dpi`.
@@ -584,8 +588,13 @@ unsafe extern "system" fn window_procedure(
     }
     // SAFETY: reads back what WM_NCCREATE stored, or 0 before it.
     let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const RefCell<State>;
-    // SAFETY: when set, it points at the boxed state, which `Window`
-    // keeps alive until after the window is destroyed.
+    // SAFETY: when set, it is the `Rc::as_ptr` of the state, which `Window`
+    // keeps alive until after the window is destroyed. Moving the `Window`
+    // (and its `Rc`) moves no state and retags nothing; every access, here
+    // and in `Window`, is through a shared `&RefCell`, whose own borrow
+    // flag (`try_borrow*`) arbitrates the mutation, so no `&mut State`
+    // overlaps another reference. The window's thread is the only one that
+    // dispatches its messages, and `Rc` is not `Send`.
     let state = unsafe { state.as_ref() };
     // A screen reader asks for the window's elements; answered without
     // holding the state, as the answer can call the providers.
@@ -619,7 +628,7 @@ impl Window {
         initialise_com();
         let painter = Painter::new()?;
         let look = system::look(theme);
-        let state = Box::new(RefCell::new(State {
+        let state = Rc::new(RefCell::new(State {
             theme,
             painter,
             palette: Palette::new(look),
@@ -660,9 +669,11 @@ impl Window {
         };
         // SAFETY: `class` is valid; registering twice fails harmlessly.
         unsafe { RegisterClassW(&class) };
-        let state_pointer: *const RefCell<State> = &*state;
+        let state_pointer = Rc::as_ptr(&state);
         // SAFETY: the class is registered; the state outlives the window,
-        // as `Window` destroys the window before dropping it.
+        // as `Window` destroys the window before dropping its `Rc`. The
+        // pointer is read, never written through, and only ever turned into
+        // a shared reference (see `window_procedure`).
         let handle = unsafe {
             CreateWindowExW(
                 EX_STYLE,
@@ -824,6 +835,26 @@ mod tests {
 
     fn pressed(window: &Window) -> Option<usize> {
         window.state.borrow().pressed
+    }
+
+    #[test]
+    fn the_pointer_the_window_keeps_is_the_states_whatever_is_done_with_the_window() {
+        let (window, at) = window_with_a_button();
+        // `main` moves the window by value into a `Box<dyn Surface>`.
+        let moved = Box::new(window);
+        // SAFETY: reads the live window's user data.
+        let kept = unsafe { GetWindowLongPtrW(moved.handle, GWLP_USERDATA) };
+        assert_eq!(
+            kept,
+            Rc::as_ptr(&moved.state) as isize,
+            "(user data after the window moved): expected the state's address"
+        );
+        send(&moved, WM_LBUTTONDOWN, at);
+        assert_eq!(
+            pressed(&moved),
+            Some(0),
+            "(message after the move): expected it reach the state"
+        );
     }
 
     #[test]
