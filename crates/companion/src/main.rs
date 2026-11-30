@@ -32,7 +32,7 @@ mod watch;
 mod win32;
 mod window;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -107,14 +107,16 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
 
 /// Where Windows Installer logs the update of `instance`: the service's
 /// update directory.
+///
+/// The drive is the one the kernel says Windows runs from, like the app's
+/// data directory, not what `%ProgramData%` says: the companion runs with the
+/// user's environment, where that can be set to anything. The path only goes
+/// into a message, but the message should not send the user to a folder
+/// somebody else chose.
 fn install_log(instance: &Instance) -> String {
-    let program_data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-    Path::new(&program_data)
-        .join(instance.name())
-        .join("updates")
-        .join(INSTALL_LOG)
-        .display()
-        .to_string()
+    let program_data = syspilot_proto::win::program_data_directory()
+        .unwrap_or_else(|_| PathBuf::from(r"C:\ProgramData"));
+    program_data.join(instance.name()).join("updates").join(INSTALL_LOG).display().to_string()
 }
 
 /// Looks until the update is over, handing every phase to `publish`, and
@@ -250,6 +252,7 @@ mod tests {
     use super::*;
     use crate::probe::ScriptedProbe;
     use crate::watch::{Observation, Service, Step};
+    use std::path::Path;
 
     /// A window that remembers the failures it was asked to tell of and
     /// answers each with `choice`.
@@ -389,6 +392,12 @@ mod tests {
     fn the_log_is_in_the_instances_update_directory() {
         let log = install_log(&Instance::named("SysPilot-Test.ui").unwrap());
         assert!(log.ends_with(r"SysPilot-Test.ui\updates\install.log"), "{log}");
+        // On the drive the kernel names, as the app's data directory is.
+        let program_data = syspilot_proto::win::program_data_directory().unwrap();
+        assert!(
+            Path::new(&log).starts_with(&program_data),
+            "(install log): expected it under {program_data:?} | received: {log}"
+        );
     }
 
     #[test]
