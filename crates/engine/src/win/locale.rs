@@ -80,6 +80,10 @@ fn refusal_window(positive: u32, negative: u32) -> u32 {
     }
 }
 
+/// How long reading the Time service's events may take: a search of a
+/// large System log is not finished at once.
+const EVENT_READ_TIMEOUT_MS: u32 = 10_000;
+
 /// Whether the Windows Time service logged that it refused a correction
 /// (event [`CORRECTION_REFUSED_EVENT`]) within the last `limit` seconds of
 /// the clock as it is now. A refusal leaves the clock as it was, and any
@@ -111,8 +115,9 @@ fn refused_within(limit: u32) -> Result<bool, OsError> {
     let mut event: EVT_HANDLE = 0;
     let mut returned = 0u32;
     // SAFETY: `results` is an open query; `event` holds room for the one
-    // handle asked for; a timeout of 0 doesn't wait for new events.
-    if unsafe { EvtNext(results.0, 1, &mut event, 0, 0, &mut returned) } == 0 {
+    // handle asked for. A query's results may not be ready at once, and an
+    // expired timeout fails with ERROR_TIMEOUT, so the call waits for them.
+    if unsafe { EvtNext(results.0, 1, &mut event, EVENT_READ_TIMEOUT_MS, 0, &mut returned) } == 0 {
         // SAFETY: trivially safe; reads thread-local state.
         return match unsafe { GetLastError() } {
             ERROR_NO_MORE_ITEMS => Ok(false),
@@ -456,6 +461,9 @@ mod tests {
         assert!(answer.is_ok(), "(refusals): expected an answer | received: {answer:?}");
         // Nothing is logged with a time ahead of the clock in a window of 0.
         assert_eq!(refused_within(0), Ok(false), "(window of 0 s): expected no refusal");
+        // The widest window reads the whole System log, which takes longest.
+        let whole_log = refused_within(u32::MAX);
+        assert!(whole_log.is_ok(), "(whole log): expected an answer | received: {whole_log:?}");
     }
 
     #[test]
