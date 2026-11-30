@@ -886,4 +886,78 @@ pass the service's 750 ms. The last stop can use most of the two seconds, and
 more than the budget when many channels are pending (the first attempt alone
 is a bus wait per channel). A safety write still goes through the shared ISA
 mutex, so a program that holds it can delay it; whether to skip that mutex for
-safety writes is not decided here.
+safety writes is decided in 36.
+
+## 36. A fan's safety writes go around a bus mutex that another program won't release
+
+**Decision.** The ISA bus mutex (`Global\Access_ISABUS.HTP.Method`) is open to
+everyone, as the convention among monitoring tools needs, so any program can
+take it and keep it. Two kinds of write get past it, and nothing else does:
+handing a channel back to the BIOS (the restore, in every path that restores,
+the panic hook included) and writing full duty (the sensor fail-safe and the
+hold of decision 35). The fan bus counts its own attempts at the mutex. An
+attempt that gets it ends the run; one that finds it held extends it, if it
+comes no more than 2.1 seconds (a worker step and a bus wait) after the
+previous one, and starts a new run otherwise. A suspend and a resume end the
+run too, and a session's bus starts without one. When a safety write has just
+found the mutex held, and the run has lasted at least 3 seconds across at least
+3 attempts, the write is repeated without the mutex,
+holding the in-process bus lock. The channel's status then says that another
+program is holding the hardware bus and that SysPilot handed the fan back (or
+set it to full speed) without waiting for it. The note of a hand-back stays
+until some attempt on that bus gets the mutex again, whichever channel makes
+it (the bus counts them), and is then withdrawn: a channel with no curve is
+never attempted again, so nothing else would replace the text. Curve duties, taking control and
+every read keep refusing on contention, as before. An abandoned mutex (the
+owner died) is still acquired as before, so the run ends. The write without
+the mutex is the two writes of a restore, duty then mode, or the duty register
+alone for full duty; each is the driver's whole sequence (select the bank
+register, bank, index, value, select bank 0). Full duty without the mutex goes
+only to a channel known to be in manual mode: SysPilot's takeover write
+succeeded or failed for any reason but contention, or a read found manual
+mode. A takeover refused for contention wrote nothing, a restore that failed
+proves nothing, and a restore that went through hands the channel back (also
+when only clearing its record failed); none of those counts. The write doesn't
+read the mode first, so on a channel the BIOS runs it would land on the duty
+register the BIOS uses.
+
+**Why.** Without this, one program that takes the mutex and never lets go
+(a standard user can, and so can a hung monitoring tool) makes every duty
+write, every hold at full duty and every restore fail with contention for as
+long as it lives. A channel in manual mode then stays at the last duty of a
+curve nobody follows, with nothing able to raise it or hand it back, while the
+curve may be asking for more cooling. The ACL can't be closed without breaking
+the convention, and creating the mutex first can't be prevented. The
+threshold comes from the code's own constants. A tool that follows the
+convention holds the mutex for milliseconds per transaction, and an attempt
+waits 100 ms; the worker steps every two seconds (decision 35), so 3 seconds
+needs the steps to find it held at least three times in a row, which is 4
+seconds in practice, and it is longer than the whole retry window of a final
+stop (1.75 s), so a stop alone never goes around a mutex taken a moment
+before. The minimum of three attempts keeps two unlucky attempts far apart
+from counting as one long hold, and the gap limit does the same for any
+number of them: a bus that was not tried for longer than a step (the machine
+slept, or the worker stood still) says nothing about the mutex now, so
+attempts spread over minutes or hours can't add up to a hold. No new timer and no longer wait: the decision
+is made on the attempt that already waited its 100 ms, so the serve thread
+blocks no longer than before (decision 35's 750 ms).
+
+**Cost.** The other program may be in the middle of a transaction. Our
+sequence leaves the index register on the bank-select register (0x4E) and the
+bank at 0, so what can go wrong is that its next data write lands on the
+bank-select register instead of the register it meant, or that one of its
+reads returns the bank-select value: one wrong read or one bank select
+clobbered, once per write (a restore is two). This is from the Linux driver's
+register description; no real chip has seen it. That is the lesser harm
+against a fan left in manual mode with no way to raise or return it. A run
+that counts only this bus's attempts can't see the sensor reads of the same
+process getting the mutex in between, so two programs that each take it for
+over 100 ms at three of the worker's steps in a row could, with bad luck,
+trigger it. A program that holds the mutex on purpose for more than a few seconds
+(a long firmware update, say) gets the fan handed back under it; the status
+says so. A channel a crashed predecessor left in manual mode, with a stored
+record, is held at full duty without the mutex only if the recovery's read of
+its mode got through; if that read was refused too, the mode is unknown and the
+channel is left for the restore. Verified on the replay bus and with fakes only,
+like the rest of the fan code.
+

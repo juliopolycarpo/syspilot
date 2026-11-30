@@ -37,6 +37,15 @@
 //!    saved. Every
 //!    channel in the store is visited, with a curve in the plan or not
 //!    ([`ChannelPlan::restore_only`]).
+//! 6. **A bus another program won't release does not leave a fan without
+//!    control.** The cross-process ISA mutex is open to everyone, so a hung or
+//!    hostile program can keep it forever. Only the safety writes get past it,
+//!    and only once the channel's bus has seen it held for
+//!    [`super::nct677x::MUTEX_BYPASS_AFTER`] across several attempts: handing
+//!    a channel back to the BIOS and writing 100 % (the sensor fail-safe and
+//!    the hold of rule 2). They are written without the mutex and say so in
+//!    the channel's status. A curve's duty, a takeover and every read keep
+//!    refusing on contention (decision 36).
 //!
 //! The release profile builds with `panic = "abort"`, so `Drop` does not run
 //! on a panic there. The process has to install [`install_panic_release`];
@@ -96,6 +105,30 @@ pub trait FanChannel: Send {
 
     /// Writes `original` back, handing the channel to the BIOS again.
     fn restore(&mut self, original: &ControlSnapshot) -> Result<(), BusError>;
+
+    /// [`FanChannel::restore`] for a bus that another program has held for so
+    /// long that waiting is no use, written without that program's mutex.
+    ///
+    /// The implementation decides when that is, from its own failed attempts,
+    /// and otherwise refuses with [`BusError::Contended`] and writes nothing.
+    /// Only the controller calls it, and only straight after
+    /// [`FanChannel::restore`] failed with contention (decision 36).
+    fn restore_without_bus_mutex(&mut self, original: &ControlSnapshot) -> Result<(), BusError>;
+
+    /// [`FanChannel::set_duty`] of 100 % under the same terms as
+    /// [`FanChannel::restore_without_bus_mutex`]. Full duty is the one value
+    /// it can write: no other duty is a safety write.
+    fn full_duty_without_bus_mutex(&mut self) -> Result<(), BusError>;
+
+    /// Forgets how long the bus mutex has been seen held, so the next attempt
+    /// starts the count again. Called around a sleep: time that passed while
+    /// the machine slept says nothing about the mutex after it.
+    fn forget_bus_contention(&mut self);
+
+    /// How many attempts at the bus mutex have got it, since the bus was
+    /// opened and counting every channel on it. The controller compares two
+    /// readings to tell that another program let go of the mutex in between.
+    fn bus_mutex_acquisitions(&self) -> u64;
 
     /// A second handle on the same output, for the panic path
     /// ([`PanicRelease`]): it must restore without anything the controller
@@ -344,6 +377,13 @@ pub enum ChannelEvent {
         /// What.
         detail: String,
     },
+    /// A [`ChannelEvent::Problem`] that no longer holds: the bus mutex is
+    /// being obtained again. Whoever shows problems drops the one with this
+    /// text, and only that one.
+    ProblemCleared {
+        /// The text of the problem, as it was reported.
+        detail: String,
+    },
 }
 
 /// A [`ChannelEvent`] and the channel it happened to.
@@ -447,6 +487,55 @@ impl OriginalStore for SharedStore {
 }
 
 // ---------------------------------------------------------------------------
+// Safety writes past a bus another program won't release
+// ---------------------------------------------------------------------------
+
+/// What the status says when a restore went through without the bus mutex.
+/// Starts in lower case: it follows the channel id or a reason.
+const RESTORED_WITHOUT_BUS_NOTE: &str = "another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it";
+
+/// What the status says when full speed was written without the bus mutex.
+const FULL_DUTY_WITHOUT_BUS_NOTE: &str = "another program is holding the hardware bus, so SysPilot set the fan to full speed without waiting for it";
+
+/// The step of a release that writes the BIOS registers back, as the problem
+/// text names it.
+const RESTORE_STEP: &str = "restoring the BIOS registers";
+
+/// Hands `original` back. A restore that finds the bus held by another
+/// program is repeated without the mutex when the channel says the holder has
+/// kept it long enough (rule 6 and decision 36). `Ok(true)` when that
+/// happened. The error is the bypass's when one was attempted: contention
+/// again means it was not allowed yet.
+fn restore_even_if_bus_held(
+    io: &mut dyn FanChannel,
+    original: &ControlSnapshot,
+) -> Result<bool, BusError> {
+    match io.restore(original) {
+        Ok(()) => Ok(false),
+        Err(error) if error.is_contended() => io.restore_without_bus_mutex(original).map(|()| true),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes 100 % with the same fallback as [`restore_even_if_bus_held`], when
+/// `in_manual_mode` says the channel is known to be in manual mode: the
+/// write without the mutex does not read the mode first, and the duty
+/// register of a channel the BIOS has again must keep the value restored
+/// into it.
+fn full_duty_even_if_bus_held(
+    io: &mut dyn FanChannel,
+    in_manual_mode: bool,
+) -> Result<bool, BusError> {
+    match io.set_duty(MAX_DUTY) {
+        Ok(()) => Ok(false),
+        Err(error) if error.is_contended() && in_manual_mode => {
+            io.full_duty_without_bus_mutex().map(|()| true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // One managed channel
 // ---------------------------------------------------------------------------
 
@@ -462,6 +551,25 @@ struct ManagedChannel {
     good_readings: u32,
     /// Why the last release failed, while it is pending.
     release_error: Option<String>,
+    /// Whether the channel is known to be in manual mode: SysPilot took it
+    /// and the write succeeded, or a read found it so. Only then may full
+    /// duty be written without the bus mutex, because that write doesn't read
+    /// the mode first and would otherwise land on the duty register of a
+    /// channel the BIOS runs. A restore that failed, a contended attempt to
+    /// take the channel and a failed read prove nothing and leave it as it was.
+    known_manual: bool,
+    /// The problem a restore without the bus mutex reported, until the mutex is
+    /// obtained again. The channel is back with the BIOS and may have no curve,
+    /// so nothing else would ever replace the text.
+    bus_note: Option<BusNote>,
+}
+
+/// What [`ManagedChannel::bus_note`] remembers.
+struct BusNote {
+    /// The problem text as it was reported.
+    detail: String,
+    /// [`FanChannel::bus_mutex_acquisitions`] when it was reported.
+    acquisitions: u64,
 }
 
 impl ManagedChannel {
@@ -502,24 +610,40 @@ impl ManagedChannel {
             if self.phase != Phase::Blocked {
                 self.phase = Phase::Bios;
             }
+            self.known_manual = false;
             self.forget_progress();
             return;
         };
-        let restored = self
-            .io
-            .restore(&original)
-            .map_err(|error| ("restoring the BIOS registers", error.to_string()))
-            .and_then(|()| {
+        let restore = restore_even_if_bus_held(self.io.as_mut(), &original);
+        if restore.is_ok() {
+            // The registers are back with the BIOS, whatever happens to the
+            // record next.
+            self.known_manual = false;
+        }
+        let restored = restore.map_err(|error| (RESTORE_STEP, error.to_string())).and_then(
+            |without_bus_mutex| {
                 store
                     .clear(&self.plan.id)
+                    .map(|()| without_bus_mutex)
                     .map_err(|error| ("clearing the stored original", error.to_string()))
-            });
+            },
+        );
         match restored {
-            Ok(()) => {
+            Ok(without_bus_mutex) => {
                 self.original.set(None);
                 self.release_error = None;
                 self.phase = Phase::Bios;
                 self.say(out, ChannelEvent::Released { reason });
+                self.bus_note = None;
+                if without_bus_mutex {
+                    // After `Released`, which clears a channel's problem.
+                    let detail = format!("{}: {RESTORED_WITHOUT_BUS_NOTE}", self.plan.id);
+                    self.bus_note = Some(BusNote {
+                        detail: detail.clone(),
+                        acquisitions: self.io.bus_mutex_acquisitions(),
+                    });
+                    self.say(out, ChannelEvent::Problem { detail });
+                }
             }
             Err((what, error)) => {
                 self.phase = Phase::ReleasePending;
@@ -533,10 +657,15 @@ impl ManagedChannel {
     /// Sends the fan to 100 %. When even that write fails the BIOS gets the
     /// channel back, which is the next best thing.
     fn fail_safe(&mut self, store: &mut dyn OriginalStore, reason: String, out: &mut Vec<Event>) {
-        match self.io.set_duty(MAX_DUTY) {
-            Ok(()) => {
+        match full_duty_even_if_bus_held(self.io.as_mut(), self.known_manual) {
+            Ok(without_bus_mutex) => {
                 self.phase = Phase::FailSafe;
                 self.good_readings = 0;
+                let reason = if without_bus_mutex {
+                    format!("{reason}; {FULL_DUTY_WITHOUT_BUS_NOTE}")
+                } else {
+                    reason
+                };
                 self.say(out, ChannelEvent::FailSafe { reason });
             }
             Err(error) => {
@@ -553,12 +682,19 @@ impl ManagedChannel {
     /// it, or the bus is still held) says nothing more: the release's own
     /// problem is already reported.
     fn hold_at_full_duty(&mut self, out: &mut Vec<Event>) {
-        if self.io.set_duty(MAX_DUTY).is_ok() {
+        // A restore that went through and failed to clear its record has
+        // handed the channel back, which clears `known_manual`.
+        if let Ok(without_bus_mutex) =
+            full_duty_even_if_bus_held(self.io.as_mut(), self.known_manual)
+        {
             let cause = self.release_error.as_deref().unwrap_or("unknown");
-            let reason = format!(
+            let mut reason = format!(
                 "{}: held at 100 % until the BIOS registers are written back: {cause}",
                 self.plan.id
             );
+            if without_bus_mutex {
+                reason = format!("{reason}; {FULL_DUTY_WITHOUT_BUS_NOTE}");
+            }
             self.say(out, ChannelEvent::FailSafe { reason });
         }
     }
@@ -583,6 +719,7 @@ impl ManagedChannel {
                 // release would "restore" it. Same rule as `recover`.
                 match self.io.read_state() {
                     Ok(state) if state.manual => {
+                        self.known_manual = true;
                         self.raise_to_minimum(state, out);
                         return self.block(state, out);
                     }
@@ -612,9 +749,18 @@ impl ManagedChannel {
         match self.io.take_manual(duty) {
             Ok(()) => {
                 self.phase = Phase::Manual;
+                self.known_manual = true;
+                // Taking control clears the problem on its own.
+                self.bus_note = None;
                 self.say(out, ChannelEvent::TookControl { duty });
             }
             Err(error) => {
+                // A refusal for contention wrote nothing, so the channel is as
+                // it was. Any other failure may have got as far as the mode
+                // write, so the channel is held as manual from here on.
+                if !error.is_contended() {
+                    self.known_manual = true;
+                }
                 self.problem(out, "taking manual control", error);
                 self.release(store, ReleaseReason::WriteFailed, out);
             }
@@ -642,6 +788,22 @@ impl ManagedChannel {
         }
     }
 
+    /// Drops the note of a restore without the bus mutex once an attempt on the
+    /// bus, this channel's or another's, has got the mutex: the other program
+    /// has let go, so the note is out of date. Reads a counter and does no bus
+    /// I/O.
+    fn clear_bus_note_if_mutex_is_back(&mut self, out: &mut Vec<Event>) {
+        let Some(note) = &self.bus_note else {
+            return;
+        };
+        if self.io.bus_mutex_acquisitions() <= note.acquisitions {
+            return;
+        }
+        if let Some(BusNote { detail, .. }) = self.bus_note.take() {
+            self.say(out, ChannelEvent::ProblemCleared { detail });
+        }
+    }
+
     fn tick(
         &mut self,
         store: &mut dyn OriginalStore,
@@ -650,6 +812,7 @@ impl ManagedChannel {
         elapsed_seconds: f64,
         out: &mut Vec<Event>,
     ) {
+        self.clear_bus_note_if_mutex_is_back(out);
         match self.phase {
             Phase::Blocked => return,
             Phase::ReleasePending => {
@@ -721,6 +884,7 @@ impl ManagedChannel {
         // Whatever the original, a channel in manual mode never stays below
         // its minimum duty.
         if let Some(state) = state.filter(|state| state.manual) {
+            self.known_manual = true;
             self.raise_to_minimum(state, out);
         }
         match (stored, state) {
@@ -738,7 +902,11 @@ impl ManagedChannel {
         let minimum = self.plan.minimum_duty();
         if state.duty_percent < minimum {
             match self.io.set_duty(minimum) {
-                Ok(()) => self.say(out, ChannelEvent::RaisedToMinimum { duty: minimum }),
+                Ok(()) => {
+                    // A duty write succeeds only in manual mode.
+                    self.known_manual = true;
+                    self.say(out, ChannelEvent::RaisedToMinimum { duty: minimum });
+                }
                 Err(error) => self.problem(out, "raising to the minimum duty", error),
             }
         }
@@ -859,6 +1027,8 @@ impl FanController {
                     faults: 0,
                     good_readings: 0,
                     release_error: None,
+                    known_manual: false,
+                    bus_note: None,
                 }
             })
             .collect();
@@ -1034,7 +1204,13 @@ impl FanController {
         if self.mode == Mode::Running {
             self.mode = Mode::Suspended;
         }
-        self.release_all(ReleaseReason::Suspend)
+        let events = self.release_all(ReleaseReason::Suspend);
+        // After the release, which may itself go around a held mutex: the
+        // time until the resume says nothing about the mutex after it.
+        for channel in &mut self.channels {
+            channel.io.forget_bus_contention();
+        }
+        events
     }
 
     /// Ends a suspend. Control is retaken tick by tick, only once the
@@ -1045,6 +1221,7 @@ impl FanController {
             self.mode = Mode::Running;
             for channel in &mut self.channels {
                 channel.forget_progress();
+                channel.io.forget_bus_contention();
             }
         }
     }
@@ -1120,7 +1297,7 @@ impl PanicRelease {
             // Nothing saved means nothing taken, or already handed back.
             let Some(original) = channel.original.get() else { continue };
             let restored = locked_before(&channel.io, deadline)
-                .is_some_and(|mut io| io.restore(&original).is_ok());
+                .is_some_and(|mut io| restore_even_if_bus_held(io.as_mut(), &original).is_ok());
             if restored {
                 channel.original.set(None);
                 // Best effort: a record left behind restores the same
@@ -1200,6 +1377,7 @@ mod tests {
     use std::mem::ManuallyDrop;
 
     use super::*;
+    use crate::bus::BusKind;
     use crate::chips::nct67xx::Chip;
     use crate::fan::board::BoardCatalog;
     use crate::fan::curve::CurvePoint;
@@ -1232,17 +1410,42 @@ mod tests {
         TakeManual,
         SetDuty,
         Restore,
+        RestoreWithoutBusMutex,
+        FullDutyWithoutBusMutex,
+    }
+
+    impl FanOperation {
+        /// The two writes that may go without the bus mutex.
+        fn is_without_bus_mutex(self) -> bool {
+            matches!(self, Self::RestoreWithoutBusMutex | Self::FullDutyWithoutBusMutex)
+        }
     }
 
     /// The mode and duty registers of one fake output.
     struct FakeRegisters {
         mode: u8,
         duty: u8,
+        /// Another program holds the bus mutex: every operation reports
+        /// contention, except a write without the mutex while
+        /// `bypass_allowed`, which stands for the real bus having seen the
+        /// mutex held long enough (that rule is tested on the real bus, in
+        /// `nct677x.rs`).
+        bus_held: bool,
+        bypass_allowed: bool,
+        /// Operations that report contention while the rest of the bus works,
+        /// as a program that holds the mutex only now and then.
+        contended: BTreeSet<FanOperation>,
         failing: BTreeSet<FanOperation>,
         /// Operations that fail this many more times, then work.
         failures_left: BTreeMap<FanOperation, u32>,
         /// The duty (percent) after every change while in manual mode.
         manual_duties: Vec<f64>,
+        /// How often the controller asked the channel to forget how long the
+        /// bus mutex has been held.
+        contention_forgotten: u32,
+        /// Operations that got the bus mutex, which is the count the real
+        /// bus keeps for all its channels.
+        acquisitions: u64,
     }
 
     const MODE_REGISTER: u16 = 0x102;
@@ -1271,9 +1474,14 @@ mod tests {
                 registers: Arc::new(Mutex::new(FakeRegisters {
                     mode: BIOS_MODE,
                     duty: BIOS_DUTY,
+                    bus_held: false,
+                    bypass_allowed: false,
+                    contended: BTreeSet::new(),
                     failing: BTreeSet::new(),
                     failures_left: BTreeMap::new(),
                     manual_duties: Vec::new(),
+                    contention_forgotten: 0,
+                    acquisitions: 0,
                 })),
                 log: log.clone(),
                 bus_wait: Arc::default(),
@@ -1323,9 +1531,57 @@ mod tests {
             self.registers.lock().unwrap().failures_left.insert(operation, times);
         }
 
+        /// Another program holds the bus mutex from now on. `bypass_allowed`
+        /// says whether it has held it long enough for the two writes
+        /// without the mutex.
+        fn hold_the_bus(&self, bypass_allowed: bool) {
+            let mut registers = locked(&self.registers);
+            registers.bus_held = true;
+            registers.bypass_allowed = bypass_allowed;
+        }
+
+        fn release_the_bus(&self) {
+            locked(&self.registers).bus_held = false;
+        }
+
+        /// `operation` reports contention from now on; the others work.
+        fn make_contended(&self, operation: FanOperation) {
+            locked(&self.registers).contended.insert(operation);
+        }
+
+        /// The bus has seen the mutex held long enough for the two writes
+        /// without it.
+        fn allow_the_bypass(&self) {
+            locked(&self.registers).bypass_allowed = true;
+        }
+
+        /// Another channel on the same bus gets the mutex, as the real bus
+        /// shares it between channels.
+        fn another_channel_gets_the_mutex(&self) {
+            locked(&self.registers).acquisitions += 1;
+        }
+
+        fn contention_forgotten(&self) -> u32 {
+            locked(&self.registers).contention_forgotten
+        }
+
         fn check(&self, operation: FanOperation) -> Result<(), BusError> {
+            let contended = {
+                let registers = locked(&self.registers);
+                (registers.bus_held || registers.contended.contains(&operation))
+                    && !(operation.is_without_bus_mutex() && registers.bypass_allowed)
+            };
+            if contended {
+                if let Some((clock, wait)) = locked(&self.bus_wait).as_ref() {
+                    clock.spend(*wait);
+                }
+                return Err(BusError::Contended(BusKind::Isa));
+            }
             let fails = {
                 let mut registers = locked(&self.registers);
+                if !operation.is_without_bus_mutex() {
+                    registers.acquisitions += 1;
+                }
                 let counted = registers.failures_left.get_mut(&operation).is_some_and(|left| {
                     let failing = *left > 0;
                     *left = left.saturating_sub(1);
@@ -1410,6 +1666,41 @@ mod tests {
                 }
             }
             Ok(())
+        }
+
+        fn restore_without_bus_mutex(
+            &mut self,
+            original: &ControlSnapshot,
+        ) -> Result<(), BusError> {
+            self.log.push(format!("{}: restore_without_bus_mutex", self.id));
+            self.check(FanOperation::RestoreWithoutBusMutex)?;
+            let mut registers = locked(&self.registers);
+            for &(address, value) in &original.registers {
+                match address {
+                    MODE_REGISTER => registers.mode = value,
+                    DUTY_REGISTER => registers.duty = value,
+                    other => {
+                        panic!("(fake channel): expected a known register | received: {other:#x}")
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn full_duty_without_bus_mutex(&mut self) -> Result<(), BusError> {
+            self.log.push(format!("{}: full_duty_without_bus_mutex", self.id));
+            self.check(FanOperation::FullDutyWithoutBusMutex)?;
+            // As the real write: no look at the mode first.
+            self.write_duty(100.0);
+            Ok(())
+        }
+
+        fn forget_bus_contention(&mut self) {
+            locked(&self.registers).contention_forgotten += 1;
+        }
+
+        fn bus_mutex_acquisitions(&self) -> u64 {
+            locked(&self.registers).acquisitions
         }
 
         fn duplicate(&self) -> Box<dyn FanChannel> {
@@ -2599,6 +2890,81 @@ may-stop = true
         assert_eq!(store.record("pwm1"), None);
     }
 
+    const HANDED_BACK_WITHOUT_WAITING: &str = "pwm2: another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it";
+
+    #[test]
+    fn the_note_of_a_restore_without_the_mutex_clears_when_the_bus_gets_the_mutex_again() {
+        // A channel with no curve is never attempted again, so no event of its
+        // own would replace the note: the bus getting the mutex for any
+        // channel does.
+        let (store, channels, log) = crashed_while_controlling();
+        channels[1].hold_the_bus(true);
+        let mut restarted = restore_only_controller(&store, &channels[1], 2);
+        let events = restarted.recover();
+        assert_eq!(
+            status_texts(&events, "pwm2").last().map(String::as_str),
+            Some(HANDED_BACK_WITHOUT_WAITING)
+        );
+        assert_eq!(restarted.phase("pwm2"), Some(Phase::Bios), "setup");
+
+        log.clear();
+        for _ in 0..3 {
+            let events = restarted.tick(&good(), 1.0);
+            assert!(events.is_empty(), "(no attempt got the mutex): expected no news | {events:?}");
+        }
+        channels[1].release_the_bus();
+        let events = restarted.tick(&good(), 1.0);
+        assert!(
+            events.is_empty(),
+            "(released but not yet attempted): expected no news | {events:?}"
+        );
+
+        channels[1].another_channel_gets_the_mutex();
+        let events = restarted.tick(&good(), 1.0);
+        assert_eq!(
+            events,
+            [event(
+                "pwm2",
+                ChannelEvent::ProblemCleared { detail: HANDED_BACK_WITHOUT_WAITING.to_owned() }
+            )],
+            "(an attempt got the mutex): expected the note withdrawn"
+        );
+        assert!(restarted.tick(&good(), 1.0).is_empty(), "(a later tick): expected it said once");
+        assert!(
+            log.entries().is_empty(),
+            "(restore-only channel): expected no I/O | {:?}",
+            log.entries()
+        );
+    }
+
+    #[test]
+    fn a_restore_through_the_mutex_leaves_no_note_to_clear() {
+        let (store, channels, _log) = crashed_while_controlling();
+        let mut restarted = restore_only_controller(&store, &channels[1], 2);
+        restarted.recover();
+        channels[1].another_channel_gets_the_mutex();
+        let events = restarted.tick(&good(), 1.0);
+        assert!(events.is_empty(), "(a restore through the mutex): expected no news | {events:?}");
+    }
+
+    #[test]
+    fn taking_control_drops_the_note_without_a_second_clearing() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        rig.controller.suspend();
+        rig.channels[0].release_the_bus();
+        rig.controller.resume();
+        // The resume needs three good readings before control, and the one
+        // that takes it is itself an attempt at the mutex, after the check.
+        let events = tick(&mut rig, &good(), 3);
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Manual), "setup");
+        assert!(
+            events.iter().all(|event| !matches!(event.event, ChannelEvent::ProblemCleared { .. })),
+            "(note when control is retaken): expected the takeover to clear it, not a withdrawal | {events:?}"
+        );
+    }
+
     // -- Failures while taking control -----------------------------------
 
     #[test]
@@ -2757,6 +3123,352 @@ may-stop = true
             StoreError("disk full".into()).to_string(),
             "(original store): expected the record to be read or written | received: disk full"
         );
+    }
+
+    // -- Rule 6: a bus another program won't release ----------------------
+
+    /// The channel's problem text of the events, or the reason of a
+    /// fail-safe event, which the status shows the same way.
+    fn status_texts(events: &[Event], channel: &str) -> Vec<String> {
+        events
+            .iter()
+            .filter(|event| event.channel == channel)
+            .filter_map(|event| match &event.event {
+                ChannelEvent::Problem { detail } => Some(detail.clone()),
+                ChannelEvent::FailSafe { reason } => Some(reason.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn log_has(rig: &Rig, entry: &str) -> bool {
+        rig.log.entries().iter().any(|logged| logged == entry)
+    }
+
+    #[test]
+    fn a_restore_past_a_bus_held_for_long_goes_without_the_mutex_and_says_so() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        let events = rig.controller.stop();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios), "{events:?}");
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert_eq!(rig.store.record("pwm1"), None, "the record is cleared once it is back");
+        let attempts: Vec<String> = rig
+            .log
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.starts_with("pwm1: restore"))
+            .collect();
+        assert_eq!(
+            attempts,
+            ["pwm1: restore", "pwm1: restore_without_bus_mutex"],
+            "(restore): expected the mutex tried first, then the write without it"
+        );
+        let texts = status_texts(&events, "pwm1");
+        assert_eq!(
+            texts,
+            [
+                "pwm1: another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it"
+            ],
+            "(status text): expected one sentence naming the other program and the hand-back"
+        );
+        // The problem comes after `Released`, which clears a channel's problem.
+        let released = events
+            .iter()
+            .position(|e| e.channel == "pwm1" && matches!(e.event, ChannelEvent::Released { .. }));
+        let problem = events
+            .iter()
+            .position(|e| e.channel == "pwm1" && matches!(e.event, ChannelEvent::Problem { .. }));
+        assert!(released < problem, "(event order): expected Released before Problem | {events:?}");
+    }
+
+    #[test]
+    fn a_restore_before_the_bus_has_been_held_long_enough_stays_pending() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(false);
+        let events = rig.controller.stop();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+        assert!(rig.channels[0].is_manual(), "nothing was written to the channel");
+        assert!(rig.store.record("pwm1").is_some(), "the record is kept");
+        assert!(
+            status_texts(&events, "pwm1").iter().all(|text| !text.contains("without waiting")),
+            "(status text): expected no claim of a write without the mutex | {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_restore_that_fails_for_another_reason_is_not_repeated_without_the_mutex() {
+        let mut rig = controlled();
+        rig.channels[0].make_fail(FanOperation::Restore);
+        rig.controller.stop();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+        assert!(
+            !log_has(&rig, "pwm1: restore_without_bus_mutex"),
+            "(restore): expected the mutex to be bypassed for contention only | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn a_restore_that_fails_even_without_the_mutex_still_holds_full_duty_without_it() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        rig.channels[0].make_fail(FanOperation::RestoreWithoutBusMutex);
+        let events = rig.controller.stop();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+        assert!(rig.store.record("pwm1").is_some(), "the record is kept");
+        assert!(rig.channels[0].is_manual());
+        assert_eq!(rig.channels[0].registers().1, 255, "held at full duty");
+        let texts = status_texts(&events, "pwm1");
+        assert!(
+            texts.iter().any(|text| text.contains("held at 100 %")
+                && text.ends_with(
+                    "another program is holding the hardware bus, so SysPilot set the fan to full speed without waiting for it"
+                )),
+            "(status text): expected the full-speed hold to say it went without the mutex | {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_sensor_fail_safe_writes_full_duty_without_the_mutex_when_the_bus_is_held_for_long() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        let events = rig.controller.tick(&readings(None, Some(50.0)), 1.0);
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::FailSafe));
+        assert_eq!(rig.channels[0].registers().1, 255);
+        let texts = status_texts(&events, "pwm1");
+        assert!(
+            texts.iter().any(|text| text
+                .ends_with("so SysPilot set the fan to full speed without waiting for it")),
+            "(status text): expected the fail-safe to say it went without the mutex | {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_sensor_fail_safe_before_the_bus_has_been_held_long_enough_is_not_written_around_it() {
+        let mut rig = controlled();
+        let curve_duty = rig.channels[0].registers().1;
+        rig.channels[0].hold_the_bus(false);
+        rig.controller.tick(&readings(None, Some(50.0)), 1.0);
+
+        assert_eq!(rig.channels[0].registers().1, curve_duty, "nothing reached the chip");
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+    }
+
+    #[test]
+    fn a_suspend_and_a_resume_each_make_every_channel_forget_the_bus_contention() {
+        let mut rig = controlled();
+        assert!(
+            rig.channels.iter().all(|channel| channel.contention_forgotten() == 0),
+            "setup: nothing forgotten yet"
+        );
+        rig.controller.suspend();
+        assert!(
+            rig.channels.iter().all(|channel| channel.contention_forgotten() == 1),
+            "(suspend): expected each channel to forget the contention once"
+        );
+        rig.controller.resume();
+        assert!(
+            rig.channels.iter().all(|channel| channel.contention_forgotten() == 2),
+            "(resume): expected each channel to forget the contention again"
+        );
+    }
+
+    #[test]
+    fn a_suspend_forgets_the_contention_after_its_own_release_has_used_it() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        rig.controller.suspend();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios));
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert_eq!(
+            rig.channels[0].contention_forgotten(),
+            1,
+            "(suspend): expected the release to run before the contention is forgotten"
+        );
+    }
+
+    #[test]
+    fn a_curve_write_is_refused_on_a_held_bus_even_when_the_bypass_is_allowed() {
+        let mut rig = controlled();
+        let duties_before = rig.channels[0].manual_duties();
+        rig.log.clear();
+        rig.channels[0].hold_the_bus(true);
+        let events = rig.controller.tick(&readings(Some(70.0), Some(50.0)), 1.0);
+
+        assert_eq!(
+            rig.channels[0].manual_duties(),
+            duties_before,
+            "(curve write): expected no duty written around the mutex"
+        );
+        assert!(
+            problems(&events).iter().any(|text| text.starts_with("pwm1: setting the duty")),
+            "(curve write): expected the refused write reported | {events:?}"
+        );
+        assert!(
+            !log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
+            "(curve write): expected the only bypass to be the hand-back | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn taking_control_and_reading_stay_refused_on_a_held_bus_even_when_the_bypass_is_allowed() {
+        let mut rig = rig();
+        rig.channels[0].hold_the_bus(true);
+        let events = tick(&mut rig, &good(), 3);
+
+        assert!(rig.channels[0].registers() == (BIOS_MODE, BIOS_DUTY), "nothing was written");
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios));
+        assert!(
+            problems(&events)
+                .iter()
+                .any(|text| text.starts_with("pwm1: reading the channel state")),
+            "(takeover): expected the refused read reported | {events:?}"
+        );
+        assert!(
+            !rig.log.entries().iter().any(|entry| entry.contains("without_bus_mutex")),
+            "(takeover): expected no write around the mutex | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn a_full_duty_hold_is_not_written_around_the_mutex_for_a_channel_the_bios_has_again() {
+        // The restore got through, only clearing the record failed: the
+        // channel is back with the BIOS, and the duty register holds the
+        // value restored into it, which a write without a look at the mode
+        // would overwrite.
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        rig.store.make_fail(StoreOperation::Clear);
+        rig.controller.stop();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert!(
+            !log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
+            "(full duty hold): expected no write around the mutex | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    /// What a restore would write back for a BIOS channel.
+    fn bios_original() -> ControlSnapshot {
+        ControlSnapshot { registers: vec![(DUTY_REGISTER, BIOS_DUTY), (MODE_REGISTER, BIOS_MODE)] }
+    }
+
+    /// A channel that nothing can be written to except around the mutex, and
+    /// not even that for the restore: the full-duty hold is the only write
+    /// the controller can still try.
+    fn leave_only_the_full_duty_write_to_try(channel: &FakeFanChannel) {
+        channel.make_contended(FanOperation::Restore);
+        channel.make_contended(FanOperation::SetDuty);
+        channel.make_fail(FanOperation::RestoreWithoutBusMutex);
+        channel.allow_the_bypass();
+    }
+
+    #[test]
+    fn a_takeover_refused_for_contention_never_leads_to_a_full_duty_write_around_the_mutex() {
+        // The takeover's write found the mutex held, so nothing was written and
+        // the BIOS still has the channel; the restore then failed too. A write
+        // of full duty that doesn't read the mode would land on the duty
+        // register the BIOS runs.
+        let mut rig = rig();
+        rig.channels[0].make_contended(FanOperation::TakeManual);
+        leave_only_the_full_duty_write_to_try(&rig.channels[0]);
+        tick(&mut rig, &good(), 3);
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        rig.controller.stop();
+
+        assert_eq!(
+            rig.channels[0].registers(),
+            (BIOS_MODE, BIOS_DUTY),
+            "(channel the BIOS runs): expected nothing written"
+        );
+        assert!(
+            !log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
+            "(full duty hold): expected no write around the mutex | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn a_stored_record_the_restore_refuses_on_a_channel_the_bios_runs_gets_no_full_duty_write_around_the_mutex()
+     {
+        // A restore that fails before writing anything (a record that holds
+        // another channel's registers, say) says nothing about the mode.
+        let mut rig = rig();
+        rig.store.clone().save("pwm1", &bios_original()).unwrap();
+        rig.channels[0].make_fail(FanOperation::Restore);
+        leave_only_the_full_duty_write_to_try(&rig.channels[0]);
+        rig.controller.recover();
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        rig.controller.stop();
+
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert!(
+            !log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
+            "(full duty hold): expected no write around the mutex | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn a_channel_found_in_manual_mode_by_recovery_is_held_at_full_duty_around_the_mutex() {
+        let mut rig = rig();
+        rig.store.clone().save("pwm1", &bios_original()).unwrap();
+        rig.channels[0].leave_manual_at(30.0);
+        leave_only_the_full_duty_write_to_try(&rig.channels[0]);
+        rig.controller.recover();
+        rig.controller.stop();
+
+        assert!(rig.channels[0].is_manual());
+        assert_eq!(rig.channels[0].registers().1, 255, "held at full duty");
+        assert!(log_has(&rig, "pwm1: full_duty_without_bus_mutex"));
+    }
+
+    #[test]
+    fn a_takeover_that_fails_for_another_reason_may_have_reached_the_mode_and_is_held_as_manual() {
+        let mut rig = rig();
+        rig.channels[0].make_fail(FanOperation::TakeManual);
+        leave_only_the_full_duty_write_to_try(&rig.channels[0]);
+        tick(&mut rig, &good(), 3);
+        rig.controller.stop();
+
+        assert!(
+            log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
+            "(takeover failed mid-way): expected the channel held at full duty | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn the_panic_path_also_restores_past_a_bus_held_for_long() {
+        let rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        let release = rig.controller.panic_release();
+
+        assert!(release.release(), "(panic path): expected every channel restored");
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert_eq!(rig.store.record("pwm1"), None);
+    }
+
+    #[test]
+    fn a_bus_that_is_free_again_restores_normally() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        rig.channels[0].release_the_bus();
+        rig.controller.stop();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios));
+        assert!(!log_has(&rig, "pwm1: restore_without_bus_mutex"));
     }
 
     // -- Panic path ------------------------------------------------------

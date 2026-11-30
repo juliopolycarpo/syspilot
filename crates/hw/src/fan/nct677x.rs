@@ -32,8 +32,10 @@ use crate::bus::{
 use crate::chips::Detected;
 use crate::chips::detect::ConfigMode;
 use crate::chips::nct67xx::Chip;
+use crate::cpu::{Clock, SystemClock};
 
 use super::board::{BoardChannel, ControlGrant, FAN_CONTROL_CHIPS};
+use super::curve::MAX_DUTY;
 use super::failsafe::{ChannelState, ControlSnapshot, FanChannel};
 
 /// Index of the bank-select register of the hardware monitor.
@@ -59,12 +61,59 @@ pub fn duty_to_raw(percent: f64) -> Result<u8, BusError> {
     Ok((percent * COUNTS_PER_PERCENT).round().clamp(0.0, 255.0) as u8)
 }
 
+/// How long the ISA mutex must have been unobtainable, as seen by this bus's
+/// own attempts, before a safety write may go without it (decision 36).
+///
+/// A tool that follows the convention holds the mutex for milliseconds per
+/// transaction, and an attempt waits 100 ms, so a run of failed attempts this
+/// long is a holder that is stuck or has no intention of letting go. It is
+/// longer than one two-second step of the worker plus a bus wait, so the
+/// steps must find the mutex held on at least three of them, and longer than
+/// the last stop's whole retry window (1.75 s), so a stop on its own never
+/// goes around a mutex a program took a moment before.
+pub const MUTEX_BYPASS_AFTER: Duration = Duration::from_secs(3);
+
+/// The fewest failed attempts, each one a full bus wait, that
+/// [`MUTEX_BYPASS_AFTER`] must span. Two attempts far apart could each have
+/// met a different short hold; three in a row on a bus the worker also reads
+/// every step is not that.
+pub const MUTEX_BYPASS_MIN_ATTEMPTS: u32 = 3;
+
+/// The worker's own step: it looks at the fans this often when the service
+/// doesn't ask (`docs/research/fan-control.md`), so a bus that is attempted at
+/// all is attempted about this often.
+const WORKER_STEP: Duration = Duration::from_secs(2);
+
+/// The longest gap between two failed attempts that still makes them one run:
+/// a worker step and the bus wait of the attempt (decision 36). A longer gap
+/// means the bus wasn't touched for a while, as across a sleep, and what was
+/// seen before says nothing about the mutex now.
+pub const MUTEX_RUN_MAX_GAP: Duration = WORKER_STEP.saturating_add(crate::bus::locks::DEFAULT_WAIT);
+
+/// A run of attempts at the ISA mutex that all found another program holding
+/// it, no two more than [`MUTEX_RUN_MAX_GAP`] apart. Any attempt that gets the
+/// mutex ends the run, and so does a longer gap, a suspend and a resume.
+#[derive(Debug, Clone, Copy)]
+struct Contention {
+    /// When the first attempt of the run failed.
+    since: Instant,
+    /// When the latest one did.
+    last: Instant,
+    /// Attempts of the run so far.
+    attempts: u32,
+}
+
 /// The Super I/O handle and bus lock of one NCT677x, shared by its channels.
 pub struct Nct677xFanBus {
     io: Box<dyn SuperIo>,
     locks: Arc<dyn BusLocks>,
     base: u16,
     chip: Chip,
+    /// Time source of the contention run, so a test needs no sleep.
+    clock: Box<dyn Clock>,
+    contention: Option<Contention>,
+    /// Attempts at the ISA mutex that got it, whichever channel made them.
+    acquisitions: u64,
 }
 
 /// What the bus is doing for one operation: holds the ISA mutex, so the
@@ -138,15 +187,87 @@ impl Nct677xFanBus {
             ranges?;
             left?;
         }
-        Ok(Arc::new(Mutex::new(Self { io, locks, base: *base, chip: *chip })))
+        Ok(Arc::new(Mutex::new(Self {
+            io,
+            locks,
+            base: *base,
+            chip: *chip,
+            clock: Box::new(SystemClock),
+            contention: None,
+            acquisitions: 0,
+        })))
     }
 
-    /// Runs `operation` while holding the ISA mutex.
+    /// Runs `operation` while holding the ISA mutex. Every attempt feeds the
+    /// contention run: one that gets the mutex ends it, one that finds it
+    /// held extends it.
     fn transact<R>(
         &mut self,
         operation: impl FnOnce(&mut Transaction<'_>, Chip) -> Result<R, BusError>,
     ) -> Result<R, BusError> {
-        let _bus = self.locks.acquire(BusKind::Isa)?;
+        // A handle of its own, so the guard does not borrow `self`, which the
+        // contention run below updates.
+        let locks = Arc::clone(&self.locks);
+        let _bus = match locks.acquire(BusKind::Isa) {
+            Ok(guard) => {
+                self.contention = None;
+                self.acquisitions = self.acquisitions.saturating_add(1);
+                guard
+            }
+            Err(error) => {
+                if error.is_contended() {
+                    self.note_contended();
+                }
+                return Err(error);
+            }
+        };
+        let mut transaction = Transaction { io: self.io.as_mut(), base: self.base };
+        operation(&mut transaction, self.chip)
+    }
+
+    fn note_contended(&mut self) {
+        let now = self.clock.now();
+        match &mut self.contention {
+            Some(run) if now.saturating_duration_since(run.last) <= MUTEX_RUN_MAX_GAP => {
+                run.last = now;
+                run.attempts = run.attempts.saturating_add(1);
+            }
+            // No run, or the previous one is too old to say anything.
+            _ => self.contention = Some(Contention { since: now, last: now, attempts: 1 }),
+        }
+    }
+
+    /// Forgets what the bus has seen of the mutex, around a suspend, so the
+    /// next attempt begins a run of its own. A session's bus starts with no
+    /// run, since [`Self::open`] makes a new one for every session.
+    fn end_contention_run(&mut self) {
+        self.contention = None;
+    }
+
+    /// Whether the ISA mutex has been held by another program for long
+    /// enough that a safety write may go without it: a run that is still
+    /// going, of enough attempts, over enough time.
+    fn mutex_bypass_allowed(&self) -> bool {
+        let now = self.clock.now();
+        self.contention.is_some_and(|run| {
+            run.attempts >= MUTEX_BYPASS_MIN_ATTEMPTS
+                && now.saturating_duration_since(run.last) <= MUTEX_RUN_MAX_GAP
+                && now.saturating_duration_since(run.since) >= MUTEX_BYPASS_AFTER
+        })
+    }
+
+    /// Runs `operation` without the ISA mutex, for a safety write only.
+    /// Refuses with [`BusError::Contended`], writing nothing, unless
+    /// [`Self::mutex_bypass_allowed`]. The caller holds this bus's in-process
+    /// lock, so no other thread of this process is on the chip meanwhile; the
+    /// holder of the mutex may be, which is the point.
+    fn transact_without_mutex<R>(
+        &mut self,
+        operation: impl FnOnce(&mut Transaction<'_>, Chip) -> Result<R, BusError>,
+    ) -> Result<R, BusError> {
+        if !self.mutex_bypass_allowed() {
+            return Err(BusError::Contended(BusKind::Isa));
+        }
         let mut transaction = Transaction { io: self.io.as_mut(), base: self.base };
         operation(&mut transaction, self.chip)
     }
@@ -187,6 +308,67 @@ impl Nct677xChannel {
         operation: impl FnOnce(&mut Transaction<'_>, &Self) -> Result<R, BusError>,
     ) -> Result<R, BusError> {
         lock(&self.bus)?.transact(|transaction, _chip| operation(transaction, self))
+    }
+
+    /// [`Self::transact`] for a safety write, without the ISA mutex once
+    /// another program has held it for [`MUTEX_BYPASS_AFTER`].
+    fn transact_without_mutex<R>(
+        &self,
+        operation: impl FnOnce(&mut Transaction<'_>, &Self) -> Result<R, BusError>,
+    ) -> Result<R, BusError> {
+        lock(&self.bus)?.transact_without_mutex(|transaction, _chip| operation(transaction, self))
+    }
+
+    /// The `(duty, mode)` values of `original` for this channel's two
+    /// registers, whatever order a stored record has. Refuses a record that
+    /// holds any other register or lacks one of these, before any write.
+    fn registers_to_restore(&self, original: &ControlSnapshot) -> Result<(u8, u8), BusError> {
+        let find = |register: u16| {
+            original
+                .registers
+                .iter()
+                .find(|(address, _)| *address == register)
+                .map(|&(_, value)| value)
+        };
+        // Both of this channel's registers, and nothing else, whatever order
+        // or content a stored record has.
+        let foreign = original
+            .registers
+            .iter()
+            .find(|(address, _)| *address != self.duty_register && *address != self.mode_register);
+        if let Some((address, value)) = foreign {
+            return Err(refuse(
+                "restore",
+                format!(
+                    "only registers {:#06x} and {:#06x} of this channel",
+                    self.duty_register, self.mode_register
+                ),
+                format!("{value:#04x} for register {address:#06x}"),
+            ));
+        }
+        let (Some(duty), Some(mode)) = (find(self.duty_register), find(self.mode_register)) else {
+            return Err(refuse(
+                "restore",
+                format!(
+                    "both registers {:#06x} and {:#06x}",
+                    self.duty_register, self.mode_register
+                ),
+                format!("{:?}", original.registers),
+            ));
+        };
+        Ok((duty, mode))
+    }
+
+    /// The two writes of a restore: the duty while still in manual mode, then
+    /// the mode that hands the output back to the BIOS.
+    fn write_restore(
+        transaction: &mut Transaction<'_>,
+        this: &Self,
+        duty: u8,
+        mode: u8,
+    ) -> Result<(), BusError> {
+        transaction.write(this.duty_register, duty)?;
+        transaction.write(this.mode_register, mode)
     }
 }
 
@@ -281,45 +463,40 @@ impl FanChannel for Nct677xChannel {
     }
 
     fn restore(&mut self, original: &ControlSnapshot) -> Result<(), BusError> {
-        let find = |register: u16| {
-            original
-                .registers
-                .iter()
-                .find(|(address, _)| *address == register)
-                .map(|&(_, value)| value)
-        };
-        // Both of this channel's registers, and nothing else, whatever order
-        // or content a stored record has.
-        let foreign = original
-            .registers
-            .iter()
-            .find(|(address, _)| *address != self.duty_register && *address != self.mode_register);
-        if let Some((address, value)) = foreign {
-            return Err(refuse(
-                "restore",
-                format!(
-                    "only registers {:#06x} and {:#06x} of this channel",
-                    self.duty_register, self.mode_register
-                ),
-                format!("{value:#04x} for register {address:#06x}"),
-            ));
+        let (duty, mode) = self.registers_to_restore(original)?;
+        self.transact(|bus, this| Self::write_restore(bus, this, duty, mode))
+    }
+
+    fn restore_without_bus_mutex(&mut self, original: &ControlSnapshot) -> Result<(), BusError> {
+        let (duty, mode) = self.registers_to_restore(original)?;
+        // Two writes, each the whole select-bank, write, select-bank-0
+        // sequence of `hwm_write_fan_register`: another program that is in
+        // the middle of a transaction sees the chip's index and bank change
+        // at most once per write.
+        self.transact_without_mutex(|bus, this| Self::write_restore(bus, this, duty, mode))
+    }
+
+    fn bus_mutex_acquisitions(&self) -> u64 {
+        // A bus that can't be locked now counts as no news: the answer is
+        // only used to see a count go up.
+        lock(&self.bus).map_or(0, |bus| bus.acquisitions)
+    }
+
+    fn forget_bus_contention(&mut self) {
+        // A bus that can't be locked now has nothing to forget yet; the run
+        // is only ever extended through that same lock.
+        if let Ok(mut bus) = lock(&self.bus) {
+            bus.end_contention_run();
         }
-        let (Some(duty), Some(mode)) = (find(self.duty_register), find(self.mode_register)) else {
-            return Err(refuse(
-                "restore",
-                format!(
-                    "both registers {:#06x} and {:#06x}",
-                    self.duty_register, self.mode_register
-                ),
-                format!("{:?}", original.registers),
-            ));
-        };
-        self.transact(|bus, this| {
-            // The duty while still in manual mode, then the mode that hands
-            // the output back to the BIOS.
-            bus.write(this.duty_register, duty)?;
-            bus.write(this.mode_register, mode)
-        })
+    }
+
+    fn full_duty_without_bus_mutex(&mut self) -> Result<(), BusError> {
+        let raw = duty_to_raw(MAX_DUTY)?;
+        // No read of the mode first, unlike `set_duty`: that is another
+        // sequence on the chip while another program may be using it. The
+        // controller only asks for this on a channel it holds, and the duty
+        // register is not the output in a BIOS mode (see `take_manual`).
+        self.transact_without_mutex(|bus, this| bus.write(this.duty_register, raw))
     }
 
     fn duplicate(&self) -> Box<dyn FanChannel> {
@@ -338,10 +515,12 @@ mod tests {
     use crate::bus::FakeBusLocks;
     use crate::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
     use crate::bus::{Fixture, SuperIoSlot, is_permitted_fan_register};
+    use crate::cpu::ManualClock;
     use crate::fan::board::BoardCatalog;
     use crate::fan::curve::{Curve, CurvePoint, Readings, TemperatureSource};
     use crate::fan::failsafe::{
-        ChannelEvent, ChannelPlan, FailSafePolicy, FanController, OriginalStore, StoreError, Tuning,
+        ChannelEvent, ChannelPlan, FailSafePolicy, FanController, OriginalStore, Phase, StoreError,
+        Tuning,
     };
 
     const BASE: u16 = 0x0A20;
@@ -411,6 +590,8 @@ may-stop = false
         locks: Arc<FakeBusLocks>,
         writes: Arc<Mutex<Vec<SuperIoWrite>>>,
         grant_board: BoardCatalog,
+        /// The time the bus reads its contention run on; moves when told to.
+        clock: ManualClock,
     }
 
     fn rig() -> Rig {
@@ -422,7 +603,9 @@ may-stop = false
         let bus =
             Nct677xFanBus::open(&detected(Chip::Nct6779D), &grant, Box::new(io), locks.clone())
                 .unwrap();
-        Rig { bus, locks, writes, grant_board: catalog }
+        let clock = ManualClock::new();
+        bus.lock().unwrap().clock = Box::new(clock.clone());
+        Rig { bus, locks, writes, grant_board: catalog, clock }
     }
 
     impl Rig {
@@ -782,6 +965,9 @@ may-stop = false
             locks: Arc::new(FakeBusLocks::held_by_another_program(&[BusKind::Isa])),
             base: BASE,
             chip: Chip::Nct6779D,
+            clock: Box::new(SystemClock),
+            contention: None,
+            acquisitions: 0,
         }));
         let mut channel = Nct677xChannel::new(held, grant.channel(1).unwrap()).unwrap();
         let before = writes.lock().unwrap().len();
@@ -917,5 +1103,344 @@ may-stop = false
         restarted.recover();
         assert_eq!(rig.register(0x102), BIOS_MODE);
         assert_eq!(rig.register(0x109), BIOS_DUTY);
+    }
+
+    // -- A bus another program won't release (decision 36) ------------------
+
+    impl Rig {
+        /// The value of a register in the replayed chip, read without the
+        /// mutex so it works while a test holds the bus.
+        fn register_without_the_mutex(&self, address: u16) -> u8 {
+            let mut bus = self.bus.lock().unwrap();
+            let base = bus.base;
+            Transaction { io: bus.io.as_mut(), base }.read(address).unwrap()
+        }
+
+        fn hold_the_bus(&self) {
+            self.locks.set_held_by_another_program(&[BusKind::Isa]);
+        }
+
+        fn free_the_bus(&self) {
+            self.locks.set_held_by_another_program(&[]);
+        }
+
+        /// One attempt at the mutex that finds it held, `after` the last.
+        fn failed_attempt(&self, channel: &mut Nct677xChannel, after: Duration) {
+            self.clock.advance(after);
+            let error = channel.read_state().expect_err("the bus is held, so the read is refused");
+            assert!(error.is_contended(), "(held bus): expected contention | received: {error}");
+        }
+
+        /// Holds the bus and makes `attempts` failed attempts, the first at
+        /// time zero and the others `gap` apart.
+        fn hold_for(&self, channel: &mut Nct677xChannel, attempts: u32, gap: Duration) {
+            self.hold_the_bus();
+            for index in 0..attempts {
+                self.failed_attempt(channel, if index == 0 { Duration::ZERO } else { gap });
+            }
+        }
+    }
+
+    const ORIGINAL: [(u16, u8); 2] = [(0x109, BIOS_DUTY), (0x102, BIOS_MODE)];
+
+    fn original() -> ControlSnapshot {
+        ControlSnapshot { registers: ORIGINAL.to_vec() }
+    }
+
+    #[test]
+    fn a_restore_without_the_mutex_is_refused_while_no_contention_has_been_seen() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        channel.take_manual(50.0).unwrap();
+        let before = rig.fan_writes().len();
+        rig.hold_the_bus();
+        // The bus is held, but this handle has not tried it: nothing says
+        // for how long.
+        rig.clock.advance(Duration::from_secs(60));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(error.is_contended(), "{error}");
+        assert_eq!(rig.fan_writes().len(), before, "nothing was written");
+    }
+
+    #[test]
+    fn a_restore_without_the_mutex_is_refused_before_the_limit_and_allowed_at_it() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        channel.take_manual(50.0).unwrap();
+        let before = rig.fan_writes().len();
+        // Attempts at 0 s, 1 s and 2.9 s: three of them, but 100 ms short.
+        rig.hold_the_bus();
+        rig.failed_attempt(&mut channel, Duration::ZERO);
+        rig.failed_attempt(&mut channel, Duration::from_secs(1));
+        rig.failed_attempt(&mut channel, Duration::from_millis(1900));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(error.is_contended(), "(bypass at 2.9 s): expected contention | received: {error}");
+        assert_eq!(rig.fan_writes().len(), before, "nothing was written before the limit");
+
+        rig.failed_attempt(&mut channel, Duration::from_millis(100));
+        channel.restore_without_bus_mutex(&original()).unwrap();
+        assert_eq!(rig.fan_writes()[before..], [(0x109, BIOS_DUTY), (0x102, BIOS_MODE)]);
+        assert_eq!(rig.register_without_the_mutex(0x102), BIOS_MODE);
+    }
+
+    #[test]
+    fn a_long_gap_between_two_attempts_is_not_a_run_of_contention() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        rig.hold_for(&mut channel, 2, Duration::from_secs(600));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(two attempts ten minutes apart): expected contention | received: {error}"
+        );
+        assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn the_longest_gap_inside_a_run_is_a_worker_step_and_a_bus_wait() {
+        assert_eq!(MUTEX_RUN_MAX_GAP, Duration::from_millis(2100));
+    }
+
+    #[test]
+    fn a_run_with_a_gap_over_the_limit_starts_again_after_it() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        // Four attempts spanning 4.2 s, so the old rule (count and span only)
+        // would allow the write; but the 2.2 s between the second and the
+        // third is longer than a worker step plus a bus wait: the bus was
+        // not looked at in between.
+        rig.hold_the_bus();
+        rig.failed_attempt(&mut channel, Duration::ZERO);
+        rig.failed_attempt(&mut channel, Duration::from_secs(1));
+        rig.failed_attempt(&mut channel, Duration::from_millis(2200));
+        rig.failed_attempt(&mut channel, Duration::from_secs(1));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(3 attempts, one 2.2 s gap): expected contention | received: {error}"
+        );
+        assert!(rig.fan_writes().is_empty(), "nothing was written");
+
+        // The run that began after the gap goes on to count: attempts at
+        // 3.2 s, 4.2 s, 5.2 s and 6.3 s span 3.1 s.
+        rig.failed_attempt(&mut channel, Duration::from_secs(1));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(new run at 2.0 s): expected contention | received: {error}"
+        );
+        rig.failed_attempt(&mut channel, Duration::from_millis(1100));
+        channel.restore_without_bus_mutex(&original()).unwrap();
+    }
+
+    #[test]
+    fn a_run_whose_gaps_are_all_at_the_limit_still_allows_the_write() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        rig.hold_for(&mut channel, 3, MUTEX_RUN_MAX_GAP);
+        channel.restore_without_bus_mutex(&original()).unwrap();
+        assert_eq!(rig.register_without_the_mutex(0x102), BIOS_MODE);
+    }
+
+    #[test]
+    fn a_run_that_nothing_has_extended_for_longer_than_the_limit_no_longer_allows_the_write() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        rig.hold_for(&mut channel, 4, Duration::from_secs(1));
+        // The machine slept, or the worker stood still: no attempt since.
+        rig.clock.advance(MUTEX_RUN_MAX_GAP + Duration::from_millis(1));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(a run last extended 2.101 s ago): expected contention | received: {error}"
+        );
+        assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn forgetting_the_contention_ends_the_run() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        rig.hold_for(&mut channel, 4, Duration::from_secs(1));
+        channel.forget_bus_contention();
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(a run forgotten at its end): expected contention | received: {error}"
+        );
+        assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn the_bus_counts_the_attempts_that_get_the_mutex_and_no_other() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        let opened = channel.bus_mutex_acquisitions();
+        let mut other_channel = rig.channel(3);
+        channel.read_state().unwrap();
+        other_channel.read_state().unwrap();
+        assert_eq!(
+            channel.bus_mutex_acquisitions(),
+            opened + 2,
+            "(two reads on two channels): expected both counted on the shared bus"
+        );
+
+        rig.hold_for(&mut channel, 3, Duration::from_secs(2));
+        assert_eq!(
+            channel.bus_mutex_acquisitions(),
+            opened + 2,
+            "(three refused attempts): expected none counted"
+        );
+        channel.restore_without_bus_mutex(&original()).unwrap();
+        assert_eq!(
+            channel.bus_mutex_acquisitions(),
+            opened + 2,
+            "(a write without the mutex): expected none counted"
+        );
+
+        rig.free_the_bus();
+        channel.read_state().unwrap();
+        assert_eq!(channel.bus_mutex_acquisitions(), opened + 3);
+    }
+
+    #[test]
+    fn an_attempt_that_gets_the_mutex_ends_the_run_of_contention() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        // Four attempts over six seconds: enough, had the bus stayed held.
+        rig.hold_for(&mut channel, 4, Duration::from_secs(2));
+        rig.free_the_bus();
+        channel.read_state().unwrap();
+        rig.hold_the_bus();
+        rig.failed_attempt(&mut channel, Duration::from_millis(100));
+        rig.failed_attempt(&mut channel, Duration::from_millis(100));
+        rig.failed_attempt(&mut channel, Duration::from_millis(100));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(a new run after the bus was free): expected contention | received: {error}"
+        );
+        assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn full_duty_without_the_mutex_writes_only_the_duty_register() {
+        let rig = rig();
+        let mut channel = rig.channel(3);
+        channel.take_manual(40.0).unwrap();
+        let before = rig.fan_writes().len();
+        rig.hold_for(&mut channel, 3, Duration::from_secs(2));
+        channel.full_duty_without_bus_mutex().unwrap();
+        assert_eq!(rig.fan_writes()[before..], [(0x309, 0xFF)]);
+        assert_eq!(rig.locks.live_guards(), 0);
+        assert_eq!(
+            rig.locks.acquired(),
+            vec![BusKind::Isa; 2],
+            "(mutex acquisitions): expected open and take_manual, and none for the write without the mutex"
+        );
+    }
+
+    #[test]
+    fn full_duty_without_the_mutex_is_refused_before_the_limit() {
+        let rig = rig();
+        let mut channel = rig.channel(3);
+        rig.hold_for(&mut channel, 3, Duration::from_millis(500));
+        let error = channel.full_duty_without_bus_mutex().unwrap_err();
+        assert!(error.is_contended(), "{error}");
+        assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn a_curve_duty_a_takeover_and_the_reads_stay_refused_after_the_limit() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        channel.take_manual(40.0).unwrap();
+        rig.hold_for(&mut channel, 3, Duration::from_secs(2));
+        let before = rig.fan_writes().len();
+        for (what, result) in [
+            ("set_duty", channel.set_duty(80.0)),
+            ("take_manual", channel.take_manual(80.0)),
+            ("restore", channel.restore(&original())),
+            ("read_state", channel.read_state().map(|_| ())),
+            ("read_original", channel.read_original().map(|_| ())),
+        ] {
+            let error = result.expect_err("a held bus refuses the normal path");
+            assert!(
+                error.is_contended(),
+                "({what} after the limit): expected contention | received: {error}"
+            );
+        }
+        assert_eq!(rig.fan_writes().len(), before, "no normal operation went around the mutex");
+    }
+
+    #[test]
+    fn a_restore_without_the_mutex_still_refuses_a_record_that_is_not_the_channels() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        rig.hold_for(&mut channel, 3, Duration::from_secs(2));
+        let foreign = ControlSnapshot { registers: vec![(0x109, 1), (0x102, 1), (0x004, 0)] };
+        let error = channel.restore_without_bus_mutex(&foreign).unwrap_err();
+        assert!(!error.is_contended(), "(foreign record): expected a rejection | {error}");
+        assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn the_controller_hands_a_fan_back_through_a_bus_held_for_four_seconds() {
+        let rig = rig();
+        let store = MemoryOriginalStore::default();
+        let mut controller = controller_over(&rig, &store);
+        for _ in 0..3 {
+            controller.tick(&readings(Some(45.0)), 1.0);
+        }
+        assert_eq!(rig.register(0x102), 0x05, "setup: the controller holds the fan");
+
+        // A program takes the mutex and never lets go. The next curve write
+        // fails and so does the restore that follows it (two attempts at 0 s).
+        rig.hold_the_bus();
+        controller.tick(&readings(Some(70.0)), 1.0);
+        assert_eq!(controller.phase("pwm1"), Some(Phase::ReleasePending));
+
+        // Two seconds on, the retry is the third attempt: not long enough.
+        rig.clock.advance(Duration::from_secs(2));
+        controller.tick(&readings(Some(70.0)), 2.0);
+        assert_eq!(controller.phase("pwm1"), Some(Phase::ReleasePending));
+        assert_eq!(rig.register_without_the_mutex(0x102), 0x05, "still in manual mode");
+
+        // Four seconds on: handed back without the mutex, and it says so.
+        rig.clock.advance(Duration::from_secs(2));
+        let events = controller.tick(&readings(Some(70.0)), 2.0);
+        assert_eq!(controller.phase("pwm1"), Some(Phase::Bios), "{events:?}");
+        assert_eq!(rig.register_without_the_mutex(0x102), BIOS_MODE);
+        assert_eq!(rig.register_without_the_mutex(0x109), BIOS_DUTY);
+        assert!(store.records().is_empty(), "the record is cleared");
+        assert!(
+            events.iter().any(|event| matches!(&event.event, ChannelEvent::Problem { detail }
+                if detail.contains("another program is holding the hardware bus"))),
+            "(status): expected the hand-back to name the other program | {events:?}"
+        );
+        assert_eq!(rig.locks.live_guards(), 0);
+    }
+
+    #[test]
+    fn the_controller_leaves_a_fan_alone_when_the_bus_comes_back_before_the_limit() {
+        let rig = rig();
+        let store = MemoryOriginalStore::default();
+        let mut controller = controller_over(&rig, &store);
+        for _ in 0..3 {
+            controller.tick(&readings(Some(45.0)), 1.0);
+        }
+        rig.hold_the_bus();
+        controller.tick(&readings(Some(70.0)), 1.0);
+        rig.clock.advance(Duration::from_secs(2));
+        controller.tick(&readings(Some(70.0)), 2.0);
+        rig.free_the_bus();
+        rig.clock.advance(Duration::from_secs(2));
+        let events = controller.tick(&readings(Some(70.0)), 2.0);
+
+        assert_eq!(controller.phase("pwm1"), Some(Phase::Bios), "handed back normally");
+        assert!(
+            events.iter().all(|event| !matches!(event.event, ChannelEvent::Problem { .. })),
+            "(status): expected no mention of a bypassed bus | {events:?}"
+        );
     }
 }

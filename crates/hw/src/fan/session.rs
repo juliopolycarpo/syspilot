@@ -396,6 +396,12 @@ impl FanSession {
                 }
                 ChannelEvent::Blocked { reason } => runtime.problem = Some(reason.clone()),
                 ChannelEvent::Problem { detail } => runtime.problem = Some(detail.clone()),
+                // Only that problem: another may have replaced it since.
+                ChannelEvent::ProblemCleared { detail } => {
+                    if runtime.problem.as_ref() == Some(detail) {
+                        runtime.problem = None;
+                    }
+                }
             }
         }
         for entry in &mut self.tracked {
@@ -876,6 +882,37 @@ may-stop = false
         session.resume();
         assert_eq!(steps(&mut session, Some(45.0), 2)[0].phase, FanPhase::Bios);
         assert_eq!(steps(&mut session, Some(45.0), 1)[0].phase, FanPhase::Manual);
+    }
+
+    #[test]
+    fn a_withdrawn_problem_is_dropped_only_when_it_is_the_one_on_show() {
+        let mut rig = Rig::new();
+        let mut session = rig.start(&[curve("board.pwm1")]).unwrap();
+        let channel = session.tracked[0].controller_id.clone().expect("a channel with a curve");
+        let problem = |detail: &str| Event {
+            channel: channel.clone(),
+            event: ChannelEvent::Problem { detail: detail.to_owned() },
+        };
+        let withdrawn = |detail: &str| Event {
+            channel: channel.clone(),
+            event: ChannelEvent::ProblemCleared { detail: detail.to_owned() },
+        };
+
+        session.apply(&[problem("pwm1: handed back without waiting")]);
+        session.apply(&[problem("pwm1: something newer")]);
+        session.apply(&[withdrawn("pwm1: handed back without waiting")]);
+        assert_eq!(
+            session.runtime()[0].problem.as_deref(),
+            Some("pwm1: something newer"),
+            "(a newer problem on show): expected it kept"
+        );
+
+        session.apply(&[withdrawn("pwm1: something newer")]);
+        assert_eq!(
+            session.runtime()[0].problem,
+            None,
+            "(the problem on show withdrawn): expected it dropped"
+        );
     }
 
     #[test]
