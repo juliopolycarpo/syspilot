@@ -1,0 +1,221 @@
+//! When a switch the user flipped may go back to what the service reports.
+//!
+//! A flip stands in [`App::pending`](super::App::pending) from the click to
+//! the moment a load shows what the service did. Two things can make that
+//! load too early: it was started before the service applied the request (a
+//! change made just before kept it running), or another request for the same
+//! switch is still out (a switch flipped on and then off). Either way the
+//! switch would show its old position for one load, then move again.
+//! [`Settling`] holds a flip until a load that began after the last answer
+//! for its switch has finished.
+
+use std::collections::HashMap;
+
+/// The requests that switches wait on, and which loads can release them.
+#[derive(Debug, Default)]
+pub(super) struct Settling {
+    /// Requests sent and not answered yet, by the switch's key.
+    in_flight: HashMap<String, u32>,
+    /// The switches whose last request the service took and no load has
+    /// shown yet, each with the number of that answer.
+    answered: HashMap<String, u64>,
+    /// How many answers have taken the service's yes so far.
+    answers: u64,
+    /// The value of [`Self::answers`] when the load that is running (or ran
+    /// last) started: its result includes the requests answered by then and
+    /// may not include any later one.
+    seen_by_load: u64,
+}
+
+impl Settling {
+    /// A request went out for the switch under `key`.
+    pub(super) fn sent(&mut self, key: &str) {
+        *self.in_flight.entry(key.to_owned()).or_default() += 1;
+    }
+
+    /// The request for `key` was answered, `accepted` or not. A refusal puts
+    /// the switch back, unless another request for it is still out: that one
+    /// decides where the switch ends up.
+    pub(super) fn answered(
+        &mut self,
+        key: &str,
+        accepted: bool,
+        pending: &mut HashMap<String, bool>,
+    ) {
+        let left = self.in_flight.get_mut(key).map_or(0, |count| {
+            *count = count.saturating_sub(1);
+            *count
+        });
+        if left == 0 {
+            self.in_flight.remove(key);
+        }
+        if accepted {
+            self.answers += 1;
+            self.answered.insert(key.to_owned(), self.answers);
+        } else if left == 0 {
+            self.answered.remove(key);
+            pending.remove(key);
+        }
+    }
+
+    /// A load started: it will show the requests answered so far.
+    pub(super) fn load_started(&mut self) {
+        self.seen_by_load = self.answers;
+    }
+
+    /// The load finished and showed what the service has: the switches
+    /// whose requests were all answered before it started go back to what
+    /// it reports. The rest wait for the next load.
+    pub(super) fn load_finished(&mut self, pending: &mut HashMap<String, bool>) {
+        let seen = self.seen_by_load;
+        let in_flight = &self.in_flight;
+        self.answered.retain(|key, answer| {
+            let shown = *answer <= seen && !in_flight.contains_key(key);
+            if shown {
+                pending.remove(key);
+            }
+            !shown
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A switch flipped to `on`, request sent: the click, as the app does it.
+    fn flip(settling: &mut Settling, pending: &mut HashMap<String, bool>, key: &str, on: bool) {
+        pending.insert(key.to_owned(), on);
+        settling.sent(key);
+    }
+
+    #[test]
+    fn a_switch_goes_back_to_the_report_once_a_load_after_its_answer_has_finished() {
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", true);
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        assert_eq!(pending.get("a"), Some(&true), "(load running): expected the flip to stand");
+        settling.load_finished(&mut pending);
+        assert!(
+            pending.is_empty(),
+            "(load done): expected the flip released | received: {pending:?}"
+        );
+    }
+
+    #[test]
+    fn a_load_that_started_before_an_answer_does_not_release_that_switch() {
+        // Flip A, then B. A's answer starts load 1, which reads the states
+        // before B is applied. B's answer comes while load 1 runs.
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", true);
+        flip(&mut settling, &mut pending, "b", true);
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        settling.answered("b", true, &mut pending);
+
+        settling.load_finished(&mut pending);
+        assert_eq!(
+            pending,
+            HashMap::from([("b".to_owned(), true)]),
+            "(load 1 done, B answered while it ran): expected only A released"
+        );
+
+        settling.load_started();
+        settling.load_finished(&mut pending);
+        assert!(pending.is_empty(), "(load 2 done): expected B released | received: {pending:?}");
+    }
+
+    #[test]
+    fn a_switch_flipped_on_and_off_waits_for_both_answers() {
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", true);
+        flip(&mut settling, &mut pending, "a", false);
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        settling.load_finished(&mut pending);
+        assert_eq!(
+            pending,
+            HashMap::from([("a".to_owned(), false)]),
+            "(on answered, off still out): expected the switch to stay off"
+        );
+
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        settling.load_finished(&mut pending);
+        assert!(
+            pending.is_empty(),
+            "(both answered, loaded): expected released | received: {pending:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_answer_that_arrives_during_a_load_is_not_covered_by_it() {
+        // The same switch, one request answered before the load started and
+        // a second answered while it runs: the load may show the first only.
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", true);
+        flip(&mut settling, &mut pending, "a", false);
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        settling.answered("a", true, &mut pending);
+        settling.load_finished(&mut pending);
+        assert_eq!(
+            pending,
+            HashMap::from([("a".to_owned(), false)]),
+            "(second answer during the load): expected the switch held for the next load"
+        );
+    }
+
+    #[test]
+    fn a_refusal_puts_the_switch_back_unless_another_request_for_it_is_out() {
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", true);
+        settling.answered("a", false, &mut pending);
+        assert!(pending.is_empty(), "(only request refused): expected the flip undone");
+
+        flip(&mut settling, &mut pending, "a", true);
+        flip(&mut settling, &mut pending, "a", false);
+        settling.answered("a", false, &mut pending);
+        assert_eq!(
+            pending,
+            HashMap::from([("a".to_owned(), false)]),
+            "(first refused, second out): expected the second's choice to stand"
+        );
+        settling.answered("a", false, &mut pending);
+        assert!(
+            pending.is_empty(),
+            "(both refused): expected the flip undone | received: {pending:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_request_leaves_nothing_to_release_later() {
+        // Without this, a stale entry would release a later flip of the same
+        // switch while its dialog was still open.
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", true);
+        settling.answered("a", true, &mut pending);
+        flip(&mut settling, &mut pending, "a", false);
+        settling.answered("a", false, &mut pending);
+        pending.insert("a".to_owned(), true);
+        settling.load_started();
+        settling.load_finished(&mut pending);
+        assert_eq!(
+            pending,
+            HashMap::from([("a".to_owned(), true)]),
+            "(flip made after a refusal, no request out): expected it to stand"
+        );
+    }
+
+    #[test]
+    fn an_answer_nobody_sent_is_ignored() {
+        // A reconnect can leave answers for requests of an earlier link.
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        settling.answered("a", false, &mut pending);
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        settling.load_finished(&mut pending);
+        assert!(pending.is_empty());
+    }
+}

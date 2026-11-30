@@ -29,11 +29,13 @@ mod logging;
 mod power;
 mod press;
 mod region;
+mod settling;
 
 pub use power::PowerInput;
 pub use press::Press;
 use press::Presses;
 pub use region::RegionInput;
+use settling::Settling;
 
 /// Pause before trying to reach the service again.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -423,9 +425,8 @@ pub struct App {
     reload_wanted: bool,
     listening: bool,
     retrying: bool,
-    /// Entries whose request went out; their switch is released on the
-    /// next load.
-    settled: Vec<String>,
+    /// The requests switches wait on, and when a load releases them.
+    settling: Settling,
 
     /// Whether there is data to show.
     pub link: Link,
@@ -686,6 +687,7 @@ impl App {
             return;
         }
         self.loading = true;
+        self.settling.load_started();
         let backend = Arc::clone(&self.backend);
         let refresh = self.page.refreshes_tuning();
         _ = context.spawn_background_with_rejection(
@@ -775,6 +777,9 @@ impl App {
     }
 
     fn send(&mut self, entry: Option<String>, request: Request, context: &ComponentContext<Self>) {
+        if let Some(key) = &entry {
+            self.settling.sent(key);
+        }
         let backend = Arc::clone(&self.backend);
         let refused = rejection(Work::Request(entry.clone()));
         _ = context.spawn_background_with_rejection(
@@ -794,6 +799,7 @@ impl App {
         request: Request,
         context: &ComponentContext<Self>,
     ) {
+        self.settling.sent(&entry);
         let backend = Arc::clone(&self.backend);
         let refused = rejection(Work::DeviceRequest(entry.clone(), draft.clone()));
         _ = context.spawn_background_with_rejection(
@@ -809,11 +815,10 @@ impl App {
         result: Result<(), Failure>,
         context: &ComponentContext<Self>,
     ) {
-        match (&result, entry) {
-            // The service has it; the next load shows the outcome.
-            (Ok(()), Some(id)) => self.settled.push(id),
-            (Err(_), Some(id)) => _ = self.pending.remove(&id),
-            (_, None) => {}
+        if let Some(id) = entry {
+            // Taken, the switch is released by a load that started after
+            // this answer; refused, it goes back at once (see [`Settling`]).
+            self.settling.answered(&id, result.is_ok(), &mut self.pending);
         }
         if let Err(failure) = result {
             // A refused interval is not saved, so the box must not keep
@@ -1101,9 +1106,7 @@ impl App {
                 {
                     self.power_plan = Some(guid);
                 }
-                for id in self.settled.drain(..) {
-                    self.pending.remove(&id);
-                }
+                self.settling.load_finished(&mut self.pending);
                 if self.logging_interval_draft == Some(self.logging().interval_secs)
                     || !self.can_change()
                 {
@@ -1151,7 +1154,7 @@ impl Component for App {
             reload_wanted: false,
             listening: false,
             retrying: false,
-            settled: Vec::new(),
+            settling: Settling::default(),
             link: Link::Connecting,
             snapshot: Snapshot::default(),
             home: HomeSummary::default(),
