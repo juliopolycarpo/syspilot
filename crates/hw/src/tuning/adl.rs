@@ -59,6 +59,28 @@ struct AdapterInfo {
     os_display_index: i32,
 }
 
+impl AdapterInfo {
+    /// A record of zeroes, which is what the SDK's sample clears its buffer to
+    /// before the library fills it.
+    const BLANK: Self = Self {
+        size: 0,
+        adapter_index: 0,
+        udid: [0; ADL_MAX_PATH],
+        bus_number: 0,
+        device_number: 0,
+        function_number: 0,
+        vendor_id: 0,
+        adapter_name: [0; ADL_MAX_PATH],
+        display_name: [0; ADL_MAX_PATH],
+        present: 0,
+        exist: 0,
+        driver_path: [0; ADL_MAX_PATH],
+        driver_path_ext: [0; ADL_MAX_PATH],
+        pnp_string: [0; ADL_MAX_PATH],
+        os_display_index: 0,
+    };
+}
+
 /// The fixed part of `ADLODNPerformanceLevelsX2`; the levels follow it.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -86,7 +108,10 @@ type PowerCall = unsafe extern "C" fn(Context, i32, *mut OdnPower) -> i32;
 /// Memory for the library's own allocations. None of the functions bound
 /// here allocates through it; it exists because creating a context requires
 /// one.
-unsafe extern "system" fn allocate(size: i32) -> *mut c_void {
+///
+/// Safe to call with any size, so it is a safe function: it still coerces to
+/// the unsafe function pointer type of [`Malloc`].
+extern "system" fn allocate(size: i32) -> *mut c_void {
     let Ok(size) = usize::try_from(size) else { return ptr::null_mut() };
     // SAFETY: `GetProcessHeap` has no preconditions.
     let heap = unsafe { GetProcessHeap() };
@@ -338,10 +363,7 @@ impl AdlApi for AdlLibrary {
         if count == 0 {
             return Ok(Vec::new());
         }
-        // SAFETY: `AdapterInfo` is integers and byte arrays, for which all
-        // zeroes is a valid value.
-        let blank: AdapterInfo = unsafe { std::mem::zeroed() };
-        let mut records = vec![blank; count];
+        let mut records = vec![AdapterInfo::BLANK; count];
         let bytes = i32::try_from(size_of_val(records.as_slice())).unwrap_or(0);
         // SAFETY: `records` holds `count` records and `bytes` is their size.
         let code =
@@ -464,6 +486,32 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_adapter_record_is_zero_in_every_field_the_library_reads() {
+        let blank = AdapterInfo::BLANK;
+        let strings = [
+            blank.udid,
+            blank.adapter_name,
+            blank.display_name,
+            blank.driver_path,
+            blank.driver_path_ext,
+            blank.pnp_string,
+        ];
+        assert!(strings.iter().all(|field| field.iter().all(|&byte| byte == 0)), "(strings)");
+        let numbers = [
+            blank.size,
+            blank.adapter_index,
+            blank.bus_number,
+            blank.device_number,
+            blank.function_number,
+            blank.vendor_id,
+            blank.present,
+            blank.exist,
+            blank.os_display_index,
+        ];
+        assert_eq!(numbers, [0; 9], "(integers): expected zeroes");
+    }
+
+    #[test]
     fn a_levels_buffer_carries_its_size_mode_and_states_and_reads_back() {
         let levels = [
             OdnLevel { clock: 21_400, vddc: 700, enabled: 1, control: 4 },
@@ -508,13 +556,11 @@ mod tests {
 
     #[test]
     fn the_allocator_gives_memory_and_refuses_a_negative_size() {
-        // SAFETY: `allocate` has no requirement beyond being called.
-        let memory = unsafe { allocate(16) };
-        // SAFETY: as above; a negative size is refused before the heap is
-        // touched.
-        let refused = unsafe { allocate(-1) };
-        assert!(!memory.is_null());
-        assert!(refused.is_null());
+        let memory = allocate(16);
+        // A negative size is refused before the heap is touched.
+        let refused = allocate(-1);
+        assert!(!memory.is_null(), "(allocate(16)): expected memory | received: null");
+        assert!(refused.is_null(), "(allocate(-1)): expected null | received: {refused:?}");
         // SAFETY: `GetProcessHeap` has no preconditions.
         let heap = unsafe { GetProcessHeap() };
         // SAFETY: `memory` is 16 bytes from the process heap, freed once.
