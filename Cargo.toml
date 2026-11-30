@@ -15,6 +15,9 @@ syspilot-proto = { path = "crates/proto" }
 syspilot-engine = { path = "crates/engine" }
 syspilot-hw = { path = "crates/hw" }
 syspilot-pawnio = { path = "crates/pawnio" }
+# Build dependency and development dependency of every executable: no
+# executable links it.
+syspilot-resource = { path = "crates/resource" }
 
 serde = { version = "1", default-features = false, features = ["derive", "alloc", "std"] }
 toml = { version = "1.2", default-features = false, features = ["parse", "display", "serde"] }
