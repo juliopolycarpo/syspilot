@@ -16,17 +16,13 @@ use std::ptr;
 
 use syspilot_engine::enforcer::StateStore;
 use syspilot_proto::Instance;
-use syspilot_proto::win::{OwnedHandle, SecurityDescriptor, wide};
-use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, LocalFree,
+use syspilot_proto::win::{
+    OwnedHandle, SecurityDescriptor, is_owned_by_system_or_administrators, wide,
 };
-use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
-};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, IsWellKnownSid,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
@@ -154,8 +150,9 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
             path.display()
         ));
     }
+    // The handle was opened with `READ_CONTROL`, which the owner query needs.
     if !is_owned_by_system_or_administrators(&directory)
-        .map_err(|code| os_failure("inspect", path, code))?
+        .map_err(|error| format!("inspect {}: {error}", path.display()))?
     {
         return Err(format!(
             "(data directory): expected {} to be owned by SYSTEM or Administrators | received: another owner. \
@@ -222,36 +219,6 @@ fn attributes_of(file: &OwnedHandle) -> Result<u32, u32> {
         return Err(unsafe { GetLastError() });
     }
     Ok(information.dwFileAttributes)
-}
-
-fn is_owned_by_system_or_administrators(file: &OwnedHandle) -> Result<bool, u32> {
-    let mut owner: PSID = ptr::null_mut();
-    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: `file` is an open handle with `READ_CONTROL`; the requested
-    // out-pointers are valid and the others null.
-    let status = unsafe {
-        GetSecurityInfo(
-            file.raw(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    if status != 0 {
-        return Err(status);
-    }
-    // SAFETY: on success `owner` points into `descriptor`, which is alive
-    // until the `LocalFree` below, and this closure is not called after it.
-    // The call only reads the SID and the well-known-SID kind is a constant.
-    let is_well_known = |kind| unsafe { IsWellKnownSid(owner, kind) } != 0;
-    let trusted = is_well_known(WinLocalSystemSid) || is_well_known(WinBuiltinAdministratorsSid);
-    // SAFETY: `descriptor` was allocated by the call above; freed once.
-    unsafe { LocalFree(descriptor) };
-    Ok(trusted)
 }
 
 /// Stores documents as files: the profile in the root, everything else
