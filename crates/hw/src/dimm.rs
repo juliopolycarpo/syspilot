@@ -115,16 +115,10 @@ pub struct Module {
     sensor: Option<Sensor>,
 }
 
-impl Module {
-    /// The device name sensors are grouped under.
-    pub fn device_name(&self) -> String {
-        format!("DIMM {}", self.slot)
-    }
-
-    /// Whether the module has a temperature sensor that read plausibly.
-    pub fn has_temperature_sensor(&self) -> bool {
-        self.sensor.is_some()
-    }
+/// The name of the module in `slot`: the title of its information section and
+/// the device its sensor is grouped under.
+fn device_name(slot: u8) -> String {
+    format!("DIMM {slot}")
 }
 
 /// What a scan of the bus found.
@@ -498,7 +492,7 @@ fn finish(staged: Vec<Staged>, page_one: &[(u8, Vec<u8>)]) -> Vec<Module> {
             Module {
                 slot: module.slot,
                 generation: module.generation,
-                section: InfoSection { title: format!("DIMM {}", module.slot), rows: module.rows },
+                section: InfoSection { title: device_name(module.slot), rows: module.rows },
                 sensor: module.sensor,
             }
         })
@@ -841,7 +835,7 @@ impl Provider for DimmProvider {
         self.sensors
             .iter()
             .map(|entry| SensorSpec {
-                device: format!("DIMM {}", entry.slot),
+                device: device_name(entry.slot),
                 class: DeviceClass::Memory,
                 key: format!("memory.dimm{}.temp", entry.slot),
                 label: "Temperature".to_owned(),
@@ -1081,7 +1075,7 @@ mod tests {
         let survey = survey(&mut bus);
         assert_eq!(survey.stopped, None);
         let [module] = survey.modules.as_slice() else { panic!("{:?}", survey.modules) };
-        assert!(module.has_temperature_sensor());
+        assert!(module.sensor.is_some());
         let rows: std::collections::BTreeMap<_, _> = module.section.rows.iter().cloned().collect();
         assert_eq!(rows["Capacity"], "8 GiB");
         assert_eq!(rows["Speed"], "DDR4-2400");
@@ -1107,8 +1101,7 @@ mod tests {
         assert_eq!(survey.stopped, None);
         let [module] = survey.modules.as_slice() else { panic!("{:?}", survey.modules) };
         assert_eq!(module.generation, Generation::Ddr4);
-        assert!(module.has_temperature_sensor());
-        assert_eq!(module.device_name(), "DIMM 0");
+        assert!(module.sensor.is_some());
         let rows: std::collections::BTreeMap<_, _> = module.section.rows.iter().cloned().collect();
         assert_eq!(module.section.title, "DIMM 0");
         assert_eq!(rows["Type"], "DDR4 SDRAM");
@@ -1192,7 +1185,7 @@ mod tests {
         let [module] = survey.modules.as_slice() else { panic!("{:?}", survey.modules) };
         assert_eq!(module.generation, Generation::Ddr5);
         assert_eq!(module.slot, 1);
-        assert!(module.has_temperature_sensor());
+        assert!(module.sensor.is_some());
         let rows: std::collections::BTreeMap<_, _> = module.section.rows.iter().cloned().collect();
         assert_eq!(rows["Type"], "DDR5 SDRAM, SPD5118 hub");
         assert_eq!(rows["Hub manufacturer"], "Samsung");
@@ -1212,7 +1205,7 @@ mod tests {
             fixture.set(smbus_byte_key(FIRST_ADDRESS, 0, 0x05), capability);
             fixture.set(smbus_byte_key(FIRST_ADDRESS, 0, 0x1A), configuration);
             let survey = survey(&mut ReplaySmbus::new(fixture));
-            assert!(!survey.modules[0].has_temperature_sensor());
+            assert!(!survey.modules[0].sensor.is_some());
             assert!(
                 survey.modules[0]
                     .section
@@ -1234,7 +1227,7 @@ mod tests {
         let survey = survey(&mut ReplaySmbus::new(fixture));
         let [module] = survey.modules.as_slice() else { panic!("{:?}", survey.modules) };
         assert_eq!(module.generation, Generation::Unknown(0x7E));
-        assert!(!module.has_temperature_sensor());
+        assert!(!module.sensor.is_some());
         assert_eq!(module.section.rows[0].1, "not a memory module (SPD byte 2 reads 0x7e)");
     }
 
@@ -1247,7 +1240,7 @@ mod tests {
         let survey = survey(&mut ReplaySmbus::new(fixture));
         assert_eq!(survey.modules[0].generation, Generation::Ddr3);
         assert_eq!(survey.modules[0].section.rows[0], ("Type".into(), "DDR3 SDRAM".into()));
-        assert!(!survey.modules[0].has_temperature_sensor());
+        assert!(!survey.modules[0].sensor.is_some());
     }
 
     #[test]
@@ -1319,6 +1312,12 @@ mod tests {
     }
 
     #[test]
+    fn a_module_is_named_after_its_slot() {
+        assert_eq!(device_name(0), "DIMM 0");
+        assert_eq!(device_name(7), "DIMM 7");
+    }
+
+    #[test]
     fn probe_declares_one_temperature_per_module_with_a_sensor() {
         let mut fixture = Fixture::new();
         add_ddr4_module(&mut fixture, 0, 0x9401);
@@ -1341,6 +1340,11 @@ mod tests {
                 .all(|s| s.class == DeviceClass::Memory && s.kind == SensorKind::Temperature)
         );
         assert_eq!(specs[1].device, "DIMM 3");
+        // The information section is titled with the same name.
+        assert_eq!(
+            probed.info.iter().map(|section| section.title.as_str()).collect::<Vec<_>>(),
+            ["DIMM 0", "DIMM 3"]
+        );
         assert_eq!(provider.period_secs(), 5);
         assert!(provider.needs_driver());
         assert_eq!(locks.live_guards(), 0);
