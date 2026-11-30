@@ -632,8 +632,9 @@ mod tests {
         for spec in POWER_SETTINGS {
             assert!(keys.insert(spec.key), "(power setting {}): expected a unique key", spec.key);
             for guid in [spec.subgroup, spec.setting] {
-                assert!(
-                    validate_plan_guid(spec.key, guid).is_ok(),
+                assert_eq!(
+                    validate_plan_guid(spec.key, guid),
+                    Ok(()),
                     "(power setting {}): expected lower-case GUIDs | received: {guid}",
                     spec.key
                 );

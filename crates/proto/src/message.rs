@@ -721,7 +721,12 @@ mod tests {
             Request::Subscribe { sensors: false },
             Request::RefreshTuning,
         ];
-        assert!(open.iter().all(|request| !request.requires_elevation()));
+        for request in &open {
+            assert!(
+                !request.requires_elevation(),
+                "({request:?}): expected it open to every signed-in user"
+            );
+        }
 
         let privileged = [
             Request::Profile,
@@ -746,7 +751,12 @@ mod tests {
             Request::ChangeRegion(RegionChange::Format("pt-BR".into())),
             Request::ApplyRegion,
         ];
-        assert!(privileged.iter().all(Request::requires_elevation));
+        for request in &privileged {
+            assert!(
+                request.requires_elevation(),
+                "({request:?}): expected it to need an elevated administrator"
+            );
+        }
     }
 
     fn fan_status_with_every_availability() -> [FanStatus; 3] {

@@ -649,10 +649,10 @@ core-p7-voltage = 1000
         let mut profile = Profile::parse(SAMPLE).unwrap();
         // 120 three-byte characters: 360 bytes, still within the limit.
         profile.custom[0].title = "日".repeat(CUSTOM_TITLE_MAX);
-        let result = profile.validate();
-        assert!(
-            result.is_ok(),
-            "(title of 120 characters, 360 bytes): expected valid | received: {result:?}"
+        assert_eq!(
+            profile.validate(),
+            Ok(()),
+            "(title of 120 characters, 360 bytes): expected valid"
         );
         profile.custom[0].title.push('日');
         match profile.validate() {

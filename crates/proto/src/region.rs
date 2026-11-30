@@ -576,7 +576,8 @@ mod tests {
             "0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}",
             "0411:{x}{y}",
         ] {
-            assert!(validate_tip("tip", bad).is_err(), "(tip {bad:?}): expected a refusal");
+            let refused = validate_tip("tip", bad).map_err(|error| error.field);
+            assert_eq!(refused, Err("tip".to_owned()), "(tip {bad:?}): expected a refusal of tip");
         }
     }
 
@@ -584,7 +585,12 @@ mod tests {
     fn sids_are_numbers_after_s_1() {
         assert_eq!(validate_sid(SID), Ok(()), "(sid {SID}): expected it accepted");
         for bad in ["", "S-1-", "S-1-5-x", "s-1-5-18", "S-1-5--18", "HKLM"] {
-            assert!(validate_sid(bad).is_err(), "(sid {bad:?}): expected a refusal");
+            let refused = validate_sid(bad).map_err(|error| error.field);
+            assert_eq!(
+                refused,
+                Err("user.sid".to_owned()),
+                "(sid {bad:?}): expected a refusal of user.sid"
+            );
         }
     }
 
@@ -596,7 +602,12 @@ mod tests {
             "(time zone): expected a registry key name accepted"
         );
         for bad in ["", "  ", r"..\Other", "a\nb", &"x".repeat(TIME_ZONE_ID_MAX + 1)] {
-            assert!(validate_time_zone(bad).is_err(), "(time zone {bad:?}): expected a refusal");
+            let refused = validate_time_zone(bad).map_err(|error| error.field);
+            assert_eq!(
+                refused,
+                Err("time-zone".to_owned()),
+                "(time zone {bad:?}): expected a refusal of time-zone"
+            );
         }
     }
 
