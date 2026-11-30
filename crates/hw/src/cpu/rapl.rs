@@ -81,6 +81,19 @@ pub const MAX_PLAUSIBLE_WATTS: f64 = 2000.0;
 /// The width of the energy counters, in bits.
 const COUNTER_BITS: u32 = 32;
 
+/// The energy counters are 32 bits wide; the upper bits of the register are
+/// reserved.
+pub(crate) const COUNTER_MASK: u64 = (1u64 << COUNTER_BITS) - 1;
+
+/// Joules per count of the package energy counter, from bits 12:8 of
+/// `MSR_RAPL_POWER_UNIT` (the same on Intel and AMD). `None` when its energy
+/// field is zero or implausibly large: a unit of 2^-25 J or finer is no
+/// processor's.
+pub(crate) fn energy_unit(unit_register: u64) -> Option<f64> {
+    let exponent = (unit_register >> 8) & 0x1F;
+    (1..=24).contains(&exponent).then(|| 1.0 / (1u64 << exponent) as f64)
+}
+
 /// Converts successive counter reads into watts.
 #[derive(Debug, Clone)]
 pub struct EnergyMeter {
@@ -103,7 +116,7 @@ impl EnergyMeter {
     /// baseline restarts).
     pub fn watts(&mut self, now: Instant, counter: u64) -> Option<f64> {
         // Only the low 32 bits are the counter; the rest is reserved.
-        let counter = (counter & ((1u64 << COUNTER_BITS) - 1)) as u32;
+        let counter = (counter & COUNTER_MASK) as u32;
         let Some((then, before)) = self.last else {
             self.last = Some((now, counter));
             return None;
@@ -130,6 +143,36 @@ mod tests {
 
     fn meter_and_clock() -> (EnergyMeter, ManualClock) {
         (EnergyMeter::new(UNIT_2_14), ManualClock::new())
+    }
+
+    #[test]
+    fn the_energy_unit_is_two_to_the_minus_exponent_for_exponents_1_to_24() {
+        // The exponent is in bits 12:8; the other bits are other fields.
+        let register = |exponent: u64| (0x000A_0003 & !0x1F00) | (exponent << 8);
+        assert_eq!(energy_unit(register(1)), Some(0.5), "exponent 1 is the smallest");
+        assert_eq!(energy_unit(register(14)), Some(1.0 / 16384.0));
+        assert_eq!(
+            energy_unit(register(24)),
+            Some(1.0 / 16_777_216.0),
+            "exponent 24 is the largest"
+        );
+    }
+
+    #[test]
+    fn an_energy_unit_outside_exponents_1_to_24_is_not_one() {
+        let register = |exponent: u64| exponent << 8;
+        for exponent in [0, 25, 31] {
+            assert_eq!(
+                energy_unit(register(exponent)),
+                None,
+                "(energy unit of exponent {exponent}): expected none"
+            );
+        }
+    }
+
+    #[test]
+    fn the_counter_mask_keeps_the_low_32_bits() {
+        assert_eq!(COUNTER_MASK, 0xFFFF_FFFF);
     }
 
     #[test]

@@ -30,8 +30,9 @@ use std::time::Duration;
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
+use super::PLAUSIBLE_TEMPERATURE;
 use super::identity::{CpuIdentity, Vendor};
-use super::rapl::{Clock, EnergyMeter};
+use super::rapl::{COUNTER_MASK, Clock, EnergyMeter, energy_unit};
 use super::topology::CpuTopology;
 use crate::bus::{BusError, LogicalCpu, Msr};
 use crate::hub::{Provider, SensorSpec};
@@ -50,12 +51,8 @@ const MSR_PP0_ENERGY_STATUS: u32 = 0x639;
 const FALLBACK_TJMAX: f64 = 100.0;
 /// Range of TjMax values taken at face value.
 const PLAUSIBLE_TJMAX: std::ops::RangeInclusive<u64> = 70..=125;
-/// The energy counters are 32 bits wide; the upper bits are reserved.
-const COUNTER_MASK: u64 = 0xFFFF_FFFF;
 /// Digital readout valid bit in `IA32_THERM_STATUS`.
 const READING_VALID: u64 = 1 << 31;
-/// Temperatures outside this range are not a measurement.
-const PLAUSIBLE_TEMPERATURE: std::ops::RangeInclusive<f64> = -10.0..=150.0;
 /// Seconds between samples.
 const PERIOD_SECS: u32 = 2;
 /// How long the probe watches the package counter. At least the energy
@@ -342,14 +339,6 @@ impl IntelCpuProvider {
     pub fn summary(&self) -> &str {
         &self.summary
     }
-}
-
-/// Joules per count of the package energy counter, from bits 12:8 of
-/// `MSR_RAPL_POWER_UNIT`. `None` when its energy field is zero or
-/// implausibly large.
-fn energy_unit(unit_register: u64) -> Option<f64> {
-    let exponent = (unit_register >> 8) & 0x1F;
-    (1..=24).contains(&exponent).then(|| 1.0 / (1u64 << exponent) as f64)
 }
 
 /// The thermal spec power in watts: `MSR_PKG_POWER_INFO` bits 14:0, counted
@@ -1056,13 +1045,6 @@ mod tests {
         assert_eq!(idle_power_floor_watts(0x3F, 145.0), Some(7.25));
         assert_eq!(idle_power_floor_watts(0x55, 120.0), None, "Skylake-SP has no source here");
         assert_eq!(idle_power_floor_watts(0x5E, 65.0), None);
-    }
-
-    #[test]
-    fn the_energy_unit_comes_from_bits_12_to_8_and_must_be_plausible() {
-        assert_eq!(energy_unit(0x000A_0E03), Some(1.0 / 16384.0));
-        assert_eq!(energy_unit(0x0000_0003), None, "exponent 0");
-        assert_eq!(energy_unit(0x0000_1F03), None, "exponent 31");
     }
 
     #[test]
