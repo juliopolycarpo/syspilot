@@ -359,10 +359,14 @@ fn a_power_action_on_a_plan_target_changes_that_plan_and_not_the_active_one() {
 #[test]
 fn the_power_switches_are_read_without_changing_anything() {
     let options = WinPowerOptions;
-    options.hibernation().unwrap();
-    options.fast_startup().unwrap();
+    let first = (options.hibernation().unwrap(), options.fast_startup().unwrap());
     // A desktop has no lid and may have no battery; every PC answers.
     let _ = (options.hardware(), options.on_battery());
+    let second = (options.hibernation().unwrap(), options.fast_startup().unwrap());
+    assert_eq!(
+        first, second,
+        "(hibernation, fast startup): expected the second reading to match the first"
+    );
 }
 
 fn system32(program: &str) -> String {
@@ -421,9 +425,14 @@ fn launcher_passes_arguments_with_spaces_and_quotes_intact() {
 
 #[test]
 fn launcher_terminates_a_command_that_exceeds_its_timeout() {
+    // The packet size marks this test's ping among any others: unique per
+    // test run, and below the 65500 bytes ping accepts.
+    let size = 10_000 + std::process::id() % 9_000;
+    let marker = format!("-l {size} 127.0.0.1");
+    let _cleanup = PingsEnded { marker: marker.clone() };
     let command = CommandLine {
         program: system32("ping.exe"),
-        args: vec!["-n".into(), "60".into(), "127.0.0.1".into()],
+        args: ["-n", "60", "-l", &size.to_string(), "127.0.0.1"].map(String::from).to_vec(),
     };
     let started = Instant::now();
     let error = WinLauncher.run(&command, RunAs::System, Duration::from_millis(300)).unwrap_err();
@@ -432,6 +441,14 @@ fn launcher_terminates_a_command_that_exceeds_its_timeout() {
         started.elapsed() < Duration::from_secs(30),
         "the launcher waited for the command instead of terminating it"
     );
+    // The wait ends at the timeout whether or not the kill worked: only
+    // the process list shows that it did.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut alive = pings_running_with(&marker);
+    while alive != 0 && Instant::now() < deadline {
+        alive = pings_running_with(&marker);
+    }
+    assert_eq!(alive, 0, "(ping past its timeout): expected it ended | received: still running");
 }
 
 /// How many `ping.exe` processes run with `marker` in their command line.
