@@ -14,6 +14,7 @@
 //! in a short window it becomes *contested*, and is retried once per
 //! exponentially growing back-off period.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
@@ -170,6 +171,11 @@ struct HistoryFile {
 }
 
 type UnitKey = (String, u32, Target);
+
+/// The power plans as targets, listed at most once for a pass over the
+/// entries: every power action of the pass has the same ones, and a listing
+/// walks the plans twice and reads each name.
+type PlanTargets = OnceCell<Result<Vec<Target>, OsError>>;
 
 /// Why a unit is currently not in its desired state through no drift.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,7 +363,8 @@ impl Enforcer {
     /// Current state of every entry, in definition order. Reads the system.
     pub fn status(&self) -> Vec<EntryStatus> {
         let users = self.os.sessions.interactive_user_sids();
-        self.entries.iter().map(|entry| self.entry_status(entry, &users)).collect()
+        let plans = PlanTargets::new();
+        self.entries.iter().map(|entry| self.entry_status(entry, &users, &plans)).collect()
     }
 
     /// The registry keys to watch so that drift is noticed without polling.
@@ -621,6 +628,7 @@ impl Enforcer {
     /// plan is added.
     fn apply_missing(&mut self, plans_only: bool) -> bool {
         let users = self.os.sessions.interactive_user_sids();
+        let plans = PlanTargets::new();
         let mut wanted: Vec<(String, u32, Action, Target)> = Vec::new();
         // Actions whose targets couldn't be listed, with why.
         let mut unlisted: Vec<(UnitKey, Action, Option<Problem>)> = Vec::new();
@@ -637,7 +645,7 @@ impl Enforcer {
                 if self.legacy_power_unit_pending(&entry.id, index) {
                     continue;
                 }
-                let listing = self.targets_of(action, &users);
+                let listing = self.targets_of(action, &users, &plans);
                 if ops::is_per_plan(action) {
                     let problem = listing.as_ref().err().map(Problem::from_error);
                     unlisted.push((Self::listing_key(&entry.id, index), action.clone(), problem));
@@ -869,16 +877,25 @@ impl Enforcer {
     /// The targets `action` is evaluated against now: every logged-on user
     /// for a per-user action, every power plan Windows lists for a power
     /// action, the machine otherwise. Fails only when the plans can't be
-    /// listed; the next reconcile lists them again.
-    fn targets_of(&self, action: &Action, users: &[String]) -> Result<Vec<Target>, OsError> {
-        Ok(if ops::is_per_user(action) {
-            users.iter().cloned().map(Target::User).collect()
+    /// listed; the next reconcile lists them again. `plans` holds the
+    /// listing for the pass this is part of.
+    fn targets_of(
+        &self,
+        action: &Action,
+        users: &[String],
+        plans: &PlanTargets,
+    ) -> Result<Vec<Target>, OsError> {
+        if ops::is_per_user(action) {
+            Ok(users.iter().cloned().map(Target::User).collect())
         } else if ops::is_per_plan(action) {
-            let plans = self.os.power.plans()?;
-            plans.into_iter().map(|plan| Target::Plan(plan.guid)).collect()
+            let list = || {
+                let plans = self.os.power.plans()?;
+                Ok(plans.into_iter().map(|plan| Target::Plan(plan.guid)).collect())
+            };
+            plans.get_or_init(list).clone()
         } else {
-            vec![Target::Machine]
-        })
+            Ok(vec![Target::Machine])
+        }
     }
 
     /// Where the problem of a power action whose plans couldn't be listed
@@ -988,13 +1005,13 @@ impl Enforcer {
         self.store_error = result.err();
     }
 
-    fn entry_status(&self, entry: &Entry, users: &[String]) -> EntryStatus {
+    fn entry_status(&self, entry: &Entry, users: &[String], plans: &PlanTargets) -> EntryStatus {
         let enabled = self.enabled.contains(&entry.id);
         let actions: Vec<ActionStatus> = entry
             .actions
             .iter()
             .enumerate()
-            .map(|(index, action)| self.action_status(entry, index as u32, action, users))
+            .map(|(index, action)| self.action_status(entry, index as u32, action, users, plans))
             .collect();
         let units = || self.applied.iter().filter(|unit| unit.entry == entry.id);
         EntryStatus {
@@ -1013,12 +1030,13 @@ impl Enforcer {
         index: u32,
         action: &Action,
         users: &[String],
+        plans: &PlanTargets,
     ) -> ActionStatus {
         if let Some(reason) = &entry.not_applicable {
             let state = ActionState::NotApplicable { reason: reason.clone() };
             return ActionStatus { state, current: String::new() };
         }
-        let targets = match self.targets_of(action, users) {
+        let targets = match self.targets_of(action, users, plans) {
             Ok(targets) => targets,
             Err(error) => {
                 let state = Problem::from_error(&error).state();
@@ -1851,6 +1869,29 @@ mod tests {
             audit: false,
             not_applicable: None,
         }
+    }
+
+    #[test]
+    fn the_plans_are_listed_once_for_all_the_power_actions_of_a_pass() {
+        let mut fixture = PowerFixture::new();
+        let mut second = power_entry();
+        second.id = "test.power-too".into();
+        let entries = vec![power_entry(), second];
+        let enabled = entries.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>();
+        fixture.enforcer.configure(entries, enabled);
+
+        let before = fixture.fake.power.listings();
+        let states: Vec<ActionState> =
+            fixture.enforcer.status().into_iter().map(|status| status.state).collect();
+        assert_eq!(states, [ActionState::Different, ActionState::Different]);
+        let listed = fixture.fake.power.listings() - before;
+        assert_eq!(listed, 1, "(status of two power entries): expected one listing of the plans");
+
+        // Later passes list again: plans come and go between them.
+        fixture.fake.power.add_plan("00000000-0000-4000-8000-0000000000aa", "Added");
+        let before = fixture.fake.power.listings();
+        fixture.enforcer.status();
+        assert_eq!(fixture.fake.power.listings() - before, 1, "(next status): listings");
     }
 
     /// A PC with two plans holding the setting: Balanced (active, AC 5, DC 5)

@@ -270,6 +270,8 @@ struct PowerOptionsState {
     created: u32,
     /// Writes made through the trait, to prove that nothing was written.
     writes: usize,
+    /// Calls of [`PowerOptions::plans`], failed ones too.
+    listings: usize,
     /// The reads that fail.
     failing: Vec<PowerRead>,
     /// The (plan, subgroup, setting) whose [`PowerOptions::read_value`] fails.
@@ -389,11 +391,17 @@ impl FakePowerOptions {
     pub fn writes(&self) -> usize {
         lock(&self.0).writes
     }
+
+    /// How often the plans were listed through [`PowerOptions::plans`].
+    pub fn listings(&self) -> usize {
+        lock(&self.0).listings
+    }
 }
 
 impl PowerOptions for FakePowerOptions {
     fn plans(&self) -> Result<Vec<crate::os::PowerPlan>, OsError> {
-        let state = lock(&self.0);
+        let mut state = lock(&self.0);
+        state.listings += 1;
         state.check_read(PowerRead::Plans, "list the power plans")?;
         Ok(state
             .plans
