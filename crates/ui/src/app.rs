@@ -25,6 +25,7 @@ use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages};
 
+mod logging;
 mod power;
 mod press;
 mod region;
@@ -1228,9 +1229,13 @@ impl Component for App {
             }
             Message::AskClearHistory => self.dialog = Some(Dialog::ClearHistory),
             Message::LoggingEnabled(enabled) => {
-                let mut logging = self.logging();
-                if logging.enabled != enabled && self.can_change() {
-                    logging.enabled = enabled;
+                let request = logging::switch_request(
+                    &self.logging(),
+                    &self.pending,
+                    self.logging_interval_draft,
+                    enabled,
+                );
+                if let Some(logging) = request.filter(|_| self.can_change()) {
                     self.pending.insert(pages::settings::LOGGING_SWITCH.to_owned(), enabled);
                     let entry = Some(pages::settings::LOGGING_SWITCH.to_owned());
                     self.send(entry, Request::SetLogging(logging), context);
@@ -1260,12 +1265,11 @@ impl Component for App {
                 }
                 self.logging_interval_changed = None;
                 let Some(seconds) = self.logging_interval_draft else { return };
-                let mut logging = self.logging();
-                if logging.interval_secs != seconds && self.can_change() {
-                    logging.interval_secs = seconds;
-                    self.send(None, Request::SetLogging(logging), context);
-                } else {
-                    self.logging_interval_draft = None;
+                match logging::interval_request(&self.logging(), &self.pending, seconds) {
+                    Some(logging) if self.can_change() => {
+                        self.send(None, Request::SetLogging(logging), context);
+                    }
+                    _ => self.logging_interval_draft = None,
                 }
             }
             Message::PickUpdateMode(index) => {
