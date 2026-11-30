@@ -164,9 +164,12 @@ what keeps SysPilot from putting them back.
 Removing SysPilot runs `syspilot-svc uninstall` as LocalSystem. Unless
 settings are kept, it puts every tuned device back to its driver's defaults.
 It deletes the data directory and, for each user profile, the app's
-preferences file. In a user's profile it follows no link and deletes that one file by name (and
-its directory only if that leaves it empty), so a junction planted there
-cannot point the deletion at anything else.
+preferences file. In a user's profile it opens that one file without following
+a link, checks through the open handle that the file is a plain file at exactly
+that path, and deletes it through the same handle. A junction planted in the
+path, before or during the removal, cannot point the file's deletion at anything
+else. The directory around it is then removed by path, which succeeds only on an
+empty directory, so it can never delete anything that holds data.
 
 ### Commands
 

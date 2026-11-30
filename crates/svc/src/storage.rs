@@ -190,7 +190,7 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
 
 /// Opens what is at `path_w` itself with `access`: a link is opened as the
 /// link, not as what it points at. On failure returns the Windows error.
-fn open_itself(path_w: &[u16], access: u32) -> Result<OwnedHandle, u32> {
+pub(crate) fn open_itself(path_w: &[u16], access: u32) -> Result<OwnedHandle, u32> {
     // SAFETY: `path_w` is NUL-terminated; no security attributes and no
     // template are passed. Backup semantics are what opens a directory.
     let raw = unsafe {
@@ -210,7 +210,7 @@ fn open_itself(path_w: &[u16], access: u32) -> Result<OwnedHandle, u32> {
 }
 
 /// The file attributes of an open file or directory.
-fn attributes_of(file: &OwnedHandle) -> Result<u32, u32> {
+pub(crate) fn attributes_of(file: &OwnedHandle) -> Result<u32, u32> {
     // SAFETY: all-zero bytes are a valid value of this plain C structure.
     let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: `file` is an open handle; `information` is a valid out-pointer.
