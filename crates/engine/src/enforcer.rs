@@ -719,17 +719,26 @@ impl Enforcer {
 
         let runtime = self.runtime.entry(key.clone()).or_default();
         let was_contested = runtime.contested_until.is_some();
-        if !forced && runtime.contested_until.is_some_and(|until| now < until) {
+        let backing_off = !forced && runtime.contested_until.is_some_and(|until| now < until);
+        // Also while backing off: an interval left in the past would be a
+        // deadline that is always due, and the timer would fire in a loop.
+        self.schedule_interval(key);
+        if backing_off {
             return false;
         }
-        self.schedule_interval(key);
 
         let detection = match ops::detect(&self.os, &action, &target) {
             Ok(detection) => detection,
-            Err(error) => return self.set_problem(key, &action, Some(Problem::from_error(&error))),
+            Err(error) => {
+                let ended = self.end_contest(key, now);
+                return self.set_problem(key, &action, Some(Problem::from_error(&error))) | ended;
+            }
         };
         let current = match detection {
-            Detection::NotApplicable { .. } => return self.set_problem(key, &action, None),
+            Detection::NotApplicable { .. } => {
+                let ended = self.end_contest(key, now);
+                return self.set_problem(key, &action, None) | ended;
+            }
             Detection::Compliant { .. } => {
                 let runtime = self.runtime.entry(key.clone()).or_default();
                 let mut changed = false;
@@ -786,6 +795,22 @@ impl Enforcer {
             self.record(&key.0, HistoryKind::Restored, detail);
         }
         true
+    }
+
+    /// Ends the back-off of a contested unit whose retry could not look at
+    /// it, as the retry that finds it different does: the unit is watched
+    /// closely for one window. Left standing, the passed deadline would be
+    /// due for good and the timer would fire in a loop. Returns whether the
+    /// unit was contested.
+    fn end_contest(&mut self, key: &UnitKey, now: Duration) -> bool {
+        let window = self.config.contest_window;
+        let Some(runtime) = self.runtime.get_mut(key) else { return false };
+        let contested = runtime.contested_until.take().is_some();
+        if contested {
+            runtime.probation_until = Some(now + window);
+            runtime.recent_restores.clear();
+        }
+        contested
     }
 
     /// Marks a unit contested and schedules the next attempt.
@@ -1405,6 +1430,84 @@ mod tests {
         fixture.fake.clock.advance(Duration::from_secs(45));
         assert_eq!(fixture.enforcer.time_until_deadline(), Some(Duration::ZERO), "overdue is zero");
         assert_eq!(fixture.kinds().last(), Some(&HistoryKind::Contested));
+    }
+
+    /// A deadline left in the past is always due: the service's loop would
+    /// send `Timer` without waiting, for as long as the back-off lasts.
+    #[test]
+    fn an_interval_that_comes_due_during_a_back_off_is_scheduled_again() {
+        let mut fixture = Fixture::new();
+        let mut entry = registry_entry("test.value", Scope::Machine, "Value", 1);
+        entry.triggers = vec![vec![Trigger::Change, Trigger::Interval(30)]];
+        fixture.enforcer.configure(vec![entry], ["test.value".to_owned()]);
+        fixture.enforcer.reconcile();
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.pump_changes();
+        assert_eq!(fixture.state(), ActionState::Contested { retry_in_secs: 60 });
+        let writes_when_contested = fixture.fake.registry.engine_writes();
+
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.enforcer.time_until_deadline(),
+            Some(Duration::from_secs(30)),
+            "(interval due during the back-off): expected the next deadline ahead"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            writes_when_contested,
+            "(interval due during the back-off): expected nothing written"
+        );
+    }
+
+    /// The retry of a contested unit that could not be looked at left its
+    /// deadline in the past for good.
+    #[test]
+    fn a_contested_retry_that_cannot_look_at_the_unit_ends_the_back_off() {
+        let fake = FakeOs::default();
+        let mut entry = command_entry(vec![Trigger::Resume]);
+        let check = CommandLine { program: r"C:\check.exe".into(), args: vec![] };
+        if let Action::Command(action) = &mut entry.actions[0] {
+            action.check =
+                Some(syspilot_proto::action::CommandCheck { command: check, expect_exit: 0 });
+        }
+        // The check never finds the command's effect in place.
+        for _ in 0..5 {
+            fake.launcher.script(r"C:\check.exe", Ok(1));
+        }
+        let mut enforcer = Enforcer::new(
+            fake.os(),
+            Box::new(MemoryStateStore::default()),
+            EnforcerConfig::default(),
+        );
+        enforcer.configure(vec![entry], ["custom.command".to_owned()]);
+        enforcer.reconcile();
+        for _ in 0..4 {
+            enforcer.trigger(&TriggerEvent::Resume);
+        }
+        // Not through `status()`, which runs the check and would use up
+        // what is scripted for it.
+        assert_eq!(enforcer.history(1)[0].kind, HistoryKind::Contested, "(three restores)");
+        assert_eq!(enforcer.time_until_deadline(), Some(Duration::from_secs(60)));
+
+        fake.clock.advance(Duration::from_secs(60));
+        let refused = OsError::new(OsErrorKind::Other, "run the check", 1460);
+        fake.launcher.script(r"C:\check.exe", Err(refused));
+        assert!(
+            enforcer.trigger(&TriggerEvent::Timer),
+            "(retry that could not run the check): expected a change of state"
+        );
+        assert_eq!(
+            enforcer.time_until_deadline(),
+            None,
+            "(retry that could not run the check): expected no deadline left in the past"
+        );
+        let last = &enforcer.history(1)[0];
+        assert!(
+            last.kind == HistoryKind::Failed && last.detail.contains("run the check"),
+            "(retry that could not run the check): expected the failure told | received: {last:?}"
+        );
     }
 
     #[test]
