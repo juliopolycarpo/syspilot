@@ -1756,17 +1756,21 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert_eq!(client.profile().unwrap().updates, UpdateMode::Automatic);
 
         // Found while an app is open: shown, not installed.
-        let app = host.subscribe(false);
+        let mut app = host.subscribe(false);
         finish(&host, Job::Check, UpdaterReport::Available("9.9.9".into()));
-        let shown = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(20));
-            client.status().unwrap().update.state != UpdateState::Idle
-        });
-        assert!(shown, "(update): expected the found version in the status");
+        // The app is told the status changed; no polling for it.
+        wait_for(&mut app, ClientEvent::StatusChanged);
+        assert_eq!(
+            client.status().unwrap().update.state,
+            UpdateState::Available { version: "9.9.9".into() },
+            "(update): expected the found version in the status"
+        );
         assert_eq!(host.updater.jobs(), [], "an open app is not closed unasked");
 
         drop(app);
         // The service notices a closed stream when it next writes to it.
+        // Waiting for the installation by event would take a subscriber,
+        // which is what keeps it from starting, so this one polls the fake.
         client.command(&Request::SetLogging(LoggingConfig::default())).unwrap();
         let installing = (0..100).any(|_| {
             std::thread::sleep(Duration::from_millis(20));
