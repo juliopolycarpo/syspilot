@@ -5,6 +5,7 @@
 //! never committed and never embedded in an executable, so the service
 //! reads them from a directory at run time.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,7 +103,13 @@ impl WindowsTools {
     /// Full path of a System32 tool. A bare name would also search the
     /// current directory, where a downloaded file could shadow it.
     fn system_tool(name: &str) -> Result<PathBuf, String> {
-        let root = std::env::var_os("SystemRoot").ok_or(
+        Self::tool_under(std::env::var_os("SystemRoot"), name)
+    }
+
+    /// [`Self::system_tool`] for a given `SystemRoot`, so that a test can
+    /// reach the unset case without changing the process's environment.
+    fn tool_under(system_root: Option<OsString>, name: &str) -> Result<PathBuf, String> {
+        let root = system_root.ok_or(
             "(fetch-modules): expected the SystemRoot environment variable | received: unset",
         )?;
         let path = Path::new(&root).join("System32").join(name);
@@ -422,6 +429,67 @@ mod tests {
         fx.transport.members.remove(1);
         let error = fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap_err();
         assert!(error.contains("COPYING missing from the archive"), "{error}");
+    }
+
+    #[test]
+    fn a_system_tool_resolves_under_system32() {
+        let root = std::env::var_os("SystemRoot").expect("Windows sets SystemRoot");
+        let tar = WindowsTools::system_tool("tar.exe").unwrap();
+        assert_eq!(tar, Path::new(&root).join("System32").join("tar.exe"));
+        assert!(tar.is_file(), "(tar.exe): expected a file | received: {}", tar.display());
+    }
+
+    #[test]
+    fn an_unknown_system_tool_is_named_with_its_path() {
+        let error = WindowsTools::system_tool("no-such-tool.exe").unwrap_err();
+        assert!(
+            error
+                .starts_with("(fetch-modules): expected no-such-tool.exe in System32 | received: "),
+            "{error}"
+        );
+        assert!(error.contains(r"System32\no-such-tool.exe does not exist"), "{error}");
+    }
+
+    #[test]
+    fn an_unset_system_root_is_named() {
+        let error = WindowsTools::tool_under(None, "tar.exe").unwrap_err();
+        assert_eq!(
+            error,
+            "(fetch-modules): expected the SystemRoot environment variable | received: unset"
+        );
+    }
+
+    #[test]
+    fn a_failing_program_reports_its_stderr() {
+        // tar.exe on a file that doesn't exist: fails and says why on stderr.
+        let missing =
+            std::env::temp_dir().join(format!("xtask-no-such-{}.tar", std::process::id()));
+        let mut command = Command::new(WindowsTools::system_tool("tar.exe").unwrap());
+        command.arg("-tf").arg(&missing);
+        let error = WindowsTools::run(command, "listing").unwrap_err();
+        assert!(
+            error.starts_with("(fetch-modules): expected listing to succeed | received: "),
+            "{error}"
+        );
+        assert!(error.contains("exit code: 1"), "(exit status) {error}");
+        assert!(
+            error.contains(&missing.display().to_string()),
+            "(stderr): expected the missing file named | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_named() {
+        let command = Command::new(std::env::temp_dir().join("xtask-no-such-program.exe"));
+        let error = WindowsTools::run(command, "starting").unwrap_err();
+        assert!(error.starts_with("(fetch-modules): starting could not start: "), "{error}");
+    }
+
+    #[test]
+    fn a_succeeding_program_is_ok() {
+        let mut command = Command::new(WindowsTools::system_tool("whoami.exe").unwrap());
+        command.arg("/?");
+        assert_eq!(WindowsTools::run(command, "whoami"), Ok(()));
     }
 
     #[test]
