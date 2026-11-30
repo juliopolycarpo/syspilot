@@ -95,6 +95,8 @@ pub struct Painter {
     fonts: Fonts,
     round: ID2D1StrokeStyle,
     target: Option<Target>,
+    /// Frames in a row that went with the device.
+    lost_frames: u32,
     /// The text laid out lately, kept because every frame draws the same
     /// few strings.
     layouts: RefCell<Vec<(LayoutKey, IDWriteTextLayout)>>,
@@ -247,6 +249,7 @@ impl Painter {
             fonts,
             round,
             target: None,
+            lost_frames: 0,
             layouts: RefCell::default(),
             arc: RefCell::default(),
         })
@@ -440,7 +443,10 @@ impl Painter {
             // The device went away, e.g. a driver update: the next frame
             // gets a new target.
             self.target = None;
+            self.lost_frames += 1;
+            return Ok(after_lost_frames(self.lost_frames));
         }
+        self.lost_frames = 0;
         drawn
     }
 }
@@ -453,6 +459,16 @@ pub enum Drawn {
     /// The frame did not reach the window and must be drawn again. Painting
     /// validates the window's region, so nothing else asks for it.
     Again,
+}
+
+/// Frames in a row that may be lost with the device and drawn again at
+/// once. A device that keeps going away would otherwise have the window
+/// paint without pause; past this the next tick or input draws.
+const LOST_FRAME_REDRAWS: u32 = 3;
+
+/// What to do after `lost` frames in a row went with the device.
+fn after_lost_frames(lost: u32) -> Drawn {
+    if lost <= LOST_FRAME_REDRAWS { Drawn::Again } else { Drawn::Done }
 }
 
 /// What the result of `EndDraw` means for the frame.
@@ -862,6 +878,16 @@ mod tests {
                 bounds.bottom
             );
         }
+    }
+
+    #[test]
+    fn a_device_that_keeps_going_away_stops_the_immediate_redraws() {
+        let asked: Vec<Drawn> = (1..=5).map(after_lost_frames).collect();
+        assert_eq!(
+            asked,
+            [Drawn::Again, Drawn::Again, Drawn::Again, Drawn::Done, Drawn::Done],
+            "(after 1 to 5 lost frames in a row)"
+        );
     }
 
     #[test]
