@@ -617,6 +617,20 @@ impl RegionKeeper {
         Ok(())
     }
 
+    /// Undoes a change to the language settings of the user with `sid`
+    /// whose new settings couldn't be stored, so that Windows keeps what
+    /// `config` keeps. The job the change queued is dropped if it still
+    /// waits; it may already run, so the kept settings are set after it.
+    /// A user with nothing kept has nothing to go back to, and keeps the
+    /// change.
+    pub fn undo_user_change(&mut self, config: &RegionConfig, sid: &str) {
+        self.waiting.retain(|queued| {
+            !matches!(&queued.job, RegionJob::User { sid: own, .. } if own.eq_ignore_ascii_case(sid))
+        });
+        let Some(kept) = config.user(sid).filter(|user| !user.is_empty()) else { return };
+        self.queue(RegionJob::User { sid: sid.to_owned(), settings: kept.clone() }, None);
+    }
+
     /// Records the time settings in effect in `config`. A value that can't
     /// be read is left as it was.
     fn record_time(&self, config: &mut RegionConfig) {
@@ -1666,6 +1680,49 @@ mod tests {
         assert!(changed, "(job queued behind the sync): expected the status to have changed");
         let applying = keeper.status(Some(SID)).user.map(|user| user.applying);
         assert_eq!(applying, Some(true), "(status): expected the user's settings applying");
+    }
+
+    #[test]
+    fn a_users_change_not_stored_is_set_back_after_its_job() {
+        let (_, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        keeper.change(RegionChange::Format("en-US".into()), &config, Some(SID)).unwrap();
+        keeper.undo_user_change(&config, SID);
+        // The change's job had started at once; it ends as it would.
+        let change = user_job(UserRegion { format: Some("en-US".into()), ..UserRegion::default() });
+        end(&mut keeper, change, Ok(()));
+        let kept_job = user_job(config.user(SID).unwrap().clone());
+        let started = runner.started();
+        assert_eq!(
+            started.last(),
+            Some(&kept_job),
+            "(change not stored): expected the kept settings set after it | received: {started:?}"
+        );
+    }
+
+    #[test]
+    fn a_users_change_not_stored_never_runs_if_it_still_waits() {
+        let (_, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        keeper.change(RegionChange::SyncNow, &config, None).unwrap();
+        keeper.change(RegionChange::Format("en-US".into()), &config, Some(SID)).unwrap();
+        keeper.undo_user_change(&config, SID);
+        end(&mut keeper, RegionJob::SyncClock, Ok(()));
+        let kept_job = user_job(config.user(SID).unwrap().clone());
+        let started = runner.started();
+        assert_eq!(
+            started,
+            vec![RegionJob::SyncClock, kept_job],
+            "(change not stored while waiting): expected the sync, then the kept settings"
+        );
+    }
+
+    #[test]
+    fn a_change_not_stored_for_a_user_with_nothing_kept_is_left() {
+        let (_, runner, mut keeper) = keeper();
+        keeper.undo_user_change(&RegionConfig::default(), SID);
+        let started = runner.started();
+        assert!(started.is_empty(), "(nothing kept): expected no job | received: {started:?}");
     }
 
     #[test]
