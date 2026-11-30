@@ -90,6 +90,11 @@ mod tests {
         vec![Box::new(FakeTuningBackend { devices: vec![card], ..FakeTuningBackend::default() })]
     }
 
+    /// For a job that never came: no vendor library may be loaded for it.
+    fn never_loaded() -> Vec<Box<dyn TuningBackend>> {
+        panic!("(backends): expected none loaded without a job | received: a load")
+    }
+
     fn served(job: &TuneJob) -> TuneReport {
         let mut input = Vec::new();
         write_frame(&mut input, job).unwrap();
@@ -97,9 +102,10 @@ mod tests {
         serve(Cursor::new(input), &mut output, fake_card).unwrap();
         let mut output = Cursor::new(output);
         let report = read_frame(&mut output).unwrap();
+        let after = read_frame::<_, TuneReport>(&mut output);
         assert!(
-            read_frame::<_, TuneReport>(&mut output).is_err(),
-            "(tuner output): expected one frame and nothing after it"
+            matches!(after, Err(FrameError::Closed)),
+            "(tuner output): expected one frame and nothing after it | received: {after:?}"
         );
         report
     }
@@ -125,18 +131,25 @@ mod tests {
 
     #[test]
     fn without_a_job_nothing_is_done_and_nothing_is_reported() {
-        // No vendor library is loaded for a job that never came.
-        let never = || -> Vec<Box<dyn TuningBackend>> {
-            panic!("(backends): expected none loaded without a job | received: a load")
-        };
         let mut output = Vec::new();
-        let outcome = serve(std::io::empty(), &mut output, never);
+        let outcome = serve(std::io::empty(), &mut output, never_loaded);
         assert!(matches!(outcome, Err(FrameError::Closed)), "{outcome:?}");
         assert!(output.is_empty(), "(tuner output): expected nothing | received: {output:?}");
+    }
 
-        // Bytes that are no job end the same way: nothing is guessed.
+    #[test]
+    fn bytes_that_are_no_job_end_the_run_with_nothing_reported() {
+        // A frame of three bytes that do not decode, and a header cut short.
         let garbage = [3u8, 0, 0, 0, 0xFF, 0xFF, 0xFF];
-        assert!(serve(Cursor::new(garbage), &mut output, never).is_err());
-        assert!(output.is_empty());
+        let cut = [3u8, 0];
+        let mut output = Vec::new();
+        let outcome = serve(Cursor::new(garbage), &mut output, never_loaded);
+        assert!(matches!(outcome, Err(FrameError::Malformed(_))), "(garbage): {outcome:?}");
+        let outcome = serve(Cursor::new(cut), &mut output, never_loaded);
+        assert!(
+            matches!(outcome, Err(FrameError::Truncated { expected: 4, received: 2 })),
+            "(cut header): expected Truncated {{ expected: 4, received: 2 }} | received: {outcome:?}"
+        );
+        assert!(output.is_empty(), "(tuner output): expected nothing | received: {output:?}");
     }
 }

@@ -341,7 +341,11 @@ mod tests {
         backend.reset(CARD).unwrap();
         backend.apply(CARD, &[("power-limit".to_owned(), 3)].into()).unwrap();
         let unknown = backend.apply("gpu.none", &BTreeMap::new());
-        assert!(unknown.is_err(), "(gpu.none): expected an error | received: {unknown:?}");
+        assert_eq!(
+            unknown,
+            Err("(tuning device): expected a known device | received: \"gpu.none\"".to_owned()),
+            "(gpu.none)"
+        );
         let keys: Vec<_> =
             backend.calls.iter().map(|(key, values)| (key.as_str(), values.len())).collect();
         assert_eq!(keys, [(CARD, 0), (CARD, 1), ("gpu.none", 0)]);

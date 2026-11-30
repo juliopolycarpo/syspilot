@@ -1412,8 +1412,14 @@ mod tests {
         );
         // State 0 is fixed on this card and the fan speed is not offered.
         for key in ["core-p0-clock", "fan-max-speed", "memory-p0-clock"] {
-            let problem = radeon.apply(CARD, &values(&[(key, 800)])).unwrap_err();
-            assert!(problem.contains("expected a control of the device"), "{key}: {problem}");
+            let problem = radeon.apply(CARD, &values(&[(key, 800)]));
+            assert_eq!(
+                problem,
+                Err(format!(
+                    "(tuning.values): expected a control of the device | received: {key:?}"
+                )),
+                "({key})"
+            );
         }
         assert_eq!(radeon.adl.writes, []);
     }
@@ -1503,8 +1509,12 @@ mod tests {
         // Equal clocks are fine, and the zeroed states of a short list do
         // not count as a fall.
         assert_eq!(check_rising(&levels(&[100, 100, 300, 0, 0]), "memory"), Ok(()));
-        let fall = check_rising(&levels(&[300, 0, 200]), "memory");
-        assert!(fall.is_err(), "(300, 0, 200): expected a fall | received: {fall:?}");
+        assert_eq!(
+            check_rising(&levels(&[30_000, 0, 20_000]), "memory"),
+            Err("(memory-p2-clock): expected at least the 300 MHz of state 0 | received: 200 MHz"
+                .to_owned()),
+            "(30000, 0, 20000)"
+        );
     }
 
     #[test]
