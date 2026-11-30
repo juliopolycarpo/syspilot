@@ -800,10 +800,29 @@ and `phnt` declares the same. A one-group machine keeps the plain call so it
 doesn't depend on an undocumented function it doesn't need.
 
 **Cost.** The multi-group path has not run on a machine with more than 64
-logical processors; its group loop is tested through a fake, and the real `Ex`
-call is tested on a one-group machine. If the call is refused on such a
-machine, the CPU provider reports nothing there, where before it reported
-the first group only.
+logical processors. If the call is refused on such a machine, the CPU provider
+reports nothing there, where before it reported the first group only.
+
+What is verified, and where. The group loop (order, concatenation, a failing
+group failing the read) runs against a fake. On a machine with one group, the
+tests call the real `Ex` function and the plain one: for group 0 they return
+the same number of entries and bytes as `GetActiveProcessorCount(0)`; per
+processor, the idle and total times of the `Ex` call lie between two plain
+calls around it, which fixes its layout and order to the plain call's; a
+group the machine doesn't have, and `u16::MAX`, fail with
+`STATUS_INVALID_PARAMETER`; and `KernelTimes::read`, forced through the `Ex`
+path with one group (the `extended` field, `true` in production only when
+`groups > 1`), reads the same processors in the same order as the plain path.
+What is not verified: a group other than 0, how groups are numbered against
+processors on a real multi-group machine, and the `Ex` call's behaviour when
+the calling thread is in another group. The kernel's answer to a buffer that
+is too small was measured here: a length that is not a whole number of
+entries gets `STATUS_INFO_LENGTH_MISMATCH` with the group's full size, but a
+length of whole entries holding fewer than the group is filled and answered as
+a success (both calls). `KernelTimes` sizes its buffer in whole entries, so
+its retry on a mismatch never runs and a processor added after the buffer was
+sized is left out of the read until the provider is rebuilt; the sizing step
+itself is tested on its own.
 
 ## 34. A stored file that can't be read loads as text that doesn't parse
 
