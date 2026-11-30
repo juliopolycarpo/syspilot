@@ -562,6 +562,7 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{EVENT_PATIENCE, wait_for_event};
     use std::sync::atomic::AtomicUsize;
     use syspilot_proto::Client;
 
@@ -602,18 +603,9 @@ mod tests {
 
         /// Blocks until an event arrives and returns it.
         fn next_event(&self) -> Event {
-            loop {
-                if let Some(event) = self.queue.pop() {
-                    return event;
-                }
-                // SAFETY: the handle is valid for the lifetime of the queue.
-                unsafe {
-                    windows_sys::Win32::System::Threading::WaitForSingleObject(
-                        self.queue.signal(),
-                        10_000,
-                    )
-                };
-            }
+            wait_for_event(&self.queue, EVENT_PATIENCE, Some).unwrap_or_else(|| {
+                panic!("(service queue): expected an event | received: none in {EVENT_PATIENCE:?}")
+            })
         }
     }
 
@@ -752,10 +744,13 @@ mod tests {
         match read_frame(&mut stream).unwrap() {
             Response::Error(error) => {
                 assert_eq!(error.code, ErrorCode::ProtocolMismatch);
-                assert!(
-                    error.message.contains(&format!("version {}", PROTOCOL_VERSION + 1)),
-                    "{}",
-                    error.message
+                assert_eq!(
+                    error.message,
+                    format!(
+                        "The service speaks protocol version {PROTOCOL_VERSION} and the app version {}. Update both to the same release.",
+                        PROTOCOL_VERSION + 1
+                    ),
+                    "(protocol mismatch message): expected both versions named"
                 );
             }
             other => panic!("expected ProtocolMismatch | received: {other:?}"),
@@ -886,6 +881,9 @@ mod tests {
             PipeLimits { handshake: Duration::from_millis(200), connections: 4, per_user: 4 };
         let server = TestServer::start_limited(limits);
         let mut client = server.connect();
+        // Nothing the server exposes says that the limit has passed for this
+        // connection, so the wait is a fixed time. A delayed watchdog makes
+        // the test weaker, never flaky: keep it well past the limit.
         std::thread::sleep(Duration::from_millis(700));
         std::thread::scope(|scope| {
             let request = scope.spawn(|| client.request(&Request::States));

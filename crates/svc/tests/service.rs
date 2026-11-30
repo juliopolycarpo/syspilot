@@ -130,7 +130,7 @@ impl Scratch {
 impl Drop for Scratch {
     /// Removes whatever a failed test left behind.
     fn drop(&mut self) {
-        for name in ["Kept", "Seed", "FromCommand"] {
+        for name in ["Kept", "FromCommand"] {
             let _ = WinRegistry.delete_value(&self.hive, &self.key, name);
         }
         let _ = WinRegistry.delete_key_if_empty(&self.hive, &self.key);

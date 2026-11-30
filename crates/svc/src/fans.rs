@@ -221,7 +221,11 @@ mod tests {
         assert_eq!(status.channels.len(), 3);
         let extra = &status.channels[2];
         assert_eq!(extra.channel, "board.pwm9");
-        assert!(extra.problem.as_deref().unwrap().contains("board's entry"), "{extra:?}");
+        assert_eq!(
+            extra.problem.as_deref(),
+            Some("(fan curve): expected a channel of the board's entry"),
+            "(curve on a channel the entry lacks): expected the controller's problem verbatim"
+        );
     }
 
     /// What the session reports for a stored record the board's entry cannot
@@ -253,10 +257,10 @@ mod tests {
             ("pwm7", FanPhase::Blocked),
             "(unexplained record): expected it listed as blocked | received: {record:?}"
         );
-        assert!(
-            record.problem.as_deref().is_some_and(|problem| problem.contains("the record is kept")),
-            "(unexplained record): expected the problem text | received: {:?}",
-            record.problem
+        assert_eq!(
+            record.problem,
+            kept_record("pwm7").problem,
+            "(unexplained record): expected the problem text verbatim"
         );
         assert!(!record.active && record.curve.is_empty(), "no curve is ever followed for it");
         assert_eq!(
