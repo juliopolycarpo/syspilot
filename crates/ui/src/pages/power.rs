@@ -25,7 +25,7 @@ fn input(input: PowerInput) -> Message {
 fn keep(app: &App, config: Option<&PowerConfig>, context: &ViewContext<App>) -> View {
     let detail = widgets::dim(power_model::keep_detail(config));
     let Some(config) = config else { return widgets::card().content(detail) };
-    let checked = app.power_switch(power_model::KEEP_SWITCH, config.enforce);
+    let checked = app.standing(power_model::KEEP_SWITCH, config.enforce);
     widgets::card().content(
         StackPanel::new().spacing(GAP_TIGHT).children((
             CheckBox::new()

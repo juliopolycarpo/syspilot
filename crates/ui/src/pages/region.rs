@@ -38,8 +38,8 @@ fn list(items: Vec<String>, selected: Option<usize>, name: &str, enabled: bool) 
 fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) -> View {
     let detail = widgets::dim(region_model::keep_detail(config));
     let Some(config) = config else { return widgets::card().content(detail) };
-    let kept = app.pending.get(region_model::KEEP_SWITCH).copied().unwrap_or(config.enforce);
-    let sync = app.pending.get(region_model::SYNC_SWITCH).copied().unwrap_or(config.sync_clock);
+    let kept = app.standing(region_model::KEEP_SWITCH, config.enforce);
+    let sync = app.standing(region_model::SYNC_SWITCH, config.sync_clock);
     widgets::card().content(
         StackPanel::new().spacing(GAP_TIGHT).children((
             CheckBox::new()
@@ -77,7 +77,7 @@ fn region_switch(
 ) -> View {
     let control: View = match reported {
         Some(reported) => {
-            let on = app.pending.get(key).copied().unwrap_or(reported);
+            let on = app.standing(key, reported);
             switch(title, on, app.can_change(), on_toggled)
         }
         None => widgets::dim(region_model::UNKNOWN).into(),

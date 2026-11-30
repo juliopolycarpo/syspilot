@@ -654,6 +654,12 @@ pub fn weakens_question(title: &str, risk: &str) -> (String, String) {
     )
 }
 
+/// Where a switch stands: the user's choice while a request for it is under
+/// way (`pending`, by the switch's key), otherwise `reported`.
+pub fn standing(pending: &HashMap<String, bool>, key: &str, reported: bool) -> bool {
+    pending.get(key).copied().unwrap_or(reported)
+}
+
 /// One sentence about the driver, and whether it is something to act on.
 pub fn driver_text(driver: &DriverState) -> (String, Tone) {
     match driver {
@@ -2640,6 +2646,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(ready, ("PawnIO 2.2.0 is ready.".to_owned(), Tone::Good));
         let failed = driver_text(&DriverState::Failed { error: "access denied".into() });
         assert_eq!(failed.0, "PawnIO is installed but can't be used. Access denied.");
+    }
+
+    #[test]
+    fn a_switch_stands_where_the_user_put_it_until_the_answer_comes() {
+        let mut pending = HashMap::new();
+        assert!(standing(&pending, "power:keep", true), "(nothing pending): expected reported");
+        assert!(!standing(&pending, "power:keep", false), "(nothing pending): expected reported");
+        pending.insert("power:keep".to_owned(), false);
+        assert!(
+            !standing(&pending, "power:keep", true),
+            "(turned off, request under way): expected the user's choice"
+        );
+        assert!(
+            standing(&pending, "region:keep", true),
+            "(another key pending): expected the reported value of this one"
+        );
     }
 
     fn update(mode: UpdateMode, state: UpdateState, checked_unix: Option<u64>) -> UpdateStatus {

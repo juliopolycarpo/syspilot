@@ -271,7 +271,7 @@ const TUNING_SWITCH_PREFIX: &str = "tuning:";
 /// Where a device's tuning switch stands: the user's choice while a request
 /// for it is under way (`pending`), otherwise what the service reports.
 fn tuning_switch_standing(pending: &HashMap<String, bool>, device: &TuningDevice) -> bool {
-    pending.get(&tuning_switch(&device.key)).copied().unwrap_or(device.enabled)
+    model::standing(pending, &tuning_switch(&device.key), device.enabled)
 }
 
 /// The save of the values shown for `device`. Its switch goes where it stands,
@@ -602,12 +602,19 @@ impl App {
         self.presses.callback(press, |message| context.message(message))
     }
 
-    /// Where a switch should stand: the user's choice while a request is
-    /// under way, otherwise what the service reports.
+    /// Where a tweak's switch should stand: the user's choice while a request
+    /// is under way, otherwise what the service reports.
     pub fn switch_position(&self, id: &str) -> bool {
+        // The states are searched only for a switch with nothing pending.
         self.pending.get(id).copied().unwrap_or_else(|| {
             self.snapshot.states.iter().any(|status| status.id == id && status.enabled)
         })
+    }
+
+    /// Where the switch under `key` stands: the user's choice while a
+    /// request for it is under way, otherwise `reported`.
+    pub fn standing(&self, key: &str, reported: bool) -> bool {
+        model::standing(&self.pending, key, reported)
     }
 
     /// Lends the recent readings to `draw`. They are not copied: a page that
@@ -694,6 +701,28 @@ impl App {
         self.logging_interval_draft = None;
         self.dialog = None;
         self.retry_later(context);
+    }
+
+    /// Flips a switch or a check box of the Power or the Time and language
+    /// page that waits on the service under `key`: its choice stands in
+    /// `pending` until the answer, and `request` is sent. Nothing happens
+    /// when the event only echoes where the switch stands, when the user may
+    /// not change things, or when the service could not read the switch
+    /// (`reported` is `None`), as there is then no value to flip from.
+    pub(super) fn flip_switch(
+        &mut self,
+        key: &str,
+        reported: Option<bool>,
+        on: bool,
+        request: Request,
+        context: &ComponentContext<Self>,
+    ) {
+        let Some(reported) = reported else { return };
+        if self.standing(key, reported) == on || !self.can_change() {
+            return;
+        }
+        self.pending.insert(key.to_owned(), on);
+        self.send(Some(key.to_owned()), request, context);
     }
 
     fn send(&mut self, entry: Option<String>, request: Request, context: &ComponentContext<Self>) {
