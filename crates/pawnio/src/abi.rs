@@ -56,21 +56,72 @@ pub fn validate_function_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Input cells an [`ExecuteInput`] keeps on the stack. The largest module
+/// signature in use takes nine (32 + 9 x 8 = 104 bytes), so this leaves
+/// room to spare.
+pub const INLINE_CELLS: usize = 16;
+/// Size of the stack buffer of an [`ExecuteInput`].
+const INLINE_BYTES: usize = FUNCTION_NAME_BYTES + INLINE_CELLS * size_of::<u64>();
+
+/// The encoded input of one `IOCTL_EXECUTE_FN`. It dereferences to the bytes
+/// to send.
+///
+/// Up to [`INLINE_CELLS`] cells it lives on the stack, so a call allocates
+/// nothing; more cells fall back to a heap buffer of the exact size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecuteInput(Storage);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Storage {
+    Inline { bytes: [u8; INLINE_BYTES], len: usize },
+    Heap(Vec<u8>),
+}
+
+impl ExecuteInput {
+    /// Whether the bytes sit in the stack buffer rather than on the heap.
+    #[must_use]
+    pub const fn is_inline(&self) -> bool {
+        matches!(self.0, Storage::Inline { .. })
+    }
+}
+
+impl std::ops::Deref for ExecuteInput {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            Storage::Inline { bytes, len } => &bytes[..*len],
+            Storage::Heap(bytes) => bytes,
+        }
+    }
+}
+
 /// Builds the input of `IOCTL_EXECUTE_FN`: the name, zero-padded to
 /// [`FUNCTION_NAME_BYTES`], then each cell as a little-endian `u64`.
-pub fn encode_execute_input(name: &str, cells: &[u64]) -> Result<Vec<u8>, Error> {
+pub fn encode_execute_input(name: &str, cells: &[u64]) -> Result<ExecuteInput, Error> {
     validate_function_name(name)?;
-    let bytes = FUNCTION_NAME_BYTES + std::mem::size_of_val(cells);
-    if u32::try_from(bytes).is_err() {
-        return Err(Error::BufferTooLarge { bytes });
+    let len = FUNCTION_NAME_BYTES + std::mem::size_of_val(cells);
+    if u32::try_from(len).is_err() {
+        return Err(Error::BufferTooLarge { bytes: len });
     }
-    let mut buffer = Vec::with_capacity(bytes);
-    buffer.extend_from_slice(name.as_bytes());
-    buffer.resize(FUNCTION_NAME_BYTES, 0);
-    for cell in cells {
-        buffer.extend_from_slice(&cell.to_le_bytes());
+    // `target` is zeroed, so the name padding needs no write of its own.
+    let fill = |target: &mut [u8]| {
+        target[..name.len()].copy_from_slice(name.as_bytes());
+        for (slot, cell) in
+            target[FUNCTION_NAME_BYTES..].as_chunks_mut::<8>().0.iter_mut().zip(cells)
+        {
+            *slot = cell.to_le_bytes();
+        }
+    };
+    if len <= INLINE_BYTES {
+        let mut bytes = [0u8; INLINE_BYTES];
+        fill(&mut bytes[..len]);
+        Ok(ExecuteInput(Storage::Inline { bytes, len }))
+    } else {
+        let mut bytes = vec![0u8; len];
+        fill(&mut bytes);
+        Ok(ExecuteInput(Storage::Heap(bytes)))
     }
-    Ok(buffer)
 }
 
 #[cfg(test)]
@@ -127,6 +178,28 @@ mod tests {
         assert!(validate_function_name("ioctl_").is_err());
         assert!(validate_function_name("ioctl_lê").is_err());
         assert!(validate_function_name("ioctl_a\0b").is_err());
+    }
+
+    #[test]
+    fn the_largest_known_signature_is_encoded_without_a_heap_buffer() {
+        let input = encode_execute_input("ioctl_read_msr", &[7; 9]).unwrap();
+        assert!(input.is_inline(), "(encode 9 cells): expected a stack buffer | received: heap");
+        assert_eq!(input.len(), 32 + 9 * 8);
+    }
+
+    #[test]
+    fn the_inline_boundary_is_16_cells_and_both_sides_encode_the_same_bytes() {
+        let at_limit: Vec<u64> = (1..=INLINE_CELLS as u64).collect();
+        let over_limit: Vec<u64> = (1..=INLINE_CELLS as u64 + 1).collect();
+        let inline = encode_execute_input("ioctl_x", &at_limit).unwrap();
+        let heap = encode_execute_input("ioctl_x", &over_limit).unwrap();
+        assert!(inline.is_inline(), "(16 cells): expected a stack buffer | received: heap");
+        assert!(!heap.is_inline(), "(17 cells): expected a heap buffer | received: stack");
+        assert_eq!(inline.len(), 32 + 16 * 8);
+        assert_eq!(heap.len(), 32 + 17 * 8);
+        // The heap path writes the same layout: name block, then cells in order.
+        assert_eq!(&heap[..inline.len()], &inline[..], "(prefix of 17 cells vs 16 cells)");
+        assert_eq!(&heap[32 + 16 * 8..], &17u64.to_le_bytes());
     }
 
     #[test]
