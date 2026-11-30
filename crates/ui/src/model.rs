@@ -692,12 +692,18 @@ impl Trends {
         if self.series.len() < sensor_count {
             self.series.resize_with(sensor_count, VecDeque::new);
         }
+        // The values by sensor ID, so that each series is not searched for
+        // its sample. Walked backwards so that the first sample of an ID
+        // is the one kept, as it would be if each series looked for it.
+        let mut by_id: Vec<Option<f64>> = vec![None; sensor_count];
+        for sample in samples.iter().rev() {
+            by_id[sample.id as usize] = sample.value;
+        }
         for (id, series) in self.series.iter_mut().enumerate() {
             if series.len() == TREND_LEN {
                 series.pop_front();
             }
-            let sample = samples.iter().find(|sample| sample.id as usize == id);
-            series.push_back(sample.and_then(|sample| sample.value));
+            series.push_back(by_id.get(id).copied().flatten());
         }
     }
 
@@ -706,7 +712,10 @@ impl Trends {
         self.series.get(id as usize)?.back().copied().flatten()
     }
 
-    /// The recent values of a sensor, oldest first.
+    /// The recent values of a sensor, oldest first. A copy: for tests, the
+    /// pages draw from [`Trends::numbered_chart_points`] and
+    /// [`Trends::latest`].
+    #[cfg(test)]
     pub fn series(&self, id: u32) -> Vec<Option<f64>> {
         self.series.get(id as usize).map(|s| s.iter().copied().collect()).unwrap_or_default()
     }
@@ -726,10 +735,9 @@ impl Trends {
     /// the sensor set last changed, so a chart can give each point a place
     /// that does not move when newer points arrive.
     pub fn numbered_chart_points(&self, id: u32) -> (u64, Vec<Option<f64>>) {
-        let values = self.series(id);
-        if values.is_empty() {
+        let Some(values) = self.series.get(id as usize).filter(|values| !values.is_empty()) else {
             return (0, Vec::new());
-        }
+        };
         let size = CHART_BUCKET as u64;
         let end = self.pushes;
         let first = end - values.len() as u64;
@@ -740,8 +748,12 @@ impl Trends {
             .map(|bucket| {
                 let from = (bucket.max(first) - first) as usize;
                 let to = (bucket + size - first) as usize;
-                let known: Vec<f64> = values[from..to].iter().flatten().copied().collect();
-                (!known.is_empty()).then(|| known.iter().sum::<f64>() / known.len() as f64)
+                // A running sum over the bucket: no list per point.
+                let (sum, count) = values
+                    .range(from..to)
+                    .flatten()
+                    .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
+                (count > 0).then(|| sum / f64::from(count))
             })
             .collect();
         (start / size, points)

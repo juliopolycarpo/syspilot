@@ -209,10 +209,9 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         );
     };
     let subtitle = model::fan_page_subtitle(&status.fans.board);
-    let trends = app.trends();
     let mut content = vec![
         KeyedView::new("gate", gate(app, status, context)),
-        KeyedView::new("follow", follow_curves(status, context)),
+        KeyedView::new("follow", follow_curves(app, status, context)),
     ];
     if status.fans.channels.is_empty() {
         content.push(KeyedView::new(
@@ -225,9 +224,11 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             )),
         ));
     }
-    let cards = status.fans.channels.iter().map(|channel| {
-        KeyedView::new(channel.channel.clone(), channel_card(app, channel, &trends))
+    app.with_trends(|trends| {
+        let cards = status.fans.channels.iter().map(|channel| {
+            KeyedView::new(channel.channel.clone(), channel_card(app, channel, trends))
+        });
+        content.extend(cards);
     });
-    content.extend(cards);
     widgets::page("Fans", &subtitle, content)
 }

@@ -558,9 +558,13 @@ impl App {
         })
     }
 
-    /// A copy of the recent readings, for drawing.
-    pub fn trends(&self) -> Trends {
-        lock(&self.trends).clone()
+    /// Lends the recent readings to `draw`. They are not copied: a page that
+    /// shows readings draws every second, and a copy of every series per
+    /// draw is most of what it would cost. The listener waits for the lock
+    /// meanwhile, so `draw` builds a view and does nothing slower, and must
+    /// not call this again (the lock is not reentrant).
+    pub fn with_trends<R>(&self, draw: impl FnOnce(&Trends) -> R) -> R {
+        draw(&lock(&self.trends))
     }
 
     /// The logging interval shown in Settings: the active draft while

@@ -74,31 +74,35 @@ fn figures(overview: &Overview) -> View {
 }
 
 fn readings(app: &App) -> View {
-    let trends = app.trends();
-    let tiles = model::vitals(&app.snapshot.sensors).into_iter().map(|vital| {
-        let value = trends.latest(vital.sensor.id);
-        let tone = model::reading_tone(&vital.sensor, value);
-        let text = TextBlock::new()
-            .text(model::reading_text(value, vital.sensor.kind))
-            .font_size(TEXT_SUBTITLE)
-            .font_weight(FontWeight::SEMI_BOLD);
-        let (first, points) = trends.numbered_chart_points(vital.sensor.id);
-        let chart = widgets::sparkline(
-            (first, &points),
-            CHART_POINTS,
-            (TILE.0 - GAP_MEDIUM - 2.0 * CARD_PADDING, 36.0),
-            model::chart_scale(vital.sensor.kind),
-            app.palette.chart(),
-        );
-        let tile = widgets::card()
-            .margin(Thickness::new(0.0, 0.0, GAP_MEDIUM, GAP_MEDIUM))
-            .automation_name(vital.label)
-            .content(StackPanel::new().spacing(GAP_TIGHT).children((
-                widgets::caption(vital.label),
-                widgets::toned(text, tone, app.palette),
-                chart,
-            )));
-        KeyedView::new(vital.sensor.key.clone(), tile)
+    let tiles: Vec<KeyedView> = app.with_trends(|trends| {
+        model::vitals(&app.snapshot.sensors)
+            .into_iter()
+            .map(|vital| {
+                let value = trends.latest(vital.sensor.id);
+                let tone = model::reading_tone(&vital.sensor, value);
+                let text = TextBlock::new()
+                    .text(model::reading_text(value, vital.sensor.kind))
+                    .font_size(TEXT_SUBTITLE)
+                    .font_weight(FontWeight::SEMI_BOLD);
+                let (first, points) = trends.numbered_chart_points(vital.sensor.id);
+                let chart = widgets::sparkline(
+                    (first, &points),
+                    CHART_POINTS,
+                    (TILE.0 - GAP_MEDIUM - 2.0 * CARD_PADDING, 36.0),
+                    model::chart_scale(vital.sensor.kind),
+                    app.palette.chart(),
+                );
+                let tile = widgets::card()
+                    .margin(Thickness::new(0.0, 0.0, GAP_MEDIUM, GAP_MEDIUM))
+                    .automation_name(vital.label)
+                    .content(StackPanel::new().spacing(GAP_TIGHT).children((
+                        widgets::caption(vital.label),
+                        widgets::toned(text, tone, app.palette),
+                        chart,
+                    )));
+                KeyedView::new(vital.sensor.key.clone(), tile)
+            })
+            .collect()
     });
     VariableSizedWrapGrid::new()
         .orientation(Orientation::Horizontal)

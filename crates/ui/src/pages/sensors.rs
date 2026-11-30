@@ -206,8 +206,11 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
 
 /// The sensors page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
+    app.with_trends(|trends| page(app, trends, context))
+}
+
+fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
     let sensors = &app.snapshot.sensors;
-    let trends = app.trends();
     let mut content: Vec<KeyedView> = Vec::new();
 
     if sensors.sensors.is_empty() {
@@ -222,7 +225,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         if main.is_empty() && per_unit.is_empty() {
             continue;
         }
-        let rows = main.iter().map(|sensor| reading(app, sensor, &trends, context));
+        let rows = main.iter().map(|sensor| reading(app, sensor, trends, context));
         let heading = if index == 0 {
             widgets::strong(&device.name)
         } else {
@@ -238,7 +241,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         if !per_unit.is_empty() {
             group.push(KeyedView::new(
                 "per-unit",
-                per_unit_readings(app, device, &per_unit, &trends, context),
+                per_unit_readings(app, device, &per_unit, trends, context),
             ));
         }
         let group = StackPanel::new().spacing(GAP_TIGHT).keyed_children(group);
