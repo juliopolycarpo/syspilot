@@ -13,7 +13,7 @@
 use std::ptr;
 
 use syspilot_proto::region::{validate_tag, validate_tip};
-use syspilot_proto::win::{collect_name, wide};
+use syspilot_proto::win::{collect_name, from_wide, wide};
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, GetLastError};
 use windows_sys::Win32::Globalization::{EnumUILanguagesW, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Security::SE_TIME_ZONE_NAME;
@@ -130,12 +130,6 @@ impl Drop for EventHandle {
         // closed once.
         unsafe { EvtClose(self.0) };
     }
-}
-
-/// The text in a NUL-terminated UTF-16 buffer.
-fn from_wide(buffer: &[u16]) -> String {
-    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
-    String::from_utf16_lossy(&buffer[..length])
 }
 
 /// A zone's ID: the name of its registry key.

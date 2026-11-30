@@ -11,7 +11,7 @@ use std::ptr;
 use syspilot_proto::region::{
     LanguageChoice, LocationChoice, NamedChoice, RegionChoices, validate_tag,
 };
-use syspilot_proto::win::{collect_name, machine_subkeys, machine_text, wide};
+use syspilot_proto::win::{collect_name, from_wide, machine_subkeys, machine_text, wide};
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Globalization::{
     EnumSystemGeoID, EnumSystemLocalesEx, EnumUILanguagesW, GEO_FRIENDLYNAME, GEOCLASS_NATION,
@@ -37,12 +37,6 @@ const NO_LANGUAGE_IDS: [u16; 4] = [0, 0x0C00, 0x1000, 0x1400];
 /// Whether `id` names a language of its own, one a keyboard tip can name.
 fn is_language_id(id: u16) -> bool {
     !NO_LANGUAGE_IDS.contains(&id)
-}
-
-/// The text in a NUL-terminated UTF-16 buffer.
-fn from_wide(buffer: &[u16]) -> String {
-    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
-    String::from_utf16_lossy(&buffer[..length])
 }
 
 /// `collect_name` with the signature `EnumSystemLocalesEx` wants.
@@ -231,15 +225,6 @@ mod tests {
         );
         let names: Vec<&str> = choices.keyboards.iter().map(|k| k.name.as_str()).collect();
         assert!(names.is_sorted(), "(keyboards): expected sorted by name");
-    }
-
-    #[test]
-    fn wide_text_is_cut_at_its_null() {
-        assert_eq!(
-            from_wide(&[0x41, 0, 0x42]),
-            "A",
-            "(wide text with a null): expected it cut at the null"
-        );
     }
 
     #[test]

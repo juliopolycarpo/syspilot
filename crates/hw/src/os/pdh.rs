@@ -214,14 +214,10 @@ fn decode_name(units: &[u16], start: usize, out: &mut String) -> bool {
 mod tests {
     use super::*;
 
-    fn units(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
     #[test]
     fn name_is_decoded_up_to_its_terminator() {
-        let mut buffer = units("ab");
-        buffer.extend(units("pid_4_luid_0x00000000_0x0000d5b5"));
+        let mut buffer = wide("ab");
+        buffer.extend(wide("pid_4_luid_0x00000000_0x0000d5b5"));
         let mut out = String::from("stale");
         assert!(decode_name(&buffer, 3, &mut out));
         assert_eq!(out, "pid_4_luid_0x00000000_0x0000d5b5");
@@ -231,7 +227,7 @@ mod tests {
 
     #[test]
     fn name_outside_the_buffer_is_rejected() {
-        let buffer = units("abc");
+        let buffer = wide("abc");
         let mut out = String::new();
         assert!(!decode_name(&buffer, 10, &mut out), "start beyond the buffer");
     }

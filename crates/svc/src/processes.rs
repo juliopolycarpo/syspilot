@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use syspilot_proto::tuning::TUNER_EXECUTABLE;
 use syspilot_proto::update::UPDATER_EXECUTABLE;
-use syspilot_proto::win::OwnedHandle;
+use syspilot_proto::win::{OwnedHandle, from_wide};
 use syspilot_proto::worker::WORKER_EXECUTABLE;
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -96,9 +96,7 @@ impl ProcessTable for SystemProcesses {
         }
         let mut found = Vec::new();
         loop {
-            let name = &entry.szExeFile;
-            let length = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
-            found.push((entry.th32ProcessID, String::from_utf16_lossy(&name[..length])));
+            found.push((entry.th32ProcessID, from_wide(&entry.szExeFile)));
             // SAFETY: as for `Process32FirstW`.
             if unsafe { Process32NextW(snapshot.raw(), &mut entry) } == 0 {
                 // SAFETY: trivially safe; reads the calling thread's last error.
