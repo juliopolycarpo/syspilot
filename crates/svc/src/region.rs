@@ -40,7 +40,7 @@ use syspilot_engine::os::{
 };
 use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
 use syspilot_proto::region::{
-    ClockStatus, HELD_BACK_TEXT, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange,
+    ClockStatus, HELD_BACK_TEXT, Language, MAX_KEYBOARDS, MAX_LANGUAGES, MAX_USERS, RegionChange,
     RegionConfig, RegionStatus, UserRegion, UserRegionStatus, same_language_tag, validate_location,
     validate_tag, validate_tip,
 };
@@ -49,6 +49,16 @@ use syspilot_proto::region::{
 /// session of their own: an app elevated with another administrator's
 /// account, whose jobs would have nowhere to run.
 const NO_SESSION_TEXT: &str = "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.";
+
+/// Why a user's language change is refused while keeping is on: the
+/// profile keeps at most [`MAX_USERS`] accounts, and that many are kept.
+const USERS_FULL_TEXT: &str = "SysPilot keeps the language settings of up to 64 accounts, and that many are kept already. To start over, turn off \"Keep these settings\", then turn it on again.";
+
+/// Whether `config` can keep settings for the user with `sid`: they have
+/// an entry already, or there is room for one more.
+fn has_room_for(config: &RegionConfig, sid: &str) -> bool {
+    config.user(sid).is_some() || config.users.len() < MAX_USERS
+}
 
 /// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
 const CONTEST_THRESHOLD: usize = 3;
@@ -612,6 +622,9 @@ impl RegionKeeper {
             }
             Err(error) => return Err(failed("find your language settings", &error)),
         }
+        if next.enforce && !has_room_for(next, sid) {
+            return Err(refused(ErrorCode::Failed, USERS_FULL_TEXT.to_owned()));
+        }
         if next.enforce {
             self.record_user(next, sid, false);
             let kept = next.user_mut(sid);
@@ -676,7 +689,7 @@ impl RegionKeeper {
     /// kept for the user yet.
     fn record_user(&mut self, config: &mut RegionConfig, sid: &str, replace: bool) {
         let kept = config.user(sid).is_some_and(|user| !user.is_empty());
-        if kept && !replace {
+        if kept && !replace || !has_room_for(config, sid) {
             return;
         }
         if let Ok(now) = self.system.user_settings(sid) {
@@ -1884,6 +1897,48 @@ mod tests {
             (None, None, None),
             "(values the checks refuse): expected them left out"
         );
+    }
+
+    /// A config keeping settings for [`MAX_USERS`] other accounts.
+    fn full_of_other_users(mut config: RegionConfig) -> RegionConfig {
+        for n in 0..MAX_USERS - config.users.len() {
+            let sid = format!("S-1-5-21-9-9-9-{}", 2000 + n);
+            *config.user_mut(&sid) = UserRegion {
+                sid: sid.clone(),
+                format: Some("en-US".into()),
+                ..UserRegion::default()
+            };
+        }
+        config
+    }
+
+    #[test]
+    fn a_new_users_change_is_refused_once_64_accounts_are_kept() {
+        let (_, runner, mut keeper) = keeper();
+        let config = RegionConfig { enforce: true, ..RegionConfig::default() };
+        let config = full_of_other_users(config);
+        let refusal =
+            keeper.change(RegionChange::Format("en-US".into()), &config, Some(SID)).unwrap_err();
+        assert_eq!(
+            (refusal.code, refusal.message.as_str()),
+            (ErrorCode::Failed, USERS_FULL_TEXT),
+            "(65th account): expected the change refused"
+        );
+        assert!(runner.started().is_empty(), "(refused change): expected no job");
+        let stored = keeper.change(RegionChange::Enforce(true), &config, Some(SID)).unwrap();
+        let stored = stored.unwrap_or_default();
+        assert_eq!(stored.validate(), Ok(()), "(keeping turned on): expected the checks to pass");
+        assert_eq!(stored.user(SID), None, "(65th account): expected nothing recorded for it");
+    }
+
+    #[test]
+    fn a_kept_users_change_still_goes_through_with_64_accounts_kept() {
+        let (_, runner, mut keeper) = keeper();
+        let config = full_of_other_users(kept(&mut keeper));
+        assert_eq!(config.users.len(), MAX_USERS, "(fixture): expected 64 accounts");
+        let stored = keeper.change(RegionChange::Format("en-US".into()), &config, Some(SID));
+        assert!(stored.is_ok(), "(kept account): expected the change | received: {stored:?}");
+        assert_eq!(runner.started().len(), 1, "(kept account): expected its job");
     }
 
     #[test]
