@@ -466,6 +466,43 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     succeed(&instance, &["uninstall"]);
 }
 
+/// A standard user can read `logs`, so one can hold a file in it open
+/// without delete sharing. Deleting the data then failed `uninstall` after
+/// the service was gone, and the installer rolled back with no way to put
+/// the service back.
+#[test]
+fn uninstall_reports_data_a_user_holds_open_and_still_succeeds() {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_SHARE_READ | FILE_SHARE_WRITE`: everything but delete.
+    const SHARE_NOT_DELETE: u32 = 0x1 | 0x2;
+    require_elevation();
+    let instance = Instance::named("SysPilot-Test.held").unwrap();
+    let _uninstalled = Uninstalled(&instance);
+    let logs = data_dir(&instance).join("logs");
+    std::fs::create_dir_all(&logs).expect("the data directory is writable");
+    let log = logs.join("held.csv");
+    std::fs::write(&log, "time\n").expect("the log is writable");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_NOT_DELETE)
+        .open(&log)
+        .expect("the log opens");
+
+    let output = run(&instance, &["uninstall", "--keep-tweaks"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "(uninstall): expected success | received: {output:?}");
+    assert!(
+        stdout.contains("Some data couldn't be removed"),
+        "(uninstall): expected a note about the data left | received: {stdout:?}"
+    );
+    assert!(log.is_file(), "(held log): expected it kept | received: gone");
+
+    // Once nothing holds it, a second removal finishes the job.
+    drop(held);
+    succeed(&instance, &["uninstall", "--keep-tweaks"]);
+    assert!(!data_dir(&instance).exists(), "the data directory was left behind");
+}
+
 #[test]
 fn uninstall_waits_for_the_programs_of_its_folder_only_when_asked() {
     require_elevation();

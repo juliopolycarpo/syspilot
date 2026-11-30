@@ -224,6 +224,12 @@ path, before or during the removal, cannot point the file's deletion at anything
 else. The directory around it is then removed by path, which succeeds only on an
 empty directory, so it can never delete anything that holds data.
 
+Once the service is deleted, removing the data directory is best effort. A
+standard user can hold a handle in `logs`, which they may read, and that stops
+the directory from being deleted. The removal then reports what is left and
+finishes, because failing at that point would leave the service gone with no
+way to retry.
+
 ### Commands
 
 - A command's program must be an absolute path or start with a `%Variable%\`
