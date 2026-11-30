@@ -16,6 +16,8 @@ pub(crate) mod pdh;
 pub(crate) mod processor_records;
 pub(crate) mod rate;
 pub(crate) mod registry;
+#[cfg(test)]
+pub(crate) mod script;
 pub mod storage;
 pub(crate) mod text;
 pub mod thermal;

@@ -605,6 +605,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
 mod tests {
     use super::*;
     use crate::cpu::ManualClock;
+    use crate::os::script::Script;
     use std::collections::VecDeque;
 
     const LUID_A: Luid = Luid { high: 0, low: 0xD5B5 };
@@ -698,37 +699,23 @@ mod tests {
         assert!(declares_fan(&PerfReading { deci_celsius: 0, fan_rpm: 800 }, 0), "spinning fan");
     }
 
-    /// Perf data that never changes, or fails when `reading` is `None`.
-    struct FixedPerf {
-        reading: Option<PerfReading>,
-    }
-
-    impl PerfSource for FixedPerf {
-        fn read(&mut self) -> Option<PerfReading> {
-            self.reading
-        }
-    }
-
     /// Answers each read from a script (a failed query is `None`) and
-    /// counts the reads; the last answer repeats.
+    /// counts the reads; the last answer repeats. A script of one answer is
+    /// perf data that never changes.
     struct ScriptedPerf {
-        answers: VecDeque<Option<PerfReading>>,
+        answers: Script<Option<PerfReading>>,
         reads: usize,
     }
 
     impl PerfSource for ScriptedPerf {
         fn read(&mut self) -> Option<PerfReading> {
             self.reads += 1;
-            if self.answers.len() > 1 {
-                self.answers.pop_front().flatten()
-            } else {
-                self.answers.front().copied().flatten()
-            }
+            self.answers.next()
         }
     }
 
     fn scripted_perf(answers: &[Option<PerfReading>]) -> ScriptedPerf {
-        ScriptedPerf { answers: answers.iter().copied().collect(), reads: 0 }
+        ScriptedPerf { answers: Script::new(answers.iter().copied()), reads: 0 }
     }
 
     const EMPTY_READING: PerfReading = PerfReading { deci_celsius: 0, fan_rpm: 0 };
@@ -863,7 +850,7 @@ mod tests {
         GpuAdapter {
             name: name.to_owned(),
             luid,
-            perf: Box::new(FixedPerf { reading }),
+            perf: Box::new(scripted_perf(&[reading])),
             declared,
             engine_sums: Vec::new(),
             memory_used: None,

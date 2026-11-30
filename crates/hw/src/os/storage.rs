@@ -814,8 +814,9 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os::script::Script;
     use std::cell::Cell;
-    use std::collections::{BTreeMap, VecDeque};
+    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -1480,16 +1481,6 @@ mod tests {
 
     // ---- fakes ---------------------------------------------------------------
 
-    /// Replays a script, then repeats its last entry forever.
-    struct Script<T: Copy>(VecDeque<T>);
-
-    impl<T: Copy> Script<T> {
-        fn next(&mut self) -> T {
-            let entry = if self.0.len() > 1 { self.0.pop_front() } else { self.0.front().copied() };
-            entry.expect("a script has at least one entry")
-        }
-    }
-
     /// A drive that replays scripted counter and health reads and counts how
     /// many times it was asked for health.
     struct ScriptedDrive {
@@ -1532,8 +1523,8 @@ mod tests {
                 size_bytes: 1 << 40,
             };
             let drive = ScriptedDrive {
-                counters: Script(counters.iter().copied().collect()),
-                health: Script(healths.iter().copied().collect()),
+                counters: Script::new(counters.iter().copied()),
+                health: Script::new(healths.iter().copied()),
                 health_reads: health_reads.clone(),
             };
             self.present.insert(index, (identity, drive));

@@ -128,22 +128,18 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
+    use crate::os::script::Script;
 
     /// Replays scripted collections, each a list of `(zone, Kelvin)`; the
     /// last one repeats. `None` is a failed collection.
     struct ScriptedZones {
-        frames: VecDeque<Option<Vec<(String, f64)>>>,
+        frames: Script<Option<Vec<(String, f64)>>>,
         current: Vec<(String, f64)>,
     }
 
     impl ZoneSource for ScriptedZones {
         fn collect(&mut self) -> bool {
-            let frame = if self.frames.len() > 1 {
-                self.frames.pop_front().flatten()
-            } else {
-                self.frames.front().cloned().flatten()
-            };
+            let frame = self.frames.next();
             let ok = frame.is_some();
             self.current = frame.unwrap_or_default();
             ok
@@ -161,7 +157,7 @@ mod tests {
     }
 
     fn scripted(frames: Vec<Option<Vec<(String, f64)>>>) -> Box<ScriptedZones> {
-        Box::new(ScriptedZones { frames: frames.into(), current: Vec::new() })
+        Box::new(ScriptedZones { frames: Script::new(frames), current: Vec::new() })
     }
 
     // ---- pure conversions ------------------------------------------------
