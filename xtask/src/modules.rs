@@ -446,7 +446,7 @@ mod tests {
     fn check_hash_names_expected_and_received() {
         let error = check_hash("IntelMSR.bin", "aa", "bb").unwrap_err();
         assert_eq!(error, "(IntelMSR.bin): expected sha256 aa | received: bb");
-        assert!(check_hash("x", "AB", "ab").is_ok(), "hex case is irrelevant");
+        assert_eq!(check_hash("x", "AB", "ab"), Ok(()), "(hex case): expected it to be irrelevant");
     }
 
     #[test]

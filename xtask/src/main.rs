@@ -132,16 +132,24 @@ mod tests {
 
     #[test]
     fn dir_needs_a_value() {
-        let error = parse(&["fetch-modules", "--dir"]).unwrap_err();
-        assert!(error.contains("expected a path after --dir"), "{error}");
+        assert_eq!(
+            parse(&["fetch-modules", "--dir"]),
+            Err("(fetch-modules): expected a path after --dir | received: end of arguments"
+                .to_owned())
+        );
     }
 
     #[test]
     fn unknown_flags_and_tasks_are_named() {
-        let error = parse(&["fetch-modules", "--fast"]).unwrap_err();
-        assert!(error.contains("received: \"--fast\""), "{error}");
-        let error = parse(&["build"]).unwrap_err();
-        assert!(error.contains("received: \"build\""), "{error}");
+        assert_eq!(
+            parse(&["fetch-modules", "--fast"]),
+            Err("(fetch-modules): expected --dir <path> or --force | received: \"--fast\""
+                .to_owned())
+        );
+        assert_eq!(
+            parse(&["build"]),
+            Err(format!("(xtask): expected a task name | received: \"build\"\n\n{USAGE}"))
+        );
     }
 
     #[test]
