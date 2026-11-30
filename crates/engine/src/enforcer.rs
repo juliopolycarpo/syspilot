@@ -14,7 +14,7 @@
 //! in a short window it becomes *contested*, and is retried once per
 //! exponentially growing back-off period.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -425,10 +425,22 @@ impl Enforcer {
     /// Moves what was applied for the entry `from` to the entry `to`, for an
     /// entry whose ID changed. Nothing on the system changes: the settings
     /// stay applied, with their original values kept for a revert.
+    ///
+    /// When `to` was applied as well, each setting has two units after the
+    /// move. The one applied first holds the original; the other captured
+    /// what the first had written, and reverting it would put the tweaked
+    /// value back, so it is dropped.
     pub fn rename_entry(&mut self, from: &str, to: &str) {
+        let mut renamed = false;
         for unit in self.applied.iter_mut().filter(|unit| unit.entry == from) {
             unit.entry = to.to_owned();
+            renamed = true;
+        }
+        if renamed {
             self.applied_dirty = true;
+            // Units are stored in the order they were applied.
+            let mut seen: HashSet<UnitKey> = HashSet::new();
+            self.applied.retain(|unit| unit.entry != to || seen.insert(unit.key()));
         }
         self.flush();
     }
@@ -1177,6 +1189,53 @@ mod tests {
             Some(dword(7)),
             "(renamed entry turned off): expected the original from before the rename"
         );
+    }
+
+    /// #132: with the old and the new ID both applied, the rename left two
+    /// units for one setting, and the later one's original was the value
+    /// the first had written.
+    #[test]
+    fn renaming_onto_an_entry_already_applied_keeps_the_first_original() {
+        for (first, second) in [("test.value", "test.renamed"), ("test.renamed", "test.value")] {
+            let mut fixture = Fixture::new();
+            let both = |enabled: &[&str]| {
+                let entries = vec![
+                    registry_entry("test.value", Scope::Machine, "Value", 1),
+                    registry_entry("test.renamed", Scope::Machine, "Value", 1),
+                ];
+                (entries, enabled.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>())
+            };
+            // Applied one after the other: the second finds the value at 1.
+            for enabled in [&[first][..], &[first, second]] {
+                let (entries, enabled) = both(enabled);
+                fixture.enforcer.configure(entries, enabled);
+                fixture.enforcer.reconcile();
+            }
+            assert_eq!(fixture.enforcer.applied.len(), 2, "(both IDs applied): units");
+
+            fixture.enforcer.rename_entry("test.value", "test.renamed");
+            let units: Vec<(&str, &Snapshot)> = fixture
+                .enforcer
+                .applied
+                .iter()
+                .map(|unit| (unit.entry.as_str(), &unit.snapshot))
+                .collect();
+            let original = Snapshot::Registry { value: Some(dword(7)), first_missing_key: None };
+            assert_eq!(
+                units,
+                [("test.renamed", &original)],
+                "({first} applied first): expected one unit with the original from before both"
+            );
+
+            let renamed = vec![registry_entry("test.renamed", Scope::Machine, "Value", 1)];
+            fixture.enforcer.configure(renamed, []);
+            fixture.enforcer.reconcile();
+            assert_eq!(
+                fixture.value(),
+                Some(dword(7)),
+                "({first} applied first, renamed entry turned off): expected the original"
+            );
+        }
     }
 
     #[test]
