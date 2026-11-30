@@ -10,7 +10,6 @@ use std::time::Instant;
 
 use syspilot_proto::win::wide;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, S_OK, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_ERROR_ICON, TDCBF_CLOSE_BUTTON,
     TDE_CONTENT, TDE_MAIN_INSTRUCTION, TDF_CALLBACK_TIMER, TDF_SHOW_PROGRESS_BAR, TDM_CLICK_BUTTON,
@@ -200,8 +199,9 @@ struct ProgressTexts {
 /// The progress dialog's configuration: its strings from `texts`, and
 /// `progress` as the callback's data.
 fn progress_config(texts: &ProgressTexts, progress: &mut Progress<'_>) -> TASKDIALOGCONFIG {
-    // SAFETY: a null name asks for this executable's module, always loaded.
-    let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+    // This executable's module always exists; a null one would only leave
+    // the dialog without its icon resource.
+    let module = crate::win32::module().map_or(std::ptr::null_mut(), |module| module.0);
     TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hInstance: module,

@@ -305,9 +305,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         if !has {
             return none();
         }
-        let provider: IRawElementProviderSimple =
-            Element { shared: Rc::clone(&self.shared), part: self.part }.into();
-        provider.cast()
+        simple(&self.shared, self.part).cast()
     }
 
     #[expect(non_upper_case_globals, reason = "Windows names its property IDs in mixed case")]
@@ -526,10 +524,7 @@ impl Access {
 
     fn root(&self) -> IRawElementProviderSimple {
         let mut root = self.shared.root.borrow_mut();
-        root.get_or_insert_with(|| {
-            Element { shared: Rc::clone(&self.shared), part: Part::Root }.into()
-        })
-        .clone()
+        root.get_or_insert_with(|| simple(&self.shared, Part::Root)).clone()
     }
 
     /// Answers WM_GETOBJECT.
