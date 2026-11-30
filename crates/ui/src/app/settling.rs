@@ -47,10 +47,12 @@ impl Settling {
         accepted: bool,
         pending: &mut HashMap<String, bool>,
     ) {
-        let left = self.in_flight.get_mut(key).map_or(0, |count| {
-            *count = count.saturating_sub(1);
-            *count
-        });
+        // An answer for a request nobody sent counts for nothing: a
+        // refusal would clear a flip no request carries, and a yes would
+        // have a load release it.
+        let Some(count) = self.in_flight.get_mut(key) else { return };
+        *count -= 1;
+        let left = *count;
         if left == 0 {
             self.in_flight.remove(key);
         }
@@ -317,12 +319,23 @@ mod tests {
 
     #[test]
     fn an_answer_nobody_sent_is_ignored() {
-        // A reconnect can leave answers for requests of an earlier link.
+        // A flip no request carries yet (a dialog is open, say) must survive
+        // an answer for a request nobody sent, and the load that follows it.
         let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        pending.insert("a".to_owned(), true);
         settling.answered("a", false, &mut pending);
+        assert_eq!(
+            pending,
+            HashMap::from([("a".to_owned(), true)]),
+            "(stray refusal): expected the flip to stand | received: {pending:?}"
+        );
         settling.answered("a", true, &mut pending);
         settling.load_started();
         settling.load_finished(&mut pending, None);
-        assert!(pending.is_empty());
+        assert_eq!(
+            pending,
+            HashMap::from([("a".to_owned(), true)]),
+            "(stray yes, then a load): expected the flip to stand | received: {pending:?}"
+        );
     }
 }
