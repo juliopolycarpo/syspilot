@@ -5,13 +5,25 @@
 //! the same source Task Manager uses. The clock is the nominal frequency
 //! scaled by the PDH counter `% Processor Performance`, which sees turbo and
 //! power-saving states.
+//!
+//! That class answers only for the processor group of the calling thread
+//! (Microsoft's white paper "Supporting Systems That Have More Than 64
+//! Processors" lists it among the classes that "return the per-processor data
+//! for all logical processors in the group to which the calling thread is
+//! assigned"). A machine with more than 64 logical processors has several
+//! groups, so there the counters are read one group at a time with
+//! `NtQuerySystemInformationEx`, which takes the group number as its input.
+
+use std::ffi::c_void;
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 use windows_sys::Wdk::System::SystemInformation::{
-    NtQuerySystemInformation, SystemProcessorPerformanceInformation,
+    NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS, SystemProcessorPerformanceInformation,
 };
-use windows_sys::Win32::Foundation::STATUS_INFO_LENGTH_MISMATCH;
-use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
+use windows_sys::Win32::Foundation::{NTSTATUS, STATUS_INFO_LENGTH_MISMATCH};
+use windows_sys::Win32::System::Threading::{
+    ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetActiveProcessorGroupCount,
+};
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
 
 use super::pdh::{CounterId, Query};
@@ -43,6 +55,36 @@ pub(crate) trait TimesSource: Send {
     fn read(&mut self, out: &mut Vec<CpuTimes>) -> bool;
 }
 
+/// Where the times of one processor group come from.
+trait GroupTimes {
+    /// Appends one entry per logical processor of `group`, in processor
+    /// order. `false` if the group could not be read; `out` is then
+    /// unspecified.
+    fn read_group(&mut self, group: u16, out: &mut Vec<CpuTimes>) -> bool;
+}
+
+/// Replaces `out` with the times of groups `0..groups`, one after the other,
+/// so that processor `n` of group `g` follows every processor of the groups
+/// before it. `false`, with `out` empty, when a group fails: a total made of
+/// some of the groups would claim to be the machine's.
+fn read_groups(source: &mut impl GroupTimes, groups: u16, out: &mut Vec<CpuTimes>) -> bool {
+    out.clear();
+    for group in 0..groups {
+        if !source.read_group(group, out) {
+            out.clear();
+            return false;
+        }
+    }
+    !out.is_empty()
+}
+
+/// How many entries of a buffer of `capacity` entries a call filled, given
+/// the byte count it returned. The count is the call's word, the buffer's
+/// size is the limit.
+fn filled_entries(returned_bytes: u32, capacity: usize) -> usize {
+    (returned_bytes as usize / ENTRY_BYTES).min(capacity)
+}
+
 /// Where the clock scaling factor comes from.
 pub(crate) trait PerformanceSource: Send {
     /// Current frequency as a percentage of nominal, or `None` while the
@@ -50,9 +92,33 @@ pub(crate) trait PerformanceSource: Send {
     fn percent(&mut self) -> Option<f64>;
 }
 
-/// [`TimesSource`] backed by `NtQuerySystemInformation`.
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// `NtQuerySystemInformation` with an input buffer. Undocumented by
+    /// Microsoft; the signature is the one in the WDK's `zwapi.h` (as
+    /// reproduced by Geoff Chappell's notes) and in `phnt`. For
+    /// `SystemProcessorPerformanceInformation` the input is the processor
+    /// group as a `u16`, and a group the machine doesn't have fails with
+    /// `STATUS_INVALID_PARAMETER`. Exported by name since Windows 7.
+    fn NtQuerySystemInformationEx(
+        class: SYSTEM_INFORMATION_CLASS,
+        input: *const c_void,
+        input_length: u32,
+        output: *mut c_void,
+        output_length: u32,
+        returned: *mut u32,
+    ) -> NTSTATUS;
+}
+
+/// [`TimesSource`] backed by `NtQuerySystemInformation`, or by its `Ex` form
+/// on a machine with several processor groups.
 struct KernelTimes {
+    /// The buffer of one call: the entries of one group.
     entries: Vec<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>,
+    /// Active processor groups. One group is read with the plain call, which
+    /// needs nothing the machine might not answer; more than one needs the
+    /// `Ex` call, because the plain one stays in the caller's group.
+    groups: u16,
 }
 
 const ENTRY_BYTES: usize = size_of::<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>();
@@ -62,29 +128,49 @@ const _: () = assert!(ENTRY_BYTES == 48);
 impl KernelTimes {
     fn new() -> Self {
         // SAFETY: trivially safe; no pointers involved.
+        let groups = unsafe { GetActiveProcessorGroupCount() }.max(1);
+        // SAFETY: trivially safe; no pointers involved.
         let active = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        // Room for one group; a group that turns out larger makes the first
+        // call report the size it needs.
+        let per_group = (active as usize).div_ceil(usize::from(groups)).max(1);
         let zeroed = SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default();
-        Self { entries: vec![zeroed; (active as usize).max(1)] }
+        Self { entries: vec![zeroed; per_group], groups }
     }
-}
 
-impl TimesSource for KernelTimes {
-    fn read(&mut self, out: &mut Vec<CpuTimes>) -> bool {
-        out.clear();
+    /// Fills `entries` with the processors of `group` and returns how many
+    /// it holds, or `None` if the call failed.
+    fn query(&mut self, group: u16) -> Option<usize> {
         // The second attempt covers processors that came online since the
         // buffer was sized.
         for _ in 0..2 {
             let capacity = u32::try_from(self.entries.len() * ENTRY_BYTES).unwrap_or(u32::MAX);
             let mut returned = 0u32;
-            // SAFETY: `entries` is valid for writes of `capacity` bytes;
-            // `returned` is a valid out-pointer.
-            let status = unsafe {
-                NtQuerySystemInformation(
-                    SystemProcessorPerformanceInformation,
-                    self.entries.as_mut_ptr().cast(),
-                    capacity,
-                    &mut returned,
-                )
+            let status = if self.groups > 1 {
+                // SAFETY: `group` is valid for reads of the two bytes the
+                // length says; `entries` is valid for writes of `capacity`
+                // bytes; `returned` is a valid out-pointer.
+                unsafe {
+                    NtQuerySystemInformationEx(
+                        SystemProcessorPerformanceInformation,
+                        (&raw const group).cast(),
+                        size_of::<u16>() as u32,
+                        self.entries.as_mut_ptr().cast(),
+                        capacity,
+                        &mut returned,
+                    )
+                }
+            } else {
+                // SAFETY: `entries` is valid for writes of `capacity` bytes;
+                // `returned` is a valid out-pointer.
+                unsafe {
+                    NtQuerySystemInformation(
+                        SystemProcessorPerformanceInformation,
+                        self.entries.as_mut_ptr().cast(),
+                        capacity,
+                        &mut returned,
+                    )
+                }
             };
             if status == STATUS_INFO_LENGTH_MISMATCH {
                 let wanted = (returned as usize).div_ceil(ENTRY_BYTES).max(self.entries.len() * 2);
@@ -92,20 +178,33 @@ impl TimesSource for KernelTimes {
                 continue;
             }
             if status < 0 {
-                return false;
+                return None;
             }
-            let count = (returned as usize / ENTRY_BYTES).min(self.entries.len());
-            out.extend(self.entries[..count].iter().map(|entry| {
-                CpuTimes {
-                    idle: u64::try_from(entry.IdleTime).unwrap_or(0),
-                    total: u64::try_from(entry.KernelTime)
-                        .unwrap_or(0)
-                        .saturating_add(u64::try_from(entry.UserTime).unwrap_or(0)),
-                }
-            }));
-            return !out.is_empty();
+            return Some(filled_entries(returned, self.entries.len()));
         }
-        false
+        None
+    }
+}
+
+impl GroupTimes for KernelTimes {
+    fn read_group(&mut self, group: u16, out: &mut Vec<CpuTimes>) -> bool {
+        let Some(count) = self.query(group) else { return false };
+        out.extend(self.entries[..count].iter().map(|entry| {
+            CpuTimes {
+                idle: u64::try_from(entry.IdleTime).unwrap_or(0),
+                total: u64::try_from(entry.KernelTime)
+                    .unwrap_or(0)
+                    .saturating_add(u64::try_from(entry.UserTime).unwrap_or(0)),
+            }
+        }));
+        true
+    }
+}
+
+impl TimesSource for KernelTimes {
+    fn read(&mut self, out: &mut Vec<CpuTimes>) -> bool {
+        let groups = self.groups;
+        read_groups(self, groups, out)
     }
 }
 
@@ -307,6 +406,147 @@ mod tests {
 
     fn times(idle: u64, total: u64) -> CpuTimes {
         CpuTimes { idle, total }
+    }
+
+    /// A machine with processor groups of the given sizes. Processor `n` of
+    /// group `g` has `idle == g` and `total == n`, so an entry says where it
+    /// came from. A group listed as `None` cannot be read.
+    struct FakeGroups {
+        groups: Vec<Option<usize>>,
+        asked: Vec<u16>,
+    }
+
+    impl GroupTimes for FakeGroups {
+        fn read_group(&mut self, group: u16, out: &mut Vec<CpuTimes>) -> bool {
+            self.asked.push(group);
+            match self.groups.get(usize::from(group)).copied().flatten() {
+                Some(size) => {
+                    out.extend((0..size as u64).map(|n| times(u64::from(group), n)));
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+
+    fn fake_groups(groups: &[Option<usize>]) -> FakeGroups {
+        FakeGroups { groups: groups.to_vec(), asked: Vec::new() }
+    }
+
+    #[test]
+    fn groups_are_read_in_order_and_concatenated() {
+        let mut source = fake_groups(&[Some(64), Some(8)]);
+        let mut out = vec![times(9, 9)];
+        assert!(
+            read_groups(&mut source, 2, &mut out),
+            "(two groups): expected the read to succeed"
+        );
+        assert_eq!(
+            out.len(),
+            72,
+            "(entries of 64 + 8 processors): expected 72 | received: {}",
+            out.len()
+        );
+        assert_eq!(out[0], times(0, 0), "(first entry): expected group 0, processor 0");
+        assert_eq!(out[63], times(0, 63), "(entry 63): expected the last of group 0");
+        assert_eq!(out[64], times(1, 0), "(entry 64): expected the first of group 1");
+        assert_eq!(out[71], times(1, 7), "(entry 71): expected the last of group 1");
+        assert_eq!(source.asked, [0, 1], "(groups asked): expected each once, in order");
+    }
+
+    #[test]
+    fn one_group_is_the_machine() {
+        let mut source = fake_groups(&[Some(12)]);
+        let mut out = Vec::new();
+        assert!(read_groups(&mut source, 1, &mut out));
+        assert_eq!(out.len(), 12);
+        assert_eq!(source.asked, [0]);
+    }
+
+    #[test]
+    fn a_group_that_cannot_be_read_fails_the_whole_read_and_leaves_nothing() {
+        let mut source = fake_groups(&[Some(64), None, Some(8)]);
+        let mut out = Vec::new();
+        assert!(
+            !read_groups(&mut source, 3, &mut out),
+            "(read with group 1 failing): expected failure | received: success"
+        );
+        assert!(
+            out.is_empty(),
+            "(entries after a failed group): expected none | received: {}",
+            out.len()
+        );
+        assert_eq!(source.asked, [0, 1], "(groups asked): expected to stop at the failure");
+    }
+
+    #[test]
+    fn a_read_that_finds_no_processor_fails() {
+        let mut out = vec![times(1, 1)];
+        assert!(!read_groups(&mut fake_groups(&[Some(0)]), 1, &mut out), "(empty group)");
+        assert!(out.is_empty());
+        assert!(!read_groups(&mut fake_groups(&[]), 0, &mut out), "(no groups)");
+    }
+
+    #[test]
+    fn filled_entries_counts_whole_entries_the_call_returned_up_to_the_buffer() {
+        let bytes = |entries: usize| u32::try_from(entries * ENTRY_BYTES).unwrap_or(u32::MAX);
+        assert_eq!(filled_entries(bytes(5), 8), 5, "(5 of 8 filled)");
+        assert_eq!(filled_entries(bytes(8), 8), 8, "(buffer full)");
+        assert_eq!(filled_entries(bytes(9), 8), 8, "(call claims more than the buffer holds)");
+        assert_eq!(filled_entries(bytes(2) + 47, 8), 2, "(a partial trailing entry doesn't count)");
+        assert_eq!(filled_entries(0, 8), 0, "(nothing returned)");
+    }
+
+    /// The real calls, which only read counters. The `Ex` call must agree
+    /// with the plain one on a one-group machine, and must refuse a group
+    /// the machine doesn't have, which is what the group loop relies on.
+    #[test]
+    fn the_kernel_answers_one_group_at_a_time() {
+        let mut kernel = KernelTimes::new();
+        for group in 0..kernel.groups {
+            // SAFETY: trivially safe; no pointers involved.
+            let active = unsafe { GetActiveProcessorCount(group) } as usize;
+            let mut one = Vec::new();
+            assert!(kernel.read_group(group, &mut one), "(group {group}): expected a read");
+            assert_eq!(
+                one.len(),
+                active,
+                "(entries of group {group}): expected the active processor count"
+            );
+        }
+        let mut all = Vec::new();
+        assert!(kernel.read(&mut all), "(all groups): expected a read");
+        // SAFETY: trivially safe; no pointers involved.
+        let active = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as usize;
+        assert_eq!(all.len(), active, "(entries of all groups): expected the active count");
+
+        // Call the `Ex` form directly, whatever the group count, so that a
+        // one-group machine tests it too.
+        let mut returned = 0u32;
+        let mut buffer = vec![SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default(); 64];
+        let bytes = u32::try_from(buffer.len() * ENTRY_BYTES).unwrap_or(u32::MAX);
+        let mut ex = |group: u16| {
+            // SAFETY: `group` is valid for reads of two bytes; `buffer` is
+            // valid for writes of `bytes` bytes; `returned` is a valid
+            // out-pointer.
+            unsafe {
+                NtQuerySystemInformationEx(
+                    SystemProcessorPerformanceInformation,
+                    (&raw const group).cast(),
+                    2,
+                    buffer.as_mut_ptr().cast(),
+                    bytes,
+                    &mut returned,
+                )
+            }
+        };
+        assert!(ex(0) >= 0, "(Ex call for group 0): expected success");
+        let beyond = kernel.groups.max(1);
+        let refused = ex(beyond);
+        assert!(
+            refused < 0,
+            "(Ex call for group {beyond}): expected a failure | received: {refused:#x}"
+        );
     }
 
     fn provider(

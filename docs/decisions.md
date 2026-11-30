@@ -778,3 +778,25 @@ that adds a key to an entry is read by this one, which skips keys it doesn't
 know. Two refusals whose numbers collide are told as one. 4 KB of headroom
 is left, so the next feature in the service has to pay for itself or move
 into a worker.
+
+## 33. Processor load is read one group at a time past one group
+
+**Decision.** With one active processor group, `os/cpu.rs` reads the
+per-processor counters with `NtQuerySystemInformation`. With more than one,
+it calls `NtQuerySystemInformationEx` for each group, with the group number as
+input, and joins the answers in group order. A group that fails fails the
+whole read.
+
+**Why.** The plain call answers for the processor group of the calling thread
+only, which Microsoft's white paper on systems with more than 64 processors
+states for this class. On a machine with two groups, "Total" and the thread
+sensors covered one of them. The `Ex` call has no Microsoft page: its
+signature is the one in the WDK's `zwapi.h`, as documented by Geoff Chappell,
+and `phnt` declares the same. A one-group machine keeps the plain call so it
+doesn't depend on an undocumented function it doesn't need.
+
+**Cost.** The multi-group path has not run on a machine with more than 64
+logical processors; its group loop is tested through a fake, and the real `Ex`
+call is tested on a one-group machine. If the call is refused on such a
+machine, the CPU provider reports nothing there, where before it reported
+the first group only.
