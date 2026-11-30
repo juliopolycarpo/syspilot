@@ -3,10 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use syspilot_engine::os::{Hive, Registry, reg_type};
-use syspilot_engine::win::{self, WinRegistry};
+use syspilot_engine::win;
 use syspilot_proto::Instance;
 use syspilot_proto::update::INSTALL_LOG;
+use syspilot_proto::win::machine_text;
 
 use crate::catalog;
 use crate::core::Core;
@@ -28,22 +28,9 @@ pub const NEEDS_ELEVATION: &str =
 
 /// Reads the Windows build number, e.g. 26100. Zero when it cannot be read.
 pub fn os_build() -> u32 {
-    let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-    let Ok(Some(value)) = WinRegistry.read(&Hive::Machine, key, "CurrentBuildNumber") else {
-        return 0;
-    };
-    if value.kind != reg_type::SZ {
-        return 0;
-    }
-    let units: Vec<u16> = value
-        .data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
-        .take_while(|unit| *unit != 0)
-        .collect();
-    String::from_utf16_lossy(&units).trim().parse().unwrap_or(0)
+    machine_text(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber")
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// Runs the service on the calling thread until it is told to stop.
