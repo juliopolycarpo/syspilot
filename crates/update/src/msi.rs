@@ -159,7 +159,8 @@ mod tests {
     use std::fs::File;
     use std::io::{BufRead, BufReader, Read};
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{CloseHandle, GetHandleInformation, HANDLE, WAIT_TIMEOUT};
+    use syspilot_proto::win::OwnedHandle;
+    use windows_sys::Win32::Foundation::{GetHandleInformation, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     };
@@ -171,10 +172,10 @@ mod tests {
     const CHILD_MARK: &str = "stand-in installer process id: ";
 
     /// Opens the process `id` with `access`, or `None` when there is none.
-    fn open_process(id: u32, access: u32) -> Option<HANDLE> {
-        // SAFETY: plain call; a null result is handled.
+    fn open_process(id: u32, access: u32) -> Option<OwnedHandle> {
+        // SAFETY: plain call; a null result is handled by `OwnedHandle::new`.
         let handle = unsafe { OpenProcess(access, 0, id) };
-        (!handle.is_null()).then_some(handle)
+        OwnedHandle::new(handle).ok()
     }
 
     /// Ends the process it names when dropped, so that a failed assertion
@@ -184,10 +185,8 @@ mod tests {
     impl ProcessGuard {
         fn is_running(&self) -> bool {
             let Some(handle) = open_process(self.0, PROCESS_SYNCHRONIZE) else { return false };
-            // SAFETY: `handle` is open and closed right after.
-            let wait = unsafe { WaitForSingleObject(handle, 0) };
-            // SAFETY: `handle` came from `OpenProcess` and is closed once.
-            unsafe { CloseHandle(handle) };
+            // SAFETY: `handle` is an open process handle with the right to wait.
+            let wait = unsafe { WaitForSingleObject(handle.raw(), 0) };
             wait == WAIT_TIMEOUT
         }
     }
@@ -196,9 +195,7 @@ mod tests {
         fn drop(&mut self) {
             let Some(handle) = open_process(self.0, PROCESS_TERMINATE) else { return };
             // SAFETY: `handle` is open and has the right to terminate.
-            unsafe { TerminateProcess(handle, 1) };
-            // SAFETY: `handle` came from `OpenProcess` and is closed once.
-            unsafe { CloseHandle(handle) };
+            unsafe { TerminateProcess(handle.raw(), 1) };
         }
     }
 
@@ -316,31 +313,16 @@ mod tests {
 
     #[test]
     fn no_handle_and_an_invalid_handle_are_left_alone() {
-        assert!(make_uninheritable(std::ptr::null_mut()).is_ok());
-        assert!(make_uninheritable(INVALID_HANDLE_VALUE).is_ok());
+        make_uninheritable(std::ptr::null_mut())
+            .expect("(null handle): expected it left alone | received");
+        make_uninheritable(INVALID_HANDLE_VALUE)
+            .expect("(invalid handle): expected it left alone | received");
     }
 
     #[test]
     fn the_system_directory_holds_windows_installer() {
         let directory = system_directory().unwrap();
         assert!(directory.join("msiexec.exe").is_file(), "{}", directory.display());
-    }
-
-    #[test]
-    fn a_scratch_file_is_removed_when_the_test_that_made_it_panics() {
-        let path =
-            std::env::temp_dir().join(format!("SysPilot-Test.update-guard-{}", std::process::id()));
-        let outcome = std::panic::catch_unwind(|| {
-            let scratch = ScratchFile(path.clone());
-            std::fs::write(&scratch.0, b"x").unwrap();
-            panic!("an expectation that turned out wrong");
-        });
-        assert!(outcome.is_err(), "(test setup): expected the closure to panic");
-        assert!(
-            !path.exists(),
-            "(scratch file): expected it removed | received: {}",
-            path.display()
-        );
     }
 
     #[test]

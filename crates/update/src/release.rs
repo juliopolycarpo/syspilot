@@ -28,7 +28,7 @@ pub fn package_name(version: Version) -> String {
 }
 
 /// File name of the signature of the package of `version`.
-pub fn signature_name(version: Version) -> String {
+fn signature_name(version: Version) -> String {
     format!("{}.sig", package_name(version))
 }
 

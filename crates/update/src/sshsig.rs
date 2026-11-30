@@ -29,7 +29,7 @@ use ed25519_compact::{PublicKey, Signature, sha512};
 /// The namespace a release signature must carry. It keeps a signature made
 /// for something else with the same key (a commit, a login) from passing as
 /// a release.
-pub const NAMESPACE: &str = "syspilot-update";
+const NAMESPACE: &str = "syspilot-update";
 
 /// The keys that may sign a release: the file the repository keeps for
 /// `ssh-keygen -Y verify`, compiled in.
@@ -161,6 +161,18 @@ fn put_string(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
+/// What the key signs: `"SSHSIG" || string namespace || string reserved ||
+/// string hash_algorithm || string H(file)`. Verifying and the test signer
+/// build it here, so they cannot drift apart.
+fn signed_data(namespace: &str, reserved: &[u8], hash_algorithm: &str, digest: &[u8]) -> Vec<u8> {
+    let mut signed = MAGIC.to_vec();
+    put_string(&mut signed, namespace.as_bytes());
+    put_string(&mut signed, reserved);
+    put_string(&mut signed, hash_algorithm.as_bytes());
+    put_string(&mut signed, digest);
+    signed
+}
+
 impl FileSignature {
     /// Parses an armoured signature file.
     pub fn parse(armoured: &str) -> Result<Self, String> {
@@ -213,11 +225,7 @@ impl FileSignature {
     /// `digest`.
     pub fn verify(&self, trusted: &[Key], digest: &Digest) -> Result<(), String> {
         self.check_shape(trusted)?;
-        let mut signed = MAGIC.to_vec();
-        put_string(&mut signed, self.namespace.as_bytes());
-        put_string(&mut signed, &self.reserved);
-        put_string(&mut signed, self.hash_algorithm.as_bytes());
-        put_string(&mut signed, digest);
+        let signed = signed_data(&self.namespace, &self.reserved, &self.hash_algorithm, digest);
         PublicKey::new(self.key)
             .verify(&signed, &Signature::new(self.signature))
             .map_err(|_| problem("a signature that matches the file", "one that does not"))
@@ -304,11 +312,7 @@ pub mod fixtures {
         /// `namespace` and `hash_algorithm` writes it.
         pub fn sign_as(&self, content: &[u8], namespace: &str, hash_algorithm: &str) -> String {
             let digest = sha512::Hash::hash(content);
-            let mut signed = MAGIC.to_vec();
-            put_string(&mut signed, namespace.as_bytes());
-            put_string(&mut signed, b"");
-            put_string(&mut signed, hash_algorithm.as_bytes());
-            put_string(&mut signed, &digest);
+            let signed = signed_data(namespace, b"", hash_algorithm, &digest);
             let signature = self.0.sk.sign(&signed, None);
 
             let typed = |value: &[u8]| {
@@ -355,6 +359,23 @@ mod tests {
 
     fn digest(content: &[u8]) -> Digest {
         digest_of(content).unwrap()
+    }
+
+    #[test]
+    fn the_signed_data_is_the_magic_then_four_length_prefixed_strings() {
+        let signed = signed_data("ns", b"", "sha512", &[0xAB; 4]);
+        let expected = [
+            b"SSHSIG".as_slice(),
+            &[0, 0, 0, 2],
+            b"ns",
+            &[0, 0, 0, 0],
+            &[0, 0, 0, 6],
+            b"sha512",
+            &[0, 0, 0, 4],
+            &[0xAB; 4],
+        ]
+        .concat();
+        assert_eq!(signed, expected, "(signed data for namespace ns, empty reserved, sha512)");
     }
 
     #[test]
@@ -476,8 +497,8 @@ mod tests {
 
     #[test]
     fn this_build_carries_at_least_one_release_key() {
-        let keys = trusted_keys().unwrap();
-        assert!(!keys.is_empty());
+        // `trusted_keys` refuses an empty list, so success means one key or more.
+        assert_eq!(trusted_keys(), parse_signers(SIGNERS_FILE));
         // Comments and lines without a key are skipped; a key that is cut
         // short is an error, not a missing key.
         assert_eq!(parse_signers("# nothing\n\nname only\n"), Ok(Vec::new()));
