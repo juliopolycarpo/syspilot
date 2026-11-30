@@ -649,7 +649,13 @@ mod tests {
 
         fake.services.install("disk", ServiceStart::Boot);
         let detection = detect(&os, &action("disk"), &Target::Machine).unwrap();
-        assert!(matches!(detection, Detection::NotApplicable { .. }), "{detection:?}");
+        assert_eq!(
+            detection,
+            Detection::NotApplicable {
+                reason: "disk is a boot-start driver and is not managed".into()
+            },
+            "(boot-start driver): expected it left alone"
+        );
     }
 
     fn power_action(ac: Option<u32>, dc: Option<u32>) -> Action {
@@ -678,7 +684,11 @@ mod tests {
         assert_eq!(detection, Detection::Different { current: "AC 5, DC 5".into() });
         let snapshot = capture(&os, &action, &target).unwrap();
         apply(&os, &action, &target).unwrap();
-        assert!(matches!(detect(&os, &action, &target).unwrap(), Detection::Compliant { .. }));
+        assert_eq!(
+            detect(&os, &action, &target).unwrap(),
+            Detection::Compliant { current: "AC 100, DC 5".into() },
+            "(plan balanced after apply): expected the desired AC value and the DC value kept"
+        );
 
         // The user changes the unmanaged DC value while the tweak is on.
         fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 100, dc: 42 });
@@ -707,7 +717,11 @@ mod tests {
         apply(&os, &action, &saver).unwrap();
         assert_eq!(ac_of(SAVER), Some(100), "(plan saver ac): expected the desired value");
         assert_eq!(ac_of(BALANCED), Some(5), "(plan balanced ac): expected the active plan kept");
-        assert!(matches!(detect(&os, &action, &saver).unwrap(), Detection::Compliant { .. }));
+        assert_eq!(
+            detect(&os, &action, &saver).unwrap(),
+            Detection::Compliant { current: "AC 100, DC 30".into() },
+            "(plan saver after apply): expected the desired AC value and the DC value kept"
+        );
         let balanced = detect(&os, &action, &Target::Plan(BALANCED.into())).unwrap();
         assert_eq!(balanced, Detection::Different { current: "AC 5, DC 5".into() });
 
@@ -743,7 +757,11 @@ mod tests {
         let action = power_action(Some(1), Some(1));
         let target = Target::Plan(BALANCED.into());
         let detection = detect(&fake.os(), &action, &target).unwrap();
-        assert!(matches!(detection, Detection::NotApplicable { .. }), "{detection:?}");
+        assert_eq!(
+            detection,
+            Detection::NotApplicable { reason: "no power plan has this setting".into() },
+            "(setting missing from the plan): expected it not applicable"
+        );
         let error = capture(&fake.os(), &action, &target).unwrap_err();
         assert_eq!(error.kind, OsErrorKind::NotFound, "{error}");
     }
@@ -794,9 +812,13 @@ mod tests {
 
         revert(&os, &command_action(false, true), &Target::Machine, &Snapshot::Command).unwrap();
         let launched = fake.launcher.launched();
-        assert_eq!(launched.len(), 1);
-        assert_eq!(launched[0].command.program, r"C:\undo.exe");
-        assert_eq!(launched[0].timeout, Duration::from_secs(30));
+        let runs: Vec<(&str, Duration)> =
+            launched.iter().map(|run| (run.command.program.as_str(), run.timeout)).collect();
+        assert_eq!(
+            runs,
+            [(r"C:\undo.exe", Duration::from_secs(30))],
+            "(undo run): expected only the undo command, with the action's timeout"
+        );
     }
 
     #[test]

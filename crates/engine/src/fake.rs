@@ -953,7 +953,11 @@ mod tests {
         );
 
         system.fail(RegionPart::AutoTimeZone);
-        assert!(system.auto_time_zone().is_err(), "(failing): expected an error");
+        assert_eq!(
+            system.auto_time_zone().map_err(|error| error.kind),
+            Err(OsErrorKind::Other),
+            "(failing automatic time zone): expected the read to fail"
+        );
         system.stop_failing(RegionPart::AutoTimeZone);
         assert_eq!(
             system.auto_time_zone(),
@@ -1163,7 +1167,11 @@ mod tests {
             "(plan GUIDs): expected the plans' GUIDs in order | received: {guids:?}"
         );
         options.fail_reads(PowerRead::Plans);
-        assert!(options.plan_guids().is_err(), "(failing plans read): expected Err");
+        assert_eq!(
+            options.plan_guids().map(|_| ()).map_err(|error| error.kind),
+            Err(OsErrorKind::AccessDenied),
+            "(failing plans read): expected plan_guids to fail with access denied"
+        );
     }
 
     #[test]
@@ -1200,9 +1208,22 @@ mod tests {
         for read in [PowerRead::Plans, PowerRead::ActivePlan, PowerRead::FastStartup] {
             options.fail_reads(read);
         }
-        assert!(options.plans().is_err(), "(failing plans read): expected Err");
-        assert!(options.active_plan().is_err(), "(failing active plan read): expected Err");
-        assert!(options.fast_startup().is_err(), "(failing fast startup read): expected Err");
+        let denied = Err(OsErrorKind::AccessDenied);
+        assert_eq!(
+            options.plans().map(|_| ()).map_err(|error| error.kind),
+            denied,
+            "(failing plans read): expected access denied"
+        );
+        assert_eq!(
+            options.active_plan().map(|_| ()).map_err(|error| error.kind),
+            denied,
+            "(failing active plan read): expected access denied"
+        );
+        assert_eq!(
+            options.fast_startup().map(|_| ()).map_err(|error| error.kind),
+            denied,
+            "(failing fast startup read): expected access denied"
+        );
     }
 
     #[test]
@@ -1218,7 +1239,11 @@ mod tests {
             Some(PLAN),
             "(active plan read after stop): expected Ok({PLAN}) | received: {active:?}"
         );
-        assert!(options.hibernation().is_err(), "(hibernation, still failing): expected Err");
+        assert_eq!(
+            options.hibernation().map_err(|error| error.kind),
+            Err(OsErrorKind::AccessDenied),
+            "(hibernation, still failing): expected access denied"
+        );
     }
 
     #[test]
