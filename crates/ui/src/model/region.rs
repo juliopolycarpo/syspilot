@@ -179,35 +179,34 @@ fn tip_language(tip: &str) -> Option<u16> {
     u16::from_str_radix(tip.split_once(':')?.0, 16).ok()
 }
 
-/// Every keyboard of `languages`, in order, with no repeats.
-fn all_keyboards(languages: &[Language]) -> Vec<String> {
-    let mut tips: Vec<String> = Vec::new();
-    for tip in languages.iter().flat_map(|language| &language.keyboards) {
-        if !tips.iter().any(|seen| seen.eq_ignore_ascii_case(tip)) {
-            tips.push(tip.clone());
+/// Every keyboard of `languages`, in order, each with the first language that
+/// lists it. A tip listed under two languages is one keyboard, compared
+/// without regard to case.
+fn distinct_keyboards(languages: &[Language]) -> Vec<(&Language, &str)> {
+    let mut seen: Vec<(&Language, &str)> = Vec::new();
+    for language in languages {
+        for tip in &language.keyboards {
+            if !seen.iter().any(|(_, own)| own.eq_ignore_ascii_case(tip)) {
+                seen.push((language, tip));
+            }
         }
     }
-    tips
+    seen
+}
+
+/// Every keyboard of `languages`, in order, with no repeats.
+fn all_keyboards(languages: &[Language]) -> Vec<String> {
+    distinct_keyboards(languages).into_iter().map(|(_, tip)| tip.to_owned()).collect()
 }
 
 /// The default keyboard list: [`FIRST_KEYBOARD`], then every keyboard of
-/// the user's languages, named with its language.
+/// the user's languages, named with its language. It lists what
+/// [`distinct_keyboards`] does, so [`default_keyboard_index`] stays aligned.
 pub fn default_keyboard_items(choices: &RegionChoices, user: &UserRegionStatus) -> Vec<String> {
-    let mut items = vec![FIRST_KEYBOARD.to_owned()];
-    // A tip listed under two languages is one keyboard, named with the
-    // first, as in `all_keyboards`.
-    let mut seen: Vec<&str> = Vec::new();
-    for language in &user.languages {
-        let name = language_name(Some(choices), &language.tag);
-        for tip in &language.keyboards {
-            if seen.iter().any(|own| own.eq_ignore_ascii_case(tip)) {
-                continue;
-            }
-            seen.push(tip);
-            items.push(format!("{}, {name}", choices.keyboard_name(tip)));
-        }
-    }
-    items
+    let keyboards = distinct_keyboards(&user.languages).into_iter().map(|(language, tip)| {
+        format!("{}, {}", choices.keyboard_name(tip), language_name(Some(choices), &language.tag))
+    });
+    std::iter::once(FIRST_KEYBOARD.to_owned()).chain(keyboards).collect()
 }
 
 /// Where the default keyboard is in [`default_keyboard_items`].
@@ -655,6 +654,35 @@ mod tests {
         let removed = LanguageEdit::Remove("en-US".into());
         let (_, default) = languages_of(edit_languages(&choices, &with_default, removed).unwrap());
         assert_eq!(default, None, "(default's language removed): expected the first keyboard");
+    }
+
+    #[test]
+    fn a_keyboard_listed_under_two_languages_is_one_item_named_with_the_first() {
+        let choices = choices();
+        let mut user = user();
+        // The same tip under the second language, in other case.
+        let repeated = user.languages[0].keyboards[0].to_lowercase();
+        user.languages[1].keyboards.push(repeated);
+        let tips = all_keyboards(&user.languages);
+        let items = default_keyboard_items(&choices, &user);
+        assert_eq!(
+            items.len(),
+            tips.len() + 1,
+            "(items): expected the first-keyboard line and one item per distinct tip | received: {items:?}"
+        );
+        assert_eq!(
+            items[1], "United States-International, Portuguese (Brazil)",
+            "(repeated tip): expected it named with the first language"
+        );
+        let last = UserRegionStatus {
+            default_keyboard: tips.last().map(|tip| tip.to_uppercase()),
+            ..user.clone()
+        };
+        assert_eq!(
+            default_keyboard_index(&last),
+            tips.len(),
+            "(default is the last tip, in other case): expected the last item"
+        );
     }
 
     #[test]
