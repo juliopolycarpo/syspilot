@@ -263,18 +263,14 @@ impl Updates {
 
     /// In automatic mode, installs what was found while no app is open: an
     /// installation closes the app, which must not happen under the user's
-    /// hands.
-    fn install_if_wanted(&mut self, clients: usize) {
+    /// hands. The host calls it when the number of connected `clients`
+    /// changes.
+    pub fn install_if_wanted(&mut self, clients: usize) {
         let found = matches!(self.state, UpdateState::Available { .. });
         if self.mode == UpdateMode::Automatic && found && clients == 0 && self.running.is_none() {
             self.state = UpdateState::Installing;
             self.start(Job::Install);
         }
-    }
-
-    /// The number of connected clients changed.
-    pub fn clients_changed(&mut self, clients: usize) {
-        self.install_if_wanted(clients);
     }
 
     /// A job ended. `unix_secs` is the time for "last checked".
@@ -513,7 +509,7 @@ mod tests {
         let mut fixture = Fixture::new(UpdateMode::Notify);
         fixture.find("0.2.1", 0);
         assert_eq!(fixture.state(), available("0.2.1"));
-        fixture.updates.clients_changed(0);
+        fixture.updates.install_if_wanted(0);
         assert_eq!(fixture.updater.jobs(), [Job::Check]);
 
         // The next daily look keeps it on show.
@@ -535,9 +531,9 @@ mod tests {
         let mut fixture = Fixture::new(UpdateMode::Automatic);
         fixture.find("0.2.1", 1);
         assert_eq!(fixture.state(), available("0.2.1"), "an open app is not closed unasked");
-        fixture.updates.clients_changed(1);
+        fixture.updates.install_if_wanted(1);
         assert_eq!(fixture.updater.jobs(), [Job::Check]);
-        fixture.updates.clients_changed(0);
+        fixture.updates.install_if_wanted(0);
         assert_eq!(fixture.updater.jobs(), [Job::Check, Job::Install]);
     }
 

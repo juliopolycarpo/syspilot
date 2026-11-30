@@ -259,7 +259,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 self.settle();
                 // The app closing is what an automatic update waits for.
                 let clients = self.subscribers.len();
-                self.update_step(|updates| updates.clients_changed(clients));
+                self.update_step(|updates| updates.install_if_wanted(clients));
             }
             Event::UpdateFinished { job, outcome } => {
                 let (clients, now) = (self.subscribers.len(), Instant::now());
