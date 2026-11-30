@@ -55,7 +55,7 @@ const SYNC_RETRY: Duration = Duration::from_secs(60);
 const SYNC_RETRIES: u32 = 3;
 /// Why a sync changed nothing when the clock is further off than Windows
 /// corrects, as after a BIOS reset. Trying again doesn't help.
-pub const CLOCK_TOO_FAR: &str = "The clock is further off than Windows corrects on its own. Turn on \"Correct the clock however far off it is\" under Clock, then sync again.";
+pub const CLOCK_TOO_FAR: &str = "The clock is further off than Windows corrects on its own. Turn on \"Correct the clock however far off it is\" under Clock, restart the PC, then sync again.";
 /// What sentences of a problem are joined with.
 const PROBLEM_SEPARATOR: &str = " ";
 

@@ -67,6 +67,19 @@ const DEFAULT_CORRECTION_LIMIT: u32 = 54_000;
 /// A correction limit that means none.
 const NO_CORRECTION_LIMIT: u32 = u32::MAX;
 
+/// How far back, in seconds, a logged refusal still means the clock is off,
+/// from the limits the registry holds now. The service reads them only when
+/// it starts, so limits just set to none may not be in effect yet: the
+/// default stands in for them. A service that does run without a limit
+/// logs no refusal, and the correction it made moved the clock past the
+/// window of any older one.
+fn refusal_window(positive: u32, negative: u32) -> u32 {
+    match positive.min(negative) {
+        NO_CORRECTION_LIMIT => DEFAULT_CORRECTION_LIMIT,
+        limit => limit,
+    }
+}
+
 /// Whether the Windows Time service logged that it refused a correction
 /// (event [`CORRECTION_REFUSED_EVENT`]) within the last `limit` seconds of
 /// the clock as it is now. A refusal leaves the clock as it was, and any
@@ -376,11 +389,10 @@ impl TimeAndLanguage for WinTimeAndLanguage {
             let value = WinRegistry.read(&Hive::Machine, TIME_SERVICE_CONFIG_KEY, name)?;
             Ok(value.and_then(|value| value.dword()).unwrap_or(DEFAULT_CORRECTION_LIMIT))
         };
-        let limit = limit("MaxPosPhaseCorrection")?.min(limit("MaxNegPhaseCorrection")?);
-        if limit == NO_CORRECTION_LIMIT {
-            return Ok(false);
-        }
-        refused_within(limit)
+        refused_within(refusal_window(
+            limit("MaxPosPhaseCorrection")?,
+            limit("MaxNegPhaseCorrection")?,
+        ))
     }
 }
 
@@ -443,6 +455,18 @@ mod tests {
         assert!(WinTimeAndLanguage.correction_refused().is_ok());
         // Nothing is logged with a time ahead of the clock in a window of 0.
         assert_eq!(refused_within(0), Ok(false));
+    }
+
+    #[test]
+    fn limits_set_to_none_still_look_for_refusals_within_the_default() {
+        // The running service may not have read "no limit" yet.
+        assert_eq!(
+            refusal_window(NO_CORRECTION_LIMIT, NO_CORRECTION_LIMIT),
+            DEFAULT_CORRECTION_LIMIT,
+            "(no limits): expected the default window"
+        );
+        assert_eq!(refusal_window(NO_CORRECTION_LIMIT, 3600), 3600, "(one limit): expected it");
+        assert_eq!(refusal_window(7200, 3600), 3600, "(two limits): expected the smaller");
     }
 
     #[test]
