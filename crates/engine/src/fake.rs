@@ -66,6 +66,30 @@ impl RegistryState {
         self.notifications.push_back((hive.clone(), key.to_ascii_lowercase()));
     }
 
+    /// Whether `key` is a protected key or lies under one, in the same hive.
+    fn is_protected(&self, hive: &Hive, key: &str) -> bool {
+        let (_, path) = key_id(hive, key);
+        self.read_only.iter().any(|(protected_hive, root)| {
+            protected_hive == hive
+                && path
+                    .strip_prefix(root.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+        })
+    }
+
+    /// Access denied, worded by `context`, if `key` is protected.
+    fn check_writable(
+        &self,
+        hive: &Hive,
+        key: &str,
+        context: impl FnOnce() -> String,
+    ) -> Result<(), OsError> {
+        if self.is_protected(hive, key) {
+            return Err(OsError::new(OsErrorKind::AccessDenied, context(), 5));
+        }
+        Ok(())
+    }
+
     /// Applies an engine write, then lets a contesting writer undo it.
     fn engine_store(&mut self, hive: &Hive, key: &str, name: &str, value: Option<RegValue>) {
         self.writes += 1;
@@ -93,8 +117,8 @@ impl FakeRegistry {
         lock(&self.0).create_key(hive, key);
     }
 
-    /// Makes every write and delete under `key` fail with access denied, as
-    /// Windows does for protected settings.
+    /// Makes every write and delete of a value or an empty key at or under
+    /// `key` fail with access denied, as Windows does for protected settings.
     pub fn protect(&self, hive: &Hive, key: &str) {
         lock(&self.0).read_only.insert(key_id(hive, key));
     }
@@ -145,20 +169,14 @@ impl Registry for FakeRegistry {
 
     fn write(&self, hive: &Hive, key: &str, name: &str, value: &RegValue) -> Result<(), OsError> {
         let mut state = lock(&self.0);
-        if state.read_only.contains(&key_id(hive, key)) {
-            let context = format!(r"write {hive}\{key}\{name}");
-            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
-        }
+        state.check_writable(hive, key, || format!(r"write {hive}\{key}\{name}"))?;
         state.engine_store(hive, key, name, Some(value.clone()));
         Ok(())
     }
 
     fn delete_value(&self, hive: &Hive, key: &str, name: &str) -> Result<(), OsError> {
         let mut state = lock(&self.0);
-        if state.read_only.contains(&key_id(hive, key)) {
-            let context = format!(r"delete {hive}\{key}\{name}");
-            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
-        }
+        state.check_writable(hive, key, || format!(r"delete {hive}\{key}\{name}"))?;
         state.engine_store(hive, key, name, None);
         Ok(())
     }
@@ -169,6 +187,7 @@ impl Registry for FakeRegistry {
 
     fn delete_key_if_empty(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
         let mut state = lock(&self.0);
+        state.check_writable(hive, key, || format!(r"delete key {hive}\{key}"))?;
         let id = key_id(hive, key);
         let prefix = format!("{}\\", id.1);
         let has_subkeys =
@@ -545,33 +564,64 @@ struct LauncherState {
     launched: Vec<LaunchedCommand>,
 }
 
+impl LauncherState {
+    /// Records one run and takes its scripted result (success when none).
+    fn record(
+        &mut self,
+        command: &CommandLine,
+        run_as: RunAs,
+        user: Option<&str>,
+        timeout: Duration,
+    ) -> Result<i32, OsError> {
+        self.launched.push(LaunchedCommand {
+            command: command.clone(),
+            run_as,
+            user: user.map(str::to_owned),
+            timeout,
+        });
+        self.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+    }
+}
+
 /// A launcher that records commands and returns scripted exit codes.
-/// Unscripted programs exit with 0.
+/// Unscripted programs exit with 0. A [`RunAs::User`] run with no one signed
+/// in is [`OsErrorKind::NotFound`] and is not recorded, as in
+/// [`Launcher::run`]; [`FakeLauncher::default`] knows no one, and
+/// [`FakeOs`] gives its launcher its own [`FakeSessions`].
 #[derive(Clone, Default)]
-pub struct FakeLauncher(Arc<Mutex<LauncherState>>);
+pub struct FakeLauncher {
+    state: Arc<Mutex<LauncherState>>,
+    sessions: FakeSessions,
+}
 
 impl FakeLauncher {
+    /// A launcher that asks `sessions` who is signed in.
+    pub fn with_sessions(sessions: FakeSessions) -> Self {
+        Self { state: Arc::default(), sessions }
+    }
+
     /// Queues the result of the next run of `program`.
     pub fn script(&self, program: &str, result: Result<i32, OsError>) {
-        lock(&self.0).results.entry(program.to_owned()).or_default().push_back(result);
+        lock(&self.state).results.entry(program.to_owned()).or_default().push_back(result);
     }
 
     /// Every command run so far, in order.
     pub fn launched(&self) -> Vec<LaunchedCommand> {
-        lock(&self.0).launched.clone()
+        lock(&self.state).launched.clone()
     }
 }
 
 impl Launcher for FakeLauncher {
     fn run(&self, command: &CommandLine, run_as: RunAs, timeout: Duration) -> Result<i32, OsError> {
-        let mut state = lock(&self.0);
-        state.launched.push(LaunchedCommand {
-            command: command.clone(),
-            run_as,
-            user: None,
-            timeout,
-        });
-        state.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+        if run_as == RunAs::User && self.sessions.interactive_user_sids().is_empty() {
+            // Worded as the Windows implementation words it.
+            return Err(OsError::new(
+                OsErrorKind::NotFound,
+                "run as user: no user is logged on",
+                0,
+            ));
+        }
+        lock(&self.state).record(command, run_as, None, timeout)
     }
 
     fn run_as_user(
@@ -580,14 +630,7 @@ impl Launcher for FakeLauncher {
         command: &CommandLine,
         timeout: Duration,
     ) -> Result<i32, OsError> {
-        let mut state = lock(&self.0);
-        state.launched.push(LaunchedCommand {
-            command: command.clone(),
-            run_as: RunAs::User,
-            user: Some(sid.to_owned()),
-            timeout,
-        });
-        state.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+        lock(&self.state).record(command, RunAs::User, Some(sid), timeout)
     }
 }
 
@@ -822,7 +865,7 @@ impl Clock for FakeClock {
 }
 
 /// A complete fake operating system.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FakeOs {
     /// The registry.
     pub registry: FakeRegistry,
@@ -836,6 +879,21 @@ pub struct FakeOs {
     pub sessions: FakeSessions,
     /// The clock.
     pub clock: FakeClock,
+}
+
+impl Default for FakeOs {
+    fn default() -> Self {
+        // The launcher and the tests share one list of signed-in users.
+        let sessions = FakeSessions::default();
+        Self {
+            registry: FakeRegistry::default(),
+            services: FakeServices::default(),
+            power: FakePowerOptions::default(),
+            launcher: FakeLauncher::with_sessions(sessions.clone()),
+            sessions,
+            clock: FakeClock::default(),
+        }
+    }
 }
 
 impl FakeOs {
@@ -855,11 +913,6 @@ impl FakeOs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::os::reg_type;
-
-    fn dword(value: u32) -> RegValue {
-        RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
-    }
 
     #[test]
     fn the_fake_time_and_language_knows_users_by_sid_and_refuses_unlisted_zones() {
@@ -900,7 +953,11 @@ mod tests {
         );
 
         system.fail(RegionPart::AutoTimeZone);
-        assert!(system.auto_time_zone().is_err(), "(failing): expected an error");
+        assert_eq!(
+            system.auto_time_zone().map_err(|error| error.kind),
+            Err(OsErrorKind::Other),
+            "(failing automatic time zone): expected the read to fail"
+        );
         system.stop_failing(RegionPart::AutoTimeZone);
         assert_eq!(
             system.auto_time_zone(),
@@ -917,17 +974,19 @@ mod tests {
     #[test]
     fn registry_paths_and_names_are_case_insensitive() {
         let registry = FakeRegistry::default();
-        registry.write(&Hive::Machine, r"SOFTWARE\Test", "Value", &dword(1)).unwrap();
+        registry
+            .write(&Hive::Machine, r"SOFTWARE\Test", "Value", &RegValue::from_dword(1))
+            .unwrap();
         assert_eq!(
             registry.read(&Hive::Machine, r"software\TEST", "VALUE").unwrap(),
-            Some(dword(1))
+            Some(RegValue::from_dword(1))
         );
     }
 
     #[test]
     fn writing_creates_parent_keys() {
         let registry = FakeRegistry::default();
-        registry.write(&Hive::Machine, r"A\B\C", "v", &dword(1)).unwrap();
+        registry.write(&Hive::Machine, r"A\B\C", "v", &RegValue::from_dword(1)).unwrap();
         for key in ["A", r"A\B", r"A\B\C"] {
             assert!(registry.key_exists(&Hive::Machine, key).unwrap(), "{key}");
         }
@@ -936,7 +995,7 @@ mod tests {
     #[test]
     fn only_empty_leaf_keys_are_deleted() {
         let registry = FakeRegistry::default();
-        registry.write(&Hive::Machine, r"A\B", "v", &dword(1)).unwrap();
+        registry.write(&Hive::Machine, r"A\B", "v", &RegValue::from_dword(1)).unwrap();
         assert!(!registry.delete_key_if_empty(&Hive::Machine, "A").unwrap(), "has a subkey");
         assert!(!registry.delete_key_if_empty(&Hive::Machine, r"A\B").unwrap(), "has a value");
         registry.delete_value(&Hive::Machine, r"A\B", "v").unwrap();
@@ -949,25 +1008,95 @@ mod tests {
     fn protected_key_refuses_writes() {
         let registry = FakeRegistry::default();
         registry.protect(&Hive::Machine, r"SOFTWARE\Protected");
-        let error =
-            registry.write(&Hive::Machine, r"SOFTWARE\Protected", "v", &dword(1)).unwrap_err();
+        let error = registry
+            .write(&Hive::Machine, r"SOFTWARE\Protected", "v", &RegValue::from_dword(1))
+            .unwrap_err();
         assert_eq!(error.kind, OsErrorKind::AccessDenied);
         assert_eq!(registry.engine_writes(), 0);
     }
 
     #[test]
+    fn a_protected_key_protects_what_lies_under_it_in_all_three_changes() {
+        let registry = FakeRegistry::default();
+        let hive = Hive::Machine;
+        registry.write(&hive, r"SOFTWARE\Protected\Child", "v", &RegValue::from_dword(1)).unwrap();
+        registry.delete_value(&hive, r"SOFTWARE\Protected\Child", "v").unwrap();
+        registry.create_key(&hive, r"SOFTWARE\Protected\Empty");
+        registry.create_key(&hive, r"SOFTWARE\ProtectedSibling");
+        let writes_before = registry.engine_writes();
+        registry.protect(&hive, r"software\protected");
+
+        let failure_of = |result: Result<(), OsError>| result.map_err(|error| error.kind);
+        let failure_of_bool = |result: Result<bool, OsError>| result.map_err(|error| error.kind);
+        assert_eq!(
+            failure_of(registry.write(
+                &hive,
+                r"SOFTWARE\Protected\Child",
+                "v",
+                &RegValue::from_dword(2)
+            )),
+            Err(OsErrorKind::AccessDenied),
+            "(write below a protected key): expected access denied"
+        );
+        assert_eq!(
+            failure_of(registry.delete_value(&hive, r"SOFTWARE\Protected\Child", "v")),
+            Err(OsErrorKind::AccessDenied),
+            "(delete value below a protected key): expected access denied"
+        );
+        assert_eq!(
+            failure_of_bool(registry.delete_key_if_empty(&hive, r"SOFTWARE\Protected\Empty")),
+            Err(OsErrorKind::AccessDenied),
+            "(delete empty key below a protected key): expected access denied"
+        );
+        assert_eq!(
+            failure_of_bool(registry.delete_key_if_empty(&hive, r"SOFTWARE\Protected")),
+            Err(OsErrorKind::AccessDenied),
+            "(delete the protected key itself): expected access denied"
+        );
+        assert!(
+            registry.has_key(&hive, r"SOFTWARE\Protected\Empty"),
+            "(refused delete): expected the key kept"
+        );
+
+        // A key that only shares the name's start, and another hive, are free.
+        assert_eq!(
+            failure_of(registry.write(
+                &hive,
+                r"SOFTWARE\ProtectedSibling",
+                "v",
+                &RegValue::from_dword(3)
+            )),
+            Ok(()),
+            "(write to a sibling that shares the prefix): expected it allowed"
+        );
+        let user = Hive::User("S-1-5-21-1".into());
+        assert_eq!(
+            failure_of(registry.write(&user, r"SOFTWARE\Protected", "v", &RegValue::from_dword(4))),
+            Ok(()),
+            "(write to the same path in another hive): expected it allowed"
+        );
+        assert_eq!(
+            registry.engine_writes() - writes_before,
+            2,
+            "(refused changes): expected only the two allowed writes counted"
+        );
+    }
+
+    #[test]
     fn contested_value_snaps_back_and_notifies() {
         let registry = FakeRegistry::default();
-        registry.contest(&Hive::Machine, "K", "v", Some(dword(9)));
-        registry.write(&Hive::Machine, "K", "v", &dword(1)).unwrap();
-        assert_eq!(registry.value(&Hive::Machine, "K", "v"), Some(dword(9)));
+        registry.contest(&Hive::Machine, "K", "v", Some(RegValue::from_dword(9)));
+        registry.write(&Hive::Machine, "K", "v", &RegValue::from_dword(1)).unwrap();
+        assert_eq!(registry.value(&Hive::Machine, "K", "v"), Some(RegValue::from_dword(9)));
         assert_eq!(registry.take_notification(), Some((Hive::Machine, "k".into())));
     }
 
     #[test]
     fn hives_are_separate() {
         let registry = FakeRegistry::default();
-        registry.write(&Hive::User("S-1-5-21-1".into()), "K", "v", &dword(1)).unwrap();
+        registry
+            .write(&Hive::User("S-1-5-21-1".into()), "K", "v", &RegValue::from_dword(1))
+            .unwrap();
         assert_eq!(registry.value(&Hive::User("S-1-5-21-2".into()), "K", "v"), None);
         assert_eq!(registry.value(&Hive::Machine, "K", "v"), None);
     }
@@ -1038,7 +1167,11 @@ mod tests {
             "(plan GUIDs): expected the plans' GUIDs in order | received: {guids:?}"
         );
         options.fail_reads(PowerRead::Plans);
-        assert!(options.plan_guids().is_err(), "(failing plans read): expected Err");
+        assert_eq!(
+            options.plan_guids().map(|_| ()).map_err(|error| error.kind),
+            Err(OsErrorKind::AccessDenied),
+            "(failing plans read): expected plan_guids to fail with access denied"
+        );
     }
 
     #[test]
@@ -1075,9 +1208,22 @@ mod tests {
         for read in [PowerRead::Plans, PowerRead::ActivePlan, PowerRead::FastStartup] {
             options.fail_reads(read);
         }
-        assert!(options.plans().is_err(), "(failing plans read): expected Err");
-        assert!(options.active_plan().is_err(), "(failing active plan read): expected Err");
-        assert!(options.fast_startup().is_err(), "(failing fast startup read): expected Err");
+        let denied = Err(OsErrorKind::AccessDenied);
+        assert_eq!(
+            options.plans().map(|_| ()).map_err(|error| error.kind),
+            denied,
+            "(failing plans read): expected access denied"
+        );
+        assert_eq!(
+            options.active_plan().map(|_| ()).map_err(|error| error.kind),
+            denied,
+            "(failing active plan read): expected access denied"
+        );
+        assert_eq!(
+            options.fast_startup().map(|_| ()).map_err(|error| error.kind),
+            denied,
+            "(failing fast startup read): expected access denied"
+        );
     }
 
     #[test]
@@ -1093,7 +1239,11 @@ mod tests {
             Some(PLAN),
             "(active plan read after stop): expected Ok({PLAN}) | received: {active:?}"
         );
-        assert!(options.hibernation().is_err(), "(hibernation, still failing): expected Err");
+        assert_eq!(
+            options.hibernation().map_err(|error| error.kind),
+            Err(OsErrorKind::AccessDenied),
+            "(hibernation, still failing): expected access denied"
+        );
     }
 
     #[test]
@@ -1137,14 +1287,65 @@ mod tests {
 
     #[test]
     fn launcher_replays_scripted_results_then_succeeds() {
-        let launcher = FakeLauncher::default();
+        let sessions = FakeSessions::default();
+        sessions.set(&["S-1-5-21-1"]);
+        let launcher = FakeLauncher::with_sessions(sessions);
         let command = CommandLine { program: r"C:\x.exe".into(), args: vec!["/a".into()] };
         launcher.script(r"C:\x.exe", Ok(3));
         let timeout = Duration::from_secs(5);
-        assert_eq!(launcher.run(&command, RunAs::System, timeout).unwrap(), 3);
-        assert_eq!(launcher.run(&command, RunAs::User, timeout).unwrap(), 0);
-        assert_eq!(launcher.launched().len(), 2);
-        assert_eq!(launcher.launched()[1].run_as, RunAs::User);
+        assert_eq!(launcher.run(&command, RunAs::System, timeout), Ok(3));
+        assert_eq!(launcher.run(&command, RunAs::User, timeout), Ok(0));
+        let launched = launcher.launched();
+        assert_eq!(
+            launched
+                .iter()
+                .map(|launched| (launched.run_as, launched.user.as_deref()))
+                .collect::<Vec<_>>(),
+            [(RunAs::System, None), (RunAs::User, None)],
+            "(launched commands): expected the accounts they ran under, in order"
+        );
+    }
+
+    #[test]
+    fn a_user_run_without_anyone_signed_in_is_not_found() {
+        let os = FakeOs::default();
+        let command = CommandLine { program: r"C:\x.exe".into(), args: vec![] };
+        let timeout = Duration::from_secs(5);
+        let refused = os.launcher.run(&command, RunAs::User, timeout);
+        assert_eq!(
+            refused.map_err(|error| error.kind),
+            Err(OsErrorKind::NotFound),
+            "(RunAs::User, nobody signed in): expected NotFound"
+        );
+        assert!(os.launcher.launched().is_empty(), "(refused run): expected nothing launched");
+
+        os.sessions.set(&["S-1-5-21-1"]);
+        assert_eq!(
+            os.launcher.run(&command, RunAs::User, timeout),
+            Ok(0),
+            "(RunAs::User, someone signed in): expected the command to run"
+        );
+        assert_eq!(
+            os.launcher.run(&command, RunAs::System, timeout),
+            Ok(0),
+            "(RunAs::System): expected it to run whoever is signed in"
+        );
+    }
+
+    #[test]
+    fn a_run_as_a_named_user_records_that_user() {
+        let launcher = FakeLauncher::default();
+        let command = CommandLine { program: r"C:\x.exe".into(), args: vec![] };
+        launcher.run_as_user("S-1-5-21-7", &command, Duration::from_secs(5)).unwrap();
+        let launched = launcher.launched();
+        assert_eq!(
+            launched
+                .iter()
+                .map(|launched| (launched.run_as, launched.user.as_deref()))
+                .collect::<Vec<_>>(),
+            [(RunAs::User, Some("S-1-5-21-7"))],
+            "(run_as_user): expected the user named recorded"
+        );
     }
 
     #[test]

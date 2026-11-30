@@ -822,7 +822,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::JoinHandle;
     use syspilot_engine::fake::{FakeOs, FakePowerOptions, FakeRegistry, FakeTimeAndLanguage};
-    use syspilot_engine::os::{Hive, OsError, RegValue, Registry, reg_type};
+    use syspilot_engine::os::{Hive, OsError, RegValue, Registry};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
@@ -1065,10 +1065,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         }
     }
 
-    fn dword(value: u32) -> RegValue {
-        RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
-    }
-
     /// Reads events until `wanted` arrives; other events are skipped.
     fn wait_for(events: &mut EventStream, wanted: ClientEvent) {
         for _ in 0..50 {
@@ -1140,7 +1136,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let mut events = host.subscribe(false);
         let mut client = host.client();
         enable_scratch(&mut client);
-        assert_eq!(host.value(), Some(dword(1)));
+        assert_eq!(host.value(), Some(RegValue::from_dword(1)));
         wait_for(&mut events, ClientEvent::ProfileChanged);
         wait_for(&mut events, ClientEvent::StatesChanged);
         let states = client.states().unwrap();
@@ -1214,7 +1210,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let _sensors = host.subscribe(true);
         let mut client = host.client();
         enable_scratch(&mut client);
-        assert_eq!(host.value(), Some(dword(1)));
+        assert_eq!(host.value(), Some(RegValue::from_dword(1)));
         assert!(client.states().unwrap()[0].enabled);
         assert_eq!(
             answers.try_recv().ok(),

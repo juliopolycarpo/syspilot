@@ -167,7 +167,7 @@ pub fn detect(os: &Os, action: &Action, target: &Target) -> Result<Detection, Os
         }
         Action::Command(action) => {
             let Some(check) = &action.check else { return Ok(Detection::Unverifiable) };
-            let exit = os.launcher.run(&check.command, action.run_as, timeout_of(action))?;
+            let exit = run_command(os, action, &check.command, target)?;
             Ok(judge(exit == check.expect_exit, format!("check exit code {exit}")))
         }
     }
@@ -224,7 +224,7 @@ pub fn apply(os: &Os, action: &Action, target: &Target) -> Result<(), OsError> {
         Action::Power(PowerAction { subgroup, setting, ac, dc }) => {
             os.power.write_value(&power_plan(os, target)?, subgroup, setting, *ac, *dc)
         }
-        Action::Command(action) => run_expecting_success(os, action, &action.apply),
+        Action::Command(action) => run_expecting_success(os, action, &action.apply, target),
     }
 }
 
@@ -259,7 +259,7 @@ pub fn revert(
             os.power.write_value(&plan, &action.subgroup, &action.setting, ac, dc)
         }
         (Action::Command(action), Snapshot::Command) => match &action.undo {
-            Some(undo) => run_expecting_success(os, action, undo),
+            Some(undo) => run_expecting_success(os, action, undo, target),
             None => Ok(()),
         },
         _ => Err(OsError::new(
@@ -385,27 +385,37 @@ fn timeout_of(action: &CommandAction) -> Duration {
     Duration::from_secs(u64::from(action.timeout_secs))
 }
 
+/// Runs `command` of `action` as the account the action names. A per-user
+/// command runs as the user of its target: every signed-in user has a unit,
+/// and running them all as the first active session would check one user
+/// several times and the others never.
+fn run_command(
+    os: &Os,
+    action: &CommandAction,
+    command: &syspilot_proto::action::CommandLine,
+    target: &Target,
+) -> Result<i32, OsError> {
+    match (action.run_as, target) {
+        (RunAs::User, Target::User(sid)) => {
+            os.launcher.run_as_user(sid, command, timeout_of(action))
+        }
+        _ => os.launcher.run(command, action.run_as, timeout_of(action)),
+    }
+}
+
 fn run_expecting_success(
     os: &Os,
     action: &CommandAction,
     command: &syspilot_proto::action::CommandLine,
+    target: &Target,
 ) -> Result<(), OsError> {
-    match os.launcher.run(command, action.run_as, timeout_of(action))? {
+    match run_command(os, action, command, target)? {
         0 => Ok(()),
         exit => Err(OsError::new(
             OsErrorKind::Other,
             format!("run {command}: expected exit code 0 | received: {exit}"),
             0,
         )),
-    }
-}
-
-/// Whether the action needs a logged-on user to be evaluated.
-pub fn is_per_user(action: &Action) -> bool {
-    match action {
-        Action::Registry(action) => action.scope == Scope::User,
-        Action::Command(action) => action.run_as == RunAs::User,
-        Action::Service(_) | Action::Power(_) => false,
     }
 }
 
@@ -419,7 +429,7 @@ pub fn is_per_plan(action: &Action) -> bool {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
-    use crate::os::{Registry, reg_type};
+    use crate::os::Registry;
     use syspilot_proto::action::{CommandCheck, CommandLine};
 
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Ops";
@@ -431,10 +441,6 @@ mod tests {
 
     fn registry_action(scope: Scope, data: RegData) -> Action {
         Action::Registry(RegistryAction { scope, key: KEY.into(), name: "Value".into(), data })
-    }
-
-    fn dword(value: u32) -> RegValue {
-        RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
     }
 
     fn command_action(check: bool, undo: bool) -> Action {
@@ -453,7 +459,7 @@ mod tests {
         let fake = FakeOs::default();
         let os = fake.os();
         let action = registry_action(Scope::Machine, RegData::Dword(1));
-        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(7)));
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(7)));
 
         let detection = detect(&os, &action, &Target::Machine).unwrap();
         assert_eq!(detection, Detection::Different { current: "dword:7".into() });
@@ -464,7 +470,10 @@ mod tests {
         assert_eq!(detection, Detection::Compliant { current: "dword:1".into() });
 
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
-        assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), Some(dword(7)));
+        assert_eq!(
+            fake.registry.value(&Hive::Machine, KEY, "Value"),
+            Some(RegValue::from_dword(7))
+        );
     }
 
     #[test]
@@ -501,7 +510,7 @@ mod tests {
             &Hive::Machine,
             r"SOFTWARE\SysPilot-Test",
             "Other",
-            Some(dword(5)),
+            Some(RegValue::from_dword(5)),
         );
 
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
@@ -576,12 +585,15 @@ mod tests {
         let detection = detect(&os, &action, &Target::Machine).unwrap();
         assert_eq!(detection, Detection::Compliant { current: "(absent)".into() });
 
-        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(1)));
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(1)));
         let snapshot = capture(&os, &action, &Target::Machine).unwrap();
         apply(&os, &action, &Target::Machine).unwrap();
         assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), None);
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
-        assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), Some(dword(1)));
+        assert_eq!(
+            fake.registry.value(&Hive::Machine, KEY, "Value"),
+            Some(RegValue::from_dword(1))
+        );
     }
 
     #[test]
@@ -590,9 +602,12 @@ mod tests {
         let os = fake.os();
         let action = registry_action(Scope::User, RegData::Dword(0));
         apply(&os, &action, &Target::User(SID.into())).unwrap();
-        assert_eq!(fake.registry.value(&Hive::User(SID.into()), KEY, "Value"), Some(dword(0)));
+        assert_eq!(
+            fake.registry.value(&Hive::User(SID.into()), KEY, "Value"),
+            Some(RegValue::from_dword(0))
+        );
         assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), None);
-        assert!(is_per_user(&action));
+        assert!(action.is_per_user());
     }
 
     #[test]
@@ -634,7 +649,13 @@ mod tests {
 
         fake.services.install("disk", ServiceStart::Boot);
         let detection = detect(&os, &action("disk"), &Target::Machine).unwrap();
-        assert!(matches!(detection, Detection::NotApplicable { .. }), "{detection:?}");
+        assert_eq!(
+            detection,
+            Detection::NotApplicable {
+                reason: "disk is a boot-start driver and is not managed".into()
+            },
+            "(boot-start driver): expected it left alone"
+        );
     }
 
     fn power_action(ac: Option<u32>, dc: Option<u32>) -> Action {
@@ -663,7 +684,11 @@ mod tests {
         assert_eq!(detection, Detection::Different { current: "AC 5, DC 5".into() });
         let snapshot = capture(&os, &action, &target).unwrap();
         apply(&os, &action, &target).unwrap();
-        assert!(matches!(detect(&os, &action, &target).unwrap(), Detection::Compliant { .. }));
+        assert_eq!(
+            detect(&os, &action, &target).unwrap(),
+            Detection::Compliant { current: "AC 100, DC 5".into() },
+            "(plan balanced after apply): expected the desired AC value and the DC value kept"
+        );
 
         // The user changes the unmanaged DC value while the tweak is on.
         fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 100, dc: 42 });
@@ -692,7 +717,11 @@ mod tests {
         apply(&os, &action, &saver).unwrap();
         assert_eq!(ac_of(SAVER), Some(100), "(plan saver ac): expected the desired value");
         assert_eq!(ac_of(BALANCED), Some(5), "(plan balanced ac): expected the active plan kept");
-        assert!(matches!(detect(&os, &action, &saver).unwrap(), Detection::Compliant { .. }));
+        assert_eq!(
+            detect(&os, &action, &saver).unwrap(),
+            Detection::Compliant { current: "AC 100, DC 30".into() },
+            "(plan saver after apply): expected the desired AC value and the DC value kept"
+        );
         let balanced = detect(&os, &action, &Target::Plan(BALANCED.into())).unwrap();
         assert_eq!(balanced, Detection::Different { current: "AC 5, DC 5".into() });
 
@@ -728,7 +757,11 @@ mod tests {
         let action = power_action(Some(1), Some(1));
         let target = Target::Plan(BALANCED.into());
         let detection = detect(&fake.os(), &action, &target).unwrap();
-        assert!(matches!(detection, Detection::NotApplicable { .. }), "{detection:?}");
+        assert_eq!(
+            detection,
+            Detection::NotApplicable { reason: "no power plan has this setting".into() },
+            "(setting missing from the plan): expected it not applicable"
+        );
         let error = capture(&fake.os(), &action, &target).unwrap_err();
         assert_eq!(error.kind, OsErrorKind::NotFound, "{error}");
     }
@@ -779,9 +812,64 @@ mod tests {
 
         revert(&os, &command_action(false, true), &Target::Machine, &Snapshot::Command).unwrap();
         let launched = fake.launcher.launched();
-        assert_eq!(launched.len(), 1);
-        assert_eq!(launched[0].command.program, r"C:\undo.exe");
-        assert_eq!(launched[0].timeout, Duration::from_secs(30));
+        let runs: Vec<(&str, Duration)> =
+            launched.iter().map(|run| (run.command.program.as_str(), run.timeout)).collect();
+        assert_eq!(
+            runs,
+            [(r"C:\undo.exe", Duration::from_secs(30))],
+            "(undo run): expected only the undo command, with the action's timeout"
+        );
+    }
+
+    #[test]
+    fn a_per_user_command_runs_as_the_user_of_its_target() {
+        const SECOND_SID: &str = "S-1-5-21-2000";
+        let fake = FakeOs::default();
+        fake.sessions.set(&[SID, SECOND_SID]);
+        let os = fake.os();
+        let Action::Command(mut command) = command_action(true, true) else {
+            panic!("(command_action): expected a command action")
+        };
+        command.run_as = RunAs::User;
+        let action = Action::Command(command);
+        let snapshot = Snapshot::Command;
+
+        for sid in [SID, SECOND_SID] {
+            let target = Target::User(sid.into());
+            detect(&os, &action, &target).unwrap();
+            apply(&os, &action, &target).unwrap();
+            revert(&os, &action, &target, &snapshot).unwrap();
+        }
+
+        let programs_and_users: Vec<(String, Option<String>)> = fake
+            .launcher
+            .launched()
+            .into_iter()
+            .map(|launched| (launched.command.program, launched.user))
+            .collect();
+        let expected: Vec<(String, Option<String>)> = [SID, SECOND_SID]
+            .into_iter()
+            .flat_map(|sid| {
+                [r"C:\check.exe", r"C:\apply.exe", r"C:\undo.exe"]
+                    .map(|program| (program.to_owned(), Some(sid.to_owned())))
+            })
+            .collect();
+        assert_eq!(
+            programs_and_users, expected,
+            "(per-user command): expected check, apply and undo each run as the target's user"
+        );
+    }
+
+    #[test]
+    fn a_machine_command_runs_without_a_user() {
+        let fake = FakeOs::default();
+        apply(&fake.os(), &command_action(false, false), &Target::Machine).unwrap();
+        let launched = fake.launcher.launched();
+        assert_eq!(
+            launched.iter().map(|launched| launched.user.clone()).collect::<Vec<_>>(),
+            [None],
+            "(machine command): expected one run that names no user"
+        );
     }
 
     #[test]
@@ -831,7 +919,7 @@ mod tests {
             nearest_existing_key(&os, &Hive::Machine, KEY).unwrap(),
             Some("SOFTWARE".into())
         );
-        fake.registry.write(&Hive::Machine, KEY, "v", &dword(1)).unwrap();
+        fake.registry.write(&Hive::Machine, KEY, "v", &RegValue::from_dword(1)).unwrap();
         assert_eq!(nearest_existing_key(&os, &Hive::Machine, KEY).unwrap(), Some(KEY.into()));
     }
 }

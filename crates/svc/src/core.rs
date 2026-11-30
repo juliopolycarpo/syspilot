@@ -673,7 +673,7 @@ mod tests {
     use crate::region::{FakeRegionRunner, RegionJob};
     use syspilot_engine::fake::FakeOs;
     use syspilot_engine::fake::{FakePowerOptions, FakeTimeAndLanguage};
-    use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings, reg_type};
+    use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
     use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind};
@@ -806,10 +806,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         }
     }
 
-    fn dword(value: u32) -> RegValue {
-        RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
-    }
-
     fn custom(id: &str, enabled: bool) -> CustomAction {
         CustomAction {
             id: id.into(),
@@ -834,7 +830,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let mut fixture = Fixture::new();
         let effects = fixture.ok(set_tweak("other.first", true));
         assert!(effects.states && effects.profile);
-        assert_eq!(fixture.value("First"), Some(dword(1)));
+        assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)));
         assert!(fixture.status("other.first").enabled);
         let saved = Profile::parse(&fixture.store.load(PROFILE_NAME).unwrap()).unwrap();
         assert_eq!(saved.enabled, ["other.first"]);
@@ -929,7 +925,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     fn custom_action_lifecycle() {
         let mut fixture = Fixture::new();
         fixture.ok(Request::PutCustom(custom("custom.scratch", true)));
-        assert_eq!(fixture.value("Custom"), Some(dword(5)));
+        assert_eq!(fixture.value("Custom"), Some(RegValue::from_dword(5)));
         assert_eq!(fixture.status("custom.scratch").state, ActionState::Compliant);
 
         // Replacing with a disabled definition reverts it.
@@ -961,7 +957,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         profile.custom.push(custom("custom.scratch", true));
         fixture.ok(Request::SetProfile(profile));
         assert_eq!(fixture.value("First"), None, "no longer enabled");
-        assert_eq!(fixture.value("Custom"), Some(dword(5)));
+        assert_eq!(fixture.value("Custom"), Some(RegValue::from_dword(5)));
     }
 
     #[test]
@@ -1088,10 +1084,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let mut fixture = Fixture::new();
         fixture.ok(set_tweak("other.first", true));
         // Something changes the value while the service is down.
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "First", Some(dword(0)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "First",
+            Some(RegValue::from_dword(0)),
+        );
 
         let mut restarted = Fixture::with_store(fixture.store.clone(), fixture.fake.clone(), true);
-        assert_eq!(restarted.value("First"), Some(dword(1)), "restored at boot");
+        assert_eq!(restarted.value("First"), Some(RegValue::from_dword(1)), "restored at boot");
         assert!(restarted.status("other.first").enabled);
         assert!(restarted.core.problems().is_empty());
     }

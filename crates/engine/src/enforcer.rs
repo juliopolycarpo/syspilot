@@ -931,7 +931,7 @@ impl Enforcer {
         users: &[String],
         plans: &PlanTargets,
     ) -> Result<Vec<Target>, OsError> {
-        if ops::is_per_user(action) {
+        if action.is_per_user() {
             Ok(users.iter().cloned().map(Target::User).collect())
         } else if ops::is_per_plan(action) {
             let list = || {
@@ -1161,9 +1161,7 @@ fn combine<'a>(states: impl Iterator<Item = &'a ActionState>) -> ActionState {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
-    use crate::os::{
-        Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Registry, reg_type,
-    };
+    use crate::os::{Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Registry};
     use crate::store::MemoryStateStore;
     use syspilot_proto::action::{
         CommandAction, CommandLine, PowerAction, RegData, RegistryAction, RunAs, Scope,
@@ -1172,10 +1170,6 @@ mod tests {
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Enforcer";
     const ALICE: &str = "S-1-5-21-1001";
     const BOB: &str = "S-1-5-21-1002";
-
-    fn dword(value: u32) -> RegValue {
-        RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
-    }
 
     fn registry_entry(id: &str, scope: Scope, name: &str, value: u32) -> Entry {
         let action = Action::Registry(RegistryAction {
@@ -1208,7 +1202,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let fake = FakeOs::default();
-            fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(7)));
+            fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(7)));
             fake.registry.clear_notifications();
             let store = MemoryStateStore::default();
             let enforcer =
@@ -1332,7 +1326,7 @@ mod tests {
         assert_eq!(fixture.state(), ActionState::Different);
 
         assert!(fixture.enforcer.reconcile());
-        assert_eq!(fixture.value(), Some(dword(1)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
         let status = &fixture.enforcer.status()[0];
         assert!(status.enabled);
         assert_eq!(status.state, ActionState::Compliant);
@@ -1354,7 +1348,7 @@ mod tests {
         fixture.enforcer.reconcile();
         fixture.configure(&[]);
         assert!(fixture.enforcer.reconcile());
-        assert_eq!(fixture.value(), Some(dword(7)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(7)));
         assert_eq!(fixture.kinds(), [HistoryKind::Applied, HistoryKind::Reverted]);
         let status = &fixture.enforcer.status()[0];
         assert!(!status.enabled);
@@ -1375,13 +1369,13 @@ mod tests {
         let renamed = vec![registry_entry("test.renamed", Scope::Machine, "Value", 1)];
         enforcer.configure(renamed.clone(), ["test.renamed".to_owned()]);
         assert!(!enforcer.reconcile(), "(renamed entry): expected nothing reverted or applied");
-        assert_eq!(fixture.value(), Some(dword(1)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
 
         enforcer.configure(renamed, []);
         enforcer.reconcile();
         assert_eq!(
             fixture.value(),
-            Some(dword(7)),
+            Some(RegValue::from_dword(7)),
             "(renamed entry turned off): expected the original from before the rename"
         );
     }
@@ -1415,7 +1409,10 @@ mod tests {
                 .iter()
                 .map(|unit| (unit.entry.as_str(), &unit.snapshot))
                 .collect();
-            let original = Snapshot::Registry { value: Some(dword(7)), first_missing_key: None };
+            let original = Snapshot::Registry {
+                value: Some(RegValue::from_dword(7)),
+                first_missing_key: None,
+            };
             assert_eq!(
                 units,
                 [("test.renamed", &original)],
@@ -1427,7 +1424,7 @@ mod tests {
             fixture.enforcer.reconcile();
             assert_eq!(
                 fixture.value(),
-                Some(dword(7)),
+                Some(RegValue::from_dword(7)),
                 "({first} applied first, renamed entry turned off): expected the original"
             );
         }
@@ -1502,7 +1499,7 @@ mod tests {
         fixture.enforcer.forget_entry("test.value");
         fixture.configure(&[]);
         assert!(!fixture.enforcer.reconcile(), "(forgotten entry): expected no revert");
-        assert_eq!(fixture.value(), Some(dword(1)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
         let reloaded = Enforcer::new(
             fixture.fake.os(),
             Box::new(fixture.store.clone()),
@@ -1515,15 +1512,25 @@ mod tests {
     #[test]
     fn enabling_an_already_compliant_entry_writes_nothing() {
         let mut fixture = Fixture::new();
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(1)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(1)),
+        );
         fixture.enforcer.reconcile();
         assert_eq!(fixture.fake.registry.engine_writes(), 0);
         assert!(fixture.enforcer.history(10).is_empty());
 
         // It is still tracked: a later drift is restored.
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(5)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(5)),
+        );
         fixture.pump_changes();
-        assert_eq!(fixture.value(), Some(dword(1)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
     }
 
     #[test]
@@ -1533,10 +1540,15 @@ mod tests {
         fixture.fake.registry.clear_notifications();
         fixture.fake.clock.advance(Duration::from_secs(10));
 
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(3)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(3)),
+        );
         fixture.pump_changes();
 
-        assert_eq!(fixture.value(), Some(dword(1)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
         let status = &fixture.enforcer.status()[0];
         assert_eq!(status.state, ActionState::Compliant);
         assert_eq!(status.drift_count, 1);
@@ -1562,8 +1574,13 @@ mod tests {
         let writes_before = fixture.fake.registry.engine_writes();
 
         // From now on another program forces 9 back after every write.
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(9)),
+        );
         fixture.pump_changes();
 
         let restores = fixture.fake.registry.engine_writes() - writes_before;
@@ -1586,8 +1603,13 @@ mod tests {
         entry.triggers = vec![vec![Trigger::Change, Trigger::Interval(30)]];
         fixture.enforcer.configure(vec![entry], ["test.value".to_owned()]);
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(9)),
+        );
         fixture.pump_changes();
         assert_eq!(fixture.state(), ActionState::Contested { retry_in_secs: 60 });
         let writes_when_contested = fixture.fake.registry.engine_writes();
@@ -1659,15 +1681,25 @@ mod tests {
     fn contested_unit_is_retried_once_per_doubling_back_off() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(9)),
+        );
         fixture.pump_changes();
         let writes_when_contested = fixture.fake.registry.engine_writes();
 
         // Before the deadline nothing happens, whatever arrives.
         fixture.fake.clock.advance(Duration::from_secs(59));
         fixture.enforcer.trigger(&TriggerEvent::Timer);
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(9)),
+        );
         fixture.pump_changes();
         assert_eq!(fixture.fake.registry.engine_writes(), writes_when_contested);
 
@@ -1689,8 +1721,13 @@ mod tests {
     fn back_off_is_capped() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(9)),
+        );
         fixture.pump_changes();
         for _ in 0..12 {
             fixture.fake.clock.advance(Duration::from_secs(3600));
@@ -1704,22 +1741,32 @@ mod tests {
     fn contest_ends_when_the_other_writer_stops() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(9)),
+        );
         fixture.pump_changes();
 
         fixture.fake.registry.stop_contesting(&Hive::Machine, KEY, "Value");
         fixture.fake.clock.advance(Duration::from_secs(60));
         fixture.enforcer.trigger(&TriggerEvent::Timer);
         fixture.pump_changes();
-        assert_eq!(fixture.value(), Some(dword(1)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
         assert_eq!(fixture.state(), ActionState::Compliant);
         assert_eq!(fixture.enforcer.next_deadline(), None, "no timer is left armed");
 
         // After a quiet window the unit is trusted again: a new drift gets
         // the normal treatment, not an immediate contest.
         fixture.fake.clock.advance(Duration::from_secs(61));
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(4)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(4)),
+        );
         fixture.pump_changes();
         assert_eq!(fixture.state(), ActionState::Compliant);
     }
@@ -1728,13 +1775,18 @@ mod tests {
     fn reapply_retries_a_contested_entry_immediately() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(9)),
+        );
         fixture.pump_changes();
         fixture.fake.registry.stop_contesting(&Hive::Machine, KEY, "Value");
 
         fixture.enforcer.trigger(&TriggerEvent::Reapply { id: "test.value".into() });
-        assert_eq!(fixture.value(), Some(dword(1)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
         assert_eq!(fixture.state(), ActionState::Compliant);
     }
 
@@ -1744,7 +1796,12 @@ mod tests {
         fixture.enforcer.reconcile();
         for round in 0..10 {
             fixture.fake.clock.advance(Duration::from_secs(30));
-            fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(5)));
+            fixture.fake.registry.set_external(
+                &Hive::Machine,
+                KEY,
+                "Value",
+                Some(RegValue::from_dword(5)),
+            );
             fixture.pump_changes();
             assert_eq!(fixture.state(), ActionState::Compliant, "round {round}");
         }
@@ -1756,7 +1813,11 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.fake.registry.protect(&Hive::Machine, KEY);
         fixture.enforcer.reconcile();
-        assert_eq!(fixture.value(), Some(dword(7)), "the protection is not worked around");
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "the protection is not worked around"
+        );
         assert!(
             matches!(fixture.state(), ActionState::NotEnforceable { ref reason } if reason.contains("access denied")),
             "{:?}",
@@ -1802,7 +1863,12 @@ mod tests {
     fn state_survives_a_restart_and_still_reverts_exactly() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(3)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(3)),
+        );
         fixture.pump_changes();
 
         let mut restarted = Enforcer::new(
@@ -1817,14 +1883,19 @@ mod tests {
 
         restarted.configure(Fixture::entries(), []);
         restarted.reconcile();
-        assert_eq!(fixture.value(), Some(dword(7)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(7)));
     }
 
     #[test]
     fn drift_while_the_service_was_down_is_restored_at_boot() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(2)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(2)),
+        );
 
         let mut restarted = Enforcer::new(
             fixture.fake.os(),
@@ -1833,7 +1904,7 @@ mod tests {
         );
         restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
         assert!(restarted.trigger(&TriggerEvent::Boot));
-        assert_eq!(fixture.value(), Some(dword(1)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
     }
 
     #[test]
@@ -1858,8 +1929,15 @@ mod tests {
         fixture.enforcer.configure(updated, ["test.value".to_owned()]);
         fixture.enforcer.reconcile();
 
-        assert_eq!(fixture.value(), Some(dword(7)), "the old value is back to its original");
-        assert_eq!(fixture.fake.registry.value(&Hive::Machine, KEY, "Renamed"), Some(dword(1)));
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "the old value is back to its original"
+        );
+        assert_eq!(
+            fixture.fake.registry.value(&Hive::Machine, KEY, "Renamed"),
+            Some(RegValue::from_dword(1))
+        );
     }
 
     #[test]
@@ -1874,7 +1952,7 @@ mod tests {
             .configure(vec![audit, old_build], ["test.audit".to_owned(), "test.new".to_owned()]);
 
         assert!(!fixture.enforcer.reconcile());
-        assert_eq!(fixture.value(), Some(dword(7)));
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(7)));
         let status = fixture.enforcer.status();
         assert_eq!(status[0].state, ActionState::Different, "audit entries still report");
         assert_eq!(
@@ -1896,23 +1974,27 @@ mod tests {
 
         let alice = Hive::User(ALICE.into());
         let bob = Hive::User(BOB.into());
-        fake.registry.set_external(&alice, KEY, "Value", Some(dword(1)));
+        fake.registry.set_external(&alice, KEY, "Value", Some(RegValue::from_dword(1)));
         fake.sessions.set(&[ALICE]);
         enforcer.trigger(&TriggerEvent::Logon { sid: ALICE.into() });
-        assert_eq!(fake.registry.value(&alice, KEY, "Value"), Some(dword(0)));
+        assert_eq!(fake.registry.value(&alice, KEY, "Value"), Some(RegValue::from_dword(0)));
         assert_eq!(enforcer.status()[0].state, ActionState::Compliant);
 
         fake.sessions.set(&[ALICE, BOB]);
         enforcer.trigger(&TriggerEvent::Logon { sid: BOB.into() });
-        assert_eq!(fake.registry.value(&bob, KEY, "Value"), Some(dword(0)));
+        assert_eq!(fake.registry.value(&bob, KEY, "Value"), Some(RegValue::from_dword(0)));
 
         // Bob logs off; the entry is disabled. Alice is reverted now, Bob
         // when he next logs on.
         fake.sessions.set(&[ALICE]);
         enforcer.configure(entries(), []);
         enforcer.reconcile();
-        assert_eq!(fake.registry.value(&alice, KEY, "Value"), Some(dword(1)));
-        assert_eq!(fake.registry.value(&bob, KEY, "Value"), Some(dword(0)), "hive not loaded");
+        assert_eq!(fake.registry.value(&alice, KEY, "Value"), Some(RegValue::from_dword(1)));
+        assert_eq!(
+            fake.registry.value(&bob, KEY, "Value"),
+            Some(RegValue::from_dword(0)),
+            "hive not loaded"
+        );
         assert_eq!(enforcer.pending_reverts(), 1, "Bob's setting is still to be restored");
 
         fake.sessions.set(&[ALICE, BOB]);
@@ -2566,7 +2648,7 @@ dc = 5
         assert_eq!(enforcer.watches(), std::slice::from_ref(&ancestor));
 
         // Another program creates the key and the value.
-        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(1)));
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(1)));
         enforcer.trigger(&TriggerEvent::Change(ancestor));
         assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), None);
         let exact = WatchSpec { hive: Hive::Machine, key: KEY.into(), subtree: false };
@@ -2741,7 +2823,12 @@ dc = 5
         fixture.enforcer.reconcile();
         for _ in 0..5 {
             fixture.fake.clock.advance(Duration::from_secs(120));
-            fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(5)));
+            fixture.fake.registry.set_external(
+                &Hive::Machine,
+                KEY,
+                "Value",
+                Some(RegValue::from_dword(5)),
+            );
             fixture.pump_changes();
         }
         assert_eq!(fixture.enforcer.history(100).len(), 3);
@@ -2867,12 +2954,22 @@ dc = 5
     fn engine_never_writes_while_contested_even_under_notification_storms() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
-        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "Value",
+            Some(RegValue::from_dword(9)),
+        );
         fixture.pump_changes();
         let writes = fixture.fake.registry.engine_writes();
         for _ in 0..200 {
-            fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+            fixture.fake.registry.set_external(
+                &Hive::Machine,
+                KEY,
+                "Value",
+                Some(RegValue::from_dword(9)),
+            );
         }
         assert_eq!(fixture.pump_changes(), 200);
         assert_eq!(fixture.fake.registry.engine_writes(), writes);
