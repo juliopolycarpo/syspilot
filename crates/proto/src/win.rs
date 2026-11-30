@@ -21,7 +21,6 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
-use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
     OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
@@ -204,35 +203,6 @@ impl PipeStream {
     /// The pipe handle.
     pub fn handle(&self) -> &OwnedHandle {
         &self.handle
-    }
-
-    /// A token that lets another thread abort a blocked read or write on
-    /// this stream.
-    pub fn canceller(&self) -> PipeCanceller {
-        PipeCanceller(self.handle.raw())
-    }
-}
-
-/// Aborts blocked I/O on a [`PipeStream`] from another thread.
-///
-/// Must not outlive the stream it was created from: the caller keeps the
-/// stream alive (for example in a thread that is joined after cancelling).
-#[derive(Debug, Clone, Copy)]
-pub struct PipeCanceller(HANDLE);
-
-// SAFETY: `CancelIoEx` is documented as callable from any thread for any
-// handle; the handle value itself is just a number.
-unsafe impl Send for PipeCanceller {}
-// SAFETY: as above.
-unsafe impl Sync for PipeCanceller {}
-
-impl PipeCanceller {
-    /// Cancels pending I/O on the stream. The blocked call fails with
-    /// `ERROR_OPERATION_ABORTED`.
-    pub fn cancel(&self) {
-        // SAFETY: the creator guarantees the stream (and so the handle) is
-        // still alive; a null overlapped pointer cancels all requests.
-        unsafe { CancelIoEx(self.0, ptr::null()) };
     }
 }
 
