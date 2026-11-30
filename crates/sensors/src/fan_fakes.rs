@@ -19,7 +19,7 @@ use crate::fans::{Access, FanAccess};
 /// The BIOS' mode register on the replayed chip: SmartFan IV.
 pub const BIOS_MODE: u8 = 0x45;
 /// The BIOS' duty on the replayed chip.
-pub const BIOS_DUTY: u8 = 0x66;
+const BIOS_DUTY: u8 = 0x66;
 /// The sensor the test curves read.
 pub const CPU: &str = "cpu.package.temp";
 
