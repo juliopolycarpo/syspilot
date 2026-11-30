@@ -33,6 +33,12 @@ pub(crate) fn invalid(
     InvalidField { field: field.into(), expected, received: received.to_string() }
 }
 
+/// Whether `text` follows the rules a name shares wherever it is kept: not
+/// blank, at most `max` characters, no control characters.
+pub(crate) fn is_plain_name(text: &str, max: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +57,23 @@ mod tests {
     fn a_number_is_received_as_its_text() {
         let error = invalid(String::from("value"), "at most 256 values", 300);
         assert_eq!(error.received, "300", "(received): expected the number as text");
+    }
+
+    #[test]
+    fn a_plain_name_is_not_blank_not_too_long_and_has_no_control_characters() {
+        assert!(is_plain_name("Quiet", 5), "(Quiet, max 5): expected it plain");
+        assert!(
+            is_plain_name(&"é".repeat(4), 4),
+            "(four characters, max 4): counted as characters"
+        );
+        for (text, why) in [
+            ("", "empty"),
+            ("   ", "blank"),
+            ("Quiet!", "one character over"),
+            ("a\nb", "a line break"),
+            ("a\u{0}b", "a NUL"),
+        ] {
+            assert!(!is_plain_name(text, 5), "({text:?}): expected it refused as {why}");
+        }
     }
 }

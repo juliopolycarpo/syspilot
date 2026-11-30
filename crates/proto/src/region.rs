@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::action::parse_guid;
-use crate::invalid::{InvalidField, invalid};
+use crate::invalid::{InvalidField, invalid, is_plain_name};
 
 /// Most languages a user's list may hold.
 pub const MAX_LANGUAGES: usize = 32;
@@ -367,15 +367,11 @@ pub fn input_tip(language_id: u16, layout: &str) -> String {
 /// character.
 pub fn validate_time_zone(id: &str) -> Result<(), InvalidField> {
     let expected = "a time zone ID of 1 to 128 characters without backslashes";
-    let count = id.chars().count();
-    if id.trim().is_empty()
-        || count > TIME_ZONE_ID_MAX
-        || id.contains('\\')
-        || id.chars().any(char::is_control)
-    {
-        return Err(invalid("time-zone", expected, id));
+    if is_plain_name(id, TIME_ZONE_ID_MAX) && !id.contains('\\') {
+        Ok(())
+    } else {
+        Err(invalid("time-zone", expected, id))
     }
-    Ok(())
 }
 
 /// Checks a language tag: letters for the language, then up to four parts

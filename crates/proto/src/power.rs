@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::action::parse_guid;
-use crate::invalid::{InvalidField, invalid};
+use crate::invalid::{InvalidField, invalid, is_plain_name};
 
 /// The GUID of the Balanced plan Windows ships, the same on every PC.
 pub const BALANCED_PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -359,11 +359,7 @@ pub fn validate_plan_guid(field: &str, text: &str) -> Result<(), InvalidField> {
 /// control characters.
 pub fn validate_plan_name(name: &str) -> Result<(), InvalidField> {
     let expected = "a name of 1 to 64 characters without control characters";
-    let count = name.chars().count();
-    if name.trim().is_empty() || count > PLAN_NAME_MAX || name.chars().any(char::is_control) {
-        return Err(invalid("name", expected, name));
-    }
-    Ok(())
+    if is_plain_name(name, PLAN_NAME_MAX) { Ok(()) } else { Err(invalid("name", expected, name)) }
 }
 
 /// Checks one value against its setting.
