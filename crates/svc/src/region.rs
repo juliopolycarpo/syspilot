@@ -639,27 +639,12 @@ impl RegionKeeper {
             }
             Err(error) => return Err(failed("find your language settings", &error)),
         }
-        if next.enforce && !make_room_for(next, sid) {
-            return Err(users_full());
-        }
         if next.enforce {
+            if !make_room_for(next, sid) {
+                return Err(users_full());
+            }
             self.record_user(next, sid, false);
-            let kept = next.user_mut(sid);
-            if !settings.languages.is_empty() {
-                kept.languages.clone_from(&settings.languages);
-                kept.default_keyboard.clone_from(&settings.default_keyboard);
-            }
-            for (kept, set) in [
-                (&mut kept.display_language, &settings.display_language),
-                (&mut kept.format, &settings.format),
-            ] {
-                if set.is_some() {
-                    kept.clone_from(set);
-                }
-            }
-            if settings.location.is_some() {
-                kept.location = settings.location;
-            }
+            merge(next.user_mut(sid), settings.clone());
         }
         self.user_problems.remove(&sid.to_ascii_uppercase());
         self.queue(
@@ -1233,6 +1218,37 @@ mod tests {
             "(kept user): expected what else they had recorded with the change"
         );
         assert!(keeper.status(Some(SID)).user.unwrap().applying, "(status): expected applying");
+    }
+
+    /// Each change sets one part of what is kept for the user; the parts it
+    /// doesn't name stay as they were.
+    #[test]
+    fn a_change_to_one_part_leaves_the_other_kept_parts_alone() {
+        let (_, _, mut keeper) = keeper();
+        let mut config = RegionConfig { enforce: true, ..RegionConfig::default() };
+        for change in [
+            RegionChange::DisplayLanguage("pt-BR".into()),
+            RegionChange::Format("en-US".into()),
+            RegionChange::Location(244),
+        ] {
+            config = keeper.change(change, &config, Some(SID)).unwrap().unwrap();
+        }
+        let user = config.user(SID).expect("(kept users): expected the asking user");
+        assert_eq!(
+            (
+                user.languages.as_slice(),
+                user.display_language.as_deref(),
+                user.format.as_deref(),
+                user.location
+            ),
+            (
+                [portuguese(&[US_INTERNATIONAL])].as_slice(),
+                Some("pt-BR"),
+                Some("en-US"),
+                Some(244)
+            ),
+            "(kept user after three one-part changes): expected the recorded languages and each new part"
+        );
     }
 
     #[test]
