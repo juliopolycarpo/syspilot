@@ -358,7 +358,7 @@ mod tests {
             languages: vec![
                 language("en-US", "English (United States)", 0x0409),
                 language("pt-BR", "Portuguese (Brazil)", 0x0416),
-                language("tlh-Latn", "Klingon", 0x0c00),
+                language("lo-LA", "Lao (Laos)", 0x0454),
             ],
             display_languages: vec!["en-US".into(), "pt-BR".into()],
             keyboards: vec![
@@ -452,12 +452,12 @@ mod tests {
     fn an_added_language_gets_its_own_layout_or_us() {
         let choices = choices();
         assert_eq!(first_keyboard(&choices, 0x0416), ABNT);
-        assert_eq!(first_keyboard(&choices, 0x0c00), "0C00:00000409");
+        assert_eq!(first_keyboard(&choices, 0x0454), "0454:00000409");
         let (languages, _) =
             languages_of(edit_languages(&choices, &user(), LanguageEdit::Add(2)).unwrap());
         assert_eq!(
             languages.last().map(|l| (l.tag.as_str(), l.keyboards.clone())),
-            Some(("tlh-Latn", vec!["0C00:00000409".into()]))
+            Some(("lo-LA", vec!["0454:00000409".into()]))
         );
         let twice = edit_languages(&choices, &user(), LanguageEdit::Add(1)).unwrap_err();
         assert_eq!(twice, "Portuguese (Brazil) is already in your languages.");

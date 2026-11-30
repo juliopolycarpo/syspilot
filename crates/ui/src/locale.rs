@@ -30,9 +30,17 @@ use windows_sys::core::{BOOL, PCWSTR};
 const TIME_ZONES_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones";
 /// Where each keyboard layout's name is kept.
 const KEYBOARD_LAYOUTS_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Keyboard Layouts";
-/// The language IDs Windows gives a locale it has no ID of its own for
-/// (`LOCALE_CUSTOM_UNSPECIFIED`), or none; no keyboard tip can name them.
-const NO_LANGUAGE_IDS: [u16; 2] = [0, 0x1000];
+/// The language IDs that stand for no language of their own: none, and the
+/// placeholders `LocaleNameToLCID` gives a locale with no ID
+/// (`LOCALE_CUSTOM_UNSPECIFIED`), the user's default custom locale
+/// (`LOCALE_CUSTOM_DEFAULT`) and its custom display language
+/// (`LOCALE_CUSTOM_UI_DEFAULT`). No keyboard tip can name them.
+const NO_LANGUAGE_IDS: [u16; 4] = [0, 0x0C00, 0x1000, 0x1400];
+
+/// Whether `id` names a language of its own, one a keyboard tip can name.
+fn is_language_id(id: u16) -> bool {
+    !NO_LANGUAGE_IDS.contains(&id)
+}
 
 /// `text` as a NUL-terminated UTF-16 string.
 fn wide(text: &str) -> Vec<u16> {
@@ -192,7 +200,7 @@ fn languages() -> Vec<LanguageChoice> {
             // SAFETY: `tag_w` is NUL-terminated.
             let id = (unsafe { LocaleNameToLCID(tag_w.as_ptr(), 0) } & 0xFFFF) as u16;
             let name = english_name(&tag)?;
-            (!NO_LANGUAGE_IDS.contains(&id)).then_some(LanguageChoice { tag, name, id })
+            is_language_id(id).then_some(LanguageChoice { tag, name, id })
         })
         .collect();
     languages.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.tag.cmp(&b.tag)));
@@ -322,5 +330,13 @@ mod tests {
         assert_eq!(machine_text(r"SOFTWARE\SysPilot-Test\Never\Created", "Value"), None);
         assert!(machine_subkeys(r"SOFTWARE\SysPilot-Test\Never\Created").is_empty());
         assert_eq!(from_wide(&[0x41, 0, 0x42]), "A");
+    }
+
+    #[test]
+    fn placeholder_language_ids_are_not_languages() {
+        for id in [0, 0x0C00, 0x1000, 0x1400] {
+            assert!(!is_language_id(id), "(language ID 0x{id:04X}): expected a placeholder");
+        }
+        assert!(is_language_id(0x0416), "(language ID 0x0416): expected Portuguese (Brazil)");
     }
 }
