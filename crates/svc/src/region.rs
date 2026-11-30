@@ -612,7 +612,18 @@ impl RegionKeeper {
         config: &RegionConfig,
         now: Instant,
     ) -> bool {
-        let before = (self.held_back, self.problem.clone(), self.syncing(), self.running.clone());
+        // The jobs waiting count too: a user's job queued behind another
+        // shows as applying.
+        let shown = |keeper: &Self| {
+            (
+                keeper.held_back,
+                keeper.problem.clone(),
+                keeper.syncing(),
+                keeper.running.clone(),
+                keeper.waiting.clone(),
+            )
+        };
+        let before = shown(self);
         if trigger.is_fresh_start() {
             self.held_back = false;
             self.restores.clear();
@@ -640,7 +651,7 @@ impl RegionKeeper {
             // A time zone put back is applying too.
             self.queue(RegionJob::SyncClock, cause);
         }
-        before != (self.held_back, self.problem.clone(), self.syncing(), self.running.clone())
+        before != shown(self)
     }
 
     /// The kept users `trigger` concerns: every one on a fresh start, the
@@ -1443,6 +1454,21 @@ mod tests {
             Some(SYNC_RETRY),
             "(later sync that failed): expected the first retry"
         );
+    }
+
+    #[test]
+    fn a_users_job_queued_behind_a_sync_shows_as_a_change() {
+        let (system, _, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        keeper.change(RegionChange::SyncNow, &config, None).unwrap();
+        system.set_user_externally(
+            SID,
+            UserLanguageSettings { format: Some("en-US".into()), ..signed_in_settings() },
+        );
+        let changed = keeper.trigger(&RegionTrigger::Logon(SID.into()), &config, Instant::now());
+        assert!(changed, "(job queued behind the sync): expected the status to have changed");
+        let applying = keeper.status(Some(SID)).user.map(|user| user.applying);
+        assert_eq!(applying, Some(true), "(status): expected the user's settings applying");
     }
 
     #[test]
