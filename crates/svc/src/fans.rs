@@ -94,21 +94,23 @@ impl Watch {
     /// Takes `runtime` as the new report. `true` when it differs from the
     /// last one in a channel, its phase, its problem or its rounded target.
     pub fn changed(&mut self, runtime: &[FanRuntime]) -> bool {
-        let seen: Vec<_> = runtime
-            .iter()
-            .map(|entry| {
-                (
-                    entry.channel.clone(),
-                    entry.phase,
-                    entry.target_duty_pct.map(|duty| duty / TARGET_STEP),
-                    entry.problem.clone(),
-                )
-            })
-            .collect();
-        if seen == self.told {
+        let step = |entry: &FanRuntime| entry.target_duty_pct.map(|duty| duty / TARGET_STEP);
+        // Compared in place: this runs on every sample, and almost always
+        // finds the same report, which must not cost a copy of its strings.
+        let same = self.told.len() == runtime.len()
+            && self.told.iter().zip(runtime).all(|((channel, phase, target, problem), entry)| {
+                *channel == entry.channel
+                    && *phase == entry.phase
+                    && *target == step(entry)
+                    && *problem == entry.problem
+            });
+        if same {
             return false;
         }
-        self.told = seen;
+        self.told = runtime
+            .iter()
+            .map(|entry| (entry.channel.clone(), entry.phase, step(entry), entry.problem.clone()))
+            .collect();
         true
     }
 }
@@ -219,7 +221,11 @@ mod tests {
         assert_eq!(status.channels.len(), 3);
         let extra = &status.channels[2];
         assert_eq!(extra.channel, "board.pwm9");
-        assert!(extra.problem.as_deref().unwrap().contains("board's entry"), "{extra:?}");
+        assert_eq!(
+            extra.problem.as_deref(),
+            Some("(fan curve): expected a channel of the board's entry"),
+            "(curve on a channel the entry lacks): expected the controller's problem verbatim"
+        );
     }
 
     /// What the session reports for a stored record the board's entry cannot
@@ -251,10 +257,10 @@ mod tests {
             ("pwm7", FanPhase::Blocked),
             "(unexplained record): expected it listed as blocked | received: {record:?}"
         );
-        assert!(
-            record.problem.as_deref().is_some_and(|problem| problem.contains("the record is kept")),
-            "(unexplained record): expected the problem text | received: {:?}",
-            record.problem
+        assert_eq!(
+            record.problem,
+            kept_record("pwm7").problem,
+            "(unexplained record): expected the problem text verbatim"
         );
         assert!(!record.active && record.curve.is_empty(), "no curve is ever followed for it");
         assert_eq!(
@@ -318,5 +324,18 @@ mod tests {
         let cleared = FanRuntime { problem: None, ..failing };
         assert!(watch.changed(&[cleared]), "the problem went away");
         assert!(watch.changed(&[]), "the controller stopped reporting");
+    }
+
+    #[test]
+    fn the_watch_reports_a_channel_that_appears_goes_or_is_another() {
+        let mut watch = Watch::default();
+        let first = running(1, FanPhase::Manual, Some(40));
+        let second = running(2, FanPhase::Manual, Some(40));
+        assert!(watch.changed(std::slice::from_ref(&first)), "the first report");
+        assert!(watch.changed(&[first.clone(), second.clone()]), "a channel appeared");
+        assert!(!watch.changed(&[first.clone(), second.clone()]), "the same two again");
+        assert!(watch.changed(&[second.clone(), first.clone()]), "the same channels, other order");
+        assert!(watch.changed(&[running(3, FanPhase::Manual, Some(40)), first]), "another channel");
+        assert!(watch.changed(&[second]), "a channel went");
     }
 }

@@ -294,27 +294,10 @@ mod tests {
     use crate::core::{Core, REJECTED_PROFILE_NAME};
     use crate::privilege::is_process_elevated;
     use crate::region::RegionKeeper;
+    use crate::testing::{TempDir, make_junction};
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{Request, Response};
     use syspilot_proto::profile::Profile;
-
-    /// A unique directory under the system temp directory, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("SysPilot-Test-storage-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn data_dir_is_named_after_the_instance() {
@@ -327,9 +310,9 @@ mod tests {
 
     #[test]
     fn secure_creates_the_directories_and_is_repeatable() {
-        let temp = TempDir::new("secure");
-        let dir = DataDir::at(temp.0.join("data"));
-        fs::create_dir_all(&temp.0).unwrap();
+        let temp = TempDir::new("storage", "secure");
+        let dir = DataDir::at(temp.path().join("data"));
+        fs::create_dir_all(temp.path()).unwrap();
         if !is_process_elevated() {
             // A standard user may not hand ownership to Administrators.
             let problem = dir.secure().unwrap_err();
@@ -344,13 +327,13 @@ mod tests {
 
     #[test]
     fn secure_refuses_a_directory_owned_by_an_ordinary_account() {
-        let temp = TempDir::new("owner");
-        fs::create_dir_all(&temp.0).unwrap();
+        let temp = TempDir::new("storage", "owner");
+        fs::create_dir_all(temp.path()).unwrap();
         // Owned by the account running the tests, as a directory planted by
         // a standard user would be.
         let own_sid = syspilot_engine::win::process_user_sid().unwrap();
         let descriptor = SecurityDescriptor::from_sddl(&format!("O:{own_sid}")).unwrap();
-        let path = temp.0.join("data");
+        let path = temp.path().join("data");
         let path_w = wide(&path.to_string_lossy());
         // SAFETY: `path_w` is NUL-terminated; the attributes borrow
         // `descriptor`, which outlives the call.
@@ -363,9 +346,9 @@ mod tests {
 
     #[test]
     fn secure_refuses_a_file_in_place_of_the_directory() {
-        let temp = TempDir::new("file");
-        fs::create_dir_all(&temp.0).unwrap();
-        let path = temp.0.join("data");
+        let temp = TempDir::new("storage", "file");
+        fs::create_dir_all(temp.path()).unwrap();
+        let path = temp.path().join("data");
         fs::write(&path, "not a directory").unwrap();
         let problem = DataDir::at(path.clone()).secure().unwrap_err();
         assert_eq!(
@@ -394,17 +377,11 @@ mod tests {
     /// creator can point elsewhere.
     #[test]
     fn secure_refuses_a_junction_and_leaves_its_target_alone() {
-        let temp = TempDir::new("junction");
-        let target = temp.0.join("target");
+        let temp = TempDir::new("storage", "junction");
+        let target = temp.path().join("target");
         fs::create_dir_all(&target).unwrap();
-        let link = temp.0.join("data");
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(&link)
-            .arg(&target)
-            .output()
-            .unwrap_or_else(|error| panic!("(mklink): expected it to run | received: {error}"));
-        assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
+        let link = temp.path().join("data");
+        make_junction(&link, &target);
         let acl_before = acl_listing_of(&target);
 
         let problem = DataDir::at(link.clone()).secure().unwrap_err();
@@ -431,8 +408,8 @@ mod tests {
 
     #[test]
     fn store_round_trips_and_separates_profile_from_state() {
-        let temp = TempDir::new("store");
-        let dir = DataDir::at(temp.0.clone());
+        let temp = TempDir::new("storage", "store");
+        let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
         let store = FileStore::new(dir.clone());
 
@@ -466,8 +443,8 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_utf8_loads_as_text_that_does_not_parse() {
-        let temp = TempDir::new("utf16");
-        let dir = DataDir::at(temp.0.clone());
+        let temp = TempDir::new("storage", "utf16");
+        let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
         let store = FileStore::new(dir.clone());
         fs::write(dir.root().join(PROFILE_NAME), utf16_with_byte_order_mark("schema = 1\n"))
@@ -482,8 +459,8 @@ mod tests {
 
     #[test]
     fn a_file_that_cannot_be_read_loads_as_a_reason_and_is_left_alone() {
-        let temp = TempDir::new("held");
-        let dir = DataDir::at(temp.0.clone());
+        let temp = TempDir::new("storage", "held");
+        let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
         let store = FileStore::new(dir.clone());
         let path = dir.state().join("applied.toml");
@@ -502,8 +479,8 @@ mod tests {
 
     #[test]
     fn a_file_held_for_a_moment_is_read_once_it_is_released() {
-        let temp = TempDir::new("released");
-        let dir = DataDir::at(temp.0.clone());
+        let temp = TempDir::new("storage", "released");
+        let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
         let store = FileStore::new(dir.clone());
         let path = dir.state().join("applied.toml");
@@ -535,8 +512,8 @@ mod tests {
     /// enabled, said nothing, kept no copy, and the next change overwrote it.
     #[test]
     fn a_utf16_profile_is_set_aside_and_reported_at_start() {
-        let temp = TempDir::new("start-profile");
-        let dir = DataDir::at(temp.0.clone());
+        let temp = TempDir::new("storage", "start-profile");
+        let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
         let bytes = utf16_with_byte_order_mark("schema = 1\nenabled = []\n");
         fs::write(dir.root().join(PROFILE_NAME), bytes).unwrap();
@@ -555,8 +532,8 @@ mod tests {
 
     #[test]
     fn a_utf16_original_state_is_reported_in_the_history_at_start() {
-        let temp = TempDir::new("start-applied");
-        let dir = DataDir::at(temp.0.clone());
+        let temp = TempDir::new("storage", "start-applied");
+        let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
         fs::write(dir.state().join("applied.toml"), utf16_with_byte_order_mark("units = []\n"))
             .unwrap();
@@ -574,16 +551,16 @@ mod tests {
 
     #[test]
     fn save_into_a_missing_directory_fails_with_the_path() {
-        let temp = TempDir::new("missing");
-        let store = FileStore::new(DataDir::at(temp.0.clone()));
+        let temp = TempDir::new("storage", "missing");
+        let store = FileStore::new(DataDir::at(temp.path().to_owned()));
         let problem = store.save("applied.toml", "x").unwrap_err();
         assert!(problem.starts_with("save ") && problem.contains("applied.toml"), "{problem}");
     }
 
     #[test]
     fn remove_deletes_everything_and_tolerates_absence() {
-        let temp = TempDir::new("remove");
-        let dir = DataDir::at(temp.0.clone());
+        let temp = TempDir::new("storage", "remove");
+        let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
         fs::write(dir.state().join("x"), "x").unwrap();
         dir.remove().unwrap();

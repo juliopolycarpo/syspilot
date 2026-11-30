@@ -1273,6 +1273,7 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use std::os::windows::io::AsRawHandle;
     use syspilot_proto::tuning::{TuningControl, TuningKind, TuningUnit};
 
@@ -3443,29 +3444,19 @@ mod tests {
 
     #[test]
     fn told_lines_are_files_that_come_and_go() {
-        /// Removes the directory when the test ends, also when it fails.
-        struct Scratch(PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let scratch = Scratch(
-            std::env::temp_dir().join(format!("SysPilot-Test-told-{}", std::process::id())),
-        );
-        std::fs::create_dir_all(&scratch.0).unwrap();
-        let mut mark = FileApplyMark::in_directory(scratch.0.clone());
+        let scratch = TempDir::created("tuning", "told");
+        let mut mark = FileApplyMark::in_directory(scratch.path().to_owned());
         assert_eq!(mark.told(), "", "(directory with no file)");
 
         let told = "[[give-ups]]\ndevice = \"d\"\nsetting = \"on\"\n\n";
         mark.remember_told(told);
-        let file = scratch.0.join(TOLD_FILE);
+        let file = scratch.path().join(TOLD_FILE);
         assert!(file.is_file(), "(told file): expected {file:?} to exist | received: nothing");
         assert!(
-            !scratch.0.join("tuning-told.tmp").exists(),
+            !scratch.path().join("tuning-told.tmp").exists(),
             "(told file): expected no temporary file left | received: one"
         );
-        let reader = FileApplyMark::in_directory(scratch.0.clone());
+        let reader = FileApplyMark::in_directory(scratch.path().to_owned());
         assert_eq!(reader.told(), told, "(seen by another handle, as after a restart)");
 
         mark.remember_told("");
@@ -3478,21 +3469,18 @@ mod tests {
 
     #[test]
     fn the_mark_is_a_file_that_comes_and_goes() {
-        let directory =
-            std::env::temp_dir().join(format!("SysPilot-Test-tuning-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let mut mark = FileApplyMark::in_directory(directory.clone());
+        let directory = TempDir::created("tuning", "mark");
+        let mut mark = FileApplyMark::in_directory(directory.path().to_owned());
         assert_mark_is(&mark, false, "in a directory that has none");
         mark.set();
         assert_mark_is(&mark, true, "after being set");
-        let file = directory.join(APPLY_MARK_FILE);
+        let file = directory.path().join(APPLY_MARK_FILE);
         assert!(file.is_file(), "(mark file): expected {file:?} to exist | received: nothing");
-        let reader = FileApplyMark::in_directory(directory.clone());
+        let reader = FileApplyMark::in_directory(directory.path().to_owned());
         assert_mark_is(&reader, true, "seen by another handle, as after a restart");
         mark.clear();
         mark.clear();
         assert_mark_is(&mark, false, "after being cleared twice");
-        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

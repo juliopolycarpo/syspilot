@@ -19,9 +19,17 @@ use crate::os::{Hive, OsError, RegValue, Registry};
 pub struct WinRegistry;
 
 /// An open registry key, closed on drop.
-struct Key(HKEY);
+pub struct RegistryKey(HKEY);
 
-impl Drop for Key {
+impl RegistryKey {
+    /// The key handle, for a call that takes one. It stays owned by `self`
+    /// and is closed when `self` is dropped.
+    pub fn raw(&self) -> HKEY {
+        self.0
+    }
+}
+
+impl Drop for RegistryKey {
     fn drop(&mut self) {
         // SAFETY: `self.0` was returned by a successful open/create call and
         // is closed exactly once.
@@ -37,8 +45,9 @@ fn locate(hive: &Hive, key: &str) -> (HKEY, Vec<u16>) {
     }
 }
 
-/// Opens an existing key. `Ok(None)` when it does not exist.
-fn open(hive: &Hive, key: &str, access: u32) -> Result<Option<Key>, OsError> {
+/// Opens an existing key of `hive` with `access` rights, always in the 64-bit
+/// view. `Ok(None)` when it does not exist.
+pub fn open_key(hive: &Hive, key: &str, access: u32) -> Result<Option<RegistryKey>, OsError> {
     let (root, path) = locate(hive, key);
     let mut handle: HKEY = ptr::null_mut();
     // SAFETY: `path` is NUL-terminated and outlives the call; `handle` is a
@@ -46,7 +55,7 @@ fn open(hive: &Hive, key: &str, access: u32) -> Result<Option<Key>, OsError> {
     let status =
         unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, access | KEY_WOW64_64KEY, &mut handle) };
     match status {
-        0 => Ok(Some(Key(handle))),
+        0 => Ok(Some(RegistryKey(handle))),
         ERROR_FILE_NOT_FOUND => Ok(None),
         code => Err(os_error(format!(r"open {hive}\{key}"), code)),
     }
@@ -54,7 +63,7 @@ fn open(hive: &Hive, key: &str, access: u32) -> Result<Option<Key>, OsError> {
 
 impl Registry for WinRegistry {
     fn read(&self, hive: &Hive, key: &str, name: &str) -> Result<Option<RegValue>, OsError> {
-        let Some(handle) = open(hive, key, KEY_QUERY_VALUE)? else { return Ok(None) };
+        let Some(handle) = open_key(hive, key, KEY_QUERY_VALUE)? else { return Ok(None) };
         let name_w = wide(name);
         let mut data = vec![0u8; 256];
         loop {
@@ -108,7 +117,7 @@ impl Registry for WinRegistry {
         if status != 0 {
             return Err(os_error(context(), status));
         }
-        let handle = Key(handle);
+        let handle = RegistryKey(handle);
         let name_w = wide(name);
         // SAFETY: `name_w` is NUL-terminated; `value.data` is valid for
         // reads of its length, which is passed alongside.
@@ -126,7 +135,7 @@ impl Registry for WinRegistry {
     }
 
     fn delete_value(&self, hive: &Hive, key: &str, name: &str) -> Result<(), OsError> {
-        let Some(handle) = open(hive, key, KEY_SET_VALUE)? else { return Ok(()) };
+        let Some(handle) = open_key(hive, key, KEY_SET_VALUE)? else { return Ok(()) };
         let name_w = wide(name);
         // SAFETY: `name_w` is NUL-terminated; `handle` is an open key.
         match unsafe { RegDeleteValueW(handle.0, name_w.as_ptr()) } {
@@ -136,7 +145,7 @@ impl Registry for WinRegistry {
     }
 
     fn key_exists(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
-        match open(hive, key, KEY_QUERY_VALUE) {
+        match open_key(hive, key, KEY_QUERY_VALUE) {
             Ok(found) => Ok(found.is_some()),
             // Being refused proves the key is there.
             Err(error) if error.code == ERROR_ACCESS_DENIED => Ok(true),
@@ -150,7 +159,7 @@ impl Registry for WinRegistry {
         if !key.contains('\\') {
             return Ok(false);
         }
-        let Some(handle) = open(hive, key, KEY_QUERY_VALUE)? else { return Ok(false) };
+        let Some(handle) = open_key(hive, key, KEY_QUERY_VALUE)? else { return Ok(false) };
         let mut subkeys = 0u32;
         let mut values = 0u32;
         // SAFETY: `handle` is an open key; the two counters are valid
@@ -190,7 +199,7 @@ impl Registry for WinRegistry {
 
 /// The names of the values of `key`. Empty when the key does not exist.
 pub(super) fn value_names(hive: &Hive, key: &str) -> Result<Vec<String>, OsError> {
-    let Some(handle) = open(hive, key, KEY_QUERY_VALUE)? else { return Ok(Vec::new()) };
+    let Some(handle) = open_key(hive, key, KEY_QUERY_VALUE)? else { return Ok(Vec::new()) };
     let mut found = Vec::new();
     // A value name has at most 16,383 characters, the registry's limit.
     let mut buffer = vec![0u16; 16_384];
@@ -230,6 +239,26 @@ mod tests {
         assert!(
             values.iter().any(|name| name == "Layout Text"),
             "(US layout): expected a Layout Text value | received: {values:?}"
+        );
+    }
+
+    #[test]
+    fn a_key_windows_ships_opens_with_a_handle_of_its_own() {
+        let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let opened = open_key(&Hive::Machine, key, KEY_QUERY_VALUE)
+            .unwrap_or_else(|error| panic!("(open {key}): expected success | received: {error}"))
+            .unwrap_or_else(|| panic!("(open {key}): expected the key | received: none"));
+        assert!(!opened.raw().is_null(), "(handle of {key}): expected a non-null handle");
+    }
+
+    #[test]
+    fn opening_a_missing_key_is_none_not_an_error() {
+        let missing = r"SOFTWARE\SysPilot-Test\Never\Created";
+        let opened = open_key(&Hive::Machine, missing, KEY_QUERY_VALUE);
+        assert!(
+            matches!(opened, Ok(None)),
+            "(open of a missing key): expected Ok(None) | received: {:?}",
+            opened.map(|key| key.map(|_| "a key"))
         );
     }
 

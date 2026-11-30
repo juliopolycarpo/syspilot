@@ -386,6 +386,7 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     const LOG: &str = r"C:\ProgramData\SysPilot\updates\install.log";
     const UNIX: u64 = 1_800_000_000;
@@ -422,26 +423,15 @@ mod tests {
         UpdateState::Available { version: version.into() }
     }
 
-    /// A directory under the temp directory, removed on drop.
-    struct DownloadDir(PathBuf);
-
-    impl Drop for DownloadDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn a_look_first_removes_the_packages_earlier_installations_left() {
-        let directory = DownloadDir(
-            std::env::temp_dir().join(format!("SysPilot-Test-updates-{}", std::process::id())),
-        );
-        std::fs::create_dir_all(directory.0.join("kept-folder")).unwrap();
+        let directory = TempDir::new("updates", "download");
+        std::fs::create_dir_all(directory.path().join("kept-folder")).unwrap();
         for name in ["SysPilot-0.2.0-x64.MSI", "SysPilot-0.2.1-x64.msi.part", "install.log"] {
-            std::fs::write(directory.0.join(name), b"x").unwrap();
+            std::fs::write(directory.path().join(name), b"x").unwrap();
         }
-        remove_installed_packages(&directory.0);
-        let mut left: Vec<String> = std::fs::read_dir(&directory.0)
+        remove_installed_packages(directory.path());
+        let mut left: Vec<String> = std::fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
@@ -452,7 +442,7 @@ mod tests {
             "(updates directory): expected only the log and folders to stay"
         );
         // A directory that does not exist is no error.
-        remove_installed_packages(&directory.0.join("missing"));
+        remove_installed_packages(&directory.path().join("missing"));
     }
 
     #[test]

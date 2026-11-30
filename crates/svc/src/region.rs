@@ -33,6 +33,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use crate::keeper::{Restores, join_words, refused};
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, TIME_SERVICE_PARAMETERS_KEY, TIME_ZONE_KEY,
@@ -72,10 +73,6 @@ fn make_room_for(config: &mut RegionConfig, sid: &str) -> bool {
     config.users.len() < MAX_USERS
 }
 
-/// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
-const CONTEST_THRESHOLD: usize = 3;
-/// Window in which restores are counted.
-const CONTEST_WINDOW: Duration = Duration::from_secs(60);
 /// How long after a failed sync that SysPilot started on its own it tries
 /// again, doubled for each try after the first.
 const SYNC_RETRY: Duration = Duration::from_secs(60);
@@ -203,7 +200,7 @@ pub struct RegionKeeper {
     running: Option<Queued>,
     waiting: VecDeque<Queued>,
     /// When the settings were put back after a change, within the window.
-    restores: VecDeque<Instant>,
+    restores: Restores,
     held_back: bool,
     /// What the last attempt to keep the time settings could not put back.
     problem: Option<String>,
@@ -218,10 +215,6 @@ pub struct RegionKeeper {
     events: Vec<RegionEvent>,
 }
 
-fn refused(code: ErrorCode, message: impl Into<String>) -> ServiceError {
-    ServiceError { code, message: message.into() }
-}
-
 /// What a failed call tells the user: what did not happen, then Windows'
 /// own reason.
 fn failed(what: &str, error: &OsError) -> ServiceError {
@@ -230,15 +223,6 @@ fn failed(what: &str, error: &OsError) -> ServiceError {
         _ => ErrorCode::Failed,
     };
     refused(code, format!("Windows didn't {what}. {error}"))
-}
-
-/// The parts as a list in a sentence: "a", "a and b", "a, b and c".
-fn join_words(parts: &[&str]) -> String {
-    match parts {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
@@ -417,7 +401,7 @@ impl RegionKeeper {
             runner,
             running: None,
             waiting: VecDeque::new(),
-            restores: VecDeque::new(),
+            restores: Restores::default(),
             held_back: false,
             problem: None,
             told: None,
@@ -639,27 +623,12 @@ impl RegionKeeper {
             }
             Err(error) => return Err(failed("find your language settings", &error)),
         }
-        if next.enforce && !make_room_for(next, sid) {
-            return Err(users_full());
-        }
         if next.enforce {
+            if !make_room_for(next, sid) {
+                return Err(users_full());
+            }
             self.record_user(next, sid, false);
-            let kept = next.user_mut(sid);
-            if !settings.languages.is_empty() {
-                kept.languages.clone_from(&settings.languages);
-                kept.default_keyboard.clone_from(&settings.default_keyboard);
-            }
-            for (kept, set) in [
-                (&mut kept.display_language, &settings.display_language),
-                (&mut kept.format, &settings.format),
-            ] {
-                if set.is_some() {
-                    kept.clone_from(set);
-                }
-            }
-            if settings.location.is_some() {
-                kept.location = settings.location;
-            }
+            merge(next.user_mut(sid), settings.clone());
         }
         self.user_problems.remove(&sid.to_ascii_uppercase());
         self.queue(
@@ -726,16 +695,13 @@ impl RegionKeeper {
     ) -> bool {
         // The jobs waiting count too: a user's job queued behind another
         // shows as applying.
-        let shown = |keeper: &Self| {
-            (
-                keeper.held_back,
-                keeper.problem.clone(),
-                keeper.syncing(),
-                keeper.running.clone(),
-                keeper.waiting.clone(),
-            )
-        };
-        let before = shown(self);
+        let before = (
+            self.held_back,
+            self.problem.clone(),
+            self.syncing(),
+            self.running.clone(),
+            self.waiting.clone(),
+        );
         if trigger.is_fresh_start() {
             self.held_back = false;
             self.restores.clear();
@@ -763,7 +729,13 @@ impl RegionKeeper {
             // A time zone put back is applying too.
             self.queue(RegionJob::SyncClock, cause);
         }
-        before != shown(self)
+        // Compared in place: only the snapshot above is copied.
+        let (held_back, problem, syncing, running, waiting) = before;
+        held_back != self.held_back
+            || problem != self.problem
+            || syncing != self.syncing()
+            || running != self.running
+            || waiting != self.waiting
     }
 
     /// The kept users `trigger` concerns: every one on a fresh start, the
@@ -784,11 +756,7 @@ impl RegionKeeper {
     /// Counts a restore that something else made necessary, and holds back
     /// after too many in a minute.
     fn count_restore(&mut self, now: Instant) {
-        while self.restores.front().is_some_and(|at| now.duration_since(*at) > CONTEST_WINDOW) {
-            self.restores.pop_front();
-        }
-        self.restores.push_back(now);
-        if self.restores.len() >= CONTEST_THRESHOLD {
+        if self.restores.count(now) {
             self.held_back = true;
             self.events
                 .push(RegionEvent { kind: HistoryKind::Contested, detail: HELD_BACK_TEXT.into() });
@@ -1235,6 +1203,32 @@ mod tests {
         assert!(keeper.status(Some(SID)).user.unwrap().applying, "(status): expected applying");
     }
 
+    /// Each change sets one part of what is kept for the user; the parts it
+    /// doesn't name stay as they were.
+    #[test]
+    fn a_change_to_one_part_leaves_the_other_kept_parts_alone() {
+        let (_, _, mut keeper) = keeper();
+        let mut config = RegionConfig { enforce: true, ..RegionConfig::default() };
+        for change in [
+            RegionChange::DisplayLanguage("pt-BR".into()),
+            RegionChange::Format("en-US".into()),
+            RegionChange::Location(244),
+        ] {
+            config = keeper.change(change, &config, Some(SID)).unwrap().unwrap();
+        }
+        let user = config.user(SID).expect("(kept users): expected the asking user");
+        assert_eq!(
+            (
+                user.languages.as_slice(),
+                user.display_language.as_deref(),
+                user.format.as_deref(),
+                user.location
+            ),
+            ([portuguese(&[US_INTERNATIONAL])].as_slice(), Some("pt-BR"), Some("en-US"), Some(244)),
+            "(kept user after three one-part changes): expected the recorded languages and each new part"
+        );
+    }
+
     #[test]
     fn a_language_change_from_someone_unknown_is_refused() {
         let (_, runner, mut keeper) = keeper();
@@ -1313,6 +1307,23 @@ mod tests {
             "(other user): expected no problem"
         );
         assert_eq!(told(&mut keeper), [], "(history): expected nothing for a change on the page");
+    }
+
+    #[test]
+    fn a_trigger_with_nothing_to_put_back_changes_nothing_the_status_shows() {
+        let (_, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        for trigger in [RegionTrigger::Boot, RegionTrigger::Changed(Some(SID.into()))] {
+            assert!(
+                !keeper.trigger(&trigger, &config, Instant::now()),
+                "(status after {trigger:?} with every kept setting in place): expected no change"
+            );
+        }
+        assert!(
+            runner.started().is_empty(),
+            "(jobs): expected none | received: {:?}",
+            runner.started()
+        );
     }
 
     #[test]
@@ -2131,6 +2142,5 @@ mod tests {
             "the languages and keyboards, the display language, the regional format and the country or region",
             "(what a job sets): expected every part named, the last after an and"
         );
-        assert_eq!(join_words(&["a", "b"]), "a and b", "(two words): expected them joined by and");
     }
 }

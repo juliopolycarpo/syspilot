@@ -631,11 +631,12 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     fn settle(&mut self) {
         self.sync_watches();
         let curves = self.fan_curves_to_follow();
-        self.sync_fan_plan(&curves);
+        let follows_curves = !curves.is_empty();
+        self.sync_fan_plan(curves);
         // A curve needs the worker and its sensors even when nobody looks.
         let wants_values = self.parts.logger.is_enabled()
             || self.subscribers.iter().any(|subscriber| subscriber.sensors)
-            || !curves.is_empty();
+            || follows_curves;
         if wants_values {
             if self.hub.is_none() {
                 if self.parts.hardware.providers_pending() {
@@ -683,15 +684,14 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// The first plan goes out even when it has no curve: the worker that
     /// receives it hands back any channel a crashed worker left in manual
     /// mode, and a plan with no curve is how it learns where the record is.
-    fn sync_fan_plan(&mut self, curves: &[FanCurve]) {
-        if !self.core.fan_control() || self.fan_plan.as_deref() == Some(curves) {
+    fn sync_fan_plan(&mut self, curves: Vec<FanCurve>) {
+        if !self.core.fan_control() || self.fan_plan.as_deref() == Some(curves.as_slice()) {
             return;
         }
-        self.fan_plan = Some(curves.to_vec());
-        let plan = FanPlan {
-            store_directory: self.parts.fan_store_directory.clone(),
-            curves: curves.to_vec(),
-        };
+        // One copy is kept to compare with the next look; the plan takes the
+        // curves themselves.
+        self.fan_plan = Some(curves.clone());
+        let plan = FanPlan { store_directory: self.parts.fan_store_directory.clone(), curves };
         self.parts.hardware.set_fan_plan(plan);
     }
 
@@ -747,10 +747,12 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     fn sample(&mut self, now: Instant) {
         let Some(hub) = self.hub.as_mut() else { return };
         hub.sample();
+        // One reading of the clock for the section and the log row.
+        let unix_ms = unix_millis();
         if let Ok(mut writer) = SectionWriter::new(self.section.words()) {
-            writer.publish(unix_millis(), self.generation, hub.samples());
+            writer.publish(unix_ms, self.generation, hub.samples());
         }
-        let recorded = self.parts.logger.record(unix_millis() / 1000, hub.list(), hub.values());
+        let recorded = self.parts.logger.record(unix_ms / 1000, hub.list(), hub.values());
         let problem = recorded.err().map(|error| format!("Sensor logging failed: {error}"));
         if problem.is_some() != self.logger_problem.is_some() {
             self.logger_problem = problem;
@@ -816,6 +818,7 @@ mod tests {
     use crate::pipe;
     use crate::privilege::is_process_elevated;
     use crate::region::{FakeRegionRunner, RegionJob, RegionKeeper};
+    use crate::testing::{SAVER_PLAN, balanced_when_plugged_in_saver_on_battery};
     use crate::tuning::{FakeApplyMark, FakeTuner};
     use crate::updates::{FakeUpdater, Job};
     use std::path::PathBuf;
@@ -828,7 +831,7 @@ mod tests {
     use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
     use syspilot_proto::message::{HistoryKind, POWER_HISTORY_ID};
     use syspilot_proto::message::{UpdateState, UpdateStatus};
-    use syspilot_proto::power::{BALANCED_PLAN, PowerChange};
+    use syspilot_proto::power::BALANCED_PLAN;
     use syspilot_proto::profile::UpdateMode;
     use syspilot_proto::profile::{LoggingConfig, Profile};
     use syspilot_proto::region::RegionChange;
@@ -857,9 +860,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     const FAN_STORE: &str = r"C:\fake\SysPilot\state";
     /// Where the fake updater's installer would log.
     const UPDATE_LOG: &str = r"C:\fake\SysPilot\updates\install.log";
-
-    /// The second plan of the fake power options.
-    const SAVER_PLAN: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
 
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1072,15 +1072,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 return;
             }
         }
-        panic!("expected the event {wanted:?} | received: 50 other events");
+        panic!("(client events): expected the event {wanted:?} | received: 50 other events");
     }
 
-    /// Reads a value every 20 ms, for two seconds at most, until `reached`
+    /// Reads a value every 20 ms, for five seconds at most, until `reached`
     /// accepts it. Returns the last value read, so that a test can name it
     /// when it was never reached.
     fn settled<T>(mut read: impl FnMut() -> T, reached: impl Fn(&T) -> bool) -> T {
         let mut value = read();
-        for _ in 0..100 {
+        for _ in 0..250 {
             if reached(&value) {
                 break;
             }
@@ -1168,11 +1168,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
 
         // The sensor client leaves: the next tick notices and stops.
         drop(sensors);
-        let stopped = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            !client.status().unwrap().sampling
-        });
-        assert!(stopped, "sampling continued without a sensor subscriber");
+        let sampling = settled(|| client.status().unwrap().sampling, |sampling| !*sampling);
+        assert!(
+            !sampling,
+            "(sampling after the sensor client left): expected it stopped | received: still sampling"
+        );
         let header = reader.read(&mut samples).unwrap();
         assert!(samples.is_empty(), "stale values were left in the section");
         assert_eq!(header.timestamp_ms, 0);
@@ -1327,7 +1327,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         wait_for(&mut sensors, ClientEvent::SensorsChanged);
         let after = client.sensors().unwrap();
         assert_eq!(after.sensors.len(), 2);
-        assert!(after.sensors[1].key == "board.fan1");
+        assert_eq!(
+            after.sensors[1].key, "board.fan1",
+            "(second sensor after the driver appeared): expected the fan"
+        );
         assert_ne!(after.generation, before.generation, "a new sensor set has a new generation");
     }
 
@@ -1768,11 +1771,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         // Waiting for the installation by event would take a subscriber,
         // which is what keeps it from starting, so this one polls the fake.
         client.command(&Request::SetLogging(LoggingConfig::default())).unwrap();
-        let installing = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(20));
-            host.updater.jobs() == [Job::Install]
-        });
-        assert!(installing, "(update): expected the installation once the app had closed");
+        let jobs = settled(|| host.updater.jobs(), |jobs| *jobs == [Job::Install]);
+        assert_eq!(
+            jobs,
+            [Job::Install],
+            "(update jobs once the app had closed): expected the installation"
+        );
     }
 
     /// Listing the watches opens every applied unit's key, so a wake that
@@ -1816,22 +1820,19 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let host = RunningHost::start_with(true);
         host.queue.push(Event::Suspend);
         host.queue.push(Event::Resume);
-        let told = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(20));
-            host.hardware.fan_suspensions().len() == 2
-        });
-        assert!(told, "(host): expected the sleep and the wake to reach the hardware");
-        assert_eq!(host.hardware.fan_suspensions(), [true, false]);
+        let told = settled(|| host.hardware.fan_suspensions(), |told| told.len() == 2);
+        assert_eq!(
+            told,
+            [true, false],
+            "(fan suspensions told to the hardware): expected the sleep and then the wake"
+        );
     }
 
     #[test]
     fn unplugging_switches_to_the_battery_plan_and_subscribers_are_told() {
         let host = RunningHost::start();
         let mut client = host.client();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER_PLAN.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         client.command(&Request::ChangePower(plans)).unwrap();
         let mut events = host.subscribe(false);
 
@@ -1852,10 +1853,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     fn a_plan_switched_with_the_power_source_reaches_the_history_and_subscribers_are_told() {
         let host = RunningHost::start();
         let mut client = host.client();
-        let plans = PowerChange::Plans {
-            plugged_in: Some(BALANCED_PLAN.into()),
-            battery: Some(SAVER_PLAN.into()),
-        };
+        let plans = balanced_when_plugged_in_saver_on_battery();
         client.command(&Request::ChangePower(plans)).unwrap();
         assert_eq!(client.history(10).unwrap(), [], "(choosing plans by hand): expected no line");
         let mut events = host.subscribe(false);
