@@ -547,3 +547,22 @@ service is on a hot path: it waits on handles almost all the time, and the
 work it does on an event takes microseconds. 44 KB of headroom is left, so
 the next feature in the service has to pay for itself or move work into a
 worker.
+
+## 27. The power plans are listed until two walks agree
+
+**Decision.** `WinPowerOptions::plans` walks the plans with `PowerEnumerate`
+until two walks in a row list the same GUIDs in the same order, up to five
+walks, and reads the names once, for the plans they agree on. A walk that
+fails counts as one that disagrees. When no two agree, the listing fails.
+
+**Why.** `PowerEnumerate` goes by index. A plan deleted during a walk shifts
+the ones after it, so a plan that still exists can be missed (#139). The
+enforcer acts on one listing: `forget_deleted_plans` drops the units of a
+plan it doesn't see without reverting them, which loses that plan's
+originals. A walk that missed a plan holds the deleted plan's GUID, which no
+later walk can hold, so two walks that agree missed nothing. Windows has no
+call that lists the plans at once, and no lock against a user deleting one.
+
+**Cost.** Every listing takes at least two walks of a handful of
+`PowerEnumerate` calls each. A listing that fails is already read as "the
+plans are unknown": the units stay and the next reconcile lists again.
