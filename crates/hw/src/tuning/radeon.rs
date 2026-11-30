@@ -546,20 +546,37 @@ impl CardState {
     /// The per-state controls of the core (`memory` false) or the memory.
     fn state_controls(&self, memory: bool, controls: &mut Vec<(TuningControl, Slot)>) {
         let caps = &self.capabilities;
-        let (levels, defaults, clock_range, prefix) = if memory {
-            (&self.memory, &self.memory_default, caps.memory_clock, "memory")
+        let (
+            levels,
+            defaults,
+            clock_range,
+            prefix,
+            clock_flag,
+            voltage_flag,
+            clock_kind,
+            voltage_kind,
+        ) = if memory {
+            (
+                &self.memory,
+                &self.memory_default,
+                caps.memory_clock,
+                "memory",
+                feature::MCLK_DPM,
+                feature::MCLK_VDD,
+                TuningKind::MemoryClock,
+                TuningKind::MemoryVoltage,
+            )
         } else {
-            (&self.core, &self.core_default, caps.engine_clock, "core")
-        };
-        let (clock_flag, voltage_flag) = if memory {
-            (feature::MCLK_DPM, feature::MCLK_VDD)
-        } else {
-            (feature::SCLK_DPM, feature::SCLK_VDD)
-        };
-        let (clock_kind, voltage_kind) = if memory {
-            (TuningKind::MemoryClock, TuningKind::MemoryVoltage)
-        } else {
-            (TuningKind::CoreClock, TuningKind::CoreVoltage)
+            (
+                &self.core,
+                &self.core_default,
+                caps.engine_clock,
+                "core",
+                feature::SCLK_DPM,
+                feature::SCLK_VDD,
+                TuningKind::CoreClock,
+                TuningKind::CoreVoltage,
+            )
         };
         let clock_range = usable(clock_range, CLOCK_UNITS_PER_MHZ).filter(|_| self.has(clock_flag));
         let voltage_range = usable(caps.vddc, 1).filter(|_| self.has(voltage_flag));
