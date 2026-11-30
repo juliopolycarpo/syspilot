@@ -614,6 +614,36 @@ may-stop = false
     }
 
     #[test]
+    fn the_profile_refuses_every_curve_the_engine_would_refuse_to_plan() {
+        let rig = Rig::new();
+        let grant = rig.catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
+        let channel = grant.channel(1).unwrap();
+        let good = curve("board.pwm1");
+        assert!(good.validate().is_ok() && plan_for(&good, channel).is_ok(), "setup: a good curve");
+
+        let mut too_hot = curve("board.pwm1");
+        too_hot.points = vec![ProfilePoint(40, 30), ProfilePoint(126, 100)];
+        let mut falling = curve("board.pwm1");
+        falling.points = vec![ProfilePoint(40, 60), ProfilePoint(60, 30), ProfilePoint(80, 100)];
+        let mut repeated = curve("board.pwm1");
+        repeated.sources = vec![CPU.into(), CPU.into()];
+        for (name, bad) in [
+            ("a point above 125 °C", too_hot),
+            ("falling duty", falling),
+            ("a repeated source", repeated),
+        ] {
+            assert!(
+                plan_for(&bad, channel).is_err(),
+                "({name}): expected the engine to refuse the curve | received a plan"
+            );
+            assert!(
+                bad.validate().is_err(),
+                "({name}): expected the profile to refuse what the engine refuses | received: valid"
+            );
+        }
+    }
+
+    #[test]
     fn a_curve_is_followed_after_three_good_readings_and_reported() {
         let mut rig = Rig::new();
         let mut session = rig.start(&[curve("board.pwm1")]).unwrap();

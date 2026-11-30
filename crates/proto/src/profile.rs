@@ -23,6 +23,10 @@ pub const CUSTOM_ID_PREFIX: &str = "custom.";
 pub const CUSTOM_TITLE_MAX: usize = 120;
 /// Most points a fan curve may have.
 pub const MAX_CURVE_POINTS: usize = 16;
+/// Hottest temperature, in °C, a fan curve may have a point at. It is the top
+/// of the range the fan engine accepts for a reading or a point; the hardware
+/// crate has a test that keeps the two equal.
+pub const MAX_CURVE_TEMPERATURE_C: u8 = 125;
 
 /// The complete user configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,6 +455,20 @@ impl FanCurve {
         if self.sources.is_empty() || self.sources.iter().any(|source| source.trim().is_empty()) {
             return Err(invalid(location("sources"), "at least one sensor key", "none"));
         }
+        // The engine builds the source with `maximum_of`, which refuses a
+        // sensor listed twice: a curve that does would never be followed.
+        if let Some((index, source)) = self
+            .sources
+            .iter()
+            .enumerate()
+            .find(|(index, source)| self.sources[..*index].contains(source))
+        {
+            return Err(invalid(
+                location("sources"),
+                "each sensor listed once",
+                format!("{source} again at position {}", index + 1),
+            ));
+        }
         if !(2..=MAX_CURVE_POINTS).contains(&self.points.len()) {
             return Err(invalid(location("points"), "2..=16 points", self.points.len()));
         }
@@ -462,8 +480,31 @@ impl FanCurve {
                 format!("{} then {}", pair[0].temp_c(), pair[1].temp_c()),
             ));
         }
+        // The engine refuses a point past its plausible range (a reading
+        // above it is a failed read), so such a curve would never be followed.
+        const _: () = assert!(MAX_CURVE_TEMPERATURE_C == 125);
+        if let Some(point) =
+            self.points.iter().find(|point| point.temp_c() > MAX_CURVE_TEMPERATURE_C)
+        {
+            return Err(invalid(
+                location("points"),
+                "temperatures of 125 °C or less",
+                point.temp_c(),
+            ));
+        }
         if let Some(point) = self.points.iter().find(|point| point.duty_pct() > 100) {
             return Err(invalid(location("points"), "duty 0..=100", point.duty_pct()));
+        }
+        // A fan that slows down as the machine heats up is a mistake, and the
+        // engine refuses the curve.
+        if let Some(pair) =
+            self.points.windows(2).find(|pair| pair[1].duty_pct() < pair[0].duty_pct())
+        {
+            return Err(invalid(
+                location("points"),
+                "duty that never decreases as the temperature rises",
+                format!("{} % then {} %", pair[0].duty_pct(), pair[1].duty_pct()),
+            ));
         }
         // The hottest point must reach full speed, so a curve can never cap
         // cooling below what the hardware can deliver.
@@ -674,6 +715,67 @@ core-p7-voltage = 1000
         let mut profile = Profile::parse(SAMPLE).unwrap();
         profile.fans[0].points = vec![CurvePoint(40, 30), CurvePoint(80, 90)];
         assert_eq!(invalid_location(&profile), "fan[board.pwm2].points");
+    }
+
+    /// The sample profile with `change` applied to its curve.
+    fn sample_with_curve(change: impl FnOnce(&mut FanCurve)) -> Profile {
+        let mut profile = Profile::parse(SAMPLE).unwrap();
+        change(&mut profile.fans[0]);
+        profile
+    }
+
+    /// The sample profile's curve with `change` applied, validated.
+    fn validated_curve(change: impl FnOnce(&mut FanCurve)) -> Result<(), ProfileError> {
+        sample_with_curve(change).validate()
+    }
+
+    #[test]
+    fn a_curve_point_above_the_engines_hottest_temperature_is_refused() {
+        // 125 is the engine's plausible maximum and still valid.
+        validated_curve(|curve| curve.points = vec![CurvePoint(40, 30), CurvePoint(125, 100)])
+            .unwrap();
+        let error =
+            validated_curve(|curve| curve.points = vec![CurvePoint(40, 30), CurvePoint(126, 100)])
+                .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(profile.fan[board.pwm2].points): expected temperatures of 125 °C or less | \
+             received: \"126\""
+        );
+        let error =
+            validated_curve(|curve| curve.points = vec![CurvePoint(40, 30), CurvePoint(255, 100)])
+                .unwrap_err();
+        assert!(error.to_string().contains("received: \"255\""), "{error}");
+    }
+
+    #[test]
+    fn a_curve_whose_duty_goes_down_as_the_temperature_rises_is_refused() {
+        let error = validated_curve(|curve| {
+            curve.points = vec![CurvePoint(40, 60), CurvePoint(60, 30), CurvePoint(80, 100)];
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(profile.fan[board.pwm2].points): expected duty that never decreases as the \
+             temperature rises | received: \"60 % then 30 %\""
+        );
+        // A flat stretch is fine.
+        validated_curve(|curve| {
+            curve.points = vec![CurvePoint(40, 60), CurvePoint(60, 60), CurvePoint(80, 100)];
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_curve_that_lists_a_sensor_twice_is_refused() {
+        let error =
+            validated_curve(|curve| curve.sources = vec!["cpu".into(), "cpu".into()]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(profile.fan[board.pwm2].sources): expected each sensor listed once | \
+             received: \"cpu again at position 2\""
+        );
+        validated_curve(|curve| curve.sources = vec!["cpu".into(), "gpu0.temp".into()]).unwrap();
     }
 
     #[test]
