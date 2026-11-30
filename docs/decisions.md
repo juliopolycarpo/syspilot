@@ -668,11 +668,14 @@ choice is not made here.
 
 ## 31. The app checks the companion's folders through handles it holds
 
-**Decision.** `launch.rs` takes `%ProgramData%` from `SHGetKnownFolderPath`,
-opens the data directory and the `companion` folder with
-`FILE_FLAG_OPEN_REPARSE_POINT`, refuses a link, a file or an owner other than
-SYSTEM or Administrators for each, and keeps both handles open until the
-companion has started. The handles ask for `FILE_LIST_DIRECTORY` and share
+**Decision.** `launch.rs` builds the data directory as
+`X:\ProgramData\<instance>`, with `X` from `GetSystemWindowsDirectoryW`
+(`syspilot_proto::win::program_data_directory`), which refuses anything but a
+plain drive letter. It opens the data directory and the `companion` folder with
+`FILE_FLAG_OPEN_REPARSE_POINT`, refuses a link, a file, an owner other than
+SYSTEM or Administrators, or a volume other than the Windows directory's
+(`GetVolumeInformationByHandleW` serial) for each, and keeps both handles open
+until the companion has started. The handles ask for `FILE_LIST_DIRECTORY` and share
 reading and writing but not deleting. The app makes the `companion` folder
 with Administrators as its owner (`O:BA`).
 
@@ -681,7 +684,14 @@ so a user can set `ProgramData` to a folder of their own and put a junction
 named like the data directory there, pointing at `C:\ProgramData`. An owner
 check that follows the junction sees SYSTEM and accepts, and the app would
 copy the companion into a folder the user can swap before the elevated start.
-Opening the link itself closes that. `FILE_LIST_DIRECTORY` is there because
+Opening the link itself closes that. `SHGetKnownFolderPath` was no better: it
+expands `%SystemDrive%\ProgramData` with the process's `SystemDrive`, and
+`SystemDrive=\\localhost\c$` made it return `\\localhost\c$\ProgramData`,
+`\\?\GLOBALROOT\Device\...` gave that prefix and `Z:` an error. A share or a
+volume the user controls can hold a folder owned by Administrators with an open
+ACL, and the owner and link checks pass there. So the drive comes from the
+kernel, and the handles must be on the Windows directory's volume.
+`FILE_LIST_DIRECTORY` is there because
 Windows applies a handle's share mode only when the open asked for data
 access: with just `READ_CONTROL` nothing stops a rename of the directory.
 The owner is named because an elevated administrator on Windows 11 makes
@@ -706,7 +716,10 @@ app deletes a folder on the strength of its owner and its place under the
 checked data directory, so a data directory that someone else can write would
 let them have the app delete a `companion` folder: only the folder and what is
 in it, never through a link. Copy and start still name the file by path, held
-in place by the two handles.
+in place by the two handles. A machine whose `ProgramData` is not on the
+Windows drive, which Windows does not support, gets no progress window: the
+service uses the `ProgramData` variable of its own (machine) environment, and
+the app then finds no data directory where it looks.
 
 ## 32. The tuning keeps what it told in a small file, written by hand
 

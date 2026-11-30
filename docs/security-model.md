@@ -97,9 +97,16 @@ LocalSystem on every machine that has it. What a release must get past:
   `companion\` in the data directory and starts it with its own token, which
   the companion passes on to the app it opens afterwards. The app creates that
   folder only inside a data directory that already exists and is owned by
-  SYSTEM or Administrators, as the service leaves it. It finds `%ProgramData%`
-  by asking Windows for the known folder, not from its environment, which an
-  elevated process takes from the user's profile and the user can set. It
+  SYSTEM or Administrators, as the service leaves it. That directory is
+  `X:\ProgramData\<instance>` on the drive that `GetSystemWindowsDirectoryW`
+  names, which comes from the kernel: not from `%ProgramData%`, and not from
+  the known folder API either, which expands `%SystemDrive%` from the
+  environment. An elevated process takes its environment from the user's
+  profile, and the user can set both variables, so a path from either can
+  lead to a share or a drive they control. The drive must be a plain letter
+  (a UNC or `\\?\` path is refused), and the data directory and the folder
+  are each checked, on their open handles, to be on the same volume as the
+  Windows directory. It
   opens the data directory and the `companion` folder themselves, not what a
   link there points at, and refuses a link, a file, or an owner other than
   SYSTEM or Administrators, for the folder whether it was there or just made;

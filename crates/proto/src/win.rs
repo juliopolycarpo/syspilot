@@ -1,9 +1,11 @@
 //! Win32 plumbing shared by the service and its clients: wide strings,
 //! security descriptors, the pipe stream and the shared-memory mapping.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::AtomicU64;
 
@@ -27,12 +29,56 @@ use windows_sys::Win32::System::Memory::{
     OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
 };
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
 use crate::sensor::{SECTION_BYTES, SECTION_WORDS};
 
 /// Converts a string to a NUL-terminated UTF-16 buffer for `…W` APIs.
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The Windows directory, from the kernel (`GetSystemWindowsDirectoryW`),
+/// not from `%SystemRoot%` or any other variable: an elevated process takes
+/// its environment from the signed-in user's profile, which the user can set.
+pub fn windows_directory() -> io::Result<PathBuf> {
+    let mut buffer = [0u16; 260];
+    // SAFETY: `buffer` is valid for writes of the length passed.
+    let written = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if written == 0 || written as usize >= buffer.len() {
+        return Err(io::Error::other(format!(
+            "(Windows directory): expected a path of under {} units | received: {written}",
+            buffer.len()
+        )));
+    }
+    Ok(PathBuf::from(OsString::from_wide(&buffer[..written as usize])))
+}
+
+/// `X:\ProgramData` for the drive `windows_directory` is on, where `X:\` is a
+/// plain drive letter, backslash and nothing before it. A UNC share
+/// (`\\host\share`), a `\\?\` or `\\.\` path, a drive with no root
+/// (`C:Windows`) and anything relative are refused: they name something
+/// other than the drive Windows runs from, and a program that trusts what
+/// it finds under `ProgramData` must not be pointed at one.
+pub fn program_data_under(windows_directory: &Path) -> io::Result<PathBuf> {
+    let text = windows_directory.to_str().unwrap_or_default();
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "(Windows directory): expected a plain drive path like C:\\Windows | received: {}",
+                windows_directory.display()
+            ),
+        ));
+    }
+    Ok(PathBuf::from(format!("{}:\\ProgramData", char::from(bytes[0]))))
+}
+
+/// `%ProgramData%` on the drive Windows runs from, found without the
+/// environment: see [`windows_directory`] and [`program_data_under`].
+pub fn program_data_directory() -> io::Result<PathBuf> {
+    program_data_under(&windows_directory()?)
 }
 
 /// A handle that is closed on drop. `Send` and `Sync` like std's handle: a
@@ -327,6 +373,60 @@ mod tests {
 
     fn unique_name(tag: &str) -> String {
         format!(r"Local\SysPilot-Test.{tag}.{}", std::process::id())
+    }
+
+    #[test]
+    fn program_data_is_on_the_drive_of_a_plain_windows_directory() {
+        for (windows, expected) in [
+            (r"C:\Windows", r"C:\ProgramData"),
+            (r"D:\Windows", r"D:\ProgramData"),
+            // Case is kept as the kernel reports it.
+            (r"c:\windows", r"c:\ProgramData"),
+            (r"C:\WINDOWS", r"C:\ProgramData"),
+        ] {
+            let found = program_data_under(Path::new(windows)).unwrap();
+            assert_eq!(
+                found,
+                Path::new(expected),
+                "(program_data_under({windows})): expected {expected} | received: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn program_data_is_not_found_under_anything_but_a_plain_drive_path() {
+        for windows in [
+            r"\\localhost\c$\Windows",
+            r"\\?\C:\Windows",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume3\Windows",
+            r"\\.\C:\Windows",
+            r"C:Windows",
+            r"C:",
+            r"Z",
+            r"Windows",
+            r"\Windows",
+            r"1:\Windows",
+            "",
+        ] {
+            let refused = program_data_under(Path::new(windows));
+            assert!(
+                refused.is_err(),
+                "(program_data_under({windows})): expected a refusal | received: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_windows_directory_is_a_plain_drive_path_whatever_the_environment_says() {
+        let windows = windows_directory().unwrap();
+        assert!(
+            windows.is_dir(),
+            "(Windows directory): expected a directory | received: {windows:?}"
+        );
+        assert!(
+            program_data_under(&windows).is_ok(),
+            "(Windows directory {windows:?}): expected a plain drive path"
+        );
     }
 
     #[test]
