@@ -85,6 +85,16 @@ fn filled_entries(returned_bytes: u32, capacity: usize) -> usize {
     (returned_bytes as usize / ENTRY_BYTES).min(capacity)
 }
 
+/// How many entries a buffer holding `held` should have to take a group that
+/// has `active` processors now: the buffer as it is, or the group's count when
+/// that is larger. It never shrinks, so a read allocates only when a processor
+/// has been added since the last one. The kernel fills a buffer of whole entries
+/// that is too small and answers success, so a buffer left at the count of
+/// startup would silently drop the processors added since (decision 33).
+fn entries_to_hold(active: u32, held: usize) -> usize {
+    held.max(active as usize)
+}
+
 /// How many entries a buffer holding `held` should have after a call that
 /// reported it needs `needed_bytes`: what the call said, and at least double
 /// so that a count that keeps rising converges.
@@ -149,53 +159,65 @@ impl KernelTimes {
         Self { entries: vec![zeroed; per_group], groups, extended: groups > 1 }
     }
 
+    /// Makes the buffer hold the processors `group` has now, which is more than
+    /// at startup after a processor was added. Costs one call that reads a
+    /// count, and allocates only when the count has grown.
+    fn make_room_for(&mut self, group: u16) {
+        // SAFETY: trivially safe; no pointers involved.
+        let active = unsafe { GetActiveProcessorCount(group) };
+        let wanted = entries_to_hold(active, self.entries.len());
+        if wanted > self.entries.len() {
+            self.entries.resize(wanted, SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default());
+        }
+    }
+
     /// Fills `entries` with the processors of `group` and returns how many
     /// it holds, or `None` if the call failed.
     fn query(&mut self, group: u16) -> Option<usize> {
-        // The second attempt is meant to cover processors that came online
-        // since the buffer was sized. The kernel only answers a mismatch for
-        // a length that isn't whole entries, though, so for this buffer it
-        // is not reached (decision 33).
-        for _ in 0..2 {
-            let capacity = u32::try_from(self.entries.len() * ENTRY_BYTES).unwrap_or(u32::MAX);
-            let mut returned = 0u32;
-            let status = if self.extended {
-                // SAFETY: `group` is valid for reads of the two bytes the
-                // length says; `entries` is valid for writes of `capacity`
-                // bytes; `returned` is a valid out-pointer.
-                unsafe {
-                    NtQuerySystemInformationEx(
-                        SystemProcessorPerformanceInformation,
-                        (&raw const group).cast(),
-                        size_of::<u16>() as u32,
-                        self.entries.as_mut_ptr().cast(),
-                        capacity,
-                        &mut returned,
-                    )
-                }
-            } else {
-                // SAFETY: `entries` is valid for writes of `capacity` bytes;
-                // `returned` is a valid out-pointer.
-                unsafe {
-                    NtQuerySystemInformation(
-                        SystemProcessorPerformanceInformation,
-                        self.entries.as_mut_ptr().cast(),
-                        capacity,
-                        &mut returned,
-                    )
-                }
-            };
-            if status == STATUS_INFO_LENGTH_MISMATCH {
-                let wanted = entries_wanted(returned, self.entries.len());
-                self.entries.resize(wanted, SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default());
-                continue;
+        // The kernel fills a buffer of whole entries that is too small and
+        // answers success, so the size is settled before the call, from the
+        // group's current count (decision 33).
+        self.make_room_for(group);
+        let capacity = u32::try_from(self.entries.len() * ENTRY_BYTES).unwrap_or(u32::MAX);
+        let mut returned = 0u32;
+        let status = if self.extended {
+            // SAFETY: `group` is valid for reads of the two bytes the length
+            // says; `entries` is valid for writes of `capacity` bytes;
+            // `returned` is a valid out-pointer.
+            unsafe {
+                NtQuerySystemInformationEx(
+                    SystemProcessorPerformanceInformation,
+                    (&raw const group).cast(),
+                    size_of::<u16>() as u32,
+                    self.entries.as_mut_ptr().cast(),
+                    capacity,
+                    &mut returned,
+                )
             }
-            if status < 0 {
-                return None;
+        } else {
+            // SAFETY: `entries` is valid for writes of `capacity` bytes;
+            // `returned` is a valid out-pointer.
+            unsafe {
+                NtQuerySystemInformation(
+                    SystemProcessorPerformanceInformation,
+                    self.entries.as_mut_ptr().cast(),
+                    capacity,
+                    &mut returned,
+                )
             }
-            return Some(filled_entries(returned, self.entries.len()));
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            // Not answered for a length of whole entries, as measured, but a
+            // Windows that does says what it needs: this read is lost, the
+            // next one has the room.
+            let wanted = entries_wanted(returned, self.entries.len());
+            self.entries.resize(wanted, SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default());
+            return None;
         }
-        None
+        if status < 0 {
+            return None;
+        }
+        Some(filled_entries(returned, self.entries.len()))
     }
 }
 
@@ -724,7 +746,9 @@ mod tests {
 
     /// Measured on this class: a length that is not a whole number of entries
     /// and too short gets `STATUS_INFO_LENGTH_MISMATCH` and the size of the
-    /// whole group. The retry in `KernelTimes::query` relies on that answer.
+    /// whole group. `KernelTimes::query` never sends such a length, but if a
+    /// Windows answered a mismatch for its own it would grow the buffer from
+    /// this size.
     #[test]
     fn a_length_short_of_the_group_by_a_part_of_an_entry_reports_the_size_it_needs() {
         let active = active_processors_of_group_zero();
@@ -745,11 +769,11 @@ mod tests {
         }
     }
 
-    /// Measured on this class, and what `KernelTimes::query` can't see: a
-    /// length of whole entries that holds fewer than the group is filled and
-    /// answered as a success, with the bytes it wrote. The mismatch retry
-    /// never runs for a buffer sized in whole entries, as `query` sizes it
-    /// (the problem and its cost are in decision 33).
+    /// Measured on this class, and why `KernelTimes::query` checks the
+    /// group's count before each call: a length of whole entries that holds
+    /// fewer than the group is filled and answered as a success, with the
+    /// bytes it wrote, so a buffer that is too small is never reported
+    /// (decision 33).
     #[test]
     fn a_length_of_fewer_whole_entries_than_the_group_is_filled_and_succeeds() {
         let active = active_processors_of_group_zero();
@@ -771,6 +795,66 @@ mod tests {
                 "(entries and bytes filled for group {group:?}): expected what the buffer holds"
             );
         }
+    }
+
+    #[test]
+    fn the_buffer_holds_the_groups_current_count_and_never_shrinks() {
+        assert_eq!(entries_to_hold(28, 20), 28, "(a group grew from 20 to 28)");
+        assert_eq!(entries_to_hold(28, 28), 28, "(unchanged)");
+        assert_eq!(entries_to_hold(20, 28), 28, "(a smaller count leaves the buffer)");
+        assert_eq!(entries_to_hold(0, 28), 28, "(a count that failed to read, 0, leaves it)");
+        assert_eq!(entries_to_hold(1, 0), 1, "(an empty buffer)");
+        assert_eq!(entries_to_hold(u32::MAX, 1), u32::MAX as usize, "(the largest count)");
+    }
+
+    /// A buffer sized at startup, then a processor added: simulated by a
+    /// buffer one entry short of the real group. Without the check before the
+    /// call, the kernel fills it and answers success (the test above), so the
+    /// last processor would be left out.
+    #[test]
+    fn a_buffer_one_entry_short_of_the_group_is_made_room_for_and_the_last_processor_is_read() {
+        let active = active_processors_of_group_zero();
+        for extended in [false, true] {
+            if !extended && !one_group_machine() {
+                continue;
+            }
+            let short = vec![Entry::default(); active - 1];
+            let mut kernel = KernelTimes { entries: short, groups: 1, extended };
+            let mut out = Vec::new();
+            assert!(
+                kernel.read_group(0, &mut out),
+                "(read, extended: {extended}): expected success"
+            );
+            assert_eq!(
+                out.len(),
+                active,
+                "(entries read from a buffer one short, extended: {extended}): expected \
+                 GetActiveProcessorCount(0)"
+            );
+            assert_eq!(
+                kernel.entries.len(),
+                active,
+                "(buffer after the read, extended: {extended}): expected room for the group"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_allocates_nothing_while_the_count_is_unchanged() {
+        let active = active_processors_of_group_zero();
+        let mut kernel =
+            KernelTimes { entries: vec![Entry::default(); active + 16], groups: 1, extended: true };
+        let before = (kernel.entries.as_ptr(), kernel.entries.len(), kernel.entries.capacity());
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            assert!(kernel.read_group(0, &mut out), "(read): expected success");
+        }
+        assert_eq!(
+            (kernel.entries.as_ptr(), kernel.entries.len(), kernel.entries.capacity()),
+            before,
+            "(buffer after three reads at an unchanged count): expected the same allocation"
+        );
+        assert_eq!(out.len(), 3 * active, "(entries appended by three reads)");
     }
 
     #[test]
