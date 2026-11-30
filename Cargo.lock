@@ -282,6 +282,7 @@ dependencies = [
  "syspilot-hw",
  "syspilot-pawnio",
  "syspilot-proto",
+ "syspilot-resource",
 ]
 
 [[package]]
@@ -292,6 +293,7 @@ dependencies = [
  "syspilot-hw",
  "syspilot-pawnio",
  "syspilot-proto",
+ "syspilot-resource",
  "windows-sys",
 ]
 
@@ -301,6 +303,7 @@ version = "0.4.0"
 dependencies = [
  "syspilot-hw",
  "syspilot-proto",
+ "syspilot-resource",
 ]
 
 [[package]]
@@ -323,6 +326,7 @@ version = "0.4.0"
 dependencies = [
  "ed25519-compact",
  "syspilot-proto",
+ "syspilot-resource",
  "windows-sys",
 ]
 
