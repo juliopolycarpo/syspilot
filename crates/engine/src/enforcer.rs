@@ -934,7 +934,7 @@ impl Enforcer {
         users: &[String],
         plans: &PlanTargets,
     ) -> Result<Vec<Target>, OsError> {
-        if ops::is_per_user(action) {
+        if action.is_per_user() {
             Ok(users.iter().cloned().map(Target::User).collect())
         } else if ops::is_per_plan(action) {
             let list = || {

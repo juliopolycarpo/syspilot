@@ -419,15 +419,6 @@ fn run_expecting_success(
     }
 }
 
-/// Whether the action needs a logged-on user to be evaluated.
-pub fn is_per_user(action: &Action) -> bool {
-    match action {
-        Action::Registry(action) => action.scope == Scope::User,
-        Action::Command(action) => action.run_as == RunAs::User,
-        Action::Service(_) | Action::Power(_) => false,
-    }
-}
-
 /// Whether the action has one unit per power plan, each with its own
 /// snapshot, instead of one for the machine.
 pub fn is_per_plan(action: &Action) -> bool {
@@ -616,7 +607,7 @@ mod tests {
             Some(RegValue::from_dword(0))
         );
         assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), None);
-        assert!(is_per_user(&action));
+        assert!(action.is_per_user());
     }
 
     #[test]
