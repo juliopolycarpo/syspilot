@@ -97,6 +97,15 @@ Executable size is checked in CI.
 | 2026-11-30 | release on `main` before the told lines were kept (#116) | not measured again | | 1.49 MiB (1,565,184 bytes) |
 | 2026-11-30 | the same, with the told lines kept across restarts (decision 32) | not measured again | | 1.50 MiB (1,568,768 bytes) |
 | 2026-11-30 | the same, with the limit of connections per account (decision 30) | not measured again | | 1.50 MiB (1,569,792 bytes) |
+| 2026-11-30 | `main` at `b190db3`, as CI builds it | not measured again | | 1.49 MiB (1,561,088 bytes) |
+
+The size depends on how it is built. The budget's measure is CI's:
+`cargo build --release --workspace --locked`, checked in the step "Check the
+service's size budget", which prints the byte count. `cargo build --release -p
+syspilot-svc` gives a larger file for the same commit (1,570,304 bytes at
+`b190db3`, where CI's is 1,561,088), and the three rows of 2026-11-30 before
+the last one were measured that way. Compare a change with the same command
+before and after, and take the headroom from CI's number.
 
 Measured on a console run. The second row is after a status request, a sensor
 listing and a session of the app: the service itself does not grow. The sensor

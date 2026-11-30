@@ -775,9 +775,11 @@ the writer produces: an entry it cannot read is left out.
 
 **Cost.** A service from before this file never reads it. A later version
 that adds a key to an entry is read by this one, which skips keys it doesn't
-know. Two refusals whose numbers collide are told as one. 4 KB of headroom
-is left, so the next feature in the service has to pay for itself or move
-into a worker.
+know. Two refusals whose numbers collide are told as one. These sizes are of
+a build of the service alone, which is larger than CI's build of the
+workspace (`docs/architecture/overhead.md`); either way little headroom is
+left, so the next feature in the service has to pay for itself or move into
+a worker.
 
 ## 33. Processor load is read one group at a time past one group
 
@@ -815,8 +817,8 @@ history.
 Windows PowerShell 5.1 with `>` is UTF-16; the service started with nothing
 enabled, reverted every tweak, said nothing, and the next change overwrote the
 file. Changing `StateStore::load` to return a `Result` would say the same thing
-in the type, but it touches the engine, its fakes and every caller, and the
-service has about 1 KB left of its size budget (decision 26).
+in the type, but it touches the engine, its fakes and every caller, and
+costs more of the service's size budget (decision 26) than this does.
 
 **Cost.** The retry sleeps up to 0.4 s at start, only when a file can't be
 read. For a file that is only held open for a while, the profile is still
