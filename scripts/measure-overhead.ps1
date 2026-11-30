@@ -9,7 +9,8 @@
     size of the executable. Run it with no app open and logging off.
 
     It starts and stops nothing: start the instance first, for example
-    `syspilot-svc --instance SysPilot-Test.dev run` in another terminal.
+    `syspilot-svc --instance SysPilot-Test.dev run` in another terminal. Needs
+    an elevated PowerShell to find the service process.
 
 .EXAMPLE
     ./scripts/measure-overhead.ps1 -Instance SysPilot-Test.dev -Seconds 60
@@ -21,6 +22,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Without elevation Windows hides the command line of a LocalSystem process,
+# so the search below would find no service and say so.
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$administrator = [Security.Principal.WindowsBuiltInRole]::Administrator
+if (-not ([Security.Principal.WindowsPrincipal] $identity).IsInRole($administrator)) {
+    throw '(environment): expected an elevated PowerShell (the script reads the command line of a LocalSystem process) | received: a standard user'
+}
 
 # The service process of the instance: the one whose command line names it
 # (the product's command line names no instance when run in a console).
