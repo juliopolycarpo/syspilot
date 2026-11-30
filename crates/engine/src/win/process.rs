@@ -318,8 +318,11 @@ fn run_with_token(
         None => None,
     };
 
-    // A job that kills its processes when closed: a timed-out command
-    // cannot leave children behind.
+    // A job that kills its processes when closed, which happens when this
+    // function returns, however it returns: a command's processes never
+    // outlive it. That covers a timed-out command, and also one that exits
+    // in time after starting something meant to keep running (`cmd /c
+    // start ...`, a script that launches a helper), which ends with it.
     // SAFETY: null attributes and name create an anonymous job.
     let job = OwnedHandle::new(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })
         .map_err(|_| last_error(context()))?;

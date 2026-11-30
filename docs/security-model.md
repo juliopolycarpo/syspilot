@@ -173,8 +173,8 @@ cannot point the deletion at anything else.
 - A command's program must be an absolute path or start with a `%Variable%\`
   root; nothing is resolved through `PATH`.
 - Commands are started without a shell, with arguments passed as an array and
-  quoted by the launcher, inside a job object that kills the process tree on
-  timeout.
+  quoted by the launcher, inside a job object that kills the process tree when
+  the command returns, on timeout or not.
 - Catalog entries do not use commands. They exist for custom actions, which
   only an elevated administrator can define.
 

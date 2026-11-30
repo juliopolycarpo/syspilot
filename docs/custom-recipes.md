@@ -21,6 +21,11 @@ Or add it in the app under Custom actions, with the same fields.
 Removing a registry or service custom action puts back what was there before;
 removing a command runs its undo command, and the uninstall recipes have none.
 
+A command's processes never outlive it: when the command returns, in time or
+not, everything it started ends with it. Don't write a command that starts
+something meant to keep running, such as `cmd /c start ...` or a script that
+launches a helper.
+
 ## Turn off the Sticky Keys shortcut
 
 Pressing Shift five times no longer asks to turn Sticky Keys on.
