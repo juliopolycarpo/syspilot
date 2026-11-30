@@ -21,7 +21,8 @@ use windows_sys::Win32::System::LibraryLoader::{
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapAlloc};
 
 use super::radeon::{
-    AdlAdapter, AdlApi, AdlError, OdnCapabilities, OdnFan, OdnLevel, OdnLevels, OdnPower,
+    AdlAdapter, AdlApi, AdlError, MAX_LEVELS, OdnCapabilities, OdnFan, OdnLevel, OdnLevels,
+    OdnPower,
 };
 use crate::os::text::clean_text;
 
@@ -34,9 +35,6 @@ const ADL_OK: i32 = 0;
 const ADL_MAX_PATH: usize = 256;
 /// Most outputs the library is believed about. A machine has a few per card.
 const MAX_ADAPTERS: usize = 256;
-/// Most performance states a levels call is made for. Overdrive N cards
-/// report eight.
-const MAX_LEVELS: usize = 32;
 
 /// `AdapterInfo` as the library fills it on Windows.
 #[repr(C)]
@@ -163,6 +161,22 @@ fn levels_from(buffer: &[i32], mode: i32) -> OdnLevels {
     // The mode asked for, whatever the library left in the field: a write of
     // what was read in default mode is how the defaults are put back.
     OdnLevels { mode, levels }
+}
+
+/// How many outputs to read the records of, for a library that counts
+/// `reported`. A negative count is none. More than [`MAX_ADAPTERS`] is
+/// refused: a list cut short would hide the cards after the cut.
+fn adapter_count(reported: i32) -> Result<usize, AdlError> {
+    let count = usize::try_from(reported).unwrap_or(0);
+    if count > MAX_ADAPTERS {
+        return Err(AdlError::TooMany {
+            function: "ADL2_Adapter_NumberOfAdapters_Get",
+            what: "outputs",
+            count,
+            limit: MAX_ADAPTERS,
+        });
+    }
+    Ok(count)
 }
 
 /// The functions bound from the library.
@@ -321,7 +335,12 @@ impl AdlLibrary {
         mode: i32,
         count: usize,
     ) -> Result<OdnLevels, AdlError> {
-        let blank = vec![OdnLevel::default(); count.min(MAX_LEVELS)];
+        // The buffer holds every state or the call is not made: a read cut
+        // short would be written back as if it were the whole card.
+        if count > MAX_LEVELS {
+            return Err(AdlError::too_many_levels(count));
+        }
+        let blank = vec![OdnLevel::default(); count];
         let mut buffer = levels_buffer(mode, &blank);
         // SAFETY: the buffer starts with a header whose size field counts the
         // whole buffer, which is what the library is told it may fill.
@@ -359,7 +378,7 @@ impl AdlApi for AdlLibrary {
         // SAFETY: `count` is valid for the write.
         let code = unsafe { (self.functions.adapter_count)(self.context, &mut count) };
         checked("ADL2_Adapter_NumberOfAdapters_Get", code)?;
-        let count = usize::try_from(count).unwrap_or(0).min(MAX_ADAPTERS);
+        let count = adapter_count(count)?;
         if count == 0 {
             return Ok(Vec::new());
         }
@@ -543,6 +562,21 @@ mod tests {
             *slot = *byte as c_char;
         }
         assert_eq!(text(&padded), "Radeon RX 550", "runs of whitespace collapse");
+    }
+
+    #[test]
+    fn the_output_count_is_read_whole_or_refused() {
+        assert_eq!(adapter_count(-1), Ok(0), "(negative count)");
+        assert_eq!(adapter_count(0), Ok(0), "(no outputs)");
+        assert_eq!(adapter_count(6), Ok(6), "(six outputs)");
+        assert_eq!(adapter_count(256), Ok(256), "(the most there is room for)");
+        assert_eq!(
+            adapter_count(257).map_err(|error| error.to_string()),
+            Err("(ADL2_Adapter_NumberOfAdapters_Get): expected at most 256 outputs | \
+                 received: 257"
+                .to_owned()),
+            "(one more than there is room for)"
+        );
     }
 
     #[test]

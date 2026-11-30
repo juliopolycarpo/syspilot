@@ -18,6 +18,7 @@ mod release;
 pub mod smbios;
 mod topology;
 
+pub(crate) use graphics::has_amd_adapter;
 use syspilot_proto::message::SystemInfo;
 
 /// Reads this machine and builds the summary and the display sections.

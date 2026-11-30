@@ -13,10 +13,15 @@ use crate::os::registry;
 const DISPLAY_CLASS_KEY: &str =
     r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 
+/// The PCI vendor ID of AMD (and of ATI, which it bought).
+pub(crate) const AMD_PCI_VENDOR: u16 = 0x1002;
+
 /// One graphics adapter, ready to show.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct GraphicsAdapter {
     pub name: String,
+    /// The PCI vendor ID of the adapter's driver entry, when it has one.
+    pub pci_vendor: Option<u16>,
     /// On-board memory in bytes.
     pub dedicated_bytes: Option<u64>,
     /// System memory the adapter may borrow, in bytes.
@@ -31,6 +36,8 @@ pub(crate) struct GraphicsAdapter {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct DisplayDriver {
     pub description: String,
+    /// The vendor in `MatchingDeviceId` (`PCI\VEN_1002&DEV_...`).
+    pub pci_vendor: Option<u16>,
     pub version: Option<String>,
     pub date: Option<String>,
     pub provider: Option<String>,
@@ -64,6 +71,7 @@ pub(crate) fn describe_adapter(
         .or_else(|| sizes.and_then(|sizes| nonzero(sizes.dedicated_system)));
     GraphicsAdapter {
         name: name.to_owned(),
+        pci_vendor: driver.and_then(|driver| driver.pci_vendor),
         dedicated_bytes,
         shared_bytes: sizes.and_then(|sizes| nonzero(sizes.shared_system)),
         driver_version: driver.and_then(|driver| driver.version.clone()),
@@ -78,6 +86,31 @@ fn is_device_entry(name: &str) -> bool {
     name.len() == 4 && name.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// The PCI vendor ID in a hardware ID such as `PCI\VEN_1002&DEV_699F&REV_C7`.
+/// `None` for an ID that is not a PCI one or has no four-digit vendor.
+fn pci_vendor_of(hardware_id: &str) -> Option<u16> {
+    let upper = hardware_id.to_ascii_uppercase();
+    let rest = upper.strip_prefix(r"PCI\")?.strip_prefix("VEN_")?;
+    let digits = rest.get(..4)?;
+    // `from_str_radix` accepts a sign: only hex digits are a vendor.
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(digits, 16).ok()
+}
+
+/// Whether one of `adapters` has a driver entry from the PCI vendor `vendor`.
+pub(crate) fn any_from_vendor(adapters: &[GraphicsAdapter], vendor: u16) -> bool {
+    adapters.iter().any(|adapter| adapter.pci_vendor == Some(vendor))
+}
+
+/// Whether this machine has a hardware graphics adapter from AMD. The adapters
+/// are the ones the graphics kernel lists now, so a card that was removed does
+/// not count, although its driver entry stays in the registry.
+pub(crate) fn has_amd_adapter() -> bool {
+    any_from_vendor(&graphics_adapters(), AMD_PCI_VENDOR)
+}
+
 /// The driver entries registered for display devices.
 pub(crate) fn display_drivers() -> Vec<DisplayDriver> {
     registry::subkey_names(DISPLAY_CLASS_KEY)
@@ -87,6 +120,8 @@ pub(crate) fn display_drivers() -> Vec<DisplayDriver> {
             let key = format!(r"{DISPLAY_CLASS_KEY}\{name}");
             Some(DisplayDriver {
                 description: registry::read_string(&key, "DriverDesc")?,
+                pci_vendor: registry::read_string(&key, "MatchingDeviceId")
+                    .and_then(|id| pci_vendor_of(&id)),
                 version: registry::read_string(&key, "DriverVersion"),
                 date: registry::read_string(&key, "DriverDate"),
                 provider: registry::read_string(&key, "ProviderName"),
@@ -116,6 +151,7 @@ mod tests {
     fn driver(description: &str, version: &str, memory: Option<u64>) -> DisplayDriver {
         DisplayDriver {
             description: description.to_owned(),
+            pci_vendor: None,
             version: Some(version.to_owned()),
             date: Some("5-20-2026".to_owned()),
             provider: Some("Vendor, Inc.".to_owned()),
@@ -186,6 +222,48 @@ mod tests {
         for name in ["Configuration", "Properties", "000", "00000", "00a1", ""] {
             assert!(!is_device_entry(name), "{name:?}: expected not a device entry");
         }
+    }
+
+    #[test]
+    fn the_vendor_is_read_from_a_pci_hardware_id_in_any_case() {
+        for (id, expected) in [
+            (r"PCI\VEN_1002&DEV_699F&REV_C7", Some(0x1002)),
+            (r"pci\ven_10de&dev_2204", Some(0x10DE)),
+            (r"PCI\VEN_8086", Some(0x8086)),
+            (r"ROOT\DISPLAY\0000", None),
+            (r"USB\VEN_1002", None),
+            (r"PCI\DEV_699F&VEN_1002", None),
+            (r"PCI\VEN_10", None),
+            (r"PCI\VEN_+002&DEV_1", None),
+            (r"PCI\VEN_10G2", None),
+            ("", None),
+        ] {
+            assert_eq!(pci_vendor_of(id), expected, "(hardware id {id:?}): expected the vendor");
+        }
+    }
+
+    #[test]
+    fn an_adapter_takes_its_vendor_from_its_driver_entry() {
+        let amd = DisplayDriver { pci_vendor: Some(AMD_PCI_VENDOR), ..driver("Radeon", "1", None) };
+        let drivers = [driver("Other", "1", None), amd];
+        assert_eq!(describe_adapter("Radeon", None, &drivers).pci_vendor, Some(AMD_PCI_VENDOR));
+        assert_eq!(describe_adapter("Other", None, &drivers).pci_vendor, None);
+        assert_eq!(describe_adapter("Mystery", None, &drivers).pci_vendor, None);
+    }
+
+    #[test]
+    fn a_machine_has_an_adapter_from_a_vendor_when_one_of_its_adapters_is() {
+        let from = |vendor| GraphicsAdapter { pci_vendor: vendor, ..GraphicsAdapter::default() };
+        let adapters = [from(Some(0x8086)), from(None), from(Some(AMD_PCI_VENDOR))];
+        assert!(any_from_vendor(&adapters, AMD_PCI_VENDOR), "(AMD present)");
+        assert!(!any_from_vendor(&adapters[..2], AMD_PCI_VENDOR), "(AMD absent)");
+        assert!(!any_from_vendor(&[], AMD_PCI_VENDOR), "(no adapters)");
+    }
+
+    #[test]
+    fn the_amd_check_of_this_machine_agrees_with_its_adapter_list() {
+        let listed = any_from_vendor(&graphics_adapters(), AMD_PCI_VENDOR);
+        assert_eq!(has_amd_adapter(), listed, "(AMD adapter): expected the listing's answer");
     }
 
     #[test]
