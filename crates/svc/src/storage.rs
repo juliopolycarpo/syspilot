@@ -5,7 +5,9 @@
 //! `%ProgramData%` lets any user create subdirectories, which means a
 //! directory that already exists cannot be trusted just because it is
 //! there: [`DataDir::secure`] refuses one that is not owned by LocalSystem
-//! or Administrators, and (re)applies a protected ACL to one that is.
+//! or Administrators, and (re)applies a protected ACL to one that is. A link
+//! is refused too. A user can plant a junction to a directory LocalSystem
+//! owns, and keeps the junction to point elsewhere later.
 
 use std::fs;
 use std::io::{self, Write};
@@ -14,17 +16,24 @@ use std::ptr;
 
 use syspilot_engine::enforcer::StateStore;
 use syspilot_proto::Instance;
-use syspilot_proto::win::{SecurityDescriptor, wide};
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LocalFree};
+use syspilot_proto::win::{OwnedHandle, SecurityDescriptor, wide};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
-    GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, IsWellKnownSid,
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
-use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+    OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+};
 
 use crate::core::PROFILE_NAME;
 
@@ -122,13 +131,30 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
     if code != ERROR_ALREADY_EXISTS {
         return Err(os_failure("create", path, code));
     }
-    if !path.is_dir() {
+    // One handle for the look and the change: what is checked is what gets
+    // the ACL, whatever is put at the path in between. Without the right to
+    // change the ACL the directory is still looked at, to say what it is.
+    let directory = open_itself(&path_w, READ_CONTROL | WRITE_DAC)
+        .or_else(|code| match code {
+            ERROR_ACCESS_DENIED => open_itself(&path_w, READ_CONTROL),
+            code => Err(code),
+        })
+        .map_err(|code| os_failure("inspect", path, code))?;
+    let attributes = attributes_of(&directory).map_err(|code| os_failure("inspect", path, code))?;
+    let found = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        Some("a link")
+    } else if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        Some("a file")
+    } else {
+        None
+    };
+    if let Some(found) = found {
         return Err(format!(
-            "(data directory): expected a directory | received: a file at {}",
+            "(data directory): expected a directory | received: {found} at {}",
             path.display()
         ));
     }
-    if !is_owned_by_system_or_administrators(&path_w)
+    if !is_owned_by_system_or_administrators(&directory)
         .map_err(|code| os_failure("inspect", path, code))?
     {
         return Err(format!(
@@ -149,11 +175,11 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
         // SAFETY: trivially safe; reads thread-local state.
         return Err(os_failure("read the ACL for", path, unsafe { GetLastError() }));
     }
-    // SAFETY: `path_w` is NUL-terminated; `dacl` points into `descriptor`,
+    // SAFETY: `directory` is an open handle; `dacl` points into `descriptor`,
     // which outlives the call; owner, group and SACL are not being set.
     let status = unsafe {
-        SetNamedSecurityInfoW(
-            path_w.as_ptr(),
+        SetSecurityInfo(
+            directory.raw(),
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             ptr::null_mut(),
@@ -165,14 +191,47 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
     if status == 0 { Ok(()) } else { Err(os_failure("secure", path, status)) }
 }
 
-fn is_owned_by_system_or_administrators(path_w: &[u16]) -> Result<bool, u32> {
+/// Opens what is at `path_w` itself with `access`: a link is opened as the
+/// link, not as what it points at. On failure returns the Windows error.
+fn open_itself(path_w: &[u16], access: u32) -> Result<OwnedHandle, u32> {
+    // SAFETY: `path_w` is NUL-terminated; no security attributes and no
+    // template are passed. Backup semantics are what opens a directory.
+    let raw = unsafe {
+        CreateFileW(
+            path_w.as_ptr(),
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    // SAFETY: trivially safe; reads thread-local state.
+    let code = unsafe { GetLastError() };
+    OwnedHandle::new(raw).map_err(|_| code)
+}
+
+/// The file attributes of an open file or directory.
+fn attributes_of(file: &OwnedHandle) -> Result<u32, u32> {
+    // SAFETY: all-zero bytes are a valid value of this plain C structure.
+    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is an open handle; `information` is a valid out-pointer.
+    if unsafe { GetFileInformationByHandle(file.raw(), &mut information) } == 0 {
+        // SAFETY: trivially safe; reads thread-local state.
+        return Err(unsafe { GetLastError() });
+    }
+    Ok(information.dwFileAttributes)
+}
+
+fn is_owned_by_system_or_administrators(file: &OwnedHandle) -> Result<bool, u32> {
     let mut owner: PSID = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: `path_w` is NUL-terminated; the requested out-pointers are
-    // valid and the others null.
+    // SAFETY: `file` is an open handle with `READ_CONTROL`; the requested
+    // out-pointers are valid and the others null.
     let status = unsafe {
-        GetNamedSecurityInfoW(
-            path_w.as_ptr(),
+        GetSecurityInfo(
+            file.raw(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
             &mut owner,
@@ -307,8 +366,66 @@ mod tests {
         fs::create_dir_all(&temp.0).unwrap();
         let path = temp.0.join("data");
         fs::write(&path, "not a directory").unwrap();
-        let problem = DataDir::at(path).secure().unwrap_err();
-        assert!(problem.contains("expected a directory"), "{problem}");
+        let problem = DataDir::at(path.clone()).secure().unwrap_err();
+        assert_eq!(
+            problem,
+            format!(
+                "(data directory): expected a directory | received: a file at {}",
+                path.display()
+            )
+        );
+    }
+
+    /// The ACL of `path` as `icacls` lists it.
+    fn acl_listing_of(path: &Path) -> String {
+        let output = std::process::Command::new("cmd")
+            .args(["/c", "icacls"])
+            .arg(path)
+            .output()
+            .unwrap_or_else(|error| panic!("(icacls): expected it to run | received: {error}"));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// `%ProgramData%` lets any user create a junction where the data
+    /// directory will be. The check followed it to its target, found
+    /// LocalSystem or Administrators as the owner there, replaced that
+    /// directory's ACL and went on to keep the profile behind a link its
+    /// creator can point elsewhere.
+    #[test]
+    fn secure_refuses_a_junction_and_leaves_its_target_alone() {
+        let temp = TempDir::new("junction");
+        let target = temp.0.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let link = temp.0.join("data");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap_or_else(|error| panic!("(mklink): expected it to run | received: {error}"));
+        assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
+        let acl_before = acl_listing_of(&target);
+
+        let problem = DataDir::at(link.clone()).secure().unwrap_err();
+        assert_eq!(
+            problem,
+            format!(
+                "(data directory): expected a directory | received: a link at {}",
+                link.display()
+            )
+        );
+        assert_eq!(
+            acl_listing_of(&target),
+            acl_before,
+            "(junction target): expected its ACL untouched"
+        );
+        let inside: Vec<_> = fs::read_dir(&target).unwrap().flatten().collect();
+        assert!(
+            inside.is_empty(),
+            "(junction target): expected nothing created in it | received: {inside:?}"
+        );
+        // Removes the junction itself; the guard removes the rest.
+        fs::remove_dir(&link).unwrap();
     }
 
     #[test]
