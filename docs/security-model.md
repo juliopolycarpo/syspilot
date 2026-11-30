@@ -120,13 +120,26 @@ LocalSystem on every machine that has it. What a release must get past:
   followed while removing, a link inside it goes as the link and not what it
   points at, and a link named `companion` is refused, never removed. If
   something in it can't be removed, such as a companion still running from it,
-  the launch is refused with that reason. It never creates the data directory itself,
-  which would take the open permissions of `%ProgramData%`. Both folders stay
-  open, shared for reading and writing but not for renaming or deleting,
-  until the copy has started, so nothing along the path can be swapped
-  between the check, the copy and the start; the copy and the start still
-  name the file by path. The check reads owners, not access lists: it
-  trusts the service's setup of the data directory. The companion
+  the launch is refused with that reason. It never creates the data directory
+  itself, which would take the open permissions of `%ProgramData%`. An owner
+  says who made a folder, not who can write in it, and a folder made with
+  `O:BA` inherits its parent's access list. So, every time and before the
+  copy, the app sets the `companion` folder's access list through its handle:
+  protected, SYSTEM and Administrators with full control and nobody else,
+  passed on to what is inside (`D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, the
+  service's shape). If that can't be set, the launch is refused. Anything in
+  the folder at that point, which anyone who could write it may have put
+  there, is removed without following links, so the copy is the only thing in
+  it when the companion starts. Both folders stay open, shared for reading
+  and writing but not for renaming or deleting, until the copy has started,
+  so nothing along the path can be swapped between the check, the copy and
+  the start; the copy and the start still name the file by path. What the
+  app reads of the data directory is its owner, volume and type, not its
+  access list: it trusts the service's setup of that. The companion is
+  linked with `/DEPENDENTLOADFLAG:0x800`, so its static imports, which
+  include libraries that are not on Windows' fixed list of system libraries
+  (`dwmapi.dll`, `d2d1.dll`, `dwrite.dll`), load from `System32` only and
+  never from its own folder. The companion
   sends no request: it reads the handshake and the status, with the same
   check of the pipe's owner as the app. Its window loads only Windows' own
   libraries (Direct2D, DirectWrite, DWM, UI Automation), never the

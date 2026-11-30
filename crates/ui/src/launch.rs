@@ -16,14 +16,16 @@ use syspilot_proto::win::{
     wide, windows_directory,
 };
 use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+    PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationByHandleW,
-    READ_CONTROL,
+    READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -383,7 +385,7 @@ fn open_companion_folder(data_directory: &Path, volume: u32) -> io::Result<Compa
     // Whatever is at the path now, made by this call or by someone else
     // before it, is looked at through the handle that then holds it. A link
     // or a file is refused here and is never removed.
-    let mut folder = open_real_directory(&path, "companion folder", 0)?;
+    let mut folder = open_real_directory(&path, "companion folder", WRITE_DAC)?;
     if !is_owned_by_system_or_administrators(&folder)? {
         // Older versions made this folder with plain `create_dir`, so its owner
         // is the administrator's own account, and that account's unelevated
@@ -393,10 +395,95 @@ fn open_companion_folder(data_directory: &Path, volume: u32) -> io::Result<Compa
         // runs. Replace it by one that Administrators own.
         drop(folder);
         replace_companion_folder(&path)?;
-        folder = open_privileged_directory(&path, "companion folder", 0)?;
+        folder = open_privileged_directory(&path, "companion folder", WRITE_DAC)?;
     }
     require_volume(&folder, volume, "companion folder", &path)?;
+    // The owner says who made the folder, not who can write in it: it
+    // inherits the access list of its parent, which is the service's only when
+    // the service made that. So the list is set, every time, before anything
+    // is copied: SYSTEM and Administrators, nobody else. What was put in the
+    // folder before that, by anyone who could write it, is removed.
+    secure_companion_folder(&folder, &path)?;
+    empty_directory(&path)?;
     Ok(CompanionFolder { path, _data_directory: data, _folder: folder })
+}
+
+/// The access list of the companion's folder: SYSTEM and Administrators with
+/// full control, passed on to what is made inside, nobody else, and not
+/// taking anything from the parent. The shape of the service's
+/// (`crates/svc/src/storage.rs`).
+const COMPANION_FOLDER_SDDL: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+/// Gives the open directory `folder` (opened with `WRITE_DAC`) the
+/// [`COMPANION_FOLDER_SDDL`] list, through the handle. Fails, with the reason,
+/// when it can't be set.
+fn secure_companion_folder(folder: &OwnedHandle, path: &Path) -> io::Result<()> {
+    let refused = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "(companion folder {}): expected an access list for SYSTEM and Administrators only | received: {error}",
+                path.display()
+            ),
+        )
+    };
+    let descriptor = SecurityDescriptor::from_sddl(COMPANION_FOLDER_SDDL).map_err(refused)?;
+    let mut dacl: *mut ACL = null_mut();
+    let (mut present, mut defaulted) = (0, 0);
+    // SAFETY: `descriptor` is a valid security descriptor; the three
+    // out-pointers are valid.
+    let found = unsafe {
+        GetSecurityDescriptorDacl(descriptor.raw(), &mut present, &mut dacl, &mut defaulted)
+    };
+    if found == 0 || present == 0 {
+        return Err(refused(io::Error::last_os_error()));
+    }
+    // SAFETY: `folder` is an open handle with `WRITE_DAC`; `dacl` points into
+    // `descriptor`, which outlives the call; owner, group and SACL are not
+    // being set.
+    let status = unsafe {
+        SetSecurityInfo(
+            folder.raw(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null(),
+        )
+    };
+    if status == 0 { Ok(()) } else { Err(refused(io::Error::from_raw_os_error(status as i32))) }
+}
+
+/// Removes everything inside the directory `path`, not the directory.
+/// Nothing is followed: a link, to a file or to a folder, goes as the link and
+/// what it points at is left alone, and a real folder goes with what is in it
+/// (`remove_dir_all` does the same for links within).
+fn empty_directory(path: &Path) -> io::Result<()> {
+    let refused = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "(companion folder {}): expected it emptied before the copy | received: {error}",
+                path.display()
+            ),
+        )
+    };
+    for entry in std::fs::read_dir(path).map_err(refused)? {
+        let child = entry.map_err(refused)?.path();
+        // `symlink_metadata` describes the link itself, not what it leads to.
+        let attributes = std::fs::symlink_metadata(&child).map_err(refused)?.file_attributes();
+        let is_link = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        let is_folder = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        let removed = match (is_link, is_folder) {
+            // A link to a folder is removed like an empty folder.
+            (true, true) => std::fs::remove_dir(&child),
+            (false, true) => std::fs::remove_dir_all(&child),
+            (_, false) => std::fs::remove_file(&child),
+        };
+        removed.map_err(refused)?;
+    }
+    Ok(())
 }
 
 /// Removes the real directory `path` with what is in it and makes it again
@@ -455,9 +542,11 @@ struct PlacedCompanion {
 /// The folders are checked through handles that stay open until the returned
 /// value drops, which the caller does once the copy has started. The copy and
 /// the start still name the file by path, but nothing along that path can be
-/// renamed or deleted meanwhile. What remains: the checks read the owner, not
-/// the access list, so the folder is as closed as its owner made it, and a
-/// file already in it is replaced by the copy, not inspected first.
+/// renamed or deleted meanwhile. The folder's access list is set to SYSTEM and
+/// Administrators only through its handle, and what was in it is removed,
+/// before the copy goes in, so the copy is the only thing there. What remains
+/// is the data directory's own access list, which is read as far as its
+/// owner and is the service's to have set.
 ///
 /// `volume` is the serial number of the volume the folders must be on.
 fn place_companion(
@@ -525,7 +614,14 @@ mod tests {
     use super::*;
     use crate::scratch::ScratchDirectory;
     use syspilot_proto::win::SecurityDescriptor;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Globalization::lstrlenW;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    use windows_sys::core::PWSTR;
 
     #[test]
     fn the_icon_is_found_only_when_it_is_beside_the_executable() {
@@ -720,6 +816,60 @@ mod tests {
         // `descriptor`, which outlives the call.
         let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
         assert_ne!(created, 0, "(user-owned directory): {}", io::Error::last_os_error());
+    }
+
+    /// Makes `path` with the owner and access list `sddl` names.
+    fn make_directory_with(path: &Path, sddl: &str) {
+        let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
+        let path_w = wide(&path.to_string_lossy());
+        // SAFETY: `path_w` is NUL-terminated; the attributes borrow
+        // `descriptor`, which outlives the call.
+        let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
+        assert_ne!(created, 0, "(directory with {sddl}): {}", io::Error::last_os_error());
+    }
+
+    /// The access list of the directory at `path`, as SDDL.
+    fn access_list_of(path: &Path) -> String {
+        let handle = open_real_directory(path, "directory", 0).unwrap();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: `handle` is open with READ_CONTROL; the out-pointers are
+        // valid and the unused ones null.
+        let status = unsafe {
+            GetSecurityInfo(
+                handle.raw(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(status, 0, "(GetSecurityInfo {}): expected success", path.display());
+        let mut text: PWSTR = null_mut();
+        // SAFETY: `descriptor` was returned by the call above; `text` is a
+        // valid out-pointer.
+        let converted = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                null_mut(),
+            )
+        };
+        assert_ne!(converted, 0, "(SDDL of {}): {}", path.display(), io::Error::last_os_error());
+        // SAFETY: on success `text` is a NUL-terminated string.
+        let length = usize::try_from(unsafe { lstrlenW(text) }).unwrap_or(0);
+        // SAFETY: `text` is valid for `length` units (measured above).
+        let sddl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+        // SAFETY: both buffers were allocated by the calls above with
+        // `LocalAlloc` and are freed once, after the last use.
+        unsafe { LocalFree(text.cast()) };
+        // SAFETY: as above, for the descriptor.
+        unsafe { LocalFree(descriptor) };
+        sddl
     }
 
     /// Whether this test run can make directories that Administrators own
@@ -994,6 +1144,87 @@ mod tests {
         assert!(
             !data.join(COMPANION_FOLDER).exists(),
             "(user-owned data directory): expected no companion folder made in it"
+        );
+    }
+
+    /// The owner says who made a folder, not who can write in it. A
+    /// `companion` folder that Administrators own but that inherited an open
+    /// list (the service never ran, or an administrator made the data
+    /// directory by hand) would let any user plant a library between the copy
+    /// and the start.
+    #[test]
+    fn a_companion_folder_with_an_open_access_list_ends_with_the_protected_one() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("open-list");
+        let data = scratch.root.join("data");
+        make_directory_with(&data, "O:BAD:(A;OICI;FA;;;WD)");
+        let folder = data.join(COMPANION_FOLDER);
+        make_directory_with(&folder, "O:BAD:(A;OICI;FA;;;WD)");
+        let before = access_list_of(&folder);
+        assert!(
+            before.contains(";FA;;;WD)"),
+            "(companion folder before): expected Everyone with full control | received: {before}"
+        );
+
+        let placed = scratch.place(&data).unwrap();
+        assert_eq!(
+            access_list_of(&folder),
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+            "(companion folder after): expected SYSTEM and Administrators only, protected"
+        );
+        drop(placed);
+
+        // A folder the call makes itself gets the same list, whatever its
+        // parent's list says.
+        let fresh = scratch.root.join("fresh");
+        make_directory_with(&fresh, "O:BAD:(A;OICI;FA;;;WD)");
+        let placed = scratch.place(&fresh).unwrap();
+        assert_eq!(
+            access_list_of(&fresh.join(COMPANION_FOLDER)),
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+            "(new companion folder): expected SYSTEM and Administrators only, protected"
+        );
+        drop(placed);
+    }
+
+    /// Something may be planted before the list is set. Only the copy is in
+    /// the folder when the companion starts.
+    #[test]
+    fn what_was_planted_in_the_companion_folder_is_gone_before_the_copy() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("planted");
+        let data = scratch.root.join("data");
+        create_administrators_directory(&data).unwrap();
+        let elsewhere = scratch.root.join("elsewhere");
+        create_administrators_directory(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), b"not the companion's").unwrap();
+        let folder = data.join(COMPANION_FOLDER);
+        make_directory_with(&folder, "O:BAD:(A;OICI;FA;;;WD)");
+        std::fs::write(folder.join("dwmapi.dll"), b"planted library").unwrap();
+        std::fs::write(folder.join(COMPANION_EXECUTABLE), b"planted companion").unwrap();
+        std::fs::create_dir(folder.join("subfolder")).unwrap();
+        std::fs::write(folder.join("subfolder").join("d2d1.dll"), b"planted").unwrap();
+        make_junction(&folder.join("link-out"), &elsewhere);
+
+        let placed = scratch.place(&data).unwrap_or_else(|error| {
+            panic!("(planted companion folder): expected it emptied | received: {error}")
+        });
+        let left: Vec<_> =
+            std::fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(
+            left,
+            [std::ffi::OsString::from(COMPANION_EXECUTABLE)],
+            "(companion folder after the copy): expected only the copy"
+        );
+        assert_eq!(std::fs::read(&placed.copy).unwrap(), b"first build");
+        assert_eq!(
+            std::fs::read(elsewhere.join("keep.txt")).unwrap(),
+            b"not the companion's",
+            "(junction in the companion folder): expected its target untouched"
         );
     }
 

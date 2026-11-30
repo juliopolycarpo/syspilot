@@ -710,8 +710,20 @@ link named `companion` is still refused, never removed. When removal fails,
 for example because a companion still runs from the folder, the launch is
 refused with the reason, as before.
 
-**Cost.** The owner is read, not the access list, so a data directory with
-the right owner and a wrong ACL is still trusted; the service sets both. The
+An owner says who made a folder, not who can write in it, and a folder made
+with `O:BA` inherits its parent's list. With a data directory that has the
+right owner and an open list (the service never ran, or an administrator made
+it by hand), a standard user could put a library in `companion` between the
+copy and the start, and the handles share writing. So, before every copy, the
+app sets the `companion` folder's list through its handle (`WRITE_DAC`,
+`SetSecurityInfo`): protected, `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, the
+service's shape. It refuses if it can't. Then it empties the folder without
+following links, since something may have been planted before the list was
+set, so the copy is all that is in it when the companion starts.
+
+**Cost.** The data directory's own access list is still not read: a data
+directory with the right owner and a wrong ACL is trusted, as far as what the
+protected `companion` folder inside it guards. The
 app deletes a folder on the strength of its owner and its place under the
 checked data directory, so a data directory that someone else can write would
 let them have the app delete a `companion` folder: only the folder and what is
