@@ -318,7 +318,10 @@ impl Drop for MappedSection {
 mod tests {
     use super::*;
     use crate::sensor::{Sample, SectionReader, SectionWriter};
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_HANDLE, SetLastError};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
+        SetLastError,
+    };
 
     /// World-readable, so the test also passes for a non-elevated user.
     const TEST_SDDL: &str = "D:(A;;GA;;;WD)";
@@ -374,7 +377,12 @@ mod tests {
 
     #[test]
     fn invalid_sddl_is_an_error() {
-        assert!(SecurityDescriptor::from_sddl("not sddl").is_err());
+        let error = SecurityDescriptor::from_sddl("not sddl").err().unwrap();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_INVALID_PARAMETER as i32),
+            "(SDDL \"not sddl\"): expected ERROR_INVALID_PARAMETER | received: {error}"
+        );
     }
 
     #[test]
@@ -403,7 +411,12 @@ mod tests {
 
     #[test]
     fn opening_a_missing_section_fails() {
-        assert!(MappedSection::open(&unique_name("missing")).is_err());
+        let error = MappedSection::open(&unique_name("missing")).err().unwrap();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_FILE_NOT_FOUND as i32),
+            "(open of a missing section): expected ERROR_FILE_NOT_FOUND | received: {error}"
+        );
     }
 
     #[test]
