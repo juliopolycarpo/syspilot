@@ -36,8 +36,9 @@ does not allow impersonating a pipe client that has sent nothing).
 - The service serves 32 connections at once. One that has not sent a complete
   `Hello` within 5 seconds is closed, so a signed-in user who connects and
   stays silent can't hold slots (decision 30). One that completes the
-  handshake and then idles keeps its slot; limits per user or slots for
-  administrators are not implemented.
+  handshake keeps its slot for as long as it likes, but one account holds
+  at most 16 of the 32, so a single user can't keep the others out. Slots
+  kept back for administrators are not implemented.
 - Clients connect with `SECURITY_IDENTIFICATION`, so the service can identify
   them but cannot act as them. The service reverts to itself immediately after
   the check and distrusts the result if reverting fails.
