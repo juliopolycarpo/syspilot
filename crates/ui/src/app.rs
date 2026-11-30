@@ -495,6 +495,40 @@ fn settle_wait(since: Duration) -> Option<Duration> {
     LOGGING_SETTLE.checked_sub(since).filter(|wait| !wait.is_zero())
 }
 
+/// The background work that keeps the app connected.
+#[derive(Debug, Clone, Copy)]
+enum Work {
+    /// Loading the snapshot.
+    Load,
+    /// Waiting for the next change.
+    Listen,
+    /// Waiting to try the service again.
+    Retry,
+}
+
+/// The message that stands for `work` when Windows won't start it, which it
+/// refuses with too many tasks running or queued. Without one the app
+/// would wait for an answer that never comes: `loading`, `listening` and
+/// `retrying` would stay set, and the window would stay as it was.
+///
+/// Each is the message that work would have ended with had it failed, so
+/// the app handles it as it does a failure: a load or a listener that
+/// fails shows why and tries again; a wait that fails tries at once, which
+/// is the most that can be done for it.
+fn rejection(work: Work) -> Message {
+    let failure = || {
+        Failure::Other(
+            "SysPilot couldn't start its work because Windows has too many tasks waiting."
+                .to_owned(),
+        )
+    };
+    match work {
+        Work::Load => Message::Loaded(Err(failure())),
+        Work::Listen => Message::Signal(Err(failure())),
+        Work::Retry => Message::Retry,
+    }
+}
+
 /// Wakes the app with [`Message::LoggingIntervalTimer`] after `wait`.
 fn wait_for_logging_interval(wait: Duration, context: &ComponentContext<App>) {
     _ = context.spawn_background(move |_| {
@@ -599,15 +633,18 @@ impl App {
         self.loading = true;
         let backend = Arc::clone(&self.backend);
         let refresh = self.page.refreshes_tuning();
-        _ = context.spawn_background(move |_| {
-            if refresh {
-                // The service looks at the devices again unless it did
-                // moments ago; what it finds arrives as a status change. A
-                // refused refresh only leaves the last look on the page.
-                let _ = backend.send(&Request::RefreshTuning);
-            }
-            Message::Loaded(backend.load().map(Box::new))
-        });
+        _ = context.spawn_background_with_rejection(
+            move |_| {
+                if refresh {
+                    // The service looks at the devices again unless it did
+                    // moments ago; what it finds arrives as a status change. A
+                    // refused refresh only leaves the last look on the page.
+                    let _ = backend.send(&Request::RefreshTuning);
+                }
+                Message::Loaded(backend.load().map(Box::new))
+            },
+            rejection(Work::Load),
+        );
     }
 
     /// Goes to `page`, and loads again on arriving at one that shows what
@@ -629,18 +666,22 @@ impl App {
         let slot = Arc::clone(&self.listener);
         let trends = Arc::clone(&self.trends);
         let wants_readings = Arc::clone(&self.wants_readings);
-        _ = context.spawn_background(move |_| {
-            Message::Signal(listen(&*backend, &slot, &trends, &wants_readings))
-        });
+        _ = context.spawn_background_with_rejection(
+            move |_| Message::Signal(listen(&*backend, &slot, &trends, &wants_readings)),
+            rejection(Work::Listen),
+        );
     }
 
     fn retry_later(&mut self, context: &ComponentContext<Self>) {
         if !self.retrying {
             self.retrying = true;
-            _ = context.spawn_background(|_| {
-                std::thread::sleep(RETRY_DELAY);
-                Message::Retry
-            });
+            _ = context.spawn_background_with_rejection(
+                |_| {
+                    std::thread::sleep(RETRY_DELAY);
+                    Message::Retry
+                },
+                rejection(Work::Retry),
+            );
         }
     }
 
@@ -1649,6 +1690,24 @@ mod tests {
         // The scripted backend has no second listener: reconnecting fails
         // at `listen`, which proves a new one was asked for.
         assert_eq!(listen(&backend, &slot, &trends, &wants_readings), Err(Failure::NotRunning));
+    }
+
+    #[test]
+    fn work_that_windows_will_not_start_ends_the_way_a_failure_of_it_would() {
+        let load = rejection(Work::Load);
+        assert!(
+            matches!(&load, Message::Loaded(Err(Failure::Other(text))) if !text.is_empty()),
+            "(rejected load): expected a failed load that says why"
+        );
+        let listen = rejection(Work::Listen);
+        assert!(
+            matches!(&listen, Message::Signal(Err(Failure::Other(text))) if !text.is_empty()),
+            "(rejected listen): expected a failed listener that says why"
+        );
+        assert!(
+            matches!(rejection(Work::Retry), Message::Retry),
+            "(rejected wait): expected the retry itself, so that `retrying` is cleared"
+        );
     }
 
     #[test]
