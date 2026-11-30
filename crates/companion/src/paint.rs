@@ -365,25 +365,42 @@ impl Painter {
         Ok(())
     }
 
-    /// Draws `frame` into `window`.
-    pub fn paint(&mut self, window: HWND, frame: &Frame<'_>) -> Result<()> {
+    /// Draws `frame` into `window`. When it says [`Drawn::Again`] the
+    /// caller must have the window painted once more: the frame is lost.
+    pub fn paint(&mut self, window: HWND, frame: &Frame<'_>) -> Result<Drawn> {
         self.prepare(window)?;
-        let Some(target) = &self.target else { return Ok(()) };
+        let Some(target) = &self.target else { return Ok(Drawn::Done) };
         let canvas = Canvas { target: &target.target, brush: &target.brush, painter: self };
         // SAFETY: a live target, drawn from this thread only.
         unsafe { target.target.BeginDraw() };
         canvas.frame(frame, target.icon.as_ref());
         // SAFETY: matches the BeginDraw above.
-        let drawn = unsafe { target.target.EndDraw(None, None) };
-        match drawn {
-            // The device went away, e.g. a driver update: draw again with a
-            // new target.
-            Err(error) if error.code() == D2DERR_RECREATE_TARGET => {
-                self.target = None;
-                Ok(())
-            }
-            other => other,
+        let drawn = after_end_draw(unsafe { target.target.EndDraw(None, None) });
+        if matches!(drawn, Ok(Drawn::Again)) {
+            // The device went away, e.g. a driver update: the next frame
+            // gets a new target.
+            self.target = None;
         }
+        drawn
+    }
+}
+
+/// What a drawn frame leaves to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawn {
+    /// Nothing: the frame is on the window.
+    Done,
+    /// The frame did not reach the window and must be drawn again. Painting
+    /// validates the window's region, so nothing else asks for it.
+    Again,
+}
+
+/// What the result of `EndDraw` means for the frame.
+fn after_end_draw(end_draw: Result<()>) -> Result<Drawn> {
+    match end_draw {
+        Ok(()) => Ok(Drawn::Done),
+        Err(error) if error.code() == D2DERR_RECREATE_TARGET => Ok(Drawn::Again),
+        Err(error) => Err(error),
     }
 }
 
@@ -732,6 +749,20 @@ mod tests {
         assert!(
             kept <= KEPT_LAYOUTS,
             "(many strings): expected at most {KEPT_LAYOUTS} kept | received: {kept}"
+        );
+    }
+
+    #[test]
+    fn a_frame_lost_with_the_device_is_drawn_again_and_other_errors_are_not_hidden() {
+        assert_eq!(after_end_draw(Ok(())), Ok(Drawn::Done), "(drawn frame): expected done");
+        let lost = after_end_draw(Err(windows::core::Error::from(D2DERR_RECREATE_TARGET)));
+        assert_eq!(lost, Ok(Drawn::Again), "(lost device): expected the frame drawn again");
+        let other = windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+        let failed = after_end_draw(Err(other.clone()));
+        assert_eq!(
+            failed.as_ref().err().map(windows::core::Error::code),
+            Some(other.code()),
+            "(other error): expected it returned as it came | received: {failed:?}"
         );
     }
 

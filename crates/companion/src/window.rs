@@ -53,7 +53,7 @@ use crate::access::{self, Access, Event, INVOKE_MESSAGE, View};
 use crate::follow::{Follower, Tick};
 use crate::keys::{self, Action, Focus, Key};
 use crate::layout::{Layout, lay_out};
-use crate::paint::{Frame, Painter};
+use crate::paint::{Drawn, Frame, Painter};
 use crate::progress::BAR_END;
 use crate::screen::{Command, Screen};
 use crate::surface::{Choice, ProgressEnd, Surface};
@@ -316,8 +316,9 @@ impl State {
         }
     }
 
-    fn paint(&mut self, window: HWND) {
-        let Some(screen) = &self.screen else { return };
+    /// Draws the window, and says whether it must be drawn again.
+    fn paint(&mut self, window: HWND) -> bool {
+        let Some(screen) = &self.screen else { return false };
         let spin = if self.animate {
             (self.started.elapsed().as_secs_f32() / SPIN_SECONDS).fract()
         } else {
@@ -333,7 +334,7 @@ impl State {
             focus: self.focus_visible.then_some(self.focus),
             spin,
         };
-        _ = self.painter.paint(window, &frame);
+        matches!(self.painter.paint(window, &frame), Ok(Drawn::Again))
     }
 
     /// The user pressed the button at `index`.
@@ -451,9 +452,14 @@ impl State {
                 let mut paint = PAINTSTRUCT::default();
                 // SAFETY: a live window, inside WM_PAINT.
                 unsafe { BeginPaint(window, &mut paint) };
-                self.paint(window);
+                let again = self.paint(window);
                 // SAFETY: matches BeginPaint.
                 _ = unsafe { EndPaint(window, &paint) };
+                // A frame lost with the device: no tick may be left to
+                // ask, as on the failure screen, so ask here.
+                if again {
+                    invalidate(window);
+                }
             }
             // Everything is drawn in WM_PAINT; erasing would flash.
             WM_ERASEBKGND => return Some(LRESULT(1)),
