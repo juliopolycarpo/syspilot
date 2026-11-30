@@ -722,7 +722,11 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if self.next_sample.is_some_and(|due| due <= now) {
             self.sample(now);
         }
-        self.update_step(|updates| updates.run_due(now));
+        // Every wake comes here, so the status is copied only when there is
+        // update work to compare it around.
+        if self.updates.is_due(now) {
+            self.update_step(|updates| updates.run_due(now));
+        }
         self.tuning.run_due(now);
         let effects = self.core.region_run_due(now);
         if effects != Effects::default() {
