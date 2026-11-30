@@ -380,9 +380,11 @@ pub struct Tuning {
     /// that, or that the user asks for again, is forgotten, so a later
     /// contest is news again.
     contest_told: BTreeSet<String>,
-    /// In a round the user began, the devices they asked for: those whose
-    /// setting they changed, or every device for "Apply again". Another
-    /// device set again in that round was changed by something else.
+    /// The devices the user asked for whose values are not in place yet:
+    /// those whose setting they changed, or every device for "Apply again".
+    /// Setting them is the user's doing whatever begins a round in between,
+    /// so only a look that finds the values in place, or an apply that
+    /// works, takes a device out.
     asked_for: BTreeSet<String>,
     /// What the tuning did on its own since [`Tuning::take_events`], oldest
     /// first.
@@ -477,7 +479,6 @@ impl Tuning {
     /// was, in effect and is not held back.
     fn trigger_if_wanted(&mut self, now: Instant, cause: Cause) {
         if !self.held && (self.anything_in_effect() || !self.managed.is_empty()) {
-            self.asked_for.clear();
             self.trigger(now, cause);
         }
     }
@@ -495,13 +496,15 @@ impl Tuning {
         let (old, new) = (&self.settings, &settings);
         let setting_of =
             |list: &[TuningSetting], key: &str| list.iter().find(|s| s.device == key).cloned();
-        self.asked_for = old
+        let asked: BTreeSet<String> = old
             .iter()
             .chain(new)
             .map(|setting| setting.device.clone())
             .filter(|key| setting_of(old, key) != setting_of(new, key))
             .collect();
-        self.forget_told_for_asked();
+        self.forget_told_for(&asked);
+        // Added to what an earlier save still waits for.
+        self.asked_for.extend(asked);
         self.settings = settings;
         self.release_hold();
         if self.anything_in_effect() || !self.managed.is_empty() {
@@ -523,17 +526,19 @@ impl Tuning {
 
     /// "Apply again": a new round, also for what was held back or contested.
     pub fn apply_again(&mut self, now: Instant) {
-        self.asked_for = self.settings.iter().map(|setting| setting.device.clone()).collect();
-        self.forget_told_for_asked();
+        let asked: BTreeSet<String> =
+            self.settings.iter().map(|setting| setting.device.clone()).collect();
+        self.forget_told_for(&asked);
+        self.asked_for = asked;
         self.release_hold();
         self.trigger(now, Cause::User);
     }
 
-    /// The user asked again for the devices in `asked_for`: a failure or a
+    /// The user asked again for the devices in `asked`: a failure or a
     /// give-up told before answers an earlier request, so the same one now
     /// is news for theirs, and the page may not be open to show it.
-    fn forget_told_for_asked(&mut self) {
-        for key in &self.asked_for {
+    fn forget_told_for(&mut self, asked: &BTreeSet<String>) {
+        for key in asked {
             self.failure_told.remove(key);
             self.contest_told.remove(key);
         }
@@ -720,8 +725,10 @@ impl Tuning {
                     if differs(device, setting) {
                         continue;
                     }
-                    // It works now: a failure after this is news again.
+                    // It works now: a failure after this is news again, and
+                    // so is setting the values once more.
                     self.failure_told.remove(&setting.device);
+                    self.asked_for.remove(&setting.device);
                     if let Some(detail) = told.remove(&setting.device) {
                         let kind = HistoryKind::Restored;
                         self.events.push(TuningEvent::about(&setting.device, kind, detail));
@@ -782,6 +789,8 @@ impl Tuning {
         // Remembered for this round, so that values lost later are told as
         // another tool's doing, not as the round's cause.
         self.kept.extend(holding.iter().cloned());
+        // What the user asked for is in place.
+        self.asked_for.retain(|key| !holding.contains(key));
         // A device found holding its setting is ours too, also when this
         // service did not write the values: an earlier run of it did, before
         // a restart of the service the driver did not notice. That holds
@@ -811,20 +820,21 @@ impl Tuning {
     }
 
     /// What the history says once the apply of `setting` to `device` has
-    /// worked, or `None` when it is no news: the first apply of a round the
-    /// user began is what they asked for.
+    /// worked, or `None` when it is no news: the first apply of what the
+    /// user asked for is theirs, whatever began the round it runs in.
     fn told_apply(&self, device: &TunedDevice, setting: &TuningSetting) -> Option<String> {
         let key = &setting.device;
         // Set earlier in the round, or found holding its values: whatever
         // began the round, something else changed them since.
         let changed = self.applies.contains_key(key) || self.kept.contains(key);
+        if !changed && self.asked_for.contains(key) {
+            return None;
+        }
         // Saving one card's settings doesn't make setting another again the
-        // user's doing.
-        let not_asked = self.cause == Cause::User && !self.asked_for.contains(key);
-        let after = if changed || not_asked {
-            "something else changed them"
-        } else {
-            self.cause.after()?
+        // user's doing: a round they began has no cause of its own to name.
+        let after = match self.cause.after() {
+            Some(after) if !changed => after,
+            _ => "something else changed them",
         };
         let count = differing_values(device, setting);
         let noun = if count == 1 { "value" } else { "values" };
@@ -2157,6 +2167,43 @@ mod tests {
         fixture.pass(0);
         assert_eq!(fixture.current("power-limit"), 0);
         assert_eq!(fixture.told(), [], "(setting turned off by the user): expected no line");
+    }
+
+    /// #115: a wake or sign-in before the first look of a save ended made
+    /// the round its own, and the user's values were told as set again.
+    #[test]
+    fn a_wake_or_sign_in_before_a_saves_first_apply_does_not_make_it_news() {
+        for sign_in in [false, true] {
+            let mut fixture = Fixture::new(Vec::new());
+            fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)])], fixture.now);
+            // The first look of the save is under way.
+            fixture.tuning.run_due(fixture.now);
+            assert_eq!(fixture.kinds_of_jobs(), ["look"], "(sign-in: {sign_in}): job under way");
+            if sign_in {
+                fixture.tuning.logged_on(fixture.now);
+            } else {
+                fixture.tuning.resumed(fixture.now);
+            }
+            fixture.settle();
+            fixture.pass(0);
+            assert_eq!(fixture.current("power-limit"), -20, "(sign-in: {sign_in}): value set");
+            assert_eq!(
+                fixture.told(),
+                [],
+                "(sign-in: {sign_in}, values the user saved, set for the first time):                  expected no line"
+            );
+
+            // Once they are in place, losing them to the next wake is news.
+            fixture.pass(200);
+            fixture.overwrite("power-limit", 0);
+            fixture.tuning.resumed(fixture.now);
+            fixture.pass(0);
+            assert_eq!(
+                fixture.told(),
+                [line(HistoryKind::Restored, "Set 1 value again after the PC woke up")],
+                "(sign-in: {sign_in}, values lost in a later sleep): expected the wake named"
+            );
+        }
     }
 
     #[test]
