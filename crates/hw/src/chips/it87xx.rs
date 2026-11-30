@@ -497,23 +497,22 @@ impl It87xx {
         })
     }
 
-    /// `divisors` is the divisor register as this pass read it: `None` before
-    /// the first read, `Some(None)` when the access did not take.
+    /// `divisors` is the divisor register as this pass read it, `None` until
+    /// a read took: one that did not is tried again for the next fan.
     fn read_fan_8_bit(
         &self,
         io: &mut dyn SuperIo,
         index: usize,
-        divisors: &mut Option<Option<u8>>,
+        divisors: &mut Option<u8>,
     ) -> Result<Option<f64>, BusError> {
         let Some(count) = self.read_register(io, TACHOMETER[index])? else { return Ok(None) };
         // Fans 1 and 2 have a programmable divisor, three bits each; the
         // rest divide by 2.
         let divisor = if index < 2 {
-            let register = match *divisors {
-                Some(read) => read,
-                None => *divisors.insert(self.read_register(io, FAN_DIVISOR_REGISTER)?),
-            };
-            let Some(divisors) = register else { return Ok(None) };
+            if divisors.is_none() {
+                *divisors = self.read_register(io, FAN_DIVISOR_REGISTER)?;
+            }
+            let Some(divisors) = *divisors else { return Ok(None) };
             1u32 << ((divisors >> (3 * index)) & 0x7)
         } else {
             2
@@ -662,6 +661,54 @@ mod tests {
     /// A chip whose address port does not read back the index it was given,
     /// as a stuck bus would behave.
     struct StaleIndexSuperIo(ReplaySuperIo);
+
+    /// A chip whose address port reads back wrong the first time `register`
+    /// is selected, as when something else moved the port in between, and
+    /// right from then on.
+    struct StaleOnceSuperIo {
+        io: ReplaySuperIo,
+        register: u8,
+        selected: u8,
+        was_stale: bool,
+    }
+
+    impl SuperIo for StaleOnceSuperIo {
+        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
+            self.io.select_slot(slot)
+        }
+        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.io.enter_config_mode(unlock)
+        }
+        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.io.exit_config_mode(unlock)
+        }
+        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
+            self.io.select_logical_device(device)
+        }
+        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
+            self.io.config_read(register)
+        }
+        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
+            self.io.discover_io_ranges()
+        }
+        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
+            self.selected = index;
+            self.io.hwm_set_index(base, index)
+        }
+        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
+            self.io.hwm_write_bank(base, bank)
+        }
+        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
+            if self.selected == self.register && !self.was_stale {
+                self.was_stale = true;
+                return Ok(0xFF);
+            }
+            self.io.hwm_read_index(base)
+        }
+        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
+            self.io.hwm_read_data(base)
+        }
+    }
 
     impl SuperIo for StaleIndexSuperIo {
         fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
@@ -1061,6 +1108,24 @@ mod tests {
             })
             .count();
         assert_eq!(divisor_reads, 1, "(divisor register reads): expected one per pass");
+    }
+
+    #[test]
+    fn a_divisor_read_that_did_not_take_is_tried_again_for_the_next_fan() {
+        let chip = It87xx::new(Chip::It8705F, 2, BASE);
+        // Divisor bits 0b001_001: both fans divide by 2. 1350000 / (100 * 2).
+        let mut io = StaleOnceSuperIo {
+            io: replay(&registers(&[(0x0B, 0b00_1001), (0x0D, 100), (0x0E, 100), (0x0F, 100)])),
+            register: FAN_DIVISOR_REGISTER,
+            selected: 0,
+            was_stale: false,
+        };
+        let fans = chip.read_fans(&mut io).unwrap();
+        assert_eq!(
+            fans[..2],
+            [None, Some(6750.0)],
+            "(fans 1 and 2 of a pass whose first divisor read did not take)"
+        );
     }
 
     #[test]
