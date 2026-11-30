@@ -116,7 +116,7 @@ pub fn run_every(
     let machine = probe();
     let mut hub = Hub::new(machine.providers, 0);
     let keys: Vec<String> = hub.list().sensors.iter().map(|sensor| sensor.key.clone()).collect();
-    let mut fans = Fans::new(machine.fan_access);
+    let mut fans = Fans::new(machine.fan_access, keys);
     let probed = Probed {
         driver: machine.driver,
         features: machine.features,
@@ -131,7 +131,7 @@ pub fn run_every(
     // for it, because the input may stay open while a write has failed.
     std::thread::spawn(move || read_requests(requests, forward));
 
-    let outcome = serve(&mut hub, &keys, &mut fans, &mut frames, &incoming, step_interval);
+    let outcome = serve(&mut hub, &mut fans, &mut frames, &incoming, step_interval);
     // Whatever ended the loop, the fans go back first.
     fans.stop();
     outcome
@@ -139,7 +139,6 @@ pub fn run_every(
 
 fn serve(
     hub: &mut Hub,
-    keys: &[String],
     fans: &mut Fans,
     frames: &mut impl Write,
     incoming: &Receiver<Request>,
@@ -152,7 +151,7 @@ fn serve(
                 Err(RecvTimeoutError::Timeout) => {
                     // The fans read the hub's own values: no copy is needed.
                     let values = hub.sample();
-                    fans.tick(&Sample { keys, values, at: Instant::now() });
+                    fans.tick(&Sample { values, at: Instant::now() });
                     send_changes(fans, frames)?;
                     continue;
                 }
@@ -172,7 +171,7 @@ fn serve(
                 // fans then read the hub's slice. The frame goes out before
                 // the fans step, as it always has.
                 write_frame(frames, &WorkerFrame::Sample(values.to_vec()))?;
-                fans.tick(&Sample { keys, values, at: Instant::now() });
+                fans.tick(&Sample { values, at: Instant::now() });
                 send_changes(fans, frames)?;
             }
             Request::Plan(plan) => {
