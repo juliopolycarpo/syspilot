@@ -841,6 +841,9 @@ impl RegionKeeper {
                         self.clock.retry_cause = Some(cause);
                     }
                     Some(_) => {
+                        // Given up: the next sync started on its own gets
+                        // its tries again.
+                        self.clock.retries = 0;
                         self.clock.retry_at = None;
                         self.clock.retry_cause = None;
                         self.events
@@ -1411,6 +1414,34 @@ mod tests {
         assert_eq!(
             told(&mut keeper),
             [(HistoryKind::Failed, format!("The clock couldn't be synced. {CLOCK_TOO_FAR}"))]
+        );
+    }
+
+    #[test]
+    fn a_sync_after_one_given_up_is_tried_again_too() {
+        let (system, _, mut keeper) = keeper();
+        system.set_time_externally(BRASILIA, false, true);
+        let mut config = kept(&mut keeper);
+        config.sync_clock = true;
+        let now = Instant::now();
+        keeper.trigger(&RegionTrigger::Boot, &config, now);
+        let failed = || RegionOutcome {
+            job: RegionJob::SyncClock,
+            result: Err("No time server answered.".into()),
+        };
+        for _ in 0..=SYNC_RETRIES {
+            keeper.finished(failed(), now, 0);
+            keeper.run_due(now + Duration::from_secs(3600));
+        }
+        assert_eq!(keeper.next_wake(now), None, "(given up): expected no retry due");
+        // A zone put back later syncs again, on its own.
+        system.set_time_externally("UTC", false, true);
+        keeper.trigger(&RegionTrigger::Changed(None), &config, now);
+        keeper.finished(failed(), now, 0);
+        assert_eq!(
+            keeper.next_wake(now),
+            Some(SYNC_RETRY),
+            "(later sync that failed): expected the first retry"
         );
     }
 
