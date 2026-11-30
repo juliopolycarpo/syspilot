@@ -513,12 +513,12 @@ mod tests {
         assert_eq!(list.texts(), Some(vec!["pt-BR".to_owned(), "en-US".to_owned()]));
         assert_eq!(list.text(), None, "(multi_sz): expected no plain string");
         let number = RegValue::from_data(&RegData::Dword(2)).unwrap();
-        assert_eq!(number.dword(), Some(2));
-        assert_eq!(text.dword(), None);
+        assert_eq!(number.dword(), Some(2), "(dword): expected its number");
+        assert_eq!(text.dword(), None, "(sz): expected no number");
         let short = RegValue { kind: reg_type::DWORD, data: vec![1, 2] };
         assert_eq!(short.dword(), None, "(dword of 2 bytes): expected no number");
         let empty = RegValue { kind: reg_type::SZ, data: vec![] };
-        assert_eq!(empty.text().as_deref(), Some(""));
+        assert_eq!(empty.text().as_deref(), Some(""), "(empty sz): expected an empty string");
     }
 
     #[test]

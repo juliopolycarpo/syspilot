@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn tags_are_letters_then_short_parts_after_hyphens() {
         for good in ["pt-BR", "en", "sr-Latn-RS", "zh-Hant-TW", "es-419"] {
-            assert_eq!(validate_tag("tag", good), Ok(()), "{good}");
+            assert_eq!(validate_tag("tag", good), Ok(()), "(tag {good:?}): expected it accepted");
         }
         for bad in ["", "p", "pt_BR", "pt-", "-BR", "pt-BR'; Remove-Item", "1a-BR", "a-b-c-d-e-f"] {
             let error = validate_tag("tag", bad).expect_err(bad);
@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn tips_are_a_language_id_and_a_layout_or_an_input_methods_guids() {
         for good in [US_INTERNATIONAL, "0409:00000409", JAPANESE_IME, "0416:d0010416"] {
-            assert_eq!(validate_tip("tip", good), Ok(()), "{good}");
+            assert_eq!(validate_tip("tip", good), Ok(()), "(tip {good:?}): expected it accepted");
         }
         for bad in [
             "",

@@ -452,9 +452,10 @@ mod tests {
     #[test]
     fn the_time_services_refusals_can_be_asked_for() {
         // Whatever the log holds, the question is answered.
-        assert!(WinTimeAndLanguage.correction_refused().is_ok());
+        let answer = WinTimeAndLanguage.correction_refused();
+        assert!(answer.is_ok(), "(refusals): expected an answer | received: {answer:?}");
         // Nothing is logged with a time ahead of the clock in a window of 0.
-        assert_eq!(refused_within(0), Ok(false));
+        assert_eq!(refused_within(0), Ok(false), "(window of 0 s): expected no refusal");
     }
 
     #[test]
