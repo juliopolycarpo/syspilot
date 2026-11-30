@@ -76,7 +76,7 @@ pub struct SuperIoProvider {
     chip: Box<dyn MonitorChip>,
     channels: Vec<Channel>,
     backoff: Backoff,
-    last_problem: Option<String>,
+    last_problem: Option<BusError>,
 }
 
 impl SuperIoProvider {
@@ -210,7 +210,7 @@ impl Provider for SuperIoProvider {
                 if !error.is_contended() {
                     self.backoff.record_failure();
                 }
-                self.last_problem = Some(error.to_string());
+                self.last_problem = Some(error);
                 out.extend(std::iter::repeat_n(None, self.channels.len()));
             }
         }
@@ -224,8 +224,8 @@ impl Provider for SuperIoProvider {
         true
     }
 
-    fn last_problem(&self) -> Option<&str> {
-        self.last_problem.as_deref()
+    fn last_problem(&self) -> Option<String> {
+        self.last_problem.as_ref().map(ToString::to_string)
     }
 }
 
@@ -432,7 +432,7 @@ mod tests {
         assert_eq!(values, vec![None; channels]);
         assert!(log.lock().unwrap().is_empty(), "no port was written while the bus was held");
         assert_eq!(
-            provider.last_problem(),
+            provider.last_problem().as_deref(),
             Some(
                 "(isa bus): expected the shared bus mutex within the wait limit | received: held by another program"
             )
@@ -533,7 +533,7 @@ mod tests {
         .unwrap();
         assert_eq!(sampled(&mut provider), [None]);
         assert_eq!(
-            provider.last_problem(),
+            provider.last_problem().as_deref(),
             Some("(SCRIPTED read): expected 1 values, one per channel | received: 0 values")
         );
     }

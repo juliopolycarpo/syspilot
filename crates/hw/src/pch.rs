@@ -135,7 +135,7 @@ fn no_reading(reading: PchReading) -> String {
 pub struct PchThermalProvider {
     summary: String,
     sensor: Box<dyn PchThermal>,
-    last_problem: Option<String>,
+    last_problem: Option<PchProbeError>,
 }
 
 impl PchThermalProvider {
@@ -178,11 +178,11 @@ impl Provider for PchThermalProvider {
         let value = match self.sensor.read_raw() {
             Ok(reading) => {
                 let value = decode_temperature(reading);
-                self.last_problem = value.is_none().then(|| no_reading(reading));
+                self.last_problem = value.is_none().then_some(PchProbeError::NoReading(reading));
                 value
             }
             Err(error) => {
-                self.last_problem = Some(error.to_string());
+                self.last_problem = Some(PchProbeError::Bus(error));
                 None
             }
         };
@@ -197,8 +197,8 @@ impl Provider for PchThermalProvider {
         true
     }
 
-    fn last_problem(&self) -> Option<&str> {
-        self.last_problem.as_deref()
+    fn last_problem(&self) -> Option<String> {
+        self.last_problem.as_ref().map(ToString::to_string)
     }
 }
 
@@ -331,7 +331,7 @@ mod tests {
         let mut values = Vec::new();
         provider.sample(&mut values);
         assert_eq!(values, [None]);
-        assert_eq!(provider.last_problem(), Some(timeout.to_string().as_str()));
+        assert_eq!(provider.last_problem(), Some(timeout.to_string()));
         values.clear();
         provider.sample(&mut values);
         assert_eq!(values, [Some(51.0)]);
@@ -345,7 +345,7 @@ mod tests {
         provider.sample(&mut values);
         assert_eq!(values, [None]);
         assert_eq!(
-            provider.last_problem(),
+            provider.last_problem().as_deref(),
             Some(
                 "(PCH thermal): expected a register value that decodes to 0..=125 °C | received: \
                  0xffff on the PCI thermal BAR0 route"

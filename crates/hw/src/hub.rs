@@ -53,7 +53,10 @@ pub trait Provider: Send {
     /// Why the most recent [`Provider::sample`] produced no values, or `None`
     /// when it did or the provider does not track failures. A bus held by
     /// another program counts as a reason.
-    fn last_problem(&self) -> Option<&str> {
+    ///
+    /// The text is built here, when asked, and not on each failing sample: a
+    /// provider keeps the error value and formats it on request.
+    fn last_problem(&self) -> Option<String> {
         None
     }
 }

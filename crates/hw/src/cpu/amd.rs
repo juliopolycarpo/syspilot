@@ -209,7 +209,7 @@ pub struct AmdCpuProvider {
     ccds: Vec<Ccd>,
     power: Option<EnergyMeter>,
     backoff: Backoff,
-    last_problem: Option<String>,
+    last_problem: Option<BusError>,
     summary: String,
 }
 
@@ -433,7 +433,7 @@ impl Provider for AmdCpuProvider {
                     if !error.is_contended() {
                         self.backoff.record_failure();
                     }
-                    self.last_problem = Some(error.to_string());
+                    self.last_problem = Some(error);
                     out.extend(std::iter::repeat_n(None, temperature_values));
                 }
             }
@@ -460,8 +460,8 @@ impl Provider for AmdCpuProvider {
     }
 
     /// Why the most recent temperature read had no values, if it had none.
-    fn last_problem(&self) -> Option<&str> {
-        self.last_problem.as_deref()
+    fn last_problem(&self) -> Option<String> {
+        self.last_problem.as_ref().map(ToString::to_string)
     }
 }
 

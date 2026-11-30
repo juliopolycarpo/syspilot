@@ -749,7 +749,7 @@ pub struct DimmProvider {
     locks: Arc<dyn BusLocks>,
     sensors: Vec<SensorEntry>,
     backoff: Backoff,
-    last_problem: Option<String>,
+    last_problem: Option<BusError>,
 }
 
 impl DimmProvider {
@@ -865,7 +865,7 @@ impl Provider for DimmProvider {
                 if !error.is_contended() {
                     self.backoff.record_failure();
                 }
-                self.last_problem = Some(error.to_string());
+                self.last_problem = Some(error);
                 out.extend(std::iter::repeat_n(None, self.sensors.len()));
             }
         }
@@ -879,8 +879,8 @@ impl Provider for DimmProvider {
         true
     }
 
-    fn last_problem(&self) -> Option<&str> {
-        self.last_problem.as_deref()
+    fn last_problem(&self) -> Option<String> {
+        self.last_problem.as_ref().map(ToString::to_string)
     }
 }
 
