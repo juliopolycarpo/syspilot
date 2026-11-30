@@ -21,7 +21,7 @@ use windows_sys::core::HRESULT;
 
 use crate::follow::{Follower, Tick};
 use crate::progress::BAR_END;
-use crate::screen::{self, Mark, Row};
+use crate::screen::{self, Mark, Row, Screen};
 use crate::surface::{Choice, ProgressEnd, Surface, icon_name};
 use crate::watch::{Phase, Step};
 
@@ -59,8 +59,17 @@ struct Progress<'a> {
     /// Text on show, kept alive for as long as the dialog may read it.
     content: Vec<u16>,
     instruction: Vec<u16>,
+    /// The screen of the last tick. Most ticks differ from it in the bar
+    /// only, and then the texts are neither rebuilt nor compared.
+    shown: Option<Screen>,
     /// The final phase, set just before the dialog is closed by the watch.
     outcome: Option<Phase>,
+}
+
+/// Whether the dialog's texts (the checklist and the headline) have to be
+/// looked at again for `screen`, given the screen `shown` by the last tick.
+fn texts_may_differ(shown: Option<&Screen>, screen: &Screen) -> bool {
+    shown.is_none_or(|shown| shown.rows != screen.rows || shown.headline != screen.headline)
 }
 
 // One helper per task dialog message the dialogs send. Each one builds the
@@ -149,9 +158,13 @@ impl Progress<'_> {
             Tick::Show(screen) => {
                 let position = screen.bar.map_or(0, |bar| bar.position);
                 set_progress_position(window, position);
-                Self::set_text(window, TDE_CONTENT, &mut self.content, &checklist(&screen.rows));
-                let headline = &screen.headline;
-                Self::set_text(window, TDE_MAIN_INSTRUCTION, &mut self.instruction, headline);
+                if texts_may_differ(self.shown.as_ref(), &screen) {
+                    let content = checklist(&screen.rows);
+                    Self::set_text(window, TDE_CONTENT, &mut self.content, &content);
+                    let headline = &screen.headline;
+                    Self::set_text(window, TDE_MAIN_INSTRUCTION, &mut self.instruction, headline);
+                }
+                self.shown = Some(screen);
             }
             // The failure dialog takes this one's place at once, so there is
             // no moment in which to show the bar in its error state.
@@ -234,6 +247,7 @@ fn show_progress(shared: &Mutex<Phase>, follower: Follower) -> ProgressEnd {
         follower,
         content: texts.content.clone(),
         instruction: texts.instruction.clone(),
+        shown: None,
         outcome: None,
     };
     let config = progress_config(&texts, &mut progress);
@@ -307,6 +321,84 @@ mod tests {
     use crate::screen::rows;
     use crate::win32::ScratchWindow;
 
+    /// A progress state over `shared` with sentinel texts, so that a test sees
+    /// whether a tick rewrote them.
+    fn progress_over(shared: &Mutex<Phase>) -> Progress<'_> {
+        use crate::follow::GiveUp;
+        use std::time::Duration;
+        Progress {
+            shared,
+            follower: Follower::new(
+                None,
+                GiveUp::new(Duration::from_secs(60), Phase::Failed("gave up".to_owned())),
+            ),
+            content: wide("sentinel content"),
+            instruction: wide("sentinel headline"),
+            shown: None,
+            outcome: None,
+        }
+    }
+
+    #[test]
+    fn a_tick_that_only_moves_the_bar_leaves_the_texts_alone() {
+        let window = ScratchWindow::new();
+        let shared = Mutex::new(Phase::Working(Step::Preparing));
+        let mut progress = progress_over(&shared);
+
+        progress.tick(raw(&window));
+        let first = (progress.content.clone(), progress.instruction.clone());
+        assert_eq!(
+            first,
+            (wide(&checklist(&rows(Some(Step::Preparing)))), wide("Updating SysPilot")),
+            "(first tick): expected the texts of the first step"
+        );
+
+        // Put the sentinels back: a tick that rebuilt or compared the texts
+        // would overwrite them.
+        progress.content = wide("sentinel content");
+        progress.instruction = wide("sentinel headline");
+        progress.tick(raw(&window));
+        assert_eq!(
+            (progress.content, progress.instruction),
+            (wide("sentinel content"), wide("sentinel headline")),
+            "(second tick, same step): expected the texts untouched"
+        );
+    }
+
+    #[test]
+    fn a_tick_after_a_step_change_sets_the_texts_again() {
+        let window = ScratchWindow::new();
+        let shared = Mutex::new(Phase::Working(Step::Preparing));
+        let mut progress = progress_over(&shared);
+        progress.tick(raw(&window));
+
+        *shared.lock().unwrap() = Phase::Working(Step::Installing);
+        progress.tick(raw(&window));
+        assert_eq!(
+            progress.content,
+            wide(&checklist(&rows(Some(Step::Installing)))),
+            "(tick after the step changed): expected the new checklist"
+        );
+    }
+
+    #[test]
+    fn the_texts_are_looked_at_again_only_when_rows_or_headline_differ() {
+        let at = |step, position| Screen::working(None, step, position);
+        assert!(texts_may_differ(None, &at(Step::Preparing, 0)), "(nothing shown yet)");
+        assert!(
+            !texts_may_differ(Some(&at(Step::Preparing, 0)), &at(Step::Preparing, 400)),
+            "(bar moved): expected the texts left alone"
+        );
+        assert!(
+            texts_may_differ(Some(&at(Step::Preparing, 400)), &at(Step::Installing, 0)),
+            "(step changed): expected the rows to differ"
+        );
+        assert!(
+            texts_may_differ(Some(&at(Step::Preparing, 0)), &Screen::done(None)),
+            "(done): expected the headline and rows to differ"
+        );
+    }
+
     #[test]
     fn the_checklist_ticks_what_is_done_and_marks_what_runs() {
         assert_eq!(
@@ -346,6 +438,7 @@ mod tests {
             ),
             content: texts.content.clone(),
             instruction: texts.instruction.clone(),
+            shown: None,
             outcome: None,
         };
         let config = progress_config(&texts, &mut progress);
