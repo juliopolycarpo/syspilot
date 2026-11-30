@@ -21,15 +21,14 @@ pub use active::{Access, FanAccess, Fans};
 #[cfg(not(feature = "fan-control"))]
 pub use inert::{Access, Fans};
 
-/// What the sensors read at one moment, by key.
+/// What the sensors read at one moment.
 #[cfg_attr(
     not(feature = "fan-control"),
     expect(dead_code, reason = "only a build with fan control reads a sample")
 )]
 pub struct Sample<'a> {
-    /// The sensor keys.
-    pub keys: &'a [String],
-    /// One value per key; `None` is a reading that failed.
+    /// One value per sensor, in the order of the keys [`Fans::new`] was
+    /// given; `None` is a reading that failed.
     pub values: &'a [Option<f64>],
     /// When the sample was taken.
     pub at: Instant,
@@ -47,7 +46,7 @@ mod inert {
 
     impl Fans {
         /// A build without the feature has no access to give.
-        pub fn new(access: Option<Access>) -> Self {
+        pub fn new(access: Option<Access>, _keys: Vec<String>) -> Self {
             // The type has no value, so there is nothing to keep.
             if let Some(never) = access {
                 match never {}
@@ -84,6 +83,7 @@ mod inert {
 
 #[cfg(feature = "fan-control")]
 mod active {
+    use std::collections::BTreeMap;
     use std::path::Path;
 
     use syspilot_hw::fan::curve::Readings;
@@ -114,20 +114,61 @@ mod active {
     /// The worker's fan control: at most one session, and what it last said.
     pub struct Fans {
         access: Option<Access>,
+        /// The hub's sensor keys. They are fixed for the worker's life, so
+        /// a plan looks its sources up here once.
+        keys: Vec<String>,
         session: Option<FanSession>,
+        /// What the session's curves read, refreshed in place at each step.
+        sources: Sources,
         reported: Vec<FanRuntime>,
         changed: bool,
         suspended: bool,
         last_step: Option<Instant>,
     }
 
+    /// The sensors a session's curves read: the map its controller wants and
+    /// where each value sits in a sample.
+    #[derive(Default)]
+    struct Sources {
+        readings: Readings,
+        /// The sample index of each entry of `readings`, in the map's order.
+        indexes: Vec<usize>,
+    }
+
+    impl Sources {
+        /// Looks `wanted` up in `keys`. A sensor the hub lacks stays out of
+        /// the map, which the controller counts as a failed source (a
+        /// different fault from a reading that is `None`).
+        fn resolve(wanted: &[String], keys: &[String]) -> Self {
+            let found: BTreeMap<&String, usize> = wanted
+                .iter()
+                .filter_map(|key| Some((key, keys.iter().position(|known| known == key)?)))
+                .collect();
+            Self {
+                readings: found.keys().map(|key| ((*key).clone(), None)).collect(),
+                indexes: found.values().copied().collect(),
+            }
+        }
+
+        /// Overwrites each reading with its value in `values`; a sample that
+        /// is too short reads as `None`. Allocates nothing.
+        fn refresh(&mut self, values: &[Option<f64>]) {
+            for (reading, index) in self.readings.values_mut().zip(&self.indexes) {
+                *reading = values.get(*index).copied().flatten();
+            }
+        }
+    }
+
     impl Fans {
         /// Fan control with `access`, or none for a board that may not be
-        /// controlled: a plan then opens nothing.
-        pub fn new(access: Option<Access>) -> Self {
+        /// controlled: a plan then opens nothing. `keys` are the hub's
+        /// sensor keys; every [`Sample`] has one value per key, in order.
+        pub fn new(access: Option<Access>, keys: Vec<String>) -> Self {
             Self {
                 access,
+                keys,
                 session: None,
+                sources: Sources::default(),
                 reported: Vec::new(),
                 changed: false,
                 suspended: false,
@@ -174,6 +215,7 @@ mod active {
                     if session.has_work() {
                         // A panic in this process must hand the fans back too.
                         session.install_panic_hook();
+                        self.sources = Sources::resolve(session.sensor_keys(), &self.keys);
                         self.session = Some(session);
                     }
                     self.report(runtime);
@@ -206,17 +248,9 @@ mod active {
                 sample.at.saturating_duration_since(previous).as_secs_f64()
             });
             self.last_step = Some(sample.at);
-            // Only the sensors the curves read. A key the sample lacks stays
-            // out of the map, which the controller counts as a failed source.
-            let readings: Readings = session
-                .sensor_keys()
-                .iter()
-                .filter_map(|wanted| {
-                    let index = sample.keys.iter().position(|key| key == wanted)?;
-                    Some((wanted.clone(), sample.values.get(index).copied().flatten()))
-                })
-                .collect();
-            let runtime = session.tick(&readings, elapsed);
+            // Only the sensors the curves read, found when the plan arrived.
+            self.sources.refresh(sample.values);
+            let runtime = session.tick(&self.sources.readings, elapsed);
             // A session kept only to retry a restore ends when it succeeds.
             if !session.has_work() {
                 self.session = None;
@@ -268,7 +302,7 @@ mod active {
 
         fn fans_on_replay() -> (Fans, ReplayHandles) {
             let (access, handles) = replay_access();
-            (Fans::new(Some(access)), handles)
+            (Fans::new(Some(access), vec![CPU.to_owned()]), handles)
         }
 
         fn plan(curves: Vec<FanCurve>) -> FanPlan {
@@ -276,11 +310,63 @@ mod active {
         }
 
         fn step(fans: &mut Fans, temperature: Option<f64>, count: usize) {
-            let keys = [CPU.to_owned()];
             for _ in 0..count {
                 let values = [temperature];
-                fans.tick(&Sample { keys: &keys, values: &values, at: Instant::now() });
+                fans.tick(&Sample { values: &values, at: Instant::now() });
             }
+        }
+
+        fn strings(keys: &[&str]) -> Vec<String> {
+            keys.iter().map(|key| (*key).to_owned()).collect()
+        }
+
+        #[test]
+        fn sources_resolve_to_the_samples_positions_in_key_order_and_skip_unknown_keys() {
+            let hub = strings(&["cpu.temp", "gpu.temp", "board.temp"]);
+            // Out of order, repeated, and one key the hub has never heard of.
+            let wanted = strings(&["board.temp", "cpu.temp", "board.temp", "nvme.temp"]);
+            let mut sources = Sources::resolve(&wanted, &hub);
+            assert_eq!(
+                sources.readings.keys().collect::<Vec<_>>(),
+                ["board.temp", "cpu.temp"],
+                "(resolved keys): expected the known sources once each, sorted"
+            );
+            assert_eq!(sources.indexes, [2, 0], "(sample positions): expected board, then cpu");
+            sources.refresh(&[Some(40.0), Some(70.0), Some(35.0)]);
+            let expected: Readings =
+                [("board.temp".to_owned(), Some(35.0)), ("cpu.temp".to_owned(), Some(40.0))].into();
+            assert_eq!(sources.readings, expected);
+        }
+
+        #[test]
+        fn a_failed_reading_stays_a_present_none_and_a_short_sample_reads_as_none() {
+            let hub = strings(&["cpu.temp", "gpu.temp"]);
+            let mut sources = Sources::resolve(&strings(&["cpu.temp", "gpu.temp"]), &hub);
+            sources.refresh(&[None, Some(55.0)]);
+            assert_eq!(sources.readings["cpu.temp"], None);
+            assert_eq!(sources.readings["gpu.temp"], Some(55.0));
+            sources.refresh(&[Some(41.0)]);
+            assert_eq!(sources.readings["cpu.temp"], Some(41.0));
+            assert_eq!(
+                sources.readings["gpu.temp"], None,
+                "(short sample): expected the missing value to read None | received a stale 55"
+            );
+            assert_eq!(sources.readings.len(), 2, "a failed reading is still in the map");
+        }
+
+        #[test]
+        fn a_step_reuses_the_key_strings_instead_of_cloning_them() {
+            let hub = strings(&["cpu.temp"]);
+            let mut sources = Sources::resolve(&hub, &hub);
+            let before: Vec<*const u8> = sources.readings.keys().map(|key| key.as_ptr()).collect();
+            for temperature in [40.0, 41.0, 42.0] {
+                sources.refresh(&[Some(temperature)]);
+            }
+            let after: Vec<*const u8> = sources.readings.keys().map(|key| key.as_ptr()).collect();
+            assert_eq!(
+                before, after,
+                "(key strings): expected the same allocations after 3 steps | received new ones"
+            );
         }
 
         #[test]
@@ -316,19 +402,31 @@ mod active {
         }
 
         #[test]
-        fn a_sensor_missing_from_the_sample_sends_the_fan_to_full_speed() {
+        fn a_sample_that_stops_covering_the_source_sends_the_fan_to_full_speed() {
             let (mut fans, handles) = fans_on_replay();
             fans.set_plan(plan(vec![curve(true)]));
             step(&mut fans, Some(45.0), 3);
             fans.take_changes();
-            // The sample has other sensors but not the curve's source.
-            let keys = ["gpu0.temp".to_owned()];
-            let values = [Some(40.0)];
-            fans.tick(&Sample { keys: &keys, values: &values, at: Instant::now() });
+            // The sample is empty: the curve's source has no value in it.
+            fans.tick(&Sample { values: &[], at: Instant::now() });
             let runtime = fans.take_changes().unwrap();
             assert_eq!(runtime[0].phase, FanPhase::FailSafe);
             assert_eq!(runtime[0].target_duty_pct, Some(100));
             assert_eq!(handles.fan_writes().last(), Some(&(0x109, 0xFF)));
+        }
+
+        #[test]
+        fn a_source_the_hub_lacks_never_takes_the_fan() {
+            let (access, handles) = replay_access();
+            let mut fans = Fans::new(Some(access), vec!["gpu0.temp".to_owned()]);
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 5);
+            let writes = handles.fan_writes();
+            assert!(
+                !writes.contains(&(0x109, 102)),
+                "(missing source): expected no manual duty from a source the hub lacks | \
+                 received: {writes:?}"
+            );
         }
 
         #[test]
@@ -403,7 +501,7 @@ mod active {
         fn crashed_fans() -> (Fans, ReplayHandles) {
             let (access, handles) = crashed_replay_access();
             assert_eq!(handles.stored_channels(), ["pwm1"], "setup: the crash left a record");
-            (Fans::new(Some(access)), handles)
+            (Fans::new(Some(access), vec![CPU.to_owned()]), handles)
         }
 
         fn pwm1_in(phase: FanPhase) -> Vec<FanRuntime> {
@@ -461,7 +559,7 @@ mod active {
         fn a_session_that_cannot_open_is_reported_per_channel_and_writes_nothing() {
             let (access, handles) =
                 refusing_access("(fan session): expected the fan bus to open | received: busy");
-            let mut fans = Fans::new(Some(access));
+            let mut fans = Fans::new(Some(access), vec![CPU.to_owned()]);
             fans.set_plan(plan(vec![curve(true)]));
             let runtime = fans.take_changes().unwrap();
             assert_eq!(runtime[0].phase, FanPhase::Bios);
@@ -472,7 +570,7 @@ mod active {
 
         #[test]
         fn a_board_without_access_opens_nothing_for_any_plan() {
-            let mut fans = Fans::new(None);
+            let mut fans = Fans::new(None, vec![CPU.to_owned()]);
             fans.set_plan(plan(vec![curve(true)]));
             assert!(!fans.needs_steps());
             assert!(fans.take_changes().is_none());
