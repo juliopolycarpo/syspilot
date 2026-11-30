@@ -713,6 +713,13 @@ impl<A: AdlApi> TuningBackend for Radeon<A> {
             .collect())
     }
 
+    /// The cards the driver lists, without reading what each one allows: a
+    /// job that only needs to know a card is there saves the seven calls a
+    /// card costs.
+    fn device_keys(&mut self) -> Result<Vec<String>, String> {
+        Ok(self.cards()?.into_iter().map(|(key, _)| key).collect())
+    }
+
     fn apply(&mut self, key: &str, values: &BTreeMap<String, i32>) -> Result<(), String> {
         let adapter = self.card(key)?.index;
         let state = CardState::read(&mut self.adl, adapter).map_err(|error| error.to_string())?;
@@ -829,10 +836,14 @@ pub struct FakeAdl {
     /// Every write, by function name with the mode it was written in, in
     /// order.
     pub writes: Vec<(&'static str, i32)>,
+    /// Every call that reached a card or the adapter list (not the Overdrive
+    /// version probe), by function name, in order.
+    pub calls: Vec<&'static str>,
 }
 
 impl FakeAdl {
-    fn check(&self, function: &'static str) -> Result<(), AdlError> {
+    fn check(&mut self, function: &'static str) -> Result<(), AdlError> {
+        self.calls.push(function);
         match self.failing.get(function) {
             Some(&code) => Err(AdlError::Call { function, code }),
             None => Ok(()),
@@ -998,6 +1009,7 @@ impl FakeAdl {
             power: OdnPower { mode: 0, tdp_limit: 0, max_operating_temperature: 93 },
             failing: BTreeMap::new(),
             writes: Vec::new(),
+            calls: Vec::new(),
         }
     }
 }
@@ -1036,6 +1048,21 @@ mod tests {
         assert_eq!(card.name, "Radeon RX550/550 Series");
         assert_eq!(card.interface, INTERFACE);
         assert_eq!(card.problem, None);
+    }
+
+    #[test]
+    fn the_keys_come_from_the_adapter_list_without_reading_any_card() {
+        let mut radeon = Radeon::new(FakeAdl::rx550());
+        assert_eq!(radeon.device_keys(), Ok(vec![CARD.to_owned()]));
+        assert_eq!(
+            radeon.adl.calls,
+            ["ADL2_Adapter_AdapterInfo_Get"],
+            "(calls): expected the adapter list only"
+        );
+        // The default reads every card, which is what the override saves.
+        radeon.adl.calls.clear();
+        assert_eq!(only_card(&mut radeon).key, CARD);
+        assert_eq!(radeon.adl.calls.len(), 1 + 7, "(calls of a full listing)");
     }
 
     #[test]
