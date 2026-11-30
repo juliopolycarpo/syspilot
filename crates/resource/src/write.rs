@@ -54,8 +54,10 @@ pub fn embed(description: &str, binary: &str, extra_script: Option<&str>) {
 }
 
 /// The resource script for one executable: the template with its
-/// placeholders filled in. `version` is the package version, `0.4.0` or
-/// `0.4.0-rc.1`; the numeric form has the three numbers and a zero.
+/// placeholders filled in. `version` is the package version, three numbers
+/// such as `0.4.0`: the installer's ProductVersion must be numeric and SysPilot
+/// has no pre-releases, so a `-rc.1` or `+build` suffix is refused. The
+/// numeric form for FILEVERSION has the three numbers and a zero.
 pub fn script(description: &str, binary: &str, version: &str) -> Result<String, String> {
     for (what, value) in [("description", description), ("binary", binary), ("version", version)] {
         // Both would end or escape the string they are written into.
@@ -73,15 +75,26 @@ pub fn script(description: &str, binary: &str, version: &str) -> Result<String, 
         .replace("@BINARY@", binary))
 }
 
-/// `major,minor,patch,0`, as FILEVERSION wants it, from a version that may
-/// carry a pre-release or build suffix.
+/// `major,minor,patch,0`, as FILEVERSION wants it. Anything but three plain
+/// numbers is an error: a suffix would reach `wix build`, whose ProductVersion
+/// takes numbers only (`scripts/package.ps1`).
 fn version_numbers(version: &str) -> Result<String, String> {
-    let core = version.split(['-', '+']).next().unwrap_or(version);
-    let parts: Vec<u16> = core.split('.').map_while(|part| part.parse().ok()).collect();
-    match parts.as_slice() {
-        [major, minor, patch] => Ok(format!("{major},{minor},{patch},0")),
+    let parts: Option<Vec<u16>> =
+        version
+            .split('.')
+            // `parse` alone would accept a leading `+`.
+            .map(|part| {
+                if part.bytes().all(|byte| byte.is_ascii_digit()) {
+                    part.parse().ok()
+                } else {
+                    None
+                }
+            })
+            .collect();
+    match parts.as_deref() {
+        Some([major, minor, patch]) => Ok(format!("{major},{minor},{patch},0")),
         _ => Err(format!(
-            "(package version): expected major.minor.patch, each at most 65535 | received: {version}"
+            "(package version): expected major.minor.patch, each at most 65535, with no pre-release or build suffix | received: {version}"
         )),
     }
 }
@@ -121,16 +134,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_release_suffix_stays_in_the_text_and_out_of_the_numbers() {
-        let text = script("SysPilot", "syspilot", "0.5.0-rc.1+build.7").expect("valid arguments");
-        assert!(
-            text.contains("FILEVERSION 0,5,0,0"),
-            "(file version): expected 0,5,0,0 | received: {text}"
-        );
-        assert!(
-            text.contains(r#"VALUE "ProductVersion", "0.5.0-rc.1+build.7""#),
-            "(product version): expected the whole version text | received: {text}"
-        );
+    fn a_pre_release_or_build_suffix_is_refused() {
+        for version in ["0.5.0-rc.1", "0.5.0+build.7", "0.5.0-rc.1+build.7", "1.+2.3"] {
+            let received = script("SysPilot", "syspilot", version);
+            assert!(
+                received.as_ref().is_err_and(|message| message.starts_with("(package version)")
+                    && message.contains("no pre-release or build suffix")
+                    && message.ends_with(version)),
+                "(package version {version}): expected refused, naming the suffix rule and the value | received: {received:?}"
+            );
+        }
     }
 
     #[test]
