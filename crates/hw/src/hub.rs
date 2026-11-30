@@ -116,10 +116,24 @@ impl Hub {
 
     /// Reads the providers that are due on this tick (one tick per second)
     /// and returns the current value of every sensor, indexed by sensor ID.
+    ///
+    /// The caller is expected to call this once a second; one that calls
+    /// later says by how much with [`Hub::sample_after`].
     pub fn sample(&mut self) -> &[Option<f64>] {
+        self.sample_after(1)
+    }
+
+    /// [`Hub::sample`] for a call that comes `seconds` after the previous one
+    /// (at least 1). A provider is read when one of its due ticks fell in the
+    /// seconds since, so a 2 s provider is still read on every call made 2 s
+    /// apart instead of on every other one.
+    pub fn sample_after(&mut self, seconds: u32) -> &[Option<f64>] {
+        let span = u64::from(seconds.max(1));
         for slot in &mut self.slots {
             let period = u64::from(slot.provider.period_secs().max(1));
-            if !self.tick.is_multiple_of(period) {
+            // The first due tick at or after this one; for a span of one
+            // second it is this tick only when the tick is a multiple.
+            if self.tick.next_multiple_of(period) >= self.tick + span {
                 continue;
             }
             self.scratch.clear();
@@ -129,7 +143,7 @@ impl Hub {
             self.scratch.resize(slot.count, None);
             self.values[slot.first..slot.first + slot.count].copy_from_slice(&self.scratch);
         }
-        self.tick += 1;
+        self.tick += span;
         &self.values
     }
 
@@ -262,6 +276,49 @@ mod tests {
             assert_eq!(hub.sample(), [Some(33.0)], "the last value is repeated between reads");
         }
         assert_eq!(samples_taken.load(Ordering::Relaxed), 2, "ticks 0 and 5");
+    }
+
+    #[test]
+    fn calls_two_seconds_apart_still_read_a_two_second_provider_every_time() {
+        let mut every_second = FakeProvider::temperatures(&[("a.temp", Some(1.0))]);
+        every_second.period_secs = 1;
+        let mut every_two = FakeProvider::temperatures(&[("b.temp", Some(2.0))]);
+        every_two.period_secs = 2;
+        let mut every_five = FakeProvider::temperatures(&[("c.temp", Some(3.0))]);
+        every_five.period_secs = 5;
+        let counts = [&every_second, &every_two, &every_five].map(|p| p.samples_taken.clone());
+        let mut hub =
+            Hub::new(vec![Box::new(every_second), Box::new(every_two), Box::new(every_five)], 1);
+
+        // Ticks 0, 2, 4, ... 10: six calls, each covering two seconds.
+        for _ in 0..6 {
+            hub.sample_after(2);
+        }
+        let taken = counts.map(|count| count.load(Ordering::Relaxed));
+        assert_eq!(
+            taken,
+            [6, 6, 3],
+            "(reads in six calls 2 s apart): expected every call for the 1 s and 2 s providers, \
+             and the 5 s one in the calls covering ticks 0, 5 and 10 | received: {taken:?}"
+        );
+    }
+
+    #[test]
+    fn sample_is_one_tick_and_so_is_a_call_after_less_than_a_second() {
+        let mut slow = FakeProvider::temperatures(&[("dimm.temp", Some(33.0))]);
+        slow.period_secs = 3;
+        let samples_taken = slow.samples_taken.clone();
+        let mut hub = Hub::new(vec![Box::new(slow)], 1);
+        for _ in 0..7 {
+            hub.sample();
+        }
+        assert_eq!(samples_taken.load(Ordering::Relaxed), 3, "ticks 0, 3 and 6");
+        hub.sample_after(0);
+        assert_eq!(
+            samples_taken.load(Ordering::Relaxed),
+            3,
+            "(zero seconds): expected one tick, which is tick 7 and not due"
+        );
     }
 
     #[test]

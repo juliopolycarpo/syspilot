@@ -24,7 +24,16 @@ use crate::fans::{Access, Fans, Sample};
 /// How long the worker waits for a sample request while a curve holds a fan
 /// before it reads the sensors and steps by itself. The service asks once a
 /// second, so this only fires when the service stalls.
-pub const STEP_INTERVAL: Duration = Duration::from_secs(2);
+///
+/// It stays above the service's one second so that a healthy service never
+/// loses the race to the timer. A self-step then comes this many seconds after
+/// the last one, which is what the hub is told so that its providers keep
+/// their periods.
+pub const STEP_INTERVAL: Duration = Duration::from_secs(STEP_SECS as u64);
+
+/// [`STEP_INTERVAL`] in whole seconds: the hub ticks this many on a self-step.
+/// A test that shortens the wait for a step does not change what one stands for.
+const STEP_SECS: u32 = 2;
 
 /// The machine as the worker sees it: the inventory plus open providers.
 pub struct Machine {
@@ -150,7 +159,9 @@ fn serve(
                 Ok(request) => request,
                 Err(RecvTimeoutError::Timeout) => {
                     // The fans read the hub's own values: no copy is needed.
-                    let values = hub.sample();
+                    // The hub counts a second per call, so this one says it
+                    // comes a whole step after the last.
+                    let values = hub.sample_after(STEP_SECS);
                     fans.tick(&Sample { values, at: Instant::now() });
                     send_changes(fans, frames)?;
                     continue;
@@ -375,6 +386,7 @@ mod tests {
             BIOS_MODE, CPU, ReplayHandles, crashed_replay_access, curve, replay_access,
         };
         use std::collections::VecDeque;
+        use std::sync::atomic::Ordering;
         use std::sync::{Arc, Mutex, PoisonError};
         use syspilot_proto::message::{FanPhase, FanRuntime};
 
@@ -584,6 +596,76 @@ mod tests {
             worker.join().unwrap().unwrap();
             let writes = handles.fan_writes();
             assert_eq!(writes.last(), Some(&(0x102, BIOS_MODE)), "{writes:?}");
+        }
+
+        /// A provider that tells the test each time it was read: the hub's
+        /// calls, counted without polling.
+        struct ReadNotifyingProvider {
+            inner: FakeProvider,
+            read: Sender<()>,
+        }
+
+        impl Provider for ReadNotifyingProvider {
+            fn sensors(&self) -> Vec<syspilot_hw::SensorSpec> {
+                self.inner.sensors()
+            }
+
+            fn sample(&mut self, out: &mut Vec<Option<f64>>) {
+                self.inner.sample(out);
+                // The test may have stopped listening.
+                let _ = self.read.send(());
+            }
+
+            fn period_secs(&self) -> u32 {
+                self.inner.period_secs()
+            }
+        }
+
+        #[test]
+        fn a_stalled_service_does_not_halve_how_often_the_two_second_providers_are_read() {
+            let (mut machine, _handles) = replay_machine(45.0);
+            let (read, reads) = mpsc::channel();
+            let every_second = FakeProvider::temperatures(&[(CPU, Some(45.0))]);
+            let every_second_taken = every_second.samples_taken.clone();
+            let mut every_two = FakeProvider::temperatures(&[("board.temp2", Some(30.0))]);
+            every_two.period_secs = 2;
+            let every_two_taken = every_two.samples_taken.clone();
+            machine.providers = vec![
+                Box::new(ReadNotifyingProvider { inner: every_second, read }),
+                Box::new(every_two),
+            ];
+            let (feed, chunks) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                run_every(
+                    move || machine,
+                    FedReader { chunks, pending: VecDeque::new() },
+                    SharedFrames::new().0,
+                    Duration::from_millis(5),
+                )
+            });
+            // A plan and then silence: every read of the hub is a self-step.
+            feed.send(plan_bytes(true)).unwrap();
+            for step in 1..=6 {
+                if let Err(error) = reads.recv_timeout(PATIENCE) {
+                    panic!(
+                        "(self step {step}): expected the hub to be read without a sample \
+                         request | received: {error} after {PATIENCE:?}"
+                    );
+                }
+            }
+            drop(feed);
+            worker.join().unwrap().unwrap();
+
+            // Both providers are read inside one `sample_after`, so the counts
+            // are settled once the worker has ended.
+            let steps = every_second_taken.load(Ordering::Relaxed);
+            let taken = every_two_taken.load(Ordering::Relaxed);
+            assert!(steps >= 6, "(self steps): expected at least 6 | received: {steps}");
+            assert_eq!(
+                taken, steps,
+                "(reads of a 2 s provider over {steps} self steps of 2 s): expected one per step \
+                 | received: {taken}"
+            );
         }
     }
 
