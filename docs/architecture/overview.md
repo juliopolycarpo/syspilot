@@ -26,7 +26,7 @@ exists today, and the seams the app plugs into.
 
 | Crate    | Depends on         | Role                                                              |
 | -------- | ------------------ | ----------------------------------------------------------------- |
-| `proto`  | —                  | Data contract and the client. No behaviour beyond validation.     |
+| `proto`  | —                  | Data contract, the pipe client, and the Win32 helpers both sides share (`proto::win`: handles, security descriptors, the data directory's path, HKLM reads). |
 | `engine` | `proto`            | The enforcement state machine and its Win32 backends.             |
 | `pawnio` | —                  | The PawnIO device interface.                                      |
 | `hw`     | `proto`, `pawnio`  | Sensor providers and the hub that samples them; the tuning backends. |
@@ -64,8 +64,10 @@ else only puts events on a queue:
   and power status changes (plugged in, unplugged).
 
 The loop waits on the queue's event handle with a timeout equal to the nearest
-thing that is due: a contested retry, a paused watch, a clock sync tried
-again after it failed, or the next sensor sample. When none of those exist the timeout is infinite and the process does
+thing that is due: a contested retry, a paused watch, an `interval` trigger,
+a tuning look, the limit of a sensor worker's probe, a clock sync tried again
+after it failed, the next sensor sample, or the daily update check. With
+updates off and none of those, the timeout is infinite and the process does
 not wake up at all.
 
 ### Core and host
@@ -106,7 +108,8 @@ The catalog is not on disk. It is compiled into the service.
 
 Sensor providers implement one trait (`hw::Provider`) and are grouped by a
 `Hub`. They do not run in the service. While a client subscribed to sensor
-values or the logger needs them, the service runs the *sensor worker*
+values, the logger needs them or a fan curve is turned on, the service runs
+the *sensor worker*
 (`syspilot-sensors.exe`, crate `sensors`), which probes the machine, reports
 what it found and then answers one sample request per second over its
 standard streams (`proto::worker`). The service publishes the values to a

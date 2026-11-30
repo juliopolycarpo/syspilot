@@ -126,8 +126,9 @@ shows. That keeps events tiny and makes a missed event harmless.
 
 A subscriber that does not read is dropped when 64 events are waiting for it.
 
-Subscribing with `sensors: true` is what makes the service sample. When the
-last such subscriber disconnects, sampling stops.
+The service samples while a subscriber asked for `sensors: true`, the sensor
+log is on, or a fan curve is turned on. When none of those remain, sampling
+stops and the worker is released.
 
 ### Fans in the status
 

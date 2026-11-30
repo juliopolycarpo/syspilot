@@ -16,7 +16,10 @@ toolchain version is pinned in `rust-toolchain.toml` and installs itself.
 
 All must pass before a change is merged. CI runs the same commands, then
 lints, documents and tests hw, svc and sensors again with `--features
-syspilot-svc/fan-control,syspilot-sensors/fan-control`.
+syspilot-svc/fan-control,syspilot-sensors/fan-control`. It also runs the
+script tests in PowerShell 7 and Windows PowerShell 5.1, checks the service's
+size on a release build, and installs, updates and removes the package, with
+ten minutes for that test.
 
 The tests run with [cargo-nextest](https://nexte.st), at the version
 `.config/nextest.toml` requires (`cargo install cargo-nextest --locked`, or
@@ -146,5 +149,5 @@ To revert a PR, title the revert `revert: …` rather than keeping GitHub's
 ## Licence
 
 Contributions are accepted under the licence of the crate they touch: GPL-3.0-
-or-later for `svc`, `ui` and `hw`; MIT or Apache-2.0 for `proto`, `engine`,
-`pawnio` and `xtask`.
+or-later for the executables and `hw`; MIT or Apache-2.0 for `proto`,
+`engine`, `pawnio` and `xtask`.
