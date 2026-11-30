@@ -504,7 +504,12 @@ impl Provider for GpuProvider {
         let counter_has_data = self.refresh_usage();
         for adapter in &mut self.adapters {
             let declared = adapter.declared;
-            let perf = if declared.needs_perf() { adapter.perf.read() } else { None };
+            // An all-zero answer to a successful query is the driver having
+            // nothing, not a stopped fan: with a temperature declared, a
+            // reading without one is dropped whole, or the fan would dip to
+            // 0 RPM while it spins.
+            let perf = if declared.needs_perf() { adapter.perf.read() } else { None }
+                .filter(|reading| !declared.temperature || reading.temperature().is_some());
             if declared.temperature {
                 out.push(perf.and_then(|reading| reading.temperature()));
             }
@@ -1011,6 +1016,47 @@ mod tests {
             usage: Some(usage),
         };
         assert_eq!(sample(&mut gpu), [None, None, None, Some(64.0)]);
+    }
+
+    /// Regression: the temperature of an all-zero reading became `None`, but
+    /// the fan read `Some(0.0)`, so a spinning fan showed a dip to 0 RPM.
+    #[test]
+    fn an_empty_reading_after_a_declared_fan_is_no_reading_for_the_fan_either() {
+        let declared = Declared { temperature: true, fan: true, ..Declared::default() };
+        let mut scripted_adapter = adapter("A", LUID_A, declared, None);
+        scripted_adapter.perf =
+            Box::new(scripted_perf(&[Some(WARM_READING), Some(EMPTY_READING), Some(WARM_READING)]));
+        let mut gpu = GpuProvider { adapters: vec![scripted_adapter], usage: None };
+        assert_eq!(sample(&mut gpu), [Some(41.2), Some(900.0)], "(first sample)");
+        assert_eq!(
+            sample(&mut gpu),
+            [None, None],
+            "(sample after an all-zero reading): expected temperature and fan both empty"
+        );
+        assert_eq!(sample(&mut gpu), [Some(41.2), Some(900.0)], "(sample after it)");
+    }
+
+    #[test]
+    fn a_stopped_fan_with_a_valid_temperature_still_reads_zero_rpm() {
+        let stopped = PerfReading { deci_celsius: 420, fan_rpm: 0 };
+        let declared = Declared { temperature: true, fan: true, ..Declared::default() };
+        let mut gpu = GpuProvider {
+            adapters: vec![adapter("A", LUID_A, declared, Some(stopped))],
+            usage: None,
+        };
+        assert_eq!(sample(&mut gpu), [Some(42.0), Some(0.0)]);
+    }
+
+    #[test]
+    fn a_fan_only_adapter_keeps_reading_its_fan() {
+        // No temperature declared: nothing to judge the reading by.
+        let declared = Declared { fan: true, ..Declared::default() };
+        let fan_only = PerfReading { deci_celsius: 0, fan_rpm: 700 };
+        let mut gpu = GpuProvider {
+            adapters: vec![adapter("A", LUID_A, declared, Some(fan_only))],
+            usage: None,
+        };
+        assert_eq!(sample(&mut gpu), [Some(700.0)]);
     }
 
     #[test]
