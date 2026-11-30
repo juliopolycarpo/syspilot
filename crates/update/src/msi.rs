@@ -202,6 +202,15 @@ mod tests {
         }
     }
 
+    /// A file under the temp directory, removed on drop.
+    struct ScratchFile(PathBuf);
+
+    impl Drop for ScratchFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     /// The flags of `handle`.
     fn flags_of(handle: RawHandle) -> u32 {
         let mut flags = 0;
@@ -318,12 +327,33 @@ mod tests {
     }
 
     #[test]
+    fn a_scratch_file_is_removed_when_the_test_that_made_it_panics() {
+        let path =
+            std::env::temp_dir().join(format!("SysPilot-Test.update-guard-{}", std::process::id()));
+        let outcome = std::panic::catch_unwind(|| {
+            let scratch = ScratchFile(path.clone());
+            std::fs::write(&scratch.0, b"x").unwrap();
+            panic!("an expectation that turned out wrong");
+        });
+        assert!(outcome.is_err(), "(test setup): expected the closure to panic");
+        assert!(
+            !path.exists(),
+            "(scratch file): expected it removed | received: {}",
+            path.display()
+        );
+    }
+
+    #[test]
     fn a_file_that_is_not_a_package_is_reported_with_its_path() {
-        let file = std::env::temp_dir()
-            .join(format!("SysPilot-Test.update-not-a-package-{}.msi", std::process::id()));
-        std::fs::write(&file, b"not a package").unwrap();
-        let problem = WindowsInstaller.product_version(&file).unwrap_err();
-        std::fs::remove_file(&file).unwrap();
+        let scratch = ScratchFile(
+            std::env::temp_dir()
+                .join(format!("SysPilot-Test.update-not-a-package-{}.msi", std::process::id())),
+        );
+        let file = &scratch.0;
+        std::fs::write(file, b"not a package").unwrap();
+        // A wrong expectation panics here or below; the guard still removes
+        // the file.
+        let problem = WindowsInstaller.product_version(file).unwrap_err();
         assert_eq!(
             problem,
             format!(
