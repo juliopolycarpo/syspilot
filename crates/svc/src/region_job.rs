@@ -197,10 +197,12 @@ fn user_job_result(code: i32) -> Result<(), String> {
     }
 }
 
-/// What a launch that failed means for the user.
-fn launch_problem(error: &OsError, timeout: Duration) -> String {
+/// What a launch that failed means for the user. `not_found` says what a
+/// [`OsErrorKind::NotFound`] means for this launch: a user with no session
+/// for a user's job, a missing program for a sync.
+fn launch_problem(error: &OsError, timeout: Duration, not_found: &str) -> String {
     match error.kind {
-        OsErrorKind::NotFound => "The user isn't signed in.".to_owned(),
+        OsErrorKind::NotFound => not_found.to_owned(),
         OsErrorKind::Timeout => {
             format!("It was still running after {} seconds and was stopped.", timeout.as_secs())
         }
@@ -231,7 +233,9 @@ pub fn run_job(
             let command = powershell_command(&user_script(settings));
             match launcher.run_as_user(sid, &command, USER_JOB_TIMEOUT) {
                 Ok(code) => user_job_result(code),
-                Err(error) => Err(launch_problem(&error, USER_JOB_TIMEOUT)),
+                Err(error) => {
+                    Err(launch_problem(&error, USER_JOB_TIMEOUT, "The user isn't signed in."))
+                }
             }
         }
         RegionJob::SyncClock => {
@@ -241,7 +245,9 @@ pub fn run_job(
                 // log is only read to explain a clock left as it was.
                 Ok(0) if system.correction_refused() == Ok(true) => Err(CLOCK_TOO_FAR.to_owned()),
                 Ok(code) => sync_result(code),
-                Err(error) => Err(launch_problem(&error, SYNC_TIMEOUT)),
+                Err(error) => {
+                    Err(launch_problem(&error, SYNC_TIMEOUT, "Windows can't find w32tm."))
+                }
             }
         }
     }
@@ -438,6 +444,19 @@ mod tests {
         let launched = launcher.launched();
         assert_eq!(launched[0].command.args, ["/resync"]);
         assert_eq!((launched[0].run_as, launched[0].user.as_deref()), (RunAs::System, None));
+    }
+
+    #[test]
+    fn a_sync_whose_program_is_missing_does_not_blame_the_user() {
+        let launcher = FakeLauncher::default();
+        let system = FakeTimeAndLanguage::default();
+        let missing = OsError::new(OsErrorKind::NotFound, "run w32tm: file not found", 2);
+        launcher.script(W32TM, Err(missing));
+        assert_eq!(
+            run_job(&RegionJob::SyncClock, &launcher, &system),
+            Err("Windows can't find w32tm.".into()),
+            "(w32tm not found): expected the program named, not a user"
+        );
     }
 
     #[test]
