@@ -840,6 +840,35 @@ mod tests {
         parse_words(line).unwrap().command
     }
 
+    /// What every usage error ends with.
+    const HELP_HINT: &str = "\nRun `syspilot-svc --help` for the commands.";
+
+    /// The lines of `text` from the unindented one that starts with `title`
+    /// up to the next unindented line, as the status view groups them.
+    fn section<'a>(text: &'a str, title: &str) -> Option<&'a str> {
+        let mut offset = 0;
+        let mut start = None;
+        for line in text.split_inclusive('\n') {
+            let indented = line.starts_with(' ');
+            match start {
+                None if !indented && line.starts_with(title) => start = Some(offset),
+                Some(from) if !indented => return Some(&text[from..offset]),
+                _ => {}
+            }
+            offset += line.len();
+        }
+        start.map(|from| &text[from..])
+    }
+
+    #[test]
+    fn a_section_runs_to_the_next_unindented_line() {
+        let text = "Head\n  a\nPower plans\n  b\n  c\nTail\n  d\n";
+        assert_eq!(section(text, "Power"), Some("Power plans\n  b\n  c\n"), "(middle section)");
+        assert_eq!(section(text, "Tail"), Some("Tail\n  d\n"), "(last section)");
+        assert_eq!(section(text, "a"), None, "(an indented line is not a title)");
+        assert_eq!(section(text, "Missing"), None, "(no such title)");
+    }
+
     #[test]
     fn commands_parse_with_their_defaults() {
         assert_eq!(command(""), Command::Help);
@@ -891,8 +920,12 @@ mod tests {
         assert_eq!(invocation.unwrap().instance.name(), "SysPilot-Test.msi");
         for line in ["install", "status", "run"] {
             let problem = parse_words(&format!("{line} --wait-for-processes")).unwrap_err();
-            let expected = format!(r#"({line}): unexpected argument "--wait-for-processes""#);
-            assert!(problem.starts_with(&expected), "{line}: {problem}");
+            let expected =
+                format!(r#"({line}): unexpected argument "--wait-for-processes"{HELP_HINT}"#);
+            assert_eq!(
+                problem, expected,
+                "({line} --wait-for-processes): expected the flag refused | received: {problem}"
+            );
         }
         assert!(USAGE.contains("[--wait-for-processes]"), "(usage): expected the flag listed");
     }
@@ -925,15 +958,20 @@ mod tests {
         ];
         for (line, expected) in cases {
             let problem = parse_words(line).unwrap_err();
-            assert!(problem.starts_with(expected), "{line}: {problem}");
-            assert!(problem.ends_with("for the commands."), "{line}: {problem}");
+            assert_eq!(
+                problem,
+                format!("{expected}{HELP_HINT}"),
+                "({line}): expected the mistake named, then the hint"
+            );
         }
         let problem = parse_words("status --instance bad/name").unwrap_err();
-        assert!(
-            problem.starts_with("(instance): expected")
-                && problem.contains(r#"received: "bad/name""#)
-                && problem.ends_with("for the commands."),
-            "(--instance bad/name): expected the invalid name named | received: {problem}"
+        assert_eq!(
+            problem,
+            format!(
+                "(instance): expected 1..=48 characters of [A-Za-z0-9._-], the last not a dot \
+                 | received: \"bad/name\"{HELP_HINT}"
+            ),
+            "(--instance bad/name): expected the invalid name named"
         );
     }
 
@@ -1018,18 +1056,30 @@ mod tests {
     fn status_view_names_the_active_plan_and_the_power_switches() {
         let mut view = status();
         let text = render_status(&view);
-        assert!(
-            text.contains("Plan           Balanced (plugged in)"),
+        assert_eq!(
+            section(&text, "Power"),
+            Some(
+                "Power\n\
+                 \x20 Plan           Balanced (plugged in)\n\
+                 \x20 Hibernation    on, fast startup off\n"
+            ),
             "(power section): expected the plan by name | received:\n{text}"
         );
-        assert!(text.contains("Hibernation    on, fast startup off"), "{text}");
         view.power.on_battery = true;
         view.power.held_back = true;
         view.power.problem = Some("The plan was not switched on".into());
         let text = render_status(&view);
-        assert!(text.contains("(on battery)"), "{text}");
-        assert!(text.contains("  ! Something else keeps changing the power settings"), "{text}");
-        assert!(text.contains("  ! The plan was not switched on"), "{text}");
+        assert_eq!(
+            section(&text, "Power"),
+            Some(
+                "Power\n\
+                 \x20 Plan           Balanced (on battery)\n\
+                 \x20 Hibernation    on, fast startup off\n\
+                 \x20 ! Something else keeps changing the power settings, so they are no longer put back. Apply them again on the Power page, or wake or restart the PC.\n\
+                 \x20 ! The plan was not switched on\n"
+            ),
+            "(power section, on battery and held back): expected both problems | received:\n{text}"
+        );
     }
 
     #[test]
@@ -1037,8 +1087,13 @@ mod tests {
         let mut view = status();
         view.power.active_plan = String::new();
         let text = render_status(&view);
-        assert!(
-            text.contains("  Plan           unknown (plugged in)"),
+        assert_eq!(
+            section(&text, "Power"),
+            Some(
+                "Power\n\
+                 \x20 Plan           unknown (plugged in)\n\
+                 \x20 Hibernation    on, fast startup off\n"
+            ),
             "(active plan unread): expected \"unknown\" for the plan | received:\n{text}"
         );
     }
@@ -1049,14 +1104,17 @@ mod tests {
         view.power.problem =
             Some("Hibernation could not be read: x\nFast startup could not be read: y".into());
         let text = render_status(&view);
-        for line in
-            ["  ! Hibernation could not be read: x\n", "  ! Fast startup could not be read: y\n"]
-        {
-            assert!(
-                text.contains(line),
-                "(two-line power problem): expected {line:?} on a line of its own | received:\n{text}"
-            );
-        }
+        assert_eq!(
+            section(&text, "Power"),
+            Some(
+                "Power\n\
+                 \x20 Plan           Balanced (plugged in)\n\
+                 \x20 Hibernation    on, fast startup off\n\
+                 \x20 ! Hibernation could not be read: x\n\
+                 \x20 ! Fast startup could not be read: y\n"
+            ),
+            "(two-line power problem): expected each line marked on its own | received:\n{text}"
+        );
     }
 
     #[test]
@@ -1065,8 +1123,13 @@ mod tests {
         view.power.hibernation = Some(false);
         view.power.fast_startup = Some(true);
         let text = render_status(&view);
-        assert!(
-            text.contains("Hibernation    off, fast startup off"),
+        assert_eq!(
+            section(&text, "Power"),
+            Some(
+                "Power\n\
+                 \x20 Plan           Balanced (plugged in)\n\
+                 \x20 Hibernation    off, fast startup off\n"
+            ),
             "(hibernation off, fast startup kept on): expected fast startup off | received:\n{text}"
         );
     }
@@ -1086,8 +1149,12 @@ mod tests {
             view.power.hibernation = hibernation;
             view.power.fast_startup = fast_startup;
             let text = render_status(&view);
-            assert!(
-                text.contains(expected),
+            assert_eq!(
+                section(&text, "Power"),
+                Some(
+                    format!("Power\n  Plan           Balanced (plugged in)\n  {expected}\n")
+                        .as_str()
+                ),
                 "(hibernation {hibernation:?}, fast startup {fast_startup:?}): expected {expected:?} | received:\n{text}"
             );
         }
@@ -1202,13 +1269,23 @@ mod tests {
 
     #[test]
     fn status_view_says_nothing_about_fans_a_build_without_control_cannot_describe() {
-        assert!(!render_status(&status()).contains("Fans"));
+        let text = render_status(&status());
+        assert_eq!(
+            section(&text, "Fans"),
+            None,
+            "(status without fan control): expected no Fans section | received:\n{text}"
+        );
     }
 
     #[test]
     fn status_view_lists_each_tuned_device_with_its_changed_values() {
         use syspilot_proto::tuning::{TuningControl, TuningDevice, TuningKind, TuningUnit};
-        assert!(!render_status(&status()).contains("Tuning"), "nothing to tune, nothing said");
+        let untuned = render_status(&status());
+        assert_eq!(
+            section(&untuned, "Tuning"),
+            None,
+            "(nothing to tune): expected no Tuning section | received:\n{untuned}"
+        );
 
         let control = |key: &str, unit, default, current| TuningControl {
             key: key.into(),
@@ -1252,9 +1329,12 @@ mod tests {
              \x20 Radeon RX 550 Series - setting applied\n\
              \x20   power-limit         -20 % (default 0 %)\n\
              \x20   core-p7-voltage     1000 mV (default 1050 mV)\n\
-             \x20 gpu.amd-0000.bus-9 - setting for a device that is not there\n\
-             Power\n";
-        assert!(text.contains(expected), "{text}");
+             \x20 gpu.amd-0000.bus-9 - setting for a device that is not there\n";
+        assert_eq!(
+            section(&text, "Tuning"),
+            Some(expected),
+            "(tuning section): expected only the changed values | received:\n{text}"
+        );
     }
 
     #[test]
@@ -1274,25 +1354,16 @@ mod tests {
             ],
         };
         let text = render_status(&view);
-        assert!(
-            text.contains(
-                "Fans (ACME B550)\n  Control        curves in the profile are followed\n"
+        assert_eq!(
+            section(&text, "Fans"),
+            Some(
+                "Fans (ACME B550)\n\
+                 \x20 Control        curves in the profile are followed\n\
+                 \x20 board.pwm1    CPU fan - following its curve, asking 40 %\n\
+                 \x20 board.pwm2    Rear fan - BIOS control, curve waiting for sensors\n\
+                 \x20 board.pwm3    Case fan - full speed because a sensor failed, asking 100 % (cpu.temp has no reading)\n"
             ),
-            "{text}"
-        );
-        assert!(
-            text.contains("  board.pwm1    CPU fan - following its curve, asking 40 %\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("  board.pwm2    Rear fan - BIOS control, curve waiting for sensors\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains(
-                "Case fan - full speed because a sensor failed, asking 100 % (cpu.temp has no reading)\n"
-            ),
-            "{text}"
+            "(fans section): expected each fan with what it is doing | received:\n{text}"
         );
     }
 
@@ -1311,11 +1382,15 @@ mod tests {
             }],
         };
         let text = render_status(&view);
-        assert!(
-            text.contains("  Control        read-only: the board's entry has not been validated\n"),
-            "{text}"
+        assert_eq!(
+            section(&text, "Fans"),
+            Some(
+                "Fans (ACME A320)\n\
+                 \x20 Control        read-only: the board's entry has not been validated\n\
+                 \x20 board.pwm1    CPU fan - BIOS control\n"
+            ),
+            "(fans section of a read-only board): expected the reason | received:\n{text}"
         );
-        assert!(text.contains("CPU fan - BIOS control\n"), "{text}");
     }
 
     #[test]
@@ -1326,7 +1401,11 @@ mod tests {
             "PawnIO 2.2.0"
         );
         let old = DriverState::TooOld { version: "1.0".into(), required: "2.0".into() };
-        assert!(driver_line(&old, url).contains("2.0 or later is needed"));
+        assert_eq!(
+            driver_line(&old, url),
+            "PawnIO 1.0 is too old; 2.0 or later is needed. Update it from https://pawnio.eu/",
+            "(PawnIO 1.0, 2.0 needed): expected the update pointer"
+        );
         let failed = DriverState::Failed { error: "access denied".into() };
         assert_eq!(driver_line(&failed, url), "PawnIO is installed but not usable: access denied");
     }
@@ -1414,20 +1493,38 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
         let mut status = entry("privacy.ads", true, ActionState::Compliant);
         status.drift_count = 2;
         let text = render_tweak(tweak, Some(&status));
-        assert!(text.starts_with("Turn off the advertising ID\n  Stops apps from"), "{text}");
-        assert!(text.contains("  ID           privacy.ads\n"), "{text}");
-        assert!(text.contains("  Level        simple\n"), "{text}");
-        assert!(text.contains("  State        on\n"), "{text}");
-        assert!(text.contains("  Restored     2 time(s) after something changed it\n"), "{text}");
-        assert!(text.contains("Settings\n  "), "{text}");
-        assert!(text.ends_with("    now: 1\n"), "{text}");
-        assert!(!text.contains("Risk"), "empty fields are left out: {text}");
-        assert!(!text.contains("Takes effect"), "no restart is not worth a line: {text}");
+        assert_eq!(
+            text,
+            "Turn off the advertising ID\n\
+             \x20 Stops apps from using your advertising ID.\n\
+             \x20 ID           privacy.ads\n\
+             \x20 Level        simple\n\
+             \x20 Category     privacy\n\
+             \x20 Source       https://learn.microsoft.com/windows/\n\
+             \x20 State        on\n\
+             \x20 Restored     2 time(s) after something changed it\n\
+             Settings\n\
+             \x20 HKCU\\Software\\Example\\Enabled = dword:0\n\
+             \x20   now: 1\n",
+            "(tweak view with a status): expected the fields, the state and the current value"
+        );
 
         let mut needs_restart = tweak.clone();
         needs_restart.reboot = Reboot::Restart;
         let text = render_tweak(&needs_restart, None);
-        assert!(text.contains("  Takes effect after a restart\n"), "{text}");
+        assert_eq!(
+            text,
+            "Turn off the advertising ID\n\
+             \x20 Stops apps from using your advertising ID.\n\
+             \x20 ID           privacy.ads\n\
+             \x20 Level        simple\n\
+             \x20 Category     privacy\n\
+             \x20 Takes effect after a restart\n\
+             \x20 Source       https://learn.microsoft.com/windows/\n\
+             Settings\n\
+             \x20 HKCU\\Software\\Example\\Enabled = dword:0\n",
+            "(tweak view needing a restart, no status): expected the Takes effect line, no State"
+        );
     }
 
     #[test]
