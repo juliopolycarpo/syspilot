@@ -824,3 +824,43 @@ reported as unreadable and everything is reverted until the service restarts,
 as with any damaged profile; the real file stays where it was until the next
 change replaces it. The set-aside copy of an unreadable file holds the reason,
 not the content, and one of a UTF-16 file holds its lossy text.
+
+## 35. A fan that could not be handed back keeps its session
+
+**Decision.** A release that fails leaves the channel "release pending" with
+its saved record, and a stopped or suspended controller retries it on every
+tick; its drop tries once more. There are two kinds of stop. The worker's last
+stop (`FanController::stop`, `prepare_shutdown`) retries within a budget taken
+from the two seconds the service gives a leaving worker: a round starts only
+if its own worst case (the 50 ms pause plus 100 ms of bus wait per pending
+channel), the try at full duty and the drop's attempt would all end 250 ms
+before those two seconds. A stop for a plan change
+(`FanController::stop_without_waiting`) makes one attempt per channel, tries
+once to hold a channel that didn't come back at full duty, and returns. When
+the old session still has such a channel, the worker keeps it, steps it with
+the ticks it already gets, and opens the new plan once the channel is back.
+
+**Why.** Another monitoring tool can hold the ISA bus mutex for longer than the
+100 ms one bus wait. The restore then failed once, the session was dropped and
+nothing retried: opening the next session needs the same mutex, so no session
+existed, the fan stayed in manual mode at its last curve duty and the status
+said "BIOS". The two stops differ because the plan arrives on the worker's
+serve thread right before a sample request, and the service gives up on the
+worker 750 ms after sending it, which drops the worker and gives it two
+seconds before the kill. Waiting out a window there cost about 800 ms for one
+channel and more for three, so the service dropped the worker and the final
+stop and the drop ran after it, past the kill. The retry adds no timer: the
+worker's own two-second step already runs while a session exists. The hold at
+full duty is the fail-safe of decision 18 for a fan nobody follows any more,
+but it is a write through the same mutex that failed the restore, so it often
+fails too; then the fan stays at its last duty and the record stays until a
+step or the next start's recovery hands it back.
+
+**Cost.** A plan change on a held bus costs up to two bus waits per channel (the
+restore and the try at full duty), about 200 ms for one channel and 600 ms for
+three, before the sample is read; with more channels than that it can still
+pass the service's 750 ms. The last stop can use most of the two seconds, and
+more than the budget when many channels are pending (the first attempt alone
+is a bus wait per channel). A safety write still goes through the shared ISA
+mutex, so a program that holds it can delay it; whether to skip that mutex for
+safety writes is not decided here.

@@ -36,6 +36,7 @@
 //! ```
 
 use std::fmt;
+#[cfg(test)]
 use std::path::Path;
 
 use serde::Deserialize;
@@ -460,8 +461,10 @@ impl BoardCatalog {
     }
 
     /// Reads and merges every `*.toml` file of `directory`, in file-name
-    /// order.
-    pub fn load_directory(directory: &Path) -> Result<Self, CatalogError> {
+    /// order. Only the tests read a directory: the program uses the compiled-in
+    /// [`BoardCatalog::shipped`] (decision 5).
+    #[cfg(test)]
+    fn load_directory(directory: &Path) -> Result<Self, CatalogError> {
         let unreadable = |what: &str, error: std::io::Error| {
             CatalogError::new(
                 format!("a readable {what} {}", directory.display()),

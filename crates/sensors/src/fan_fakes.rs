@@ -3,9 +3,10 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use syspilot_hw::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
-use syspilot_hw::bus::{FakeBusLocks, Fixture, SuperIoSlot};
+use syspilot_hw::bus::{BusKind, FakeBusLocks, Fixture, SuperIoSlot};
 use syspilot_hw::chips::Detected;
 use syspilot_hw::chips::nct67xx::Chip;
 use syspilot_hw::fan::board::BoardCatalog;
@@ -85,6 +86,24 @@ impl ReplayHandles {
         locked(&self.buses).iter().filter(|bus| bus.strong_count() > 0).count()
     }
 
+    /// Another monitoring tool takes the ISA bus mutex (`true`) or lets go
+    /// of it, on every bus a session opened and still holds.
+    pub fn hold_isa_bus_elsewhere(&self, held: bool) {
+        let buses: &[BusKind] = if held { &[BusKind::Isa] } else { &[] };
+        for bus in locked(&self.buses).iter().filter_map(Weak::upgrade) {
+            bus.set_held_by_another_program(buses);
+        }
+    }
+
+    /// From now on, an attempt on a bus another tool holds waits `wait`
+    /// before it fails, as the real mutex does for 100 ms, on every bus a
+    /// session opened and still holds.
+    pub fn make_a_held_bus_take(&self, wait: Duration) {
+        for bus in locked(&self.buses).iter().filter_map(Weak::upgrade) {
+            bus.wait_when_contended(wait);
+        }
+    }
+
     /// The channels the store holds a saved original for.
     pub fn stored_channels(&self) -> Vec<String> {
         locked(&self.records).iter().map(|(id, _)| id.clone()).collect()
@@ -94,19 +113,31 @@ impl ReplayHandles {
     /// `(address, value)`.
     pub fn fan_writes(&self) -> Vec<(u16, u8)> {
         let logs = locked(&self.logs);
-        logs.iter()
-            .flat_map(|log| locked(log).clone())
-            .filter_map(|write| match write {
-                SuperIoWrite::HwmFanRegister { address, value, .. } => Some((address, value)),
-                _ => None,
-            })
-            .collect()
+        logs.iter().flat_map(fan_writes_in).collect()
+    }
+
+    /// The fan registers the `index`th session opened wrote, which tells
+    /// that session's own hand-back from a later session's recovery of the
+    /// same record. Empty for a session that was never opened.
+    pub fn fan_writes_of_session(&self, index: usize) -> Vec<(u16, u8)> {
+        locked(&self.logs).get(index).map(fan_writes_in).unwrap_or_default()
     }
 
     /// The store directories the plans named, in order.
     pub fn directories(&self) -> Vec<String> {
         locked(&self.directories).clone()
     }
+}
+
+/// The fan-register writes of one chip's log, as `(address, value)`.
+fn fan_writes_in(log: &WriteLog) -> Vec<(u16, u8)> {
+    locked(log)
+        .iter()
+        .filter_map(|write| match write {
+            SuperIoWrite::HwmFanRegister { address, value, .. } => Some((*address, *value)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The guard of a fake's mutex; a poisoned one still holds what was logged.

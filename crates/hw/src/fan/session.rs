@@ -71,7 +71,8 @@ pub struct FanSession {
     tracked: Vec<Tracked>,
     sources: Vec<String>,
     /// Whether any curve runs. A session without one exists only to hand
-    /// back what a crashed predecessor left in the store.
+    /// back what a crashed predecessor left in the store, or, once stopped,
+    /// what it could not hand back yet.
     follows_curves: bool,
 }
 
@@ -332,9 +333,33 @@ impl FanSession {
         self.controller.resume();
     }
 
-    /// Hands every channel back to the BIOS for good.
+    /// Hands every channel back to the BIOS for good. A channel that could
+    /// not be handed back (another tool holds the bus) stays
+    /// [`FanPhase::ReleasePending`] (held at full duty when that write gets
+    /// through, which needs the same bus), and [`FanSession::has_work`]
+    /// stays true: the owner keeps calling [`FanSession::tick`], which retries,
+    /// until it is false.
+    ///
+    /// This is the last stop of a process: a channel that does not come back
+    /// is retried for most of the time the service gives a worker to leave.
+    /// A caller that must answer soon uses [`FanSession::stop_without_waiting`].
     pub fn stop(&mut self) -> Vec<FanRuntime> {
+        // A stopped session follows no curve, whatever it was given.
+        self.follows_curves = false;
         let events = self.controller.stop();
+        self.apply(&events);
+        self.runtime()
+    }
+
+    /// [`FanSession::stop`] without waiting for a bus another tool holds: one
+    /// attempt per channel, then a try to hold a channel that did not come back
+    /// at full duty. For a plan change, which the service follows with a
+    /// sample it waits a fraction of a second for. A channel that did not come
+    /// back keeps the session alive ([`FanSession::has_work`]) and its
+    /// [`FanSession::tick`] retries it.
+    pub fn stop_without_waiting(&mut self) -> Vec<FanRuntime> {
+        self.follows_curves = false;
+        let events = self.controller.stop_without_waiting();
         self.apply(&events);
         self.runtime()
     }
@@ -705,6 +730,65 @@ may-stop = false
         let writes = rig.fan_writes().len();
         steps(&mut session, Some(45.0), 3);
         assert_eq!(rig.fan_writes().len(), writes, "nothing is written after a stop");
+    }
+
+    #[test]
+    fn a_stop_while_another_tool_holds_the_bus_keeps_the_session_until_a_tick_hands_back() {
+        let mut rig = Rig::new();
+        let mut session = rig.start(&[curve("board.pwm1")]).unwrap();
+        steps(&mut session, Some(45.0), 3);
+        assert_eq!(rig.register(0x102), BIOS_MODE & 0x0F, "setup: manual mode");
+        rig.locks.set_held_by_another_program(&[BusKind::Isa]);
+
+        let runtime = session.stop();
+        assert_eq!(
+            runtime[0].phase,
+            FanPhase::ReleasePending,
+            "(stop with the ISA mutex held): expected a channel not handed back to say so | \
+             received: {runtime:?}"
+        );
+        assert!(runtime[0].problem.is_some(), "the reason is reported: {runtime:?}");
+        assert!(session.has_work(), "a stopped session with a pending release is not done");
+        assert!(rig.store.0.lock().unwrap().len() == 1, "the saved original is kept");
+        assert_eq!(rig.register(0x102), BIOS_MODE & 0x0F, "still manual: nothing could be written");
+
+        // The other tool lets go; the next step hands the channel back and
+        // the session is done.
+        rig.locks.set_held_by_another_program(&[]);
+        let runtime = steps(&mut session, Some(45.0), 1);
+        assert_eq!(runtime[0].phase, FanPhase::Bios, "{runtime:?}");
+        assert_eq!(runtime[0].problem, None);
+        assert_eq!(rig.register(0x102), BIOS_MODE);
+        assert_eq!(rig.register(0x109), BIOS_DUTY);
+        assert!(rig.store.0.lock().unwrap().is_empty(), "the stored original is cleared");
+        assert!(!session.has_work());
+        assert_eq!(rig.locks.live_guards(), 0);
+    }
+
+    #[test]
+    fn a_stop_while_another_tool_holds_the_bus_briefly_waits_and_hands_back() {
+        let mut rig = Rig::new();
+        let mut session = rig.start(&[curve("board.pwm1")]).unwrap();
+        steps(&mut session, Some(45.0), 3);
+        rig.locks.set_held_by_another_program(&[BusKind::Isa]);
+        let locks = rig.locks.clone();
+        // The other tool's poll ends well inside the retry window.
+        let other_tool = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            locks.set_held_by_another_program(&[]);
+        });
+
+        let runtime = session.stop();
+        other_tool.join().unwrap();
+        assert_eq!(
+            runtime[0].phase,
+            FanPhase::Bios,
+            "(stop with the mutex freed after 100 ms): expected the channel handed back | \
+             received: {runtime:?}"
+        );
+        assert_eq!(rig.register(0x102), BIOS_MODE);
+        assert!(rig.store.0.lock().unwrap().is_empty());
+        assert!(!session.has_work());
     }
 
     #[test]

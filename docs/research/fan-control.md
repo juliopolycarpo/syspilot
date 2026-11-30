@@ -122,7 +122,9 @@ leaves bank 0 selected, also when a step fails.
 - A restart after a crash with a stored original raises the channel to at
   least its minimum duty and restores the BIOS mode. A channel found in
   manual mode with no stored original is never recorded as the BIOS mode: it
-  is raised to its minimum if below and left blocked.
+  is raised to its minimum if below and left blocked. The same holds when
+  control is about to be taken: the controller reads the channel's state first,
+  and a channel another tool put in manual mode meanwhile is blocked, not saved.
 - Recovery visits every channel in `fan-originals.toml`, not only the ones
   the new plan has a curve for. The session lists the store
   (`OriginalStore::channels`) and gives each recorded channel that has no
@@ -180,13 +182,13 @@ neither.
   | A source sensor is missing, fails or reads implausibly | Drives that channel to 100 % at once; takes control again after a run of good readings |
   | The service closes the pipe (stop, crash, uninstall) | Restores every channel before it exits |
   | The service stops asking for samples | Steps by itself every two seconds |
-  | The plan changes | Restores the channels, then opens a session for the new curves |
+  | The plan changes | Restores the channels, then opens a session for the new curves. The restore is one attempt per channel, with no waiting: the service follows the plan with a sample request and gives up on the worker after 750 ms. A channel that can't be handed back (another tool holds the bus) gets one try at 100 %, which needs the same bus and can fail too. The old session stays, retries on its steps, and the new plan opens when the channel is back ([decision 35](../decisions.md)) |
   | The plan has no enabled curve | Restores the channels it holds and every channel the store still records, then holds no session (unless a restore failed and is being retried) |
   | The machine sleeps | Restores every channel at once and writes nothing until it wakes |
   | The machine wakes | Takes control again after a run of good readings |
   | A panic in the worker | The panic hook restores from the saved registers, without the controller (the release profile aborts) |
   | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds. No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
-  | A restore fails | The record is kept and the restore is retried on every step |
+  | A restore fails | The record is kept and the restore is retried on every step, also after a stop; the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back |
 
 - **What the status says**: `ServiceStatus.fans` joins the board's channels,
   the profile's curves and the controller's report: for each channel the

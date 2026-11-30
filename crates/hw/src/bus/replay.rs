@@ -349,7 +349,9 @@ pub struct ReplaySuperIo {
     ranges_discovered: bool,
     hwm_index: u8,
     hwm_bank: u8,
-    bank_select_armed: bool,
+    /// The base the bank-select index was set at, as the real bus keeps it: a
+    /// bank write at another base is not the write that index armed.
+    bank_select_armed: Option<u16>,
     writes: Arc<Mutex<Vec<SuperIoWrite>>>,
     hwm_accesses: Arc<AtomicUsize>,
 }
@@ -365,7 +367,7 @@ impl ReplaySuperIo {
             ranges_discovered: false,
             hwm_index: 0,
             hwm_bank: 0,
-            bank_select_armed: false,
+            bank_select_armed: None,
             writes: Arc::default(),
             hwm_accesses: Arc::default(),
         }
@@ -460,14 +462,14 @@ impl SuperIo for ReplaySuperIo {
         self.config_mode = None;
         self.slot = Some(slot);
         self.ranges_discovered = false;
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         self.hwm_bank = 0;
         self.log(SuperIoWrite::SelectSlot(slot));
         Ok(())
     }
 
     fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         self.slot("enter_config_mode")?;
         if self.chip_in_config_mode() {
             return Err(BusError::rejected(
@@ -482,7 +484,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         match self.config_mode {
             Some(entered) if entered == unlock => {
                 self.config_mode = None;
@@ -503,7 +505,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         self.require_config_mode("select_logical_device")?;
         self.logical_device = device;
         self.log(SuperIoWrite::LogicalDevice(device));
@@ -511,7 +513,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         let slot = self.require_config_mode("config_read")?;
         if !self.chip_in_config_mode() {
             // No chip is listening: the data port floats high.
@@ -521,7 +523,7 @@ impl SuperIo for ReplaySuperIo {
     }
 
     fn discover_io_ranges(&mut self) -> Result<(), BusError> {
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         self.require_config_mode("discover_io_ranges")?;
         self.ranges_discovered = true;
         // The real driver selects every logical device while scanning.
@@ -532,11 +534,11 @@ impl SuperIo for ReplaySuperIo {
 
     fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
         self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         self.slot("hwm_set_index")?;
         self.require_discovered_ranges(base.wrapping_add(5))?;
         self.hwm_index = index;
-        self.bank_select_armed = index == 0x4E;
+        self.bank_select_armed = (index == 0x4E).then_some(base);
         self.log(SuperIoWrite::HwmIndex { base, index });
         Ok(())
     }
@@ -546,11 +548,14 @@ impl SuperIo for ReplaySuperIo {
         let armed = std::mem::take(&mut self.bank_select_armed);
         self.slot("hwm_write_bank")?;
         self.require_discovered_ranges(base.wrapping_add(6))?;
-        if !armed {
+        if armed != Some(base) {
             return Err(BusError::rejected(
                 "replay superio hwm_write_bank",
-                "a write directly after selecting index 0x4e",
-                "the data port written without the bank-select index",
+                format!("a write directly after selecting index 0x4e at base {base:#06x}"),
+                format!(
+                    "the data port written without that bank-select index (armed at {})",
+                    armed.map_or_else(|| "no base".to_owned(), |armed| format!("{armed:#06x}"))
+                ),
             ));
         }
         if !is_permitted_bank(bank) {
@@ -567,7 +572,7 @@ impl SuperIo for ReplaySuperIo {
 
     fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
         self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         self.slot("hwm_read_index")?;
         self.require_discovered_ranges(base.wrapping_add(5))?;
         Ok(self.hwm_index)
@@ -575,7 +580,7 @@ impl SuperIo for ReplaySuperIo {
 
     fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
         self.hwm_accesses.fetch_add(1, Ordering::Relaxed);
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         let slot = self.slot("hwm_read_data")?;
         self.require_discovered_ranges(base.wrapping_add(6))?;
         self.recorded(superio_hwm_key(slot, self.hwm_bank, self.hwm_index))
@@ -593,7 +598,7 @@ impl SuperIo for ReplaySuperIo {
         address: u16,
         value: u8,
     ) -> Result<(), BusError> {
-        self.bank_select_armed = false;
+        self.bank_select_armed = None;
         let slot = self.slot("hwm_write_fan_register")?;
         self.require_discovered_ranges(base.wrapping_add(6))?;
         if !is_permitted_fan_register(address) {
@@ -1165,6 +1170,32 @@ mod tests {
         assert!(matches!(error, BusError::Rejected { .. }), "{error}");
         // The rejected write changed nothing.
         assert_eq!(chip.hwm_read_data(0x0290), Ok(0x2B));
+    }
+
+    #[test]
+    fn a_bank_write_at_another_base_than_the_bank_index_is_rejected() {
+        let mut chip = unlocked_replay();
+        chip.discover_io_ranges().unwrap();
+        chip.hwm_set_index(0x0290, 0x4E).unwrap();
+        let error = chip.hwm_write_bank(0x0A20, 1).unwrap_err();
+        assert!(
+            matches!(error, BusError::Rejected { .. })
+                && error.to_string().contains("at base 0x0a20")
+                && error.to_string().contains("armed at 0x0290"),
+            "(replay bank write at another base): expected a rejection naming both bases | \
+             received: {error}"
+        );
+        // The rejected write disarms the index, as on the real bus: the
+        // matching write right after it is refused too.
+        assert!(chip.hwm_write_bank(0x0290, 1).is_err(), "the index was consumed");
+        assert!(
+            chip.write_log()
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|write| !matches!(write, SuperIoWrite::HwmBank { .. })),
+            "a rejected bank write is never logged"
+        );
     }
 
     #[test]
