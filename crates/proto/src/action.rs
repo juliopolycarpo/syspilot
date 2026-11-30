@@ -9,6 +9,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::invalid::{InvalidField, invalid};
+
 /// Shortest allowed interval trigger. Anything faster is a polling loop,
 /// which the overhead budget forbids.
 pub const MIN_INTERVAL_SECS: u32 = 60;
@@ -175,29 +177,6 @@ pub enum Trigger {
     Interval(u32),
 }
 
-/// Why an [`Action`] or trigger list is not acceptable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidAction {
-    /// Dotted path of the offending field, e.g. `registry.key`.
-    pub field: &'static str,
-    /// What a valid value looks like.
-    pub expected: &'static str,
-    /// The rejected value.
-    pub received: String,
-}
-
-impl fmt::Display for InvalidAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "({}): expected {} | received: {:?}", self.field, self.expected, self.received)
-    }
-}
-
-impl std::error::Error for InvalidAction {}
-
-fn invalid(field: &'static str, expected: &'static str, received: &str) -> InvalidAction {
-    InvalidAction { field, expected, received: received.to_owned() }
-}
-
 /// Length as Windows counts it for registry and service names: in UTF-16
 /// units, not bytes. `len()` would refuse 100 three-byte characters as 300.
 fn windows_length(text: &str) -> usize {
@@ -206,7 +185,7 @@ fn windows_length(text: &str) -> usize {
 
 impl Action {
     /// Checks every field against the shape the service accepts.
-    pub fn validate(&self) -> Result<(), InvalidAction> {
+    pub fn validate(&self) -> Result<(), InvalidField> {
         match self {
             Self::Registry(action) => action.validate(),
             Self::Service(action) => action.validate(),
@@ -319,7 +298,7 @@ impl fmt::Display for CommandLine {
 }
 
 impl RegistryAction {
-    fn validate(&self) -> Result<(), InvalidAction> {
+    fn validate(&self) -> Result<(), InvalidField> {
         let key = &self.key;
         let well_formed = !key.is_empty()
             && !key.starts_with('\\')
@@ -362,7 +341,7 @@ impl RegistryAction {
 }
 
 impl ServiceAction {
-    fn validate(&self) -> Result<(), InvalidAction> {
+    fn validate(&self) -> Result<(), InvalidField> {
         let name = &self.service;
         let valid = !name.is_empty()
             && windows_length(name) <= 256
@@ -377,7 +356,7 @@ impl ServiceAction {
 }
 
 impl PowerAction {
-    fn validate(&self) -> Result<(), InvalidAction> {
+    fn validate(&self) -> Result<(), InvalidField> {
         if parse_guid(&self.subgroup).is_none() {
             return Err(invalid("power.subgroup", "a GUID", &self.subgroup));
         }
@@ -392,7 +371,7 @@ impl PowerAction {
 }
 
 impl CommandLine {
-    fn validate(&self, field: &'static str) -> Result<(), InvalidAction> {
+    fn validate(&self, field: &'static str) -> Result<(), InvalidField> {
         let program = &self.program;
         let bytes = program.as_bytes();
         let drive_absolute = bytes.len() > 3
@@ -418,7 +397,7 @@ impl CommandLine {
 }
 
 impl CommandAction {
-    fn validate(&self) -> Result<(), InvalidAction> {
+    fn validate(&self) -> Result<(), InvalidField> {
         self.apply.validate("command.apply.program")?;
         if let Some(check) = &self.check {
             check.command.validate("command.check.command.program")?;
@@ -430,7 +409,7 @@ impl CommandAction {
             return Err(invalid(
                 "command.timeout_secs",
                 "1..=3600 seconds",
-                &self.timeout_secs.to_string(),
+                self.timeout_secs.to_string(),
             ));
         }
         Ok(())
@@ -438,12 +417,12 @@ impl CommandAction {
 }
 
 /// Checks a trigger list: no duplicates and no sub-minute intervals.
-pub fn validate_triggers(triggers: &[Trigger]) -> Result<(), InvalidAction> {
+pub fn validate_triggers(triggers: &[Trigger]) -> Result<(), InvalidField> {
     for (index, trigger) in triggers.iter().enumerate() {
         if let Trigger::Interval(secs) = trigger
             && *secs < MIN_INTERVAL_SECS
         {
-            return Err(invalid("triggers", "interval >= 60 seconds", &secs.to_string()));
+            return Err(invalid("triggers", "interval >= 60 seconds", secs.to_string()));
         }
         let same_kind =
             |other: &Trigger| std::mem::discriminant(other) == std::mem::discriminant(trigger);
@@ -451,11 +430,22 @@ pub fn validate_triggers(triggers: &[Trigger]) -> Result<(), InvalidAction> {
             return Err(invalid(
                 "triggers",
                 "each trigger kind at most once",
-                &format!("{trigger:?}"),
+                format!("{trigger:?}"),
             ));
         }
     }
     Ok(())
+}
+
+/// The triggers a definition declares, or the defaults of its `action` when
+/// it declares none. With neither a declaration nor an action there are
+/// none.
+pub fn declared_or_default_triggers(declared: &[Trigger], action: Option<&Action>) -> Vec<Trigger> {
+    if declared.is_empty() {
+        action.map(Action::default_triggers).unwrap_or_default()
+    } else {
+        declared.to_vec()
+    }
 }
 
 /// Parses a GUID in `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` form (braces
@@ -551,7 +541,7 @@ mod tests {
         );
         let key = format!(r"SOFTWARE\{}", wide(256));
         let field = registry(&key, RegData::Dword(1)).validate().map_err(|error| error.field);
-        assert_eq!(field, Err("registry.key"), "(key part of 256 characters)");
+        assert_eq!(field, Err("registry.key".to_owned()), "(key part of 256 characters)");
 
         let named = |name: String| {
             Action::Registry(RegistryAction {
@@ -567,7 +557,10 @@ mod tests {
             result.is_ok(),
             "(value name of 16383 characters): expected valid | received: {result:?}"
         );
-        assert_eq!(named(wide(16384)).map_err(|error| error.field), Err("registry.name"));
+        assert_eq!(
+            named(wide(16384)).map_err(|error| error.field),
+            Err("registry.name".to_owned())
+        );
 
         let service = |service: String| {
             Action::Service(ServiceAction { service, start: StartType::Manual }).validate()
@@ -577,7 +570,10 @@ mod tests {
             result.is_ok(),
             "(service of 256 characters): expected valid | received: {result:?}"
         );
-        assert_eq!(service(wide(257)).map_err(|error| error.field), Err("service.service"));
+        assert_eq!(
+            service(wide(257)).map_err(|error| error.field),
+            Err("service.service".to_owned())
+        );
     }
 
     #[test]
@@ -644,6 +640,32 @@ mod tests {
         });
         assert!(per_user.is_per_user());
         assert_eq!(per_user.default_triggers(), [Trigger::Logon, Trigger::Change]);
+    }
+
+    #[test]
+    fn declared_triggers_win_and_an_action_without_any_falls_back_to_its_defaults() {
+        let action = registry(r"SOFTWARE\X", RegData::Dword(1));
+        let declared = [Trigger::Resume, Trigger::Interval(120)];
+        assert_eq!(
+            declared_or_default_triggers(&declared, Some(&action)),
+            declared,
+            "(declared triggers): expected them as declared"
+        );
+        assert_eq!(
+            declared_or_default_triggers(&declared, None),
+            declared,
+            "(declared triggers, no action): expected them as declared"
+        );
+        assert_eq!(
+            declared_or_default_triggers(&[], Some(&action)),
+            [Trigger::Boot, Trigger::Change],
+            "(no declaration): expected the action's defaults"
+        );
+        assert_eq!(
+            declared_or_default_triggers(&[], None),
+            [],
+            "(no declaration, no action): expected no triggers"
+        );
     }
 
     #[test]

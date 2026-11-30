@@ -9,7 +9,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::action::{Action, InvalidAction, Trigger, validate_triggers};
+use crate::action::{Action, Trigger, declared_or_default_triggers, validate_triggers};
+use crate::invalid::InvalidField;
 
 /// Which UI level an entry is shown at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -165,7 +166,7 @@ pub enum EntryProblem {
     /// The entry has no actions.
     NoActions,
     /// One of the actions is malformed.
-    Action(InvalidAction),
+    Action(InvalidField),
     /// A security entry does not say whether it hardens or weakens.
     SecurityWithoutDirection,
     /// An entry weakens the system without describing the risk.
@@ -228,11 +229,7 @@ impl Tweak {
     /// Triggers that apply to the action at `index`: the declared ones, or
     /// the defaults for that action.
     pub fn triggers_for(&self, index: usize) -> Vec<Trigger> {
-        if self.triggers.is_empty() {
-            self.actions.get(index).map(Action::default_triggers).unwrap_or_default()
-        } else {
-            self.triggers.clone()
-        }
+        declared_or_default_triggers(&self.triggers, self.actions.get(index))
     }
 
     fn validate(&self) -> Result<(), EntryProblem> {
@@ -295,18 +292,28 @@ impl Catalog {
     pub fn parse_all<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<Self, CatalogError> {
         let mut merged = Self::default();
         for text in texts {
+            // `parse` validated every entry of this file and its IDs; what
+            // merging can add is an ID that another file has.
             merged.tweaks.extend(Self::parse(text)?.tweaks);
         }
-        merged.validate()?;
+        merged.check(false)?;
         Ok(merged)
     }
 
     /// Checks every entry and that IDs are unique.
     pub fn validate(&self) -> Result<(), CatalogError> {
+        self.check(true)
+    }
+
+    /// Checks that IDs are unique and, with `entries`, every entry too,
+    /// each before its ID.
+    fn check(&self, entries: bool) -> Result<(), CatalogError> {
         let mut seen = HashSet::new();
         for tweak in &self.tweaks {
             let entry = |problem| CatalogError::Entry { id: tweak.id.clone(), problem };
-            tweak.validate().map_err(entry)?;
+            if entries {
+                tweak.validate().map_err(entry)?;
+            }
             if !seen.insert(tweak.id.as_str()) {
                 return Err(entry(EntryProblem::DuplicateId));
             }
@@ -463,6 +470,37 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
                 problem: EntryProblem::DuplicateId
             }
         );
+    }
+
+    #[test]
+    fn a_bad_entry_in_a_later_file_is_reported_as_parsing_that_file_reports_it() {
+        let bad = with_change("key = 'Software", "key = 'HKCU\\Software");
+        let alone = Catalog::parse(&bad).unwrap_err();
+        let other_file = VALID.replace("privacy.advertising-id", "privacy.other");
+        assert_eq!(
+            Catalog::parse_all([other_file.as_str(), bad.as_str()]).unwrap_err(),
+            alone,
+            "(bad entry in the second file): expected the error of parsing it alone"
+        );
+    }
+
+    #[test]
+    fn a_duplicate_inside_one_file_is_reported_by_parse_and_parse_all() {
+        let twice = format!("{VALID}\n{VALID}");
+        let expected = CatalogError::Entry {
+            id: "privacy.advertising-id".into(),
+            problem: EntryProblem::DuplicateId,
+        };
+        assert_eq!(Catalog::parse(&twice).unwrap_err(), expected, "(parse of one file)");
+        assert_eq!(Catalog::parse_all([twice.as_str()]).unwrap_err(), expected, "(parse_all)");
+    }
+
+    #[test]
+    fn files_with_different_ids_merge_in_order() {
+        let other_file = VALID.replace("privacy.advertising-id", "privacy.other");
+        let merged = Catalog::parse_all([VALID, other_file.as_str()]).unwrap();
+        let ids: Vec<&str> = merged.tweaks.iter().map(|tweak| tweak.id.as_str()).collect();
+        assert_eq!(ids, ["privacy.advertising-id", "privacy.other"], "(merged IDs): in file order");
     }
 
     #[test]

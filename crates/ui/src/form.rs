@@ -4,9 +4,10 @@
 //! [`CustomAction`] is checked here, without a window.
 
 use syspilot_proto::action::{
-    Action, CommandAction, CommandLine, InvalidAction, RegData, RegistryAction, RunAs, Scope,
-    ServiceAction, StartType,
+    Action, CommandAction, CommandLine, RegData, RegistryAction, RunAs, Scope, ServiceAction,
+    StartType,
 };
+use syspilot_proto::invalid::InvalidField;
 use syspilot_proto::profile::{CUSTOM_ID_PREFIX, CUSTOM_TITLE_MAX, CustomAction};
 
 /// Seconds a custom command may run before it is stopped.
@@ -131,12 +132,12 @@ fn slug(title: &str) -> String {
 }
 
 /// What the service's validation said about the form, in the words of the
-/// form's own labels. `InvalidAction` prints field paths such as
+/// form's own labels. `InvalidField` prints field paths such as
 /// `registry.key` and `received: …` for logs and tests; the user sees
 /// "Key", "Value name" and a sentence that says what to type instead.
-fn refusal(invalid: &InvalidAction) -> String {
+fn refusal(invalid: &InvalidField) -> String {
     let nul = "can't contain a NUL character";
-    match invalid.field {
+    match invalid.field.as_str() {
         "registry.key" if invalid.expected.starts_with("no hive prefix") => {
             "Key starts with a hive such as HKEY_LOCAL_MACHINE. Leave it out and choose the hive under Where.".to_owned()
         }
@@ -454,7 +455,7 @@ mod tests {
     }
 
     /// Every refusal the service's validation can give a form is a sentence
-    /// in the form's own words, not `InvalidAction`'s `(field): expected …`.
+    /// in the form's own words, not `InvalidField`'s `(field): expected …`.
     #[test]
     fn validation_refusals_are_sentences_that_name_the_forms_labels() {
         let refused = |form: CustomForm| form.build(|_| false).unwrap_err();
@@ -541,8 +542,8 @@ mod tests {
 
     #[test]
     fn a_refusal_without_its_own_sentence_still_reads_as_one() {
-        let unknown = InvalidAction {
-            field: "power",
+        let unknown = InvalidField {
+            field: "power".into(),
             expected: "at least one of ac and dc",
             received: "neither".into(),
         };

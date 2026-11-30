@@ -6,6 +6,7 @@
 //! - [`action`], [`catalog`], [`profile`]: the configuration model.
 //! - [`power`]: power plans and the settings of the Power page.
 //! - [`region`]: the time zone, the clock, languages and keyboards.
+//! - [`invalid`]: the error the validation of all of these returns.
 //! - [`message`]: requests, responses and events.
 //! - [`frame`]: length-prefixed `postcard` framing.
 //! - [`sensor`]: sensor metadata and the shared-memory layout.
@@ -23,6 +24,7 @@ pub mod action;
 pub mod catalog;
 pub mod client;
 pub mod frame;
+pub mod invalid;
 pub mod message;
 pub mod power;
 pub mod product;
