@@ -401,19 +401,30 @@ mod tests {
 
     #[test]
     fn keeping_says_what_it_does_whoever_reads_it() {
-        assert!(
-            keep_detail(None).starts_with("Administrators"),
-            "(reader who can't see the profile): expected the line to start with Administrators"
-        );
         let kept = RegionConfig { enforce: true, ..RegionConfig::default() };
-        assert!(
-            keep_detail(Some(&kept)).contains("puts these back"),
-            "(keeping on): expected the line to say SysPilot puts these back"
-        );
-        assert!(
-            keep_detail(Some(&RegionConfig::default())).contains("BIOS reset"),
-            "(keeping off): expected the line to name a BIOS reset"
-        );
+        let cases = [
+            (
+                keep_detail(None),
+                "Administrators can have SysPilot keep these settings.",
+                "reader who can't see the profile",
+            ),
+            (
+                keep_detail(Some(&kept)),
+                "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them.",
+                "keeping on",
+            ),
+            (
+                keep_detail(Some(&RegionConfig::default())),
+                "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
+                "keeping off",
+            ),
+        ];
+        for (received, expected, case) in cases {
+            assert_eq!(
+                received, expected,
+                "({case}): expected {expected:?} | received: {received:?}"
+            );
+        }
     }
 
     #[test]
@@ -502,13 +513,13 @@ mod tests {
             "(locations): expected their names"
         );
         assert_eq!(
-            keyboard_names(&choices).len(),
-            3,
+            keyboard_names(&choices),
+            ["US", "Portuguese (Brazil ABNT)", "United States-International"],
             "(keyboards): expected one name for each layout"
         );
         assert_eq!(
-            all_language_names(&choices).len(),
-            3,
+            all_language_names(&choices),
+            ["English (United States)", "Portuguese (Brazil)", "Lao (Laos)"],
             "(languages): expected one name for each language"
         );
     }
@@ -593,8 +604,8 @@ mod tests {
         );
         let edit = LanguageEdit::RemoveKeyboard("pt-BR".into(), US_INTERNATIONAL.into());
         let error = edit_languages(&choices, &alone, edit).unwrap_err();
-        assert!(
-            error.starts_with("A language needs at least one keyboard"),
+        assert_eq!(
+            error, "A language needs at least one keyboard. Remove the language instead.",
             "(last keyboard removed): expected it refused | received: {error}"
         );
     }
@@ -696,30 +707,37 @@ mod tests {
         let tips = all_keyboards(&user.languages);
         let items = default_keyboard_items(&choices, &user);
         assert_eq!(
-            items.len(),
-            tips.len() + 1,
-            "(items): expected the first-keyboard line and one item per distinct tip | received: {items:?}"
+            tips,
+            [US_INTERNATIONAL, "0409:00000409"],
+            "(distinct tips): expected the repeat left out | received: {tips:?}"
         );
         assert_eq!(
-            items[1], "United States-International, Portuguese (Brazil)",
-            "(repeated tip): expected it named with the first language"
+            items,
+            [
+                FIRST_KEYBOARD,
+                // Named with the first language that lists it.
+                "United States-International, Portuguese (Brazil)",
+                "US, English (United States)"
+            ],
+            "(items): expected the first-keyboard line and one item per distinct tip | received: {items:?}"
         );
         let last = UserRegionStatus {
             default_keyboard: tips.last().map(|tip| tip.to_uppercase()),
             ..user.clone()
         };
+        let index = default_keyboard_index(&last);
         assert_eq!(
-            default_keyboard_index(&last),
-            tips.len(),
-            "(default is the last tip, in other case): expected the last item"
+            index, 2,
+            "(default is the last tip, in other case): expected the last item | received: {index}"
         );
     }
 
     #[test]
     fn the_clock_line_says_when_it_last_synced() {
         let mut clock = ClockStatus::default();
-        assert!(
-            clock_text(&clock, 100).starts_with("SysPilot hasn't synced"),
+        assert_eq!(
+            clock_text(&clock, 100),
+            "SysPilot hasn't synced the clock since the service started.",
             "(never synced): expected the line to say SysPilot hasn't synced"
         );
         clock.synced_unix = Some(1_000);
@@ -734,8 +752,9 @@ mod tests {
             "(synced an hour ago): expected the time in hours"
         );
         clock.syncing = true;
-        assert!(
-            clock_text(&clock, 0).starts_with("Syncing"),
+        assert_eq!(
+            clock_text(&clock, 0),
+            "Syncing the clock with the internet...",
             "(sync in progress): expected the line to say it is syncing"
         );
     }
