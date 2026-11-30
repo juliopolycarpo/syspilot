@@ -487,7 +487,11 @@ mod tests {
         let (walk, count) =
             scripted(vec![ok_walk(&["a"]), failed(), ok_walk(&["a"]), ok_walk(&["a"])]);
         let plans = stable_listing(walk);
-        assert!(plans.is_ok(), "(one failed walk): expected a listing | received: {plans:?}");
+        assert_eq!(
+            plans.as_deref().ok(),
+            Some(&["a".to_owned()][..]),
+            "(one failed walk): expected the listing of the walks after it | received: {plans:?}"
+        );
         assert_eq!(
             count.get(),
             4,

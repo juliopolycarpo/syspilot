@@ -789,7 +789,12 @@ mod tests {
         let fake = FakeOs::default();
         let action = registry_action(Scope::Machine, RegData::Dword(1));
         let error = revert(&fake.os(), &action, &Target::Machine, &Snapshot::Command).unwrap_err();
-        assert!(error.context.contains("another action kind"), "{error}");
+        assert_eq!(
+            error.to_string(),
+            r"revert HKLM\SOFTWARE\SysPilot-Test\Ops\Value = dword:1: the stored snapshot is for another action kind: failed",
+            "(registry action, command snapshot): expected the refusal to name both"
+        );
+        assert_eq!(fake.registry.engine_writes(), 0, "(refused revert): expected no write");
     }
 
     #[test]
