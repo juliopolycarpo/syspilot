@@ -25,6 +25,19 @@ pub const INSTALL_LOG: &str = "install.log";
 /// File name of the update companion: the window the app hands over to
 /// while an update it started installs, next to the app.
 pub const COMPANION_EXECUTABLE: &str = "syspilot-companion.exe";
+/// What a download is called until it has been verified.
+pub const PARTIAL_SUFFIX: &str = ".part";
+
+/// Whether the file `name` in the update directory is what an earlier download
+/// left: a package (`.msi`) or a partial download ([`PARTIAL_SUFFIX`]), in any
+/// letter case. The installation log and anything else are not.
+///
+/// The updater clears these before its next download and the service after an
+/// installation, so both decide with this one rule.
+pub fn is_download_leftover(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".msi") || name.ends_with(PARTIAL_SUFFIX)
+}
 
 /// The colours the app hands to the update companion with `--theme`, so
 /// that its window looks like the app the user just left.
@@ -145,6 +158,32 @@ mod tests {
         }
         let long = format!("available {}", "1".repeat(VERSION_MAX + 1));
         assert_eq!(UpdaterReport::parse_line(&long), None);
+    }
+
+    #[test]
+    fn packages_and_partial_downloads_are_leftovers_in_any_case() {
+        for name in [
+            "SysPilot-0.2.1-x64.msi",
+            "SysPilot-0.2.0-x64.MSI",
+            "SysPilot-0.2.1-x64.msi.part",
+            "SysPilot-0.2.1-x64.MSI.PART",
+            ".part",
+        ] {
+            assert!(
+                is_download_leftover(name),
+                "(update directory): expected {name:?} to be a leftover | received: kept"
+            );
+        }
+    }
+
+    #[test]
+    fn the_log_and_other_files_are_not_leftovers() {
+        for name in [INSTALL_LOG, "SysPilot-0.2.1-x64.msi.sig", "part", "msi.txt", "partial", ""] {
+            assert!(
+                !is_download_leftover(name),
+                "(update directory): expected {name:?} to stay | received: a leftover"
+            );
+        }
     }
 
     #[test]

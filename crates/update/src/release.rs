@@ -14,15 +14,13 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use syspilot_proto::update::{INSTALL_LOG, UpdaterReport};
+use syspilot_proto::update::{INSTALL_LOG, PARTIAL_SUFFIX, UpdaterReport, is_download_leftover};
 
 use crate::sshsig::{self, FileSignature, Key, SIGNATURE_FILE_MAX};
 use crate::version::Version;
 
 /// Largest package downloaded. A release is about 30 MiB.
 const PACKAGE_MAX: u64 = 512 * 1024 * 1024;
-/// What a download is called until it has been verified.
-const PARTIAL_SUFFIX: &str = ".part";
 
 /// File name of the package of `version` in a release.
 pub fn package_name(version: Version) -> String {
@@ -118,8 +116,8 @@ pub fn check(
 fn clear_downloads(directory: &Path) -> io::Result<()> {
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        if path.is_file() && (name.ends_with(".msi") || name.ends_with(PARTIAL_SUFFIX)) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if path.is_file() && is_download_leftover(&name) {
             fs::remove_file(&path)?;
         }
     }
