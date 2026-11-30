@@ -28,6 +28,11 @@ use super::TuningBackend;
 pub const OVERDRIVE_N: i32 = 7;
 /// What the values of a Radeon card travel through, for the user.
 pub const INTERFACE: &str = "AMD Radeon driver (Overdrive N)";
+/// Most performance states a card may report. A levels buffer is sized for
+/// them, and a write of fewer states than the card has would leave it part
+/// way, so a card that reports more is refused ([`AdlError::TooMany`]), not
+/// cut short. Overdrive N cards report eight.
+pub const MAX_LEVELS: usize = 32;
 
 /// `ADLODNControlType`: which values a call reads or what a write means.
 pub mod mode {
@@ -223,6 +228,31 @@ pub enum AdlError {
         /// The state count the capabilities gave.
         count: i32,
     },
+    /// A list is longer than the buffer this module reads it into. Reading
+    /// it cut short would be wrong, and a write built from the short list
+    /// would be partial, so the read fails.
+    TooMany {
+        /// The function that reported the count.
+        function: &'static str,
+        /// What is counted.
+        what: &'static str,
+        /// The count reported.
+        count: usize,
+        /// The most this module reads.
+        limit: usize,
+    },
+}
+
+impl AdlError {
+    /// More performance states than [`MAX_LEVELS`].
+    pub fn too_many_levels(count: usize) -> Self {
+        Self::TooMany {
+            function: "ADL2_OverdriveN_CapabilitiesX2_Get",
+            what: "performance states",
+            count,
+            limit: MAX_LEVELS,
+        }
+    }
 }
 
 impl fmt::Display for AdlError {
@@ -242,6 +272,9 @@ impl fmt::Display for AdlError {
                 "(ADL2_OverdriveN_CapabilitiesX2_Get): expected at least one performance state | \
                  received: {count}"
             ),
+            Self::TooMany { function, what, count, limit } => {
+                write!(f, "({function}): expected at most {limit} {what} | received: {count}")
+            }
         }
     }
 }
@@ -378,6 +411,19 @@ struct CardState {
     power: OdnPower,
 }
 
+/// How many performance states to read for a card whose capabilities say
+/// `maximum`. The library fills at least one state whatever the buffer holds,
+/// so zero (or a negative count) is a failed read, not an empty card. More
+/// than [`MAX_LEVELS`] is refused rather than read cut short: the states
+/// written back would then be the first few of many.
+fn level_count(maximum: i32) -> Result<usize, AdlError> {
+    match usize::try_from(maximum) {
+        Ok(count) if count > MAX_LEVELS => Err(AdlError::too_many_levels(count)),
+        Ok(count) if count > 0 => Ok(count),
+        _ => Err(AdlError::NoLevels { count: maximum }),
+    }
+}
+
 /// A range in the control's unit, or `None` when the driver gave none.
 fn usable(range: OdnRange, divisor: i32) -> Option<(i32, i32, i32)> {
     // Rounded inwards, so a converted bound is never outside the driver's.
@@ -389,13 +435,7 @@ fn usable(range: OdnRange, divisor: i32) -> Option<(i32, i32, i32)> {
 impl CardState {
     fn read(adl: &mut dyn AdlApi, adapter: i32) -> Result<Self, AdlError> {
         let capabilities = adl.capabilities(adapter)?;
-        // The library fills at least one state whatever the buffer holds, so
-        // a count of zero (or a negative one) is a failed read, not an empty
-        // card.
-        let count = match usize::try_from(capabilities.maximum_levels) {
-            Ok(count) if count > 0 => count,
-            _ => return Err(AdlError::NoLevels { count: capabilities.maximum_levels }),
-        };
+        let count = level_count(capabilities.maximum_levels)?;
         Ok(Self {
             capabilities,
             core: adl.system_clocks(adapter, mode::CURRENT, count)?,
@@ -1283,6 +1323,84 @@ mod tests {
                 card.controls
             );
         }
+    }
+
+    const TOO_MANY_STATES: &str = "(ADL2_OverdriveN_CapabilitiesX2_Get): expected at most 32 \
+                                   performance states | received: 33";
+
+    #[test]
+    fn a_card_with_as_many_states_as_the_buffer_holds_is_read_whole() {
+        let mut adl = FakeAdl::rx550();
+        adl.capabilities.maximum_levels = i32::try_from(MAX_LEVELS).unwrap();
+        let mut radeon = Radeon::new(adl);
+        let card = only_card(&mut radeon);
+        assert_eq!(card.problem, None, "(problem of a card with {MAX_LEVELS} states)");
+        let plain = only_card(&mut Radeon::new(FakeAdl::rx550()));
+        assert_eq!(
+            card.controls.len(),
+            plain.controls.len(),
+            "(controls): expected the RX 550's, the states past the eighth being empty"
+        );
+        radeon.apply(CARD, &values(&[("core-p7-clock", 1150)])).unwrap();
+        assert_eq!(
+            radeon.adl.core.0.levels.len(),
+            MAX_LEVELS,
+            "(core states written back): expected all {MAX_LEVELS}"
+        );
+    }
+
+    #[test]
+    fn a_card_with_more_states_than_the_buffer_holds_is_unreadable_and_nothing_is_written() {
+        let mut adl = FakeAdl::rx550();
+        adl.capabilities.maximum_levels = i32::try_from(MAX_LEVELS + 1).unwrap();
+        let mut radeon = Radeon::new(adl);
+        let card = only_card(&mut radeon);
+        assert_eq!(card.problem.as_deref(), Some(TOO_MANY_STATES), "(problem)");
+        assert!(
+            card.controls.is_empty(),
+            "(controls): expected none for a card read cut short | received: {:?}",
+            card.controls
+        );
+        let refused = radeon.apply(CARD, &values(&[("core-p7-clock", 1150)]));
+        assert_eq!(refused, Err(TOO_MANY_STATES.to_owned()), "(apply)");
+        assert_eq!(radeon.reset(CARD), Err(TOO_MANY_STATES.to_owned()), "(reset)");
+        assert!(
+            radeon.adl.writes.is_empty(),
+            "(writes): expected none | received: {:?}",
+            radeon.adl.writes
+        );
+        let levels_read = radeon.adl.calls.iter().filter(|call| call.contains("Clocks")).count();
+        assert_eq!(levels_read, 0, "(state reads): expected none past the refused count");
+    }
+
+    #[test]
+    fn the_state_count_is_one_to_the_limit() {
+        for (maximum, expected) in [
+            (-1, Err(AdlError::NoLevels { count: -1 })),
+            (0, Err(AdlError::NoLevels { count: 0 })),
+            (1, Ok(1)),
+            (32, Ok(32)),
+            (33, Err(AdlError::too_many_levels(33))),
+            (i32::MAX, Err(AdlError::too_many_levels(usize::try_from(i32::MAX).unwrap()))),
+        ] {
+            assert_eq!(level_count(maximum), expected, "(state count {maximum})");
+        }
+        assert_eq!(MAX_LEVELS, 32, "(limit): the messages above name it");
+    }
+
+    #[test]
+    fn a_list_longer_than_its_buffer_is_an_error_naming_the_count_and_the_limit() {
+        let outputs = AdlError::TooMany {
+            function: "ADL2_Adapter_NumberOfAdapters_Get",
+            what: "outputs",
+            count: 300,
+            limit: 256,
+        };
+        assert_eq!(
+            outputs.to_string(),
+            "(ADL2_Adapter_NumberOfAdapters_Get): expected at most 256 outputs | received: 300"
+        );
+        assert_eq!(AdlError::too_many_levels(33).to_string(), TOO_MANY_STATES);
     }
 
     #[test]
