@@ -30,7 +30,11 @@ jobs:
       - name: Install the toolchain
         run: rustup show active-toolchain
 
+      # Saved from main only: a cache saved by a PR run is visible to that PR
+      # alone and takes room from main's in the repository's 10 GB.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The version .config/nextest.toml requires.
       - uses: taiki-e/install-action@v2

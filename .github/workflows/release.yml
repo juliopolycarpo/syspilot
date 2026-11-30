@@ -38,7 +38,10 @@ jobs:
 
       # Third-party actions are pinned to the commit their tag pointed at
       # when this was written: this job's token can write to the repository.
+      # Never saved: a cache made for a tag is not restored by any other run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
 
       - name: Check that the tag is the workspace version
         shell: pwsh
