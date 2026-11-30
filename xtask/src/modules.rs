@@ -5,6 +5,7 @@
 //! never committed and never embedded in an executable, so the service
 //! reads them from a directory at run time.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -95,6 +96,39 @@ pub trait Transport {
     fn extract(&self, archive: &Path, members: &[&str], into: &Path) -> Result<(), String>;
 }
 
+/// Seconds `curl` may take to connect. A host that doesn't answer would
+/// otherwise hold the release job until its own timeout.
+const CURL_CONNECT_TIMEOUT_SECONDS: &str = "30";
+
+/// Seconds one `curl` attempt may take in all. The archive is about 80 KB;
+/// a transfer that stalls part-way would otherwise never end.
+const CURL_MAX_TIME_SECONDS: &str = "300";
+
+/// The command line of `curl.exe` that saves `url` to `destination`.
+fn curl_arguments(url: &str, destination: &Path) -> Vec<OsString> {
+    let mut arguments: Vec<OsString> = [
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--retry",
+        "3",
+        "--connect-timeout",
+        CURL_CONNECT_TIMEOUT_SECONDS,
+        "--max-time",
+        CURL_MAX_TIME_SECONDS,
+        "--proto",
+        "=https",
+        "--output",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    arguments.push(destination.into());
+    arguments.push(url.into());
+    arguments
+}
+
 /// Uses `curl.exe` and `tar.exe`, both part of Windows 10 and later.
 pub struct WindowsTools;
 
@@ -102,7 +136,13 @@ impl WindowsTools {
     /// Full path of a System32 tool. A bare name would also search the
     /// current directory, where a downloaded file could shadow it.
     fn system_tool(name: &str) -> Result<PathBuf, String> {
-        let root = std::env::var_os("SystemRoot").ok_or(
+        Self::tool_under(std::env::var_os("SystemRoot"), name)
+    }
+
+    /// [`Self::system_tool`] for a given `SystemRoot`, so that a test can
+    /// reach the unset case without changing the process's environment.
+    fn tool_under(system_root: Option<OsString>, name: &str) -> Result<PathBuf, String> {
+        let root = system_root.ok_or(
             "(fetch-modules): expected the SystemRoot environment variable | received: unset",
         )?;
         let path = Path::new(&root).join("System32").join(name);
@@ -134,11 +174,7 @@ impl WindowsTools {
 impl Transport for WindowsTools {
     fn download(&self, url: &str, destination: &Path) -> Result<(), String> {
         let mut command = Command::new(Self::system_tool("curl.exe")?);
-        command
-            .args(["--fail", "--silent", "--show-error", "--location", "--retry", "3"])
-            .args(["--proto", "=https", "--output"])
-            .arg(destination)
-            .arg(url);
+        command.args(curl_arguments(url, destination));
         Self::run(command, &format!("download of {url}"))
     }
 
@@ -186,19 +222,92 @@ pub fn check_hash(what: &str, expected: &str, received: &str) -> Result<(), Stri
     }
 }
 
+/// Whether `name` is a kind of file a fetch writes or leaves behind: a
+/// module, a licence text or an unfinished copy. `--dir` may be any folder,
+/// so only these are ever counted or removed, and the package takes exactly
+/// these.
+fn is_fetch_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".bin")
+        || name.ends_with(UNFINISHED_SUFFIX)
+        || (name.starts_with("license-") && name.ends_with(".txt"))
+}
+
+/// What `fetch_modules` copies to before it renames into place.
+const UNFINISHED_SUFFIX: &str = ".part";
+
+/// The files of `directory` (not folders) whose names `keep` accepts, sorted.
+/// Empty when the directory can't be read.
+fn files_in(directory: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| keep(&entry.file_name().to_string_lossy()))
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Modules, licence texts and unfinished copies in `directory` that `pins`
+/// doesn't list. Names compare without regard to case, as the file system
+/// does, so a pinned file is never taken for a stray one.
+fn unpinned_files(pins: &Pins, directory: &Path) -> Vec<PathBuf> {
+    files_in(directory, |name| {
+        is_fetch_file(name) && !pins.files.iter().any(|file| file.target.eq_ignore_ascii_case(name))
+    })
+}
+
+/// The unfinished copies in `directory`.
+fn unfinished_files(directory: &Path) -> Vec<PathBuf> {
+    files_in(directory, |name| name.to_ascii_lowercase().ends_with(UNFINISHED_SUFFIX))
+}
+
+/// Removes `files`, naming the first one that can't be.
+fn remove_files(files: &[PathBuf]) -> Result<(), String> {
+    for file in files {
+        fs::remove_file(file).map_err(|error| {
+            format!("(fetch-modules): cannot remove {}: {error}", file.display())
+        })?;
+    }
+    Ok(())
+}
+
 /// Whether every target in `pins` already exists in `directory` with the
-/// pinned hash.
+/// pinned hash, and nothing a fetch writes is there besides: a module an
+/// older release pinned would be packaged along with the rest, and an
+/// unfinished copy says the last run broke off.
 pub fn is_up_to_date(pins: &Pins, directory: &Path) -> bool {
     pins.files.iter().all(|file| {
         sha256_file_hex(&directory.join(file.target))
             .is_ok_and(|hash| check_hash(file.target, file.sha256, &hash).is_ok())
-    })
+    }) && unpinned_files(pins, directory).is_empty()
+}
+
+/// Copies the verified files from `extracted` into `directory`.
+fn place_files(pins: &Pins, extracted: &Path, directory: &Path) -> Result<(), String> {
+    for file in pins.files {
+        // Copy beside the destination and rename, so an interrupted run
+        // never leaves a truncated module under its final name.
+        let part = directory.join(format!("{}{UNFINISHED_SUFFIX}", file.target));
+        fs::copy(extracted.join(file.member), &part).map_err(|error| {
+            format!("(fetch-modules): cannot write {}: {error}", part.display())
+        })?;
+        fs::rename(&part, directory.join(file.target))
+            .map_err(|error| format!("(fetch-modules): cannot place {}: {error}", file.target))?;
+    }
+    Ok(())
 }
 
 /// Fetches and verifies the files of `pins` into `directory`.
 ///
-/// Does nothing when `force` is false and every file is already correct.
-/// The archive hash is checked before extraction and each extracted file's
+/// Does nothing when `force` is false and every file is already correct and
+/// the directory holds no other module, licence text or unfinished copy.
+/// Those others are removed once the new files are verified; files of other
+/// kinds are never touched. The archive hash is checked before extraction and each extracted file's
 /// hash before it is moved into place, so a tampered archive or a changed
 /// member never reaches `directory`.
 pub fn fetch_modules(
@@ -210,6 +319,9 @@ pub fn fetch_modules(
     if !force && is_up_to_date(pins, directory) {
         return Ok(Outcome::UpToDate);
     }
+
+    // An unfinished copy from an earlier run is garbage whatever happens next.
+    remove_files(&unfinished_files(directory))?;
 
     let scratch = ScratchDir::create()?;
     let archive = scratch.0.join("release.zip");
@@ -236,15 +348,14 @@ pub fn fetch_modules(
     fs::create_dir_all(directory).map_err(|error| {
         format!("(fetch-modules): cannot create {}: {error}", directory.display())
     })?;
-    for file in pins.files {
-        // Copy beside the destination and rename, so an interrupted run
-        // never leaves a truncated module under its final name.
-        let part = directory.join(format!("{}.part", file.target));
-        fs::copy(extracted.join(file.member), &part).map_err(|error| {
-            format!("(fetch-modules): cannot write {}: {error}", part.display())
-        })?;
-        fs::rename(&part, directory.join(file.target))
-            .map_err(|error| format!("(fetch-modules): cannot place {}: {error}", file.target))?;
+    // What the pins don't list goes now that its replacement is verified,
+    // so that a bad archive leaves the directory as it was.
+    remove_files(&unpinned_files(pins, directory))?;
+    if let Err(message) = place_files(pins, &extracted, directory) {
+        // The copy that broke off is of no use, and the next run would
+        // take it for a sign that something is wrong.
+        let _ = remove_files(&unfinished_files(directory));
+        return Err(message);
     }
     Ok(Outcome::Fetched(pins.files.iter().map(|file| file.target).collect()))
 }
@@ -416,12 +527,194 @@ mod tests {
         assert!(paths.iter().all(|path| path.is_dir()));
     }
 
+    /// The names in `directory`, sorted.
+    fn names_in(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(directory)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn nothing_is_up_to_date_in_a_missing_directory() {
+        let fx = Fixture::new("up-to-date-missing");
+        assert!(!is_up_to_date(&fx.pins, &fx.directory));
+    }
+
+    #[test]
+    fn pinned_files_alone_are_up_to_date() {
+        let fx = Fixture::new("up-to-date-pinned");
+        fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+        assert!(is_up_to_date(&fx.pins, &fx.directory));
+    }
+
+    #[test]
+    fn a_wrong_or_missing_pinned_file_is_not_up_to_date() {
+        let fx = Fixture::new("up-to-date-wrong");
+        fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+        fs::write(fx.directory.join("A.bin"), b"tampered").unwrap();
+        assert!(
+            !is_up_to_date(&fx.pins, &fx.directory),
+            "(A.bin): expected a changed file to count"
+        );
+        fs::remove_file(fx.directory.join("A.bin")).unwrap();
+        assert!(
+            !is_up_to_date(&fx.pins, &fx.directory),
+            "(A.bin): expected a missing file to count"
+        );
+    }
+
+    #[test]
+    fn a_file_the_pins_do_not_list_is_not_up_to_date_and_is_removed_by_the_next_fetch() {
+        // A module an older pin set listed would otherwise be packaged for good.
+        for stray in ["Old.bin", "LICENSE-Old.txt", "A.bin.part", "Z.PART"] {
+            let fx = Fixture::new(&format!("stray-{stray}"));
+            fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+            fs::write(fx.directory.join(stray), b"left over").unwrap();
+            assert!(
+                !is_up_to_date(&fx.pins, &fx.directory),
+                "(up to date): expected {stray} to count as a leftover"
+            );
+
+            let outcome = fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+            assert!(matches!(outcome, Outcome::Fetched(_)), "(fetch of {stray}): {outcome:?}");
+            assert_eq!(names_in(&fx.directory), ["A.bin", "LICENSE.txt"], "(after {stray})");
+            assert!(is_up_to_date(&fx.pins, &fx.directory), "(after {stray})");
+        }
+    }
+
+    #[test]
+    fn files_that_are_not_modules_are_left_alone() {
+        // --dir may be any folder: only what a fetch writes counts.
+        let fx = Fixture::new("not-modules");
+        fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+        fs::write(fx.directory.join("notes.txt"), b"mine").unwrap();
+        fs::create_dir(fx.directory.join("folder.bin")).unwrap();
+        assert!(is_up_to_date(&fx.pins, &fx.directory));
+        fetch_modules(&fx.pins, &fx.directory, true, &fx.transport).unwrap();
+        assert_eq!(names_in(&fx.directory), ["A.bin", "LICENSE.txt", "folder.bin", "notes.txt"]);
+    }
+
+    #[test]
+    fn unfinished_copies_are_removed_before_a_fetch_that_fails() {
+        let mut fx = Fixture::new("part-at-start");
+        fs::create_dir_all(&fx.directory).unwrap();
+        fs::write(fx.directory.join("A.bin.part"), b"half").unwrap();
+        fs::write(fx.directory.join("Old.bin"), b"older module").unwrap();
+        fx.transport.archive = b"substituted archive".to_vec();
+        fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap_err();
+        // The unfinished copy is garbage. The older module stays: nothing
+        // verified has replaced it.
+        assert_eq!(names_in(&fx.directory), ["Old.bin"]);
+    }
+
+    #[test]
+    fn a_failure_while_placing_leaves_no_unfinished_copy() {
+        let fx = Fixture::new("part-on-error");
+        // A folder where the second module goes: copying beside it works,
+        // renaming onto it doesn't.
+        fs::create_dir_all(fx.directory.join("LICENSE.txt")).unwrap();
+        let error = fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap_err();
+        assert!(error.starts_with("(fetch-modules): cannot place LICENSE.txt: "), "{error}");
+        assert_eq!(names_in(&fx.directory), ["A.bin", "LICENSE.txt"], "(after the failure)");
+        assert!(fx.directory.join("LICENSE.txt").is_dir());
+    }
+
     #[test]
     fn a_member_missing_from_the_archive_is_named() {
         let mut fx = Fixture::new("missing-member");
         fx.transport.members.remove(1);
         let error = fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap_err();
         assert!(error.contains("COPYING missing from the archive"), "{error}");
+    }
+
+    /// The argument that follows `flag` in `arguments`.
+    fn value_after<'a>(arguments: &'a [OsString], flag: &str) -> Option<&'a OsString> {
+        let at = arguments.iter().position(|argument| argument == flag)?;
+        arguments.get(at + 1)
+    }
+
+    #[test]
+    fn curl_gives_up_on_a_host_that_does_not_answer_or_a_stalled_transfer() {
+        let arguments = curl_arguments("https://example.invalid/a.zip", Path::new("a.zip"));
+        assert_eq!(value_after(&arguments, "--connect-timeout"), Some(&OsString::from("30")));
+        assert_eq!(value_after(&arguments, "--max-time"), Some(&OsString::from("300")));
+    }
+
+    #[test]
+    fn curl_saves_to_the_destination_and_takes_https_only() {
+        let arguments = curl_arguments("https://example.invalid/a.zip", Path::new("out dir/a.zip"));
+        assert_eq!(value_after(&arguments, "--output"), Some(&OsString::from("out dir/a.zip")));
+        assert_eq!(value_after(&arguments, "--proto"), Some(&OsString::from("=https")));
+        assert_eq!(arguments.last(), Some(&OsString::from("https://example.invalid/a.zip")));
+        assert!(arguments.contains(&OsString::from("--fail")), "{arguments:?}");
+    }
+
+    #[test]
+    fn a_system_tool_resolves_under_system32() {
+        let root = std::env::var_os("SystemRoot").expect("Windows sets SystemRoot");
+        let tar = WindowsTools::system_tool("tar.exe").unwrap();
+        assert_eq!(tar, Path::new(&root).join("System32").join("tar.exe"));
+        assert!(tar.is_file(), "(tar.exe): expected a file | received: {}", tar.display());
+    }
+
+    #[test]
+    fn an_unknown_system_tool_is_named_with_its_path() {
+        let error = WindowsTools::system_tool("no-such-tool.exe").unwrap_err();
+        assert!(
+            error
+                .starts_with("(fetch-modules): expected no-such-tool.exe in System32 | received: "),
+            "{error}"
+        );
+        assert!(error.contains(r"System32\no-such-tool.exe does not exist"), "{error}");
+    }
+
+    #[test]
+    fn an_unset_system_root_is_named() {
+        let error = WindowsTools::tool_under(None, "tar.exe").unwrap_err();
+        assert_eq!(
+            error,
+            "(fetch-modules): expected the SystemRoot environment variable | received: unset"
+        );
+    }
+
+    #[test]
+    fn a_failing_program_reports_its_stderr() {
+        // tar.exe on a file that doesn't exist: fails and says why on stderr.
+        let missing =
+            std::env::temp_dir().join(format!("xtask-no-such-{}.tar", std::process::id()));
+        let mut command = Command::new(WindowsTools::system_tool("tar.exe").unwrap());
+        command.arg("-tf").arg(&missing);
+        let error = WindowsTools::run(command, "listing").unwrap_err();
+        assert!(
+            error.starts_with("(fetch-modules): expected listing to succeed | received: "),
+            "{error}"
+        );
+        assert!(error.contains("exit code: 1"), "(exit status) {error}");
+        assert!(
+            error.contains(&missing.display().to_string()),
+            "(stderr): expected the missing file named | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_named() {
+        let command = Command::new(std::env::temp_dir().join("xtask-no-such-program.exe"));
+        let error = WindowsTools::run(command, "starting").unwrap_err();
+        assert!(error.starts_with("(fetch-modules): starting could not start: "), "{error}");
+    }
+
+    #[test]
+    fn a_succeeding_program_is_ok() {
+        let mut command = Command::new(WindowsTools::system_tool("whoami.exe").unwrap());
+        command.arg("/?");
+        assert_eq!(WindowsTools::run(command, "whoami"), Ok(()));
     }
 
     #[test]
