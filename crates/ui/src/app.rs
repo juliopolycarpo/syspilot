@@ -257,6 +257,24 @@ pub enum Dialog {
     },
 }
 
+impl Dialog {
+    /// The switch whose flip this dialog holds back: its choice is in
+    /// [`App::pending`] and no request carries it until the user agrees.
+    fn held_switch(&self) -> Option<String> {
+        match self {
+            Self::Weakens { id, .. } => Some(id.clone()),
+            Self::Tuning { action: TuningAction::Switch { device, .. }, .. } => {
+                Some(tuning_switch(device))
+            }
+            Self::Tuning { .. }
+            | Self::AdvancedLevel
+            | Self::RemoveCustom { .. }
+            | Self::ClearHistory
+            | Self::RemovePlan { .. } => None,
+        }
+    }
+}
+
 /// The name under which a device's tuning switch waits for the service, in
 /// [`App::pending`].
 pub fn tuning_switch(device: &str) -> String {
@@ -1194,7 +1212,8 @@ impl App {
                 {
                     self.power_plan = Some(guid);
                 }
-                self.settling.load_finished(&mut self.pending);
+                let held = self.dialog.as_ref().and_then(Dialog::held_switch);
+                self.settling.load_finished(&mut self.pending, held.as_deref());
                 if self.logging_interval_draft == Some(self.logging().interval_secs)
                     || !self.can_change()
                 {
@@ -1757,6 +1776,44 @@ mod tests {
         let elsewhere = HashMap::from([(tuning_switch("gpu.amd-699f.bus-4"), true)]);
         assert_eq!(tuning_save(&elsewhere, &device, None), save(false));
         assert_eq!(tuning_save(&HashMap::new(), &device, None), save(false));
+    }
+
+    #[test]
+    fn a_dialog_holds_the_flip_it_asks_about_and_no_other() {
+        let weakens = Dialog::Weakens {
+            id: "security.mitigations".into(),
+            title: "Turn off mitigations".into(),
+            risk: "x".into(),
+        };
+        let received = weakens.held_switch();
+        assert_eq!(
+            received.as_deref(),
+            Some("security.mitigations"),
+            "(weakening tweak): expected its id | received: {received:?}"
+        );
+        let tuning = Dialog::Tuning {
+            name: "Example GPU".into(),
+            action: TuningAction::Switch { device: "gpu.0".into(), enabled: true },
+        };
+        let received = tuning.held_switch();
+        assert_eq!(
+            received,
+            Some(tuning_switch("gpu.0")),
+            "(tuning switch): expected the device's switch name | received: {received:?}"
+        );
+        for dialog in [
+            Dialog::AdvancedLevel,
+            Dialog::ClearHistory,
+            Dialog::RemoveCustom { id: "custom.a".into(), title: "A".into() },
+            Dialog::RemovePlan { guid: "g".into(), name: "n".into() },
+            Dialog::Tuning { name: "Example GPU".into(), action: TuningAction::ApplyAgain },
+        ] {
+            let received = dialog.held_switch();
+            assert_eq!(
+                received, None,
+                "({dialog:?}): expected no switch held | received: {received:?}"
+            );
+        }
     }
 
     #[test]

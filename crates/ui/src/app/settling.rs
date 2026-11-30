@@ -71,10 +71,23 @@ impl Settling {
     /// The load finished and showed what the service has: the switches
     /// whose requests were all answered before it started go back to what
     /// it reports. The rest wait for the next load.
-    pub(super) fn load_finished(&mut self, pending: &mut HashMap<String, bool>) {
+    ///
+    /// `held` is the switch whose flip a confirmation dialog has open: its
+    /// choice is in `pending` but no request carries it yet, so no answer
+    /// covers it. An older answer for it is dropped, not shown: the load
+    /// would clear the flip and leave the switch off under a dialog that
+    /// asks to turn it on.
+    pub(super) fn load_finished(
+        &mut self,
+        pending: &mut HashMap<String, bool>,
+        held: Option<&str>,
+    ) {
         let seen = self.seen_by_load;
         let in_flight = &self.in_flight;
         self.answered.retain(|key, answer| {
+            if held == Some(key.as_str()) {
+                return false;
+            }
             let shown = *answer <= seen && !in_flight.contains_key(key);
             if shown {
                 pending.remove(key);
@@ -101,7 +114,7 @@ mod tests {
         settling.answered("a", true, &mut pending);
         settling.load_started();
         assert_eq!(pending.get("a"), Some(&true), "(load running): expected the flip to stand");
-        settling.load_finished(&mut pending);
+        settling.load_finished(&mut pending, None);
         assert!(
             pending.is_empty(),
             "(load done): expected the flip released | received: {pending:?}"
@@ -119,7 +132,7 @@ mod tests {
         settling.load_started();
         settling.answered("b", true, &mut pending);
 
-        settling.load_finished(&mut pending);
+        settling.load_finished(&mut pending, None);
         assert_eq!(
             pending,
             HashMap::from([("b".to_owned(), true)]),
@@ -127,7 +140,7 @@ mod tests {
         );
 
         settling.load_started();
-        settling.load_finished(&mut pending);
+        settling.load_finished(&mut pending, None);
         assert!(pending.is_empty(), "(load 2 done): expected B released | received: {pending:?}");
     }
 
@@ -138,7 +151,7 @@ mod tests {
         flip(&mut settling, &mut pending, "a", false);
         settling.answered("a", true, &mut pending);
         settling.load_started();
-        settling.load_finished(&mut pending);
+        settling.load_finished(&mut pending, None);
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), false)]),
@@ -147,7 +160,7 @@ mod tests {
 
         settling.answered("a", true, &mut pending);
         settling.load_started();
-        settling.load_finished(&mut pending);
+        settling.load_finished(&mut pending, None);
         assert!(
             pending.is_empty(),
             "(both answered, loaded): expected released | received: {pending:?}"
@@ -164,7 +177,7 @@ mod tests {
         settling.answered("a", true, &mut pending);
         settling.load_started();
         settling.answered("a", true, &mut pending);
-        settling.load_finished(&mut pending);
+        settling.load_finished(&mut pending, None);
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), false)]),
@@ -205,11 +218,74 @@ mod tests {
         settling.answered("a", false, &mut pending);
         pending.insert("a".to_owned(), true);
         settling.load_started();
-        settling.load_finished(&mut pending);
+        settling.load_finished(&mut pending, None);
         assert_eq!(
             pending,
             HashMap::from([("a".to_owned(), true)]),
             "(flip made after a refusal, no request out): expected it to stand"
+        );
+    }
+
+    #[test]
+    fn a_load_does_not_release_a_flip_a_dialog_holds() {
+        // Tweak `a` was turned off and answered, and a load started. During
+        // it `a` was flipped on: that weakens security, so a dialog asks and
+        // nothing is sent. The load must leave the flip standing.
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", false);
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        pending.insert("a".to_owned(), true);
+
+        settling.load_finished(&mut pending, Some("a"));
+        assert_eq!(
+            pending,
+            HashMap::from([("a".to_owned(), true)]),
+            "(load done while a dialog holds the flip): expected the flip to stand"
+        );
+    }
+
+    #[test]
+    fn an_answer_that_comes_while_a_dialog_holds_the_flip_does_not_release_it_either() {
+        // The off request is still out when the flip on opens the dialog; it
+        // is answered, and the next load finishes with the dialog still open.
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", false);
+        pending.insert("a".to_owned(), true);
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        settling.load_finished(&mut pending, Some("a"));
+        assert_eq!(
+            pending,
+            HashMap::from([("a".to_owned(), true)]),
+            "(off answered under the dialog): expected the flip to stand"
+        );
+
+        // The user agrees: the request goes out and its answer releases the
+        // switch once a load has shown it.
+        settling.sent("a");
+        settling.answered("a", true, &mut pending);
+        settling.load_started();
+        settling.load_finished(&mut pending, None);
+        assert!(
+            pending.is_empty(),
+            "(agreed, answered, loaded): expected released | received: {pending:?}"
+        );
+    }
+
+    #[test]
+    fn a_dialog_holds_only_its_own_switch() {
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        flip(&mut settling, &mut pending, "a", true);
+        flip(&mut settling, &mut pending, "b", true);
+        settling.answered("a", true, &mut pending);
+        settling.answered("b", true, &mut pending);
+        settling.load_started();
+        settling.load_finished(&mut pending, Some("b"));
+        assert_eq!(
+            pending,
+            HashMap::from([("b".to_owned(), true)]),
+            "(dialog holds b): expected a released and b held"
         );
     }
 
@@ -246,7 +322,7 @@ mod tests {
         settling.answered("a", false, &mut pending);
         settling.answered("a", true, &mut pending);
         settling.load_started();
-        settling.load_finished(&mut pending);
+        settling.load_finished(&mut pending, None);
         assert!(pending.is_empty());
     }
 }
