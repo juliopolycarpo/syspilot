@@ -871,9 +871,16 @@ mod tests {
         None
     }
 
+    /// How long these tests give a worker for a sample: the service's own
+    /// limit would make each test of a silent worker wait three quarters of
+    /// a second, and nothing here depends on its length.
+    const TEST_SAMPLE_TIMEOUT: Duration = Duration::from_millis(250);
+
     fn hardware(behaviour: Behaviour) -> (WorkerHardware, Arc<AtomicU32>) {
         let (spawner, started) = FakeSpawner::new(behaviour);
-        (WorkerHardware::new(Arc::new(spawner), no_driver), started)
+        let mut hardware = WorkerHardware::new(Arc::new(spawner), no_driver);
+        hardware.sample_timeout = TEST_SAMPLE_TIMEOUT;
+        (hardware, started)
     }
 
     #[test]
@@ -923,14 +930,14 @@ mod tests {
         let before = Instant::now();
         providers[0].sample(&mut values);
         assert_eq!(values, [None, None]);
-        assert!(before.elapsed() >= SAMPLE_TIMEOUT, "the first sample waits for the worker");
+        assert!(before.elapsed() >= TEST_SAMPLE_TIMEOUT, "the first sample waits for the worker");
 
         values.clear();
         let before = Instant::now();
         providers[0].sample(&mut values);
         assert_eq!(values, [None, None]);
         assert!(
-            before.elapsed() < SAMPLE_TIMEOUT / 2,
+            before.elapsed() < TEST_SAMPLE_TIMEOUT / 2,
             "(worker provider): expected a failed worker not to be waited for again | waited: {:?}",
             before.elapsed()
         );
@@ -1144,7 +1151,7 @@ mod tests {
             let before = Instant::now();
             providers[0].sample(&mut values);
             assert!(
-                before.elapsed() < SAMPLE_TIMEOUT,
+                before.elapsed() < TEST_SAMPLE_TIMEOUT,
                 "(worker provider): expected a restart not to block a sample | waited: {:?}",
                 before.elapsed()
             );
@@ -1444,6 +1451,7 @@ mod tests {
         let spawner = FanSpawner { told: told.clone(), started: AtomicU32::new(0), first_answers };
         let mut hardware = WorkerHardware::new(Arc::new(spawner), no_driver);
         hardware.restart_delay = Duration::ZERO;
+        hardware.sample_timeout = TEST_SAMPLE_TIMEOUT;
         (hardware, told)
     }
 
