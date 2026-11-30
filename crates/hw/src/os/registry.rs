@@ -64,24 +64,22 @@ pub(crate) fn read_string(subkey: &str, value: &str) -> Option<String> {
 
 /// A `REG_DWORD` value.
 pub(crate) fn read_u32(subkey: &str, value: &str) -> Option<u32> {
-    let mut data = 0u32;
-    read_fixed(subkey, value, RRF_RT_REG_DWORD, ptr::from_mut(&mut data).cast(), 4)?;
-    Some(data)
+    read_fixed::<4>(subkey, value, RRF_RT_REG_DWORD).map(u32::from_le_bytes)
 }
 
 /// A `REG_QWORD` value.
 pub(crate) fn read_u64(subkey: &str, value: &str) -> Option<u64> {
-    let mut data = 0u64;
-    read_fixed(subkey, value, RRF_RT_REG_QWORD, ptr::from_mut(&mut data).cast(), 8)?;
-    Some(data)
+    read_fixed::<8>(subkey, value, RRF_RT_REG_QWORD).map(u64::from_le_bytes)
 }
 
-/// Reads a value of exactly `size` bytes into `data`.
-fn read_fixed(subkey: &str, value: &str, flags: u32, data: *mut c_void, size: u32) -> Option<()> {
+/// Reads a value of exactly `N` bytes. The buffer is owned here and sized by
+/// `N`, so no caller can name a size that differs from the memory written.
+fn read_fixed<const N: usize>(subkey: &str, value: &str, flags: u32) -> Option<[u8; N]> {
     let (subkey, value) = (wide(subkey), wide(value));
-    let mut bytes = size;
-    // SAFETY: both names are NUL-terminated and outlive the call; the callers
-    // pass `data` pointing at a local of exactly `size` bytes.
+    let mut data = [0u8; N];
+    let mut bytes = N as u32;
+    // SAFETY: both names are NUL-terminated and outlive the call; `data` is
+    // valid for writes of the `bytes` = `N` bytes declared to the call.
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -89,11 +87,11 @@ fn read_fixed(subkey: &str, value: &str, flags: u32, data: *mut c_void, size: u3
             value.as_ptr(),
             flags,
             ptr::null_mut(),
-            data,
+            data.as_mut_ptr().cast::<c_void>(),
             &mut bytes,
         )
     };
-    (status == ERROR_SUCCESS && bytes == size).then_some(())
+    (status == ERROR_SUCCESS && bytes as usize == N).then_some(data)
 }
 
 /// Names of the direct subkeys of `subkey`, in registry order. Empty when

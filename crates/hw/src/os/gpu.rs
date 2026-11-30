@@ -119,9 +119,34 @@ impl Drop for AdapterHandle {
     }
 }
 
-/// Reads `T` from `D3DKMTQueryAdapterInfo`. `T` is one of the plain C
-/// structures of `d3dkmthk.h`, for which every bit pattern is valid.
-fn query_adapter_info<T: Copy>(
+/// A plain C structure of `d3dkmthk.h` that `D3DKMTQueryAdapterInfo` fills in.
+///
+/// # Safety
+///
+/// Every bit pattern of the type must be a valid value, and the type must
+/// contain no pointer the driver could write and the caller would later
+/// follow. [`query_adapter_info`] lets the driver write `size_of::<Self>()`
+/// bytes through a pointer to it.
+unsafe trait AdapterInfoRecord: Copy {}
+
+// SAFETY: integers and integer arrays only (and, for the type query, a union
+// of 32-bit integers); any bit pattern is valid.
+unsafe impl AdapterInfoRecord for D3DKMT_SEGMENTSIZEINFO {}
+// SAFETY: see the first impl.
+unsafe impl AdapterInfoRecord for D3DKMT_ADAPTERTYPE {}
+// SAFETY: see the first impl; the description is a UTF-16 array.
+unsafe impl AdapterInfoRecord for D3DKMT_DRIVER_DESCRIPTION {}
+// SAFETY: see the first impl; the strings are UTF-16 arrays.
+unsafe impl AdapterInfoRecord for D3DKMT_ADAPTERREGISTRYINFO {}
+// SAFETY: see the first impl.
+unsafe impl AdapterInfoRecord for D3DKMT_ADAPTER_PERFDATACAPS {}
+// SAFETY: see the first impl.
+unsafe impl AdapterInfoRecord for D3DKMT_ADAPTER_PERFDATA {}
+
+/// Reads `T` from `D3DKMTQueryAdapterInfo`. The bound limits `T` to the
+/// structures the driver is known to fill, so safe code cannot point the
+/// driver at memory with another layout.
+fn query_adapter_info<T: AdapterInfoRecord>(
     adapter: &AdapterHandle,
     kind: KMTQUERYADAPTERINFOTYPE,
     data: &mut T,
