@@ -1,6 +1,6 @@
 //! Writing the version resource: what a build script calls.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The resource script every executable shares, with `@NAME@` placeholders.
 const TEMPLATE: &str = include_str!("../assets/version.rc");
@@ -17,10 +17,14 @@ const TEMPLATE: &str = include_str!("../assets/version.rc");
 /// Call it from a build script, which cargo runs in the package's folder and
 /// with the `CARGO_PKG_VERSION` and `OUT_DIR` variables set. A failure ends
 /// the build with a message that names the value.
+///
+/// Only with the `write` feature, which a build script's dependency on this
+/// crate turns on: it brings in `embed-resource`, which a test has no use for.
+#[cfg(feature = "write")]
 pub fn embed(description: &str, binary: &str, extra_script: Option<&str>) {
     let version = std::env::var("CARGO_PKG_VERSION")
         .expect("(CARGO_PKG_VERSION): expected cargo to set it for the build script");
-    let out_dir = PathBuf::from(
+    let out_dir = std::path::PathBuf::from(
         std::env::var_os("OUT_DIR")
             .expect("(OUT_DIR): expected cargo to set it for the build script"),
     );
@@ -102,6 +106,13 @@ fn version_numbers(version: &str) -> Result<String, String> {
 
 /// The line that pulls another script into the generated one. The path has
 /// forward slashes: a backslash starts an escape in a resource script.
+#[cfg_attr(
+    not(any(feature = "write", test)),
+    expect(
+        dead_code,
+        reason = "only `embed` calls it, and that needs the `write` feature; its test builds without it"
+    )
+)]
 fn include_line(script: &Path) -> String {
     format!("\n#include \"{}\"\n", script.display().to_string().replace('\\', "/"))
 }

@@ -44,7 +44,7 @@ syspilot-resource.workspace = true
 
 [build-dependencies]
 # The icon and the version resource.
-syspilot-resource.workspace = true
+syspilot-resource = { workspace = true, features = ["write"] }
 # Stages the Windows App SDK runtime next to the executable, so the app
 # needs nothing installed.
 windows-reactor-setup = "0.100"

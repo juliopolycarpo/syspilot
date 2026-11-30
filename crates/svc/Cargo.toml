@@ -53,4 +53,4 @@ syspilot-resource.workspace = true
 # Build time only: the version resource is compiled into the executable, and
 # nothing of the crate or of `embed-resource` is linked (decision 37).
 [build-dependencies]
-syspilot-resource.workspace = true
+syspilot-resource = { workspace = true, features = ["write"] }

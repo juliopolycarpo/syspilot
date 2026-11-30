@@ -36,4 +36,4 @@ windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
 syspilot-resource.workspace = true
 
 [build-dependencies]
-syspilot-resource.workspace = true
+syspilot-resource = { workspace = true, features = ["write"] }

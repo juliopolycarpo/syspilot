@@ -12,8 +12,15 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# `embed`, for build scripts. Only the `[build-dependencies]` entries of the
+# executables turn it on, so a test build (the reader alone) compiles neither
+# `embed-resource` nor its tree (`cc`, `toml`, `vswhom`, `winreg`, ...), which
+# `build.target` would otherwise build a second time for the target.
+write = ["dep:embed-resource"]
+
 [dependencies]
 # Compiles the resource script with the Windows SDK's resource compiler. Used
 # only from build scripts, so no executable links it.
-embed-resource = "3"
+embed-resource = { version = "3", optional = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

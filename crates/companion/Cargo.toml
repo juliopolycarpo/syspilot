@@ -65,4 +65,4 @@ windows-sys = { workspace = true, features = [
 syspilot-resource.workspace = true
 
 [build-dependencies]
-syspilot-resource.workspace = true
+syspilot-resource = { workspace = true, features = ["write"] }
