@@ -666,6 +666,35 @@ program that keeps opening silent connections holds each for 5 seconds.
 Slots kept back for elevated administrators would close the first; that
 choice is not made here.
 
+## 31. The app checks the companion's folders through handles it holds
+
+**Decision.** `launch.rs` takes `%ProgramData%` from `SHGetKnownFolderPath`,
+opens the data directory and the `companion` folder with
+`FILE_FLAG_OPEN_REPARSE_POINT`, refuses a link, a file or an owner other than
+SYSTEM or Administrators for each, and keeps both handles open until the
+companion has started. The handles ask for `FILE_LIST_DIRECTORY` and share
+reading and writing but not deleting. The app makes the `companion` folder
+with Administrators as its owner (`O:BA`).
+
+**Why.** An elevated process takes its environment from the user's profile,
+so a user can set `ProgramData` to a folder of their own and put a junction
+named like the data directory there, pointing at `C:\ProgramData`. An owner
+check that follows the junction sees SYSTEM and accepts, and the app would
+copy the companion into a folder the user can swap before the elevated start.
+Opening the link itself closes that. `FILE_LIST_DIRECTORY` is there because
+Windows applies a handle's share mode only when the open asked for data
+access: with just `READ_CONTROL` nothing stops a rename of the directory.
+The owner is named because an elevated administrator on Windows 11 makes
+folders owned by their own account, which the unelevated session of the same
+account can then re-ACL; the owner rule would otherwise refuse the folder the
+app had just made.
+
+**Cost.** The owner is read, not the access list, so a data directory with
+the right owner and a wrong ACL is still trusted; the service sets both. A
+`companion` folder that an earlier version made, and so is owned by the
+administrator's account, is refused until it is deleted. Copy and start still
+name the file by path, held in place by the two handles.
+
 ## 32. The tuning keeps what it told in a small file, written by hand
 
 **Decision.** The failure last told for each card and the cards whose giving

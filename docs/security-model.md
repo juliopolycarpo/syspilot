@@ -97,10 +97,23 @@ LocalSystem on every machine that has it. What a release must get past:
   `companion\` in the data directory and starts it with its own token, which
   the companion passes on to the app it opens afterwards. The app creates that
   folder only inside a data directory that already exists and is owned by
-  SYSTEM or Administrators, as the service leaves it; `%ProgramData%` comes
-  from the user's environment, so a folder the user made, there or anywhere
-  they point it, is refused. It never creates the data directory itself,
-  which would take the open permissions of `%ProgramData%`. The companion
+  SYSTEM or Administrators, as the service leaves it. It finds `%ProgramData%`
+  by asking Windows for the known folder, not from its environment, which an
+  elevated process takes from the user's profile and the user can set. It
+  opens the data directory and the `companion` folder themselves, not what a
+  link there points at, and refuses a link, a file, or an owner other than
+  SYSTEM or Administrators, for the folder whether it was there or just made;
+  so a junction the user planted, there or anywhere they point it, is refused
+  even when it leads to a folder SYSTEM owns. It makes the folder with
+  Administrators as its owner, since an elevated administrator's own folders
+  are otherwise owned by their account, which their unelevated session can
+  then change the access list of. It never creates the data directory itself,
+  which would take the open permissions of `%ProgramData%`. Both folders stay
+  open, shared for reading and writing but not for renaming or deleting,
+  until the copy has started, so nothing along the path can be swapped
+  between the check, the copy and the start; the copy and the start still
+  name the file by path. The check reads owners, not access lists: it
+  trusts the service's setup of the data directory. The companion
   sends no request: it reads the handshake and the status, with the same
   check of the pipe's owner as the app. Its window loads only Windows' own
   libraries (Direct2D, DirectWrite, DWM, UI Automation), never the
