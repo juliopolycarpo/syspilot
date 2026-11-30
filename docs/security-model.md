@@ -246,7 +246,10 @@ way to retry.
 - Every action, profile and custom entry is validated before it is stored or
   applied, and a rejected profile is rejected whole.
 - A stored profile that fails validation at start is set aside and reported;
-  the service starts with nothing enabled and reverts what was applied.
+  the service starts with nothing enabled and reverts what was applied. A
+  stored file that isn't UTF-8 (a profile saved as UTF-16 by Windows PowerShell
+  5.1) or can't be read after a few tries is handled the same way. Only a
+  missing file counts as nothing stored.
 
 ### The driver
 

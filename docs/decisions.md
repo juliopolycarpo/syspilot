@@ -800,3 +800,27 @@ logical processors; its group loop is tested through a fake, and the real `Ex`
 call is tested on a one-group machine. If the call is refused on such a
 machine, the CPU provider reports nothing there, where before it reported
 the first group only.
+
+## 34. A stored file that can't be read loads as text that doesn't parse
+
+**Decision.** `FileStore::load` returns `None` only for a file that isn't
+there. A file that isn't UTF-8 comes back as lossy text. One that exists but
+can't be read (a sharing violation, access denied) is tried five times, 100 ms
+apart, and then comes back as a sentence saying why. None of these parse, so
+the profile goes down the path a damaged profile already takes: set aside as
+`profile.rejected.toml` and reported, and `applied.toml` is reported in the
+history.
+
+**Why.** `.ok()` made "unreadable" the same as "missing". A profile saved from
+Windows PowerShell 5.1 with `>` is UTF-16; the service started with nothing
+enabled, reverted every tweak, said nothing, and the next change overwrote the
+file. Changing `StateStore::load` to return a `Result` would say the same thing
+in the type, but it touches the engine, its fakes and every caller, and the
+service has about 1 KB left of its size budget (decision 26).
+
+**Cost.** The retry sleeps up to 0.4 s at start, only when a file can't be
+read. For a file that is only held open for a while, the profile is still
+reported as unreadable and everything is reverted until the service restarts,
+as with any damaged profile; the real file stays where it was until the next
+change replaces it. The set-aside copy of an unreadable file holds the reason,
+not the content, and one of a UTF-16 file holds its lossy text.
