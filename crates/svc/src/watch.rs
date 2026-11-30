@@ -12,12 +12,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use syspilot_engine::WatchSpec;
-use syspilot_engine::os::Hive;
-use syspilot_proto::win::{OwnedHandle, wide};
+use syspilot_engine::win::{RegistryKey, open_key};
+use syspilot_proto::win::OwnedHandle;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_NOTIFY, KEY_WOW64_64KEY, REG_NOTIFY_CHANGE_LAST_SET,
-    REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_THREAD_AGNOSTIC, RegCloseKey, RegNotifyChangeKeyValue,
-    RegOpenKeyExW,
+    KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_THREAD_AGNOSTIC,
+    RegNotifyChangeKeyValue,
 };
 use windows_sys::Win32::System::Threading::{
     CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, PTP_CALLBACK_INSTANCE, PTP_WAIT,
@@ -58,7 +57,7 @@ unsafe extern "system" fn on_key_changed(
 struct ActiveWatch {
     id: u64,
     spec: WatchSpec,
-    key: HKEY,
+    key: RegistryKey,
     event: OwnedHandle,
     wait: PTP_WAIT,
     context: *mut CallbackContext,
@@ -70,29 +69,13 @@ struct ActiveWatch {
 
 impl ActiveWatch {
     fn open(spec: WatchSpec, id: u64, queue: &Arc<EventQueue>) -> Option<Self> {
-        let (root, path) = match &spec.hive {
-            Hive::Machine => (HKEY_LOCAL_MACHINE, wide(&spec.key)),
-            Hive::User(sid) => (HKEY_USERS, wide(&format!(r"{sid}\{}", spec.key))),
-        };
-        let mut key: HKEY = ptr::null_mut();
-        // SAFETY: `path` is NUL-terminated; `key` is a valid out-pointer.
-        let status = unsafe {
-            RegOpenKeyExW(root, path.as_ptr(), 0, KEY_NOTIFY | KEY_WOW64_64KEY, &mut key)
-        };
-        if status != 0 {
-            return None;
-        }
+        // A key that is missing or can't be opened is skipped; the next
+        // reconcile tries again.
+        let key = open_key(&spec.hive, &spec.key, KEY_NOTIFY).ok().flatten()?;
         // SAFETY: null attributes and name create an anonymous auto-reset
         // event, initially not signalled.
-        let event = match OwnedHandle::new(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) })
-        {
-            Ok(event) => event,
-            Err(_) => {
-                // SAFETY: `key` was opened above and is closed exactly once.
-                unsafe { RegCloseKey(key) };
-                return None;
-            }
-        };
+        let event =
+            OwnedHandle::new(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) }).ok()?;
         let context = Box::into_raw(Box::new(CallbackContext { queue: queue.clone(), id }));
         // SAFETY: the callback matches the required signature; `context`
         // stays valid until `drop` has waited for outstanding callbacks.
@@ -121,7 +104,7 @@ impl ActiveWatch {
         // of which thread made it.
         let status = unsafe {
             RegNotifyChangeKeyValue(
-                self.key,
+                self.key.raw(),
                 i32::from(self.spec.subtree),
                 REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC,
                 self.event.raw(),
@@ -155,8 +138,7 @@ impl Drop for ActiveWatch {
         // SAFETY: `context` came from `Box::into_raw` in `open` and no
         // callback can use it any more (see above).
         drop(unsafe { Box::from_raw(self.context) });
-        // SAFETY: `key` was opened in `open` and is closed exactly once.
-        unsafe { RegCloseKey(self.key) };
+        // The key and the event close as the fields drop, after this.
     }
 }
 
@@ -250,7 +232,7 @@ impl WatchSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_engine::os::{RegValue, Registry, reg_type};
+    use syspilot_engine::os::{Hive, RegValue, Registry, reg_type};
     use syspilot_engine::win::{WinRegistry, process_user_sid};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
