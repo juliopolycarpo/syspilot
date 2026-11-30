@@ -21,6 +21,10 @@
 //! A service that finds the mark at start holds every setting back until the
 //! user changes it or asks for it again.
 //!
+//! A failure or a give-up is told once (see [`TuningEvent`]). What was told
+//! is kept on disk beside the mark ([`TOLD_FILE`]), so that a PC that
+//! restarts instead of sleeping does not tell the same thing at every boot.
+//!
 //! What the tuning does on its own is told to the user as [`TuningEvent`]s:
 //! values set again after a start, a wake or a sign-in, or because something
 //! else changed them; a device given up on or held back; a failure. The
@@ -50,6 +54,7 @@ use syspilot_proto::tuning::{
 };
 
 use crate::events::{Event, EventQueue};
+use crate::storage::replace_file;
 use crate::worker::{ended_within, spawn_sibling};
 
 /// When the devices are looked at after a trigger, counted from it. The
@@ -73,6 +78,31 @@ const JOB_TIMEOUT_MS: u32 = 15_000;
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 /// Name of the mark file in the state directory.
 const APPLY_MARK_FILE: &str = "tuning-applying";
+/// Name of the file that keeps what was told, in the state directory.
+///
+/// What the history already says about a failure or a give-up is kept across
+/// a restart so that one that comes back at every boot is told once. Each
+/// entry holds a fingerprint of the setting it was told for: a restart keeps
+/// an entry only while the profile still holds that exact setting, so new
+/// values, or the setting turned off, make the same refusal news again, as
+/// they do in memory.
+///
+/// The file is TOML, but it is written and read by hand: the `toml` crate's
+/// parser and writer cost the service 26 to 60 KB of its 1.5 MB (decision
+/// 32). It is a list of flat tables of plain strings and a number, so no
+/// escapes are needed, and a refusal is kept as a number made of its text:
+///
+/// ```text
+/// [[failures]]
+/// device = "gpu.amd-699f.bus-3"
+/// setting = "on power-limit=-20"
+/// reason = 1234567890
+///
+/// [[give-ups]]
+/// device = "gpu.amd-699f.bus-3"
+/// setting = "on power-limit=-20"
+/// ```
+const TOLD_FILE: &str = "tuning-told.toml";
 
 /// What a finished job reported, or why it failed.
 pub type Outcome = Result<TuneReport, String>;
@@ -84,8 +114,49 @@ pub trait Tuner {
     fn start(&mut self, job: TuneJob);
 }
 
+/// A setting as text, for telling one from another: whether it is on and each
+/// value by control key, in key order.
+fn fingerprint(setting: &TuningSetting) -> String {
+    let mut text = String::from(if setting.enabled { "on" } else { "off" });
+    for (key, value) in &setting.values {
+        text.push_str(&format!(" {key}={value}"));
+    }
+    text
+}
+
+/// A refusal's text as a number in decimal, to tell one from another.
+/// FNV-1a, cut to 63 bits so that a TOML integer holds it. Two refusals that
+/// collide are told as one, which costs a line.
+fn reason_key(reason: &str) -> String {
+    let step = |hash: u64, byte: u8| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    (reason.bytes().fold(0xcbf2_9ce4_8422_2325, step) >> 1).to_string()
+}
+
+/// Whether `text` can sit between quotes in the file as it is.
+fn is_plain(text: &str) -> bool {
+    text.chars().all(|character| character != '"' && character != '\\' && !character.is_control())
+}
+
+/// Whether `text` is a [`reason_key`]: digits only.
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// An entry as it is read from the told file: the table it is in and its keys,
+/// as far as they could be read.
+#[derive(Default)]
+struct ToldBlock<'a> {
+    table: &'a str,
+    device: Option<&'a str>,
+    setting: Option<&'a str>,
+    reason: Option<&'a str>,
+}
+
 /// The mark that says "values were applied and the machine has not been
-/// seen alive since". It must survive the service, which is its point.
+/// seen alive since". It must survive the service, which is its point. What
+/// was told is kept beside it for the same reason, as the text
+/// [`Tuning::told_text`] makes; a mark that keeps no told lines (the default)
+/// has each boot tell them again.
 pub trait ApplyMark {
     /// Whether the mark is there.
     fn is_set(&self) -> bool;
@@ -93,32 +164,59 @@ pub trait ApplyMark {
     fn set(&mut self);
     /// Takes the mark away.
     fn clear(&mut self);
+    /// The text kept by [`ApplyMark::remember_told`] before the service
+    /// started. Empty when none was kept or it cannot be read.
+    fn told(&self) -> String {
+        String::new()
+    }
+    /// Keeps `text` in place of what was kept before; empty text keeps
+    /// nothing.
+    fn remember_told(&mut self, _text: &str) {}
 }
 
 /// The mark as a file in the service's state directory, which only
-/// LocalSystem and administrators can write.
-pub struct FileApplyMark(PathBuf);
+/// LocalSystem and administrators can write, and what was told as a second
+/// file beside it.
+pub struct FileApplyMark {
+    mark: PathBuf,
+    told: PathBuf,
+}
 
 impl FileApplyMark {
     /// The mark in `state_directory`.
     pub fn in_directory(state_directory: PathBuf) -> Self {
-        Self(state_directory.join(APPLY_MARK_FILE))
+        Self { mark: state_directory.join(APPLY_MARK_FILE), told: state_directory.join(TOLD_FILE) }
     }
 }
 
 impl ApplyMark for FileApplyMark {
     fn is_set(&self) -> bool {
-        self.0.is_file()
+        self.mark.is_file()
     }
 
     fn set(&mut self) {
         // A mark that cannot be written only loses the protection it gives;
         // it is no reason to refuse the user's values.
-        let _ = std::fs::write(&self.0, b"");
+        let _ = std::fs::write(&self.mark, b"");
     }
 
     fn clear(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.mark);
+    }
+
+    fn told(&self) -> String {
+        // A file that is missing or unreadable means nothing was told.
+        std::fs::read_to_string(&self.told).unwrap_or_default()
+    }
+
+    fn remember_told(&mut self, text: &str) {
+        // Told lines are a courtesy: when they cannot be kept, a line is
+        // told again at the next start, and nothing else is lost.
+        if text.is_empty() {
+            let _ = std::fs::remove_file(&self.told);
+        } else {
+            let _ = replace_file(&self.told, text);
+        }
     }
 }
 
@@ -388,13 +486,17 @@ pub struct Tuning {
     held_told: BTreeSet<String>,
     /// The failure last told per device. A wake or sign-in tries the device
     /// again; the same refusal then is no news. An apply that works, or the
-    /// user asking for the device again, forgets it.
+    /// user asking for the device again, forgets it. Kept as a [`reason_key`],
+    /// which is all a restart needs to tell the same refusal from another.
     failure_told: BTreeMap<String, String>,
     /// Devices whose giving up was told. Kept across rounds while each round
     /// gives up on the device again; one that gets through a round without
     /// that, or that the user asks for again, is forgotten, so a later
     /// contest is news again.
     contest_told: BTreeSet<String>,
+    /// What the mark holds of `failure_told` and `contest_told`, as
+    /// [`Tuning::told_text`] makes it. A restart takes it back.
+    told_kept: String,
     /// The devices the user asked for whose values are not in place yet:
     /// those whose setting they changed, or every device for "Apply again".
     /// Setting them is the user's doing whatever begins a round in between,
@@ -436,6 +538,7 @@ impl Tuning {
             held_told: BTreeSet::new(),
             failure_told: BTreeMap::new(),
             contest_told: BTreeSet::new(),
+            told_kept: String::new(),
             asked_for: BTreeSet::new(),
             events: Vec::new(),
         };
@@ -447,6 +550,9 @@ impl Tuning {
         } else {
             tuning.trigger(now, Cause::Start);
         }
+        // Also with nothing in effect: what was told for a setting that is
+        // gone is dropped from the mark.
+        tuning.restore_told();
         tuning
     }
 
@@ -476,11 +582,14 @@ impl Tuning {
 
     /// Starts a new round: the devices are looked at now and twice more.
     fn trigger(&mut self, now: Instant, cause: Cause) {
+        let ending = std::mem::replace(&mut self.cause, cause);
         self.round += 1;
-        self.cause = cause;
-        // The round ending gave up on these again, or not.
-        let contested = &self.contested;
-        self.contest_told.retain(|key| contested.contains(key));
+        // The round ending gave up on these again, or not. A start's round
+        // is no evidence: what a service before it told is kept through it,
+        // since a tool that wins at sign-in has not acted yet.
+        if ending != Cause::Start {
+            self.forget_give_ups_not_repeated();
+        }
         self.applies.clear();
         self.contested.clear();
         self.failed.clear();
@@ -488,6 +597,7 @@ impl Tuning {
         for delay in LOOKS_AFTER_TRIGGER {
             self.look_at(now + delay);
         }
+        self.keep_told();
     }
 
     /// A trigger from outside: only worth a round when something is, or
@@ -557,6 +667,93 @@ impl Tuning {
             self.failure_told.remove(key);
             self.contest_told.remove(key);
         }
+        self.keep_told();
+    }
+
+    /// What is told, as the text the mark keeps for the next start (see
+    /// [`TOLD_FILE`]): each entry with the setting it was told for.
+    fn told_text(&self) -> String {
+        let mut text = String::new();
+        let mut push = |table: &str, device: &str, reason: Option<&str>| {
+            let Some(setting) = self.settings.iter().find(|s| s.device == device) else { return };
+            let setting = fingerprint(setting);
+            // An entry that would need an escape is left out: at worst it is
+            // told again.
+            if is_plain(device) && is_plain(&setting) {
+                text.push_str(&format!(
+                    "[[{table}]]\ndevice = \"{device}\"\nsetting = \"{setting}\"\n"
+                ));
+                if let Some(reason) = reason {
+                    text.push_str(&format!("reason = {reason}\n"));
+                }
+                text.push('\n');
+            }
+        };
+        for (device, reason) in &self.failure_told {
+            push("failures", device, Some(reason));
+        }
+        for device in &self.contest_told {
+            push("give-ups", device, None);
+        }
+        text
+    }
+
+    /// Hands what is told to the mark when it differs from what the mark
+    /// holds, so that a quiet look writes nothing.
+    fn keep_told(&mut self) {
+        let text = self.told_text();
+        if text != self.told_kept {
+            self.mark.remember_told(&text);
+            self.told_kept = text;
+        }
+    }
+
+    /// Takes back what a service before this start had told, for the
+    /// settings that are unchanged since. Done after the start's round has
+    /// begun, which would otherwise forget it (see [`Tuning::trigger`]).
+    ///
+    /// Text that is not of the shape [`TOLD_FILE`] shows, such as a file cut
+    /// short or written by another version, means less was told: an entry
+    /// missing a key is left out, a key not known is skipped, and the worst
+    /// that follows is a line told again.
+    fn restore_told(&mut self) {
+        let text = self.mark.told();
+        let mut blocks: Vec<ToldBlock> = Vec::new();
+        for line in text.lines().map(str::trim) {
+            if let Some(table) = line.strip_prefix("[[").and_then(|line| line.strip_suffix("]]")) {
+                blocks.push(ToldBlock { table, ..ToldBlock::default() });
+            } else if let (Some(block), Some((key, value))) =
+                (blocks.last_mut(), line.split_once('='))
+            {
+                let value = value.trim();
+                let quoted = value.strip_prefix('"').and_then(|value| value.strip_suffix('"'));
+                let quoted = quoted.filter(|quoted| is_plain(quoted));
+                match key.trim() {
+                    "device" => block.device = quoted,
+                    "setting" => block.setting = quoted,
+                    "reason" => block.reason = Some(value).filter(|v| is_number(v)),
+                    _ => {}
+                }
+            }
+        }
+        for ToldBlock { table, device, setting, reason } in blocks {
+            let (Some(device), Some(setting)) = (device, setting) else { continue };
+            let held = |s: &TuningSetting| s.device == device && fingerprint(s) == setting;
+            if !self.settings.iter().any(held) {
+                continue;
+            }
+            match (table, reason) {
+                ("failures", Some(reason)) => {
+                    self.failure_told.insert(device.to_owned(), reason.to_owned());
+                }
+                ("give-ups", _) => _ = self.contest_told.insert(device.to_owned()),
+                _ => {}
+            }
+        }
+        // What the mark holds is what it was just asked for, so what no
+        // longer applies is dropped from it by the next keep.
+        self.told_kept = text;
+        self.keep_told();
     }
 
     /// The machine woke up: drivers may have put their defaults back.
@@ -631,6 +828,35 @@ impl Tuning {
 
     /// A job ended.
     pub fn finished(&mut self, outcome: Outcome, now: Instant) {
+        if self.take_outcome(outcome, now) {
+            self.end_round_if_done();
+        }
+        // Whatever it told or made news again is kept for the next start.
+        self.keep_told();
+    }
+
+    /// Judges the round that is running once its last look is done: the
+    /// devices it gave up on stay told, the others are forgotten. Left to the
+    /// next trigger, a machine that restarts every day would never see it, and
+    /// a tool that comes back would stay old news. A start's round does not
+    /// count (see [`Tuning::trigger`]).
+    fn end_round_if_done(&mut self) {
+        if self.cause != Cause::Start && self.running.is_none() && self.looks.is_empty() {
+            self.forget_give_ups_not_repeated();
+        }
+    }
+
+    /// Forgets the give-ups the round that ends did not repeat, so that a
+    /// later contest is news again.
+    fn forget_give_ups_not_repeated(&mut self) {
+        let contested = &self.contested;
+        self.contest_told.retain(|key| contested.contains(key));
+    }
+
+    /// Takes what a job reported. Whether the devices were read, so that the
+    /// round may be over: a job that failed, or a report that lists no
+    /// devices, says nothing of what the round found.
+    fn take_outcome(&mut self, outcome: Outcome, now: Instant) -> bool {
         let Running { job, round, told } = self.running.take().unwrap_or_default();
         // A job from before the latest trigger still says what it did to the
         // devices, but its failure is not held against the round after it.
@@ -661,7 +887,7 @@ impl Tuning {
                     self.look_at(now + SURVIVAL_PERIOD);
                 }
                 self.problem = Some(reason);
-                return;
+                return false;
             }
         };
         // A report can carry a problem of its own: an interface that could
@@ -672,7 +898,9 @@ impl Tuning {
         } else {
             self.after_change(&job, &report, current, told, now);
         }
+        let read = report.problem.is_none();
         self.report = Some((report, now));
+        read
     }
 
     /// Queues the line for an apply to `device` that did not work. It is
@@ -680,10 +908,11 @@ impl Tuning {
     /// their request was answered, and the page may not be open to show it.
     /// The same refusal again, at a later wake or sign-in, is told once.
     fn tell_failure(&mut self, device: &str, reason: &str) {
-        if self.failure_told.get(device).is_some_and(|told| told == reason) {
+        let key = reason_key(reason);
+        if self.failure_told.get(device) == Some(&key) {
             return;
         }
-        self.failure_told.insert(device.to_owned(), reason.to_owned());
+        self.failure_told.insert(device.to_owned(), key);
         let detail = format!("The values could not be set: {reason}");
         self.events.push(TuningEvent::about(device, HistoryKind::Failed, detail));
     }
@@ -991,28 +1220,54 @@ mod fake {
         }
     }
 
-    /// A mark in memory.
+    /// A mark in memory, with what was told kept as the text the real mark
+    /// keeps in its file. Clones share both, so a test can "restart" with a
+    /// clone.
     #[derive(Clone, Default)]
-    pub struct FakeApplyMark(Arc<AtomicBool>);
+    pub struct FakeApplyMark {
+        set: Arc<AtomicBool>,
+        told: Arc<Mutex<Option<String>>>,
+    }
 
     impl FakeApplyMark {
         /// A mark that is already there, as after a machine that stopped.
         pub fn left_behind() -> Self {
-            Self(Arc::new(AtomicBool::new(true)))
+            Self { set: Arc::new(AtomicBool::new(true)), ..Self::default() }
+        }
+
+        /// A mark that holds `text` where the told lines are kept: a file
+        /// another version wrote, or one cut short.
+        pub fn holding_told_text(text: &str) -> Self {
+            let mark = Self::default();
+            *mark.told_text() = Some(text.to_owned());
+            mark
+        }
+
+        /// The kept text, `None` when nothing is kept (no file).
+        pub fn told_text(&self) -> MutexGuard<'_, Option<String>> {
+            self.told.lock().unwrap_or_else(PoisonError::into_inner)
         }
     }
 
     impl ApplyMark for FakeApplyMark {
         fn is_set(&self) -> bool {
-            self.0.load(Ordering::Relaxed)
+            self.set.load(Ordering::Relaxed)
         }
 
         fn set(&mut self) {
-            self.0.store(true, Ordering::Relaxed);
+            self.set.store(true, Ordering::Relaxed);
         }
 
         fn clear(&mut self) {
-            self.0.store(false, Ordering::Relaxed);
+            self.set.store(false, Ordering::Relaxed);
+        }
+
+        fn told(&self) -> String {
+            self.told_text().clone().unwrap_or_default()
+        }
+
+        fn remember_told(&mut self, text: &str) {
+            *self.told_text() = (!text.is_empty()).then(|| text.to_owned());
         }
     }
 }
@@ -1170,6 +1425,15 @@ mod tests {
         /// What the tuning queued for the History page since the last call.
         fn told(&mut self) -> Vec<TuningEvent> {
             self.tuning.take_events()
+        }
+
+        /// Stops the service in an orderly way and starts it again with
+        /// `settings`, on the same devices and the same mark and told lines.
+        fn restart(&mut self, settings: Vec<TuningSetting>) {
+            self.tuning.stopping();
+            self.now += Duration::from_secs(30);
+            let (tuner, mark) = (self.tuner.clone(), self.mark.clone());
+            self.tuning = Tuning::new(Box::new(tuner), Box::new(mark), settings, self.now);
         }
 
         fn kinds_of_jobs(&self) -> Vec<&'static str> {
@@ -2725,6 +2989,488 @@ mod tests {
             0,
             "(a listed control the device lacks): expected none counted"
         );
+    }
+
+    const REFUSAL: &str = "(driver): expected ADL_OK (0) | received: -1";
+
+    fn failure_line(reason: &str) -> TuningEvent {
+        line(HistoryKind::Failed, &format!("The values could not be set: {reason}"))
+    }
+
+    fn give_ups_in(lines: &[TuningEvent]) -> usize {
+        lines.iter().filter(|line| line.kind == HistoryKind::Contested).count()
+    }
+
+    /// A card whose driver refuses the saved values.
+    fn refusing_fixture(reason: &str) -> Fixture {
+        let fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.tuner.state().backend.failing.insert(CARD.into(), reason.into());
+        fixture
+    }
+
+    /// Something undoes the values `times` times, a minute apart, as a vendor
+    /// tool does at sign-in.
+    fn undo_values(fixture: &mut Fixture, times: usize) {
+        for _ in 0..times {
+            fixture.overwrite("power-limit", 5);
+            fixture.pass(60);
+        }
+    }
+
+    /// #116: a card that always refuses wrote a Failed line at every boot.
+    #[test]
+    fn the_same_refusal_after_a_restart_is_not_told_again() {
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [failure_line(REFUSAL)], "(first boot): expected the failure");
+
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(second boot, same refusal): expected nothing new");
+        // Still shown on the Tuning page: only the history stays quiet.
+        let state = fixture.device().state;
+        assert_eq!(
+            state,
+            TuningState::Failed { reason: REFUSAL.into() },
+            "(second boot, same refusal): expected the page to show it"
+        );
+    }
+
+    #[test]
+    fn a_different_refusal_after_a_restart_is_told() {
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.pass(0);
+        fixture.told();
+
+        let other = "(driver): expected ADL_OK (0) | received: -5";
+        fixture.tuner.state().backend.failing.insert(CARD.into(), other.into());
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [failure_line(other)], "(second boot, another reason)");
+
+        // The new reason is what is kept now.
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(third boot, the other reason again)");
+    }
+
+    #[test]
+    fn a_refusal_after_a_restart_with_other_values_is_told() {
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.pass(0);
+        fixture.told();
+
+        fixture.restart(vec![setting(&[("power-limit", -30)])]);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [failure_line(REFUSAL)],
+            "(second boot, values changed): expected the refusal told for the new values"
+        );
+    }
+
+    #[test]
+    fn a_refusal_after_a_restart_that_had_the_setting_off_is_told() {
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.pass(0);
+        fixture.told();
+
+        let off = TuningSetting { enabled: false, ..setting(&[("power-limit", -20)]) };
+        fixture.restart(vec![off]);
+        fixture.pass(0);
+        assert_eq!(*fixture.mark.told_text(), None, "(told lines with the setting off)");
+
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        assert_eq!(
+            fixture.told(),
+            [failure_line(REFUSAL)],
+            "(setting back on after a boot without it): expected the refusal told again"
+        );
+    }
+
+    #[test]
+    fn a_refusal_that_cleared_before_a_restart_is_news_when_it_returns() {
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.pass(0);
+        fixture.told();
+
+        // It works once, which forgets the failure, then fails again.
+        fixture.tuner.state().backend.failing.clear();
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        fixture.told();
+        assert_eq!(*fixture.mark.told_text(), None, "(told lines after an apply that worked)");
+        fixture.overwrite("power-limit", 0);
+        fixture.tuner.state().backend.failing.insert(CARD.into(), REFUSAL.into());
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [failure_line(REFUSAL)], "(refused again after a restart)");
+    }
+
+    /// #116: a vendor tool that always wins at sign-in wrote a give-up line
+    /// at every boot.
+    #[test]
+    fn a_give_up_after_a_restart_is_not_told_again() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        undo_values(&mut fixture, 3);
+        assert_eq!(give_ups_in(&fixture.told()), 1, "(first boot): expected the give-up told");
+
+        // The service starts, then the tool wins at sign-in. The start's own
+        // round finds the values holding, which says nothing of the tool.
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(0);
+        undo_values(&mut fixture, 4);
+        let lines = fixture.told();
+        assert_eq!(
+            give_ups_in(&lines),
+            0,
+            "(second boot, given up at sign-in again): expected no second give-up | received: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_give_up_in_the_round_of_a_restart_is_not_told_again() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        undo_values(&mut fixture, 3);
+        fixture.told();
+
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        undo_values(&mut fixture, 3);
+        let lines = fixture.told();
+        assert_eq!(
+            give_ups_in(&lines),
+            0,
+            "(second boot, given up in the start's round): expected no second give-up | received: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_tool_that_stopped_winning_makes_the_next_give_up_news() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        undo_values(&mut fixture, 3);
+        fixture.told();
+
+        // The tool is gone: a start and a sign-in pass with the values held.
+        // Each wake cuts the round before it short, before its last look, so
+        // it is the trigger that ends that round (the last look does it in
+        // `a_give_up_is_forgotten_when_the_round_after_a_restart_ends_without_one`).
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(0);
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        undo_values(&mut fixture, 4);
+        let lines = fixture.told();
+        assert_eq!(
+            give_ups_in(&lines),
+            1,
+            "(tool back after rounds without it): expected the give-up told | received: {lines:?}"
+        );
+    }
+
+    /// A PC that restarts every day has no trigger after its sign-in, so the
+    /// round ends with its last look. Left to a later trigger, the give-up
+    /// stayed in the file for good and a tool that came back was old news.
+    #[test]
+    fn a_give_up_is_forgotten_when_the_round_after_a_restart_ends_without_one() {
+        let same = || vec![setting(&[("power-limit", -20)])];
+        let mut fixture = Fixture::new(same());
+        fixture.pass(0);
+        undo_values(&mut fixture, 3);
+        assert_eq!(give_ups_in(&fixture.told()), 1, "(first boot): expected the give-up told");
+
+        // The tool is gone at the second boot: the sign-in round finds the
+        // values held at each of its looks, and nothing triggers after it.
+        fixture.restart(same());
+        fixture.pass(0);
+        fixture.tuning.logged_on(fixture.now);
+        for seconds in [0, 45, 180] {
+            fixture.pass(seconds);
+        }
+        let kept = fixture.mark.told_text().clone().unwrap_or_default();
+        assert!(
+            !kept.contains("give-ups"),
+            "(kept told lines after a sign-in round without a give-up): expected no give-up entry | received: {kept:?}"
+        );
+
+        // The tool is back at the third boot.
+        fixture.restart(same());
+        fixture.pass(0);
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(0);
+        undo_values(&mut fixture, 4);
+        let lines = fixture.told();
+        assert_eq!(
+            give_ups_in(&lines),
+            1,
+            "(third boot, the tool back): expected the give-up told | received: {lines:?}"
+        );
+    }
+
+    /// The start's round ends at its last look too, and it does not count:
+    /// the tool that wins at sign-in may come minutes after the service
+    /// starts, and forgetting the give-up first would tell it twice.
+    #[test]
+    fn a_give_up_survives_the_end_of_the_start_round_before_the_tool_acts() {
+        let same = || vec![setting(&[("power-limit", -20)])];
+        let mut fixture = Fixture::new(same());
+        fixture.pass(0);
+        undo_values(&mut fixture, 3);
+        assert_eq!(give_ups_in(&fixture.told()), 1, "(first boot): expected the give-up told");
+
+        fixture.restart(same());
+        for seconds in [0, 45, 180] {
+            fixture.pass(seconds);
+        }
+        let kept = fixture.mark.told_text().clone().unwrap_or_default();
+        assert!(
+            kept.contains("[[give-ups]]"),
+            "(kept told lines after the start's round ended): expected the give-up kept | received: {kept:?}"
+        );
+
+        // The tool wins at a late sign-in.
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(0);
+        undo_values(&mut fixture, 4);
+        let lines = fixture.told();
+        assert_eq!(
+            give_ups_in(&lines),
+            0,
+            "(sign-in after the start's round ended): expected no second give-up | received: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_give_up_after_a_restart_with_other_values_is_told() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        undo_values(&mut fixture, 3);
+        fixture.told();
+
+        fixture.restart(vec![setting(&[("power-limit", -30)])]);
+        fixture.pass(0);
+        undo_values(&mut fixture, 3);
+        let lines = fixture.told();
+        assert_eq!(
+            give_ups_in(&lines),
+            1,
+            "(second boot, values changed): expected the give-up told | received: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn told_lines_that_cannot_be_read_mean_nothing_was_told() {
+        let texts = [
+            ("a file cut short", "[[failures]]\nreason = \"(dri"),
+            ("not a document of this shape", "failures = 3\n"),
+            ("empty", ""),
+        ];
+        for (what, text) in texts {
+            let mark = FakeApplyMark::holding_told_text(text);
+            let mut fixture =
+                Fixture::with_mark(vec![setting(&[("power-limit", -20)])], mark.clone());
+            fixture.tuner.state().backend.failing.insert(CARD.into(), REFUSAL.into());
+            fixture.pass(0);
+            assert_eq!(
+                fixture.told(),
+                [failure_line(REFUSAL)],
+                "(told lines kept as {what}): expected the failure told and tuning running"
+            );
+            // The next start finds what the service wrote, not the damage.
+            fixture.restart(vec![setting(&[("power-limit", -20)])]);
+            fixture.pass(0);
+            assert_eq!(fixture.told(), [], "({what}, restarted): expected nothing new");
+        }
+    }
+
+    #[test]
+    fn told_lines_of_another_version_keep_what_this_one_knows() {
+        // A key this version does not know is ignored, and so is an entry
+        // that is not of its shape, without costing the entries that are.
+        let text = format!(
+            "later = 1\n\
+             [[failures]]\ndevice = {CARD:?}\nsetting = \"on power-limit=-20\"\n\
+             reason = {}\nmore = \"x\"\n\
+             [[failures]]\ndevice = 3\nreason = 7\n",
+            reason_key(REFUSAL)
+        );
+        let mut fixture = Fixture::with_mark(
+            vec![setting(&[("power-limit", -20)])],
+            FakeApplyMark::holding_told_text(&text),
+        );
+        fixture.tuner.state().backend.failing.insert(CARD.into(), REFUSAL.into());
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(file with an extra key): expected the refusal known");
+
+        // An entry that lacks a key, or has a refusal that is not a number,
+        // is left out.
+        for (what, text) in [
+            ("no setting", "[[failures]]\ndevice = \"x\"\nreason = 7\n"),
+            (
+                "a refusal that is not a number",
+                "[[failures]]\ndevice = \"x\"\nsetting = \"on\"\nreason = \"7\"\n",
+            ),
+        ] {
+            let fixture = Fixture::with_mark(
+                vec![TuningSetting { device: "x".into(), ..setting(&[]) }],
+                FakeApplyMark::holding_told_text(text),
+            );
+            assert!(
+                fixture.tuning.failure_told.is_empty(),
+                "(entry with {what}): expected it left out | received: {:?}",
+                fixture.tuning.failure_told
+            );
+        }
+    }
+
+    #[test]
+    fn what_was_told_is_kept_with_kebab_case_keys_and_dropped_when_nothing_is_left() {
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.pass(0);
+        let kept = fixture.mark.told_text().clone().unwrap_or_default();
+        for key in ["[[failures]]", "reason =", "setting = \"on power-limit=-20\""] {
+            assert!(kept.contains(key), "(kept told lines): expected {key:?} | received: {kept:?}");
+        }
+        // Turning the setting off drops it from the file with the setting.
+        fixture.tuning.set_settings(Vec::new(), fixture.now);
+        assert_eq!(*fixture.mark.told_text(), None, "(told lines after the setting is gone)");
+
+        let mut contested = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        contested.pass(0);
+        undo_values(&mut contested, 3);
+        let kept = contested.mark.told_text().clone().unwrap_or_default();
+        assert!(
+            kept.contains("[[give-ups]]"),
+            "(kept told lines after a give-up): expected [[give-ups]] | received: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn a_quiet_look_writes_no_told_lines_again() {
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.pass(0);
+        *fixture.mark.told_text() = Some("sentinel".into());
+        fixture.pass(45);
+        fixture.pass(200);
+        assert_eq!(
+            fixture.mark.told_text().as_deref(),
+            Some("sentinel"),
+            "(told lines after looks that told nothing): expected them left alone"
+        );
+    }
+
+    #[test]
+    fn a_refusal_with_quotes_and_line_breaks_is_told_once_across_restarts() {
+        let awkward =
+            "(driver): \"ADL\" failed at C:\\Windows\\a.dll\r\nline\ttab \u{7} \u{e9}\u{1f600}";
+        let mut fixture = refusing_fixture(awkward);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [failure_line(awkward)], "(first boot)");
+        fixture.restart(vec![setting(&[("power-limit", -20)])]);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(second boot, the same text): expected nothing new");
+    }
+
+    #[test]
+    fn a_refusal_is_kept_as_a_number_that_fits_a_toml_integer() {
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.pass(0);
+        let kept = fixture.mark.told_text().clone().unwrap_or_default();
+        assert!(
+            !kept.contains(REFUSAL),
+            "(kept told lines): expected the refusal's text kept out | received: {kept:?}"
+        );
+        let key = reason_key(REFUSAL);
+        assert!(
+            kept.contains(&format!("reason = {key}\n")),
+            "(kept told lines): expected `reason = {key}` | received: {kept:?}"
+        );
+        assert!(key.parse::<i64>().is_ok(), "(reason key {key}): expected a TOML integer");
+        let other = reason_key("(driver): expected ADL_OK (0) | received: -5");
+        assert_ne!(key, other, "(reason keys of two refusals): expected them to differ");
+    }
+
+    #[test]
+    fn an_entry_that_would_need_an_escape_is_left_out_of_the_file() {
+        const ODD: &str = "gpu.\"odd\"";
+        let mut fixture = refusing_fixture(REFUSAL);
+        fixture.tuner.state().backend.devices.push(TunedDevice { key: ODD.into(), ..card() });
+        fixture.tuner.state().backend.failing.insert(ODD.into(), REFUSAL.into());
+        let odd = TuningSetting { device: ODD.into(), ..setting(&[("power-limit", -20)]) };
+        fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)]), odd], fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.told().len(), 2, "(both cards refused): expected a line for each");
+        let kept = fixture.mark.told_text().clone().unwrap_or_default();
+        assert!(
+            kept.contains(CARD) && !kept.contains("odd"),
+            "(kept told lines): expected only the card with a plain key | received: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn a_fingerprint_tells_values_and_the_setting_being_on_apart() {
+        let base = fingerprint(&setting(&[("power-limit", -20), ("core-p7-voltage", 800)]));
+        let others = [
+            fingerprint(&setting(&[("power-limit", -21), ("core-p7-voltage", 800)])),
+            fingerprint(&setting(&[("power-limit", -20)])),
+            fingerprint(&TuningSetting {
+                enabled: false,
+                ..setting(&[("power-limit", -20), ("core-p7-voltage", 800)])
+            }),
+        ];
+        for other in &others {
+            assert_ne!(
+                *other, base,
+                "(fingerprints): expected them to differ | received: {base:?}"
+            );
+        }
+        let reordered = fingerprint(&setting(&[("core-p7-voltage", 800), ("power-limit", -20)]));
+        assert_eq!(reordered, base, "(same values listed in another order)");
+    }
+
+    #[test]
+    fn told_lines_are_files_that_come_and_go() {
+        /// Removes the directory when the test ends, also when it fails.
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("SysPilot-Test-told-{}", std::process::id())),
+        );
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        let mut mark = FileApplyMark::in_directory(scratch.0.clone());
+        assert_eq!(mark.told(), "", "(directory with no file)");
+
+        let told = "[[give-ups]]\ndevice = \"d\"\nsetting = \"on\"\n\n";
+        mark.remember_told(told);
+        let file = scratch.0.join(TOLD_FILE);
+        assert!(file.is_file(), "(told file): expected {file:?} to exist | received: nothing");
+        assert!(
+            !scratch.0.join("tuning-told.tmp").exists(),
+            "(told file): expected no temporary file left | received: one"
+        );
+        let reader = FileApplyMark::in_directory(scratch.0.clone());
+        assert_eq!(reader.told(), told, "(seen by another handle, as after a restart)");
+
+        mark.remember_told("");
+        assert!(
+            !file.exists(),
+            "(told file): expected it removed when nothing is told | received: it exists"
+        );
+        mark.remember_told("");
     }
 
     #[test]
