@@ -111,9 +111,10 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             },
         };
         let mut enforcer = Enforcer::new(os, Box::new(store.clone()), EnforcerConfig::default());
-        if migrate(&mut profile, &mut enforcer) {
-            // Saved now so the carried-over profile is what the next start
-            // reads. If that fails, the next start carries it over again.
+        // Saved now so the carried-over profile is what the next start
+        // reads, unless that start would refuse it, as commit does. If it
+        // isn't saved, the next start carries it over again.
+        if migrate(&mut profile, &mut enforcer) && profile.validate().is_ok() {
             let _ = store.save(PROFILE_NAME, &profile.to_toml());
         }
         Self {
@@ -616,9 +617,18 @@ fn migrate(profile: &mut Profile, enforcer: &mut Enforcer) -> bool {
 fn migrate_profile(profile: &mut Profile) -> bool {
     let mut changed = false;
     for (old, new) in RENAMED {
-        for id in profile.enabled.iter_mut().filter(|id| id == old) {
-            *id = (*new).to_owned();
-            changed = true;
+        if !profile.enabled.iter().any(|id| id == old) {
+            continue;
+        }
+        changed = true;
+        if profile.enabled.iter().any(|id| id == new) {
+            // Both are enabled: the new ID already stands for the old one,
+            // and a profile may name an ID only once.
+            profile.enabled.retain(|id| id != old);
+        } else {
+            for id in profile.enabled.iter_mut().filter(|id| id == old) {
+                *id = (*new).to_owned();
+            }
         }
     }
     if let Some(at) = profile.enabled.iter().position(|id| id == RETIRED_FAST_STARTUP_OFF) {
@@ -1446,5 +1456,47 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(migrate_profile(&mut profile));
         assert_eq!(profile.enabled, ["power.power-throttling", "other.kept"]);
         assert!(!migrate_profile(&mut profile), "(carried-over profile): expected no change");
+    }
+
+    /// #128: a profile enabling an old ID and its new name came out of the
+    /// migration with the new ID twice, which the next start refused.
+    #[test]
+    fn an_old_id_enabled_beside_its_new_name_is_dropped() {
+        let mut profile = Profile {
+            enabled: vec!["performance.power-throttling".into(), "power.power-throttling".into()],
+            ..Profile::default()
+        };
+        assert!(migrate_profile(&mut profile), "(old and new ID): expected a change");
+        assert_eq!(
+            profile.enabled,
+            ["power.power-throttling"],
+            "(old and new ID): expected the new ID once"
+        );
+        assert_eq!(
+            profile.validate(),
+            Ok(()),
+            "(migrated profile): expected it to pass the checks"
+        );
+    }
+
+    #[test]
+    fn a_profile_with_an_old_id_beside_its_new_name_is_saved_once_carried_over() {
+        let store = MemoryStateStore::default();
+        let text = "schema = 1
+enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
+";
+        store.save(PROFILE_NAME, text).unwrap();
+        let fixture = Fixture::with_store(store.clone(), FakeOs::default(), true);
+        let saved = store.load(PROFILE_NAME).unwrap_or_default();
+        let parsed = Profile::parse(&saved);
+        assert!(
+            parsed.is_ok(),
+            "(profile saved at start): expected the next start to read it | received: {parsed:?}"
+        );
+        assert_eq!(
+            fixture.core.profile.enabled,
+            ["power.power-throttling"],
+            "(profile in use): expected the new ID once"
+        );
     }
 }
