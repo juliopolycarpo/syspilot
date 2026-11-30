@@ -74,16 +74,18 @@ fn has_passed(now: u64, last: u64, interval: u64) -> bool {
     now < last || now >= last.saturating_add(interval)
 }
 
-/// Formats a value compactly: integers without a fraction, everything else
-/// with up to three decimals.
+/// Appends a value to `out` compactly: integers without a fraction,
+/// everything else with up to three decimals. A value that is not finite
+/// appends nothing. Only what this call wrote is trimmed.
 fn format_value(value: f64, out: &mut String) {
     use std::fmt::Write as _;
     if !value.is_finite() {
         return;
     }
+    let start = out.len();
     let _ = write!(out, "{value:.3}");
-    if out.contains('.') {
-        let trimmed = out.trim_end_matches('0').trim_end_matches('.').len();
+    if out[start..].contains('.') {
+        let trimmed = start + out[start..].trim_end_matches('0').trim_end_matches('.').len();
         out.truncate(trimmed);
     }
 }
@@ -149,9 +151,7 @@ impl SensorLogger {
         for id in &log.columns {
             row.push(',');
             if let Some(Some(value)) = values.get(*id as usize) {
-                let mut field = String::new();
-                format_value(*value, &mut field);
-                row.push_str(&field);
+                format_value(*value, &mut row);
             }
         }
         row.push('\n');
@@ -311,6 +311,15 @@ mod tests {
     }
 
     #[test]
+    fn a_value_is_appended_and_only_what_it_wrote_is_trimmed() {
+        let mut row = String::from("0.50,");
+        format_value(10.0, &mut row);
+        assert_eq!(row, "0.50,10", "(10.0 after text with a fraction): expected the text kept");
+        format_value(f64::INFINITY, &mut row);
+        assert_eq!(row, "0.50,10", "(infinity): expected nothing appended");
+    }
+
+    #[test]
     fn fields_with_separators_are_quoted() {
         assert_eq!(csv_field("cpu.temp"), "cpu.temp");
         assert_eq!(csv_field("a,b"), "\"a,b\"");
@@ -374,6 +383,31 @@ mod tests {
              2026-11-23T14:39:05Z,40,60.5\n\
              2026-11-23T14:39:10Z,45,\n\
              2026-11-23T14:39:15Z,50,60.5\n"
+        );
+    }
+
+    /// Each value is trimmed on its own, also when it follows one with a
+    /// fraction in the same row, and a value that is not finite is empty.
+    #[test]
+    fn a_row_trims_each_value_alone_and_leaves_non_finite_ones_empty() {
+        let dir = TempDir::new("trimming");
+        let mut logger = SensorLogger::new(dir.0.clone(), enabled(1));
+        let list = sensors(1, &["a", "b", "c", "d", "e", "f", "g"]);
+        let values = [
+            Some(41.5),
+            Some(42.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(-0.0004),
+            Some(1200.0),
+            Some(0.1234567),
+        ];
+        logger.record(T0, &list, &values).unwrap();
+        logger.close();
+        assert_eq!(
+            dir.read(&dir.files()[0]),
+            "time,a,b,c,d,e,f,g\n2026-11-23T14:39:05Z,41.5,42,,,-0,1200,0.123\n",
+            "(row of fractional, whole, non-finite and tiny values): expected each trimmed alone"
         );
     }
 
