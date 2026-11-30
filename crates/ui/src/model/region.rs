@@ -8,7 +8,7 @@
 
 use syspilot_proto::region::{
     ClockStatus, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange, RegionChoices, RegionConfig,
-    RegionStatus, UserRegionStatus, input_tip,
+    RegionStatus, UserRegionStatus, input_tip, same_language_tag,
 };
 
 pub use syspilot_proto::region::HELD_BACK_TEXT;
@@ -231,7 +231,7 @@ pub fn edit_languages(
     let mut languages = user.languages.clone();
     let mut default_keyboard = user.default_keyboard.clone();
     let position = |languages: &[Language], tag: &str| {
-        languages.iter().position(|language| language.tag.eq_ignore_ascii_case(tag))
+        languages.iter().position(|language| same_language_tag(&language.tag, tag))
     };
     match edit {
         LanguageEdit::Add(index) => {
@@ -446,6 +446,28 @@ mod tests {
         assert_eq!(location_names(&choices), ["Brazil", "United States"]);
         assert_eq!(keyboard_names(&choices).len(), 3);
         assert_eq!(all_language_names(&choices).len(), 3);
+    }
+
+    #[test]
+    fn a_language_windows_keeps_with_a_script_is_found_and_not_added_twice() {
+        let mut choices = choices();
+        choices.languages.push(LanguageChoice {
+            tag: "zh-CN".into(),
+            name: "Chinese (Simplified, China)".into(),
+            id: 0x0804,
+        });
+        let mut user = user();
+        user.languages.push(Language { tag: "zh-Hans-CN".into(), keyboards: vec![] });
+        assert_eq!(
+            language_name(Some(&choices), "zh-Hans-CN"),
+            "Chinese (Simplified, China)",
+            "(zh-Hans-CN): expected the name of zh-CN"
+        );
+        let twice = edit_languages(&choices, &user, LanguageEdit::Add(3)).unwrap_err();
+        assert_eq!(
+            twice, "Chinese (Simplified, China) is already in your languages.",
+            "(zh-CN added to zh-Hans-CN): expected it refused"
+        );
     }
 
     #[test]

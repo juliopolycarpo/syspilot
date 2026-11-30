@@ -338,9 +338,9 @@ pub struct RegionChoices {
 }
 
 impl RegionChoices {
-    /// The language with `tag`.
+    /// The language with `tag`, as [`same_language_tag`] compares them.
     pub fn language(&self, tag: &str) -> Option<&LanguageChoice> {
-        self.languages.iter().find(|language| language.tag.eq_ignore_ascii_case(tag))
+        self.languages.iter().find(|language| same_language_tag(&language.tag, tag))
     }
 
     /// The name of the keyboard an input method tip stands for: the
@@ -419,6 +419,34 @@ pub fn validate_tag(field: &str, tag: &str) -> Result<(), InvalidRegion> {
         (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
     });
     if language_ok && rest_ok && count <= 4 { Ok(()) } else { Err(invalid(field, expected, tag)) }
+}
+
+/// The tag without its script part, if it has one (`zh-Hans-CN` is
+/// `zh-CN`): the part after the language that is four letters.
+fn without_script(tag: &str) -> Option<String> {
+    let mut parts: Vec<&str> = tag.split('-').collect();
+    let script = parts.get(1)?;
+    if script.len() != 4 || !script.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    parts.remove(1);
+    Some(parts.join("-"))
+}
+
+/// Whether two language tags name the same language, whatever the case.
+/// Windows adds a script to some tags when it keeps them in a user's
+/// language list (`zh-CN` becomes `zh-Hans-CN`), so a tag with a script
+/// matches one without it once the script is left out. Two tags with
+/// different scripts (`sr-Latn-RS`, `sr-Cyrl-RS`) don't match.
+pub fn same_language_tag(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    match (without_script(a), without_script(b)) {
+        (Some(a), None) => a.eq_ignore_ascii_case(b),
+        (None, Some(b)) => a.eq_ignore_ascii_case(&b),
+        _ => false,
+    }
 }
 
 /// Checks an input method tip: a language ID of four hexadecimal digits, a
@@ -512,6 +540,16 @@ fn validate_languages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tag_windows_gave_a_script_is_the_same_language() {
+        for (a, b) in [("zh-CN", "zh-Hans-CN"), ("ZH-HANT-TW", "zh-tw"), ("pt-BR", "pt-br")] {
+            assert!(same_language_tag(a, b), "({a} and {b}): expected the same language");
+        }
+        for (a, b) in [("sr-Latn-RS", "sr-Cyrl-RS"), ("zh-CN", "zh-TW"), ("en-US", "en-GB")] {
+            assert!(!same_language_tag(a, b), "({a} and {b}): expected different languages");
+        }
+    }
 
     const SID: &str = "S-1-5-21-1004336348-1177238915-682003330-1001";
     const US_INTERNATIONAL: &str = "0416:00020409";

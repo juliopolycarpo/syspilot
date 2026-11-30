@@ -41,7 +41,7 @@ use syspilot_engine::os::{
 use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
 use syspilot_proto::region::{
     ClockStatus, HELD_BACK_TEXT, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange,
-    RegionConfig, RegionStatus, UserRegion, UserRegionStatus,
+    RegionConfig, RegionStatus, UserRegion, UserRegionStatus, same_language_tag,
 };
 
 /// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
@@ -220,12 +220,13 @@ fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
-/// Whether two language lists are the same: the same tags and keyboards in
-/// the same order, whatever the case.
+/// Whether two language lists are the same: the same languages, as
+/// [`same_language_tag`] compares them, and keyboards in the same order,
+/// whatever the case.
 fn same_languages(kept: &[Language], now: &[Language]) -> bool {
     kept.len() == now.len()
         && kept.iter().zip(now).all(|(kept, now)| {
-            kept.tag.eq_ignore_ascii_case(&now.tag)
+            same_language_tag(&kept.tag, &now.tag)
                 // Kept without keyboards, it takes what Windows gives it.
                 && (kept.keyboards.is_empty()
                     || kept.keyboards.len() == now.keyboards.len()
@@ -1645,6 +1646,28 @@ mod tests {
             "(default keyboard gone): expected the languages with it"
         );
         assert_eq!(missing.format, None);
+    }
+
+    #[test]
+    fn a_language_windows_keeps_with_a_script_is_not_a_difference() {
+        let chinese = |tag: &str| Language { tag: tag.into(), keyboards: vec![] };
+        let kept = UserRegion {
+            sid: SID.into(),
+            languages: vec![chinese("zh-CN")],
+            ..UserRegion::default()
+        };
+        let now = UserLanguageSettings {
+            languages: vec![chinese("zh-Hans-CN")],
+            default_keyboard: None,
+            display_language: None,
+            format: None,
+            location: None,
+        };
+        let missing = differences(&kept, &now);
+        assert!(
+            missing.is_empty(),
+            "(zh-CN kept, zh-Hans-CN in Windows): expected no differences | received: {missing:?}"
+        );
     }
 
     #[test]
