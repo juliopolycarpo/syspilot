@@ -222,3 +222,27 @@ fn is_delayed(handle: &ScHandle) -> bool {
     };
     ok != 0 && info.fDelayedAutostart != 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A service no Windows has.
+    const MISSING: &str = "SysPilot-Test-NoSuchService";
+
+    #[test]
+    fn a_service_that_does_not_exist_is_not_found_when_started() {
+        let error = start_service(MISSING, std::time::Duration::from_secs(1)).unwrap_err();
+        assert_eq!(
+            error.kind,
+            OsErrorKind::NotFound,
+            "(start {MISSING}): expected NotFound | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_service_that_does_not_exist_needs_no_telling_of_new_parameters() {
+        let result = notify_parameters_changed(MISSING);
+        assert_eq!(result, Ok(()), "(notify {MISSING}): expected nothing to tell");
+    }
+}
