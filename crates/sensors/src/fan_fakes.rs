@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 use syspilot_hw::bus::replay::{ReplaySuperIo, SuperIoWrite, superio_hwm_key};
 use syspilot_hw::bus::{BusKind, FakeBusLocks, Fixture, SuperIoSlot};
@@ -91,6 +92,15 @@ impl ReplayHandles {
         let buses: &[BusKind] = if held { &[BusKind::Isa] } else { &[] };
         for bus in locked(&self.buses).iter().filter_map(Weak::upgrade) {
             bus.set_held_by_another_program(buses);
+        }
+    }
+
+    /// From now on, an attempt on a bus another tool holds waits `wait`
+    /// before it fails, as the real mutex does for 100 ms, on every bus a
+    /// session opened and still holds.
+    pub fn make_a_held_bus_take(&self, wait: Duration) {
+        for bus in locked(&self.buses).iter().filter_map(Weak::upgrade) {
+            bus.wait_when_contended(wait);
         }
     }
 

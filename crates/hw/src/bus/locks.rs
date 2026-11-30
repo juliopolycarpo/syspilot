@@ -220,6 +220,8 @@ impl BusLocks for SystemBusLocks {
 #[derive(Debug, Default)]
 pub struct FakeBusLocks {
     held_elsewhere: Mutex<Vec<BusKind>>,
+    /// How long a caller waits before contention is reported.
+    contention_wait: Mutex<Duration>,
     live: Arc<AtomicUsize>,
     history: Mutex<Vec<BusKind>>,
 }
@@ -243,6 +245,15 @@ impl FakeBusLocks {
         }
     }
 
+    /// From now on a bus another program holds makes the caller wait `wait`
+    /// before it reports the contention, as the real mutex does for
+    /// [`DEFAULT_WAIT`]. Zero, the default, reports it at once.
+    pub fn wait_when_contended(&self, wait: Duration) {
+        if let Ok(mut current) = self.contention_wait.lock() {
+            *current = wait;
+        }
+    }
+
     /// Guards currently alive.
     pub fn live_guards(&self) -> usize {
         self.live.load(Ordering::SeqCst)
@@ -257,6 +268,8 @@ impl FakeBusLocks {
 impl BusLocks for FakeBusLocks {
     fn acquire(&self, bus: BusKind) -> Result<BusGuard<'_>, BusError> {
         if self.held_elsewhere.lock().is_ok_and(|held| held.contains(&bus)) {
+            let wait = self.contention_wait.lock().map(|wait| *wait).unwrap_or_default();
+            std::thread::sleep(wait);
             return Err(BusError::Contended(bus));
         }
         if let Ok(mut history) = self.history.lock() {
@@ -375,6 +388,26 @@ mod tests {
         assert!(
             locks.acquire(BusKind::Isa).is_ok(),
             "(released lock): expected the bus free again"
+        );
+    }
+
+    #[test]
+    fn a_fake_lock_held_by_another_program_can_make_the_caller_wait_first() {
+        let locks = FakeBusLocks::held_by_another_program(&[BusKind::Isa]);
+        locks.wait_when_contended(Duration::from_millis(60));
+        let before = std::time::Instant::now();
+        assert!(locks.acquire(BusKind::Isa).is_err());
+        assert!(
+            before.elapsed() >= Duration::from_millis(60),
+            "(contended fake lock): expected a wait of 60 ms | received: {:?}",
+            before.elapsed()
+        );
+        let before = std::time::Instant::now();
+        assert!(locks.acquire(BusKind::Smbus).is_ok());
+        assert!(
+            before.elapsed() < Duration::from_millis(60),
+            "(free fake lock): expected no wait | received: {:?}",
+            before.elapsed()
         );
     }
 

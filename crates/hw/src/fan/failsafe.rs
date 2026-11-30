@@ -12,9 +12,13 @@
 //! 2. **BIOS control comes back** on stop, before shutdown, on suspend and
 //!    from the panic path ([`PanicRelease`], which does not need the
 //!    controller); a restore that fails is retried on every tick (also after a
-//!    stop or while suspended) and keeps its record. A stop or shutdown
-//!    retries for a short window first, then holds a channel that still is not
-//!    back at full duty, and drop tries once more.
+//!    stop or while suspended) and keeps its record. The last stop or shutdown
+//!    of a process retries within a budget taken from the service's grace
+//!    (see [`FanController::stop`]), then tries to hold a channel that still
+//!    is not back at full duty (the write needs the bus whose contention
+//!    failed the restore, so it can fail too), and drop tries once more. A
+//!    stop that must answer soon makes one attempt and does not wait
+//!    ([`FanController::stop_without_waiting`]).
 //! 3. **A sensor that fails drives its fans to 100 %**: a missing, `None`,
 //!    non-finite or implausible reading, or a gap between ticks so long that
 //!    the machine was probably asleep. Only the channels that use the sensor
@@ -767,15 +771,21 @@ enum Mode {
     Stopped,
 }
 
-/// How long [`FanController::stop`] and [`FanController::prepare_shutdown`]
-/// keep retrying a release that failed. A release can fail because another
-/// monitoring tool holds the ISA bus mutex for longer than one bus wait (100
-/// ms); that is usually over within a poll of that tool. Short on purpose: the
-/// service gives a worker that is being replaced two seconds before it kills
-/// it, and an attempt can itself wait for the bus.
-const RELEASE_RETRY_WINDOW: Duration = Duration::from_millis(500);
+/// How long the service lets a worker that it asked to leave finish before it
+/// kills the process (`EXIT_GRACE` in the service's worker module; the
+/// service is a binary, so the number is repeated here). The final stop and the
+/// drop that follows it must both end inside it, or a fan is left in manual
+/// mode by the kill.
+const SERVICE_EXIT_GRACE: Duration = Duration::from_secs(2);
 
-/// The pause between two attempts inside [`RELEASE_RETRY_WINDOW`].
+/// What is left of [`SERVICE_EXIT_GRACE`] for the process to start and end.
+const RELEASE_MARGIN: Duration = Duration::from_millis(250);
+
+/// The longest one attempt waits for the bus another tool holds, per channel
+/// that is still pending: the wait of the shared mutex.
+const BUS_WAIT: Duration = crate::bus::locks::DEFAULT_WAIT;
+
+/// The pause between two rounds of [`FanController::stop`]'s retry.
 const RELEASE_RETRY_PAUSE: Duration = Duration::from_millis(50);
 
 /// What the bounded release retry reads and waits on, so a test runs it
@@ -927,40 +937,89 @@ impl FanController {
         }
     }
 
-    fn any_release_pending(&self) -> bool {
-        self.channels.iter().any(|channel| channel.phase == Phase::ReleasePending)
+    fn pending_releases(&self) -> usize {
+        self.channels.iter().filter(|channel| channel.phase == Phase::ReleasePending).count()
     }
 
-    /// [`FanController::release_all`] for a release that must not be left
-    /// half done: a channel whose release failed is retried until
-    /// [`RELEASE_RETRY_WINDOW`] has passed, and one that is still not back with
-    /// the BIOS is held at full duty. Both are best effort; a channel still
-    /// [`Phase::ReleasePending`] afterwards keeps its record and is retried by
-    /// every later [`FanController::tick`], by the next start's recovery and
-    /// by drop.
-    fn release_all_with_retry(&mut self, reason: ReleaseReason) -> Vec<Event> {
+    /// Tries to hold each channel that is still pending at full duty, so it
+    /// isn't left at the last duty of a curve nobody follows. One write per
+    /// channel; each can wait out [`BUS_WAIT`].
+    fn hold_pending_at_full_duty(&mut self, events: &mut Vec<Event>) {
+        for channel in &mut self.channels {
+            if channel.phase == Phase::ReleasePending {
+                channel.hold_at_full_duty(events);
+            }
+        }
+    }
+
+    /// [`FanController::release_all`] with one attempt per channel and no
+    /// waiting, then a try at full duty for a channel that did not come back.
+    /// Both are bounded by the bus wait of each channel, so it is safe on a
+    /// thread that has an answer to give within the next moments.
+    fn release_all_once(&mut self, reason: ReleaseReason) -> Vec<Event> {
         let mut events = self.release_all(reason);
-        let deadline = self.clock.now() + RELEASE_RETRY_WINDOW;
-        while self.any_release_pending() && self.clock.now() < deadline {
+        self.hold_pending_at_full_duty(&mut events);
+        events
+    }
+
+    /// [`FanController::release_all`] for the last release of a process: a
+    /// channel whose release failed is retried, and one that is still not back
+    /// with the BIOS is held at full duty. Both are best effort; a channel
+    /// still [`Phase::ReleasePending`] afterwards keeps its record and is
+    /// retried by every later [`FanController::tick`], by the next start's
+    /// recovery and by drop.
+    ///
+    /// The retry has a budget, because the service kills the process
+    /// [`SERVICE_EXIT_GRACE`] after it asks it to leave, and this runs before
+    /// the drop, which tries once more. Every attempt can wait [`BUS_WAIT`] for
+    /// each channel still pending, so a round starts only when its own worst
+    /// case, the hold at full duty and the drop's attempt all still end before
+    /// the grace less [`RELEASE_MARGIN`].
+    fn release_all_with_retry(&mut self, reason: ReleaseReason) -> Vec<Event> {
+        let start = self.clock.now();
+        let mut events = self.release_all(reason);
+        let end = start + SERVICE_EXIT_GRACE.saturating_sub(RELEASE_MARGIN);
+        loop {
+            let pending = u32::try_from(self.pending_releases()).unwrap_or(u32::MAX);
+            if pending == 0 {
+                break;
+            }
+            let attempt = BUS_WAIT.saturating_mul(pending);
+            // This round, then the hold at full duty and the drop's attempt.
+            let worst_end = self.clock.now() + RELEASE_RETRY_PAUSE + attempt.saturating_mul(3);
+            if worst_end > end {
+                break;
+            }
             self.clock.pause(RELEASE_RETRY_PAUSE);
             self.retry_pending_releases(&mut events);
         }
-        for channel in &mut self.channels {
-            if channel.phase == Phase::ReleasePending {
-                channel.hold_at_full_duty(&mut events);
-            }
-        }
+        self.hold_pending_at_full_duty(&mut events);
         events
     }
 
     /// Hands every channel back to the BIOS and stops controlling. A release
-    /// that fails is retried for a short while, then the fan is held at full
+    /// that fails is retried within a budget taken from the service's two
+    /// seconds, a round starting only if the hold at full duty and the drop's
+    /// attempt still end before them, then the fan is held at full
     /// duty: the caller must check [`FanController::phase`] for
     /// [`Phase::ReleasePending`] and keep calling [`FanController::tick`] while
-    /// it lasts.
+    /// it lasts. This is the last release of a process: it can take most of
+    /// the time the service gives it to leave, so a caller with an answer to
+    /// give uses [`FanController::stop_without_waiting`].
     pub fn stop(&mut self) -> Vec<Event> {
         self.mode = Mode::Stopped;
         self.release_all_with_retry(ReleaseReason::Stop)
+    }
+
+    /// [`FanController::stop`] for a caller that must answer soon (a plan
+    /// change is followed by a sample the service waits for): one attempt per
+    /// channel, then a try to hold a channel that did not come back at full
+    /// duty, and no waiting in between. A channel still
+    /// [`Phase::ReleasePending`] is retried by every later
+    /// [`FanController::tick`].
+    pub fn stop_without_waiting(&mut self) -> Vec<Event> {
+        self.mode = Mode::Stopped;
+        self.release_all_once(ReleaseReason::Stop)
     }
 
     /// [`FanController::stop`] for a machine that is about to shut down.
@@ -1199,6 +1258,10 @@ mod tests {
         id: String,
         registers: Arc<Mutex<FakeRegisters>>,
         log: EventLog,
+        /// When set, an operation that fails spends this long on the clock,
+        /// as an attempt that waited for a bus another tool holds. Shared by
+        /// the duplicates the controller keeps.
+        bus_wait: Arc<Mutex<Option<(ManualReleaseClock, Duration)>>>,
     }
 
     impl FakeFanChannel {
@@ -1213,7 +1276,13 @@ mod tests {
                     manual_duties: Vec::new(),
                 })),
                 log: log.clone(),
+                bus_wait: Arc::default(),
             }
+        }
+
+        /// A failing operation takes `wait` of `clock`, as the real bus wait.
+        fn wait_on_the_bus_when_failing(&self, clock: &ManualReleaseClock, wait: Duration) {
+            *locked(&self.bus_wait) = Some((clock.clone(), wait));
         }
 
         fn registers(&self) -> (u8, u8) {
@@ -1265,6 +1334,9 @@ mod tests {
                 counted || registers.failing.contains(&operation)
             };
             if fails {
+                if let Some((clock, wait)) = locked(&self.bus_wait).as_ref() {
+                    clock.spend(*wait);
+                }
                 return Err(BusError::rejected(
                     format!("fake channel {}", self.id),
                     "the operation to work",
@@ -1456,17 +1528,19 @@ may-stop = true
         Tuning { hysteresis: 0.0, max_rise_per_second: None, max_fall_per_second: None };
 
     /// A named fake of [`ReleaseClock`]: time moves only when the controller
-    /// pauses, so a retry window of half a second costs a test nothing.
-    /// Clones share the time.
+    /// pauses or a channel spends time waiting for the bus, so a retry window
+    /// of more than a second costs a test nothing. Clones share the time.
     #[derive(Clone)]
     struct ManualReleaseClock {
         start: Instant,
         pauses: Arc<Mutex<Vec<Duration>>>,
+        /// Time spent in attempts that waited for a bus another tool holds.
+        spent: Arc<Mutex<Duration>>,
     }
 
     impl Default for ManualReleaseClock {
         fn default() -> Self {
-            Self { start: Instant::now(), pauses: Arc::default() }
+            Self { start: Instant::now(), pauses: Arc::default(), spent: Arc::default() }
         }
     }
 
@@ -1479,11 +1553,21 @@ may-stop = true
         fn pause_count(&self) -> usize {
             locked(&self.pauses).len()
         }
+
+        /// A bus attempt that waited `duration` for another tool.
+        fn spend(&self, duration: Duration) {
+            *locked(&self.spent) += duration;
+        }
+
+        /// Time passed since the clock started: pauses and bus waits.
+        fn elapsed(&self) -> Duration {
+            self.waited() + *locked(&self.spent)
+        }
     }
 
     impl ReleaseClock for ManualReleaseClock {
         fn now(&self) -> Instant {
-            self.start + self.waited()
+            self.start + self.elapsed()
         }
 
         fn pause(&mut self, duration: Duration) {
@@ -1779,10 +1863,14 @@ may-stop = true
 
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
         assert_eq!(rig.controller.phase("pwm2"), Some(Phase::Bios), "other channels are released");
-        assert_eq!(
-            rig.clock.waited(),
-            RELEASE_RETRY_WINDOW,
-            "(release retry): expected the retry to last the whole window and no longer"
+        // One channel pending: the retry uses what is left of the grace after
+        // the hold at full duty and the drop's attempt (each one bus wait).
+        let budget = SERVICE_EXIT_GRACE - RELEASE_MARGIN - BUS_WAIT * 3;
+        let waited = rig.clock.waited();
+        assert!(
+            waited <= budget && waited + RELEASE_RETRY_PAUSE > budget,
+            "(release retry): expected it to use the budget of {budget:?} and no more | \
+             received: {waited:?}"
         );
         assert!(rig.store.record("pwm1").is_some(), "the original is kept");
         assert_eq!(rig.channels[0].registers().1, 255, "held at 100 % while it is not handed back");
@@ -1825,6 +1913,129 @@ may-stop = true
             "(drop after a failed stop): expected the BIOS registers written back"
         );
         assert_eq!(store.record("pwm1"), None);
+    }
+
+    #[test]
+    fn stopping_without_waiting_makes_one_attempt_holds_full_duty_and_leaves_the_retry_to_ticks() {
+        let mut rig = controlled();
+        rig.channels[0].make_fail(FanOperation::Restore);
+        rig.log.clear();
+        let events = rig.controller.stop_without_waiting();
+
+        assert_eq!(rig.clock.pause_count(), 0, "(stop without waiting): expected no pause");
+        let restores =
+            rig.log.entries().iter().filter(|entry| entry.as_str() == "pwm1: restore").count();
+        assert_eq!(
+            restores, 1,
+            "(stop without waiting): expected one restore attempt | received: {restores}"
+        );
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+        assert_eq!(rig.controller.phase("pwm2"), Some(Phase::Bios), "other channels are released");
+        assert!(rig.store.record("pwm1").is_some(), "the original is kept");
+        assert_eq!(rig.channels[0].registers().1, 255, "held at 100 % while it is not handed back");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.channel == "pwm1" && matches!(e.event, ChannelEvent::FailSafe { .. })),
+            "{events:?}"
+        );
+
+        // The next tick is the retry, as after a stop that waited.
+        rig.channels[0].make_work(FanOperation::Restore);
+        let events = rig.controller.tick(&good(), 1.0);
+        assert_eq!(
+            events,
+            [event("pwm1", ChannelEvent::Released { reason: ReleaseReason::Retry })]
+        );
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+    }
+
+    /// A board of `count` outputs that may stop, to see what a stop costs
+    /// with more channels than the usual rig has.
+    fn board_with_outputs(count: u8) -> String {
+        let mut board = String::from(
+            "[[board]]\nmanufacturer = \"ACME\"\nproduct = \"TEST BOARD\"\nchip = \"NCT6779D\"\n\
+             validated = true\nvalidated-by = \"A. Tester\"\nvalidated-on = \"2026-12-01\"\n",
+        );
+        for number in 1..=count {
+            board.push_str(&format!(
+                "\n[[board.channel]]\npwm = {number}\nlabel = \"Fan {number}\"\nmin-duty = 0\n\
+                 may-stop = true\n"
+            ));
+        }
+        board
+    }
+
+    /// A rig of `count` outputs that all follow `cpu`, under manual control.
+    fn controlled_outputs(count: u8) -> Rig {
+        let log = EventLog::default();
+        let store = FakeOriginalStore::new(&log);
+        let channels: Vec<FakeFanChannel> =
+            (1..=count).map(|number| FakeFanChannel::new(&format!("pwm{number}"), &log)).collect();
+        let clock = ManualReleaseClock::default();
+        let catalog = BoardCatalog::parse("test", &board_with_outputs(count)).unwrap();
+        let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
+        let planned = channels
+            .iter()
+            .zip(1..)
+            .map(|(channel, number)| {
+                let board_channel = grant.channel(number).unwrap();
+                let source = TemperatureSource::single("cpu");
+                let plan = ChannelPlan::new(board_channel, curve(), source, NO_RAMP).unwrap();
+                (plan, channel.duplicate())
+            })
+            .collect();
+        let controller =
+            FanController::new(FailSafePolicy::default(), Box::new(store.clone()), planned)
+                .unwrap()
+                .with_release_clock(Box::new(clock.clone()));
+        let mut rig = Rig { controller, log, store, channels, clock };
+        tick(&mut rig, &good(), 3);
+        assert!(rig.channels.iter().all(FakeFanChannel::is_manual), "setup: control taken");
+        rig
+    }
+
+    #[test]
+    fn a_final_stop_and_the_drop_after_it_end_before_the_service_kills_the_worker() {
+        for count in [1u8, 3, 5] {
+            let mut rig = controlled_outputs(count);
+            // Another tool holds the bus: every attempt on any channel waits
+            // the whole bus wait and fails, the write to 100 % included.
+            for channel in &rig.channels {
+                channel.make_fail(FanOperation::Restore);
+                channel.make_fail(FanOperation::SetDuty);
+                channel.wait_on_the_bus_when_failing(&rig.clock, BUS_WAIT);
+            }
+            rig.controller.stop();
+            // The drop that follows tries once more, each channel waiting.
+            let drop_attempt = BUS_WAIT * u32::from(count);
+            let total = rig.clock.elapsed() + drop_attempt;
+            assert!(
+                total <= SERVICE_EXIT_GRACE,
+                "({count} channels, a stop and the drop on a held bus): expected both to end within \
+                 {SERVICE_EXIT_GRACE:?} | received: {total:?}"
+            );
+            assert_eq!(
+                rig.controller.pending_releases(),
+                usize::from(count),
+                "({count} channels): the records are kept for the next start"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_that_waits_for_a_bus_still_retries_while_the_budget_allows() {
+        let mut rig = controlled_outputs(1);
+        let channel = &rig.channels[0];
+        channel.make_fail_times(FanOperation::Restore, 3);
+        channel.wait_on_the_bus_when_failing(&rig.clock, BUS_WAIT);
+        rig.controller.stop();
+        assert_eq!(
+            rig.controller.phase("pwm1"),
+            Some(Phase::Bios),
+            "(stop whose restore fails three times on a held bus): expected the channel handed back"
+        );
+        assert_eq!(rig.store.record("pwm1"), None);
     }
 
     #[test]

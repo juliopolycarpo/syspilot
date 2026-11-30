@@ -335,13 +335,31 @@ impl FanSession {
 
     /// Hands every channel back to the BIOS for good. A channel that could
     /// not be handed back (another tool holds the bus) stays
-    /// [`FanPhase::ReleasePending`], held at full duty, and [`FanSession::has_work`]
+    /// [`FanPhase::ReleasePending`] (held at full duty when that write gets
+    /// through, which needs the same bus), and [`FanSession::has_work`]
     /// stays true: the owner keeps calling [`FanSession::tick`], which retries,
     /// until it is false.
+    ///
+    /// This is the last stop of a process: a channel that does not come back
+    /// is retried for most of the time the service gives a worker to leave.
+    /// A caller that must answer soon uses [`FanSession::stop_without_waiting`].
     pub fn stop(&mut self) -> Vec<FanRuntime> {
         // A stopped session follows no curve, whatever it was given.
         self.follows_curves = false;
         let events = self.controller.stop();
+        self.apply(&events);
+        self.runtime()
+    }
+
+    /// [`FanSession::stop`] without waiting for a bus another tool holds: one
+    /// attempt per channel, then a try to hold a channel that did not come back
+    /// at full duty. For a plan change, which the service follows with a
+    /// sample it waits a fraction of a second for. A channel that did not come
+    /// back keeps the session alive ([`FanSession::has_work`]) and its
+    /// [`FanSession::tick`] retries it.
+    pub fn stop_without_waiting(&mut self) -> Vec<FanRuntime> {
+        self.follows_curves = false;
+        let events = self.controller.stop_without_waiting();
         self.apply(&events);
         self.runtime()
     }

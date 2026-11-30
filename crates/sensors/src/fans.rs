@@ -194,14 +194,19 @@ mod active {
         /// whether or not the plan mentions it.
         ///
         /// When the old session cannot hand a channel back (another tool holds
-        /// the bus), the new plan waits: the old session stays, held at full
-        /// duty and stepped by [`Fans::tick`] until the channel is back with
-        /// the BIOS, and only then is the plan opened. Opening it earlier would
-        /// fail on the same bus and drop the one session that can still hand
-        /// the channel back.
+        /// the bus), the new plan waits: the old session stays (held at full
+        /// duty when that write gets through) and is stepped by [`Fans::tick`]
+        /// until the channel is back with the BIOS, and only then is the plan
+        /// opened. Opening it earlier would fail on the same bus and drop the
+        /// one session that can still hand the channel back.
+        ///
+        /// The old session is stopped without waiting: the service sends the
+        /// plan right before a sample request and gives up on the worker if
+        /// the sample takes longer than a fraction of a second, so this thread
+        /// makes one attempt and leaves the retrying to the steps.
         pub fn set_plan(&mut self, plan: FanPlan) {
             if let Some(old) = self.session.as_mut() {
-                let runtime = old.stop();
+                let runtime = old.stop_without_waiting();
                 if old.has_work() {
                     self.report(runtime);
                     self.deferred_plan = Some(plan);
@@ -317,6 +322,8 @@ mod active {
 
     #[cfg(test)]
     mod tests {
+        use std::time::Duration;
+
         use super::*;
         use crate::fan_fakes::{
             BIOS_MODE, CPU, ReplayHandles, crashed_replay_access, curve, refusing_access,
@@ -648,31 +655,46 @@ mod active {
             assert_eq!(fans.take_changes().unwrap()[0].phase, FanPhase::Manual);
         }
 
+        /// What the service waits for a sample after it sends a plan
+        /// (`SAMPLE_TIMEOUT` in the service's worker module): past it the
+        /// service drops the worker, and a fan left in manual mode with it.
+        const SERVICE_SAMPLE_TIMEOUT: Duration = Duration::from_millis(750);
+
         #[test]
-        fn a_bus_held_for_a_moment_does_not_stop_a_new_plan_from_handing_back() {
+        fn a_plan_change_on_a_bus_another_tool_holds_does_not_keep_the_sample_waiting() {
             let (mut fans, handles) = fans_on_replay();
             fans.set_plan(plan(vec![curve(true)]));
             step(&mut fans, Some(45.0), 3);
+            // The other tool holds the bus, and each attempt waits the whole
+            // bus wait (100 ms) before it fails, as the real mutex does.
             handles.hold_isa_bus_elsewhere(true);
-            let other_tool = handles.clone();
-            let release = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                other_tool.hold_isa_bus_elsewhere(false);
-            });
-            fans.set_plan(plan(vec![curve(true)]));
-            release.join().unwrap();
+            handles.make_a_held_bus_take(Duration::from_millis(100));
 
-            // The old session's own chip, not a later session's recovery of
-            // the record it would otherwise have left.
+            let before = Instant::now();
+            fans.set_plan(plan(vec![curve(true)]));
+            let took = before.elapsed();
+            // A restore, then one try at full duty: about 200 ms. Waiting out
+            // a retry window as well would be about 800 ms.
+            assert!(
+                took < SERVICE_SAMPLE_TIMEOUT * 2 / 3,
+                "(plan change on a held bus): expected to return well within the sample \
+                 timeout of {SERVICE_SAMPLE_TIMEOUT:?} | received: {took:?}"
+            );
+            assert_eq!(handles.directories().len(), 1, "the new plan waits for the bus");
+            assert_eq!(fans.take_changes().unwrap()[0].phase, FanPhase::ReleasePending);
+
+            // The other tool lets go: the next step hands the fan back and
+            // opens the new plan, with the old session's own write.
+            handles.hold_isa_bus_elsewhere(false);
+            step(&mut fans, Some(45.0), 1);
             assert_eq!(
                 handles.fan_writes_of_session(0).last(),
                 Some(&(0x102, BIOS_MODE)),
-                "(hand back after a short hold): expected the old session to write the BIOS mode \
-                 back | received: {:?}",
+                "(hand back by a step): expected the old session to write the BIOS mode back | \
+                 received: {:?}",
                 handles.fan_writes_of_session(0)
             );
-            assert_eq!(handles.directories().len(), 2, "the new plan opened at once");
-            assert_eq!(fans.take_changes().unwrap()[0].phase, FanPhase::Bios);
+            assert_eq!(handles.directories().len(), 2, "the new plan opened");
         }
 
         #[test]
@@ -687,6 +709,33 @@ mod active {
             let runtime = fans.take_changes().unwrap();
             assert_eq!(runtime[0].phase, FanPhase::ReleasePending, "{runtime:?}");
             assert_eq!(handles.stored_channels(), ["pwm1"], "the next start recovers it");
+        }
+
+        #[test]
+        fn the_last_stop_on_a_held_bus_ends_with_time_left_for_the_drop_and_keeps_the_record() {
+            let (mut fans, handles) = fans_on_replay();
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 3);
+            handles.hold_isa_bus_elsewhere(true);
+            handles.make_a_held_bus_take(Duration::from_millis(100));
+
+            let before = Instant::now();
+            fans.stop();
+            let took = before.elapsed();
+            // The service kills a worker two seconds after it asks it to
+            // leave; the drop that follows the stop tries once more (100 ms
+            // here) and the process still has to end.
+            assert!(
+                took + Duration::from_millis(100) < Duration::from_secs(2),
+                "(last stop on a held bus): expected the stop and the drop to end within the \
+                 service's 2 s grace | received: {took:?} for the stop alone"
+            );
+            assert_eq!(
+                handles.stored_channels(),
+                ["pwm1"],
+                "the record survives for the next start"
+            );
+            assert!(!fans.needs_steps(), "the session is gone after the last stop");
         }
 
         #[test]

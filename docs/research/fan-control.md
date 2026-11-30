@@ -182,13 +182,13 @@ neither.
   | A source sensor is missing, fails or reads implausibly | Drives that channel to 100 % at once; takes control again after a run of good readings |
   | The service closes the pipe (stop, crash, uninstall) | Restores every channel before it exits |
   | The service stops asking for samples | Steps by itself every two seconds |
-  | The plan changes | Restores the channels, then opens a session for the new curves. A channel that can't be handed back (another tool holds the bus) is retried for half a second, then held at 100 %; the old session stays and the new plan opens when the channel is back ([decision 34](../decisions.md)) |
+  | The plan changes | Restores the channels, then opens a session for the new curves. The restore is one attempt per channel, with no waiting: the service follows the plan with a sample request and gives up on the worker after 750 ms. A channel that can't be handed back (another tool holds the bus) is held at 100 %. The old session stays, retries on its steps, and the new plan opens when the channel is back ([decision 35](../decisions.md)) |
   | The plan has no enabled curve | Restores the channels it holds and every channel the store still records, then holds no session (unless a restore failed and is being retried) |
   | The machine sleeps | Restores every channel at once and writes nothing until it wakes |
   | The machine wakes | Takes control again after a run of good readings |
   | A panic in the worker | The panic hook restores from the saved registers, without the controller (the release profile aborts) |
   | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds. No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
-  | A restore fails | The record is kept and the restore is retried on every step, also after a stop; a stop retries for half a second first and then holds the fan at 100 % |
+  | A restore fails | The record is kept and the restore is retried on every step, also after a stop; the worker's last stop retries first, within what is left of the service's two seconds, then holds the fan at 100 % |
 
 - **What the status says**: `ServiceStatus.fans` joins the board's channels,
   the profile's curves and the controller's report: for each channel the
