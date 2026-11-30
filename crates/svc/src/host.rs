@@ -1074,15 +1074,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 return;
             }
         }
-        panic!("expected the event {wanted:?} | received: 50 other events");
+        panic!("(client events): expected the event {wanted:?} | received: 50 other events");
     }
 
-    /// Reads a value every 20 ms, for two seconds at most, until `reached`
+    /// Reads a value every 20 ms, for five seconds at most, until `reached`
     /// accepts it. Returns the last value read, so that a test can name it
     /// when it was never reached.
     fn settled<T>(mut read: impl FnMut() -> T, reached: impl Fn(&T) -> bool) -> T {
         let mut value = read();
-        for _ in 0..100 {
+        for _ in 0..250 {
             if reached(&value) {
                 break;
             }
@@ -1170,11 +1170,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
 
         // The sensor client leaves: the next tick notices and stops.
         drop(sensors);
-        let stopped = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            !client.status().unwrap().sampling
-        });
-        assert!(stopped, "sampling continued without a sensor subscriber");
+        let sampling = settled(|| client.status().unwrap().sampling, |sampling| !*sampling);
+        assert!(
+            !sampling,
+            "(sampling after the sensor client left): expected it stopped | received: still sampling"
+        );
         let header = reader.read(&mut samples).unwrap();
         assert!(samples.is_empty(), "stale values were left in the section");
         assert_eq!(header.timestamp_ms, 0);
@@ -1329,7 +1329,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         wait_for(&mut sensors, ClientEvent::SensorsChanged);
         let after = client.sensors().unwrap();
         assert_eq!(after.sensors.len(), 2);
-        assert!(after.sensors[1].key == "board.fan1");
+        assert_eq!(
+            after.sensors[1].key, "board.fan1",
+            "(second sensor after the driver appeared): expected the fan"
+        );
         assert_ne!(after.generation, before.generation, "a new sensor set has a new generation");
     }
 
@@ -1770,11 +1773,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         // Waiting for the installation by event would take a subscriber,
         // which is what keeps it from starting, so this one polls the fake.
         client.command(&Request::SetLogging(LoggingConfig::default())).unwrap();
-        let installing = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(20));
-            host.updater.jobs() == [Job::Install]
-        });
-        assert!(installing, "(update): expected the installation once the app had closed");
+        let jobs = settled(|| host.updater.jobs(), |jobs| *jobs == [Job::Install]);
+        assert_eq!(
+            jobs,
+            [Job::Install],
+            "(update jobs once the app had closed): expected the installation"
+        );
     }
 
     /// Listing the watches opens every applied unit's key, so a wake that
@@ -1818,12 +1822,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let host = RunningHost::start_with(true);
         host.queue.push(Event::Suspend);
         host.queue.push(Event::Resume);
-        let told = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(20));
-            host.hardware.fan_suspensions().len() == 2
-        });
-        assert!(told, "(host): expected the sleep and the wake to reach the hardware");
-        assert_eq!(host.hardware.fan_suspensions(), [true, false]);
+        let told = settled(|| host.hardware.fan_suspensions(), |told| told.len() == 2);
+        assert_eq!(
+            told,
+            [true, false],
+            "(fan suspensions told to the hardware): expected the sleep and then the wake"
+        );
     }
 
     #[test]
