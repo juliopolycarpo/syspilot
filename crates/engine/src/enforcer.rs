@@ -585,14 +585,16 @@ impl Enforcer {
                 }
                 Err(error) => {
                     // Keep the snapshot and try again on the next reconcile.
-                    if !unit.revert_pending {
-                        self.applied[position].revert_pending = true;
-                        self.record(
-                            &unit.entry,
-                            HistoryKind::Failed,
-                            format!("Could not revert {described}: {error}"),
-                        );
+                    // Failing again is no news: nothing to save or to tell.
+                    if unit.revert_pending {
+                        continue;
                     }
+                    self.applied[position].revert_pending = true;
+                    self.record(
+                        &unit.entry,
+                        HistoryKind::Failed,
+                        format!("Could not revert {described}: {error}"),
+                    );
                 }
             }
             self.applied_dirty = true;
@@ -1620,6 +1622,37 @@ mod tests {
         fixture.enforcer.trigger(&TriggerEvent::Boot);
         fixture.enforcer.trigger(&TriggerEvent::Boot);
         assert_eq!(fixture.kinds(), [HistoryKind::Refused], "the refusal is logged once");
+    }
+
+    /// A revert that kept failing rewrote the stored state and reported a
+    /// change at every reconcile.
+    #[test]
+    fn a_revert_that_fails_again_is_neither_saved_nor_reported_again() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.fake.registry.protect(&Hive::Machine, KEY);
+        fixture.configure(&[]);
+        assert!(fixture.enforcer.reconcile(), "(first failed revert): expected a change");
+        assert_eq!(fixture.enforcer.pending_reverts(), 1);
+        assert_eq!(fixture.kinds(), [HistoryKind::Applied, HistoryKind::Failed]);
+
+        // A save now would fail and leave its error behind.
+        fixture.store.fail_saves(true);
+        assert!(
+            !fixture.enforcer.reconcile(),
+            "(revert failing again): expected no change reported"
+        );
+        assert_eq!(
+            fixture.enforcer.store_error(),
+            None,
+            "(revert failing again): expected nothing saved"
+        );
+        assert_eq!(
+            fixture.kinds(),
+            [HistoryKind::Applied, HistoryKind::Failed],
+            "(revert failing again): expected the failure told once"
+        );
+        assert_eq!(fixture.enforcer.pending_reverts(), 1, "(revert failing again): still owed");
     }
 
     #[test]
