@@ -14,7 +14,8 @@ tasks:
       Download the pinned PawnIO.Modules release, verify its SHA-256 and that
       of every module used, and place them in <repo>/pawnio-modules/
       (or <path>). Does nothing when the files are already correct, unless
-      --force is given.";
+      --force is given. Other *.bin, LICENSE-*.txt and *.part files in the
+      directory are removed; anything else there is left alone.";
 
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]

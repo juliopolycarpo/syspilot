@@ -222,19 +222,92 @@ pub fn check_hash(what: &str, expected: &str, received: &str) -> Result<(), Stri
     }
 }
 
+/// Whether `name` is a kind of file a fetch writes or leaves behind: a
+/// module, a licence text or an unfinished copy. `--dir` may be any folder,
+/// so only these are ever counted or removed, and the package takes exactly
+/// these.
+fn is_fetch_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".bin")
+        || name.ends_with(UNFINISHED_SUFFIX)
+        || (name.starts_with("license-") && name.ends_with(".txt"))
+}
+
+/// What `fetch_modules` copies to before it renames into place.
+const UNFINISHED_SUFFIX: &str = ".part";
+
+/// The files of `directory` (not folders) whose names `keep` accepts, sorted.
+/// Empty when the directory can't be read.
+fn files_in(directory: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| keep(&entry.file_name().to_string_lossy()))
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Modules, licence texts and unfinished copies in `directory` that `pins`
+/// doesn't list. Names compare without regard to case, as the file system
+/// does, so a pinned file is never taken for a stray one.
+fn unpinned_files(pins: &Pins, directory: &Path) -> Vec<PathBuf> {
+    files_in(directory, |name| {
+        is_fetch_file(name) && !pins.files.iter().any(|file| file.target.eq_ignore_ascii_case(name))
+    })
+}
+
+/// The unfinished copies in `directory`.
+fn unfinished_files(directory: &Path) -> Vec<PathBuf> {
+    files_in(directory, |name| name.to_ascii_lowercase().ends_with(UNFINISHED_SUFFIX))
+}
+
+/// Removes `files`, naming the first one that can't be.
+fn remove_files(files: &[PathBuf]) -> Result<(), String> {
+    for file in files {
+        fs::remove_file(file).map_err(|error| {
+            format!("(fetch-modules): cannot remove {}: {error}", file.display())
+        })?;
+    }
+    Ok(())
+}
+
 /// Whether every target in `pins` already exists in `directory` with the
-/// pinned hash.
+/// pinned hash, and nothing a fetch writes is there besides: a module an
+/// older release pinned would be packaged along with the rest, and an
+/// unfinished copy says the last run broke off.
 pub fn is_up_to_date(pins: &Pins, directory: &Path) -> bool {
     pins.files.iter().all(|file| {
         sha256_file_hex(&directory.join(file.target))
             .is_ok_and(|hash| check_hash(file.target, file.sha256, &hash).is_ok())
-    })
+    }) && unpinned_files(pins, directory).is_empty()
+}
+
+/// Copies the verified files from `extracted` into `directory`.
+fn place_files(pins: &Pins, extracted: &Path, directory: &Path) -> Result<(), String> {
+    for file in pins.files {
+        // Copy beside the destination and rename, so an interrupted run
+        // never leaves a truncated module under its final name.
+        let part = directory.join(format!("{}{UNFINISHED_SUFFIX}", file.target));
+        fs::copy(extracted.join(file.member), &part).map_err(|error| {
+            format!("(fetch-modules): cannot write {}: {error}", part.display())
+        })?;
+        fs::rename(&part, directory.join(file.target))
+            .map_err(|error| format!("(fetch-modules): cannot place {}: {error}", file.target))?;
+    }
+    Ok(())
 }
 
 /// Fetches and verifies the files of `pins` into `directory`.
 ///
-/// Does nothing when `force` is false and every file is already correct.
-/// The archive hash is checked before extraction and each extracted file's
+/// Does nothing when `force` is false and every file is already correct and
+/// the directory holds no other module, licence text or unfinished copy.
+/// Those others are removed once the new files are verified; files of other
+/// kinds are never touched. The archive hash is checked before extraction and each extracted file's
 /// hash before it is moved into place, so a tampered archive or a changed
 /// member never reaches `directory`.
 pub fn fetch_modules(
@@ -246,6 +319,9 @@ pub fn fetch_modules(
     if !force && is_up_to_date(pins, directory) {
         return Ok(Outcome::UpToDate);
     }
+
+    // An unfinished copy from an earlier run is garbage whatever happens next.
+    remove_files(&unfinished_files(directory))?;
 
     let scratch = ScratchDir::create()?;
     let archive = scratch.0.join("release.zip");
@@ -272,15 +348,14 @@ pub fn fetch_modules(
     fs::create_dir_all(directory).map_err(|error| {
         format!("(fetch-modules): cannot create {}: {error}", directory.display())
     })?;
-    for file in pins.files {
-        // Copy beside the destination and rename, so an interrupted run
-        // never leaves a truncated module under its final name.
-        let part = directory.join(format!("{}.part", file.target));
-        fs::copy(extracted.join(file.member), &part).map_err(|error| {
-            format!("(fetch-modules): cannot write {}: {error}", part.display())
-        })?;
-        fs::rename(&part, directory.join(file.target))
-            .map_err(|error| format!("(fetch-modules): cannot place {}: {error}", file.target))?;
+    // What the pins don't list goes now that its replacement is verified,
+    // so that a bad archive leaves the directory as it was.
+    remove_files(&unpinned_files(pins, directory))?;
+    if let Err(message) = place_files(pins, &extracted, directory) {
+        // The copy that broke off is of no use, and the next run would
+        // take it for a sign that something is wrong.
+        let _ = remove_files(&unfinished_files(directory));
+        return Err(message);
     }
     Ok(Outcome::Fetched(pins.files.iter().map(|file| file.target).collect()))
 }
@@ -450,6 +525,105 @@ mod tests {
         paths.dedup();
         assert_eq!(paths.len(), 32, "(scratch directories): expected 32 different paths");
         assert!(paths.iter().all(|path| path.is_dir()));
+    }
+
+    /// The names in `directory`, sorted.
+    fn names_in(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(directory)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn nothing_is_up_to_date_in_a_missing_directory() {
+        let fx = Fixture::new("up-to-date-missing");
+        assert!(!is_up_to_date(&fx.pins, &fx.directory));
+    }
+
+    #[test]
+    fn pinned_files_alone_are_up_to_date() {
+        let fx = Fixture::new("up-to-date-pinned");
+        fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+        assert!(is_up_to_date(&fx.pins, &fx.directory));
+    }
+
+    #[test]
+    fn a_wrong_or_missing_pinned_file_is_not_up_to_date() {
+        let fx = Fixture::new("up-to-date-wrong");
+        fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+        fs::write(fx.directory.join("A.bin"), b"tampered").unwrap();
+        assert!(
+            !is_up_to_date(&fx.pins, &fx.directory),
+            "(A.bin): expected a changed file to count"
+        );
+        fs::remove_file(fx.directory.join("A.bin")).unwrap();
+        assert!(
+            !is_up_to_date(&fx.pins, &fx.directory),
+            "(A.bin): expected a missing file to count"
+        );
+    }
+
+    #[test]
+    fn a_file_the_pins_do_not_list_is_not_up_to_date_and_is_removed_by_the_next_fetch() {
+        // A module an older pin set listed would otherwise be packaged for good.
+        for stray in ["Old.bin", "LICENSE-Old.txt", "A.bin.part", "Z.PART"] {
+            let fx = Fixture::new(&format!("stray-{stray}"));
+            fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+            fs::write(fx.directory.join(stray), b"left over").unwrap();
+            assert!(
+                !is_up_to_date(&fx.pins, &fx.directory),
+                "(up to date): expected {stray} to count as a leftover"
+            );
+
+            let outcome = fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+            assert!(matches!(outcome, Outcome::Fetched(_)), "(fetch of {stray}): {outcome:?}");
+            assert_eq!(names_in(&fx.directory), ["A.bin", "LICENSE.txt"], "(after {stray})");
+            assert!(is_up_to_date(&fx.pins, &fx.directory), "(after {stray})");
+        }
+    }
+
+    #[test]
+    fn files_that_are_not_modules_are_left_alone() {
+        // --dir may be any folder: only what a fetch writes counts.
+        let fx = Fixture::new("not-modules");
+        fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap();
+        fs::write(fx.directory.join("notes.txt"), b"mine").unwrap();
+        fs::create_dir(fx.directory.join("folder.bin")).unwrap();
+        assert!(is_up_to_date(&fx.pins, &fx.directory));
+        fetch_modules(&fx.pins, &fx.directory, true, &fx.transport).unwrap();
+        assert_eq!(names_in(&fx.directory), ["A.bin", "LICENSE.txt", "folder.bin", "notes.txt"]);
+    }
+
+    #[test]
+    fn unfinished_copies_are_removed_before_a_fetch_that_fails() {
+        let mut fx = Fixture::new("part-at-start");
+        fs::create_dir_all(&fx.directory).unwrap();
+        fs::write(fx.directory.join("A.bin.part"), b"half").unwrap();
+        fs::write(fx.directory.join("Old.bin"), b"older module").unwrap();
+        fx.transport.archive = b"substituted archive".to_vec();
+        fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap_err();
+        // The unfinished copy is garbage. The older module stays: nothing
+        // verified has replaced it.
+        assert_eq!(names_in(&fx.directory), ["Old.bin"]);
+    }
+
+    #[test]
+    fn a_failure_while_placing_leaves_no_unfinished_copy() {
+        let fx = Fixture::new("part-on-error");
+        // A folder where the second module goes: copying beside it works,
+        // renaming onto it doesn't.
+        fs::create_dir_all(fx.directory.join("LICENSE.txt")).unwrap();
+        let error = fetch_modules(&fx.pins, &fx.directory, false, &fx.transport).unwrap_err();
+        assert!(error.starts_with("(fetch-modules): cannot place LICENSE.txt: "), "{error}");
+        assert_eq!(names_in(&fx.directory), ["A.bin", "LICENSE.txt"], "(after the failure)");
+        assert!(fx.directory.join("LICENSE.txt").is_dir());
     }
 
     #[test]
