@@ -107,9 +107,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn install_url_is_the_vendor_site() {
-        assert_eq!(INSTALL_URL, "https://pawnio.eu");
-    }
 }

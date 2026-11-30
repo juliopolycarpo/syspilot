@@ -52,9 +52,13 @@ fn open_driver() -> PawnIo {
     })
 }
 
-/// A handle with `IntelMSR.bin` loaded. `None` (after printing why) on a
-/// machine whose CPU is not Intel, where the module refuses to load.
-fn intel_msr_module(test: &str) -> Option<PawnIo> {
+/// A handle with `IntelMSR.bin` loaded. `None` (after printing why) when the
+/// driver tests are off, or on a machine whose CPU is not Intel, where the
+/// module refuses to load.
+fn intel_device(test: &str) -> Option<PawnIo> {
+    if !enabled(test) {
+        return None;
+    }
     let device = open_driver();
     match device.load(&read_module("IntelMSR.bin")) {
         Ok(()) => Some(device),
@@ -88,10 +92,7 @@ fn driver_opens_and_reports_a_supported_version() {
 
 #[test]
 fn intel_msr_module_reads_the_temperature_target() {
-    if !enabled("intel_msr_module_reads_the_temperature_target") {
-        return;
-    }
-    let Some(device) = intel_msr_module("intel_msr_module_reads_the_temperature_target") else {
+    let Some(device) = intel_device("intel_msr_module_reads_the_temperature_target") else {
         return;
     };
     let value = device.execute_scalar("ioctl_read_msr", &[MSR_TEMPERATURE_TARGET]).unwrap();
@@ -104,11 +105,7 @@ fn intel_msr_module_reads_the_temperature_target() {
 
 #[test]
 fn a_msr_off_the_allow_list_is_denied_with_the_argument() {
-    if !enabled("a_msr_off_the_allow_list_is_denied_with_the_argument") {
-        return;
-    }
-    let Some(device) = intel_msr_module("a_msr_off_the_allow_list_is_denied_with_the_argument")
-    else {
+    let Some(device) = intel_device("a_msr_off_the_allow_list_is_denied_with_the_argument") else {
         return;
     };
     let error = device.execute_scalar("ioctl_read_msr", &[MSR_TIME_STAMP_COUNTER]).unwrap_err();
@@ -124,10 +121,7 @@ fn a_msr_off_the_allow_list_is_denied_with_the_argument() {
 
 #[test]
 fn an_unknown_function_is_reported_as_not_found() {
-    if !enabled("an_unknown_function_is_reported_as_not_found") {
-        return;
-    }
-    let Some(device) = intel_msr_module("an_unknown_function_is_reported_as_not_found") else {
+    let Some(device) = intel_device("an_unknown_function_is_reported_as_not_found") else {
         return;
     };
     let error = device.execute_scalar("ioctl_no_such_function", &[0]).unwrap_err();
@@ -136,11 +130,7 @@ fn an_unknown_function_is_reported_as_not_found() {
 
 #[test]
 fn wrong_cell_counts_are_rejected_as_invalid_parameters() {
-    if !enabled("wrong_cell_counts_are_rejected_as_invalid_parameters") {
-        return;
-    }
-    let Some(device) = intel_msr_module("wrong_cell_counts_are_rejected_as_invalid_parameters")
-    else {
+    let Some(device) = intel_device("wrong_cell_counts_are_rejected_as_invalid_parameters") else {
         return;
     };
     let too_many_inputs = device.execute_scalar("ioctl_read_msr", &[MSR_TEMPERATURE_TARGET, 0]);
@@ -172,10 +162,7 @@ fn calling_a_function_before_loading_a_module_is_an_error() {
 
 #[test]
 fn a_second_load_on_one_handle_is_refused() {
-    if !enabled("a_second_load_on_one_handle_is_refused") {
-        return;
-    }
-    let Some(device) = intel_msr_module("a_second_load_on_one_handle_is_refused") else {
+    let Some(device) = intel_device("a_second_load_on_one_handle_is_refused") else {
         return;
     };
     assert_eq!(device.load(&read_module("IntelMSR.bin")), Err(Error::AlreadyLoaded));
