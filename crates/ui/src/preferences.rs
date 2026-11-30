@@ -92,12 +92,23 @@ pub fn load(file: &Path) -> Preferences {
 }
 
 /// Writes the preferences, creating the directory if needed.
+///
+/// The text goes to a sibling file that is then renamed over `file`, so a
+/// full disk or a crash in the middle of the write leaves the old
+/// preferences, not half of the new ones (which [`load`] would read as the
+/// defaults).
 pub fn save(file: &Path, preferences: &Preferences) -> io::Result<()> {
     if let Some(directory) = file.parent() {
         fs::create_dir_all(directory)?;
     }
     let text = toml::to_string(preferences).map_err(io::Error::other)?;
-    fs::write(file, text)
+    let sibling = file.with_extension("tmp");
+    let written = fs::write(&sibling, text).and_then(|()| fs::rename(&sibling, file));
+    if written.is_err() {
+        // Nothing to do if it can't be removed either.
+        let _ = fs::remove_file(&sibling);
+    }
+    written
 }
 
 #[cfg(test)]
@@ -145,6 +156,47 @@ mod tests {
         assert_eq!(load(&file), chosen);
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains("level = \"advanced\""), "{text}");
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_the_old_preferences_in_place() {
+        let scratch = ScratchDirectory::new("failed-save");
+        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let before = Preferences { theme: Theme::Light, ..Preferences::default() };
+        save(&file, &before).unwrap();
+        // A folder where the sibling file would go makes the write fail
+        // before the old file is touched. A save that writes to the file
+        // itself doesn't need the sibling and so goes through.
+        fs::create_dir(file.with_extension("tmp")).unwrap();
+
+        let after = Preferences { theme: Theme::Dark, ..Preferences::default() };
+        let outcome = save(&file, &after);
+        assert!(
+            outcome.is_err(),
+            "(save with the sibling file blocked): expected an error | received: {outcome:?}"
+        );
+        assert_eq!(
+            load(&file),
+            before,
+            "(preferences after the failed save): expected the old ones"
+        );
+    }
+
+    #[test]
+    fn a_save_leaves_no_sibling_file_behind() {
+        let scratch = ScratchDirectory::new("no-sibling");
+        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        save(&file, &Preferences::default()).unwrap();
+        save(&file, &Preferences { theme: Theme::Dark, ..Preferences::default() }).unwrap();
+        let names: Vec<_> = fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names,
+            [std::ffi::OsString::from(FILE_NAME)],
+            "(files in the preferences folder): expected only the preferences"
+        );
     }
 
     #[test]
