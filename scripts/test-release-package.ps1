@@ -1,0 +1,113 @@
+<#
+.SYNOPSIS
+    Checks that release-package.ps1 reads a package's properties and refuses a
+    package that is not the one for the release tag.
+
+.DESCRIPTION
+    Makes small packages in a scratch folder: a Windows Installer database
+    with only a Property table, written through the same COM object that the
+    script reads with. It needs no WiX and no build, so CI runs it, in
+    PowerShell 7 and in Windows PowerShell 5.1.
+
+    The packages hold properties and nothing to install, so this checks the
+    reading and the comparison, not that a real package carries the same
+    properties: package.ps1 builds that, and test-package.ps1 installs it.
+
+.EXAMPLE
+    ./scripts/test-release-package.ps1
+#>
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release-package.ps1')
+. (Join-Path $PSScriptRoot 'assert.ps1')
+
+# Writes a package whose Property table holds `$Property`.
+function New-PropertyPackage([string] $Path, [hashtable] $Property) {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $database = Invoke-ComMember $installer 'OpenDatabase' @($Path, 3)
+    $table = 'CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, `Value` LONGCHAR NOT NULL LOCALIZABLE PRIMARY KEY `Property`)'
+    foreach ($sql in @($table) + @($Property.GetEnumerator() | ForEach-Object {
+        "INSERT INTO ``Property`` (``Property``, ``Value``) VALUES ('$($_.Key)', '$($_.Value)')"
+    })) {
+        $view = Invoke-ComMember $database 'OpenView' @($sql)
+        [void](Invoke-ComMember $view 'Execute')
+        [void](Invoke-ComMember $view 'Close')
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($view)
+    }
+    [void](Invoke-ComMember $database 'Commit')
+    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($database)
+    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+}
+
+# The message of what `$Action` throws, or 'nothing thrown'.
+function Get-ThrownMessage([scriptblock] $Action) {
+    try { & $Action } catch { return $_.Exception.Message }
+    'nothing thrown'
+}
+
+$root = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-release-package-$PID"
+try {
+    New-Item -ItemType Directory -Force $root | Out-Null
+
+    # The tag's version.
+    Assert-Equal 'version of a tag' '0.4.12' (Get-TagVersion 'v0.4.12')
+    foreach ($tag in 'v0.4', 'V0.4.0', '0.4.0', 'v0.4.0-rc.1', 'v0.4.0.1', 'v0.4.x', ' v0.4.0', "v0.4.0`n", '') {
+        $thrown = Get-ThrownMessage { Get-TagVersion $tag }
+        Assert-Equal "tag '$tag' refused" "(tag): expected vX.Y.Z | received: $tag" $thrown
+    }
+
+    # The comparison, with the values of a release package.
+    $good = @{ ProductVersion = '0.4.0'; ProductName = 'SysPilot'; Manufacturer = 'SysPilot contributors' }
+    # The problem with the good properties, `$Change` applied on top.
+    function Get-ProblemWith([string] $Tag, [hashtable] $Change = @{}) {
+        $property = $good.Clone()
+        foreach ($key in $Change.Keys) { $property[$key] = $Change[$key] }
+        Get-ReleasePackageProblem -Tag $Tag @property
+    }
+    Assert-Equal 'matching properties' $null (Get-ProblemWith 'v0.4.0')
+    Assert-Equal 'older version' "(package): expected ProductVersion 0.4.1, the tag's | received: 0.4.0" (Get-ProblemWith 'v0.4.1')
+    Assert-Equal 'newer version' "(package): expected ProductVersion 0.3.9, the tag's | received: 0.4.0" (Get-ProblemWith 'v0.3.9')
+    Assert-Equal 'no version' "(package): expected ProductVersion 0.4.0, the tag's | received: no such property" (Get-ProblemWith 'v0.4.0' @{ ProductVersion = $null })
+    Assert-Equal 'a version that only starts like the tag' "(package): expected ProductVersion 0.4.0, the tag's | received: 0.4.0.1" (Get-ProblemWith 'v0.4.0' @{ ProductVersion = '0.4.0.1' })
+    Assert-Equal 'test instance name' '(package): expected ProductName SysPilot | received: SysPilot-Test.msi' (Get-ProblemWith 'v0.4.0' @{ ProductName = 'SysPilot-Test.msi' })
+    Assert-Equal 'name in another case' '(package): expected ProductName SysPilot | received: syspilot' (Get-ProblemWith 'v0.4.0' @{ ProductName = 'syspilot' })
+    Assert-Equal 'another manufacturer' '(package): expected Manufacturer SysPilot contributors | received: Somebody else' (Get-ProblemWith 'v0.4.0' @{ Manufacturer = 'Somebody else' })
+
+    # The reading, from real database files.
+    $release = Join-Path $root 'release.msi'
+    New-PropertyPackage $release $good
+    Assert-Equal 'ProductVersion read' '0.4.0' (Read-PackageProperty -Path $release -Name 'ProductVersion')
+    Assert-Equal 'ProductName read' 'SysPilot' (Read-PackageProperty -Path $release -Name 'ProductName')
+    Assert-Equal 'Manufacturer read' 'SysPilot contributors' (Read-PackageProperty -Path $release -Name 'Manufacturer')
+    Assert-Equal 'a property the package lacks' $null (Read-PackageProperty -Path $release -Name 'UpgradeCode')
+    Assert-Equal 'a name that is not a property name' "(property): expected a name of letters, digits and underscores | received: x' OR '1'='1" (Get-ThrownMessage { Read-PackageProperty -Path $release -Name "x' OR '1'='1" })
+
+    # The check as sign-release.ps1 calls it.
+    Assert-Equal 'package of the tag' 'nothing thrown' (Get-ThrownMessage { Assert-ReleasePackage -Package $release -Tag 'v0.4.0' })
+    Assert-Equal 'package of another version' "(package): expected ProductVersion 0.5.0, the tag's | received: 0.4.0" (Get-ThrownMessage { Assert-ReleasePackage -Package $release -Tag 'v0.5.0' })
+
+    $stranger = Join-Path $root 'stranger.msi'
+    New-PropertyPackage $stranger @{ ProductVersion = '0.4.0'; ProductName = 'SysPilot'; Manufacturer = 'Somebody else' }
+    Assert-Equal 'package of another maker' '(package): expected Manufacturer SysPilot contributors | received: Somebody else' (Get-ThrownMessage { Assert-ReleasePackage -Package $stranger -Tag 'v0.4.0' })
+
+    # A file that is not a package has no properties to compare.
+    $notPackage = Join-Path $root 'not-a-package.msi'
+    Set-Content -LiteralPath $notPackage 'plain text'
+    $thrown = Get-ThrownMessage { Assert-ReleasePackage -Package $notPackage -Tag 'v0.4.0' }
+    Assert-Equal 'a file that is not a package is not signed' $true ($thrown -ne 'nothing thrown')
+
+    # sign-release.ps1 itself is not run here (it needs the agent and GitHub),
+    # so check its wiring in the source: it loads the helper and calls the
+    # check for a tag's package before it asks the agent to sign.
+    $signScript = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'sign-release.ps1') -Raw
+    $checkAt = $signScript.IndexOf('Assert-ReleasePackage -Package $Package -Tag $Tag')
+    $signAt = $signScript.IndexOf('& $keygen -Y sign')
+    Assert-Equal 'sign-release.ps1 loads the helper' $true $signScript.Contains("'release-package.ps1'")
+    Assert-Equal 'sign-release.ps1 checks the package before signing' $true ($checkAt -ge 0 -and $signAt -gt $checkAt)
+} finally {
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Complete-Assertion 'release-package'

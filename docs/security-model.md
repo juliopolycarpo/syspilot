@@ -120,13 +120,19 @@ LocalSystem on every machine that has it. What a release must get past:
 - **The signing key is not on GitHub.** CI builds a draft release without it;
   the maintainer signs with a key held in an SSH agent that asks before each
   use. Taking over the repository or a workflow does not yield a release that
-  installed copies accept.
+  installed copies accept: nothing is offered until the maintainer signs the
+  draft. `sign-release.ps1` signs only a package whose `ProductVersion` is the
+  tag's and whose `ProductName` and `Manufacturer` are the product's, so a
+  draft that holds a package of another version is not signed.
 - **Windows Installer does the installing**, started by its full path in the
   system directory, with no window. A failed installation is rolled back.
 
 What this does not defend against: the release key itself being stolen, and
 a maintainer signing a bad build. The first is why a second, offline key
-should be listed before it is needed; the second is what review is for.
+should be listed before it is needed; the second is what review is for. A
+draft whose package was swapped for a rebuilt one of the same version is the
+second case: the properties the script checks are the same, so only the
+maintainer's own check of the build tells them apart.
 
 ### Tuning
 

@@ -71,6 +71,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "(test-pawnio-modules.ps1 in pwsh): expected exit code 0 | received: $LASTEXITCODE" }
           powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test-pawnio-modules.ps1
           if ($LASTEXITCODE -ne 0) { throw "(test-pawnio-modules.ps1 in powershell): expected exit code 0 | received: $LASTEXITCODE" }
+          ./scripts/test-release-package.ps1
+          if ($LASTEXITCODE -ne 0) { throw "(test-release-package.ps1 in pwsh): expected exit code 0 | received: $LASTEXITCODE" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test-release-package.ps1
+          if ($LASTEXITCODE -ne 0) { throw "(test-release-package.ps1 in powershell): expected exit code 0 | received: $LASTEXITCODE" }
 
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
