@@ -205,6 +205,22 @@ impl Drop for ConsoleRun {
     }
 }
 
+/// Removes the service and the data of an instance when the test ends,
+/// also when it fails before its own `uninstall`: an installed test service
+/// starts with Windows, runs as LocalSystem from `target` and keeps
+/// enforcing the scratch profile. Removing what is gone already is no
+/// error, so a test that got to its own `uninstall` loses nothing.
+///
+/// Declare it before anything that runs the instance, so that it drops
+/// after it.
+struct Uninstalled<'a>(&'a Instance);
+
+impl Drop for Uninstalled<'_> {
+    fn drop(&mut self) {
+        let _ = run(self.0, &["uninstall"]);
+    }
+}
+
 fn data_dir(instance: &Instance) -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramData").expect("ProgramData is set"))
         .join(instance.name())
@@ -284,6 +300,7 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
     // something to put back.
     scratch.write("Kept", 7);
     let _ = run(&instance, &["uninstall"]);
+    let _uninstalled = Uninstalled(&instance);
 
     let child = Command::new(EXECUTABLE)
         .args(["--instance", instance.name(), "run"])
@@ -358,6 +375,7 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     let command = Scratch::machine("service-command");
     // Clears what an interrupted earlier run may have left installed.
     succeed(&instance, &["uninstall"]);
+    let _uninstalled = Uninstalled(&instance);
     assert!(!machine.exists() && !user.exists(), "scratch keys from an earlier run remain");
 
     let installed = succeed(&instance, &["install"]);

@@ -716,14 +716,17 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             self.logger_problem = problem;
             self.broadcast(ClientEvent::StatusChanged, false);
         }
+        let readers = |host: &Self| host.subscribers.iter().any(|subscriber| subscriber.sensors);
+        let had_readers = readers(self);
         self.broadcast(ClientEvent::Sampled, true);
+        let has_readers = readers(self);
         self.poll_fans();
         // Keep a steady one-second rhythm, but do not try to catch up after
         // a stall (sleep, a slow provider): skip to the next whole period.
         let due = self.next_sample.map_or(now, |due| due + SAMPLE_PERIOD);
         self.next_sample = Some(if due > now { due } else { now + SAMPLE_PERIOD });
         // The tick is also how a vanished sensor client is noticed.
-        if self.subscribers.iter().all(|subscriber| !subscriber.sensors) {
+        if tick_settles(had_readers, has_readers, self.parts.logger.is_enabled()) {
             self.settle();
         }
     }
@@ -752,6 +755,18 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         .flatten()
         .min()
     }
+}
+
+/// Whether a sample tick has to settle what the service samples for: when
+/// the tick found the last client reading sensors gone, or when no client
+/// reads and nothing is logged, so that sampling stops unless a fan curve
+/// needs it.
+///
+/// Not on every tick without a reader: with logging on that is every
+/// second for as long as the service runs, and settling lists and resolves
+/// every watched key again.
+fn tick_settles(had_readers: bool, has_readers: bool, logging: bool) -> bool {
+    !has_readers && (had_readers || !logging)
 }
 
 #[cfg(test)]
@@ -997,6 +1012,27 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
 
     fn enable_scratch(client: &mut Client) {
         client.command(&Request::SetTweak { id: "other.scratch".into(), enabled: true }).unwrap();
+    }
+
+    #[test]
+    fn a_tick_settles_when_the_last_reader_left_or_nothing_is_wanted() {
+        // (had readers, has readers, logging) and whether the tick settles.
+        let cases = [
+            ((true, true, false), false),
+            ((true, true, true), false),
+            ((false, true, true), false),
+            ((true, false, false), true),
+            ((true, false, true), true),
+            ((false, false, false), true),
+            ((false, false, true), false),
+        ];
+        for ((had, has, logging), expected) in cases {
+            assert_eq!(
+                tick_settles(had, has, logging),
+                expected,
+                "(readers before: {had}, after: {has}, logging: {logging}): expected {expected}"
+            );
+        }
     }
 
     #[test]

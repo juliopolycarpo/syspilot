@@ -65,6 +65,15 @@ fn file_name(unix_secs: u64) -> String {
     format!("{FILE_PREFIX}{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}{FILE_SUFFIX}")
 }
 
+/// Whether `interval` seconds have passed since `last`, both wall-clock
+/// times. A clock set back, as the service itself does when it corrects
+/// the time, counts as passed: waiting for the clock to catch up with
+/// `last` again would leave the log without rows for as long as the
+/// correction was.
+fn has_passed(now: u64, last: u64, interval: u64) -> bool {
+    now < last || now >= last.saturating_add(interval)
+}
+
 /// Formats a value compactly: integers without a fraction, everything else
 /// with up to three decimals.
 fn format_value(value: f64, out: &mut String) {
@@ -121,7 +130,7 @@ impl SensorLogger {
         }
         let due = self
             .last_row_unix
-            .is_none_or(|last| unix_secs >= last + u64::from(self.config.interval_secs));
+            .is_none_or(|last| has_passed(unix_secs, last, u64::from(self.config.interval_secs)));
         if !due {
             return Ok(());
         }
@@ -149,7 +158,7 @@ impl SensorLogger {
         log.writer.write_all(row.as_bytes())?;
         log.bytes += row.len() as u64;
         self.last_row_unix = Some(unix_secs);
-        if unix_secs >= log.last_flush_unix + FLUSH_INTERVAL_SECS {
+        if has_passed(unix_secs, log.last_flush_unix, FLUSH_INTERVAL_SECS) {
             log.writer.flush()?;
             log.last_flush_unix = unix_secs;
         }
@@ -306,6 +315,37 @@ mod tests {
         assert_eq!(csv_field("cpu.temp"), "cpu.temp");
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+    }
+
+    #[test]
+    fn an_interval_has_passed_at_its_end_or_when_the_clock_went_back() {
+        assert!(!has_passed(T0, T0, 5), "(same second)");
+        assert!(!has_passed(T0 + 4, T0, 5), "(one second short)");
+        assert!(has_passed(T0 + 5, T0, 5), "(at the end)");
+        assert!(has_passed(T0 - 1, T0, 5), "(clock set back)");
+        assert!(has_passed(T0, T0, 0), "(no interval)");
+        assert!(!has_passed(u64::MAX - 1, u64::MAX - 1, 5), "(end past the largest time)");
+    }
+
+    /// A clock corrected backwards by an hour left the log without rows,
+    /// and what was buffered unwritten, until it had caught up.
+    #[test]
+    fn rows_go_on_and_reach_the_file_after_the_clock_is_set_back() {
+        let dir = TempDir::new("clock-back");
+        let mut logger = SensorLogger::new(dir.0.clone(), enabled(5));
+        let list = sensors(1, &["cpu.temp"]);
+        logger.record(T0, &list, &[Some(40.0)]).unwrap();
+        logger.record(T0 - 3600, &list, &[Some(41.0)]).unwrap();
+        logger.record(T0 - 3599, &list, &[Some(42.0)]).unwrap();
+        // Not closed: the row after the correction was flushed with it.
+        assert_eq!(
+            dir.read("sensors-20261123-143905.csv"),
+            "time,cpu.temp
+2026-11-23T14:39:05Z,40
+2026-11-23T13:39:05Z,41
+",
+            "(clock set back an hour): expected a row at once, then the interval again"
+        );
     }
 
     #[test]

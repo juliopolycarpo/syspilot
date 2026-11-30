@@ -36,10 +36,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use syspilot_proto::frame::{read_frame, write_frame};
@@ -49,11 +49,8 @@ use syspilot_proto::tuning::{
     TuningDevice, TuningSetting, TuningState, TuningStatus, check_values,
 };
 
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-use windows_sys::Win32::System::Threading::WaitForSingleObject;
-
 use crate::events::{Event, EventQueue};
-use crate::worker::spawn_sibling;
+use crate::worker::{ended_within, spawn_sibling};
 
 /// When the devices are looked at after a trigger, counted from it. The
 /// later looks catch a vendor tool that writes its own values after logon.
@@ -71,6 +68,9 @@ const REFRESH_AFTER: Duration = Duration::from_secs(10);
 /// How long the tuner gets for one job, in milliseconds. A driver call
 /// normally takes a few; one that takes this long hangs.
 const JOB_TIMEOUT_MS: u32 = 15_000;
+/// How long the tuner's pipes get to close once it has ended. They close
+/// with it unless a program it started holds them too.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
 /// Name of the mark file in the state directory.
 const APPLY_MARK_FILE: &str = "tuning-applying";
 
@@ -138,7 +138,7 @@ impl ProcessTuner {
 /// Runs one job in the tuner process and waits for its report, at most
 /// [`JOB_TIMEOUT_MS`].
 fn run_tuner_process(job: &TuneJob) -> Outcome {
-    run_tuner(job, || spawn_sibling(TUNER_EXECUTABLE), JOB_TIMEOUT_MS)
+    run_tuner(job, || spawn_sibling(TUNER_EXECUTABLE), JOB_TIMEOUT_MS, PIPE_GRACE)
 }
 
 /// What a job that did not end in time reports, with the time it had in
@@ -151,12 +151,13 @@ fn timeout_message(timeout_ms: u32) -> String {
 /// A started child with the ends of its standard input and output.
 type Spawned = (Child, ChildStdin, ChildStdout);
 
-/// [`run_tuner_process`] with the child and the time it gets given, so that
-/// a test can run it against a child that never reports.
+/// [`run_tuner_process`] with the child and the times it gets given, so
+/// that a test can run it against a child that never reports.
 fn run_tuner(
     job: &TuneJob,
     spawn: impl FnOnce() -> io::Result<Spawned>,
     timeout_ms: u32,
+    pipe_grace: Duration,
 ) -> Outcome {
     let (mut process, mut input, mut output) =
         spawn().map_err(|error| format!("The tuner could not be started: {error}"))?;
@@ -164,19 +165,25 @@ fn run_tuner(
     // job larger than the pipe's buffer still ends at the timeout: ending it
     // fails the write. Dropping the input after the job is what tells the
     // tuner that nothing more comes.
+    //
+    // Both threads answer through a channel and are never joined: a pipe a
+    // program the tuner started still holds stays open after the tuner, and
+    // a join would wait for that program.
     let job = job.clone();
-    let writer = std::thread::spawn(move || {
-        let sent = write_frame(&mut input, &job).and_then(|()| Ok(input.flush()?));
+    let (sent, was_sent) = mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = write_frame(&mut input, &job).and_then(|()| Ok(input.flush()?));
         drop(input);
-        sent.map_err(|error| error.to_string())
+        let _ = sent.send(outcome.map_err(|error| error.to_string()));
     });
     // The report is read while the tuner runs, so that one larger than the
     // pipe's buffer does not block it. The read ends when the tuner closes
     // its output, which ending the tuner does.
-    let reader = std::thread::spawn(move || read_frame::<_, TuneReport>(&mut output));
-    // SAFETY: the handle is the child's, valid until `process` is dropped.
-    let waited = unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) };
-    if waited != WAIT_OBJECT_0 {
+    let (reported, report) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = reported.send(read_frame::<_, TuneReport>(&mut output));
+    });
+    if !ended_within(&process, Duration::from_millis(u64::from(timeout_ms))) {
         // A tuner that is still there may be stuck in a driver call, where
         // the kill may not take, or not at once. Nothing is waited for
         // after it: the event loop must hear of the timeout, whatever the
@@ -186,11 +193,19 @@ fn run_tuner(
         let _ = process.kill();
         return Err(timeout_message(timeout_ms));
     }
-    // It has ended: this only collects its exit status, and the threads end
-    // now that the pipes are closed.
+    // It has ended: this only collects its exit status. The threads end now
+    // that the pipes are closed, or get `pipe_grace` to, in all.
     let _ = process.wait();
-    let sent = writer.join().unwrap_or_else(|_| Err("the writing thread panicked".to_owned()));
-    match (sent, reader.join()) {
+    let deadline = Instant::now() + pipe_grace;
+    let was_sent = match was_sent.recv_timeout(pipe_grace) {
+        Ok(outcome) => outcome,
+        // Still writing to a pipe someone else holds open: what counts is
+        // whether a report came.
+        Err(RecvTimeoutError::Timeout) => Ok(()),
+        Err(RecvTimeoutError::Disconnected) => Err("the writing thread panicked".to_owned()),
+    };
+    let report = report.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    match (was_sent, report) {
         (Err(error), _) => Err(format!("(tuner): expected to take its job | received: {error}")),
         (Ok(()), Ok(Ok(report))) => Ok(report),
         (Ok(()), Ok(Err(error))) => {
@@ -380,9 +395,11 @@ pub struct Tuning {
     /// that, or that the user asks for again, is forgotten, so a later
     /// contest is news again.
     contest_told: BTreeSet<String>,
-    /// In a round the user began, the devices they asked for: those whose
-    /// setting they changed, or every device for "Apply again". Another
-    /// device set again in that round was changed by something else.
+    /// The devices the user asked for whose values are not in place yet:
+    /// those whose setting they changed, or every device for "Apply again".
+    /// Setting them is the user's doing whatever begins a round in between,
+    /// so only a look that finds the values in place, or an apply that
+    /// works, takes a device out.
     asked_for: BTreeSet<String>,
     /// What the tuning did on its own since [`Tuning::take_events`], oldest
     /// first.
@@ -477,7 +494,6 @@ impl Tuning {
     /// was, in effect and is not held back.
     fn trigger_if_wanted(&mut self, now: Instant, cause: Cause) {
         if !self.held && (self.anything_in_effect() || !self.managed.is_empty()) {
-            self.asked_for.clear();
             self.trigger(now, cause);
         }
     }
@@ -495,13 +511,15 @@ impl Tuning {
         let (old, new) = (&self.settings, &settings);
         let setting_of =
             |list: &[TuningSetting], key: &str| list.iter().find(|s| s.device == key).cloned();
-        self.asked_for = old
+        let asked: BTreeSet<String> = old
             .iter()
             .chain(new)
             .map(|setting| setting.device.clone())
             .filter(|key| setting_of(old, key) != setting_of(new, key))
             .collect();
-        self.forget_told_for_asked();
+        self.forget_told_for(&asked);
+        // Added to what an earlier save still waits for.
+        self.asked_for.extend(asked);
         self.settings = settings;
         self.release_hold();
         if self.anything_in_effect() || !self.managed.is_empty() {
@@ -523,17 +541,19 @@ impl Tuning {
 
     /// "Apply again": a new round, also for what was held back or contested.
     pub fn apply_again(&mut self, now: Instant) {
-        self.asked_for = self.settings.iter().map(|setting| setting.device.clone()).collect();
-        self.forget_told_for_asked();
+        let asked: BTreeSet<String> =
+            self.settings.iter().map(|setting| setting.device.clone()).collect();
+        self.forget_told_for(&asked);
+        self.asked_for = asked;
         self.release_hold();
         self.trigger(now, Cause::User);
     }
 
-    /// The user asked again for the devices in `asked_for`: a failure or a
+    /// The user asked again for the devices in `asked`: a failure or a
     /// give-up told before answers an earlier request, so the same one now
     /// is news for theirs, and the page may not be open to show it.
-    fn forget_told_for_asked(&mut self) {
-        for key in &self.asked_for {
+    fn forget_told_for(&mut self, asked: &BTreeSet<String>) {
+        for key in asked {
             self.failure_told.remove(key);
             self.contest_told.remove(key);
         }
@@ -720,8 +740,10 @@ impl Tuning {
                     if differs(device, setting) {
                         continue;
                     }
-                    // It works now: a failure after this is news again.
+                    // It works now: a failure after this is news again, and
+                    // so is setting the values once more.
                     self.failure_told.remove(&setting.device);
+                    self.asked_for.remove(&setting.device);
                     if let Some(detail) = told.remove(&setting.device) {
                         let kind = HistoryKind::Restored;
                         self.events.push(TuningEvent::about(&setting.device, kind, detail));
@@ -782,6 +804,8 @@ impl Tuning {
         // Remembered for this round, so that values lost later are told as
         // another tool's doing, not as the round's cause.
         self.kept.extend(holding.iter().cloned());
+        // What the user asked for is in place.
+        self.asked_for.retain(|key| !holding.contains(key));
         // A device found holding its setting is ours too, also when this
         // service did not write the values: an earlier run of it did, before
         // a restart of the service the driver did not notice. That holds
@@ -811,20 +835,21 @@ impl Tuning {
     }
 
     /// What the history says once the apply of `setting` to `device` has
-    /// worked, or `None` when it is no news: the first apply of a round the
-    /// user began is what they asked for.
+    /// worked, or `None` when it is no news: the first apply of what the
+    /// user asked for is theirs, whatever began the round it runs in.
     fn told_apply(&self, device: &TunedDevice, setting: &TuningSetting) -> Option<String> {
         let key = &setting.device;
         // Set earlier in the round, or found holding its values: whatever
         // began the round, something else changed them since.
         let changed = self.applies.contains_key(key) || self.kept.contains(key);
+        if !changed && self.asked_for.contains(key) {
+            return None;
+        }
         // Saving one card's settings doesn't make setting another again the
-        // user's doing.
-        let not_asked = self.cause == Cause::User && !self.asked_for.contains(key);
-        let after = if changed || not_asked {
-            "something else changed them"
-        } else {
-            self.cause.after()?
+        // user's doing: a round they began has no cause of its own to name.
+        let after = match self.cause.after() {
+            Some(after) if !changed => after,
+            _ => "something else changed them",
         };
         let count = differing_values(device, setting);
         let noun = if count == 1 { "value" } else { "values" };
@@ -995,6 +1020,7 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::io::AsRawHandle;
     use syspilot_proto::tuning::{TuningControl, TuningKind, TuningUnit};
 
     const CARD: &str = "gpu.amd-699f.bus-3";
@@ -1730,11 +1756,26 @@ mod tests {
     /// Returns once `ping` runs, so that the tuner's timeout, which starts
     /// then, cannot end `cmd` before `ping` exists on a slow machine.
     fn spawn_stuck_child(job: &ProcessTreeJob) -> io::Result<Spawned> {
+        spawn_cmd_running_ping(job, &["/c", "ping", "-n", "8", "127.0.0.1", ">nul"])
+    }
+
+    /// A child that ends at once and leaves a program behind that holds its
+    /// pipes: `cmd` starts `ping` without waiting for it.
+    fn spawn_child_that_leaves_its_pipes_held(job: &ProcessTreeJob) -> io::Result<Spawned> {
+        spawn_cmd_running_ping(
+            job,
+            &["/c", "start", "", "/b", "ping", "-n", "8", "127.0.0.1", ">nul"],
+        )
+    }
+
+    /// Starts `cmd` with `arguments` in `job` and returns once the `ping`
+    /// they start runs.
+    fn spawn_cmd_running_ping(job: &ProcessTreeJob, arguments: &[&str]) -> io::Result<Spawned> {
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
         let mut process = Command::new("cmd")
-            .args(["/c", "ping", "-n", "8", "127.0.0.1", ">nul"])
+            .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1785,7 +1826,7 @@ mod tests {
                 started.set(Instant::now());
                 spawned
             };
-            let outcome = run_tuner(&job, spawn, 300);
+            let outcome = run_tuner(&job, spawn, 300, PIPE_GRACE);
             let took = started.get().elapsed();
             // `ping` outlived the kill with the pipes, or the test would not
             // show that nothing waits for them. Looked for by name: `cmd`
@@ -1806,6 +1847,36 @@ mod tests {
                 "(time to give up on a tuner): expected about 0.3 s | received: {took:?}"
             );
         }
+    }
+
+    /// A tuner that ended without a report while a program it had started
+    /// still held its pipes was waited for until that program ended, with
+    /// the event loop never told and every later job blocked behind it.
+    #[test]
+    fn a_tuner_that_ended_is_not_waited_for_while_something_holds_its_pipes() {
+        let tree = ProcessTreeJob::new().unwrap();
+        let started = std::cell::Cell::new(Instant::now());
+        let spawn = || {
+            let spawned = spawn_child_that_leaves_its_pipes_held(&tree);
+            started.set(Instant::now());
+            spawned
+        };
+        let outcome = run_tuner(&TuneJob::default(), spawn, 5000, Duration::from_millis(200));
+        let took = started.get().elapsed();
+        assert!(
+            tree.runs("PING.EXE"),
+            "(program the child started): expected PING.EXE still running, with the pipes | received: {:?}",
+            tree.descendants().into_iter().filter_map(image_name).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            outcome,
+            Err("(tuner): expected its report | received: nothing".to_owned()),
+            "(outcome for a tuner that ended without a report)"
+        );
+        assert!(
+            took < Duration::from_secs(3),
+            "(time to give up on the pipes): expected about 0.2 s after the child ended | received: {took:?}"
+        );
     }
 
     #[test]
@@ -2157,6 +2228,43 @@ mod tests {
         fixture.pass(0);
         assert_eq!(fixture.current("power-limit"), 0);
         assert_eq!(fixture.told(), [], "(setting turned off by the user): expected no line");
+    }
+
+    /// #115: a wake or sign-in before the first look of a save ended made
+    /// the round its own, and the user's values were told as set again.
+    #[test]
+    fn a_wake_or_sign_in_before_a_saves_first_apply_does_not_make_it_news() {
+        for sign_in in [false, true] {
+            let mut fixture = Fixture::new(Vec::new());
+            fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)])], fixture.now);
+            // The first look of the save is under way.
+            fixture.tuning.run_due(fixture.now);
+            assert_eq!(fixture.kinds_of_jobs(), ["look"], "(sign-in: {sign_in}): job under way");
+            if sign_in {
+                fixture.tuning.logged_on(fixture.now);
+            } else {
+                fixture.tuning.resumed(fixture.now);
+            }
+            fixture.settle();
+            fixture.pass(0);
+            assert_eq!(fixture.current("power-limit"), -20, "(sign-in: {sign_in}): value set");
+            assert_eq!(
+                fixture.told(),
+                [],
+                "(sign-in: {sign_in}, values the user saved, set for the first time):                  expected no line"
+            );
+
+            // Once they are in place, losing them to the next wake is news.
+            fixture.pass(200);
+            fixture.overwrite("power-limit", 0);
+            fixture.tuning.resumed(fixture.now);
+            fixture.pass(0);
+            assert_eq!(
+                fixture.told(),
+                [line(HistoryKind::Restored, "Set 1 value again after the PC woke up")],
+                "(sign-in: {sign_in}, values lost in a later sleep): expected the wake named"
+            );
+        }
     }
 
     #[test]

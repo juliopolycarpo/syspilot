@@ -280,13 +280,10 @@ dependencies = [
 name = "syspilot-svc"
 version = "0.4.0"
 dependencies = [
- "postcard",
- "serde",
  "syspilot-engine",
  "syspilot-hw",
  "syspilot-pawnio",
  "syspilot-proto",
- "toml",
  "windows-sys",
 ]
 

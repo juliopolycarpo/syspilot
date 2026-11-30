@@ -180,14 +180,23 @@ fn listen(
 ) {
     let limit = Arc::new(ConnectionLimit::default());
     let mut next = Some(first);
+    let mut failures = 0;
     loop {
         limit.acquire();
         let instance =
             match next.take().map_or_else(|| create_instance(&name, &security, false), Ok) {
                 Ok(instance) => instance,
-                // Out of resources: the service keeps enforcing without a pipe.
-                Err(_) => return,
+                // Out of resources, for now: the service keeps enforcing
+                // without a pipe, and nobody could be told. Giving up here
+                // would leave it unreachable until it is restarted.
+                Err(_) => {
+                    limit.release();
+                    std::thread::sleep(retry_delay(failures));
+                    failures += 1;
+                    continue;
+                }
             };
+        failures = 0;
         // SAFETY: `instance` is a pipe handle opened for synchronous I/O, so
         // no overlapped structure is needed.
         let connected = unsafe { ConnectNamedPipe(instance.raw(), ptr::null_mut()) } != 0
@@ -208,6 +217,13 @@ fn listen(
             limit.release();
         }
     }
+}
+
+/// How long the listener waits before it tries to create a pipe instance
+/// again after `failures` attempts in a row failed: a second, doubling up
+/// to a minute.
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_secs(1 << failures.min(6)).min(Duration::from_secs(60))
 }
 
 fn refuse(stream: &mut PipeStream, code: ErrorCode, message: impl Into<String>) {
@@ -534,6 +550,13 @@ mod tests {
     }
 
     #[test]
+    fn the_listener_waits_longer_after_each_failure_up_to_a_minute() {
+        let delays: Vec<u64> =
+            [0, 1, 2, 5, 6, 7, u32::MAX].map(|failures| retry_delay(failures).as_secs()).to_vec();
+        assert_eq!(delays, [1, 2, 4, 32, 60, 60, 60], "(seconds after 0, 1, 2, 5, 6, 7, max)");
+    }
+
+    #[test]
     fn subscriber_receives_events_and_its_departure_is_noticed() {
         let server = TestServer::start();
         let mut events = server.connect().subscribe(true).unwrap();
@@ -546,13 +569,10 @@ mod tests {
         assert_eq!(events.next_event().unwrap(), ClientEvent::StatesChanged);
 
         drop(events);
-        // The connection thread notices the closed pipe on its next write,
-        // drops the receiving end and tells the loop.
-        let departed = (0..1000).any(|_| {
-            std::thread::yield_now();
-            sink.send(ClientEvent::Sampled).is_err()
-        });
-        assert!(departed, "the subscriber was never detected as gone");
+        // The connection thread notices the closed pipe on its next write
+        // and tells the loop. Waited for through the loop's queue, not by
+        // yielding: under load the thread may not run for a while.
+        sink.send(ClientEvent::Sampled).unwrap();
         match server.next_event() {
             Event::Unsubscribed(gone) => assert_eq!(gone, id),
             _ => panic!("expected an Unsubscribed event"),
