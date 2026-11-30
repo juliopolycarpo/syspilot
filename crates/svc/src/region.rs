@@ -2006,6 +2006,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_read_of_the_users_settings_is_named_and_is_not_taken_for_a_missing_session() {
+        let (system, _, keeper) = keeper();
+        system.fail(RegionPart::User);
+        let status = keeper.status(Some(SID));
+        assert_eq!(status.user, None, "(user settings): expected none while they can't be read");
+        let problem = status.problem.unwrap_or_default();
+        assert!(
+            problem.starts_with("Your language settings couldn't be read"),
+            "(status problem): expected the settings named as unread, not a missing session \
+             | received: {problem}"
+        );
+        system.stop_failing(RegionPart::User);
+        assert!(
+            keeper.status(Some(SID)).user.is_some(),
+            "(user settings): expected them once they can be read"
+        );
+    }
+
+    #[test]
     fn a_time_setting_that_cannot_be_put_back_is_told_once() {
         let (system, _, mut keeper) = keeper();
         let config = kept(&mut keeper);
