@@ -187,19 +187,20 @@ impl Registry for FakeRegistry {
 
     fn delete_key_if_empty(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
         let mut state = lock(&self.0);
-        state.check_writable(hive, key, || format!(r"delete key {hive}\{key}"))?;
         let id = key_id(hive, key);
         let prefix = format!("{}\\", id.1);
         let has_subkeys =
             state.keys.keys().any(|(other, path)| *other == id.0 && path.starts_with(&prefix));
         let is_empty = state.keys.get(&id).is_some_and(BTreeMap::is_empty);
-        if is_empty && !has_subkeys {
-            state.keys.remove(&id);
-            state.writes += 1;
-            Ok(true)
-        } else {
-            Ok(false)
+        if !is_empty || has_subkeys {
+            // Windows reports a missing or non-empty key as kept before it
+            // tries a delete, so a protected one is not refused here.
+            return Ok(false);
         }
+        state.check_writable(hive, key, || format!(r"delete key {hive}\{key}"))?;
+        state.keys.remove(&id);
+        state.writes += 1;
+        Ok(true)
     }
 }
 
@@ -585,7 +586,8 @@ impl LauncherState {
 
 /// A launcher that records commands and returns scripted exit codes.
 /// Unscripted programs exit with 0. A [`RunAs::User`] run with no one signed
-/// in is [`OsErrorKind::NotFound`] and is not recorded, as in
+/// in, and a [`Launcher::run_as_user`] for a user who is not signed in, are
+/// [`OsErrorKind::NotFound`] and are not recorded, as in
 /// [`Launcher::run`]; [`FakeLauncher::default`] knows no one, and
 /// [`FakeOs`] gives its launcher its own [`FakeSessions`].
 #[derive(Clone, Default)]
@@ -630,6 +632,19 @@ impl Launcher for FakeLauncher {
         command: &CommandLine,
         timeout: Duration,
     ) -> Result<i32, OsError> {
+        let signed_in = self
+            .sessions
+            .interactive_user_sids()
+            .iter()
+            .any(|signed_in| signed_in.eq_ignore_ascii_case(sid));
+        if !signed_in {
+            // Worded as the Windows implementation words it.
+            return Err(OsError::new(
+                OsErrorKind::NotFound,
+                format!("run as user {sid}: not logged on"),
+                0,
+            ));
+        }
         lock(&self.state).record(command, RunAs::User, Some(sid), timeout)
     }
 }
@@ -1005,6 +1020,44 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_protected_key_is_refused_only_when_it_is_empty() {
+        let registry = FakeRegistry::default();
+        let hive = Hive::Machine;
+        let protected = r"SOFTWARE\Protected";
+        registry.write(&hive, r"SOFTWARE\Protected\Child", "v", &RegValue::from_dword(1)).unwrap();
+        registry.write(&hive, r"SOFTWARE\Protected\Holder", "v", &RegValue::from_dword(1)).unwrap();
+        registry.create_key(&hive, r"SOFTWARE\Protected\Empty");
+        registry.protect(&hive, protected);
+        let outcome =
+            |key: &str| registry.delete_key_if_empty(&hive, key).map_err(|error| error.kind);
+
+        assert_eq!(
+            outcome(r"SOFTWARE\Protected\Missing"),
+            Ok(false),
+            "(missing key below a protected key): expected Ok(false), as Windows reports it"
+        );
+        assert_eq!(
+            outcome(protected),
+            Ok(false),
+            "(protected key with subkeys): expected Ok(false), as Windows reports it"
+        );
+        assert_eq!(
+            outcome(r"SOFTWARE\Protected\Holder"),
+            Ok(false),
+            "(protected key with a value): expected Ok(false), as Windows reports it"
+        );
+        assert_eq!(
+            outcome(r"SOFTWARE\Protected\Empty"),
+            Err(OsErrorKind::AccessDenied),
+            "(protected empty key): expected access denied"
+        );
+        assert!(
+            registry.has_key(&hive, r"SOFTWARE\Protected\Empty"),
+            "(refused delete): expected the key kept"
+        );
+    }
+
+    #[test]
     fn protected_key_refuses_writes() {
         let registry = FakeRegistry::default();
         registry.protect(&Hive::Machine, r"SOFTWARE\Protected");
@@ -1047,11 +1100,6 @@ mod tests {
             failure_of_bool(registry.delete_key_if_empty(&hive, r"SOFTWARE\Protected\Empty")),
             Err(OsErrorKind::AccessDenied),
             "(delete empty key below a protected key): expected access denied"
-        );
-        assert_eq!(
-            failure_of_bool(registry.delete_key_if_empty(&hive, r"SOFTWARE\Protected")),
-            Err(OsErrorKind::AccessDenied),
-            "(delete the protected key itself): expected access denied"
         );
         assert!(
             registry.has_key(&hive, r"SOFTWARE\Protected\Empty"),
@@ -1334,10 +1382,11 @@ mod tests {
 
     #[test]
     fn a_run_as_a_named_user_records_that_user() {
-        let launcher = FakeLauncher::default();
+        let os = FakeOs::default();
+        os.sessions.set(&["S-1-5-21-7"]);
         let command = CommandLine { program: r"C:\x.exe".into(), args: vec![] };
-        launcher.run_as_user("S-1-5-21-7", &command, Duration::from_secs(5)).unwrap();
-        let launched = launcher.launched();
+        os.launcher.run_as_user("S-1-5-21-7", &command, Duration::from_secs(5)).unwrap();
+        let launched = os.launcher.launched();
         assert_eq!(
             launched
                 .iter()
@@ -1346,6 +1395,21 @@ mod tests {
             [(RunAs::User, Some("S-1-5-21-7"))],
             "(run_as_user): expected the user named recorded"
         );
+    }
+
+    #[test]
+    fn a_run_as_a_user_who_is_not_signed_in_is_not_found_and_not_recorded() {
+        let os = FakeOs::default();
+        os.sessions.set(&["S-1-5-21-1"]);
+        let command = CommandLine { program: r"C:\x.exe".into(), args: vec![] };
+        let refused = os.launcher.run_as_user("S-1-5-21-2", &command, Duration::from_secs(5));
+        let error = refused.expect_err("(run_as_user, user not signed in): expected an error");
+        assert_eq!(
+            (error.kind, error.context.as_str()),
+            (OsErrorKind::NotFound, "run as user S-1-5-21-2: not logged on"),
+            "(run_as_user, user not signed in): expected NotFound naming the user"
+        );
+        assert!(os.launcher.launched().is_empty(), "(refused run): expected nothing launched");
     }
 
     #[test]

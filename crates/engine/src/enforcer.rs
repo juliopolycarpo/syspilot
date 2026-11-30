@@ -152,6 +152,13 @@ impl AppliedUnit {
         (self.entry.clone(), self.index, self.target())
     }
 
+    /// Whether the engine can reach this unit given who is signed in: it has
+    /// no user, or its user is among `users`. A signed-out user has no
+    /// session to run a command in and no registry hive loaded.
+    fn reachable(&self, users: &[String]) -> bool {
+        self.user.as_ref().is_none_or(|sid| users.contains(sid))
+    }
+
     /// A power action stored without a plan, as an older version did.
     fn is_legacy_power(&self) -> bool {
         ops::is_per_plan(&self.action) && !matches!(self.target(), Target::Plan(_))
@@ -405,14 +412,29 @@ impl Enforcer {
 
     /// Monotonic time of the next contested retry or interval run, if any.
     /// The caller arms a timer for it and sends [`TriggerEvent::Timer`].
+    ///
+    /// A unit of a user who is signed out has no deadline: it is not run
+    /// until they sign in again, so waking for it would do nothing. The
+    /// deadline it kept is then in the past and the unit runs at once.
     pub fn next_deadline(&self) -> Option<Duration> {
+        let users = OnceCell::new();
         self.applied
             .iter()
             .filter(|unit| !unit.revert_pending)
-            .filter_map(|unit| self.runtime.get(&unit.key()))
-            .flat_map(|runtime| [runtime.contested_until, runtime.next_interval])
-            .flatten()
+            .filter_map(|unit| {
+                let runtime = self.runtime.get(&unit.key())?;
+                let deadline =
+                    [runtime.contested_until, runtime.next_interval].into_iter().flatten().min()?;
+                self.is_reachable(unit, &users).then_some(deadline)
+            })
             .min()
+    }
+
+    /// [`AppliedUnit::reachable`] for the sessions as they are now, read at
+    /// most once into `users` and not at all for a unit without a user.
+    fn is_reachable(&self, unit: &AppliedUnit, users: &OnceCell<Vec<String>>) -> bool {
+        unit.user.is_none()
+            || unit.reachable(users.get_or_init(|| self.os.sessions.interactive_user_sids()))
     }
 
     /// How long until [`Enforcer::next_deadline`], zero when it has passed.
@@ -537,9 +559,11 @@ impl Enforcer {
             .collect()
     }
 
-    /// Units whose contested back-off or interval has elapsed.
+    /// Units whose contested back-off or interval has elapsed, except those
+    /// of a user who is signed out (see [`Enforcer::next_deadline`]).
     fn due_units(&self) -> Vec<UnitKey> {
         let now = self.os.clock.monotonic();
+        let users = OnceCell::new();
         self.applied
             .iter()
             .filter(|unit| !unit.revert_pending)
@@ -549,6 +573,7 @@ impl Enforcer {
                         || runtime.next_interval.is_some_and(|at| now >= at)
                 })
             })
+            .filter(|unit| self.is_reachable(unit, &users))
             .map(AppliedUnit::key)
             .collect()
     }
@@ -576,8 +601,7 @@ impl Enforcer {
                 }
                 continue;
             }
-            let reachable = unit.user.as_ref().is_none_or(|sid| users.contains(sid));
-            if !reachable {
+            if !unit.reachable(&users) {
                 if !unit.revert_pending {
                     self.applied[position].revert_pending = true;
                     self.applied_dirty = true;
@@ -781,6 +805,13 @@ impl Enforcer {
         let Some(position) = self.applied.iter().position(|unit| unit.is(key)) else {
             return false;
         };
+        // Whatever triggered this, a signed-out user's unit is left alone:
+        // there is no session to run a command in and no hive loaded to
+        // read, so the attempt would only record a failure. The user's next
+        // sign-in evaluates it again.
+        if !self.is_reachable(&self.applied[position], &OnceCell::new()) {
+            return false;
+        }
         let action = self.applied[position].action.clone();
         let target = key.2.clone();
         let now = self.os.clock.monotonic();
@@ -2776,6 +2807,160 @@ dc = 5
         assert_eq!(fake.launcher.launched().len(), 2);
         assert_eq!(enforcer.next_deadline(), Some(Duration::from_secs(1200)));
         assert_eq!(enforcer.status()[0].state, ActionState::Compliant);
+    }
+
+    /// A command run as the signed-in user, so each signed-in user has a unit.
+    fn user_command_entry(triggers: Vec<Trigger>) -> Entry {
+        let mut entry = command_entry(triggers);
+        if let Action::Command(action) = &mut entry.actions[0] {
+            action.run_as = RunAs::User;
+        }
+        entry
+    }
+
+    /// Alice and Bob are signed in and each has a unit of an interval
+    /// command that runs as the user; their first runs are launched and
+    /// recorded.
+    fn two_users_with_an_interval_command() -> (FakeOs, Enforcer) {
+        let fake = FakeOs::default();
+        fake.sessions.set(&[ALICE, BOB]);
+        let mut enforcer = Enforcer::new(
+            fake.os(),
+            Box::new(MemoryStateStore::default()),
+            EnforcerConfig::default(),
+        );
+        enforcer.configure(
+            vec![user_command_entry(vec![Trigger::Interval(600)])],
+            ["custom.command".to_owned()],
+        );
+        enforcer.reconcile();
+        assert_eq!(launched_users(&fake), [ALICE, BOB], "(first runs): expected one per user");
+        (fake, enforcer)
+    }
+
+    /// The users the launched commands ran as, in order.
+    fn launched_users(fake: &FakeOs) -> Vec<String> {
+        fake.launcher.launched().into_iter().filter_map(|launched| launched.user).collect()
+    }
+
+    fn failed_lines(enforcer: &Enforcer) -> Vec<String> {
+        enforcer
+            .history(100)
+            .into_iter()
+            .filter(|event| event.kind == HistoryKind::Failed)
+            .map(|event| event.detail)
+            .collect()
+    }
+
+    #[test]
+    fn a_due_interval_skips_the_unit_of_a_user_who_signed_out() {
+        let (fake, mut enforcer) = two_users_with_an_interval_command();
+        fake.sessions.set(&[ALICE]);
+        fake.clock.advance(Duration::from_secs(600));
+        enforcer.trigger(&TriggerEvent::Timer);
+
+        assert_eq!(
+            launched_users(&fake),
+            [ALICE, BOB, ALICE],
+            "(interval after Bob signed out): expected only Alice's unit to run"
+        );
+        assert_eq!(
+            failed_lines(&enforcer),
+            Vec::<String>::new(),
+            "(interval after Bob signed out): expected no failure line"
+        );
+    }
+
+    #[test]
+    fn a_unit_of_a_user_who_signed_out_does_not_wake_the_service() {
+        let (fake, enforcer) = two_users_with_an_interval_command();
+        fake.sessions.set(&[ALICE]);
+        assert_eq!(
+            enforcer.next_deadline(),
+            Some(Duration::from_secs(600)),
+            "(Alice signed in): expected her interval"
+        );
+        fake.sessions.set(&[]);
+        assert_eq!(
+            enforcer.next_deadline(),
+            None,
+            "(nobody signed in): expected no deadline for units that can't run"
+        );
+    }
+
+    #[test]
+    fn apply_again_skips_the_unit_of_a_user_who_signed_out() {
+        let (fake, mut enforcer) = two_users_with_an_interval_command();
+        fake.sessions.set(&[ALICE]);
+        enforcer.trigger(&TriggerEvent::Reapply { id: "custom.command".into() });
+
+        assert_eq!(
+            launched_users(&fake),
+            [ALICE, BOB, ALICE],
+            "(apply again after Bob signed out): expected only Alice's unit to run"
+        );
+        assert_eq!(
+            failed_lines(&enforcer),
+            Vec::<String>::new(),
+            "(apply again after Bob signed out): expected no failure line"
+        );
+    }
+
+    #[test]
+    fn a_user_who_signs_back_in_has_the_unit_run_again() {
+        let (fake, mut enforcer) = two_users_with_an_interval_command();
+        fake.sessions.set(&[ALICE]);
+        fake.clock.advance(Duration::from_secs(600));
+        enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(launched_users(&fake), [ALICE, BOB, ALICE], "(while Bob is signed out)");
+
+        fake.sessions.set(&[ALICE, BOB]);
+        assert_eq!(
+            enforcer.time_until_deadline(),
+            Some(Duration::ZERO),
+            "(Bob signed back in): expected his missed interval due at once"
+        );
+        enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            launched_users(&fake),
+            [ALICE, BOB, ALICE, BOB],
+            "(Bob signed back in): expected his unit to run"
+        );
+        assert_eq!(failed_lines(&enforcer), Vec::<String>::new(), "(after sign-in): failures");
+    }
+
+    #[test]
+    fn a_registry_unit_of_a_user_who_signed_out_is_not_restored_until_sign_in() {
+        let fake = FakeOs::default();
+        fake.sessions.set(&[ALICE]);
+        let mut enforcer = Enforcer::new(
+            fake.os(),
+            Box::new(MemoryStateStore::default()),
+            EnforcerConfig::default(),
+        );
+        enforcer.configure(
+            vec![registry_entry("test.user", Scope::User, "Value", 0)],
+            ["test.user".to_owned()],
+        );
+        enforcer.reconcile();
+        let alice = Hive::User(ALICE.into());
+        fake.registry.set_external(&alice, KEY, "Value", Some(RegValue::from_dword(9)));
+
+        fake.sessions.set(&[]);
+        enforcer.trigger(&TriggerEvent::Reapply { id: "test.user".into() });
+        assert_eq!(
+            fake.registry.value(&alice, KEY, "Value"),
+            Some(RegValue::from_dword(9)),
+            "(apply again, Alice signed out): expected her hive left as it is"
+        );
+
+        fake.sessions.set(&[ALICE]);
+        enforcer.trigger(&TriggerEvent::Reapply { id: "test.user".into() });
+        assert_eq!(
+            fake.registry.value(&alice, KEY, "Value"),
+            Some(RegValue::from_dword(0)),
+            "(apply again, Alice signed in): expected the value restored"
+        );
     }
 
     #[test]

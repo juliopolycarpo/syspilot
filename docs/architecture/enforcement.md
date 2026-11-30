@@ -46,6 +46,13 @@ Per-user units of a user who is not signed in cannot be restored now, because
 their registry hive is not loaded. They are marked pending and restored when
 that user next signs in.
 
+A unit that stays wanted while its user is signed out is left alone for the
+same reason: a per-user command has no session to run in, and a registry
+value has no loaded hive. No trigger evaluates it (an interval, "Apply
+again", a change), nothing is recorded in the history, and it has no
+deadline, so it doesn't wake the service. The deadline it kept is in the
+past when the user signs in again, and the unit runs at once.
+
 The units of a power plan that was deleted are dropped without a revert: there
 is nothing left to restore. A plan created later gets its units the next time
 the engine reconciles (at service start, at sign-in, or when the profile
