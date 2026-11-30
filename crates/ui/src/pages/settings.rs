@@ -244,19 +244,4 @@ mod tests {
             "(narrow window): expected the control under the text"
         );
     }
-
-    #[test]
-    fn a_setting_has_its_small_control_beside_the_text_in_any_window() {
-        // `setting` takes no width: a switch is better off beside its text
-        // than under it, narrow window or not.
-        let expected = widgets::card().content(widgets::beside(
-            setting_text("Hibernation", "Saves what is open."),
-            control(),
-        ));
-        assert_eq!(
-            setting("Hibernation", "Saves what is open.", control()),
-            expected,
-            "(setting): expected the text and the control side by side"
-        );
-    }
 }

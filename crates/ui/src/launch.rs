@@ -59,7 +59,7 @@ pub fn window_icon() -> Option<&'static str> {
 }
 
 /// Quotes one argument the way `CommandLineToArgvW` splits it again.
-pub fn quote_argument(argument: &str) -> String {
+fn quote_argument(argument: &str) -> String {
     if !argument.is_empty() && !argument.contains([' ', '\t', '"']) {
         return argument.to_owned();
     }
@@ -84,13 +84,13 @@ pub fn quote_argument(argument: &str) -> String {
 }
 
 /// Joins arguments into one command-line tail.
-pub fn join_arguments(arguments: &[String]) -> String {
+fn join_arguments(arguments: &[String]) -> String {
     arguments.iter().map(|argument| quote_argument(argument)).collect::<Vec<_>>().join(" ")
 }
 
 /// Whether `link` is a web address the app is willing to open. Links come
 /// from the catalog and the service; anything but HTTPS is not followed.
-pub fn is_web_link(link: &str) -> bool {
+fn is_web_link(link: &str) -> bool {
     link.strip_prefix("https://")
         .is_some_and(|rest| !rest.is_empty() && !rest.contains(char::is_whitespace))
 }
@@ -617,28 +617,24 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::scratch::ScratchDirectory;
-    use syspilot_proto::win::{SecurityDescriptor, text_at};
+    use syspilot_proto::win::text_at;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
-    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
     use windows_sys::core::PWSTR;
 
     #[test]
     fn the_icon_is_found_only_when_it_is_beside_the_executable() {
-        let directory =
-            std::env::temp_dir().join(format!("SysPilot-Test-icon-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let executable = directory.join("syspilot.exe");
+        let scratch = ScratchDirectory::new("icon");
+        let executable = scratch.path().join("syspilot.exe");
         assert_eq!(icon_beside(&executable), None);
 
-        let icon = directory.join(ICON_FILE);
+        let icon = scratch.path().join(ICON_FILE);
         std::fs::write(&icon, b"icon").unwrap();
         assert_eq!(icon_beside(&executable).as_deref(), icon.to_str());
-        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
@@ -690,7 +686,10 @@ mod tests {
 
         let refused = open_web_link("calc.exe").unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
-        assert!(refused.to_string().contains("received: \"calc.exe\""), "{refused}");
+        assert_eq!(
+            refused.to_string(),
+            "(link): expected an https:// address | received: \"calc.exe\""
+        );
     }
 
     fn status(version: &str, state: UpdateState) -> ServiceStatus {
@@ -814,12 +813,7 @@ mod tests {
     /// Windows Server, as on CI, Administrators does.
     fn make_user_owned_directory(path: &Path) {
         let own_sid = syspilot_engine::win::process_user_sid().unwrap();
-        let descriptor = SecurityDescriptor::from_sddl(&format!("O:{own_sid}")).unwrap();
-        let path_w = wide(&path.to_string_lossy());
-        // SAFETY: `path_w` is NUL-terminated; the attributes borrow
-        // `descriptor`, which outlives the call.
-        let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
-        assert_ne!(created, 0, "(user-owned directory): {}", io::Error::last_os_error());
+        make_directory_with(path, &format!("O:{own_sid}"));
     }
 
     /// Makes `path` with the owner and access list `sddl` names.
@@ -1292,11 +1286,14 @@ mod tests {
             "(junction inside the older folder): expected its target untouched"
         );
         drop(placed);
-        let owned = open_privileged_directory(&older, "companion folder", 0);
-        assert!(
-            owned.is_ok(),
-            "(replaced companion folder): expected a privileged owner | received: {owned:?}"
-        );
+        // The handle is the answer: a folder with another owner comes back
+        // as the refusal instead.
+        let _owned =
+            open_privileged_directory(&older, "companion folder", 0).unwrap_or_else(|refused| {
+                panic!(
+                    "(replaced companion folder): expected a privileged owner | received: {refused}"
+                )
+            });
     }
 
     /// What can't be removed keeps the old folder, and the launch is refused
@@ -1336,8 +1333,10 @@ mod tests {
     fn a_directory_owned_by_system_is_accepted() {
         // %ProgramData% itself belongs to SYSTEM on every Windows install.
         let program_data = program_data_directory().unwrap();
-        let accepted = open_privileged_directory(&program_data, "data directory", 0);
-        assert!(accepted.is_ok(), "(%ProgramData%): expected accepted | received: {accepted:?}");
+        let _accepted = open_privileged_directory(&program_data, "data directory", 0)
+            .unwrap_or_else(|refused| {
+                panic!("(%ProgramData%): expected accepted | received: {refused}")
+            });
     }
 
     #[test]
@@ -1358,7 +1357,10 @@ mod tests {
         std::fs::remove_file(&scratch.source).unwrap();
         let refused = scratch.place(&scratch.root).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::NotFound);
-        assert!(refused.to_string().contains(COMPANION_EXECUTABLE), "{refused}");
+        assert_eq!(
+            refused.to_string(),
+            format!("(companion): expected {} | received: no such file", scratch.source.display())
+        );
     }
 
     #[test]

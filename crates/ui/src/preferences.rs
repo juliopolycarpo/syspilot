@@ -171,7 +171,12 @@ mod tests {
         save(&file, &chosen).unwrap();
         assert_eq!(load(&file), chosen);
         let text = fs::read_to_string(&file).unwrap();
-        assert!(text.contains("level = \"advanced\""), "{text}");
+        assert_eq!(
+            text,
+            "level = \"advanced\"\nadvanced-acknowledged = true\ntheme = \"dark\"\n\
+             hidden-sensors = [\"board.temp.auxtin1\"]\n",
+            "(saved file): expected every key, in kebab-case"
+        );
     }
 
     #[test]
@@ -186,10 +191,12 @@ mod tests {
         fs::create_dir(sibling_of(&file, std::process::id())).unwrap();
 
         let after = Preferences { theme: Theme::Dark, ..Preferences::default() };
-        let outcome = save(&file, &after);
-        assert!(
-            outcome.is_err(),
-            "(save with the sibling file blocked): expected an error | received: {outcome:?}"
+        // Windows refuses to open a directory for writing: access denied.
+        let outcome = save(&file, &after).map_err(|error| error.kind());
+        assert_eq!(
+            outcome,
+            Err(io::ErrorKind::PermissionDenied),
+            "(save with the sibling file blocked): expected access denied"
         );
         assert_eq!(
             load(&file),

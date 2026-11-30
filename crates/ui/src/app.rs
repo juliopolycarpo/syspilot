@@ -1961,14 +1961,14 @@ mod tests {
     fn work_that_windows_will_not_start_ends_the_way_a_failure_of_it_would() {
         let load = rejection(Work::Load);
         assert!(
-            matches!(&load, Message::Loaded(Err(Failure::Other(text))) if !text.is_empty()),
-            "(rejected load): expected a failed load that says why | received: {}",
+            matches!(&load, Message::Loaded(Err(Failure::Other(text))) if text == TOO_BUSY),
+            "(rejected load): expected a failed load that says {TOO_BUSY:?} | received: {}",
             describe(&load)
         );
         let listen = rejection(Work::Listen);
         assert!(
-            matches!(&listen, Message::Signal(Err(Failure::Other(text))) if !text.is_empty()),
-            "(rejected listen): expected a failed listener that says why | received: {}",
+            matches!(&listen, Message::Signal(Err(Failure::Other(text))) if text == TOO_BUSY),
+            "(rejected listen): expected a failed listener that says {TOO_BUSY:?} | received: {}",
             describe(&listen)
         );
         // Not `Retry`: a load refused for the same reason would ask for a
@@ -2039,8 +2039,8 @@ mod tests {
         let draft = BTreeMap::from([("core-clock".to_owned(), 1200)]);
         let received = rejection(Work::DeviceRequest("tuning:gpu.0".to_owned(), draft.clone()));
         assert!(
-            matches!(&received, Message::TuningSent(name, sent, Err(Failure::Other(_)))
-                if name == "tuning:gpu.0" && *sent == draft),
+            matches!(&received, Message::TuningSent(name, sent, Err(Failure::Other(text)))
+                if name == "tuning:gpu.0" && *sent == draft && text == TOO_BUSY_TO_SEND),
             "(rejected tuning request): expected the switch's name and draft back with a refusal | received: {}",
             describe(&received)
         );
@@ -2048,7 +2048,8 @@ mod tests {
         let plan = model::power::PlanDraft::Add("Quiet".to_owned());
         let received = rejection(Work::PlanRequest(plan.clone(), Accepted::default()));
         assert!(
-            matches!(&received, Message::PlanSent(sent, Err(Failure::Other(_)), _) if *sent == plan),
+            matches!(&received, Message::PlanSent(sent, Err(Failure::Other(text)), _)
+                if *sent == plan && text == TOO_BUSY_TO_SEND),
             "(rejected plan request): expected the typed name back with a refusal | received: {}",
             describe(&received)
         );
@@ -2056,14 +2057,16 @@ mod tests {
         let entered = CustomForm { title: "Keep Num Lock on".to_owned(), ..CustomForm::default() };
         let received = rejection(Work::CustomRequest(entered.clone(), Accepted::default()));
         assert!(
-            matches!(&received, Message::CustomSent(sent, Err(Failure::Other(_)), _) if *sent == entered),
+            matches!(&received, Message::CustomSent(sent, Err(Failure::Other(text)), _)
+                if *sent == entered && text == TOO_BUSY_TO_SEND),
             "(rejected custom action): expected the entered form back with a refusal | received: {}",
             describe(&received)
         );
 
         let received = rejection(Work::Update(None, Accepted::default()));
         assert!(
-            matches!(&received, Message::UpdateStarted(None, Err(Failure::Other(_)), _)),
+            matches!(&received, Message::UpdateStarted(None, Err(Failure::Other(text)), _)
+                if text == TOO_BUSY_TO_SEND),
             "(rejected update): expected a refused update | received: {}",
             describe(&received)
         );
@@ -2136,7 +2139,11 @@ mod tests {
 
         let turned_down = Accepted::default();
         let sent = send_and_mark(&RefusingBackend, &Request::ClearHistory, &turned_down);
-        assert!(sent.is_err(), "(service refuses): expected Err | received: {sent:?}");
+        assert_eq!(
+            sent,
+            Err(Failure::Other("The service refused that.".to_owned())),
+            "(service refuses): expected the service's refusal"
+        );
         let received = turned_down.confirm(sent.clone());
         assert_eq!(
             received, sent,
@@ -2148,8 +2155,9 @@ mod tests {
     fn lists_and_timers_that_windows_will_not_start_are_given_up_not_waited_for() {
         let received = rejection(Work::RegionChoices);
         assert!(
-            matches!(&received, Message::RegionChoicesLoaded(Err(Failure::Other(text))) if !text.is_empty()),
-            "(rejected lists): expected a failed read of the lists that says why | received: {}",
+            matches!(&received, Message::RegionChoicesLoaded(Err(Failure::Other(text)))
+                if text == TOO_BUSY),
+            "(rejected lists): expected a failed read of the lists that says {TOO_BUSY:?} | received: {}",
             describe(&received)
         );
         // Not `LoggingIntervalTimer`: it would start the wait again, be
