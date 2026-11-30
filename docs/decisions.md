@@ -819,10 +819,19 @@ the calling thread is in another group. The kernel's answer to a buffer that
 is too small was measured here: a length that is not a whole number of
 entries gets `STATUS_INFO_LENGTH_MISMATCH` with the group's full size, but a
 length of whole entries holding fewer than the group is filled and answered as
-a success (both calls). `KernelTimes` sizes its buffer in whole entries, so
-its retry on a mismatch never runs and a processor added after the buffer was
-sized is left out of the read until the provider is rebuilt; the sizing step
-itself is tested on its own.
+a success (both calls). A retry on a mismatch would therefore never run for a
+buffer of whole entries, and a processor added after the buffer was sized would
+be left out. So `KernelTimes` reads `GetActiveProcessorCount(group)` before each
+call and grows the buffer to it when it is larger (never shrinking it, and
+allocating only when the count has grown); there is no retry, and a mismatch,
+which the kernel is not seen to answer for this buffer, grows it and loses that
+one read. The total follows the new count (one sample returns no value while
+the previous read has another count); the list of thread sensors is made at
+start and does not gain an entry, and on a machine with several groups a
+processor added to an earlier group shifts the thread numbering of the later
+ones. The sizing is a pure function, tested with the kernel: a buffer one entry
+short of the group is made room for and the last processor is read, and three
+reads at an unchanged count keep the same allocation.
 
 ## 34. A stored file that can't be read loads as text that doesn't parse
 
