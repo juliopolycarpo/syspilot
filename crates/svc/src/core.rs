@@ -543,7 +543,10 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         // The next start parses the saved profile and refuses all of it on
         // one bad value, so nothing it would refuse is saved.
         if let Err(problem) = profile.validate() {
-            return error(ErrorCode::Invalid, format!("The profile wasn't saved: {problem}"));
+            let message = format!(
+                "SysPilot didn't save the change, because a setting it would keep isn't one it can load again: {problem}"
+            );
+            return error(ErrorCode::Failed, message);
         }
         if let Err(problem) = self.store.save(PROFILE_NAME, &profile.to_toml()) {
             return error(ErrorCode::Failed, format!("The profile could not be saved: {problem}"));
@@ -1353,8 +1356,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         profile.region.user_mut("S-1-5-21-1-2-3-1001").format = Some("es-ES_tradnl".into());
         let response = fixture.core.commit(profile, &mut Effects::default());
         assert!(
-            matches!(&response, Response::Error(error) if error.code == ErrorCode::Invalid),
-            "(format es-ES_tradnl): expected an Invalid error | received: {response:?}"
+            matches!(&response, Response::Error(error) if error.code == ErrorCode::Failed),
+            "(format es-ES_tradnl): expected a Failed error | received: {response:?}"
         );
         assert_eq!(
             fixture.store.load(PROFILE_NAME),
