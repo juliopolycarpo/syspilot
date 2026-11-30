@@ -22,6 +22,8 @@ mod region_job;
 mod runtime;
 mod service;
 mod storage;
+#[cfg(test)]
+mod testing;
 mod tuning;
 mod updates;
 mod watch;

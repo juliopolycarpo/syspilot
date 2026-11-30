@@ -327,6 +327,7 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use std::fs;
     use std::process::{Child, Command, Stdio};
 
@@ -515,23 +516,6 @@ mod tests {
         }
     }
 
-    /// A folder of a test's own, removed on drop.
-    struct TempFolder(PathBuf);
-
-    impl Drop for TempFolder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// A copy of `ping.exe` named `name` in a folder of its own under the
-    /// system temp directory, running for a long time until it is ended.
-    /// The child is killed before its folder, a field, is removed.
-    struct RealProgram {
-        folder: TempFolder,
-        child: Child,
-    }
-
     #[test]
     fn a_walk_ends_at_no_more_files_and_fails_at_anything_else() {
         assert_eq!(walk_ended(ERROR_NO_MORE_FILES), Ok(()));
@@ -543,27 +527,29 @@ mod tests {
         );
     }
 
+    /// A copy of `ping.exe` named `name` in a folder of its own under the
+    /// system temp directory, running for a long time until it is ended.
+    /// The child is killed before its folder, a field, is removed.
+    struct RealProgram {
+        folder: TempDir,
+        child: Child,
+    }
+
     impl RealProgram {
         /// The folder as the system reports it for the running process: the
         /// temp directory may be written with 8.3 names that it spells out.
         fn folder_as_reported(&self) -> PathBuf {
             let image = SystemProcesses.image_path(self.child.id());
             let parent = image.as_deref().and_then(Path::parent).map(Path::to_owned);
-            parent.unwrap_or_else(|| self.folder.0.clone())
+            parent.unwrap_or_else(|| self.folder.path().to_owned())
         }
-    }
 
-    impl RealProgram {
         fn start(tag: &str, name: &str) -> Self {
             use std::os::windows::process::CommandExt;
-            let folder = std::env::temp_dir()
-                .join(format!("SysPilot-Test-processes-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&folder);
-            fs::create_dir_all(&folder).unwrap();
             // Owned from here, so a copy or start that fails still removes it.
-            let folder = TempFolder(folder);
+            let folder = TempDir::created("processes", tag);
             let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap();
-            let copy = folder.0.join(name);
+            let copy = folder.path().join(name);
             fs::copy(system.join(r"System32\PING.EXE"), &copy).unwrap();
             let child = Command::new(&copy)
                 .args(["-n", "120", "127.0.0.1"])

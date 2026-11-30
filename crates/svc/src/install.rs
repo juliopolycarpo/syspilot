@@ -517,6 +517,7 @@ pub fn uninstall(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::make_junction;
 
     fn roots() -> Vec<PathBuf> {
         vec![PathBuf::from(r"C:\Program Files")]
@@ -659,17 +660,6 @@ mod tests {
 
         assert_eq!(remove_user_preferences(&instance, &profiles.0), 0);
         assert!(target.join(APP_PREFERENCES_FILE).is_file(), "the link's target is untouched");
-    }
-
-    /// Makes `link` a junction to `target`.
-    fn make_junction(link: &Path, target: &Path) {
-        let linked = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .unwrap();
-        assert!(linked.status.success(), "(fixture): expected a junction | received: {linked:?}");
     }
 
     #[test]

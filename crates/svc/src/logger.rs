@@ -229,24 +229,26 @@ fn prune(directory: &Path, keep: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use syspilot_proto::sensor::{DeviceClass, DeviceInfo, SensorInfo, SensorKind};
 
     /// 2026-11-23T14:39:05Z.
     const T0: u64 = 1_795_444_745;
 
-    struct TempDir(PathBuf);
+    /// A log directory of a test, with the reads the tests make of it.
+    struct LogDir(TempDir);
 
-    impl TempDir {
+    impl LogDir {
         fn new(tag: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("SysPilot-Test-logger-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
+            Self(TempDir::created("logger", tag))
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn files(&self) -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(&self.0)
+            let mut names: Vec<String> = fs::read_dir(self.path())
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
                 .collect();
@@ -255,13 +257,7 @@ mod tests {
         }
 
         fn read(&self, name: &str) -> String {
-            fs::read_to_string(self.0.join(name)).unwrap()
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            fs::read_to_string(self.path().join(name)).unwrap()
         }
     }
 
@@ -340,8 +336,8 @@ mod tests {
     /// and what was buffered unwritten, until it had caught up.
     #[test]
     fn rows_go_on_and_reach_the_file_after_the_clock_is_set_back() {
-        let dir = TempDir::new("clock-back");
-        let mut logger = SensorLogger::new(dir.0.clone(), enabled(5));
+        let dir = LogDir::new("clock-back");
+        let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(5));
         let list = sensors(1, &["cpu.temp"]);
         logger.record(T0, &list, &[Some(40.0)]).unwrap();
         logger.record(T0 - 3600, &list, &[Some(41.0)]).unwrap();
@@ -359,8 +355,8 @@ mod tests {
 
     #[test]
     fn disabled_logger_writes_nothing() {
-        let dir = TempDir::new("disabled");
-        let mut logger = SensorLogger::new(dir.0.clone(), LoggingConfig::default());
+        let dir = LogDir::new("disabled");
+        let mut logger = SensorLogger::new(dir.path().to_owned(), LoggingConfig::default());
         logger.record(T0, &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
         assert!(dir.files().is_empty());
         assert!(!logger.is_enabled());
@@ -368,8 +364,8 @@ mod tests {
 
     #[test]
     fn rows_follow_the_interval_and_missing_readings_stay_empty() {
-        let dir = TempDir::new("rows");
-        let mut logger = SensorLogger::new(dir.0.clone(), enabled(5));
+        let dir = LogDir::new("rows");
+        let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(5));
         let list = sensors(1, &["cpu.temp", "gpu.temp"]);
         for second in 0..11 {
             let values = [Some(40.0 + second as f64), (second != 5).then_some(60.5)];
@@ -390,8 +386,8 @@ mod tests {
     /// fraction in the same row, and a value that is not finite is empty.
     #[test]
     fn a_row_trims_each_value_alone_and_leaves_non_finite_ones_empty() {
-        let dir = TempDir::new("trimming");
-        let mut logger = SensorLogger::new(dir.0.clone(), enabled(1));
+        let dir = LogDir::new("trimming");
+        let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(1));
         let list = sensors(1, &["a", "b", "c", "d", "e", "f", "g"]);
         let values = [
             Some(41.5),
@@ -413,9 +409,9 @@ mod tests {
 
     #[test]
     fn only_selected_sensors_are_logged() {
-        let dir = TempDir::new("selection");
+        let dir = LogDir::new("selection");
         let config = LoggingConfig { sensors: vec!["b".into()], ..enabled(1) };
-        let mut logger = SensorLogger::new(dir.0.clone(), config);
+        let mut logger = SensorLogger::new(dir.path().to_owned(), config);
         logger
             .record(T0, &sensors(1, &["a", "b", "c"]), &[Some(1.0), Some(2.0), Some(3.0)])
             .unwrap();
@@ -425,8 +421,8 @@ mod tests {
 
     #[test]
     fn a_new_sensor_set_starts_a_new_file() {
-        let dir = TempDir::new("generation");
-        let mut logger = SensorLogger::new(dir.0.clone(), enabled(1));
+        let dir = LogDir::new("generation");
+        let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(1));
         logger.record(T0, &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
         logger.record(T0 + 1, &sensors(2, &["a", "b"]), &[Some(1.0), Some(2.0)]).unwrap();
         logger.close();
@@ -437,10 +433,10 @@ mod tests {
 
     #[test]
     fn files_rotate_by_size_and_old_ones_are_pruned() {
-        let dir = TempDir::new("rotation");
+        let dir = LogDir::new("rotation");
         // The smallest allowed size, and room for two files.
         let config = LoggingConfig { max_file_kib: 64, keep_files: 2, ..enabled(1) };
-        let mut logger = SensorLogger::new(dir.0.clone(), config);
+        let mut logger = SensorLogger::new(dir.path().to_owned(), config);
         let keys: Vec<String> = (0..200).map(|index| format!("sensor{index}.temp")).collect();
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         let list = sensors(1, &keys);
@@ -453,15 +449,15 @@ mod tests {
         let files = dir.files();
         assert_eq!(files.len(), 2, "expected the newest two files | received: {files:?}");
         for name in &files {
-            let size = fs::metadata(dir.0.join(name)).unwrap().len();
+            let size = fs::metadata(dir.path().join(name)).unwrap().len();
             assert!(size < 70 * 1024, "{name} grew to {size} bytes");
         }
     }
 
     #[test]
     fn reconfiguring_closes_the_file_and_applies_the_new_settings() {
-        let dir = TempDir::new("reconfigure");
-        let mut logger = SensorLogger::new(dir.0.clone(), enabled(1));
+        let dir = LogDir::new("reconfigure");
+        let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(1));
         logger.record(T0, &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
         logger.configure(LoggingConfig::default());
         assert!(!logger.is_enabled());
