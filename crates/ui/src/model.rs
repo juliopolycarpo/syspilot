@@ -1039,16 +1039,33 @@ pub fn is_raw_board_input(key: &str) -> bool {
 /// The sensors of one device the user has not hidden, split into the ones
 /// always shown and the detail that is folded away: per-unit readings and
 /// raw board inputs.
-pub fn device_sensors<'a>(
+#[derive(Debug, Default, PartialEq)]
+pub struct DeviceSensors<'a> {
+    /// Always shown.
+    pub main: Vec<&'a SensorInfo>,
+    /// Folded away: per-unit readings and raw board inputs.
+    pub per_unit: Vec<&'a SensorInfo>,
+}
+
+/// The sensors of every device the user has not hidden, one entry per device
+/// in [`SensorList::devices`] order, each in the service's order. One pass
+/// over the sensors, which the page makes on every sample. A sensor of a
+/// device the list does not have is left out.
+pub fn sensors_by_device<'a>(
     sensors: &'a SensorList,
-    device: usize,
     hidden: &BTreeSet<String>,
-) -> (Vec<&'a SensorInfo>, Vec<&'a SensorInfo>) {
-    sensors
-        .sensors
-        .iter()
-        .filter(|sensor| sensor.device as usize == device && !hidden.contains(&sensor.key))
-        .partition(|sensor| !is_per_unit_sensor(&sensor.key) && !is_raw_board_input(&sensor.key))
+) -> Vec<DeviceSensors<'a>> {
+    let mut groups: Vec<DeviceSensors<'a>> =
+        sensors.devices.iter().map(|_| DeviceSensors::default()).collect();
+    for sensor in sensors.sensors.iter().filter(|sensor| !hidden.contains(&sensor.key)) {
+        let Some(group) = groups.get_mut(sensor.device as usize) else { continue };
+        if is_per_unit_sensor(&sensor.key) || is_raw_board_input(&sensor.key) {
+            group.per_unit.push(sensor);
+        } else {
+            group.main.push(sensor);
+        }
+    }
+    groups
 }
 
 /// The sensors of this PC the user hid, in the service's order. A hidden
@@ -2407,19 +2424,27 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         };
         let sensors = SensorList {
             generation: 1,
-            devices: Vec::new(),
+            devices: vec![
+                DeviceInfo { name: "CPU".into(), class: DeviceClass::Cpu },
+                DeviceInfo { name: "GPU".into(), class: DeviceClass::Gpu },
+                DeviceInfo { name: "Idle".into(), class: DeviceClass::Board },
+            ],
             sensors: vec![
                 sensor(0, 0, "cpu.load"),
                 sensor(1, 0, "cpu.thread0.load"),
                 sensor(2, 1, "gpu0.load"),
                 sensor(3, 0, "cpu.thread1.load"),
+                sensor(4, 7, "orphan.load"),
             ],
         };
-        let nothing_hidden = BTreeSet::new();
-        let (main, per_unit) = device_sensors(&sensors, 0, &nothing_hidden);
-        assert_eq!(main.iter().map(|s| s.id).collect::<Vec<_>>(), [0]);
-        assert_eq!(per_unit.iter().map(|s| s.id).collect::<Vec<_>>(), [1, 3]);
-        assert_eq!(device_sensors(&sensors, 1, &nothing_hidden).0.len(), 1);
+        let ids = |sensors: &[&SensorInfo]| sensors.iter().map(|s| s.id).collect::<Vec<_>>();
+        let groups = sensors_by_device(&sensors, &BTreeSet::new());
+        let received: Vec<_> = groups.iter().map(|g| (ids(&g.main), ids(&g.per_unit))).collect();
+        assert_eq!(
+            received,
+            [(vec![0], vec![1, 3]), (vec![2], vec![]), (vec![], vec![])],
+            "(sensors by device): expected one group per device, a sensor of an unknown device left out"
+        );
     }
 
     #[test]
@@ -2698,10 +2723,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         };
         let sensors = SensorList {
             generation: 1,
-            devices: Vec::new(),
+            devices: vec![DeviceInfo { name: "Board".into(), class: DeviceClass::Board }],
             sensors: vec![sensor(0, "board.temp.systin"), sensor(1, "board.temp.auxtin1")],
         };
-        let (main, detail) = device_sensors(&sensors, 0, &BTreeSet::new());
+        let groups = sensors_by_device(&sensors, &BTreeSet::new());
+        let (main, detail) = (&groups[0].main, &groups[0].per_unit);
         assert_eq!((main[0].id, detail[0].id), (0, 1));
     }
 
@@ -2717,7 +2743,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         };
         let sensors = SensorList {
             generation: 1,
-            devices: Vec::new(),
+            devices: vec![DeviceInfo { name: "Board".into(), class: DeviceClass::Board }],
             sensors: vec![
                 sensor(0, "board.temp.systin"),
                 sensor(1, "board.temp.auxtin1"),
@@ -2726,8 +2752,9 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         };
         // One key this PC reports, one it does not (another board's).
         let hidden = BTreeSet::from(["board.temp.auxtin1".to_owned(), "other.temp".to_owned()]);
-        let (main, detail) = device_sensors(&sensors, 0, &hidden);
-        let shown: Vec<u32> = main.iter().chain(&detail).map(|sensor| sensor.id).collect();
+        let groups = sensors_by_device(&sensors, &hidden);
+        let (main, detail) = (&groups[0].main, &groups[0].per_unit);
+        let shown: Vec<u32> = main.iter().chain(detail).map(|sensor| sensor.id).collect();
         assert_eq!(shown, [0, 2], "(device sensors): expected the hidden one left out");
         let listed: Vec<u32> = hidden_sensors(&sensors, &hidden).iter().map(|s| s.id).collect();
         assert_eq!(listed, [1], "(hidden list): expected only keys this PC reports");

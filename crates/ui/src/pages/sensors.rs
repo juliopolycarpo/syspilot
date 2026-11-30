@@ -102,7 +102,7 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
             .sensors
             .devices
             .get(sensor.device as usize)
-            .map_or(String::new(), |device| device.name.clone());
+            .map_or("", |device| device.name.as_str());
         let name = format!("Show {}", sensor.label);
         let row = Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto])
@@ -219,8 +219,10 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
         ));
     }
     let hidden_keys = &app.preferences.hidden_sensors;
-    for (index, device) in sensors.devices.iter().enumerate() {
-        let (main, per_unit) = model::device_sensors(sensors, index, hidden_keys);
+    let groups = model::sensors_by_device(sensors, hidden_keys);
+    for (index, (device, model::DeviceSensors { main, per_unit })) in
+        sensors.devices.iter().zip(&groups).enumerate()
+    {
         if main.is_empty() && per_unit.is_empty() {
             continue;
         }
@@ -240,7 +242,7 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
         if !per_unit.is_empty() {
             group.push(KeyedView::new(
                 "per-unit",
-                per_unit_readings(app, device, &per_unit, trends, context),
+                per_unit_readings(app, device, per_unit, trends, context),
             ));
         }
         let group = StackPanel::new().spacing(GAP_TIGHT).keyed_children(group);
