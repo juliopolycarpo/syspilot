@@ -441,8 +441,9 @@ mod tests {
     fn a_failed_load_drops_the_catalog_that_was_kept() {
         let service = FakeService::of_version("1.0.0");
         let cache = CatalogCache::default();
-        load(&service, &cache).unwrap();
-        assert!(cache.get("1.0.0").is_some(), "(cache after a load): expected the catalog kept");
+        let loaded = load(&service, &cache).unwrap();
+        let kept = cache.get("1.0.0").map(|kept| Arc::ptr_eq(&kept, &loaded.catalog));
+        assert_eq!(kept, Some(true), "(cache after a load): expected the loaded catalog kept");
 
         service.refuse_states.store(true, Ordering::Relaxed);
         let failure = load(&service, &cache).unwrap_err();
@@ -491,9 +492,14 @@ mod tests {
         let cache = Arc::default();
         let mut listener = listener_after(vec![Event::StatesChanged], &cache);
         assert_eq!(listener.next_change(), Ok(Change::Data));
-        assert!(cache.get("1.0.0").is_some(), "(cache after a change): expected it kept");
+        let kept = cache.get("1.0.0").map(|catalog| *catalog == Catalog::default());
+        assert_eq!(kept, Some(true), "(cache after a change): expected the catalog kept");
         // The stream has nothing more: the service closed it.
-        assert!(listener.next_change().is_err(), "(closed stream): expected a failure");
+        assert_eq!(
+            listener.next_change(),
+            Err(Failure::Other("The service closed the connection.".to_owned())),
+            "(closed stream): expected the closed-connection failure"
+        );
         assert!(cache.get("1.0.0").is_none(), "(cache after the stream closed): expected empty");
 
         let cache = Arc::default();
@@ -555,10 +561,9 @@ mod tests {
             failure(ClientError::Frame(undecodable)),
             "The service answered with something the app does not understand."
         );
-        let untrusted = failure(ClientError::UntrustedServer);
-        assert!(
-            untrusted.starts_with("Something other than"),
-            "(untrusted server): expected \"Something other than …\" | received: {untrusted:?}"
+        assert_eq!(
+            failure(ClientError::UntrustedServer),
+            "Something other than the SysPilot service is answering where the service should, so SysPilot stopped talking to it."
         );
         // A real Windows error, which carries its own period and "(os error N)".
         let busy = std::io::Error::from_raw_os_error(231);

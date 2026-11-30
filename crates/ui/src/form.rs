@@ -411,27 +411,32 @@ mod tests {
             "Data needs a number from 0 to 4294967295, not 4294967296. A large number (QWORD) holds more."
         );
         form.data_type = 1;
-        assert!(form.build(|_| false).is_ok(), "a QWORD holds it");
+        let Action::Registry(registry) = form.build(|_| false).unwrap().action else {
+            panic!("(form): expected a registry action");
+        };
+        assert_eq!(registry.data, RegData::Qword(4_294_967_296), "a QWORD holds it");
     }
 
     #[test]
     fn name_without_letters_is_refused() {
+        const NEEDS_A_LETTER: &str = "Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.";
         let mut form = registry_form();
         form.title = " !!! ".into();
         let refusal = form.build(|_| false).unwrap_err();
-        assert!(refusal.starts_with("Name needs at least one letter from A to Z"), "{refusal}");
+        assert_eq!(refusal, NEEDS_A_LETTER);
         // Letters outside A to Z give no ID either, and the message says why.
         form.title = "ação".into();
-        let built = form.build(|_| false);
-        assert!(
-            built.is_ok(),
-            "(\"ação\", A to Z letters make the ID): expected built | received: {built:?}"
+        let built = form.build(|_| false).map(|custom| custom.id);
+        assert_eq!(
+            built,
+            Ok("custom.a-o".to_owned()),
+            "(\"ação\", A to Z letters make the ID): expected the ID built from them"
         );
         form.title = "日本語".into();
         let refusal = form.build(|_| false).unwrap_err();
-        assert!(
-            refusal.contains("builds the action's ID"),
-            "(\"日本語\", no A to Z letter): expected the ID sentence | received: {refusal:?}"
+        assert_eq!(
+            refusal, NEEDS_A_LETTER,
+            "(\"日本語\", no A to Z letter): expected the ID sentence"
         );
     }
 
@@ -440,8 +445,12 @@ mod tests {
         let mut form = registry_form();
         // The limit counts characters: 120 of "é" (240 bytes) still fit.
         form.title = format!("a{}", "é".repeat(CUSTOM_TITLE_MAX - 1));
-        let built = form.build(|_| false);
-        assert!(built.is_ok(), "(Name of 120 characters): expected built | received: {built:?}");
+        let built = form.build(|_| false).map(|custom| (custom.id, custom.title));
+        assert_eq!(
+            built,
+            Ok(("custom.a".to_owned(), form.title.clone())),
+            "(Name of 120 characters): expected built with its whole Name"
+        );
         form.title.push('é');
         let refusal = form.build(|_| false).unwrap_err();
         assert_eq!(
@@ -450,10 +459,11 @@ mod tests {
         );
         // Spaces around the Name are trimmed before counting.
         form.title = format!("  a{}  ", "é".repeat(CUSTOM_TITLE_MAX - 1));
-        let built = form.build(|_| false);
-        assert!(
-            built.is_ok(),
-            "(padded Name of 120 characters): expected built | received: {built:?}"
+        let built = form.build(|_| false).map(|custom| custom.title);
+        assert_eq!(
+            built,
+            Ok(form.title.trim().to_owned()),
+            "(padded Name of 120 characters): expected built with the padding trimmed"
         );
     }
 
@@ -490,10 +500,11 @@ mod tests {
             service: r"A\B".into(),
             ..CustomForm::default()
         };
-        let text = refused(slash);
-        assert!(
-            text.starts_with("Service name needs the service's key name"),
-            "(service with a backslash): expected the service name sentence | received: {text:?}"
+        const SERVICE_NAME: &str = "Service name needs the service's key name, such as Spooler, not its display name. It can't be longer than 256 characters or contain a slash or backslash.";
+        assert_eq!(
+            refused(slash),
+            SERVICE_NAME,
+            "(service with a backslash): expected the service name sentence"
         );
         // A name over the limit gets the same sentence, which names the limit.
         let long = CustomForm {
@@ -502,10 +513,10 @@ mod tests {
             service: "s".repeat(257),
             ..CustomForm::default()
         };
-        let text = refused(long);
-        assert!(
-            text.contains("longer than 256 characters"),
-            "(service of 257 characters): expected the length limit named | received: {text:?}"
+        assert_eq!(
+            refused(long),
+            SERVICE_NAME,
+            "(service of 257 characters): expected the sentence that names the length limit"
         );
 
         let bare = CustomForm {
@@ -514,10 +525,11 @@ mod tests {
             program: "ipconfig.exe".into(),
             ..CustomForm::default()
         };
-        let text = refused(bare);
-        assert!(
-            text.starts_with("Program needs a path that starts with a drive or a variable"),
-            "(bare program name): expected the rooted path sentence | received: {text:?}"
+        const PROGRAM_ROOT: &str = r"Program needs a path that starts with a drive or a variable, such as C:\Windows\System32\ipconfig.exe or %SystemRoot%\System32\ipconfig.exe, with no quotation marks inside it.";
+        assert_eq!(
+            refused(bare),
+            PROGRAM_ROOT,
+            "(bare program name): expected the rooted path sentence"
         );
         // A network path is a full path too, so the sentence must not say
         // "full path" and leave the user wondering what was wrong.
@@ -527,10 +539,10 @@ mod tests {
             program: r"\\server\share\tool.exe".into(),
             ..CustomForm::default()
         };
-        let text = refused(network);
-        assert!(
-            text.contains("starts with a drive or a variable") && !text.contains("full path"),
-            "(network program path): expected the drive or variable rule | received: {text:?}"
+        assert_eq!(
+            refused(network),
+            PROGRAM_ROOT,
+            "(network program path): expected the drive or variable rule, which doesn't say \"full path\""
         );
 
         let nul_argument = CustomForm {

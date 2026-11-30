@@ -686,7 +686,10 @@ mod tests {
 
         let refused = open_web_link("calc.exe").unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
-        assert!(refused.to_string().contains("received: \"calc.exe\""), "{refused}");
+        assert_eq!(
+            refused.to_string(),
+            "(link): expected an https:// address | received: \"calc.exe\""
+        );
     }
 
     fn status(version: &str, state: UpdateState) -> ServiceStatus {
@@ -1283,11 +1286,14 @@ mod tests {
             "(junction inside the older folder): expected its target untouched"
         );
         drop(placed);
-        let owned = open_privileged_directory(&older, "companion folder", 0);
-        assert!(
-            owned.is_ok(),
-            "(replaced companion folder): expected a privileged owner | received: {owned:?}"
-        );
+        // The handle is the answer: a folder with another owner comes back
+        // as the refusal instead.
+        let _owned =
+            open_privileged_directory(&older, "companion folder", 0).unwrap_or_else(|refused| {
+                panic!(
+                    "(replaced companion folder): expected a privileged owner | received: {refused}"
+                )
+            });
     }
 
     /// What can't be removed keeps the old folder, and the launch is refused
@@ -1327,8 +1333,10 @@ mod tests {
     fn a_directory_owned_by_system_is_accepted() {
         // %ProgramData% itself belongs to SYSTEM on every Windows install.
         let program_data = program_data_directory().unwrap();
-        let accepted = open_privileged_directory(&program_data, "data directory", 0);
-        assert!(accepted.is_ok(), "(%ProgramData%): expected accepted | received: {accepted:?}");
+        let _accepted = open_privileged_directory(&program_data, "data directory", 0)
+            .unwrap_or_else(|refused| {
+                panic!("(%ProgramData%): expected accepted | received: {refused}")
+            });
     }
 
     #[test]
@@ -1349,7 +1357,10 @@ mod tests {
         std::fs::remove_file(&scratch.source).unwrap();
         let refused = scratch.place(&scratch.root).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::NotFound);
-        assert!(refused.to_string().contains(COMPANION_EXECUTABLE), "{refused}");
+        assert_eq!(
+            refused.to_string(),
+            format!("(companion): expected {} | received: no such file", scratch.source.display())
+        );
     }
 
     #[test]

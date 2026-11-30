@@ -234,13 +234,20 @@ mod tests {
             parse(&arguments("--level expert")).unwrap_err(),
             "(--level): expected simple | advanced | received: expert"
         );
-        assert!(parse(&arguments("--page")).unwrap_err().contains("received: nothing"));
-        let unknown = parse(&arguments("--page nowhere")).unwrap_err();
-        assert!(
-            unknown.contains("look-and-feel") && unknown.ends_with("received: nowhere"),
-            "{unknown}"
+        assert_eq!(
+            parse(&arguments("--page")).unwrap_err(),
+            "(--page): expected a page name | received: nothing"
         );
-        assert!(parse(&arguments("--verbose")).unwrap_err().ends_with("received: --verbose"));
+        assert_eq!(
+            parse(&arguments("--page nowhere")).unwrap_err(),
+            "(--page): expected one of home, performance, power, time-and-language, privacy, \
+             security, reliability, look-and-feel, edge, sensors, fans, tuning, system, \
+             custom-actions, history, settings | received: nowhere"
+        );
+        assert_eq!(
+            parse(&arguments("--verbose")).unwrap_err(),
+            "(argument): expected --instance, --demo, --page, --level or --theme | received: --verbose"
+        );
     }
 
     #[test]
@@ -273,8 +280,11 @@ mod tests {
         let test = launch(&parse(&arguments("--instance SysPilot-Test.ui")).unwrap(), Vec::new());
         assert_eq!(test.install_arguments, ["--instance", "SysPilot-Test.ui", "install"]);
         assert_eq!(test.companion_instance.as_ref().map(Instance::name), Some("SysPilot-Test.ui"));
-        if let Some(file) = test.preferences_file {
-            assert!(file.ends_with(r"SysPilot-Test.ui\app.toml"), "{file:?}");
-        }
+        // A signed-in Windows session always sets LOCALAPPDATA; skipping the
+        // check without it would let the test pass having checked nothing.
+        let Some(file) = test.preferences_file else {
+            panic!("(preferences file): expected one under LOCALAPPDATA | received: None");
+        };
+        assert!(file.ends_with(r"SysPilot-Test.ui\app.toml"), "{file:?}");
     }
 }
