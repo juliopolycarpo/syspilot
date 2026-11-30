@@ -326,41 +326,58 @@ impl AdlLibrary {
         // The library value owns the module from here and frees it on drop.
         Ok(Self { _module: guard, context, functions })
     }
+}
 
-    fn levels(
-        &mut self,
-        call: LevelsCall,
-        function: &'static str,
-        adapter: i32,
-        mode: i32,
-        count: usize,
-    ) -> Result<OdnLevels, AdlError> {
-        // The buffer holds every state or the call is not made: a read cut
-        // short would be written back as if it were the whole card.
-        if count > MAX_LEVELS {
-            return Err(AdlError::too_many_levels(count));
-        }
-        let blank = vec![OdnLevel::default(); count];
-        let mut buffer = levels_buffer(mode, &blank);
-        // SAFETY: the buffer starts with a header whose size field counts the
-        // whole buffer, which is what the library is told it may fill.
-        let code = unsafe { call(self.context, adapter, buffer.as_mut_ptr().cast()) };
-        checked(function, code)?;
-        Ok(levels_from(&buffer, mode))
+/// The number of states a levels call may be given, which must be one to
+/// [`MAX_LEVELS`].
+///
+/// `ADLODNPerformanceLevelsX2` declares `aLevels[1]`, so the library reads and
+/// writes at least one state whatever the size field says: a buffer for none
+/// is 16 bytes short of what it touches. More than the maximum is refused
+/// because a read cut short would be written back as if it were the whole card.
+fn checked_level_count(count: usize) -> Result<usize, AdlError> {
+    match count {
+        0 => Err(AdlError::NoLevels { count: 0 }),
+        1..=MAX_LEVELS => Ok(count),
+        _ => Err(AdlError::too_many_levels(count)),
     }
+}
 
-    fn set_levels(
-        &mut self,
-        call: LevelsCall,
-        function: &'static str,
-        adapter: i32,
-        levels: &OdnLevels,
-    ) -> Result<(), AdlError> {
-        let mut buffer = levels_buffer(levels.mode, &levels.levels);
-        // SAFETY: as in `levels`; the library reads the buffer it is given.
-        let code = unsafe { call(self.context, adapter, buffer.as_mut_ptr().cast()) };
-        checked(function, code)
-    }
+/// Reads `count` states with `call`, a `System` or `Memory` clocks getter.
+fn read_levels(
+    context: Context,
+    call: LevelsCall,
+    function: &'static str,
+    adapter: i32,
+    mode: i32,
+    count: usize,
+) -> Result<OdnLevels, AdlError> {
+    let count = checked_level_count(count)?;
+    let blank = vec![OdnLevel::default(); count];
+    let mut buffer = levels_buffer(mode, &blank);
+    // SAFETY: the buffer is the header plus `count` states, and `count` is at
+    // least one, so it holds the one state the library fills at minimum. The
+    // size field counts the whole buffer, which is what the library is told it
+    // may fill.
+    let code = unsafe { call(context, adapter, buffer.as_mut_ptr().cast()) };
+    checked(function, code)?;
+    Ok(levels_from(&buffer, mode))
+}
+
+/// Writes `levels` with `call`, a `System` or `Memory` clocks setter.
+fn write_levels(
+    context: Context,
+    call: LevelsCall,
+    function: &'static str,
+    adapter: i32,
+    levels: &OdnLevels,
+) -> Result<(), AdlError> {
+    checked_level_count(levels.levels.len())?;
+    let mut buffer = levels_buffer(levels.mode, &levels.levels);
+    // SAFETY: the buffer is the header plus at least one state, as in
+    // `read_levels`, and the library reads no more than the size field counts.
+    let code = unsafe { call(context, adapter, buffer.as_mut_ptr().cast()) };
+    checked(function, code)
 }
 
 impl Drop for AdlLibrary {
@@ -433,12 +450,12 @@ impl AdlApi for AdlLibrary {
         count: usize,
     ) -> Result<OdnLevels, AdlError> {
         let call = self.functions.system_clocks_get;
-        self.levels(call, "ADL2_OverdriveN_SystemClocksX2_Get", adapter, mode, count)
+        read_levels(self.context, call, "ADL2_OverdriveN_SystemClocksX2_Get", adapter, mode, count)
     }
 
     fn set_system_clocks(&mut self, adapter: i32, levels: &OdnLevels) -> Result<(), AdlError> {
         let call = self.functions.system_clocks_set;
-        self.set_levels(call, "ADL2_OverdriveN_SystemClocksX2_Set", adapter, levels)
+        write_levels(self.context, call, "ADL2_OverdriveN_SystemClocksX2_Set", adapter, levels)
     }
 
     fn memory_clocks(
@@ -448,12 +465,12 @@ impl AdlApi for AdlLibrary {
         count: usize,
     ) -> Result<OdnLevels, AdlError> {
         let call = self.functions.memory_clocks_get;
-        self.levels(call, "ADL2_OverdriveN_MemoryClocksX2_Get", adapter, mode, count)
+        read_levels(self.context, call, "ADL2_OverdriveN_MemoryClocksX2_Get", adapter, mode, count)
     }
 
     fn set_memory_clocks(&mut self, adapter: i32, levels: &OdnLevels) -> Result<(), AdlError> {
         let call = self.functions.memory_clocks_set;
-        self.set_levels(call, "ADL2_OverdriveN_MemoryClocksX2_Set", adapter, levels)
+        write_levels(self.context, call, "ADL2_OverdriveN_MemoryClocksX2_Set", adapter, levels)
     }
 
     fn fan(&mut self, adapter: i32) -> Result<OdnFan, AdlError> {
@@ -547,6 +564,88 @@ mod tests {
         );
         assert_eq!(levels_from(&[], mode::CURRENT).levels, Vec::new());
         assert_eq!(levels_buffer(mode::CURRENT, &[]), [12, 0, 0]);
+    }
+
+    /// What [`reaching_levels_call`] returns, so that a test can tell a call
+    /// that reached the library from one refused before it.
+    const REACHED: i32 = -77;
+
+    /// A levels function that only reports it was called. It reads nothing
+    /// from the buffer, so the null context is never used.
+    extern "C" fn reaching_levels_call(_: Context, _: i32, _: *mut LevelsHeader) -> i32 {
+        REACHED
+    }
+
+    fn reached(function: &'static str) -> Result<OdnLevels, AdlError> {
+        Err(AdlError::Call { function, code: REACHED })
+    }
+
+    #[test]
+    fn a_levels_count_is_one_to_the_limit() {
+        for (count, expected) in [
+            (0, Err(AdlError::NoLevels { count: 0 })),
+            (1, Ok(1)),
+            (MAX_LEVELS, Ok(MAX_LEVELS)),
+            (MAX_LEVELS + 1, Err(AdlError::too_many_levels(MAX_LEVELS + 1))),
+        ] {
+            assert_eq!(checked_level_count(count), expected, "(levels count {count})");
+        }
+    }
+
+    #[test]
+    fn a_read_of_no_states_or_too_many_is_refused_before_the_library_is_called() {
+        let read = |count| {
+            read_levels(
+                ptr::null_mut(),
+                reaching_levels_call,
+                "ADL2_OverdriveN_SystemClocksX2_Get",
+                0,
+                mode::CURRENT,
+                count,
+            )
+        };
+        assert_eq!(read(0), Err(AdlError::NoLevels { count: 0 }), "(read of 0 states)");
+        assert_eq!(
+            read(MAX_LEVELS + 1),
+            Err(AdlError::too_many_levels(MAX_LEVELS + 1)),
+            "(read of {} states)",
+            MAX_LEVELS + 1
+        );
+        // The fake is reachable: the bounds are the only thing that stopped the
+        // two reads above.
+        for count in [1, MAX_LEVELS] {
+            assert_eq!(
+                read(count),
+                reached("ADL2_OverdriveN_SystemClocksX2_Get"),
+                "(read of {count} states): expected the call to be made"
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_of_no_states_or_too_many_is_refused_before_the_library_is_called() {
+        let write = |count| {
+            let levels = OdnLevels { mode: mode::MANUAL, levels: vec![OdnLevel::default(); count] };
+            write_levels(
+                ptr::null_mut(),
+                reaching_levels_call,
+                "ADL2_OverdriveN_SystemClocksX2_Set",
+                0,
+                &levels,
+            )
+        };
+        assert_eq!(write(0), Err(AdlError::NoLevels { count: 0 }), "(write of 0 states)");
+        assert_eq!(
+            write(MAX_LEVELS + 1),
+            Err(AdlError::too_many_levels(MAX_LEVELS + 1)),
+            "(write of {} states)",
+            MAX_LEVELS + 1
+        );
+        assert_eq!(
+            write(1),
+            Err(AdlError::Call { function: "ADL2_OverdriveN_SystemClocksX2_Set", code: REACHED }),
+            "(write of 1 state): expected the call to be made"
+        );
     }
 
     #[test]
