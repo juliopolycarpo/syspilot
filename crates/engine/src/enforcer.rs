@@ -2282,8 +2282,7 @@ dc = 5
         let fake = FakeOs::default();
         let store = MemoryStateStore::default();
         store.save(APPLIED_STATE_NAME, &stored_power_unit(Some(BALANCED))).unwrap();
-        let mut enforcer =
-            Enforcer::new(fake.os(), Box::new(store.clone()), EnforcerConfig::default());
+        let mut enforcer = Enforcer::new(fake.os(), Box::new(store), EnforcerConfig::default());
         enforcer.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
 
         assert!(!enforcer.trigger(&TriggerEvent::Resume));

@@ -1558,7 +1558,7 @@ mod tests {
             watches.contains(&desktop_watch),
             "(watches): expected {desktop_watch:?} | received: {watches:?}"
         );
-        let mut without = config.clone();
+        let mut without = config;
         without.users[0].display_language = None;
         let watches = keeper.watches(&without);
         assert!(
@@ -2035,7 +2035,7 @@ mod tests {
             location: Some(244),
         };
         assert!(differences(&kept, &same).is_empty(), "(same settings): expected no differences");
-        let other_override = UserLanguageSettings { default_keyboard: None, ..same.clone() };
+        let other_override = UserLanguageSettings { default_keyboard: None, ..same };
         let missing = differences(&kept, &other_override);
         assert_eq!(
             (missing.languages.len(), missing.default_keyboard.as_deref()),
@@ -2089,10 +2089,8 @@ mod tests {
             differences(&kept, &now).is_empty(),
             "(en-US kept without keyboards): expected the US layout Windows adds to be accepted"
         );
-        let english_gone = UserLanguageSettings {
-            languages: vec![portuguese(&[US_INTERNATIONAL])],
-            ..now.clone()
-        };
+        let english_gone =
+            UserLanguageSettings { languages: vec![portuguese(&[US_INTERNATIONAL])], ..now };
         assert_eq!(
             differences(&kept, &english_gone).languages,
             kept.languages,

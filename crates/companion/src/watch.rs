@@ -358,8 +358,7 @@ mod tests {
     #[test]
     fn a_look_that_fails_during_the_download_is_not_a_rollback() {
         let downloading = look(answering(FROM, UpdateState::Installing), false);
-        let phases =
-            play(&[downloading.clone(), look(Service::Unknown, false), downloading.clone()]);
+        let phases = play(&[downloading.clone(), look(Service::Unknown, false), downloading]);
         assert_eq!(
             phases,
             [const { Phase::Working(Step::Preparing) }; 3],

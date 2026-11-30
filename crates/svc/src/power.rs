@@ -1379,7 +1379,7 @@ mod tests {
         // Picked in Windows, then a restart. Not kept, the pick would stay
         // (see `nothing_is_put_back_unless_it_is_kept`).
         options.activate_externally(SAVER);
-        let mut keeper = PowerKeeper::new(Box::new(options.clone()));
+        let mut keeper = PowerKeeper::new(Box::new(options));
         assert!(keeper.trigger(PowerTrigger::Boot, &config, Instant::now()));
         assert_eq!(
             keeper.status().active_plan,
@@ -1437,7 +1437,7 @@ mod tests {
         let (_, mut keeper) = laptop();
         let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
         // Values of other plans fill the profile up to its limit.
-        let mut full = config.clone();
+        let mut full = config;
         full.values = (0..MAX_PLAN_VALUES)
             .map(|index| PlanValue {
                 plan: format!("00000000-0000-4000-8000-{index:012x}"),

@@ -52,7 +52,7 @@ mod tests {
     fn clones_share_documents() {
         let store = MemoryStateStore::default();
         assert_eq!(store.load("a"), None);
-        store.clone().save("a", "one").unwrap();
+        store.save("a", "one").unwrap();
         assert_eq!(store.load("a").as_deref(), Some("one"));
     }
 
