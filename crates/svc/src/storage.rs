@@ -245,18 +245,22 @@ impl StateStore for FileStore {
     }
 
     fn save(&self, name: &str, content: &str) -> Result<(), String> {
-        let path = self.path_of(name);
-        let temporary = path.with_extension("tmp");
-        // Write a sibling file and rename it over the target: a crash or a
-        // power cut leaves either the old document or the new one.
-        let written = fs::File::create(&temporary).and_then(|mut file| {
-            file.write_all(content.as_bytes())?;
-            file.sync_all()
-        });
-        written
-            .and_then(|()| fs::rename(&temporary, &path))
-            .map_err(|error| format!("save {}: {error}", path.display()))
+        replace_file(&self.path_of(name), content)
     }
+}
+
+/// Writes `content` to `path` so that a crash or a power cut leaves either
+/// the old file or the new one: a sibling file is written and renamed over
+/// the target.
+pub fn replace_file(path: &Path, content: &str) -> Result<(), String> {
+    let temporary = path.with_extension("tmp");
+    let written = fs::File::create(&temporary).and_then(|mut file| {
+        file.write_all(content.as_bytes())?;
+        file.sync_all()
+    });
+    written
+        .and_then(|()| fs::rename(&temporary, path))
+        .map_err(|error| format!("save {}: {error}", path.display()))
 }
 
 #[cfg(test)]

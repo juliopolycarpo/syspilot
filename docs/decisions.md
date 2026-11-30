@@ -655,3 +655,46 @@ against the 1,572,864 byte budget.
 silent still holds every slot. That takes a signed-in user and a handshake
 per slot, and closing it is a different choice: a limit per client SID, or
 slots kept back for elevated administrators. Neither is made here.
+
+## 32. The tuning keeps what it told in a small file, written by hand
+
+**Decision.** The failure last told for each card and the cards whose giving
+up was told are kept in `state\tuning-told.toml`, beside the apply mark, and
+taken back at the next start (#116). Each entry holds the card's key and a
+fingerprint of its setting (on or off, each value by control key). A start
+takes an entry back only while the profile still holds that exact setting, so
+new values or a setting turned off make the same refusal news again, as in
+memory. A failure is kept as a number made of its text, not the text, so the
+file needs no escapes. The file is written when what is told changes and not
+otherwise, replaced atomically like the other state files. A file that is
+missing or cannot be read means nothing was told.
+
+A give-up is forgotten when the round that is running ends without it: when
+its last look is done and no job runs, not only when the next trigger starts
+another round. A PC that restarts every day has no trigger after its sign-in,
+and waiting for one kept the give-up in the file for good. The round of a
+start does not count: a vendor tool that wins at sign-in has not acted yet
+when the service starts, and counting it would forget the give-up before the
+sign-in found it again.
+
+**Why.** The service tells a refusal or a give-up once, but a PC that
+restarts instead of sleeping loses that memory each time, so a card the
+driver always refuses wrote a Failed line at every boot. Only the failure and
+the give-up are kept. The other told lines (set again, held back) are news at
+each start by design, and the page shows the state either way.
+
+**Why not the `toml` crate.** The file is TOML, but `tuning.rs` writes and
+reads it by hand. Reading and writing a typed struct through `toml` and
+`serde` added 26 KB to `syspilot-svc.exe`, and the untyped `toml::Table` added
+60 KB, against 13.8 KB of headroom under the 1.5 MB budget (decision 26). The
+hand-written code first cost 8 to 11 KB, and costs 3.5 KB since it dropped
+the escape handling (the refusal as a number), its own types and a second
+`BTreeMap` instance: 1,568,768 bytes against 1,565,184 on `main`. The format
+is flat tables of plain strings and a number, and the reader takes only what
+the writer produces: an entry it cannot read is left out.
+
+**Cost.** A service from before this file never reads it. A later version
+that adds a key to an entry is read by this one, which skips keys it doesn't
+know. Two refusals whose numbers collide are told as one. 4 KB of headroom
+is left, so the next feature in the service has to pay for itself or move
+into a worker.

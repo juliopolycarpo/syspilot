@@ -94,6 +94,8 @@ Executable size is checked in CI.
 | 2026-11-29 | release, with power and Edge | not measured again | | 1.45 MiB (1,519,616 bytes) |
 | 2026-11-29 | release, with time and language, `opt-level = "s"` | not measured again | | 1.57 MiB (1,643,520 bytes) |
 | 2026-11-29 | the same, with `opt-level = "z"` | not measured again | | 1.46 MiB (1,528,832 bytes) |
+| 2026-11-30 | release on `main` before the told lines were kept (#116) | not measured again | | 1.49 MiB (1,565,184 bytes) |
+| 2026-11-30 | the same, with the told lines kept across restarts (decision 32) | not measured again | | 1.50 MiB (1,568,768 bytes) |
 
 Measured on a console run. The second row is after a status request, a sensor
 listing and a session of the app: the service itself does not grow. The sensor

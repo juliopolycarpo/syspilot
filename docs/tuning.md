@@ -164,7 +164,14 @@ What SysPilot does to a card on its own is a line on the History page, titled
 - **Failed**: the values could not be set; the line says why.
 
 A failure or a give-up that comes back at every wake or sign-in is told once,
-and again only after the values were set or kept in between.
+and again only after the values were set or kept in between. A restart does
+not make it news: the service keeps what it told in `state\tuning-told.toml`
+and reads it at the next start. The same refusal at every boot is one line.
+A different reason, new values, or the setting turned off and on again tell
+it again. A give-up is forgotten when a round ends without one, at its last
+look (the round of a start doesn't count), so a tool that comes back is news
+again, also on a PC that restarts every day. If the file is missing or can't
+be read, the lines are told again, once.
 
 Saving values, turning tuning on or off and **Apply again** leave no line for
 the cards they changed: the Tuning page shows the result. Another card set

@@ -90,6 +90,8 @@ sensor providers when someone needs values and tells subscribers what changed.
   state\history.toml    recent enforcement events
   state\tuning-applying present from before tuning values are set until the
                         machine has run with them for a minute
+  state\tuning-told.toml  the failure and the give-up of a tuned card last
+                        told, so that a restart doesn't tell them again
   logs\                 sensor logs (CSV), readable by users
   updates\              a downloaded release and the log of installing it
 ```
