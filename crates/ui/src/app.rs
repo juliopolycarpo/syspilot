@@ -558,6 +558,15 @@ fn rejection(work: Work) -> Message {
     }
 }
 
+/// Whether arriving at `page` from `before` loads the data again: when the
+/// page shows what changes outside SysPilot (see [`Page::loads_on_arrival`]),
+/// and also whenever there is no data and nothing is on its way to get it
+/// (`on_its_way`: a load running or a retry waiting). That is what a refused
+/// retry leaves, and [`rejection`] promises the next page opened tries again.
+fn arrival_loads(before: Page, page: Page, link: &Link, on_its_way: bool) -> bool {
+    (page != before && page.loads_on_arrival()) || (*link != Link::Ready && !on_its_way)
+}
+
 /// What the app says when its own background work could not be started.
 const TOO_BUSY: &str = "SysPilot is too busy to check on the service right now.";
 
@@ -698,7 +707,8 @@ impl App {
     fn open(&mut self, page: Page, context: &ComponentContext<Self>) {
         let before = self.page;
         self.go(page);
-        if self.page != before && self.page.loads_on_arrival() {
+        let on_its_way = self.loading || self.retrying;
+        if arrival_loads(before, self.page, &self.link, on_its_way) {
             self.load(context);
         }
         if self.page == Page::Region {
@@ -1802,6 +1812,39 @@ mod tests {
             matches!(rejection(Work::Retry), Message::RetryRefused),
             "(rejected wait): expected the wait given up, not a try at once"
         );
+    }
+
+    #[test]
+    fn a_page_opened_after_a_refused_retry_tries_the_service_again() {
+        // The retry wait gave up its claim (`RetryRefused`): the link is
+        // down, no load runs and no retry waits.
+        let down = [Link::NotRunning, Link::Failed("too busy".to_owned())];
+        for link in &down {
+            for page in [Page::Home, Page::Sensors, Page::Tweaks(Category::Privacy)] {
+                assert!(
+                    arrival_loads(Page::Settings, page, link, false),
+                    "({page:?} opened with the link {link:?}): expected a load | received: none"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_opened_while_a_load_or_retry_is_on_its_way_does_not_start_another() {
+        for link in [Link::Connecting, Link::NotRunning] {
+            assert!(
+                !arrival_loads(Page::Settings, Page::Home, &link, true),
+                "(link {link:?}, load or retry on its way): expected no second load | received: a load"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_service_reached_only_the_pages_that_look_again_load_on_arrival() {
+        assert!(!arrival_loads(Page::Home, Page::Sensors, &Link::Ready, false));
+        assert!(arrival_loads(Page::Home, Page::Power, &Link::Ready, false));
+        // Staying on the page is not an arrival.
+        assert!(!arrival_loads(Page::Power, Page::Power, &Link::Ready, false));
     }
 
     #[test]
