@@ -13,7 +13,7 @@
 use std::ptr;
 
 use syspilot_proto::region::{validate_tag, validate_tip};
-use syspilot_proto::win::wide;
+use syspilot_proto::win::{collect_name, wide};
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, GetLastError};
 use windows_sys::Win32::Globalization::{EnumUILanguagesW, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Security::SE_TIME_ZONE_NAME;
@@ -24,11 +24,10 @@ use windows_sys::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, GetDynamicTimeZoneInformation,
     SetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
 };
-use windows_sys::core::{BOOL, PCWSTR};
 
 use super::registry::value_names;
 use super::services::notify_parameters_changed;
-use super::{WinRegistry, WinServices, WinSessions, last_error, os_error, text_at, with_privilege};
+use super::{WinRegistry, WinServices, WinSessions, last_error, os_error, with_privilege};
 use crate::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, RegValue, Registry, ServiceStart, Services,
     Sessions, TIME_SERVICE_PARAMETERS_KEY, TimeAndLanguage, USER_DESKTOP_KEY,
@@ -198,22 +197,6 @@ fn chosen_display_language(
 ) -> Option<String> {
     let first = |list: Option<Vec<String>>| list?.into_iter().next().filter(|tag| !tag.is_empty());
     first(pending).or_else(|| first(current))
-}
-
-/// Collects the names an enumeration callback is given into the `Vec`
-/// `lparam` points at.
-///
-/// # Safety
-///
-/// `lparam` must point at a live `Vec<String>` that nothing else uses during
-/// the enumeration, and `name` at a NUL-terminated string.
-unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL {
-    // SAFETY: the caller passes a NUL-terminated string, alive for the call.
-    let text = unsafe { text_at(name) };
-    // SAFETY: see the function's safety section.
-    let names = unsafe { &mut *(lparam as *mut Vec<String>) };
-    names.push(text);
-    1
 }
 
 /// The tags of the display languages installed.

@@ -11,16 +11,12 @@ use std::ptr;
 use syspilot_proto::region::{
     LanguageChoice, LocationChoice, NamedChoice, RegionChoices, validate_tag,
 };
-use syspilot_proto::win::wide;
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, LPARAM};
+use syspilot_proto::win::{collect_name, machine_subkeys, machine_text, wide};
+use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Globalization::{
     EnumSystemGeoID, EnumSystemLocalesEx, EnumUILanguagesW, GEO_FRIENDLYNAME, GEOCLASS_NATION,
     GetGeoInfoW, GetLocaleInfoEx, LOCALE_SENGLISHDISPLAYNAME, LOCALE_SPECIFICDATA,
-    LocaleNameToLCID, MUI_LANGUAGE_NAME, lstrlenW,
-};
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
-    RegGetValueW, RegOpenKeyExW,
+    LocaleNameToLCID, MUI_LANGUAGE_NAME,
 };
 use windows_sys::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation,
@@ -47,126 +43,6 @@ fn is_language_id(id: u16) -> bool {
 fn from_wide(buffer: &[u16]) -> String {
     let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
     String::from_utf16_lossy(&buffer[..length])
-}
-
-/// A text value under `HKEY_LOCAL_MACHINE`, if it is there.
-fn machine_text(key: &str, name: &str) -> Option<String> {
-    let (key, name) = (wide(key), wide(name));
-    let mut buffer = [0u16; 512];
-    let mut size = (buffer.len() * 2) as u32;
-    // SAFETY: `key` and `name` are NUL-terminated; `buffer` is valid for
-    // writes of `size` bytes; the type output is not asked for.
-    let code = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_SZ,
-            ptr::null_mut(),
-            buffer.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    (code == 0).then(|| from_wide(&buffer))
-}
-
-/// An open registry key, closed on drop.
-struct OpenKey(HKEY);
-
-impl Drop for OpenKey {
-    fn drop(&mut self) {
-        // SAFETY: the key was opened by `machine_subkeys`, is owned by this
-        // guard alone and is not used after this call.
-        unsafe { RegCloseKey(self.0) };
-    }
-}
-
-/// The names of the subkeys of a key under `HKEY_LOCAL_MACHINE`; empty
-/// when it can't be opened.
-fn machine_subkeys(key: &str) -> Vec<String> {
-    let key = wide(key);
-    let mut handle: HKEY = ptr::null_mut();
-    // SAFETY: `key` is NUL-terminated; `handle` is a valid out-pointer.
-    if unsafe {
-        RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.as_ptr(), 0, KEY_ENUMERATE_SUB_KEYS, &mut handle)
-    } != 0
-    {
-        return Vec::new();
-    }
-    let handle = OpenKey(handle);
-    let mut names = Vec::new();
-    let mut buffer = [0u16; 256];
-    for index in 0.. {
-        let mut length = buffer.len() as u32;
-        // SAFETY: `handle` is open; `buffer` is valid for writes of
-        // `length` units; the class and time outputs are not asked for.
-        let code = unsafe {
-            RegEnumKeyExW(
-                handle.0,
-                index,
-                buffer.as_mut_ptr(),
-                &mut length,
-                ptr::null(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        match after_enumeration(code) {
-            EnumerationStep::Take => {
-                names.push(String::from_utf16_lossy(&buffer[..length as usize]));
-            }
-            EnumerationStep::Skip => {}
-            EnumerationStep::Stop => break,
-        }
-    }
-    names
-}
-
-/// What a subkey enumeration does after one `RegEnumKeyExW` call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnumerationStep {
-    /// The call returned a name: keep it and ask for the next index.
-    Take,
-    /// The name at this index did not fit the buffer: leave it out and ask
-    /// for the next index.
-    Skip,
-    /// There is nothing more to read, or the key can't be read at all.
-    Stop,
-}
-
-/// What to do after `RegEnumKeyExW` returned `code`.
-///
-/// Only a name too long for the buffer lets the loop go on: a name that long
-/// is not a layout ID, and the entries after it still can be. Any other
-/// error, such as `ERROR_KEY_DELETED` after the key was removed under us,
-/// repeats for every index, so the loop stops instead of running through all
-/// four billion of them.
-fn after_enumeration(code: u32) -> EnumerationStep {
-    match code {
-        0 => EnumerationStep::Take,
-        ERROR_MORE_DATA => EnumerationStep::Skip,
-        // `ERROR_NO_MORE_ITEMS` is the normal end; the rest are failures.
-        _ => EnumerationStep::Stop,
-    }
-}
-
-/// Collects the names an enumeration callback is given into the `Vec`
-/// `lparam` points at.
-///
-/// # Safety
-///
-/// `lparam` must point at a live `Vec<String>` that nothing else uses during
-/// the enumeration, and `name` at a NUL-terminated string.
-unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let length = usize::try_from(unsafe { lstrlenW(name) }).unwrap_or(0);
-    // SAFETY: `name` is valid for `length` units (measured above).
-    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name, length) });
-    // SAFETY: see the function's safety section.
-    let names = unsafe { &mut *(lparam as *mut Vec<String>) };
-    names.push(text);
-    1
 }
 
 /// `collect_name` with the signature `EnumSystemLocalesEx` wants.
@@ -322,32 +198,6 @@ pub fn region_choices() -> RegionChoices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Foundation::{ERROR_KEY_DELETED, ERROR_NO_MORE_ITEMS};
-
-    #[test]
-    fn a_subkey_listing_goes_on_only_after_a_name_or_one_too_long() {
-        assert_eq!(after_enumeration(0), EnumerationStep::Take, "(success)");
-        assert_eq!(after_enumeration(ERROR_MORE_DATA), EnumerationStep::Skip, "(more data)");
-        assert_eq!(
-            after_enumeration(ERROR_NO_MORE_ITEMS),
-            EnumerationStep::Stop,
-            "(no more items)"
-        );
-    }
-
-    /// A key removed during the listing answers every index with the same
-    /// error. The loop used to `continue` on it and run through all of the
-    /// `u32` indices, and wrapped in a release build.
-    #[test]
-    fn a_subkey_listing_stops_on_an_error_that_repeats() {
-        for code in [ERROR_KEY_DELETED, 5 /* access denied */, 1 /* incorrect function */] {
-            assert_eq!(
-                after_enumeration(code),
-                EnumerationStep::Stop,
-                "(RegEnumKeyExW status {code}): expected Stop | received: a step that goes on"
-            );
-        }
-    }
 
     #[test]
     fn time_zones_run_west_to_east() {
@@ -384,16 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_key_or_value_reads_as_nothing() {
-        assert_eq!(
-            machine_text(r"SOFTWARE\SysPilot-Test\Never\Created", "Value"),
-            None,
-            "(missing value): expected no text"
-        );
-        assert!(
-            machine_subkeys(r"SOFTWARE\SysPilot-Test\Never\Created").is_empty(),
-            "(missing key): expected no subkeys"
-        );
+    fn wide_text_is_cut_at_its_null() {
         assert_eq!(
             from_wide(&[0x41, 0, 0x42]),
             "A",
@@ -402,26 +243,13 @@ mod tests {
     }
 
     #[test]
-    fn the_subkeys_of_a_key_that_exists_are_listed_and_the_key_is_closed_after() {
+    fn the_subkeys_of_the_time_zones_are_listed() {
         let zones = machine_subkeys(TIME_ZONES_KEY);
         assert!(
             zones.iter().any(|zone| zone == "Tokyo Standard Time"),
             "(subkeys of the time zones): expected Tokyo Standard Time | received {} names",
             zones.len()
         );
-    }
-
-    #[test]
-    fn an_enumeration_callback_adds_the_name_it_is_given_to_the_list() {
-        let mut names: Vec<String> = Vec::new();
-        for text in ["en-US", "pt-BR", "", "日本語"] {
-            let name = wide(text);
-            // SAFETY: `name` is NUL-terminated and `names` is a live
-            // `Vec<String>` that nothing else uses during the call.
-            let kept = unsafe { collect_name(name.as_ptr(), ptr::from_mut(&mut names) as isize) };
-            assert_eq!(kept, 1, "(callback for {text:?}): expected to ask for the next name");
-        }
-        assert_eq!(names, ["en-US", "pt-BR", "", "日本語"], "(collected names): expected each");
     }
 
     #[test]

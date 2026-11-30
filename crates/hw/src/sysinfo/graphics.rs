@@ -6,6 +6,8 @@
 //! display device. A subkey belongs to an adapter when its `DriverDesc` is
 //! the adapter's name.
 
+use syspilot_proto::win::machine_subkeys;
+
 use crate::os::gpu::{self, SegmentSizes};
 use crate::os::registry;
 
@@ -113,7 +115,7 @@ pub(crate) fn has_amd_adapter() -> bool {
 
 /// The driver entries registered for display devices.
 pub(crate) fn display_drivers() -> Vec<DisplayDriver> {
-    registry::subkey_names(DISPLAY_CLASS_KEY)
+    machine_subkeys(DISPLAY_CLASS_KEY)
         .into_iter()
         .filter(|name| is_device_entry(name))
         .filter_map(|name| {

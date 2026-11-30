@@ -1,5 +1,6 @@
 //! Win32 plumbing shared by the service and its clients: wide strings,
-//! security descriptors, the pipe stream and the shared-memory mapping.
+//! security descriptors, the pipe stream, the shared-memory mapping and
+//! read-only access to `HKEY_LOCAL_MACHINE` text.
 
 use std::ffi::{OsString, c_void};
 use std::io::{self, Read, Write};
@@ -10,8 +11,8 @@ use std::ptr;
 use std::sync::atomic::AtomicU64;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, GENERIC_READ,
+    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -29,7 +30,12 @@ use windows_sys::Win32::System::Memory::{
     OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
 };
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
+    RegGetValueW, RegOpenKeyExW,
+};
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows_sys::core::{BOOL, PCWSTR};
 
 use crate::sensor::{SECTION_BYTES, SECTION_WORDS};
 
@@ -360,12 +366,185 @@ impl Drop for MappedSection {
     }
 }
 
+/// The text of the NUL-terminated UTF-16 string at `text`, without the
+/// terminator. Unpaired surrogates become U+FFFD.
+///
+/// # Safety
+///
+/// `text` must point at a string that is NUL-terminated and stays alive
+/// and unchanged during the call.
+pub unsafe fn text_at(text: *const u16) -> String {
+    let length = (0..)
+        .take_while(|&index| {
+            // SAFETY: `take_while` only reaches `index` after every earlier
+            // unit was non-NUL, so `index` is at most the terminator's
+            // position and stays inside the string the caller vouches for.
+            let unit = unsafe { text.add(index) };
+            // SAFETY: `unit` points at an initialised unit of that string:
+            // a character or the terminator itself.
+            unsafe { *unit != 0 }
+        })
+        .count();
+    // SAFETY: `text` is valid for `length` units (measured above).
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
+}
+
+/// An enumeration callback that collects the names it is given into the
+/// `Vec<String>` its `lparam` points at, as `EnumUILanguagesW` and
+/// `EnumSystemLocalesEx` (through a wrapper that adds the flags) want.
+/// Always asks for the next name.
+///
+/// # Safety
+///
+/// `lparam` must point at a live `Vec<String>` that nothing else uses during
+/// the enumeration, and `name` at a NUL-terminated string.
+pub unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL {
+    // SAFETY: the caller passes a NUL-terminated string, alive for the call.
+    let text = unsafe { text_at(name) };
+    // SAFETY: see the function's safety section.
+    let names = unsafe { &mut *(lparam as *mut Vec<String>) };
+    names.push(text);
+    1
+}
+
+/// The text of a `REG_SZ` value under `HKEY_LOCAL_MACHINE`, cut at its first
+/// NUL; `None` when the key or value is missing, has another type or can't
+/// be read. `key` is relative to the hive. The value is read whole, whatever
+/// its length.
+pub fn machine_text(key: &str, name: &str) -> Option<String> {
+    let (key, name) = (wide(key), wide(name));
+    let mut bytes = 0u32;
+    // SAFETY: both names are NUL-terminated and outlive the call; a null data
+    // pointer asks for the size only, which `bytes` receives.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut bytes,
+        )
+    };
+    if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
+        return None;
+    }
+    // One extra unit: the value may change between the two calls.
+    let mut units = vec![0u16; bytes as usize / 2 + 1];
+    let mut capacity = (units.len() * 2) as u32;
+    // SAFETY: `units` is valid for writes of `capacity` bytes; the names are
+    // NUL-terminated and outlive the call.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            units.as_mut_ptr().cast::<c_void>(),
+            &mut capacity,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    // `RegGetValueW` guarantees NUL termination of `REG_SZ` data.
+    let length = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+    Some(String::from_utf16_lossy(&units[..length]))
+}
+
+/// A registry key opened for enumeration, closed on drop.
+struct EnumerationKey(HKEY);
+
+impl Drop for EnumerationKey {
+    fn drop(&mut self) {
+        // SAFETY: the key was opened by `machine_subkeys`, is owned by this
+        // guard alone and is not used after this call.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// The names of the subkeys of `key`, a path under `HKEY_LOCAL_MACHINE`, in
+/// registry order. Empty when the key can't be opened. A listing that fails
+/// part way keeps the names read so far.
+pub fn machine_subkeys(key: &str) -> Vec<String> {
+    let key = wide(key);
+    let mut handle: HKEY = ptr::null_mut();
+    // SAFETY: `key` is NUL-terminated; `handle` is a valid out-pointer. The
+    // key is opened for enumeration only.
+    let status = unsafe {
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.as_ptr(), 0, KEY_ENUMERATE_SUB_KEYS, &mut handle)
+    };
+    if status != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let handle = EnumerationKey(handle);
+    let mut names = Vec::new();
+    // The longest key name is 255 units, and the call wants room for the NUL.
+    let mut buffer = [0u16; 256];
+    for index in 0.. {
+        let mut length = buffer.len() as u32;
+        // SAFETY: `handle` is open; `buffer` is valid for writes of
+        // `length` units; the class and time outputs are not asked for.
+        let status = unsafe {
+            RegEnumKeyExW(
+                handle.0,
+                index,
+                buffer.as_mut_ptr(),
+                &mut length,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        match after_enumeration(status) {
+            EnumerationStep::Take => {
+                names.push(String::from_utf16_lossy(&buffer[..length as usize]));
+            }
+            EnumerationStep::Skip => {}
+            EnumerationStep::Stop => break,
+        }
+    }
+    names
+}
+
+/// What a subkey enumeration does after one `RegEnumKeyExW` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnumerationStep {
+    /// The call returned a name: keep it and ask for the next index.
+    Take,
+    /// The name at this index did not fit the buffer: leave it out and ask
+    /// for the next index.
+    Skip,
+    /// There is nothing more to read, or the key can't be read at all.
+    Stop,
+}
+
+/// What to do after `RegEnumKeyExW` returned `status`.
+///
+/// Only a name too long for the buffer lets the loop go on: a name that long
+/// is not one the caller looks for, and the entries after it still can be.
+/// Any other error, such as `ERROR_KEY_DELETED` after the key was removed
+/// under us, repeats for every index, so the loop stops instead of running
+/// through all four billion of them.
+fn after_enumeration(status: u32) -> EnumerationStep {
+    match status {
+        ERROR_SUCCESS => EnumerationStep::Take,
+        ERROR_MORE_DATA => EnumerationStep::Skip,
+        // `ERROR_NO_MORE_ITEMS` is the normal end; the rest are failures.
+        _ => EnumerationStep::Stop,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sensor::{Sample, SectionReader, SectionWriter};
     use windows_sys::Win32::Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, SetLastError,
+        ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_KEY_DELETED,
+        ERROR_NO_MORE_ITEMS, SetLastError,
     };
 
     /// World-readable, so the test also passes for a non-elevated user.
@@ -536,5 +715,102 @@ mod tests {
     fn connecting_to_a_missing_pipe_reports_not_found() {
         let error = PipeStream::connect(r"\\.\pipe\SysPilot-Test.no-such-pipe", 10).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+
+    #[test]
+    fn a_machine_text_that_exists_is_read_whole() {
+        let build = machine_text(CURRENT_VERSION, "CurrentBuildNumber");
+        assert!(
+            build.as_deref().is_some_and(|text| text.parse::<u32>().is_ok()),
+            "(CurrentBuildNumber): expected digits | received: {build:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_mistyped_machine_text_reads_as_nothing() {
+        assert_eq!(
+            machine_text(r"SOFTWARE\SysPilot-Test\Never\Created", "Value"),
+            None,
+            "(missing key): expected no text"
+        );
+        assert_eq!(
+            machine_text(CURRENT_VERSION, "NoSuchValue"),
+            None,
+            "(missing value): expected no text"
+        );
+        assert_eq!(
+            machine_text(CURRENT_VERSION, "CurrentMajorVersionNumber"),
+            None,
+            "(a REG_DWORD): expected no text"
+        );
+    }
+
+    #[test]
+    fn the_subkeys_of_a_key_that_exists_are_listed() {
+        let names = machine_subkeys(r"HARDWARE\DESCRIPTION\System\CentralProcessor");
+        assert!(
+            names.iter().any(|name| name == "0"),
+            "(subkeys of CentralProcessor): expected \"0\" | received: {names:?}"
+        );
+    }
+
+    #[test]
+    fn the_subkeys_of_a_missing_key_are_empty() {
+        assert!(
+            machine_subkeys(r"SOFTWARE\SysPilot-Test\Never\Created").is_empty(),
+            "(missing key): expected no subkeys"
+        );
+    }
+
+    #[test]
+    fn a_subkey_listing_goes_on_only_after_a_name_or_one_too_long() {
+        assert_eq!(after_enumeration(ERROR_SUCCESS), EnumerationStep::Take, "(success)");
+        assert_eq!(after_enumeration(ERROR_MORE_DATA), EnumerationStep::Skip, "(more data)");
+        assert_eq!(
+            after_enumeration(ERROR_NO_MORE_ITEMS),
+            EnumerationStep::Stop,
+            "(no more items)"
+        );
+    }
+
+    /// A key removed during the listing answers every index with the same
+    /// error. The loop used to `continue` on it and run through all of the
+    /// `u32` indices, and wrapped in a release build.
+    #[test]
+    fn a_subkey_listing_stops_on_an_error_that_repeats() {
+        for code in [ERROR_KEY_DELETED, 5 /* access denied */, 1 /* incorrect function */] {
+            assert_eq!(
+                after_enumeration(code),
+                EnumerationStep::Stop,
+                "(RegEnumKeyExW status {code}): expected Stop | received: a step that goes on"
+            );
+        }
+    }
+
+    #[test]
+    fn text_is_read_up_to_its_terminator() {
+        for expected in ["", "S", "S-1-5-18", "pt-BR \u{e9}\u{1f600}"] {
+            let mut units: Vec<u16> = expected.encode_utf16().collect();
+            // What follows the terminator is not part of the text.
+            units.extend([0, u16::from(b'x'), 0]);
+            // SAFETY: `units` is NUL-terminated and alive for the call.
+            let received = unsafe { text_at(units.as_ptr()) };
+            assert_eq!(received, expected, "(string at a pointer): expected {expected:?}");
+        }
+    }
+
+    #[test]
+    fn an_enumeration_callback_adds_the_name_it_is_given_to_the_list() {
+        let mut names: Vec<String> = Vec::new();
+        for text in ["en-US", "pt-BR", "", "日本語"] {
+            let name = wide(text);
+            // SAFETY: `name` is NUL-terminated and `names` is a live
+            // `Vec<String>` that nothing else uses during the call.
+            let kept = unsafe { collect_name(name.as_ptr(), ptr::from_mut(&mut names) as isize) };
+            assert_eq!(kept, 1, "(callback for {text:?}): expected to ask for the next name");
+        }
+        assert_eq!(names, ["en-US", "pt-BR", "", "日本語"], "(collected names): expected each");
     }
 }

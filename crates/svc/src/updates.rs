@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use syspilot_proto::message::{UpdateState, UpdateStatus};
 use syspilot_proto::profile::UpdateMode;
-use syspilot_proto::update::{CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdaterReport};
+use syspilot_proto::update::{
+    CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdaterReport, is_download_leftover,
+};
 
 use crate::events::{Event, EventQueue};
 
@@ -96,8 +98,8 @@ impl ProcessUpdater {
 fn remove_installed_packages(directory: &Path) {
     let Ok(entries) = std::fs::read_dir(directory) else { return };
     for path in entries.flatten().map(|entry| entry.path()) {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        if path.is_file() && (name.ends_with(".msi") || name.ends_with(".part")) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if path.is_file() && is_download_leftover(&name) {
             let _ = std::fs::remove_file(&path);
         }
     }

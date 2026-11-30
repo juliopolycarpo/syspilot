@@ -23,8 +23,27 @@ use crate::os::{OsError, OsErrorKind, ServiceStart, Services};
 /// The Windows service control manager.
 pub struct WinServices;
 
-/// A service control handle, closed on drop.
-struct ScHandle(SC_HANDLE);
+/// A handle to the service control manager or to a service, closed on drop.
+pub struct ScHandle(SC_HANDLE);
+
+impl ScHandle {
+    /// Takes ownership of `handle`, which `OpenSCManagerW`, `OpenServiceW` or
+    /// `CreateServiceW` returned. `None` when it is null, which means the
+    /// call failed: the thread's last error still says why.
+    pub fn new(handle: SC_HANDLE) -> Option<Self> {
+        // Lazy on purpose: a `Self` built for a null handle would be dropped
+        // at once, and closing a null handle sets the last error to
+        // `ERROR_INVALID_HANDLE`, hiding the failure of the call that
+        // returned it.
+        (!handle.is_null()).then(|| Self(handle))
+    }
+
+    /// The handle, for a call that takes one. It stays owned by `self` and
+    /// is closed when `self` is dropped.
+    pub fn raw(&self) -> SC_HANDLE {
+        self.0
+    }
+}
 
 impl Drop for ScHandle {
     fn drop(&mut self) {
@@ -237,6 +256,51 @@ mod tests {
             error.kind,
             OsErrorKind::NotFound,
             "(start {MISSING}): expected NotFound | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_null_handle_is_no_handle() {
+        assert!(
+            ScHandle::new(ptr::null_mut()).is_none(),
+            "(null service handle): expected no handle | received: one"
+        );
+    }
+
+    /// Regression test: a null handle used to be wrapped and dropped, and
+    /// closing it replaced the error of the failed call with
+    /// `ERROR_INVALID_HANDLE`, which made `uninstall` report "open the
+    /// service: Invalid handle" for a service that was not installed.
+    #[test]
+    fn refusing_a_null_handle_keeps_the_error_of_the_call_that_returned_it() {
+        let name = wide(MISSING);
+        // SAFETY: null machine and database names select the local active
+        // database.
+        let manager =
+            ScHandle::new(unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) })
+                .expect("(service control manager): expected to open it");
+        // SAFETY: `manager` is open; `name` is NUL-terminated.
+        let service = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), SERVICE_QUERY_STATUS) };
+        assert!(ScHandle::new(service).is_none(), "(missing service): expected no handle");
+        // SAFETY: trivially safe; reads thread-local state.
+        let code = unsafe { GetLastError() };
+        assert_eq!(
+            code, ERROR_SERVICE_DOES_NOT_EXIST,
+            "(last error after refusing the handle): expected ERROR_SERVICE_DOES_NOT_EXIST | received: {code}"
+        );
+    }
+
+    #[test]
+    fn a_handle_to_the_manager_is_kept_and_given_out() {
+        // SAFETY: null machine and database names select the local active
+        // database.
+        let opened = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+        let manager = ScHandle::new(opened);
+        let given_out = manager.as_ref().map(ScHandle::raw);
+        assert_eq!(
+            given_out,
+            Some(opened),
+            "(manager handle): expected the handle that was opened | received: {given_out:?}"
         );
     }
 
