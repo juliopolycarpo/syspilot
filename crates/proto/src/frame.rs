@@ -203,9 +203,148 @@ mod tests {
     #[test]
     fn oversized_message_is_not_written() {
         let mut wire = Vec::new();
+        // postcard prefixes the bytes with a 3-byte varint length.
         let result = write_frame(&mut wire, &vec![0u8; MAX_FRAME_LEN as usize + 1]);
-        assert!(matches!(result, Err(FrameError::Oversized { .. })), "{result:?}");
-        assert!(wire.is_empty());
+        assert!(
+            matches!(result, Err(FrameError::Oversized { len }) if len == MAX_FRAME_LEN + 4),
+            "(oversized message): expected Oversized {{ len: {} }} | received: {result:?}",
+            MAX_FRAME_LEN + 4
+        );
+        assert!(wire.is_empty(), "(bytes written): expected none | received: {}", wire.len());
+    }
+
+    /// Bytes whose postcard payload is exactly `payload_len` long: a 3-byte
+    /// varint length (for lengths from 16384 to 2097151), then the bytes.
+    fn bytes_with_payload_len(payload_len: u32) -> Vec<u8> {
+        vec![0u8; payload_len as usize - 3]
+    }
+
+    #[test]
+    fn a_payload_of_exactly_the_limit_is_written_and_read() {
+        let message = bytes_with_payload_len(MAX_FRAME_LEN);
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &message).unwrap();
+        assert_eq!(
+            wire[..4],
+            MAX_FRAME_LEN.to_le_bytes(),
+            "(frame header): expected the length {MAX_FRAME_LEN}"
+        );
+        let decoded: Vec<u8> = read_frame(&mut Cursor::new(wire)).unwrap();
+        assert_eq!(decoded.len(), message.len(), "(decoded bytes)");
+    }
+
+    #[test]
+    fn a_payload_one_byte_over_the_limit_is_refused_both_ways() {
+        let message = bytes_with_payload_len(MAX_FRAME_LEN + 1);
+        let mut wire = Vec::new();
+        let written = write_frame(&mut wire, &message);
+        assert!(
+            matches!(written, Err(FrameError::Oversized { len }) if len == MAX_FRAME_LEN + 1),
+            "(write of limit + 1): expected Oversized {{ len: {} }} | received: {written:?}",
+            MAX_FRAME_LEN + 1
+        );
+        let mut header = (MAX_FRAME_LEN + 1).to_le_bytes().to_vec();
+        header.extend_from_slice(&vec![0u8; MAX_FRAME_LEN as usize + 1]);
+        let read: Result<Vec<u8>, _> = read_frame(&mut Cursor::new(header));
+        assert!(
+            matches!(read, Err(FrameError::Oversized { len }) if len == MAX_FRAME_LEN + 1),
+            "(read of limit + 1): expected Oversized {{ len: {} }} | received: {read:?}",
+            MAX_FRAME_LEN + 1
+        );
+    }
+
+    /// Serves its bytes, then fails with `kind` where a `Cursor` would
+    /// report the end of the stream: a named pipe says `BrokenPipe` when the
+    /// peer goes away.
+    struct FailsAfterItsBytes {
+        bytes: Cursor<Vec<u8>>,
+        kind: io::ErrorKind,
+    }
+
+    impl FailsAfterItsBytes {
+        fn new(bytes: Vec<u8>, kind: io::ErrorKind) -> Self {
+            Self { bytes: Cursor::new(bytes), kind }
+        }
+    }
+
+    impl Read for FailsAfterItsBytes {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            match self.bytes.read(buffer)? {
+                0 => Err(io::Error::from(self.kind)),
+                served => Ok(served),
+            }
+        }
+    }
+
+    /// Answers every other `read` with `Interrupted`, as a signal-hit call
+    /// would, and serves one byte on the rest.
+    struct InterruptedBetweenBytes {
+        bytes: Cursor<Vec<u8>>,
+        interrupt_next: bool,
+    }
+
+    impl Read for InterruptedBetweenBytes {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.interrupt_next = !self.interrupt_next;
+            if self.interrupt_next {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let one = buffer.len().min(1);
+            self.bytes.read(&mut buffer[..one])
+        }
+    }
+
+    #[test]
+    fn a_broken_pipe_before_any_byte_is_a_clean_close() {
+        let mut reader = FailsAfterItsBytes::new(Vec::new(), io::ErrorKind::BrokenPipe);
+        let result: Result<u32, _> = read_frame(&mut reader);
+        assert!(
+            matches!(result, Err(FrameError::Closed)),
+            "(read after the peer left): expected Closed | received: {result:?}"
+        );
+    }
+
+    #[test]
+    fn a_broken_pipe_inside_the_header_reports_the_bytes_received() {
+        let mut reader = FailsAfterItsBytes::new(vec![9, 0], io::ErrorKind::BrokenPipe);
+        let result: Result<u32, _> = read_frame(&mut reader);
+        assert!(
+            matches!(result, Err(FrameError::Truncated { expected: 4, received: 2 })),
+            "(broken pipe after 2 header bytes): expected Truncated {{ expected: 4, received: 2 }} | received: {result:?}"
+        );
+    }
+
+    #[test]
+    fn a_broken_pipe_inside_the_payload_reports_the_bytes_received() {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &"a longer payload".to_owned()).unwrap();
+        wire.truncate(4 + 5);
+        let mut reader = FailsAfterItsBytes::new(wire, io::ErrorKind::BrokenPipe);
+        let result: Result<String, _> = read_frame(&mut reader);
+        assert!(
+            matches!(result, Err(FrameError::Truncated { expected: 17, received: 5 })),
+            "(broken pipe after 5 payload bytes): expected Truncated {{ expected: 17, received: 5 }} | received: {result:?}"
+        );
+    }
+
+    #[test]
+    fn another_transport_error_mid_frame_is_reported_as_io() {
+        let mut reader = FailsAfterItsBytes::new(vec![9, 0], io::ErrorKind::ConnectionReset);
+        let result: Result<u32, _> = read_frame(&mut reader);
+        assert!(
+            matches!(&result, Err(FrameError::Io(error)) if error.kind() == io::ErrorKind::ConnectionReset),
+            "(reset after 2 header bytes): expected Io(ConnectionReset) | received: {result:?}"
+        );
+    }
+
+    #[test]
+    fn interrupted_reads_are_retried_until_the_frame_is_whole() {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &("hello".to_owned(), 42u32)).unwrap();
+        let mut reader =
+            InterruptedBetweenBytes { bytes: Cursor::new(wire), interrupt_next: false };
+        let decoded: (String, u32) = read_frame(&mut reader).unwrap();
+        assert_eq!(decoded, ("hello".to_owned(), 42), "(frame read through Interrupted)");
     }
 
     #[test]
