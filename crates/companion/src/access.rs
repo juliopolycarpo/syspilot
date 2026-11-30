@@ -34,13 +34,13 @@ use windows::Win32::UI::Accessibility::{
     UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent, UiaRaiseNotificationEvent,
     UiaRaiseStructureChangedEvent, UiaRect, UiaReturnRawElementProvider,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::{BOOL, BSTR, Error, IUnknown, Interface, Result};
 
 use crate::layout::{Layout, Rect};
 use crate::progress::BAR_END;
 use crate::screen::{Bar, Command, Mark, Screen};
+use crate::win32::dpi_of;
 
 /// What the window posts itself when a screen reader presses a button;
 /// `wparam` is the button's index.
@@ -399,8 +399,7 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
         let mut origin = POINT::default();
         // SAFETY: a live window and a valid point.
         _ = unsafe { ClientToScreen(window, &mut origin) };
-        // SAFETY: a live window.
-        let scale = f64::from(unsafe { GetDpiForWindow(window) }.max(96)) / 96.0;
+        let scale = f64::from(dpi_of(window)) / 96.0;
         Ok(UiaRect {
             left: f64::from(origin.x) + f64::from(rect.x) * scale,
             top: f64::from(origin.y) + f64::from(rect.y) * scale,
@@ -428,8 +427,7 @@ impl IRawElementProviderFragmentRoot_Impl for Element_Impl {
             let mut point = POINT { x: x as i32, y: y as i32 };
             // SAFETY: a live window and a valid point.
             _ = unsafe { ScreenToClient(view.window, &mut point) };
-            // SAFETY: a live window.
-            let scale = 96.0 / unsafe { GetDpiForWindow(view.window) }.max(96) as f32;
+            let scale = 96.0 / dpi_of(view.window) as f32;
             part_at(&view.screen, &view.layout, point.x as f32 * scale, point.y as f32 * scale)
         });
         match found.flatten() {

@@ -32,10 +32,7 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::LoadIconWithScaleDown;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetClientRect};
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -45,6 +42,7 @@ use crate::progress::BAR_END;
 use crate::screen::{Badge, Mark, Screen};
 use crate::surface::icon_name;
 use crate::theme::{Backdrop, Color, Palette};
+use crate::win32::{create_in_process, dpi_of, module};
 
 /// Corner radius of the card and of a button, after Fluent's
 /// `OverlayCornerRadius` and `ControlCornerRadius`.
@@ -230,10 +228,9 @@ impl Painter {
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?;
         // SAFETY: the shared factory, from the system's dwrite.dll.
         let write: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
-        // SAFETY: an in-process class registered by Windows; COM is
-        // initialised on this thread by the caller.
-        let imaging: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
+        // An in-process class registered by Windows; COM is initialised on
+        // this thread by the caller.
+        let imaging: IWICImagingFactory = create_in_process(&CLSID_WICImagingFactory)?;
         let round_properties = D2D1_STROKE_STYLE_PROPERTIES {
             startCap: D2D1_CAP_STYLE_ROUND,
             endCap: D2D1_CAP_STYLE_ROUND,
@@ -337,8 +334,7 @@ impl Painter {
     /// frame.
     pub fn resize(&mut self, window: HWND) {
         let Some(target) = &self.target else { return };
-        // SAFETY: `window` is the live window this target draws.
-        if unsafe { GetDpiForWindow(window) } != target.dpi {
+        if dpi_of(window) != target.dpi {
             // The icon is made for one size in pixels: make it all again.
             self.target = None;
             return;
@@ -351,8 +347,7 @@ impl Painter {
     }
 
     fn make_target(&self, window: HWND) -> Result<Target> {
-        // SAFETY: `window` is a live window.
-        let dpi = unsafe { GetDpiForWindow(window) };
+        let dpi = dpi_of(window);
         let properties = D2D1_RENDER_TARGET_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -384,8 +379,7 @@ impl Painter {
     /// The app's icon, at the badge's size in pixels at `dpi`.
     fn icon(&self, target: &ID2D1HwndRenderTarget, dpi: u32) -> Result<ID2D1Bitmap> {
         let pixels = (BADGE * dpi as f32 / 96.0).round() as i32;
-        // SAFETY: a null name asks for this executable's module.
-        let module = unsafe { GetModuleHandleW(None) }?;
+        let module = module()?;
         // SAFETY: the resource ID is passed in a name's place, as Windows
         // takes it; the icon is destroyed below.
         let icon = unsafe {
@@ -568,15 +562,7 @@ impl Canvas<'_> {
 
     fn text(&self, text: &str, style: Style, rect: &Rect, color: Color) {
         let Ok(layout) = self.painter.text_layout(text, style, rect.width, None) else { return };
-        // SAFETY: a live layout and brush.
-        unsafe {
-            self.target.DrawTextLayout(
-                point(rect.x, rect.y),
-                &layout,
-                self.color(color),
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-        }
+        self.draw_layout(&layout, rect, color);
     }
 
     /// `text` in the middle of `rect`, on one line.
@@ -585,11 +571,16 @@ impl Canvas<'_> {
         else {
             return;
         };
+        self.draw_layout(&layout, rect, color);
+    }
+
+    /// Draws `layout` from `rect`'s top left corner.
+    fn draw_layout(&self, layout: &IDWriteTextLayout, rect: &Rect, color: Color) {
         // SAFETY: a live layout and brush.
         unsafe {
             self.target.DrawTextLayout(
                 point(rect.x, rect.y),
-                &layout,
+                layout,
                 self.color(color),
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
@@ -739,17 +730,12 @@ mod tests {
     use windows::core::Interface;
 
     use super::*;
+    use crate::win32::initialise_com;
 
     /// A painter on this test's thread, which gets the COM the WIC factory
     /// needs, as `Window::open` sets it up.
     fn test_painter() -> Painter {
-        // SAFETY: initialises COM on this test thread.
-        _ = unsafe {
-            windows::Win32::System::Com::CoInitializeEx(
-                None,
-                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-            )
-        };
+        initialise_com();
         Painter::new().expect("Direct2D and DirectWrite are part of Windows")
     }
 

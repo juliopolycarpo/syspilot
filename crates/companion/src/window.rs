@@ -14,21 +14,15 @@ use syspilot_proto::update::CompanionTheme;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromPoint, PAINTSTRUCT,
 };
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::UiaRootObjectId;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
-use windows::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
-};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
@@ -40,14 +34,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ChangeWindowMessageFilterEx,
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
     GetMessageW, GetWindowLongPtrW, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW,
-    MSG, MSGFLT_ALLOW, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
+    MSG, MSGFLT_ALLOW, RegisterClassW, RegisterWindowMessageW, SET_WINDOW_POS_FLAGS, SW_HIDE,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLOSE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETOBJECT,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CAPTION,
+    WS_OVERLAPPED, WS_SYSMENU,
 };
-use windows::core::{BOOL, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
 use crate::access::{self, Access, Event, INVOKE_MESSAGE, View};
 use crate::follow::{Follower, Tick};
@@ -60,6 +55,7 @@ use crate::surface::{Choice, ProgressEnd, Surface, icon_name};
 use crate::system;
 use crate::theme::{Backdrop, Look, Palette, Scheme, backdrop, wanted_backdrop};
 use crate::watch::{Phase, Step};
+use crate::win32::{create_in_process, dpi_of, initialise_com, module};
 
 /// The window's title, as the task dialog had it.
 const TITLE: PCWSTR = w!("SysPilot update");
@@ -92,10 +88,9 @@ struct Taskbar {
 
 impl Taskbar {
     fn new() -> Option<Self> {
-        // SAFETY: an in-process class registered by Windows; COM is
-        // initialised on this thread.
-        let list: ITaskbarList3 =
-            unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) }.ok()?;
+        // An in-process class registered by Windows; COM is initialised on
+        // this thread.
+        let list: ITaskbarList3 = create_in_process(&TaskbarList).ok()?;
         // SAFETY: a live list, initialised once before use.
         unsafe { list.HrInit() }.ok()?;
         Some(Self { list })
@@ -156,14 +151,6 @@ pub struct Window {
     state: Box<RefCell<State>>,
 }
 
-fn dpi_of(window: HWND) -> u32 {
-    // SAFETY: `window` is a live window.
-    match unsafe { GetDpiForWindow(window) } {
-        0 => 96,
-        dpi => dpi,
-    }
-}
-
 /// The window's outer size for content `width` × `height` DIPs at `dpi`.
 fn outer_size(width: f32, height: f32, dpi: u32) -> (i32, i32) {
     let scale = dpi as f32 / 96.0;
@@ -214,16 +201,8 @@ impl State {
     /// Gives `window` the title bar and backdrop that go with `look`, the
     /// one the state's palette was made from.
     fn style_window(&mut self, window: HWND, look: Look) {
-        let dark = BOOL::from(matches!(look, Look::Fluent(Scheme::Dark, _)));
-        // SAFETY: a BOOL, sized as the attribute takes, on a live window.
-        _ = unsafe {
-            DwmSetWindowAttribute(
-                window,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&raw const dark).cast::<c_void>(),
-                size_of::<BOOL>() as u32,
-            )
-        };
+        let dark = matches!(look, Look::Fluent(Scheme::Dark, _));
+        _ = set_dwm_integer(window, DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
         let wanted = wanted_backdrop(system::build(), matches!(look, Look::Contrast(_)));
         let accepted = wanted == Backdrop::Mica && set_mica(window, true);
         if !accepted {
@@ -257,18 +236,9 @@ impl State {
         let new_layout = lay_out(&screen, &self.painter);
         if new_layout.height != self.layout.height {
             let (width, height) = outer_size(new_layout.width, new_layout.height, dpi_of(window));
-            // SAFETY: a live window; it keeps its place and stacking.
-            _ = unsafe {
-                SetWindowPos(
-                    window,
-                    None,
-                    0,
-                    0,
-                    width,
-                    height,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+            // The window keeps its place and stacking.
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            set_window_position(window, (0, 0), (width, height), flags);
             // The WM_SIZE this sends finds the state busy: resize here.
             self.painter.resize(window);
         }
@@ -477,18 +447,14 @@ impl State {
                 let suggested = unsafe { *(lparam.0 as *const RECT) };
                 let dpi = u32::from(wparam.0 as u16);
                 let (width, height) = outer_size(self.layout.width, self.layout.height, dpi);
-                // SAFETY: a live window, moved where Windows suggests.
-                _ = unsafe {
-                    SetWindowPos(
-                        window,
-                        None,
-                        suggested.left,
-                        suggested.top,
-                        width,
-                        height,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    )
-                };
+                // Moved where Windows suggests.
+                let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+                set_window_position(
+                    window,
+                    (suggested.left, suggested.top),
+                    (width, height),
+                    flags,
+                );
                 self.painter.resize(window);
                 invalidate(window);
             }
@@ -545,16 +511,35 @@ fn set_mica(window: HWND, on: bool) -> bool {
     // SAFETY: valid margins on a live window.
     let extended = unsafe { DwmExtendFrameIntoClientArea(window, &margins) };
     let kind = if on { DWMSBT_MAINWINDOW } else { DWMSBT_NONE };
-    // SAFETY: the backdrop type, sized as the attribute takes.
-    let set = unsafe {
+    let set = set_dwm_integer(window, DWMWA_SYSTEMBACKDROP_TYPE, kind.0);
+    extended.is_ok() && set.is_ok()
+}
+
+/// Sets a window attribute that is one 32-bit integer: a BOOL or a
+/// backdrop type.
+fn set_dwm_integer(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: i32) -> Result<()> {
+    // SAFETY: `value` lives through the call and is as large as `size` says;
+    // a window that is not live, or an attribute of another size, only makes
+    // the call fail.
+    unsafe {
         DwmSetWindowAttribute(
             window,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&raw const kind).cast::<c_void>(),
-            size_of_val(&kind) as u32,
+            attribute,
+            (&raw const value).cast::<c_void>(),
+            size_of::<i32>() as u32,
         )
-    };
-    extended.is_ok() && set.is_ok()
+    }
+}
+
+/// Moves and sizes `window` to the outer rectangle, as `flags` say.
+fn set_window_position(
+    window: HWND,
+    (x, y): (i32, i32),
+    (width, height): (i32, i32),
+    flags: SET_WINDOW_POS_FLAGS,
+) {
+    // SAFETY: a window that is not live only makes the call fail.
+    _ = unsafe { SetWindowPos(window, None, x, y, width, height, flags) };
 }
 
 /// Tells screen readers what the state set aside, once it is free.
@@ -614,9 +599,8 @@ unsafe extern "system" fn window_procedure(
 impl Window {
     /// Makes the window, hidden, in the app's `theme`.
     pub fn open(theme: CompanionTheme) -> Result<Self> {
-        // SAFETY: COM for this thread, once, for Direct2D's helpers and the
-        // taskbar; a second call is harmless.
-        _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // COM for this thread, for Direct2D's helpers and the taskbar.
+        initialise_com();
         let painter = Painter::new()?;
         let look = system::look(theme);
         let state = Box::new(RefCell::new(State {
@@ -645,8 +629,7 @@ impl Window {
         let (x, y, width, height) = placement(&first);
         state.borrow_mut().layout = first;
 
-        // SAFETY: a null name asks for this executable's module.
-        let module = unsafe { GetModuleHandleW(None) }?;
+        let module = module()?;
         let class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(window_procedure),
@@ -781,7 +764,35 @@ impl Drop for Window {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
     use super::*;
+
+    #[test]
+    fn a_window_is_moved_and_sized_to_the_outer_rectangle_given() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        set_window_position(window.handle, (10, 20), (300, 200), SWP_NOZORDER | SWP_NOACTIVATE);
+        let mut rect = RECT::default();
+        // SAFETY: the live window just opened and a valid out-pointer.
+        unsafe { GetWindowRect(window.handle, &mut rect) }.expect("the window's rectangle");
+        assert_eq!(
+            (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top),
+            (10, 20, 300, 200),
+            "(outer rectangle): expected left, top, width and height of 10, 20, 300, 200"
+        );
+    }
+
+    #[test]
+    fn a_window_attribute_is_set_on_a_window_and_refused_on_none() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let set = set_dwm_integer(window.handle, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        assert!(
+            set.is_ok(),
+            "(dark title bar on a live window): expected it set | received: {set:?}"
+        );
+        let refused = set_dwm_integer(HWND::default(), DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        assert!(refused.is_err(), "(no window): expected an error | received: {refused:?}");
+    }
 
     #[test]
     fn the_window_grows_with_the_dpi_and_takes_its_frame_around_the_content() {

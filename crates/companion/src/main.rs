@@ -29,6 +29,7 @@ mod surface;
 mod system;
 mod theme;
 mod watch;
+mod win32;
 mod window;
 
 use std::path::{Path, PathBuf};
