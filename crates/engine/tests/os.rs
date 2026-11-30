@@ -487,12 +487,27 @@ fn launcher_terminates_a_command_that_exceeds_its_timeout() {
     );
     // The wait ends at the timeout whether or not the kill worked: only
     // the process list shows that it did.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut alive = pings_running_with(&marker);
-    while alive != 0 && Instant::now() < deadline {
-        alive = pings_running_with(&marker);
-    }
+    let alive = wait_for_no_pings(&marker);
     assert_eq!(alive, 0, "(ping past its timeout): expected it ended | received: still running");
+}
+
+/// How many `ping.exe` processes with `marker` still run after asking for up
+/// to three seconds: 0 as soon as none does. Each ask is a PowerShell start,
+/// which paces the loop.
+fn wait_for_no_pings(marker: &str) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut alive = pings_running_with(marker);
+    while alive != 0 && Instant::now() < deadline {
+        alive = pings_running_with(marker);
+    }
+    alive
+}
+
+#[test]
+fn waiting_for_pings_that_do_not_exist_gives_zero() {
+    // Above the sizes the other tests use, so no ping of theirs matches.
+    let marker = format!("-l {} 127.0.0.1", 60_000 + std::process::id() % 5_000);
+    assert_eq!(wait_for_no_pings(&marker), 0, "(marker no ping runs with): expected none");
 }
 
 /// How many `ping.exe` processes run with `marker` in their command line.
@@ -577,11 +592,7 @@ fn launcher_ends_what_a_command_started_even_when_it_finished_in_time() {
     assert_eq!(exit, 0, "(command that started a ping): expected the command to finish in time");
     // The job is closed as the launcher returns; give Windows a moment to
     // end the process, well short of the ping's 7 s.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut alive = pings_running_with(&marker);
-    while alive != 0 && Instant::now() < deadline {
-        alive = pings_running_with(&marker);
-    }
+    let alive = wait_for_no_pings(&marker);
     assert_eq!(
         alive, 0,
         "(ping started by a command that exited 0): expected it ended with the command"
