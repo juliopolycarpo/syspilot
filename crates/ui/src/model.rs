@@ -1858,23 +1858,46 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let text = |enabled, state, audit| {
             entry_badge(&status("a.b", enabled, state), audit).map(|badge| badge.text)
         };
-        assert_eq!(text(true, ActionState::Compliant, false), Some("Applied"));
-        assert_eq!(text(false, ActionState::Compliant, false), Some("Already set"));
-        assert_eq!(text(false, ActionState::Different, false), None);
-        assert_eq!(text(true, ActionState::Different, false), Some("Not applied yet"));
-        assert_eq!(
-            text(true, ActionState::Contested { retry_in_secs: 5 }, false),
-            Some("Contested")
-        );
-        let blocked = ActionState::NotEnforceable { reason: "x".into() };
-        assert_eq!(text(true, blocked, false), Some("Blocked by Windows"));
-        assert_eq!(text(true, ActionState::Failed { error: "x".into() }, false), Some("Failed"));
-        assert_eq!(text(true, ActionState::Unknown, false), Some("Can't check"));
-        let absent = ActionState::NotApplicable { reason: "x".into() };
-        assert_eq!(text(false, absent, false), Some("Not available"));
-        assert_eq!(text(false, ActionState::Compliant, true), Some("Passed"));
-        assert_eq!(text(false, ActionState::Different, true), Some("Needs attention"));
-        assert_eq!(text(false, ActionState::Unknown, true), Some("Can't check"));
+        let cases = [
+            (text(true, ActionState::Compliant, false), Some("Applied"), "on, compliant"),
+            (text(false, ActionState::Compliant, false), Some("Already set"), "off, compliant"),
+            (text(false, ActionState::Different, false), None, "off, different"),
+            (text(true, ActionState::Different, false), Some("Not applied yet"), "on, different"),
+            (
+                text(true, ActionState::Contested { retry_in_secs: 5 }, false),
+                Some("Contested"),
+                "on, contested",
+            ),
+            (
+                text(true, ActionState::NotEnforceable { reason: "x".into() }, false),
+                Some("Blocked by Windows"),
+                "on, not enforceable",
+            ),
+            (
+                text(true, ActionState::Failed { error: "x".into() }, false),
+                Some("Failed"),
+                "on, failed",
+            ),
+            (text(true, ActionState::Unknown, false), Some("Can't check"), "on, unknown"),
+            (
+                text(false, ActionState::NotApplicable { reason: "x".into() }, false),
+                Some("Not available"),
+                "off, not applicable",
+            ),
+            (text(false, ActionState::Compliant, true), Some("Passed"), "check, compliant"),
+            (
+                text(false, ActionState::Different, true),
+                Some("Needs attention"),
+                "check, different",
+            ),
+            (text(false, ActionState::Unknown, true), Some("Can't check"), "check, unknown"),
+        ];
+        for (received, expected, case) in cases {
+            assert_eq!(
+                received, expected,
+                "({case}): expected the badge {expected:?} | received: {received:?}"
+            );
+        }
     }
 
     #[test]
@@ -1903,12 +1926,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "Programs can read memory they should not see.",
         );
         assert_eq!(question, "Turn on this tweak?");
-        assert!(
-            text.starts_with("\"Turn off Spectre variant 2 and Meltdown mitigations\" makes"),
-            "(text): expected the tweak named inside it | received: {text:?}"
+        assert_eq!(
+            text,
+            "\"Turn off Spectre variant 2 and Meltdown mitigations\" makes your PC less protected.\n\nPrograms can read memory they should not see.\n\nYou can turn this tweak off again at any time, which puts the previous setting back.",
+            "(text): expected the tweak named inside it, then the risk | received: {text:?}"
         );
-        assert!(text.contains("Programs can read memory they should not see."), "{text:?}");
-        assert!(text.contains("turn this tweak off again"), "{text:?}");
         // The question is the same for every tweak, so it cannot contradict
         // the button, whatever the title says.
         let (other, _) = weakens_question("Allow forcing a crash from the keyboard", "x");
@@ -1918,7 +1940,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn unusual_states_are_explained_in_a_sentence() {
         let contested = status("a.b", true, ActionState::Contested { retry_in_secs: 125 });
-        assert!(entry_note(&contested).unwrap().ends_with("will try again in 2 min."));
+        assert_eq!(
+            entry_note(&contested).as_deref(),
+            Some(
+                "Something else keeps changing this setting. SysPilot stopped restoring it and will try again in 2 min."
+            ),
+            "(contested, retry in 125 s): expected the sentence with 2 min"
+        );
         let absent = ActionState::NotApplicable { reason: "needs Windows build 26100".into() };
         assert_eq!(
             entry_note(&status("a.b", false, absent)).unwrap(),
@@ -2002,10 +2030,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let noted: Vec<Category> =
             Category::ALL.into_iter().filter(|c| category_note(*c).is_some()).collect();
         assert_eq!(noted, [Category::Edge], "(category notes): expected Edge's only");
-        let note = category_note(Category::Edge).unwrap_or_default();
-        assert!(
-            note.contains("managed by your organization"),
-            "(Edge note): expected the words Edge shows | received: {note:?}"
+        assert_eq!(
+            category_note(Category::Edge),
+            Some(
+                "These switches set Edge's policies. While one is on, Edge says that it's managed by your organization and you can't change that setting in Edge."
+            ),
+            "(Edge note): expected the words Edge shows"
         );
     }
 
@@ -2015,12 +2045,24 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         ads.drift_count = 3;
         let snapshot = snapshot(vec![ads]);
         let row = &tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "")[0];
-        assert!(row.enabled && row.available && !row.audit);
-        assert_eq!(row.badge.as_ref().unwrap().text, "Applied");
-        assert_eq!(row.restored, 3);
+        assert_eq!(
+            (row.enabled, row.available, row.audit),
+            (true, true, false),
+            "(applied tweak): expected on, available and not a check"
+        );
+        assert_eq!(
+            row.badge.as_ref().map(|badge| badge.text),
+            Some("Applied"),
+            "(applied tweak): expected the Applied badge"
+        );
+        assert_eq!(row.restored, 3, "(applied tweak): expected the drift count");
 
         let rows = tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "");
-        assert!(rows[1].audit && !rows[1].available, "a check has no switch");
+        assert_eq!(
+            (rows[1].audit, rows[1].available),
+            (true, false),
+            "(check): expected a check with no switch"
+        );
     }
 
     #[test]
@@ -2143,8 +2185,15 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             ],
             "(power attention): expected one contested and one failed item, both opening Power"
         );
-        assert_eq!(items[0].note, power::HELD_BACK_TEXT);
-        assert_eq!(items[1].note, "The power settings could not be read.");
+        assert_eq!(
+            items[0].note,
+            power::HELD_BACK_TEXT,
+            "(contested power item): expected the held-back text"
+        );
+        assert_eq!(
+            items[1].note, "The power settings could not be read.",
+            "(failed power item): expected the unreadable text"
+        );
     }
 
     #[test]
@@ -2194,16 +2243,25 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             ],
             "(tuning attention): expected the contested, held and failed devices, opening Tuning"
         );
-        assert_eq!(items[2].note, "The values could not be set. Driver refused.");
+        assert_eq!(
+            items[2].note, "The values could not be set. Driver refused.",
+            "(failed device): expected the reason as a sentence"
+        );
     }
 
     #[test]
     fn failed_check_asks_for_attention_with_its_summary() {
         let snapshot = snapshot(vec![status("security.check", false, ActionState::Different)]);
         let attention = attention(&snapshot, &tweak_index(&snapshot));
-        assert_eq!(attention[0].badge.text, "Needs attention");
-        assert_eq!(attention[0].note, "Secure Boot stops tampered boot software.");
-        assert_eq!(attention[0].place, AttentionPlace::Category(Category::Security));
+        assert_eq!(
+            (attention[0].badge.text, attention[0].note.as_str(), attention[0].place),
+            (
+                "Needs attention",
+                "Secure Boot stops tampered boot software.",
+                AttentionPlace::Category(Category::Security)
+            ),
+            "(failed check): expected the badge, its summary and its category"
+        );
     }
 
     #[test]
@@ -2404,12 +2462,18 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn per_thread_and_per_core_sensors_are_told_from_the_rest() {
         for key in ["cpu.thread0.load", "cpu.thread27.load", "cpu.core3.temp", "cpu1.core12.temp"] {
-            assert!(is_per_unit_sensor(key), "{key}");
+            assert!(
+                is_per_unit_sensor(key),
+                "(sensor {key}): expected a per-unit sensor | received: false"
+            );
         }
         for key in
             ["cpu.load", "cpu.core-max.temp", "cpu.package.temp", "board.fan1", "cpu.threads"]
         {
-            assert!(!is_per_unit_sensor(key), "{key}");
+            assert!(
+                !is_per_unit_sensor(key),
+                "(sensor {key}): expected a main sensor | received: per-unit"
+            );
         }
     }
 
@@ -2796,17 +2860,24 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn a_switch_stands_where_the_user_put_it_until_the_answer_comes() {
         let mut pending = HashMap::new();
-        assert!(standing(&pending, "power:keep", true), "(nothing pending): expected reported");
-        assert!(!standing(&pending, "power:keep", false), "(nothing pending): expected reported");
+        let cases = [
+            (standing(&pending, "power:keep", true), true, "nothing pending, reported on"),
+            (standing(&pending, "power:keep", false), false, "nothing pending, reported off"),
+        ];
+        for (received, expected, case) in cases {
+            assert_eq!(
+                received, expected,
+                "({case}): expected the reported value {expected} | received: {received}"
+            );
+        }
         pending.insert("power:keep".to_owned(), false);
-        assert!(
-            !standing(&pending, "power:keep", true),
-            "(turned off, request under way): expected the user's choice"
-        );
-        assert!(
-            standing(&pending, "region:keep", true),
-            "(another key pending): expected the reported value of this one"
-        );
+        let cases = [
+            (standing(&pending, "power:keep", true), false, "turned off, request under way"),
+            (standing(&pending, "region:keep", true), true, "another key pending"),
+        ];
+        for (received, expected, case) in cases {
+            assert_eq!(received, expected, "({case}): expected {expected} | received: {received}");
+        }
     }
 
     fn update(mode: UpdateMode, state: UpdateState, checked_unix: Option<u64>) -> UpdateStatus {
@@ -2830,9 +2901,10 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "SysPilot is not checking for updates."
         );
         let never = text(update(UpdateMode::Notify, UpdateState::Idle, None)).0;
-        assert!(
-            never.contains("not checked"),
-            "(never checked): expected \"not checked\" | received: {never:?}"
+        assert_eq!(
+            never,
+            "SysPilot has not checked for updates yet. It does a few minutes after the PC starts.",
+            "(never checked): expected the first-check line | received: {never:?}"
         );
         assert_eq!(
             text(update(UpdateMode::Notify, UpdateState::Checking, None)).0,
@@ -2852,7 +2924,15 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             )
         );
         let unavailable = text(update(UpdateMode::Notify, UpdateState::Unavailable, None));
-        assert!(unavailable.0.starts_with("This copy of SysPilot does not update itself"));
+        assert_eq!(
+            unavailable,
+            (
+                "This copy of SysPilot does not update itself. An installed release does."
+                    .to_owned(),
+                Tone::Neutral
+            ),
+            "(unavailable): expected the line for a copy that doesn't update itself"
+        );
     }
 
     #[test]
@@ -2862,11 +2942,26 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             update_banner(&update(UpdateMode::Notify, found(), None)),
             Some(("SysPilot 0.2.1 is available.".to_owned(), true))
         );
-        let automatic = update_banner(&update(UpdateMode::Automatic, found(), None)).unwrap();
-        assert!(automatic.0.ends_with("installed when you close this window.") && automatic.1);
-        let installing =
-            update_banner(&update(UpdateMode::Notify, UpdateState::Installing, None)).unwrap();
-        assert!(!installing.1, "(banner): expected no second offer while installing");
+        let automatic = update_banner(&update(UpdateMode::Automatic, found(), None));
+        assert_eq!(
+            automatic,
+            Some((
+                "SysPilot 0.2.1 is ready and will be installed when you close this window."
+                    .to_owned(),
+                true
+            )),
+            "(automatic mode, version found): expected the ready line with the offer | received: {automatic:?}"
+        );
+        let installing = update_banner(&update(UpdateMode::Notify, UpdateState::Installing, None));
+        assert_eq!(
+            installing,
+            Some((
+                "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards."
+                    .to_owned(),
+                false
+            )),
+            "(installing): expected the line and no second offer | received: {installing:?}"
+        );
         for quiet in [
             UpdateState::Idle,
             UpdateState::Checking,
@@ -2884,7 +2979,16 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             names,
             ["Don't check for updates", "Tell me about updates", "Install updates automatically"]
         );
-        assert!(UpdateMode::ALL.into_iter().all(|mode| update_mode_detail(mode).ends_with('.')));
+        let details: Vec<&str> = UpdateMode::ALL.into_iter().map(update_mode_detail).collect();
+        assert_eq!(
+            details,
+            [
+                "SysPilot never checks for a new version and never mentions one.",
+                "SysPilot checks once a day and tells you when there is a new version. You decide when to install it.",
+                "SysPilot checks once a day and installs a new version by itself while this window is closed."
+            ],
+            "(update mode details): expected one sentence for each mode"
+        );
     }
 
     /// A status whose only meaningful parts are the driver and fan control.
@@ -3376,7 +3480,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(risky, Some("RX 550"), "(risky device): expected the first in the list");
 
         let only_gone = [TuningDevice::missing(&saved_voltage("gpu.gone", 1000))];
-        assert_eq!(tuning_risky_device(&only_gone, &saved), None);
+        assert_eq!(
+            tuning_risky_device(&only_gone, &saved),
+            None,
+            "(only a device that is gone): expected none risky"
+        );
         assert_eq!(tuning_risky_device(&devices, &[]), None, "no setting, nothing set");
     }
 
@@ -3389,8 +3497,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         };
         assert_eq!(after(None, Some(-20.0)), None, "the box echoing the saved value");
         assert_eq!(after(None, None), None, "an emptied box");
-        assert_eq!(after(None, Some(f64::NAN)), None);
-        assert_eq!(after(None, Some(-30.4)), Some(Some(-30)));
+        assert_eq!(after(None, Some(f64::NAN)), None, "(NaN entered): expected no draft");
+        assert_eq!(after(None, Some(-30.4)), Some(Some(-30)), "(-30.4 entered): expected -30");
         assert_eq!(after(None, Some(500.0)), Some(Some(75)), "clamped to the range");
         assert_eq!(after(None, Some(1e30)), Some(Some(75)), "too large for an i32 still clamps");
         let entered = draft(&[("power-limit", -30)]);
@@ -3412,10 +3520,30 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             TuningKind::MemoryClock,
             TuningKind::MemoryVoltage,
         ];
+        let names: Vec<&str> = kinds.into_iter().map(tuning_control_name).collect();
+        assert_eq!(
+            names,
+            [
+                "Power limit",
+                "Temperature limit",
+                "Fan target temperature",
+                "Highest fan speed",
+                "Lowest fan speed",
+                "Lowest clock when quiet",
+                "Clock",
+                "Voltage",
+                "Memory clock",
+                "Memory voltage",
+            ],
+            "(control names): expected one name for each kind"
+        );
         for kind in kinds {
-            assert!(!tuning_control_name(kind).is_empty(), "{kind:?}");
             let detail = tuning_control_detail(kind);
-            assert_eq!(detail.is_empty(), tuning_kind_is_risky(kind), "{kind:?}: {detail:?}");
+            assert_eq!(
+                detail.is_empty(),
+                tuning_kind_is_risky(kind),
+                "({kind:?}): expected a sentence for the safe kinds and none for the risky ones | received: {detail:?}"
+            );
         }
     }
 
@@ -3431,50 +3559,82 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn a_build_without_fan_control_says_so_before_anything_else() {
         // Even with the driver missing: installing PawnIO would not help.
         let status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
-        let gate = fan_gate(&status).unwrap();
-        assert!(
-            gate.text.starts_with("This build of SysPilot can't control fans."),
-            "(gate text): expected the build to be named first | received: {}",
-            gate.text
+        let gate = fan_gate(&status);
+        assert_eq!(
+            gate,
+            Some(FanGate {
+                tone: Tone::Neutral,
+                text: "This build of SysPilot can't control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan."
+                    .into(),
+                needs_driver: false,
+            }),
+            "(build without fan control, driver missing): expected the build named first | received: {gate:?}"
         );
-        assert!(
-            !gate.needs_driver,
-            "(needs_driver): expected false for a build without the feature"
-        );
-        assert_eq!(gate.tone, Tone::Neutral);
     }
 
     #[test]
     fn a_missing_or_broken_driver_outranks_the_boards_own_reason() {
         let reason = read_only("PawnIO is not installed");
-        let missing = fan_gate(&status_with_fans(DriverState::Missing, reason.clone())).unwrap();
-        assert!(missing.needs_driver && missing.tone == Tone::Caution, "{missing:?}");
-        assert!(
-            missing.text.starts_with("Fan control is off. PawnIO is not installed."),
-            "(gate text): expected the driver sentence | received: {}",
-            missing.text
+        let missing = fan_gate(&status_with_fans(DriverState::Missing, reason.clone()));
+        assert_eq!(
+            missing,
+            Some(FanGate {
+                tone: Tone::Caution,
+                text: "Fan control is off. PawnIO is not installed. SysPilot reads and sets fan speeds through it."
+                    .into(),
+                needs_driver: true,
+            }),
+            "(driver missing): expected the driver sentence | received: {missing:?}"
         );
         let old = DriverState::TooOld { version: "1.0".into(), required: "2.0".into() };
-        let old = fan_gate(&status_with_fans(old, reason.clone())).unwrap();
-        assert!(old.text.contains("PawnIO 1.0 is too old. Version 2.0 or later is needed."));
+        let old = fan_gate(&status_with_fans(old, reason.clone()));
+        assert_eq!(
+            old,
+            Some(FanGate {
+                tone: Tone::Caution,
+                text: "Fan control is off. PawnIO 1.0 is too old. Version 2.0 or later is needed."
+                    .into(),
+                needs_driver: true,
+            }),
+            "(driver too old): expected the version sentence | received: {old:?}"
+        );
         let failed = DriverState::Failed { error: "access denied".into() };
-        let failed = fan_gate(&status_with_fans(failed, reason)).unwrap();
-        assert_eq!(failed.tone, Tone::Bad);
-        assert!(failed.text.ends_with("can't be used. Access denied."), "{}", failed.text);
+        let failed = fan_gate(&status_with_fans(failed, reason));
+        assert_eq!(
+            failed,
+            Some(FanGate {
+                tone: Tone::Bad,
+                text: "Fan control is off. PawnIO is installed but can't be used. Access denied."
+                    .into(),
+                needs_driver: true,
+            }),
+            "(driver failed): expected the error as a sentence | received: {failed:?}"
+        );
     }
 
     #[test]
     fn a_read_only_board_gives_the_services_reason_as_a_sentence() {
         let status =
             status_with_fans(ready(), read_only("the board's entry has not been validated"));
-        let gate = fan_gate(&status).unwrap();
+        let gate = fan_gate(&status);
         assert_eq!(
-            gate.text,
-            "Fan control is off for this board: the board's entry has not been validated."
+            gate,
+            Some(FanGate {
+                tone: Tone::Neutral,
+                text:
+                    "Fan control is off for this board: the board's entry has not been validated."
+                        .into(),
+                needs_driver: false,
+            }),
+            "(read-only board): expected the reason as a sentence | received: {gate:?}"
         );
-        assert!(!gate.needs_driver);
         let already = status_with_fans(ready(), read_only("board not in the catalog."));
-        assert!(fan_gate(&already).unwrap().text.ends_with("catalog."), "no doubled full stop");
+        let received = fan_gate(&already).map(|gate| gate.text);
+        assert_eq!(
+            received.as_deref(),
+            Some("Fan control is off for this board: board not in the catalog."),
+            "(reason with a full stop): expected no doubled full stop | received: {received:?}"
+        );
         let silent = fan_gate(&status_with_fans(ready(), read_only("  "))).unwrap();
         assert_eq!(silent.text, "Fan control is off for this board.");
     }
@@ -3487,7 +3647,10 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn the_subtitle_names_the_board_when_it_is_known() {
         let plain = fan_page_subtitle("");
-        assert!(plain.starts_with("Each fan's speed"), "{plain}");
+        assert_eq!(
+            plain, "Each fan's speed, the curve that drives it and whether SysPilot follows it.",
+            "(no board): expected the plain subtitle | received: {plain:?}"
+        );
         assert_eq!(fan_page_subtitle("  "), plain, "blank is unknown");
         assert_eq!(fan_page_subtitle("Fake board"), format!("Fake board. {plain}"));
     }
@@ -3500,10 +3663,17 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             channels: Vec::new(),
         };
         let unknown = fan_channels_missing_text(&fans(read_only("x"), ""));
-        assert!(unknown.contains("not in SysPilot's fan catalog"), "{unknown}");
-        assert!(unknown.ends_with("on the Sensors page."), "{unknown}");
+        assert_eq!(
+            unknown,
+            "This PC's board is not in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
+            "(board unknown): expected the catalog named | received: {unknown:?}"
+        );
         let known = fan_channels_missing_text(&fans(read_only("x"), " Fake board "));
-        assert!(known.starts_with("The catalog lists no fan channels for Fake board."), "{known}");
+        assert_eq!(
+            known,
+            "The catalog lists no fan channels for Fake board. Raw fan speeds are on the Sensors page.",
+            "(board known): expected the board named | received: {known:?}"
+        );
         // Without the feature nothing was looked up, so the catalog is not blamed.
         let unbuilt = fan_channels_missing_text(&fans(FanAvailability::NotInBuild, ""));
         assert_eq!(unbuilt, "Fan speeds are on the Sensors page.");
