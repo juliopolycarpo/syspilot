@@ -153,7 +153,13 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     let level = app.level();
     let rows = model::tweak_rows(&app.snapshot, category, level, &app.filter);
     let mut content: Vec<KeyedView> = Vec::new();
-    let unfiltered = model::tweak_count(&app.snapshot, category, level);
+    // With no filter the rows are every visible tweak: count them without
+    // walking the catalog a second time.
+    let unfiltered = if app.filter.trim().is_empty() {
+        rows.len()
+    } else {
+        model::tweak_count(&app.snapshot, category, level)
+    };
     // A filter is only worth its space on a long list.
     if unfiltered > 8 {
         let mut filter_bar = vec![KeyedView::new(
