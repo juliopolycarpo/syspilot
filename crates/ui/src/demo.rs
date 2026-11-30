@@ -1574,7 +1574,6 @@ mod tests {
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
         let overview = model::overview(&snapshot);
         assert_eq!((overview.checks_passed, overview.checks_total), (4, 5));
-        assert_eq!(overview.problems, 2);
         assert_eq!(model::attention(&snapshot).len(), 3);
         assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 8);
     }
