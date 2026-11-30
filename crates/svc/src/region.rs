@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, TIME_SERVICE_PARAMETERS_KEY, TIME_ZONE_KEY,
-    TimeAndLanguage, USER_INTERNATIONAL_KEY, UserLanguageSettings,
+    TimeAndLanguage, USER_DESKTOP_KEY, USER_INTERNATIONAL_KEY, UserLanguageSettings,
 };
 use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
 use syspilot_proto::region::{
@@ -307,7 +307,8 @@ fn keeps_time(config: &RegionConfig) -> bool {
 
 /// The registry keys whose changes the kept settings react to: the time
 /// settings' keys and, for each user in `signed_in` with settings kept, the
-/// key their language settings are under.
+/// key their language settings are under, and the one their display
+/// language is under if one is kept.
 pub fn watches(config: &RegionConfig, signed_in: &BTreeSet<String>) -> Vec<WatchSpec> {
     if !config.enforce {
         return Vec::new();
@@ -327,6 +328,14 @@ pub fn watches(config: &RegionConfig, signed_in: &BTreeSet<String>) -> Vec<Watch
                 key: USER_INTERNATIONAL_KEY.into(),
                 subtree: true,
             });
+            // The display language is kept outside the International key.
+            if user.display_language.is_some() {
+                watches.push(WatchSpec {
+                    hive: Hive::User(user.sid.clone()),
+                    key: USER_DESKTOP_KEY.into(),
+                    subtree: false,
+                });
+            }
         }
     }
     watches
@@ -1311,6 +1320,33 @@ mod tests {
         assert!(watches.contains(&user_watch), "(watches): {watches:?}");
         assert!(watches.iter().any(|watch| watch.key == TIME_ZONE_KEY));
         assert!(keeper.watches(&RegionConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn a_kept_display_language_has_its_own_key_watched() {
+        let (system, _, mut keeper) = keeper();
+        system.set_user_externally(
+            SID,
+            UserLanguageSettings { display_language: Some("en-US".into()), ..signed_in_settings() },
+        );
+        let config = kept(&mut keeper);
+        let desktop_watch = WatchSpec {
+            hive: Hive::User(SID.into()),
+            key: USER_DESKTOP_KEY.into(),
+            subtree: false,
+        };
+        let watches = keeper.watches(&config);
+        assert!(
+            watches.contains(&desktop_watch),
+            "(watches): expected {desktop_watch:?} | received: {watches:?}"
+        );
+        let mut without = config.clone();
+        without.users[0].display_language = None;
+        let watches = keeper.watches(&without);
+        assert!(
+            !watches.contains(&desktop_watch),
+            "(no display language kept): expected no {desktop_watch:?} | received: {watches:?}"
+        );
     }
 
     #[test]

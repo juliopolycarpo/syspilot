@@ -361,6 +361,8 @@ pub const TIME_SERVICE_PARAMETERS_KEY: &str =
 /// Where a user's languages, keyboards and formats are kept, under their
 /// hive.
 pub const USER_INTERNATIONAL_KEY: &str = r"Control Panel\International";
+/// Where a user's display language is kept, under their hive.
+pub const USER_DESKTOP_KEY: &str = r"Control Panel\Desktop";
 
 /// A user's language settings as Windows keeps them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
