@@ -585,7 +585,8 @@ impl LauncherState {
 
 /// A launcher that records commands and returns scripted exit codes.
 /// Unscripted programs exit with 0. A [`RunAs::User`] run with no one signed
-/// in is [`OsErrorKind::NotFound`] and is not recorded, as in
+/// in, and a [`Launcher::run_as_user`] for a user who is not signed in, are
+/// [`OsErrorKind::NotFound`] and are not recorded, as in
 /// [`Launcher::run`]; [`FakeLauncher::default`] knows no one, and
 /// [`FakeOs`] gives its launcher its own [`FakeSessions`].
 #[derive(Clone, Default)]
@@ -630,6 +631,19 @@ impl Launcher for FakeLauncher {
         command: &CommandLine,
         timeout: Duration,
     ) -> Result<i32, OsError> {
+        let signed_in = self
+            .sessions
+            .interactive_user_sids()
+            .iter()
+            .any(|signed_in| signed_in.eq_ignore_ascii_case(sid));
+        if !signed_in {
+            // Worded as the Windows implementation words it.
+            return Err(OsError::new(
+                OsErrorKind::NotFound,
+                format!("run as user {sid}: not logged on"),
+                0,
+            ));
+        }
         lock(&self.state).record(command, RunAs::User, Some(sid), timeout)
     }
 }
@@ -1334,10 +1348,11 @@ mod tests {
 
     #[test]
     fn a_run_as_a_named_user_records_that_user() {
-        let launcher = FakeLauncher::default();
+        let os = FakeOs::default();
+        os.sessions.set(&["S-1-5-21-7"]);
         let command = CommandLine { program: r"C:\x.exe".into(), args: vec![] };
-        launcher.run_as_user("S-1-5-21-7", &command, Duration::from_secs(5)).unwrap();
-        let launched = launcher.launched();
+        os.launcher.run_as_user("S-1-5-21-7", &command, Duration::from_secs(5)).unwrap();
+        let launched = os.launcher.launched();
         assert_eq!(
             launched
                 .iter()
@@ -1346,6 +1361,21 @@ mod tests {
             [(RunAs::User, Some("S-1-5-21-7"))],
             "(run_as_user): expected the user named recorded"
         );
+    }
+
+    #[test]
+    fn a_run_as_a_user_who_is_not_signed_in_is_not_found_and_not_recorded() {
+        let os = FakeOs::default();
+        os.sessions.set(&["S-1-5-21-1"]);
+        let command = CommandLine { program: r"C:\x.exe".into(), args: vec![] };
+        let refused = os.launcher.run_as_user("S-1-5-21-2", &command, Duration::from_secs(5));
+        let error = refused.expect_err("(run_as_user, user not signed in): expected an error");
+        assert_eq!(
+            (error.kind, error.context.as_str()),
+            (OsErrorKind::NotFound, "run as user S-1-5-21-2: not logged on"),
+            "(run_as_user, user not signed in): expected NotFound naming the user"
+        );
+        assert!(os.launcher.launched().is_empty(), "(refused run): expected nothing launched");
     }
 
     #[test]

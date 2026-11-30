@@ -288,7 +288,7 @@ impl RegionRunner for ProcessRegionRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_engine::fake::{FakeLauncher, FakeTimeAndLanguage};
+    use syspilot_engine::fake::{FakeLauncher, FakeSessions, FakeTimeAndLanguage};
     use syspilot_proto::region::Language;
 
     const SID: &str = "S-1-5-21-1-2-3-1001";
@@ -436,7 +436,10 @@ mod tests {
 
     #[test]
     fn a_users_job_runs_as_that_user_and_its_code_names_the_step() {
-        let launcher = FakeLauncher::default();
+        // The user is signed in: a run as a user who isn't is not found.
+        let sessions = FakeSessions::default();
+        sessions.set(&[SID]);
+        let launcher = FakeLauncher::with_sessions(sessions);
         let system = FakeTimeAndLanguage::default();
         launcher.script(POWERSHELL, Ok(14));
         let job = RegionJob::User { sid: SID.into(), settings: everything() };
@@ -452,10 +455,10 @@ mod tests {
 
     #[test]
     fn a_user_who_is_not_signed_in_is_said_so() {
+        // The default launcher knows no one signed in, so it refuses the run
+        // as Windows does.
         let launcher = FakeLauncher::default();
         let system = FakeTimeAndLanguage::default();
-        let gone = OsError::new(OsErrorKind::NotFound, "run as user: not logged on", 1008);
-        launcher.script(POWERSHELL, Err(gone));
         let job = RegionJob::User { sid: SID.into(), settings: everything() };
         assert_eq!(
             run_job(&job, &launcher, &system),
