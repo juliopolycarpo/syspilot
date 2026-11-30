@@ -651,10 +651,20 @@ the app sends it at once. The release build of `syspilot-svc.exe` grew by
 3,584 bytes with this and the end-of-look event together, to 1,565,184
 against the 1,572,864 byte budget.
 
-**Left open.** A client that completes `Hello` 32 times and then stays
-silent still holds every slot. That takes a signed-in user and a handshake
-per slot, and closing it is a different choice: a limit per client SID, or
-slots kept back for elevated administrators. Neither is made here.
+**After the handshake.** A client that completed `Hello` on every slot and
+then stayed silent would hold them all, and nothing times that out: a
+subscriber is silent for hours by design. One account therefore holds at
+most 16 connections, half of the slots; the next is refused with a reason
+before its welcome. The account is the client's SID, which the service reads
+at the handshake; clients whose account can't be read share one allowance.
+An app window holds one connection for its events and opens one more per
+load and per change, so 16 is far above real use. This adds 1,024 bytes
+(1,569,792 in all).
+
+**Left open.** Two accounts working together can still fill the slots, and a
+program that keeps opening silent connections holds each for 5 seconds.
+Slots kept back for elevated administrators would close the first; that
+choice is not made here.
 
 ## 32. The tuning keeps what it told in a small file, written by hand
 
