@@ -67,6 +67,22 @@ pub fn pipe_client_is_elevated(pipe: &PipeStream) -> bool {
     elevated && reverted
 }
 
+/// The SID of the client on the other end of `pipe`. `None` on any
+/// failure, which the service treats as not knowing who asks.
+///
+/// As for [`pipe_client_is_elevated`], a message must have been read first.
+pub fn pipe_client_sid(pipe: &PipeStream) -> Option<String> {
+    // SAFETY: the handle is the server end of a connected pipe, owned by
+    // `pipe` for the duration of the call.
+    if unsafe { ImpersonateNamedPipeClient(pipe.handle().raw()) } == 0 {
+        return None;
+    }
+    let sid = syspilot_engine::win::thread_user_sid();
+    // SAFETY: trivially safe; drops the impersonation started above.
+    let reverted = unsafe { RevertToSelf() } != 0;
+    sid.filter(|_| reverted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

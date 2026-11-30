@@ -2,6 +2,7 @@
 //!
 //! Everything calls the API directly: no child processes, no WMI, no COM.
 
+mod locale;
 mod power;
 mod process;
 mod registry;
@@ -14,10 +15,11 @@ use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_DOES_NOT_EXIST, GetLastError,
 };
 
+pub use locale::WinTimeAndLanguage;
 pub use power::WinPowerOptions;
-pub use process::{WinLauncher, WinSessions, process_user_sid, session_user_sid};
+pub use process::{WinLauncher, WinSessions, process_user_sid, session_user_sid, thread_user_sid};
 pub use registry::WinRegistry;
-pub use services::WinServices;
+pub use services::{WinServices, start_service};
 
 use crate::os::{Clock, Os, OsError, OsErrorKind};
 

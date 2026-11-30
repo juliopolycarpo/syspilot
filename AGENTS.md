@@ -84,8 +84,8 @@ tuning backends; depends on `proto`, `pawnio`).
 - The service is one event loop (`crates/svc/src/host.rs`) that owns all state. Pipe threads,
   registry watches and service controls only queue events. Idle means an infinite wait (except
   the daily update check; infinite when updates are off): a timeout exists only while something
-  is due (a contested retry, a paused watch, an `interval` trigger, a tuning look, sensor
-  sampling). Do not add other timers or polling.
+  is due (a contested retry, a paused watch, an `interval` trigger, a tuning look, a clock
+  sync tried again, sensor sampling). Do not add other timers or polling.
 - `crates/svc/src/core.rs` holds the decisions with no Win32, as `handle(request, elevated) ->
   (response, effects)`, and is tested against fakes. `host.rs` is the Win32 shell around it.
   Put logic in `core.rs` (or the per-feature state machines `updates.rs`, `tuning.rs`,

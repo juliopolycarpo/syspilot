@@ -20,6 +20,7 @@ use syspilot_proto::tuning::{
 };
 
 pub mod power;
+pub mod region;
 
 /// Samples kept per sensor for the small trend lines: one minute.
 pub const TREND_LEN: usize = 60;
@@ -290,6 +291,7 @@ pub fn category_name(category: Category) -> &'static str {
         Category::Reliability => "Reliability",
         Category::Other => "Look and feel",
         Category::Edge => "Microsoft Edge",
+        Category::Region => "Time and language",
     }
 }
 
@@ -303,6 +305,9 @@ pub fn category_blurb(category: Category) -> &'static str {
         Category::Reliability => "Updates, recovery and long-term stability.",
         Category::Other => "How Windows looks and what it suggests.",
         Category::Edge => "How the Edge browser syncs, tracks, searches and runs.",
+        Category::Region => {
+            "The time zone, the clock, your languages, keyboards and formats, and spelling."
+        }
     }
 }
 
@@ -2442,6 +2447,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             update: UpdateStatus::default(),
             tuning: Default::default(),
             power: Default::default(),
+            region: Default::default(),
             problems: Vec::new(),
         }
     }

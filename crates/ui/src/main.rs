@@ -11,6 +11,7 @@ mod contrast;
 mod demo;
 mod form;
 mod launch;
+mod locale;
 mod model;
 mod pages;
 mod preferences;

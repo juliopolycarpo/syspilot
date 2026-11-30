@@ -170,3 +170,23 @@ there the check passes and nothing runs. No Microsoft page names the package;
 `Microsoft.549981C3F5F10` is the name Windows shows for it in
 `Get-AppxPackage`. To turn Cortana off without removing it, use "Turn off
 Cortana" in the catalog.
+
+## Keep the hardware clock in UTC
+
+On a PC that also runs Linux, Windows reads the hardware clock as UTC, as
+Linux does, instead of as local time.
+
+```toml
+[[custom]]
+id = "custom.real-time-is-universal"
+title = "Keep the hardware clock in UTC"
+action = { registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\TimeZoneInformation', name = "RealTimeIsUniversal", data = { dword = 1 } } }
+```
+
+No Microsoft page documents `RealTimeIsUniversal`. Dual-boot guides
+recommend it, but Microsoft doesn't say whether Windows honors it, or how it
+behaves across sleep, hibernation or a time zone change. Restart for it to
+take effect. The catalog leaves it out and offers a documented way instead:
+tick *Sync the clock after applying* on the Time and language page, and the
+clock is set from the internet each time Windows starts. Without a network
+at start, the clock stays off until the sync is tried again.

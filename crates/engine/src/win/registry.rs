@@ -3,11 +3,13 @@
 use std::ptr;
 
 use syspilot_proto::win::wide;
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY,
     REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW,
-    RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
+    RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
 
 use super::os_error;
@@ -183,5 +185,69 @@ impl Registry for WinRegistry {
             ERROR_FILE_NOT_FOUND => Ok(false),
             code => Err(os_error(format!(r"delete key {hive}\{key}"), code)),
         }
+    }
+}
+
+/// The names under an open key that `enumerate` lists one by one: its
+/// values (`RegEnumValueW`) or its subkeys (`RegEnumKeyExW`). Names are at
+/// most 16,383 characters, the registry's limit.
+fn names(
+    handle: &Key,
+    enumerate: impl Fn(HKEY, u32, *mut u16, *mut u32) -> u32,
+) -> Result<Vec<String>, u32> {
+    let mut found = Vec::new();
+    let mut buffer = vec![0u16; 16_384];
+    for index in 0.. {
+        let mut length = buffer.len() as u32;
+        match enumerate(handle.0, index, buffer.as_mut_ptr(), &mut length) {
+            0 => found.push(String::from_utf16_lossy(&buffer[..length as usize])),
+            ERROR_NO_MORE_ITEMS => break,
+            code => return Err(code),
+        }
+    }
+    Ok(found)
+}
+
+/// The names of the values of `key`. Empty when the key does not exist.
+pub(super) fn value_names(hive: &Hive, key: &str) -> Result<Vec<String>, OsError> {
+    let Some(handle) = open(hive, key, KEY_QUERY_VALUE)? else { return Ok(Vec::new()) };
+    names(&handle, |raw, index, name, length| {
+        // SAFETY: `raw` is an open key; `name` is valid for writes of
+        // `*length` units; the type and data outputs are null (not
+        // requested).
+        unsafe {
+            RegEnumValueW(
+                raw,
+                index,
+                name,
+                length,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        }
+    })
+    .map_err(|code| os_error(format!(r"list the values of {hive}\{key}"), code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_values_of_a_key_windows_ships_are_listed_by_name() {
+        let key = r"SYSTEM\CurrentControlSet\Control\Keyboard Layouts";
+        let values = value_names(&Hive::Machine, &format!(r"{key}\00000409")).unwrap();
+        assert!(
+            values.iter().any(|name| name == "Layout Text"),
+            "(US layout): expected a Layout Text value | received: {values:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_key_has_no_names() {
+        let missing = r"SOFTWARE\SysPilot-Test\Never\Created";
+        assert_eq!(value_names(&Hive::Machine, missing).unwrap(), Vec::<String>::new());
     }
 }

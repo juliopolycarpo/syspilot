@@ -3,14 +3,18 @@
 use std::ptr;
 
 use syspilot_proto::win::wide;
-use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
-use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Foundation::{
+    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE,
+    GetLastError,
+};
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, OpenSCManagerW, OpenServiceW,
-    QUERY_SERVICE_CONFIGW, QueryServiceConfig2W, QueryServiceConfigW, SC_HANDLE,
-    SC_MANAGER_CONNECT, SERVICE_AUTO_START, SERVICE_BOOT_START, SERVICE_CHANGE_CONFIG,
-    SERVICE_CONFIG_DELAYED_AUTO_START_INFO, SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DEMAND_START,
-    SERVICE_DISABLED, SERVICE_NO_CHANGE, SERVICE_QUERY_CONFIG, SERVICE_SYSTEM_START,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
+    OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfig2W, QueryServiceConfigW,
+    QueryServiceStatus, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_AUTO_START, SERVICE_BOOT_START,
+    SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, SERVICE_CONTROL_PARAMCHANGE,
+    SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DEMAND_START, SERVICE_DISABLED, SERVICE_NO_CHANGE,
+    SERVICE_PAUSE_CONTINUE, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
+    SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_SYSTEM_START, StartServiceW,
 };
 
 use super::{last_error, os_error};
@@ -144,6 +148,60 @@ impl Services for WinServices {
         }
         Ok(())
     }
+}
+
+/// Starts `service` and waits up to `timeout` for it to run. A service that
+/// already runs is fine.
+pub fn start_service(service: &str, timeout: std::time::Duration) -> Result<(), OsError> {
+    let context = || format!("start service {service}");
+    let handle = open_service(service, SERVICE_START | SERVICE_QUERY_STATUS)?
+        .ok_or_else(|| os_error(context(), ERROR_SERVICE_DOES_NOT_EXIST))?;
+    // SAFETY: `handle` is open with start access; no arguments are passed.
+    if unsafe { StartServiceW(handle.0, 0, ptr::null()) } == 0 {
+        // SAFETY: trivially safe; reads thread-local state.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_SERVICE_ALREADY_RUNNING {
+            return Err(os_error(context(), code));
+        }
+    }
+    let started = std::time::Instant::now();
+    loop {
+        // SAFETY: the structure is plain data for which all-zero is valid.
+        let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+        // SAFETY: `handle` is open with query access; `status` is writable.
+        if unsafe { QueryServiceStatus(handle.0, &mut status) } == 0 {
+            return Err(last_error(context()));
+        }
+        match status.dwCurrentState {
+            SERVICE_RUNNING => return Ok(()),
+            SERVICE_START_PENDING if started.elapsed() < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            state => {
+                let detail = format!("{}: still in state {state}", context());
+                return Err(OsError::new(OsErrorKind::Other, detail, 0));
+            }
+        }
+    }
+}
+
+/// Tells a running `service` that its parameters changed, so that it reads
+/// them again. A service that doesn't run reads them when it starts, so
+/// that is fine too.
+pub(super) fn notify_parameters_changed(service: &str) -> Result<(), OsError> {
+    let Some(handle) = open_service(service, SERVICE_PAUSE_CONTINUE)? else { return Ok(()) };
+    // SAFETY: the structure is plain data for which all-zero is valid.
+    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle` is open with the access this control needs; `status`
+    // is writable.
+    if unsafe { ControlService(handle.0, SERVICE_CONTROL_PARAMCHANGE, &mut status) } == 0 {
+        // SAFETY: trivially safe; reads thread-local state.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_SERVICE_NOT_ACTIVE {
+            return Err(os_error(format!("tell service {service} its parameters changed"), code));
+        }
+    }
+    Ok(())
 }
 
 /// Whether an automatic service has the delayed-start flag. A failed query

@@ -12,6 +12,7 @@ use syspilot_proto::catalog::Category;
 use syspilot_proto::message::Request;
 use syspilot_proto::power::PowerChange;
 use syspilot_proto::profile::{LoggingConfig, UpdateMode};
+use syspilot_proto::region::RegionChoices;
 use syspilot_proto::tuning::{TuningDevice, TuningSetting};
 use windows_reactor::*;
 
@@ -23,8 +24,10 @@ use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages};
 
 mod power;
+mod region;
 
 pub use power::PowerInput;
+pub use region::RegionInput;
 
 /// Pause before trying to reach the service again.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -63,6 +66,10 @@ pub enum Page {
     /// Power plans, their settings, hibernation, fast startup and the power
     /// tweaks.
     Power,
+    /// The time zone, the clock, the user's languages, keyboards and
+    /// formats, and the region tweaks (clock and spelling). The region
+    /// category's tweaks are on it, as the power ones are on [`Page::Power`].
+    Region,
     /// Live sensor readings.
     Sensors,
     /// Fan speeds and curves. Advanced level only.
@@ -82,10 +89,11 @@ pub enum Page {
 
 impl Page {
     /// Every page, in pane order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Home,
         Self::Tweaks(Category::Performance),
         Self::Power,
+        Self::Region,
         Self::Tweaks(Category::Privacy),
         Self::Tweaks(Category::Security),
         Self::Tweaks(Category::Reliability),
@@ -106,6 +114,7 @@ impl Page {
             Self::Home => "home",
             Self::Tweaks(Category::Performance) => "performance",
             Self::Power | Self::Tweaks(Category::Power) => "power",
+            Self::Region | Self::Tweaks(Category::Region) => "time-and-language",
             Self::Tweaks(Category::Privacy) => "privacy",
             Self::Tweaks(Category::Security) => "security",
             Self::Tweaks(Category::Reliability) => "reliability",
@@ -130,6 +139,7 @@ impl Page {
     pub fn for_category(category: Category) -> Self {
         match category {
             Category::Power => Self::Power,
+            Category::Region => Self::Region,
             other => Self::Tweaks(other),
         }
     }
@@ -139,6 +149,7 @@ impl Page {
         match self {
             Self::Home => "Home",
             Self::Power => model::category_name(Category::Power),
+            Self::Region => model::category_name(Category::Region),
             Self::Tweaks(category) => model::category_name(category),
             Self::Sensors => "Sensors",
             Self::Fans => "Fans",
@@ -155,6 +166,7 @@ impl Page {
             Self::Home => glyph::HOME,
             Self::Tweaks(Category::Performance) => glyph::PERFORMANCE,
             Self::Power | Self::Tweaks(Category::Power) => glyph::POWER,
+            Self::Region | Self::Tweaks(Category::Region) => glyph::TIME_AND_LANGUAGE,
             Self::Tweaks(Category::Privacy) => glyph::PRIVACY,
             Self::Tweaks(Category::Security) => glyph::SECURITY,
             Self::Tweaks(Category::Reliability) => glyph::RELIABILITY,
@@ -193,7 +205,7 @@ impl Page {
     /// what can change outside SysPilot without the service telling, such as
     /// a power plan added in Windows.
     fn loads_on_arrival(self) -> bool {
-        matches!(self, Self::Tuning | Self::Power)
+        matches!(self, Self::Tuning | Self::Power | Self::Region)
     }
 }
 
@@ -366,6 +378,10 @@ pub enum Message {
     ApplyTuning,
     /// Something on the Power page.
     Power(PowerInput),
+    /// Something on the Time and language page.
+    Region(RegionInput),
+    /// The lists of the Time and language page arrived, or didn't.
+    RegionChoicesLoaded(Result<Box<RegionChoices>, Failure>),
 }
 
 /// What the listener wants from the app.
@@ -436,6 +452,10 @@ pub struct App {
     pub power_form: model::power::PowerForm,
     /// The box a plan's new name is entered in, while one is renamed.
     pub rename_box: ElementRef<TextBox>,
+    /// What the Time and language page offers to pick from, once loaded.
+    pub region_choices: Option<RegionChoices>,
+    /// Whether the lists of the Time and language page are being asked for.
+    region_choices_loading: bool,
     /// Whether the navigation pane is open, once the view has said so.
     pane_open: Option<bool>,
     /// Whether the window is narrow enough for [`model::is_narrow`]. The
@@ -575,6 +595,9 @@ impl App {
         self.go(page);
         if self.page != before && self.page.loads_on_arrival() {
             self.load(context);
+        }
+        if self.page == Page::Region {
+            self.load_region_choices(context);
         }
     }
 
@@ -977,12 +1000,17 @@ impl Component for App {
             power_plan: None,
             power_form: model::power::PowerForm::default(),
             rename_box: ElementRef::new(),
+            region_choices: None,
+            region_choices_loading: false,
             pane_open: None,
             narrow: false,
         };
         app.go(Page::Home);
         app.go(launch.page);
         app.load(context);
+        if app.page == Page::Region {
+            app.load_region_choices(context);
+        }
         app
     }
 
@@ -1184,6 +1212,8 @@ impl Component for App {
             }
             Message::ApplyTuning => self.start_tuning(TuningAction::ApplyAgain, context),
             Message::Power(input) => self.power_input(input, context),
+            Message::Region(input) => self.region_input(input, context),
+            Message::RegionChoicesLoaded(result) => self.region_choices_loaded(result),
         }
     }
 
@@ -1329,6 +1359,7 @@ impl App {
             Page::Home => pages::home::view(self, context),
             Page::Tweaks(category) => pages::tweaks::view(self, category, context),
             Page::Power => pages::power::view(self, context),
+            Page::Region => pages::region::view(self, context),
             Page::Sensors => pages::sensors::view(self, context),
             Page::Fans => pages::fans::view(self, context),
             Page::Tuning => pages::tuning::view(self, context),
@@ -1465,8 +1496,8 @@ mod tests {
             Page::ALL.iter().copied().filter(|page| page.loads_on_arrival()).collect();
         assert_eq!(
             loading,
-            [Page::Power, Page::Tuning],
-            "(pages that load on arrival): expected Power and Tuning | received: {loading:?}"
+            [Page::Power, Page::Region, Page::Tuning],
+            "(pages that load on arrival): expected Power, Time and language, and Tuning | received: {loading:?}"
         );
     }
 
@@ -1545,6 +1576,10 @@ mod tests {
         fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
             let script = lock(&self.0).take().ok_or(Failure::NotRunning)?;
             Ok(Box::new(ScriptedListener(script.into_iter())))
+        }
+
+        fn region_choices(&self) -> Result<RegionChoices, Failure> {
+            Ok(RegionChoices::default())
         }
     }
 

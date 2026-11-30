@@ -21,6 +21,10 @@ use syspilot_proto::power::{
     PowerSettingValue, PowerStatus,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
+use syspilot_proto::region::{
+    ClockStatus, Language, LanguageChoice, LocationChoice, NamedChoice, RegionChange,
+    RegionChoices, RegionConfig, RegionStatus, UserRegion, UserRegionStatus,
+};
 use syspilot_proto::sensor::{DeviceClass, DeviceInfo, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
     HELD_TEXT, TunedDevice, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState,
@@ -32,7 +36,7 @@ use crate::model::Snapshot;
 use crate::model::power::HELD_BACK_TEXT;
 
 /// The built-in catalog, so the demo shows the real texts.
-const CATALOG_SOURCES: [&str; 7] = [
+const CATALOG_SOURCES: [&str; 8] = [
     include_str!("../../../catalog/tweaks/performance.toml"),
     include_str!("../../../catalog/tweaks/power.toml"),
     include_str!("../../../catalog/tweaks/privacy.toml"),
@@ -40,6 +44,7 @@ const CATALOG_SOURCES: [&str; 7] = [
     include_str!("../../../catalog/tweaks/reliability.toml"),
     include_str!("../../../catalog/tweaks/other.toml"),
     include_str!("../../../catalog/tweaks/edge.toml"),
+    include_str!("../../../catalog/tweaks/region.toml"),
 ];
 
 /// Which situation the demo plays.
@@ -79,6 +84,10 @@ pub enum Scenario {
     /// As `Healthy`, but the service could not read the power plans: the
     /// Power page says why and leaves the plan parts out.
     PowerUnreadable,
+    /// As `Healthy`, but something kept changing the time and language
+    /// settings, so SysPilot stopped putting them back, and the last clock
+    /// sync failed.
+    RegionHeld,
 }
 
 impl Scenario {
@@ -99,6 +108,7 @@ impl Scenario {
             "power-held" => Some(Self::PowerHeld),
             "power-desktop" => Some(Self::PowerDesktop),
             "power-unreadable" => Some(Self::PowerUnreadable),
+            "region-held" => Some(Self::RegionHeld),
             _ => None,
         }
     }
@@ -740,8 +750,183 @@ pub(crate) fn status(scenario: Scenario) -> ServiceStatus {
         },
         tuning: tuning(scenario, &tuning_settings(scenario), scenario == Scenario::TuningHeld),
         power: power_status(scenario),
+        region: region_status(scenario),
         problems: Vec::new(),
     }
+}
+
+/// The demo user's SID, under which the profile keeps their settings.
+const DEMO_SID: &str = "S-1-5-21-1000000000-2000000000-3000000000-1001";
+/// US-International for Portuguese (Brazil).
+const DEMO_US_INTERNATIONAL: &str = "0416:00020409";
+
+/// A short version of what Windows offers, with the demo user's picks.
+fn region_choices() -> RegionChoices {
+    let named = |id: &str, name: &str| NamedChoice { id: id.into(), name: name.into() };
+    let language =
+        |tag: &str, name: &str, id: u16| LanguageChoice { tag: tag.into(), name: name.into(), id };
+    let location = |id: u32, name: &str| LocationChoice { id, name: name.into() };
+    RegionChoices {
+        time_zones: vec![
+            named("Pacific Standard Time", "(UTC-08:00) Pacific Time (US & Canada)"),
+            named("Eastern Standard Time", "(UTC-05:00) Eastern Time (US & Canada)"),
+            named("E. South America Standard Time", "(UTC-03:00) Brasilia"),
+            named("UTC", "(UTC) Coordinated Universal Time"),
+            named("GMT Standard Time", "(UTC+00:00) Dublin, Edinburgh, Lisbon, London"),
+            named(
+                "W. Europe Standard Time",
+                "(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna",
+            ),
+            named("Tokyo Standard Time", "(UTC+09:00) Osaka, Sapporo, Tokyo"),
+        ],
+        languages: vec![
+            language("de-DE", "German (Germany)", 0x0407),
+            language("en-GB", "English (United Kingdom)", 0x0809),
+            language("en-US", "English (United States)", 0x0409),
+            language("es-ES", "Spanish (Spain)", 0x0c0a),
+            language("fr-FR", "French (France)", 0x040c),
+            language("ja-JP", "Japanese (Japan)", 0x0411),
+            language("pt-BR", "Portuguese (Brazil)", 0x0416),
+            language("pt-PT", "Portuguese (Portugal)", 0x0816),
+        ],
+        display_languages: vec!["en-US".into(), "pt-BR".into()],
+        keyboards: vec![
+            named("00000407", "German"),
+            named("00000409", "US"),
+            named("0000040C", "French"),
+            named("00000411", "Japanese"),
+            named("00000416", "Portuguese (Brazil ABNT)"),
+            named("00000809", "United Kingdom"),
+            named("0000080A", "Latin American"),
+            named("00000816", "Portuguese"),
+            named("00020409", "United States-International"),
+        ],
+        locations: vec![
+            location(32, "Brazil"),
+            location(94, "Germany"),
+            location(122, "Japan"),
+            location(193, "Portugal"),
+            location(242, "United Kingdom"),
+            location(244, "United States"),
+        ],
+    }
+}
+
+/// The demo user: Portuguese with the US-International keyboard first,
+/// English second, Windows in English, Brazilian formats.
+fn region_user() -> UserRegionStatus {
+    UserRegionStatus {
+        languages: vec![
+            Language { tag: "pt-BR".into(), keyboards: vec![DEMO_US_INTERNATIONAL.into()] },
+            Language { tag: "en-US".into(), keyboards: vec!["0409:00000409".into()] },
+        ],
+        default_keyboard: Some(DEMO_US_INTERNATIONAL.into()),
+        display_language: Some("en-US".into()),
+        format: Some("pt-BR".into()),
+        location: Some(32),
+        applying: false,
+    }
+}
+
+fn region_status(scenario: Scenario) -> RegionStatus {
+    let held = scenario == Scenario::RegionHeld;
+    RegionStatus {
+        time_zone: Some("E. South America Standard Time".into()),
+        auto_time_zone: Some(false),
+        auto_time: Some(true),
+        user: Some(region_user()),
+        clock: ClockStatus {
+            syncing: false,
+            synced_unix: Some(unix_now().saturating_sub(if held { 2 * 86_400 } else { 300 })),
+            problem: held
+                .then(|| "The clock couldn't be synced. No time server answered in time.".into()),
+        },
+        held_back: held,
+        problem: None,
+    }
+}
+
+/// What the demo's profile keeps of the time and language settings: all of
+/// them, and the clock synced after applying.
+fn region_config() -> RegionConfig {
+    let user = region_user();
+    RegionConfig {
+        enforce: true,
+        sync_clock: true,
+        time_zone: Some("E. South America Standard Time".into()),
+        auto_time_zone: Some(false),
+        auto_time: Some(true),
+        users: vec![UserRegion {
+            sid: DEMO_SID.into(),
+            languages: user.languages,
+            default_keyboard: user.default_keyboard,
+            display_language: user.display_language,
+            format: user.format,
+            location: user.location,
+        }],
+    }
+}
+
+/// Applies a time and language change the way the service would, on the
+/// demo's status and profile. A user's change is done at once: the demo has
+/// no job to wait for.
+fn apply_region(
+    status: &mut RegionStatus,
+    config: &mut RegionConfig,
+    change: &RegionChange,
+) -> Result<(), Failure> {
+    change.validate().map_err(|problem| Failure::Other(problem.to_string()))?;
+    let choices = region_choices();
+    let user = status.user.get_or_insert_with(region_user);
+    match change {
+        RegionChange::Enforce(on) => {
+            *config = if *on {
+                RegionConfig { sync_clock: config.sync_clock, ..region_config() }
+            } else {
+                RegionConfig { sync_clock: config.sync_clock, ..RegionConfig::default() }
+            };
+            return Ok(());
+        }
+        RegionChange::SyncClock(on) => {
+            config.sync_clock = *on;
+            return Ok(());
+        }
+        RegionChange::SyncNow => {
+            status.clock = ClockStatus { synced_unix: Some(unix_now()), ..ClockStatus::default() };
+            return Ok(());
+        }
+        RegionChange::TimeZone(id) => {
+            if !choices.time_zones.iter().any(|zone| zone.id == *id) {
+                return Err(Failure::Other(format!(
+                    "Windows didn't set the time zone. There is no time zone {id}."
+                )));
+            }
+            status.time_zone = Some(id.clone());
+            status.auto_time_zone = Some(false);
+        }
+        RegionChange::AutoTimeZone(on) => status.auto_time_zone = Some(*on),
+        RegionChange::AutoTime(on) => status.auto_time = Some(*on),
+        RegionChange::Languages { languages, default_keyboard } => {
+            user.languages.clone_from(languages);
+            user.default_keyboard.clone_from(default_keyboard);
+        }
+        RegionChange::DisplayLanguage(tag) => user.display_language = Some(tag.clone()),
+        RegionChange::Format(tag) => user.format = Some(tag.clone()),
+        RegionChange::Location(id) => user.location = Some(*id),
+    }
+    if config.enforce {
+        let user = user.clone();
+        config.time_zone = status.time_zone.clone().filter(|_| status.auto_time_zone != Some(true));
+        config.auto_time_zone = status.auto_time_zone;
+        config.auto_time = status.auto_time;
+        let kept = config.user_mut(DEMO_SID);
+        kept.languages = user.languages;
+        kept.default_keyboard = user.default_keyboard;
+        kept.display_language = user.display_language;
+        kept.format = user.format;
+        kept.location = user.location;
+    }
+    Ok(())
 }
 
 /// The demo's custom plan.
@@ -1023,6 +1208,7 @@ impl DemoBackend {
             profile: elevated.then(|| Profile {
                 tuning: tuning_settings(scenario),
                 power: power_config(),
+                region: region_config(),
                 ..profile_for(&states)
             }),
             history: if elevated { history(scenario) } else { Vec::new() },
@@ -1155,6 +1341,18 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
                 status.power.held_back = false;
             }
         }
+        Request::ChangeRegion(change) => {
+            let (Some(status), Some(profile)) = (&mut snapshot.status, &mut snapshot.profile)
+            else {
+                return Err(Failure::Other("Administrator rights are required.".into()));
+            };
+            apply_region(&mut status.region, &mut profile.region, change)?;
+        }
+        Request::ApplyRegion => {
+            if let Some(status) = &mut snapshot.status {
+                status.region.held_back = false;
+            }
+        }
         _ => return Err(Failure::Other("The demo does not support this.".into())),
     }
     Ok(())
@@ -1177,6 +1375,13 @@ impl Backend for DemoBackend {
         // Tell every listener that is still there.
         state.listeners.retain(|listener| listener.send(()).is_ok());
         Ok(())
+    }
+
+    fn region_choices(&self) -> Result<RegionChoices, Failure> {
+        if self.scenario == Scenario::Stopped {
+            return Err(Failure::NotRunning);
+        }
+        Ok(region_choices())
     }
 
     fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
@@ -1252,6 +1457,49 @@ mod tests {
         );
     }
 
+    fn region_of(demo: &DemoBackend) -> (RegionStatus, RegionConfig) {
+        let snapshot = demo.load().unwrap();
+        (snapshot.status.unwrap().region, snapshot.profile.unwrap().region)
+    }
+
+    #[test]
+    fn the_demo_region_settings_are_valid_and_listed_in_its_choices() {
+        let demo = DemoBackend::new(Scenario::Healthy);
+        let (status, config) = region_of(&demo);
+        assert_eq!(config.validate(), Ok(()), "(demo region config)");
+        let choices = demo.region_choices().unwrap();
+        let user = status.user.unwrap();
+        for language in &user.languages {
+            assert!(
+                choices.language(&language.tag).is_some(),
+                "(demo languages): {} unlisted",
+                language.tag
+            );
+        }
+        assert!(choices.time_zones.iter().any(|zone| Some(&zone.id) == status.time_zone.as_ref()));
+        assert!(choices.locations.iter().any(|location| Some(location.id) == user.location));
+    }
+
+    #[test]
+    fn demo_region_changes_reach_the_status_and_what_is_kept() {
+        let demo = DemoBackend::new(Scenario::RegionHeld);
+        assert!(region_of(&demo).0.held_back);
+        demo.send(&Request::ApplyRegion).unwrap();
+        assert!(!region_of(&demo).0.held_back, "(apply again): expected nothing held back");
+        demo.send(&Request::ChangeRegion(RegionChange::TimeZone("Tokyo Standard Time".into())))
+            .unwrap();
+        demo.send(&Request::ChangeRegion(RegionChange::Format("en-GB".into()))).unwrap();
+        let (status, config) = region_of(&demo);
+        assert_eq!(status.time_zone.as_deref(), Some("Tokyo Standard Time"));
+        assert_eq!(config.time_zone.as_deref(), Some("Tokyo Standard Time"), "(kept zone)");
+        assert_eq!(config.user(DEMO_SID).and_then(|user| user.format.as_deref()), Some("en-GB"));
+        let refused = demo.send(&Request::ChangeRegion(RegionChange::TimeZone("Mars".into())));
+        assert!(refused.is_err(), "(unknown zone): expected a refusal");
+        demo.send(&Request::ChangeRegion(RegionChange::Enforce(false))).unwrap();
+        let (_, config) = region_of(&demo);
+        assert_eq!(config, RegionConfig { sync_clock: true, ..RegionConfig::default() });
+    }
+
     #[test]
     fn demo_shows_every_kind_of_state() {
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
@@ -1259,7 +1507,7 @@ mod tests {
         assert_eq!((overview.checks_passed, overview.checks_total), (4, 5));
         assert_eq!(overview.problems, 2);
         assert_eq!(model::attention(&snapshot).len(), 3);
-        assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 7);
+        assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 8);
     }
 
     fn power_of(demo: &DemoBackend) -> (PowerStatus, PowerConfig) {

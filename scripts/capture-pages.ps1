@@ -28,11 +28,16 @@
     ./scripts/capture-pages.ps1 -Pages power -Scenario power-held
     ./scripts/capture-pages.ps1 -Pages power -Scenario power-desktop
     ./scripts/capture-pages.ps1 -Pages power -Scenario power-unreadable
+
+.EXAMPLE
+    # The time and language page after SysPilot stopped putting the settings
+    # back, with a clock sync that failed.
+    ./scripts/capture-pages.ps1 -Pages time-and-language -Scenario region-held
 #>
 [CmdletBinding()]
 param(
-    [string[]] $Pages = @('home', 'performance', 'power', 'privacy', 'security', 'reliability',
-        'look-and-feel', 'edge', 'sensors', 'fans', 'tuning', 'system', 'custom-actions',
+    [string[]] $Pages = @('home', 'performance', 'power', 'time-and-language', 'privacy',
+        'security', 'reliability', 'look-and-feel', 'edge', 'sensors', 'fans', 'tuning', 'system', 'custom-actions',
         'history', 'settings'),
     [string[]] $Levels = @('simple', 'advanced'),
     [string[]] $Themes = @('dark', 'light'),

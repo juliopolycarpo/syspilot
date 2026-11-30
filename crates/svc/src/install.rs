@@ -34,6 +34,7 @@ use crate::catalog;
 use crate::core::Core;
 use crate::privilege::is_process_elevated;
 use crate::processes;
+use crate::region::{NoRegionRunner, RegionKeeper};
 use crate::runtime::{NEEDS_ELEVATION, os_build};
 use crate::storage::{DataDir, FileStore};
 
@@ -316,7 +317,9 @@ fn revert_everything(
     // The power settings are the user's own and stay as they are; only the
     // power options themselves are needed to stop keeping them.
     let power = Box::new(win::WinPowerOptions);
-    let mut core = Core::new(win::os(), power, store, catalog, os_build(), false);
+    // So are the time and language settings; this core starts no job.
+    let region = RegionKeeper::new(Box::new(win::WinTimeAndLanguage), Box::new(NoRegionRunner));
+    let mut core = Core::new(win::os(), power, region, store, catalog, os_build(), false);
     let tuning = crate::tuning::reset_job(&core.profile().tuning);
     match core.handle(Request::SetProfile(Profile::default()), true).0 {
         Response::Ok => Ok((core.enforcer().pending_reverts(), tuning)),

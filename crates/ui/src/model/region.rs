@@ -1,0 +1,540 @@
+//! What the Time and language page shows and which change each control
+//! makes, without a window.
+//!
+//! Lists are built from the [`RegionChoices`] the service sends once, and a
+//! pick is turned into a [`RegionChange`] only when it differs from what the
+//! status says: a list that is filled in again raises the same event as a
+//! click, and its echo must not send anything.
+
+use syspilot_proto::region::{
+    ClockStatus, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange, RegionChoices, RegionConfig,
+    RegionStatus, UserRegionStatus, input_tip,
+};
+
+pub use syspilot_proto::region::HELD_BACK_TEXT;
+
+/// Key under which "Keep these settings" waits for the service.
+pub const KEEP_SWITCH: &str = "region.keep";
+/// Key under which "Sync the clock after applying" waits for the service.
+pub const SYNC_SWITCH: &str = "region.sync-clock";
+/// Key under which the automatic time zone switch waits for the service.
+pub const AUTO_TIME_ZONE_SWITCH: &str = "region.auto-time-zone";
+/// Key under which the automatic time switch waits for the service.
+pub const AUTO_TIME_SWITCH: &str = "region.auto-time";
+/// The first item of the default keyboard list: no override.
+pub const FIRST_KEYBOARD: &str = "The first keyboard of the first language";
+/// What a value the service couldn't read shows.
+pub const UNKNOWN: &str = "Unknown";
+
+/// The line under "Keep these settings", or for someone who can't read the
+/// profile, who can choose.
+pub fn keep_detail(config: Option<&RegionConfig>) -> &'static str {
+    match config {
+        None => "Administrators can have SysPilot keep these settings.",
+        Some(config) if config.enforce => {
+            "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them."
+        }
+        Some(_) => {
+            "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset."
+        }
+    }
+}
+
+/// The names of the time zones, in the service's order (west to east).
+pub fn time_zone_names(choices: &RegionChoices) -> Vec<String> {
+    choices.time_zones.iter().map(|zone| zone.name.clone()).collect()
+}
+
+/// Where the zone in effect is in [`time_zone_names`].
+pub fn time_zone_index(choices: &RegionChoices, region: &RegionStatus) -> Option<usize> {
+    let current = region.time_zone.as_deref()?;
+    choices.time_zones.iter().position(|zone| zone.id == current)
+}
+
+/// The change a pick in the time zone list makes, unless it only echoes
+/// the zone in effect.
+pub fn pick_time_zone(
+    choices: &RegionChoices,
+    region: &RegionStatus,
+    index: Option<usize>,
+) -> Option<RegionChange> {
+    let zone = choices.time_zones.get(index?)?;
+    (region.time_zone.as_deref() != Some(zone.id.as_str()))
+        .then(|| RegionChange::TimeZone(zone.id.clone()))
+}
+
+/// The name of the language with `tag`, or the tag when Windows doesn't
+/// know it.
+pub fn language_name(choices: Option<&RegionChoices>, tag: &str) -> String {
+    choices
+        .and_then(|choices| choices.language(tag))
+        .map_or_else(|| tag.to_owned(), |l| l.name.clone())
+}
+
+/// The names of the display languages installed, in the service's order.
+pub fn display_language_names(choices: &RegionChoices) -> Vec<String> {
+    choices.display_languages.iter().map(|tag| language_name(Some(choices), tag)).collect()
+}
+
+/// Where the display language in effect is in [`display_language_names`].
+/// None set by the user means the one Windows was installed with, which
+/// isn't known here.
+pub fn display_language_index(choices: &RegionChoices, user: &UserRegionStatus) -> Option<usize> {
+    let current = user.display_language.as_deref()?;
+    choices.display_languages.iter().position(|tag| tag.eq_ignore_ascii_case(current))
+}
+
+/// The change a pick in the display language list makes, unless it echoes.
+pub fn pick_display_language(
+    choices: &RegionChoices,
+    user: &UserRegionStatus,
+    index: Option<usize>,
+) -> Option<RegionChange> {
+    let tag = choices.display_languages.get(index?)?;
+    let same = user.display_language.as_deref().is_some_and(|now| now.eq_ignore_ascii_case(tag));
+    (!same).then(|| RegionChange::DisplayLanguage(tag.clone()))
+}
+
+/// The names of every language Windows knows, for the format list and the
+/// list a language is added from.
+pub fn all_language_names(choices: &RegionChoices) -> Vec<String> {
+    choices.languages.iter().map(|language| language.name.clone()).collect()
+}
+
+/// Where the regional format in effect is in [`all_language_names`].
+pub fn format_index(choices: &RegionChoices, user: &UserRegionStatus) -> Option<usize> {
+    let current = user.format.as_deref()?;
+    choices.languages.iter().position(|language| language.tag.eq_ignore_ascii_case(current))
+}
+
+/// The change a pick in the regional format list makes, unless it echoes.
+pub fn pick_format(
+    choices: &RegionChoices,
+    user: &UserRegionStatus,
+    index: Option<usize>,
+) -> Option<RegionChange> {
+    let language = choices.languages.get(index?)?;
+    let same = user.format.as_deref().is_some_and(|now| now.eq_ignore_ascii_case(&language.tag));
+    (!same).then(|| RegionChange::Format(language.tag.clone()))
+}
+
+/// The names of the countries and regions, in the service's order.
+pub fn location_names(choices: &RegionChoices) -> Vec<String> {
+    choices.locations.iter().map(|location| location.name.clone()).collect()
+}
+
+/// Where the country or region in effect is in [`location_names`].
+pub fn location_index(choices: &RegionChoices, user: &UserRegionStatus) -> Option<usize> {
+    let current = user.location?;
+    choices.locations.iter().position(|location| location.id == current)
+}
+
+/// The change a pick in the country or region list makes, unless it echoes.
+pub fn pick_location(
+    choices: &RegionChoices,
+    user: &UserRegionStatus,
+    index: Option<usize>,
+) -> Option<RegionChange> {
+    let location = choices.locations.get(index?)?;
+    (user.location != Some(location.id)).then_some(RegionChange::Location(location.id))
+}
+
+/// The names of the keyboard layouts, for the list a keyboard is added from.
+pub fn keyboard_names(choices: &RegionChoices) -> Vec<String> {
+    choices.keyboards.iter().map(|keyboard| keyboard.name.clone()).collect()
+}
+
+/// What can be done to the user's languages on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LanguageEdit {
+    /// Add the language at this index of [`all_language_names`].
+    Add(usize),
+    /// Remove the language with this tag.
+    Remove(String),
+    /// Move the language with this tag one place up.
+    MoveUp(String),
+    /// Add the layout at this index of [`keyboard_names`] to the language
+    /// with this tag.
+    AddKeyboard(String, usize),
+    /// Remove this keyboard (tip) from the language with this tag.
+    RemoveKeyboard(String, String),
+    /// Make the keyboard at this index of [`default_keyboard_items`] the
+    /// default.
+    Default(usize),
+}
+
+/// The keyboard a language gets when it is added: the layout of its own
+/// name if Windows has one, otherwise US.
+pub fn first_keyboard(choices: &RegionChoices, language_id: u16) -> String {
+    let own = format!("{:08X}", u32::from(language_id));
+    let layout = choices
+        .keyboards
+        .iter()
+        .find(|keyboard| keyboard.id.eq_ignore_ascii_case(&own))
+        .map_or("00000409", |keyboard| keyboard.id.as_str());
+    input_tip(language_id, layout)
+}
+
+/// The language ID of a tip: its part before the colon.
+fn tip_language(tip: &str) -> Option<u16> {
+    u16::from_str_radix(tip.split_once(':')?.0, 16).ok()
+}
+
+/// Every keyboard of `languages`, in order, with no repeats.
+fn all_keyboards(languages: &[Language]) -> Vec<String> {
+    let mut tips: Vec<String> = Vec::new();
+    for tip in languages.iter().flat_map(|language| &language.keyboards) {
+        if !tips.iter().any(|seen| seen.eq_ignore_ascii_case(tip)) {
+            tips.push(tip.clone());
+        }
+    }
+    tips
+}
+
+/// The default keyboard list: [`FIRST_KEYBOARD`], then every keyboard of
+/// the user's languages, named with its language.
+pub fn default_keyboard_items(choices: &RegionChoices, user: &UserRegionStatus) -> Vec<String> {
+    let mut items = vec![FIRST_KEYBOARD.to_owned()];
+    // A tip listed under two languages is one keyboard, named with the
+    // first, as in `all_keyboards`.
+    let mut seen: Vec<&str> = Vec::new();
+    for language in &user.languages {
+        let name = language_name(Some(choices), &language.tag);
+        for tip in &language.keyboards {
+            if seen.iter().any(|own| own.eq_ignore_ascii_case(tip)) {
+                continue;
+            }
+            seen.push(tip);
+            items.push(format!("{}, {name}", choices.keyboard_name(tip)));
+        }
+    }
+    items
+}
+
+/// Where the default keyboard is in [`default_keyboard_items`].
+pub fn default_keyboard_index(user: &UserRegionStatus) -> usize {
+    let tips = all_keyboards(&user.languages);
+    user.default_keyboard
+        .as_deref()
+        .and_then(|tip| tips.iter().position(|own| own.eq_ignore_ascii_case(tip)))
+        .map_or(0, |index| index + 1)
+}
+
+/// The change `edit` makes to the user's languages, `Ok(None)` when it
+/// changes nothing, or why it can't be done.
+pub fn edit_languages(
+    choices: &RegionChoices,
+    user: &UserRegionStatus,
+    edit: LanguageEdit,
+) -> Result<Option<RegionChange>, String> {
+    let mut languages = user.languages.clone();
+    let mut default_keyboard = user.default_keyboard.clone();
+    let position = |languages: &[Language], tag: &str| {
+        languages.iter().position(|language| language.tag.eq_ignore_ascii_case(tag))
+    };
+    match edit {
+        LanguageEdit::Add(index) => {
+            let Some(choice) = choices.languages.get(index) else { return Ok(None) };
+            if position(&languages, &choice.tag).is_some() {
+                return Err(format!("{} is already in your languages.", choice.name));
+            }
+            if languages.len() >= MAX_LANGUAGES {
+                return Err(format!("Windows takes up to {MAX_LANGUAGES} languages."));
+            }
+            let keyboard = first_keyboard(choices, choice.id);
+            languages.push(Language { tag: choice.tag.clone(), keyboards: vec![keyboard] });
+        }
+        LanguageEdit::Remove(tag) => {
+            let Some(at) = position(&languages, &tag) else { return Ok(None) };
+            if languages.len() == 1 {
+                return Err("Windows needs at least one language.".into());
+            }
+            languages.remove(at);
+        }
+        LanguageEdit::MoveUp(tag) => {
+            let Some(at) = position(&languages, &tag).filter(|at| *at > 0) else { return Ok(None) };
+            languages.swap(at - 1, at);
+        }
+        LanguageEdit::AddKeyboard(tag, index) => {
+            let Some(at) = position(&languages, &tag) else { return Ok(None) };
+            let Some(layout) = choices.keyboards.get(index) else { return Ok(None) };
+            // A keyboard added to a language takes that language's ID, as
+            // Windows Settings does.
+            let id = languages[at]
+                .keyboards
+                .first()
+                .and_then(|tip| tip_language(tip))
+                .or_else(|| choices.language(&tag).map(|language| language.id))
+                .unwrap_or(0x0409);
+            let tip = input_tip(id, &layout.id);
+            let keyboards = &mut languages[at].keyboards;
+            if keyboards.iter().any(|own| own.eq_ignore_ascii_case(&tip)) {
+                return Err(format!("{} is already a keyboard of this language.", layout.name));
+            }
+            if keyboards.len() >= MAX_KEYBOARDS {
+                return Err(format!("Windows takes up to {MAX_KEYBOARDS} keyboards a language."));
+            }
+            keyboards.push(tip);
+        }
+        LanguageEdit::RemoveKeyboard(tag, tip) => {
+            let Some(at) = position(&languages, &tag) else { return Ok(None) };
+            let keyboards = &mut languages[at].keyboards;
+            let Some(index) = keyboards.iter().position(|own| own.eq_ignore_ascii_case(&tip))
+            else {
+                return Ok(None);
+            };
+            if keyboards.len() == 1 {
+                return Err(
+                    "A language needs at least one keyboard. Remove the language instead.".into()
+                );
+            }
+            keyboards.remove(index);
+        }
+        LanguageEdit::Default(index) => {
+            let picked = index
+                .checked_sub(1)
+                .and_then(|index| all_keyboards(&languages).get(index).cloned());
+            if index > 0 && picked.is_none() {
+                return Ok(None);
+            }
+            if picked == default_keyboard {
+                return Ok(None);
+            }
+            default_keyboard = picked;
+        }
+    }
+    // A default that is no longer one of the keyboards falls back to the
+    // first one.
+    if let Some(tip) = &default_keyboard
+        && !all_keyboards(&languages).iter().any(|own| own.eq_ignore_ascii_case(tip))
+    {
+        default_keyboard = None;
+    }
+    if languages == user.languages && default_keyboard == user.default_keyboard {
+        return Ok(None);
+    }
+    Ok(Some(RegionChange::Languages { languages, default_keyboard }))
+}
+
+/// What the clock line says: syncing, when it last synced, or nothing yet.
+pub fn clock_text(clock: &ClockStatus, now_unix: u64) -> String {
+    if clock.syncing {
+        return "Syncing the clock with the internet...".to_owned();
+    }
+    match clock.synced_unix {
+        Some(synced) => {
+            let ago = now_unix.saturating_sub(synced);
+            if ago < 60 {
+                "Synced with the internet just now.".to_owned()
+            } else {
+                format!("Synced with the internet {} ago.", super::duration_text(ago))
+            }
+        }
+        None => "SysPilot hasn't synced the clock since the service started.".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syspilot_proto::region::{LanguageChoice, LocationChoice, NamedChoice};
+
+    const US_INTERNATIONAL: &str = "0416:00020409";
+    const ABNT: &str = "0416:00000416";
+
+    fn choices() -> RegionChoices {
+        let named = |id: &str, name: &str| NamedChoice { id: id.into(), name: name.into() };
+        let language = |tag: &str, name: &str, id: u16| LanguageChoice {
+            tag: tag.into(),
+            name: name.into(),
+            id,
+        };
+        RegionChoices {
+            time_zones: vec![
+                named("E. South America Standard Time", "(UTC-03:00) Brasilia"),
+                named("UTC", "(UTC) Coordinated Universal Time"),
+            ],
+            languages: vec![
+                language("en-US", "English (United States)", 0x0409),
+                language("pt-BR", "Portuguese (Brazil)", 0x0416),
+                language("tlh-Latn", "Klingon", 0x0c00),
+            ],
+            display_languages: vec!["en-US".into(), "pt-BR".into()],
+            keyboards: vec![
+                named("00000409", "US"),
+                named("00000416", "Portuguese (Brazil ABNT)"),
+                named("00020409", "United States-International"),
+            ],
+            locations: vec![
+                LocationChoice { id: 32, name: "Brazil".into() },
+                LocationChoice { id: 244, name: "United States".into() },
+            ],
+        }
+    }
+
+    fn user() -> UserRegionStatus {
+        UserRegionStatus {
+            languages: vec![
+                Language { tag: "pt-BR".into(), keyboards: vec![US_INTERNATIONAL.into()] },
+                Language { tag: "en-US".into(), keyboards: vec!["0409:00000409".into()] },
+            ],
+            default_keyboard: None,
+            display_language: Some("en-US".into()),
+            format: Some("pt-BR".into()),
+            location: Some(32),
+            applying: false,
+        }
+    }
+
+    fn languages_of(change: Option<RegionChange>) -> (Vec<Language>, Option<String>) {
+        match change {
+            Some(RegionChange::Languages { languages, default_keyboard }) => {
+                (languages, default_keyboard)
+            }
+            other => panic!("(edit): expected a language change | received: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn keeping_says_what_it_does_whoever_reads_it() {
+        assert!(keep_detail(None).starts_with("Administrators"));
+        let kept = RegionConfig { enforce: true, ..RegionConfig::default() };
+        assert!(keep_detail(Some(&kept)).contains("puts these back"));
+        assert!(keep_detail(Some(&RegionConfig::default())).contains("BIOS reset"));
+    }
+
+    #[test]
+    fn a_pick_that_echoes_what_is_in_effect_sends_nothing() {
+        let choices = choices();
+        let region = RegionStatus { time_zone: Some("UTC".into()), ..RegionStatus::default() };
+        assert_eq!(time_zone_index(&choices, &region), Some(1));
+        assert_eq!(pick_time_zone(&choices, &region, Some(1)), None);
+        assert_eq!(
+            pick_time_zone(&choices, &region, Some(0)),
+            Some(RegionChange::TimeZone("E. South America Standard Time".into()))
+        );
+        assert_eq!(pick_time_zone(&choices, &region, None), None);
+        let user = user();
+        assert_eq!(pick_format(&choices, &user, format_index(&choices, &user)), None);
+        assert_eq!(pick_location(&choices, &user, location_index(&choices, &user)), None);
+        assert_eq!(
+            pick_display_language(&choices, &user, display_language_index(&choices, &user)),
+            None
+        );
+        assert_eq!(pick_location(&choices, &user, Some(1)), Some(RegionChange::Location(244)));
+        assert_eq!(
+            pick_display_language(&choices, &user, Some(1)),
+            Some(RegionChange::DisplayLanguage("pt-BR".into()))
+        );
+        assert_eq!(
+            pick_format(&choices, &user, Some(0)),
+            Some(RegionChange::Format("en-US".into()))
+        );
+    }
+
+    #[test]
+    fn lists_show_names_and_unknown_tags_as_they_are() {
+        let choices = choices();
+        assert_eq!(
+            display_language_names(&choices),
+            ["English (United States)", "Portuguese (Brazil)"]
+        );
+        assert_eq!(language_name(Some(&choices), "xx-YY"), "xx-YY");
+        assert_eq!(language_name(None, "pt-BR"), "pt-BR");
+        assert_eq!(time_zone_names(&choices)[0], "(UTC-03:00) Brasilia");
+        assert_eq!(location_names(&choices), ["Brazil", "United States"]);
+        assert_eq!(keyboard_names(&choices).len(), 3);
+        assert_eq!(all_language_names(&choices).len(), 3);
+    }
+
+    #[test]
+    fn an_added_language_gets_its_own_layout_or_us() {
+        let choices = choices();
+        assert_eq!(first_keyboard(&choices, 0x0416), ABNT);
+        assert_eq!(first_keyboard(&choices, 0x0c00), "0C00:00000409");
+        let (languages, _) =
+            languages_of(edit_languages(&choices, &user(), LanguageEdit::Add(2)).unwrap());
+        assert_eq!(
+            languages.last().map(|l| (l.tag.as_str(), l.keyboards.clone())),
+            Some(("tlh-Latn", vec!["0C00:00000409".into()]))
+        );
+        let twice = edit_languages(&choices, &user(), LanguageEdit::Add(1)).unwrap_err();
+        assert_eq!(twice, "Portuguese (Brazil) is already in your languages.");
+    }
+
+    #[test]
+    fn a_keyboard_added_to_a_language_takes_its_id_and_is_not_added_twice() {
+        let choices = choices();
+        let edit = LanguageEdit::AddKeyboard("pt-BR".into(), 1);
+        let (languages, _) = languages_of(edit_languages(&choices, &user(), edit).unwrap());
+        assert_eq!(languages[0].keyboards, [US_INTERNATIONAL, ABNT]);
+        let again = LanguageEdit::AddKeyboard("pt-BR".into(), 2);
+        let error = edit_languages(&choices, &user(), again).unwrap_err();
+        assert_eq!(error, "United States-International is already a keyboard of this language.");
+    }
+
+    #[test]
+    fn the_last_language_and_a_languages_last_keyboard_stay() {
+        let choices = choices();
+        let mut alone = user();
+        alone.languages.truncate(1);
+        let error =
+            edit_languages(&choices, &alone, LanguageEdit::Remove("pt-BR".into())).unwrap_err();
+        assert_eq!(error, "Windows needs at least one language.");
+        let edit = LanguageEdit::RemoveKeyboard("pt-BR".into(), US_INTERNATIONAL.into());
+        let error = edit_languages(&choices, &alone, edit).unwrap_err();
+        assert!(error.starts_with("A language needs at least one keyboard"), "{error}");
+    }
+
+    #[test]
+    fn moving_up_swaps_with_the_one_above_and_the_first_stays() {
+        let choices = choices();
+        let (languages, _) = languages_of(
+            edit_languages(&choices, &user(), LanguageEdit::MoveUp("en-US".into())).unwrap(),
+        );
+        let tags: Vec<&str> = languages.iter().map(|l| l.tag.as_str()).collect();
+        assert_eq!(tags, ["en-US", "pt-BR"]);
+        assert_eq!(
+            edit_languages(&choices, &user(), LanguageEdit::MoveUp("pt-BR".into())),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn the_default_keyboard_is_picked_from_the_users_keyboards_and_falls_back_when_removed() {
+        let choices = choices();
+        let user = user();
+        let items = default_keyboard_items(&choices, &user);
+        assert_eq!(
+            items,
+            [
+                FIRST_KEYBOARD,
+                "United States-International, Portuguese (Brazil)",
+                "US, English (United States)"
+            ]
+        );
+        assert_eq!(default_keyboard_index(&user), 0);
+        assert_eq!(edit_languages(&choices, &user, LanguageEdit::Default(0)), Ok(None), "(echo)");
+        let (_, default) =
+            languages_of(edit_languages(&choices, &user, LanguageEdit::Default(2)).unwrap());
+        assert_eq!(default.as_deref(), Some("0409:00000409"));
+
+        let with_default =
+            UserRegionStatus { default_keyboard: Some("0409:00000409".into()), ..user };
+        assert_eq!(default_keyboard_index(&with_default), 2);
+        let removed = LanguageEdit::Remove("en-US".into());
+        let (_, default) = languages_of(edit_languages(&choices, &with_default, removed).unwrap());
+        assert_eq!(default, None, "(default's language removed): expected the first keyboard");
+    }
+
+    #[test]
+    fn the_clock_line_says_when_it_last_synced() {
+        let mut clock = ClockStatus::default();
+        assert!(clock_text(&clock, 100).starts_with("SysPilot hasn't synced"));
+        clock.synced_unix = Some(1_000);
+        assert_eq!(clock_text(&clock, 1_030), "Synced with the internet just now.");
+        assert_eq!(clock_text(&clock, 1_000 + 3_600), "Synced with the internet 1 h ago.");
+        clock.syncing = true;
+        assert!(clock_text(&clock, 0).starts_with("Syncing"));
+    }
+}

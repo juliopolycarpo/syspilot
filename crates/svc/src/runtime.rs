@@ -15,6 +15,8 @@ use crate::host::{Host, HostParts};
 use crate::logger::SensorLogger;
 use crate::pipe;
 use crate::privilege::is_process_elevated;
+use crate::region::RegionKeeper;
+use crate::region_job::ProcessRegionRunner;
 use crate::storage::{DataDir, FileStore};
 use crate::tuning::{FileApplyMark, ProcessTuner};
 use crate::updates::{ProcessUpdater, Updater};
@@ -69,7 +71,12 @@ pub fn serve(
     let catalog = catalog::builtin().map_err(|error| format!("built-in catalog: {error}"))?;
     let build = os_build();
     let power = Box::new(win::WinPowerOptions);
-    let core = Core::new(win::os(), power, FileStore::new(data.clone()), catalog, build, console);
+    let region = RegionKeeper::new(
+        Box::new(win::WinTimeAndLanguage),
+        Box::new(ProcessRegionRunner::new(queue.clone())),
+    );
+    let store = FileStore::new(data.clone());
+    let core = Core::new(win::os(), power, region, store, catalog, build, console);
     let logging = core.profile().logging.clone();
     // Only the installed product is replaced by a release. A console run or
     // a test instance looks for nothing and installs nothing.

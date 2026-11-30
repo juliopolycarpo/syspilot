@@ -26,6 +26,8 @@ pub enum Event {
         request: Box<Request>,
         /// Whether the client is an elevated administrator.
         elevated: bool,
+        /// The client's SID, when the service could tell.
+        sid: Option<String>,
         /// Channel the connection thread waits on.
         reply: SyncSender<Response>,
     },
@@ -60,6 +62,8 @@ pub enum Event {
     },
     /// The tuner ended a job: what it reported, or why it failed.
     TuningFinished(crate::tuning::Outcome),
+    /// A time and language job ended.
+    RegionFinished(crate::region::RegionOutcome),
 }
 
 /// A multi-producer queue with a Win32 event that is signalled while the
@@ -147,8 +151,12 @@ mod tests {
     #[test]
     fn closing_drops_pending_and_later_events_with_their_reply_channels() {
         let queue = EventQueue::new().unwrap();
-        let request =
-            |reply| Event::Request { request: Box::new(Request::Status), elevated: false, reply };
+        let request = |reply| Event::Request {
+            request: Box::new(Request::Status),
+            elevated: false,
+            sid: None,
+            reply,
+        };
         let (pending_reply, pending) = std::sync::mpsc::sync_channel(1);
         queue.push(request(pending_reply));
         queue.close();

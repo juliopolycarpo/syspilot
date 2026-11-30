@@ -5,6 +5,7 @@
 //! - [`product`]: the product name and the OS object names derived from it.
 //! - [`action`], [`catalog`], [`profile`]: the configuration model.
 //! - [`power`]: power plans and the settings of the Power page.
+//! - [`region`]: the time zone, the clock, languages and keyboards.
 //! - [`message`]: requests, responses and events.
 //! - [`frame`]: length-prefixed `postcard` framing.
 //! - [`sensor`]: sensor metadata and the shared-memory layout.
@@ -26,6 +27,7 @@ pub mod message;
 pub mod power;
 pub mod product;
 pub mod profile;
+pub mod region;
 pub mod sensor;
 pub mod tuning;
 pub mod update;

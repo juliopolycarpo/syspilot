@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::Catalog;
 use crate::power::{PowerChange, PowerStatus};
 use crate::profile::{CustomAction, FanCurve, LoggingConfig, Profile, UpdateMode};
+use crate::region::{RegionChange, RegionStatus};
 use crate::sensor::SensorList;
 use crate::tuning::{TuningSetting, TuningStatus};
 
@@ -110,6 +111,13 @@ pub enum Request {
     /// Applies the kept power settings again now, also after they were held
     /// back. Mutating.
     ApplyPower,
+    /// Changes the time and language settings at once; a language setting
+    /// for the user who asks. Mutating.
+    ChangeRegion(RegionChange),
+    /// Applies the kept time and language settings again now, also after
+    /// they were held back, and syncs the clock if that is asked for.
+    /// Mutating.
+    ApplyRegion,
 }
 
 impl Request {
@@ -143,7 +151,9 @@ impl Request {
             | Self::SetTuning(_)
             | Self::ApplyTuning
             | Self::ChangePower(_)
-            | Self::ApplyPower => true,
+            | Self::ApplyPower
+            | Self::ChangeRegion(_)
+            | Self::ApplyRegion => true,
         }
     }
 }
@@ -324,6 +334,11 @@ pub enum HistoryKind {
 /// `custom.something` a custom action), this one has none.
 pub const POWER_HISTORY_ID: &str = "power";
 
+/// The [`HistoryEvent::id`] of what the time and language settings do on
+/// their own: putting settings back, holding back, syncing the clock. Like
+/// [`POWER_HISTORY_ID`], it has no dot, so no entry can have it.
+pub const REGION_HISTORY_ID: &str = "region";
+
 /// What the [`HistoryEvent::id`] of a line about the tuning of one device
 /// starts with; the device's key follows (see [`tuning_history_id`]). A
 /// colon cannot be in a catalog ID, which has only lowercase letters,
@@ -350,6 +365,7 @@ pub struct HistoryEvent {
     /// When, seconds since the Unix epoch.
     pub unix_secs: u64,
     /// Tweak or custom action ID, [`POWER_HISTORY_ID`] for a line the power
+    /// settings wrote, [`REGION_HISTORY_ID`] for one the time and language
     /// settings wrote, or [`tuning_history_id`] of a device for a line its
     /// tuning wrote. A line may also name an entry that is gone since, or
     /// none (empty) when it is about the service's own state.
@@ -564,6 +580,9 @@ pub struct ServiceStatus {
     pub tuning: TuningStatus,
     /// The power plans, their settings, hibernation and fast startup.
     pub power: PowerStatus,
+    /// The time zone, the clock, and the asking user's languages,
+    /// keyboards and formats.
+    pub region: RegionStatus,
     /// Things the user should know about, e.g. a profile that could not be
     /// read. Empty when all is well.
     pub problems: Vec<String>,
@@ -675,6 +694,15 @@ mod tests {
                 battery: None,
             }),
             Request::ApplyPower,
+            Request::ChangeRegion(RegionChange::Languages {
+                languages: vec![crate::region::Language {
+                    tag: "pt-BR".into(),
+                    keyboards: vec!["0416:00020409".into()],
+                }],
+                default_keyboard: Some("0416:00020409".into()),
+            }),
+            Request::ChangeRegion(RegionChange::Location(32)),
+            Request::ApplyRegion,
         ];
         for request in requests {
             assert_eq!(round_trip(&request), request);
@@ -714,6 +742,9 @@ mod tests {
             Request::ApplyTuning,
             Request::ChangePower(PowerChange::Enforce(true)),
             Request::ApplyPower,
+            Request::ChangeRegion(RegionChange::SyncNow),
+            Request::ChangeRegion(RegionChange::Format("pt-BR".into())),
+            Request::ApplyRegion,
         ];
         assert!(privileged.iter().all(Request::requires_elevation));
     }
@@ -797,7 +828,14 @@ mod tests {
         }
         // Tweaks, custom actions, the power settings and a `tuning.` ID
         // (a catalog entry, were there a category of that name) are no device's.
-        for id in [POWER_HISTORY_ID, "privacy.advertising-id", "custom.mine", "tuning.gpu", ""] {
+        for id in [
+            POWER_HISTORY_ID,
+            REGION_HISTORY_ID,
+            "privacy.advertising-id",
+            "custom.mine",
+            "tuning.gpu",
+            "",
+        ] {
             assert_eq!(
                 tuning_history_device(id),
                 None,
