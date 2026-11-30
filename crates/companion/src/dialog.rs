@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use syspilot_proto::win::wide;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, S_OK, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_ERROR_ICON, TDCBF_CLOSE_BUTTON,
@@ -64,11 +64,64 @@ struct Progress<'a> {
     outcome: Option<Phase>,
 }
 
-fn send(window: HWND, message: i32, wparam: WPARAM, lparam: LPARAM) {
-    // SAFETY: `window` is the live task dialog the callback was given, and
-    // every message sent is a task dialog message whose pointer argument,
-    // if any, points into a buffer `Progress` keeps alive.
-    unsafe { SendMessageW(window, message as u32, wparam, lparam) };
+// One helper per task dialog message the dialogs send. Each one builds the
+// message's arguments itself, so no caller hands a raw `LPARAM` to
+// `SendMessageW`. They return what `SendMessageW` returns: 0 for a window
+// that does not handle the message, which is also what a null or destroyed
+// window gives.
+
+/// Replaces the text of one element of the dialog (`TDE_CONTENT`,
+/// `TDE_MAIN_INSTRUCTION`, ...) with `text`, which must end in a NUL, as
+/// [`wide`] makes it. Gives the reason when it does not and sends nothing.
+fn set_element_text(window: HWND, element: i32, text: &[u16]) -> Result<LRESULT, String> {
+    if text.last() != Some(&0) {
+        return Err(format!(
+            "(task dialog text): expected a NUL-terminated UTF-16 slice | received: {} units ending in {:?}",
+            text.len(),
+            text.last()
+        ));
+    }
+    // SAFETY: `TDM_SET_ELEMENT_TEXT` reads a NUL-terminated UTF-16 string at
+    // `lparam`. `text` is that, checked above, and it is borrowed for the
+    // whole call, which returns only once the message is handled. A stale or
+    // null `window` makes `SendMessageW` fail with 0, and a window of
+    // another class is handed a readable, terminated string.
+    Ok(unsafe {
+        SendMessageW(
+            window,
+            TDM_SET_ELEMENT_TEXT as u32,
+            element as WPARAM,
+            text.as_ptr() as LPARAM,
+        )
+    })
+}
+
+/// Moves the dialog's progress bar to `position`, within the range set by
+/// [`set_progress_range`].
+fn set_progress_position(window: HWND, position: u32) -> LRESULT {
+    // SAFETY: `TDM_SET_PROGRESS_BAR_POS` takes the position in `wparam` and
+    // ignores `lparam`: no pointer is passed. A stale or null `window` makes
+    // `SendMessageW` fail with 0.
+    unsafe { SendMessageW(window, TDM_SET_PROGRESS_BAR_POS as u32, position as WPARAM, 0) }
+}
+
+/// Sets the dialog's progress bar to run from 0 to `end`.
+fn set_progress_range(window: HWND, end: u16) -> LRESULT {
+    // `MAKELPARAM(0, end)`: the minimum in the low word, the maximum in the
+    // high one.
+    let range = (end as LPARAM) << 16;
+    // SAFETY: `TDM_SET_PROGRESS_BAR_RANGE` takes two 16-bit values packed
+    // in `lparam` and ignores `wparam`: no pointer is passed. A stale or
+    // null `window` makes `SendMessageW` fail with 0.
+    unsafe { SendMessageW(window, TDM_SET_PROGRESS_BAR_RANGE as u32, 0, range) }
+}
+
+/// Clicks the dialog's button `id`, which closes the dialog for `IDCLOSE`.
+fn click_button(window: HWND, id: i32) -> LRESULT {
+    // SAFETY: `TDM_CLICK_BUTTON` takes the button's identifier in `wparam`
+    // and ignores `lparam`: no pointer is passed. A stale or null `window`
+    // makes `SendMessageW` fail with 0.
+    unsafe { SendMessageW(window, TDM_CLICK_BUTTON as u32, id as WPARAM, 0) }
 }
 
 /// Keeps `text` in place of what `kept` holds, and says whether that
@@ -85,7 +138,9 @@ fn replace_if_changed(kept: &mut Vec<u16>, text: &str) -> bool {
 impl Progress<'_> {
     fn set_text(window: HWND, element: i32, kept: &mut Vec<u16>, text: &str) {
         if replace_if_changed(kept, text) {
-            send(window, TDM_SET_ELEMENT_TEXT, element as WPARAM, kept.as_ptr() as LPARAM);
+            // `kept` comes from `wide`, so it is terminated and this cannot
+            // fail; if it ever did, the dialog would keep the old text.
+            _ = set_element_text(window, element, kept);
         }
     }
 
@@ -94,7 +149,7 @@ impl Progress<'_> {
         match self.follower.tick(&phase, Instant::now()) {
             Tick::Show(screen) => {
                 let position = screen.bar.map_or(0, |bar| bar.position);
-                send(window, TDM_SET_PROGRESS_BAR_POS, position as WPARAM, 0);
+                set_progress_position(window, position);
                 Self::set_text(window, TDE_CONTENT, &mut self.content, &checklist(&screen.rows));
                 let headline = &screen.headline;
                 Self::set_text(window, TDE_MAIN_INSTRUCTION, &mut self.instruction, headline);
@@ -103,7 +158,7 @@ impl Progress<'_> {
             // no moment in which to show the bar in its error state.
             Tick::End(phase) => {
                 self.outcome = Some(phase);
-                send(window, TDM_CLICK_BUTTON, IDCLOSE as WPARAM, 0);
+                click_button(window, IDCLOSE);
             }
         }
     }
@@ -122,8 +177,7 @@ unsafe extern "system" fn progress_callback(
     let progress = unsafe { &mut *(data as *mut Progress<'_>) };
     match notification as i32 {
         TDN_CREATED => {
-            let range = (BAR_END as LPARAM) << 16;
-            send(window, TDM_SET_PROGRESS_BAR_RANGE, 0, range);
+            set_progress_range(window, u16::try_from(BAR_END).unwrap_or(u16::MAX));
             progress.tick(window);
         }
         TDN_TIMER if progress.outcome.is_none() => progress.tick(window),
@@ -326,6 +380,102 @@ mod tests {
         assert_eq!(kept, wide("same"));
         assert!(replace_if_changed(&mut kept, "other"), "(other text): expected a change");
         assert_eq!(kept, wide("other"), "(other text): expected the new text kept");
+    }
+
+    /// A hidden window that is not a task dialog: a message-only window of
+    /// the system's `STATIC` class, which handles none of the task dialog
+    /// messages. Destroyed on drop, also when the test fails.
+    struct NotADialog(HWND);
+
+    impl NotADialog {
+        fn new() -> Self {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE};
+            let class = wide("STATIC");
+            // SAFETY: the class name is NUL-terminated and outlives the call;
+            // the title, menu, instance and creation data are null, which
+            // the call accepts; `HWND_MESSAGE` makes a window that is never
+            // shown.
+            let window = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(
+                !window.is_null(),
+                "(test window): expected a message-only window | received: null"
+            );
+            Self(window)
+        }
+    }
+
+    impl Drop for NotADialog {
+        fn drop(&mut self) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+            // SAFETY: the window was made by `new` on this thread and is
+            // destroyed only here.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    #[test]
+    fn element_text_must_end_in_a_nul_and_is_refused_before_it_is_sent() {
+        let window = NotADialog::new();
+        let unterminated: Vec<u16> = "text".encode_utf16().collect();
+        let refused = set_element_text(window.0, TDE_CONTENT, &unterminated);
+        assert_eq!(
+            refused,
+            Err("(task dialog text): expected a NUL-terminated UTF-16 slice | received: 4 units ending in Some(116)"
+                .to_owned()),
+            "(unterminated text): expected it refused, naming its length and last unit"
+        );
+        let empty = set_element_text(window.0, TDE_CONTENT, &[]);
+        assert_eq!(
+            empty,
+            Err("(task dialog text): expected a NUL-terminated UTF-16 slice | received: 0 units ending in None"
+                .to_owned()),
+            "(empty text): expected it refused"
+        );
+        assert_eq!(
+            set_element_text(window.0, TDE_CONTENT, &wide("text")),
+            Ok(0),
+            "(terminated text): expected it sent, and 0 from a window that ignores the message"
+        );
+    }
+
+    #[test]
+    fn a_window_that_ignores_the_messages_answers_zero() {
+        let window = NotADialog::new();
+        assert_eq!(set_progress_range(window.0, 1000), 0, "(range): expected 0 from a non-dialog");
+        assert_eq!(
+            set_progress_position(window.0, 500),
+            0,
+            "(position): expected 0 from a non-dialog"
+        );
+        assert_eq!(click_button(window.0, IDCLOSE), 0, "(click): expected 0 from a non-dialog");
+    }
+
+    #[test]
+    fn no_window_answers_zero_and_nothing_crashes() {
+        let none: HWND = std::ptr::null_mut();
+        assert_eq!(
+            set_element_text(none, TDE_CONTENT, &wide("text")),
+            Ok(0),
+            "(text): null window"
+        );
+        assert_eq!(set_progress_range(none, 1000), 0, "(range): null window");
+        assert_eq!(set_progress_position(none, 500), 0, "(position): null window");
+        assert_eq!(click_button(none, IDCLOSE), 0, "(click): null window");
     }
 
     #[test]
