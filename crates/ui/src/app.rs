@@ -894,16 +894,17 @@ impl App {
         result: Result<(), Failure>,
         context: &ComponentContext<Self>,
     ) {
+        if let Err(failure) = &result {
+            // A refused interval is not saved, so the box must not keep
+            // showing it. Another request's refusal says nothing about it.
+            self.logging_interval_draft =
+                logging::draft_after_refusal(self.logging_interval_draft, entry.as_deref());
+            self.fail(failure);
+        }
         if let Some(id) = entry {
             // Taken, the switch is released by a load that started after
             // this answer; refused, it goes back at once (see [`Settling`]).
             self.settling.answered(&id, result.is_ok(), &mut self.pending);
-        }
-        if let Err(failure) = result {
-            // A refused interval is not saved, so the box must not keep
-            // showing it.
-            self.logging_interval_draft = None;
-            self.fail(failure);
         }
         self.load(context);
     }

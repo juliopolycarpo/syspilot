@@ -12,7 +12,7 @@ use std::time::Instant;
 use syspilot_proto::profile::LoggingConfig;
 
 use crate::model;
-use crate::pages::settings::LOGGING_SWITCH;
+use crate::pages::settings::{LOGGING_INTERVAL, LOGGING_SWITCH};
 
 /// The logging settings as the user has them on screen: the switch where it
 /// stands (see [`model::standing`]) and the interval of the draft while one is
@@ -88,6 +88,18 @@ pub(super) fn settle_interval(
     match interval_request(saved, pending, seconds, request_out) {
         Some(logging) if can_change => Settled::Send(logging),
         _ => Settled::Discard,
+    }
+}
+
+/// The interval `draft` the box shows once the request under `entry` was
+/// refused. A refused logging request (the interval's own or the switch's,
+/// which carries the interval) was not saved, so the box drops its draft.
+/// Any other request, a tweak or a power setting, says nothing about it: the
+/// draft stays for the timer to send.
+pub(super) fn draft_after_refusal(draft: Option<u32>, entry: Option<&str>) -> Option<u32> {
+    match entry {
+        Some(LOGGING_INTERVAL | LOGGING_SWITCH) => None,
+        _ => draft,
     }
 }
 
@@ -231,6 +243,50 @@ mod tests {
                 "({case}): expected {expected:?} | received: {received:?}"
             );
             assert_eq!(changed, None, "({case}): expected the wait ended | received: {changed:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_logging_request_drops_the_draft_it_carried() {
+        for entry in [LOGGING_INTERVAL, LOGGING_SWITCH] {
+            let received = draft_after_refusal(Some(30), Some(entry));
+            assert_eq!(
+                received, None,
+                "(refused {entry}): expected the draft dropped | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unrelated_refusal_during_the_settle_time_leaves_the_draft_to_be_sent() {
+        // The user sent a tweak, dragged the interval from 5 s to 30 s, and
+        // the tweak was refused before the timer ran out. The refusal cleared
+        // the draft, the box jumped back to 5 s and the timer found nothing
+        // to send.
+        for (entry, case) in [
+            (None, "a request with no switch"),
+            (Some("tweak.example"), "a tweak"),
+            (Some("power.plan"), "a power setting"),
+        ] {
+            let draft = draft_after_refusal(Some(30), entry);
+            assert_eq!(
+                draft,
+                Some(30),
+                "({case} refused): expected the draft kept | received: {draft:?}"
+            );
+            let mut changed = Some(Instant::now());
+            let received = settle_interval(
+                &mut changed,
+                draft,
+                &saved(true, 5),
+                &HashMap::new(),
+                (false, true),
+            );
+            assert_eq!(
+                received,
+                Settled::Send(saved(true, 30)),
+                "({case} refused, then the timer): expected a request for 30 s | received: {received:?}"
+            );
         }
     }
 
