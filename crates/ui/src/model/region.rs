@@ -295,7 +295,13 @@ pub fn edit_languages(
             if index > 0 && picked.is_none() {
                 return Ok(None);
             }
-            if picked == default_keyboard {
+            // Tips are the same keyboard in any letter case, as
+            // `default_keyboard_index` reads them.
+            let same = match (&picked, &default_keyboard) {
+                (Some(picked), Some(saved)) => picked.eq_ignore_ascii_case(saved),
+                (picked, saved) => picked == saved,
+            };
+            if same {
                 return Ok(None);
             }
             default_keyboard = picked;
@@ -654,6 +660,30 @@ mod tests {
         let removed = LanguageEdit::Remove("en-US".into());
         let (_, default) = languages_of(edit_languages(&choices, &with_default, removed).unwrap());
         assert_eq!(default, None, "(default's language removed): expected the first keyboard");
+    }
+
+    #[test]
+    fn picking_the_default_keyboard_in_other_letter_case_sends_nothing() {
+        // The list has the tip in upper case and the saved default is the
+        // same tip in lower case: a redraw re-selects it, and that is no
+        // change.
+        let choices = choices();
+        let user = UserRegionStatus {
+            languages: vec![Language {
+                tag: "pt-BR".into(),
+                keyboards: vec!["0416:0000040A".into()],
+            }],
+            default_keyboard: Some("0416:0000040a".into()),
+            ..user()
+        };
+        let index = default_keyboard_index(&user);
+        assert_eq!(index, 1, "(default in other case): expected the first keyboard item");
+        let received = edit_languages(&choices, &user, LanguageEdit::Default(index));
+        assert_eq!(
+            received,
+            Ok(None),
+            "(default re-selected in other case): expected no change | received: {received:?}"
+        );
     }
 
     #[test]
