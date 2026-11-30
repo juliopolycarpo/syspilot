@@ -454,81 +454,89 @@ impl CardState {
     /// The controls of the card, each with the slot its value sits in.
     fn controls(&self) -> Vec<(TuningControl, Slot)> {
         let caps = &self.capabilities;
-        let mut controls = Vec::new();
-        let mut single =
-            |key: &str, kind, unit, range: OdnRange, default: i32, current: i32, slot: Slot| {
-                if let Some(range) = usable(range, 1) {
-                    let made = control(key.to_owned(), kind, None, unit, range, default, current);
-                    controls.push((made, slot));
-                }
-            };
-        if self.has(feature::POWER_LIMIT) {
-            single(
-                "power-limit",
-                TuningKind::PowerLimit,
-                TuningUnit::Percent,
-                caps.power,
-                caps.power.default,
-                self.power.tdp_limit,
-                Slot::PowerLimit,
-            );
-        }
-        if self.has(feature::TEMPERATURE_SYSTEM) {
-            single(
-                "temperature-limit",
-                TuningKind::TemperatureLimit,
-                TuningUnit::Celsius,
-                caps.power_tune_temperature,
-                caps.power_tune_temperature.default,
-                self.power.max_operating_temperature,
-                Slot::TemperatureLimit,
-            );
-        }
-        if self.has(feature::TEMPERATURE_FAN_MAX) {
-            single(
-                "fan-target-temperature",
-                TuningKind::FanTargetTemperature,
-                TuningUnit::Celsius,
-                caps.fan_temperature,
-                caps.fan_temperature.default,
-                self.fan.target_temperature,
-                Slot::FanTargetTemperature,
-            );
-        }
-        if self.has(feature::FAN_SPEED_TARGET) {
-            single(
-                "fan-max-speed",
-                TuningKind::FanMaxSpeed,
-                TuningUnit::Rpm,
-                caps.fan_speed,
-                caps.fan_speed.default,
-                self.fan.target_fan_speed,
-                Slot::FanMaxSpeed,
-            );
-        }
-        if self.has(feature::FAN_SPEED_MIN) {
+        // One row per single-valued control: the capability flag that offers
+        // it, the driver's range and the two values it starts from.
+        let rows = [
+            SingleControl {
+                flag: feature::POWER_LIMIT,
+                key: "power-limit",
+                kind: TuningKind::PowerLimit,
+                unit: TuningUnit::Percent,
+                range: caps.power,
+                default: caps.power.default,
+                current: self.power.tdp_limit,
+                slot: Slot::PowerLimit,
+            },
+            SingleControl {
+                flag: feature::TEMPERATURE_SYSTEM,
+                key: "temperature-limit",
+                kind: TuningKind::TemperatureLimit,
+                unit: TuningUnit::Celsius,
+                range: caps.power_tune_temperature,
+                default: caps.power_tune_temperature.default,
+                current: self.power.max_operating_temperature,
+                slot: Slot::TemperatureLimit,
+            },
+            SingleControl {
+                flag: feature::TEMPERATURE_FAN_MAX,
+                key: "fan-target-temperature",
+                kind: TuningKind::FanTargetTemperature,
+                unit: TuningUnit::Celsius,
+                range: caps.fan_temperature,
+                default: caps.fan_temperature.default,
+                current: self.fan.target_temperature,
+                slot: Slot::FanTargetTemperature,
+            },
+            SingleControl {
+                flag: feature::FAN_SPEED_TARGET,
+                key: "fan-max-speed",
+                kind: TuningKind::FanMaxSpeed,
+                unit: TuningUnit::Rpm,
+                range: caps.fan_speed,
+                default: caps.fan_speed.default,
+                current: self.fan.target_fan_speed,
+                slot: Slot::FanMaxSpeed,
+            },
             // The driver gives one range for both fan speeds and its default
             // is the target's; the lowest speed defaults to the range's start.
-            single(
-                "fan-min-speed",
-                TuningKind::FanMinSpeed,
-                TuningUnit::Rpm,
-                caps.fan_speed,
-                caps.fan_speed.min,
-                self.fan.min_fan_limit,
-                Slot::FanMinSpeed,
-            );
-        }
-        if self.has(feature::ACOUSTIC_LIMIT_SCLK) {
-            single(
-                "quiet-clock-floor",
-                TuningKind::QuietClockFloor,
-                TuningUnit::Megahertz,
-                caps.minimum_performance_clock,
-                caps.minimum_performance_clock.default,
-                self.fan.min_performance_clock,
-                Slot::QuietClockFloor,
-            );
+            SingleControl {
+                flag: feature::FAN_SPEED_MIN,
+                key: "fan-min-speed",
+                kind: TuningKind::FanMinSpeed,
+                unit: TuningUnit::Rpm,
+                range: caps.fan_speed,
+                default: caps.fan_speed.min,
+                current: self.fan.min_fan_limit,
+                slot: Slot::FanMinSpeed,
+            },
+            SingleControl {
+                flag: feature::ACOUSTIC_LIMIT_SCLK,
+                key: "quiet-clock-floor",
+                kind: TuningKind::QuietClockFloor,
+                unit: TuningUnit::Megahertz,
+                range: caps.minimum_performance_clock,
+                default: caps.minimum_performance_clock.default,
+                current: self.fan.min_performance_clock,
+                slot: Slot::QuietClockFloor,
+            },
+        ];
+        let mut controls = Vec::new();
+        for row in rows {
+            if !self.has(row.flag) {
+                continue;
+            }
+            if let Some(range) = usable(row.range, 1) {
+                let made = control(
+                    row.key.to_owned(),
+                    row.kind,
+                    None,
+                    row.unit,
+                    range,
+                    row.default,
+                    row.current,
+                );
+                controls.push((made, row.slot));
+            }
         }
         self.state_controls(false, &mut controls);
         self.state_controls(true, &mut controls);
@@ -538,20 +546,37 @@ impl CardState {
     /// The per-state controls of the core (`memory` false) or the memory.
     fn state_controls(&self, memory: bool, controls: &mut Vec<(TuningControl, Slot)>) {
         let caps = &self.capabilities;
-        let (levels, defaults, clock_range, prefix) = if memory {
-            (&self.memory, &self.memory_default, caps.memory_clock, "memory")
+        let (
+            levels,
+            defaults,
+            clock_range,
+            prefix,
+            clock_flag,
+            voltage_flag,
+            clock_kind,
+            voltage_kind,
+        ) = if memory {
+            (
+                &self.memory,
+                &self.memory_default,
+                caps.memory_clock,
+                "memory",
+                feature::MCLK_DPM,
+                feature::MCLK_VDD,
+                TuningKind::MemoryClock,
+                TuningKind::MemoryVoltage,
+            )
         } else {
-            (&self.core, &self.core_default, caps.engine_clock, "core")
-        };
-        let (clock_flag, voltage_flag) = if memory {
-            (feature::MCLK_DPM, feature::MCLK_VDD)
-        } else {
-            (feature::SCLK_DPM, feature::SCLK_VDD)
-        };
-        let (clock_kind, voltage_kind) = if memory {
-            (TuningKind::MemoryClock, TuningKind::MemoryVoltage)
-        } else {
-            (TuningKind::CoreClock, TuningKind::CoreVoltage)
+            (
+                &self.core,
+                &self.core_default,
+                caps.engine_clock,
+                "core",
+                feature::SCLK_DPM,
+                feature::SCLK_VDD,
+                TuningKind::CoreClock,
+                TuningKind::CoreVoltage,
+            )
         };
         let clock_range = usable(clock_range, CLOCK_UNITS_PER_MHZ).filter(|_| self.has(clock_flag));
         let voltage_range = usable(caps.vddc, 1).filter(|_| self.has(voltage_flag));
@@ -596,6 +621,21 @@ impl CardState {
             }
         }
     }
+}
+
+/// A control that has one value for the card, as [`CardState::controls`]
+/// lists them.
+struct SingleControl {
+    /// The capability flag the driver sets when the card has the control.
+    flag: i32,
+    key: &'static str,
+    kind: TuningKind,
+    unit: TuningUnit,
+    /// The driver's range, in the control's unit.
+    range: OdnRange,
+    default: i32,
+    current: i32,
+    slot: Slot,
 }
 
 /// A control as read from the card; `range` is `(min, max, step)`.
@@ -1193,6 +1233,70 @@ mod tests {
             radeon.adl.writes
         );
         radeon.apply(CARD, &values(&[("memory-p2-clock", 1600)])).unwrap();
+    }
+
+    #[test]
+    fn every_single_valued_control_takes_its_kind_unit_range_default_and_current_from_its_own_fields()
+     {
+        let mut adl = FakeAdl::rx550();
+        adl.capabilities.flags |= feature::FAN_SPEED_MIN
+            | feature::FAN_SPEED_TARGET
+            | feature::TEMPERATURE_FAN_MAX
+            | feature::TEMPERATURE_SYSTEM;
+        // Every current value differs from its default, so a control that
+        // reads the wrong one of the two shows up.
+        adl.power.tdp_limit = 10;
+        adl.power.max_operating_temperature = 80;
+        adl.fan.target_temperature = 65;
+        adl.fan.target_fan_speed = 5000;
+        adl.fan.min_fan_limit = 2500;
+        adl.fan.min_performance_clock = 900;
+        let card = only_card(&mut Radeon::new(adl));
+        let seen: Vec<_> = card
+            .controls
+            .iter()
+            .filter(|control| control.state.is_none())
+            .map(|control| {
+                (
+                    control.key.as_str(),
+                    control.kind,
+                    control.unit,
+                    (control.min, control.max),
+                    control.default,
+                    control.current,
+                )
+            })
+            .collect();
+        let expected = [
+            ("power-limit", TuningKind::PowerLimit, TuningUnit::Percent, (-75, 75), 0, 10),
+            (
+                "temperature-limit",
+                TuningKind::TemperatureLimit,
+                TuningUnit::Celsius,
+                (43, 93),
+                93,
+                80,
+            ),
+            (
+                "fan-target-temperature",
+                TuningKind::FanTargetTemperature,
+                TuningUnit::Celsius,
+                (43, 93),
+                70,
+                65,
+            ),
+            ("fan-max-speed", TuningKind::FanMaxSpeed, TuningUnit::Rpm, (2070, 6900), 4600, 5000),
+            ("fan-min-speed", TuningKind::FanMinSpeed, TuningUnit::Rpm, (2070, 6900), 2070, 2500),
+            (
+                "quiet-clock-floor",
+                TuningKind::QuietClockFloor,
+                TuningUnit::Megahertz,
+                (214, 1183),
+                850,
+                900,
+            ),
+        ];
+        assert_eq!(seen, expected, "(single-valued controls, in listing order)");
     }
 
     #[test]
