@@ -624,10 +624,12 @@ impl RegionKeeper {
     /// A user with nothing kept has nothing to go back to, and keeps the
     /// change.
     pub fn undo_user_change(&mut self, config: &RegionConfig, sid: &str) {
+        // Checked first: dropping the job of a user with nothing kept would
+        // undo the change only when it happened to wait.
+        let Some(kept) = config.user(sid).filter(|user| !user.is_empty()) else { return };
         self.waiting.retain(|queued| {
             !matches!(&queued.job, RegionJob::User { sid: own, .. } if own.eq_ignore_ascii_case(sid))
         });
-        let Some(kept) = config.user(sid).filter(|user| !user.is_empty()) else { return };
         self.queue(RegionJob::User { sid: sid.to_owned(), settings: kept.clone() }, None);
     }
 
@@ -1723,6 +1725,23 @@ mod tests {
         keeper.undo_user_change(&RegionConfig::default(), SID);
         let started = runner.started();
         assert!(started.is_empty(), "(nothing kept): expected no job | received: {started:?}");
+    }
+
+    #[test]
+    fn a_waiting_change_for_a_user_with_nothing_kept_still_runs() {
+        let (_, runner, mut keeper) = keeper();
+        let config = RegionConfig::default();
+        keeper.change(RegionChange::SyncNow, &config, None).unwrap();
+        keeper.change(RegionChange::Format("en-US".into()), &config, Some(SID)).unwrap();
+        keeper.undo_user_change(&config, SID);
+        end(&mut keeper, RegionJob::SyncClock, Ok(()));
+        let change = user_job(UserRegion { format: Some("en-US".into()), ..UserRegion::default() });
+        let started = runner.started();
+        assert_eq!(
+            started,
+            vec![RegionJob::SyncClock, change],
+            "(nothing kept, change waiting): expected the sync, then the change"
+        );
     }
 
     #[test]
