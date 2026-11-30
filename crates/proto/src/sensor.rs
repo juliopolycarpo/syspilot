@@ -410,23 +410,18 @@ mod tests {
         let words = section();
         let mut writer = SectionWriter::new(&words).unwrap();
         let done = AtomicBool::new(false);
+        // Set by the reader after its first whole sample. The writer waits
+        // for it after round 1, so the reader is running while the other
+        // rounds are published instead of starting after the last one.
+        let seen = AtomicBool::new(false);
 
         std::thread::scope(|scope| {
             let reader_thread = scope.spawn(|| {
                 let reader = SectionReader::new(&words).unwrap();
                 let mut out = Vec::new();
                 let mut consistent_reads = 0u64;
-                // One read after `done` too: the writer may publish every
-                // round before this thread first runs, and the last round
-                // is there to read by then. A read the writer interrupted
-                // is tried again, as the writer no longer runs.
-                let mut last = false;
-                while !last {
-                    last = done.load(Ordering::Acquire);
-                    let Ok(header) = reader.read(&mut out) else {
-                        last = false;
-                        continue;
-                    };
+                while !done.load(Ordering::Relaxed) {
+                    let Ok(header) = reader.read(&mut out) else { continue };
                     let round = header.timestamp_ms;
                     assert_eq!(u64::from(header.generation), round & 0xFFFF, "header is torn");
                     if round == 0 {
@@ -442,6 +437,7 @@ mod tests {
                         );
                     }
                     consistent_reads += 1;
+                    seen.store(true, Ordering::Relaxed);
                 }
                 consistent_reads
             });
@@ -449,8 +445,12 @@ mod tests {
             for round in 1..=ROUNDS {
                 let samples = (0..ENTRIES).map(|id| Sample { id, value: Some(round as f64) });
                 writer.publish(round, (round & 0xFFFF) as u32, samples);
+                // A reader that panicked on a torn sample never sets it.
+                while round == 1 && !seen.load(Ordering::Relaxed) && !reader_thread.is_finished() {
+                    std::hint::spin_loop();
+                }
             }
-            done.store(true, Ordering::Release);
+            done.store(true, Ordering::Relaxed);
             let consistent_reads = reader_thread.join().unwrap();
             assert!(consistent_reads > 0, "the reader never obtained a sample");
         });
