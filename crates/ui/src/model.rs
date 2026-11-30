@@ -2080,6 +2080,84 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(chart_points(&trends, 9).is_empty(), "an unknown sensor has no points");
     }
 
+    /// Pushes 75 seconds, so that the oldest 15 have left the window, of three
+    /// sensors with one of the awkward shapes each: sensor 0 reads every
+    /// second, sensor 1 misses every third, and sensor 2 first shows up in the
+    /// 41st sample. The samples come in reverse order of their IDs.
+    fn pinned_history() -> Trends {
+        let mut trends = Trends::default();
+        for second in 0..75_u32 {
+            let t = f64::from(second);
+            let mut samples = Vec::new();
+            if second >= 40 {
+                samples.push(Sample { id: 2, value: Some(t * 0.5) });
+            }
+            let read_one = (second % 3 != 0).then_some(t * 10.0);
+            samples.push(Sample { id: 1, value: read_one });
+            samples.push(Sample { id: 0, value: Some(t) });
+            trends.push(7, &samples);
+        }
+        trends
+    }
+
+    #[test]
+    fn the_chart_points_of_a_known_history_are_pinned() {
+        let trends = pinned_history();
+        // Sensor 0 keeps seconds 15..=74. Its buckets start on even seconds
+        // from 14, whose first sample is gone: the bucket is what is left.
+        let (first, points) = trends.numbered_chart_points(0);
+        let mut expected = vec![Some(15.0)];
+        expected.extend((16..=72).step_by(2).map(|start| Some(f64::from(start) + 0.5)));
+        assert_eq!(first, 7, "(sensor 0, first point): expected bucket 7 | received: {first}");
+        assert_eq!(points, expected, "(sensor 0, points): expected the bucket averages");
+
+        // Sensor 1 reads nothing at the seconds 15, 18, 21, ...: a bucket
+        // with one reading is that reading, and the oldest, with none, is a gap.
+        let (first, points) = trends.numbered_chart_points(1);
+        let mut expected = vec![None];
+        expected.extend((16..=72).step_by(2).map(|start| {
+            let (a, b) = (f64::from(start) * 10.0, f64::from(start + 1) * 10.0);
+            Some(match (start % 3 == 0, (start + 1) % 3 == 0) {
+                (true, _) => b,
+                (_, true) => a,
+                _ => (a + b) / 2.0,
+            })
+        }));
+        assert_eq!(first, 7, "(sensor 1, first point): expected bucket 7 | received: {first}");
+        assert_eq!(points, expected, "(sensor 1, points): expected the bucket averages");
+
+        // Sensor 2 has 35 samples, seconds 40..=74, and starts on a bucket.
+        let (first, points) = trends.numbered_chart_points(2);
+        let expected: Vec<Option<f64>> =
+            (40..=72).step_by(2).map(|start| Some((f64::from(start) + 0.5) * 0.5)).collect();
+        assert_eq!(first, 20, "(sensor 2, first point): expected bucket 20 | received: {first}");
+        assert_eq!(points, expected, "(sensor 2, points): expected the bucket averages");
+
+        // The numbers around the points.
+        assert_eq!(trends.latest(0), Some(74.0));
+        assert_eq!(trends.latest(1), Some(740.0));
+        assert_eq!(trends.latest(2), Some(37.0));
+        assert_eq!(trends.range(0), Some((15.0, 74.0)));
+        assert_eq!(trends.range(1), Some((160.0, 740.0)));
+        assert_eq!(trends.range(2), Some((20.0, 37.0)));
+        assert_eq!(trends.series(2).len(), 35);
+    }
+
+    #[test]
+    fn a_sample_that_skips_sensors_leaves_a_gap_in_each_of_their_series() {
+        let mut trends = Trends::default();
+        trends.push(1, &[Sample { id: 3, value: Some(4.0) }, Sample { id: 1, value: Some(2.0) }]);
+        trends.push(1, &[Sample { id: 0, value: Some(1.0) }]);
+        let series: Vec<_> = (0..4).map(|id| trends.series(id)).collect();
+        let expected = vec![
+            vec![None, Some(1.0)],
+            vec![Some(2.0), None],
+            vec![None, None],
+            vec![Some(4.0), None],
+        ];
+        assert_eq!(series, expected, "(series after two sparse samples): expected a gap per skip");
+    }
+
     #[test]
     fn vitals_pick_one_sensor_per_headline_measure() {
         let sensor = |id, device, kind| SensorInfo {
