@@ -210,6 +210,12 @@ impl State {
         let look = system::look(self.theme);
         self.palette = Palette::new(look);
         self.animate = system::animations_on();
+        self.style_window(window, look);
+    }
+
+    /// Gives `window` the title bar and backdrop that go with `look`, the
+    /// one the state's palette was made from.
+    fn style_window(&mut self, window: HWND, look: Look) {
         let dark = BOOL::from(matches!(look, Look::Fluent(Scheme::Dark, _)));
         // SAFETY: a BOOL, sized as the attribute takes, on a live window.
         _ = unsafe {
@@ -681,7 +687,8 @@ impl Window {
         let taskbar_created = state.borrow().taskbar_created;
         // SAFETY: a live window and a registered message.
         _ = unsafe { ChangeWindowMessageFilterEx(handle, taskbar_created, MSGFLT_ALLOW, None) };
-        state.borrow_mut().apply_look(handle);
+        // The look the state was made with, not asked of Windows again.
+        state.borrow_mut().style_window(handle, look);
         let window = Self { handle, state };
         // On failure the window is dropped, and destroyed, unseen.
         window.state.borrow_mut().painter.prepare(handle)?;
