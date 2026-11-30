@@ -59,7 +59,7 @@ pub fn window_icon() -> Option<&'static str> {
 }
 
 /// Quotes one argument the way `CommandLineToArgvW` splits it again.
-pub fn quote_argument(argument: &str) -> String {
+fn quote_argument(argument: &str) -> String {
     if !argument.is_empty() && !argument.contains([' ', '\t', '"']) {
         return argument.to_owned();
     }
@@ -84,13 +84,13 @@ pub fn quote_argument(argument: &str) -> String {
 }
 
 /// Joins arguments into one command-line tail.
-pub fn join_arguments(arguments: &[String]) -> String {
+fn join_arguments(arguments: &[String]) -> String {
     arguments.iter().map(|argument| quote_argument(argument)).collect::<Vec<_>>().join(" ")
 }
 
 /// Whether `link` is a web address the app is willing to open. Links come
 /// from the catalog and the service; anything but HTTPS is not followed.
-pub fn is_web_link(link: &str) -> bool {
+fn is_web_link(link: &str) -> bool {
     link.strip_prefix("https://")
         .is_some_and(|rest| !rest.is_empty() && !rest.contains(char::is_whitespace))
 }

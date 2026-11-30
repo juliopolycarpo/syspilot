@@ -89,7 +89,7 @@ pub struct CustomForm {
 }
 
 /// Splits a line into arguments at spaces; double quotes keep spaces.
-pub fn split_arguments(text: &str) -> Vec<String> {
+fn split_arguments(text: &str) -> Vec<String> {
     let mut arguments = Vec::new();
     let mut current = String::new();
     let (mut quoted, mut started) = (false, false);
@@ -128,7 +128,10 @@ fn slug(title: &str) -> String {
             slug.push('-');
         }
     }
-    slug.trim_end_matches('-').chars().take(48).collect::<String>().trim_end_matches('-').to_owned()
+    // The cut can leave a dash at the end, so trim after it. A trim before
+    // it changes nothing: it only removes dashes that the cut or this trim
+    // would remove too.
+    slug.chars().take(48).collect::<String>().trim_end_matches('-').to_owned()
 }
 
 /// What the service's validation said about the form, in the words of the
@@ -607,6 +610,35 @@ mod tests {
     fn slugs_are_short_lowercase_words() {
         assert_eq!(slug("  Hello,  World! "), "hello-world");
         assert_eq!(slug("Ünïcode only: é"), "n-code-only");
-        assert!(slug(&"long word ".repeat(20)).len() <= 48);
+        // "long-word-" repeated, cut at 48 characters: four of them and the
+        // first eight characters of the fifth.
+        assert_eq!(
+            slug(&"long word ".repeat(20)),
+            "long-word-long-word-long-word-long-word-long-wor"
+        );
+    }
+
+    /// Dashes at the end are dropped whether they stand there before the cut
+    /// or the cut leaves them there.
+    #[test]
+    fn slugs_never_end_in_a_dash() {
+        let word = "a".repeat(47);
+        let received = [
+            slug("abc!!!"),
+            slug(&format!("{word}!x")),
+            slug(&format!("{word}x!")),
+            slug(&format!("{word}!!")),
+            slug(&format!("{word}x!!")),
+            slug(&format!("{word}!")),
+        ];
+        let expected = [
+            "abc".to_owned(),
+            word.clone(),
+            format!("{word}x"),
+            word.clone(),
+            format!("{word}x"),
+            word,
+        ];
+        assert_eq!(received, expected, "(slug): expected no trailing dash, cut or not");
     }
 }
