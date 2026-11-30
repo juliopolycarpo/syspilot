@@ -97,6 +97,21 @@ function Invoke-Installer([string] $step, [string[]] $arguments) {
     "ok  $step"
 }
 
+# Runs a command of the installed test instance's service program, such as
+# `apply <file>`, and returns the lines it printed. A failure names the exit
+# code and what was printed, so it is not found as an unrelated error later.
+function Invoke-Service([string] $verb, [string[]] $arguments = @()) {
+    # Local to this function: under 'Stop', Windows PowerShell ends the script
+    # at the first line a program writes to stderr, and stderr is where the
+    # service says why it failed.
+    $ErrorActionPreference = 'Continue'
+    $lines = @(& $service --instance $instance $verb @arguments 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) {
+        throw "($verb): expected exit code 0 | received: $LASTEXITCODE, $($lines -join ' ')"
+    }
+    $lines
+}
+
 # Builds a package of the test instance and returns its path.
 function New-TestPackage([string] $version) {
     $arguments = @{ SkipBuild = $true; Instance = $instance }
@@ -169,7 +184,7 @@ id = "custom.package-test"
 title = "Package test value"
 action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', name = "Kept", data = { dword = 1 } } }
 '@
-    & $service --instance $instance apply $profile | Out-Null
+    Invoke-Service 'apply' $profile | Out-Null
     Assert-Same 'setting applied' 1 (Get-ItemProperty $scratch).Kept
     New-Item -ItemType Directory -Force $preferences | Out-Null
     Set-Content (Join-Path $preferences 'app.toml') 'level = "advanced"'
@@ -182,7 +197,7 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     $entries = @(Get-InstalledEntries)
     Assert-Same 'entries in Installed apps after update' 1 $entries.Count
     Assert-Same 'updated version' $newer $entries[0].DisplayVersion
-    $kept = (& $service --instance $instance export) -join "`n"
+    $kept = (Invoke-Service 'export') -join "`n"
     Assert-Same 'update mode kept' $true ($kept -match 'updates = "automatic"')
     Assert-Same 'custom action kept' $true ($kept -match 'custom\.package-test')
     Assert-Same 'setting still applied' 1 (Get-ItemProperty $scratch).Kept
