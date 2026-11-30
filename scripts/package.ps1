@@ -45,6 +45,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'checksum.ps1')
+. (Join-Path $PSScriptRoot 'pawnio-modules.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $repository 'target\x86_64-pc-windows-msvc\release'
 # The WiX version the installer source is written for. Version 5 is the last
@@ -115,8 +116,13 @@ foreach ($document in 'LICENSE', 'THIRD-PARTY.md', 'README.md') {
 }
 
 $modules = Join-Path $repository 'pawnio-modules'
-if (Test-Path $modules) {
-    Copy-Item -Recurse $modules (Join-Path $stage 'pawnio-modules')
+if (Test-Path -LiteralPath $modules) {
+    # Only the pinned modules and their licence text: the installer ships
+    # whatever the stage folder holds.
+    $copied = @(Copy-PawnioModule -Source $modules -Destination (Join-Path $stage 'pawnio-modules'))
+    if ($copied.Count -eq 0) {
+        Write-Warning 'The pawnio-modules directory holds no modules: the package will not read driver-backed sensors. Run `cargo xtask fetch-modules` first.'
+    }
 } else {
     Write-Warning 'No pawnio-modules directory: the package will not read driver-backed sensors. Run `cargo xtask fetch-modules` first.'
 }
