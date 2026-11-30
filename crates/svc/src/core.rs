@@ -94,7 +94,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         os_build: u32,
         console: bool,
     ) -> Self {
-        let (mut profile, profile_problem) = match store.load(PROFILE_NAME) {
+        let (mut profile, mut profile_problem) = match store.load(PROFILE_NAME) {
             None => (Profile::default(), None),
             Some(text) => match Profile::parse(&text) {
                 Ok(profile) => (profile, None),
@@ -114,8 +114,19 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         // Saved now so the carried-over profile is what the next start
         // reads, unless that start would refuse it, as commit does. If it
         // isn't saved, the next start carries it over again.
-        if migrate(&mut profile, &mut enforcer) && profile.validate().is_ok() {
-            let _ = store.save(PROFILE_NAME, &profile.to_toml());
+        if migrate(&mut profile, &mut enforcer) {
+            match profile.validate() {
+                Ok(()) => {
+                    let _ = store.save(PROFILE_NAME, &profile.to_toml());
+                }
+                // No migration makes one today; said so if one ever does,
+                // as each later change would be refused for it.
+                Err(problem) => {
+                    profile_problem = Some(format!(
+                        "The saved profile couldn't be carried over to this version, so changes can't be saved. {problem}"
+                    ));
+                }
+            }
         }
         Self {
             catalog,
@@ -1466,16 +1477,19 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             enabled: vec!["performance.power-throttling".into(), "power.power-throttling".into()],
             ..Profile::default()
         };
-        assert!(migrate_profile(&mut profile), "(old and new ID): expected a change");
+        let changed = migrate_profile(&mut profile);
+        assert!(changed, "(old and new ID): expected a change | received: {:?}", profile.enabled);
         assert_eq!(
             profile.enabled,
             ["power.power-throttling"],
-            "(old and new ID): expected the new ID once"
+            "(old and new ID): expected the new ID once | received: {:?}",
+            profile.enabled
         );
+        let checked = profile.validate();
         assert_eq!(
-            profile.validate(),
+            checked,
             Ok(()),
-            "(migrated profile): expected it to pass the checks"
+            "(migrated profile): expected it to pass the checks | received: {checked:?}"
         );
     }
 
@@ -1488,15 +1502,17 @@ enabled = [\"performance.power-throttling\", \"power.power-throttling\"]
         store.save(PROFILE_NAME, text).unwrap();
         let fixture = Fixture::with_store(store.clone(), FakeOs::default(), true);
         let saved = store.load(PROFILE_NAME).unwrap_or_default();
-        let parsed = Profile::parse(&saved);
-        assert!(
-            parsed.is_ok(),
-            "(profile saved at start): expected the next start to read it | received: {parsed:?}"
+        let enabled = Profile::parse(&saved).map(|profile| profile.enabled);
+        assert_eq!(
+            enabled,
+            Ok(vec!["power.power-throttling".to_owned()]),
+            "(profile saved at start): expected the carried-over profile, readable by the next start | received: {enabled:?}"
         );
         assert_eq!(
             fixture.core.profile.enabled,
             ["power.power-throttling"],
-            "(profile in use): expected the new ID once"
+            "(profile in use): expected the new ID once | received: {:?}",
+            fixture.core.profile.enabled
         );
     }
 }
