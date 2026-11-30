@@ -485,6 +485,15 @@ mod tests {
     use super::*;
     use syspilot_pawnio::{Error as DriverError, RecordedCall, ScriptedExecutor};
 
+    /// Fails unless `result` is the bus layer's own refusal, which means the
+    /// driver was never called, and not some other error.
+    fn assert_rejected<T: std::fmt::Debug>(result: Result<T, BusError>, what: &str) {
+        assert!(
+            matches!(result, Err(BusError::Rejected { .. })),
+            "({what}): expected BusError::Rejected | received: {result:?}"
+        );
+    }
+
     fn scripted() -> (Arc<ScriptedExecutor>, Arc<dyn Executor>) {
         let scripted = Arc::new(ScriptedExecutor::new());
         scripted.repeat_when_empty(Ok(vec![0]));
@@ -700,11 +709,11 @@ mod tests {
     fn super_io_refuses_every_operation_before_a_slot_is_selected() {
         let (scripted, module) = scripted();
         let mut chip = PawnSuperIo::new(module);
-        assert!(chip.enter_config_mode(Unlock::WinbondNuvoton).is_err());
-        assert!(chip.exit_config_mode(Unlock::Ite).is_err());
-        assert!(chip.select_logical_device(0x0B).is_err());
-        assert!(chip.config_read(0x20).is_err());
-        assert!(chip.discover_io_ranges().is_err());
+        assert_rejected(chip.enter_config_mode(Unlock::WinbondNuvoton), "enter config mode");
+        assert_rejected(chip.exit_config_mode(Unlock::Ite), "exit config mode");
+        assert_rejected(chip.select_logical_device(0x0B), "select logical device");
+        assert_rejected(chip.config_read(0x20), "config read");
+        assert_rejected(chip.discover_io_ranges(), "discover io ranges");
         assert!(scripted.calls().is_empty());
     }
 
@@ -783,27 +792,26 @@ mod tests {
         chip.select_slot(SuperIoSlot::Primary).unwrap();
 
         // Without the index: refused, nothing is written.
-        let error = chip.hwm_write_bank(0x0290, 1).unwrap_err();
-        assert!(matches!(error, BusError::Rejected { .. }), "{error}");
+        assert_rejected(chip.hwm_write_bank(0x0290, 1), "bank write without an index");
 
         // With another index: refused.
         chip.hwm_set_index(0x0290, 0x73).unwrap();
-        assert!(chip.hwm_write_bank(0x0290, 1).is_err());
+        assert_rejected(chip.hwm_write_bank(0x0290, 1), "bank write after another index");
 
         // With the bank-select index at another base: refused.
         chip.hwm_set_index(0x0290, 0x4E).unwrap();
-        assert!(chip.hwm_write_bank(0x0A20, 1).is_err());
+        assert_rejected(chip.hwm_write_bank(0x0A20, 1), "bank write at another base");
 
         // The index, then an unrelated read, then the write: refused.
         chip.hwm_set_index(0x0290, 0x4E).unwrap();
         chip.hwm_read_data(0x0290).unwrap();
-        assert!(chip.hwm_write_bank(0x0290, 1).is_err());
+        assert_rejected(chip.hwm_write_bank(0x0290, 1), "bank write after a read");
 
         // The allowed sequence.
         chip.hwm_set_index(0x0290, 0x4E).unwrap();
         chip.hwm_write_bank(0x0290, 1).unwrap();
         // The permission is consumed by one write.
-        assert!(chip.hwm_write_bank(0x0290, 1).is_err());
+        assert_rejected(chip.hwm_write_bank(0x0290, 1), "second bank write on one index");
 
         let writes: Vec<_> = scripted
             .calls()
@@ -908,7 +916,7 @@ mod tests {
             ]
         );
         for page in [2, 7, 0x36, 0xFF] {
-            assert!(bus.select_spd_page(page).is_err(), "page {page} must be refused");
+            assert_rejected(bus.select_spd_page(page), &format!("SPD page {page:#x}"));
         }
         assert_eq!(scripted.calls().len(), 2, "refused pages must not reach the driver");
     }
