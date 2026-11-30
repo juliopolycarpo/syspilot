@@ -439,6 +439,8 @@ struct PhysicalDrive {
     /// The source the last health read got a temperature from; `None` until
     /// one has, and again after a read where none did.
     answered: Option<TemperatureSource>,
+    /// Health reads since the sources were last asked in their order.
+    reads_since_walk: u32,
 }
 
 impl PhysicalDrive {
@@ -532,7 +534,9 @@ impl TemperatureSource {
 /// `preferred` is the source that answered the last time. It is asked first,
 /// so a SATA drive whose driver rejects the property query on every read is
 /// not sent that query again; only when it fails does the walk start over
-/// from the top, skipping it.
+/// from the top, skipping it. An NVMe drive's log is read anyway, so its
+/// temperature always comes first. [`remembered_source`] decides how long a
+/// source is preferred.
 fn read_health(
     is_nvme: bool,
     sources: &dyn TemperatureSources,
@@ -545,16 +549,35 @@ fn read_health(
         TemperatureSource::Smart => sources.smart_temperature(),
         TemperatureSource::Statistics => sources.statistics_temperature(),
     };
-    let first = preferred.filter(|source| source.applies_to(is_nvme));
-    let mut order = first.into_iter().chain(
-        TemperatureSource::IN_ORDER
-            .into_iter()
-            .filter(|&source| Some(source) != first && source.applies_to(is_nvme)),
-    );
+    let log = is_nvme.then_some(TemperatureSource::NvmeHealth);
+    let first = preferred.filter(|&source| source.applies_to(is_nvme) && Some(source) != log);
+    let mut order =
+        log.into_iter().chain(first).chain(TemperatureSource::IN_ORDER.into_iter().filter(
+            |&source| Some(source) != log && Some(source) != first && source.applies_to(is_nvme),
+        ));
     let (temperature, answered) = order
         .find_map(|source| ask(source).map(|degrees| (Some(degrees), Some(source))))
         .unwrap_or((None, None));
     (Health { temperature, life_remaining: nvme.map(|health| health.life_remaining) }, answered)
+}
+
+/// Health reads a drive stays on the source that answered before the
+/// sources are asked in their order again.
+const READS_PER_WALK: u32 = 30;
+
+/// The source to ask first on a read that follows `reads_since_walk` reads
+/// since the last walk in order: the one that `answered`, or none when a
+/// walk is due.
+///
+/// A source can fail once (a busy drive, another tool's command in the way)
+/// and the walk then lands on a later one, which on some drives measures
+/// another sensor. Without a walk now and then the drive would report that
+/// sensor for as long as it answers.
+fn remembered_source(
+    answered: Option<TemperatureSource>,
+    reads_since_walk: u32,
+) -> Option<TemperatureSource> {
+    answered.filter(|_| reads_since_walk < READS_PER_WALK)
 }
 
 impl DriveBackend for PhysicalDrive {
@@ -569,7 +592,9 @@ impl DriveBackend for PhysicalDrive {
     }
 
     fn health(&mut self) -> Health {
-        let (health, answered) = read_health(self.is_nvme, self, self.answered);
+        let preferred = remembered_source(self.answered, self.reads_since_walk);
+        self.reads_since_walk = if preferred.is_some() { self.reads_since_walk + 1 } else { 1 };
+        let (health, answered) = read_health(self.is_nvme, self, preferred);
         self.answered = answered;
         health
     }
@@ -597,7 +622,10 @@ impl DriveOpener for WindowsDrives {
         let handle = OwnedHandle::new(handle).ok()?;
         let identity = read_identity(&handle, index);
         let is_nvme = identity.bus == "NVMe";
-        Some((identity, Box::new(PhysicalDrive { handle, is_nvme, answered: None })))
+        Some((
+            identity,
+            Box::new(PhysicalDrive { handle, is_nvme, answered: None, reads_since_walk: 0 }),
+        ))
     }
 }
 
@@ -1244,6 +1272,53 @@ mod tests {
             );
             assert_eq!(drive.commands(), (1, 0, 0, 0), "(commands for {remembered:?})");
         }
+    }
+
+    #[test]
+    fn an_nvme_log_that_answers_again_is_used_over_the_remembered_property() {
+        let log = NvmeHealth { temperature: Some(40.0), life_remaining: 88.0 };
+        let drive = CountingSources::new(FakeSources {
+            nvme: Some(log),
+            property: Some(45.0),
+            ..FakeSources::default()
+        });
+        let (health_now, answered) = read_health(true, &drive, Some(TemperatureSource::Property));
+        assert_eq!(
+            (health_now, answered),
+            (health(Some(40.0), Some(88.0)), Some(TemperatureSource::NvmeHealth))
+        );
+        assert_eq!(drive.commands(), (1, 0, 0, 0), "(commands): expected the log alone");
+    }
+
+    #[test]
+    fn a_source_is_remembered_for_30_reads_and_then_the_walk_is_in_order_again() {
+        let smart = Some(TemperatureSource::Smart);
+        let preferred: Vec<_> =
+            [0, 1, 29, 30, 31].map(|reads| remembered_source(smart, reads)).to_vec();
+        assert_eq!(preferred, [smart, smart, smart, None, None], "(after 0, 1, 29, 30, 31 reads)");
+        assert_eq!(remembered_source(None, 0), None, "(nothing answered yet)");
+    }
+
+    #[test]
+    fn a_walk_in_order_goes_back_to_smart_after_statistics_stood_in_for_it() {
+        // SMART failed once, so the drive is on Device Statistics, which
+        // reads another sensor. Both answer now.
+        let drive = CountingSources::new(FakeSources {
+            smart: Some(41.0),
+            statistics: Some(46.0),
+            ..FakeSources::default()
+        });
+        let statistics = Some(TemperatureSource::Statistics);
+        let (health_now, answered) =
+            read_health(false, &drive, remembered_source(statistics, READS_PER_WALK - 1));
+        assert_eq!((health_now, answered), (health(Some(46.0), None), statistics));
+        let (health_now, answered) =
+            read_health(false, &drive, remembered_source(statistics, READS_PER_WALK));
+        assert_eq!(
+            (health_now, answered),
+            (health(Some(41.0), None), Some(TemperatureSource::Smart)),
+            "(read where a walk is due): expected SMART's value again"
+        );
     }
 
     #[test]
