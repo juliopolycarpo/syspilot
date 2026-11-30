@@ -970,3 +970,40 @@ its mode got through; if that read was refused too, the mode is unknown and the
 channel is left for the restore. Verified on the replay bus and with fakes only,
 like the rest of the fan code.
 
+
+## 37. Every executable gets its version resource from one crate
+
+**Decision.** `syspilot-resource` writes the version resource of all six
+executables, from the one template `crates/resource/assets/version.rc`. Each
+build script calls `syspilot_resource::embed(description, binary, extra)`, and
+each executable has a test that reads the resource back from the built file
+with `assert_version_resource`. FileVersion and ProductVersion are the
+workspace version; ProductName is "SysPilot"; FileDescription is "SysPilot"
+for the app and "SysPilot service", "SysPilot sensor reader", "SysPilot
+updater", "SysPilot tuning helper" and "SysPilot update" for the others. The
+crate is a build dependency and a development dependency, never a normal one.
+A package's icon script, if it has one, is passed as `extra` and compiled in
+the same resource object.
+
+**Why.** Without a resource, Windows shows the file name where it would show a
+description: the taskbar button, Task Manager, the Services console, and an
+empty Details tab in Explorer's Properties. The companion had its own copy of
+a script and a reader (decision 22); five more copies would drift apart. The
+text is generated in Rust with the values in place rather than passed to the
+resource compiler as `/D` macros, because a description with spaces has to
+survive two layers of command-line quoting.
+
+**Cost.** `syspilot-svc` has a new build dependency, `syspilot-resource`, and
+through it `embed-resource`, which `ui` and the companion already used. Nothing
+of either is linked: the service's cost is the resource itself, 1,024 bytes
+(1,563,648 to 1,564,672 as CI builds it, 8,192 bytes under the budget). Every
+crate with an executable now needs the Windows SDK's `rc.exe` to build, where
+before only the app and the companion did.
+
+Windows Installer reads the version into the `File` table, so the executables
+are now versioned files (0.4.0.0, language 1033), where they were unversioned
+and compared by hash. That changes nothing on an update: the package removes
+the old product before it installs the new one (`MajorUpgrade` with
+`Schedule="afterInstallInitialize"`), so the version rule that keeps a file of
+equal or higher version never applies. `scripts/test-package.ps1` installs,
+updates and removes a package built from these executables.

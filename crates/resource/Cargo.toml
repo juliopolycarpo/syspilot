@@ -1,0 +1,19 @@
+[package]
+name = "syspilot-resource"
+description = "SysPilot version resource: written into each executable by its build script, read back by its test."
+license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Compiles the resource script with the Windows SDK's resource compiler. Used
+# only from build scripts, so no executable links it.
+embed-resource = "3"
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

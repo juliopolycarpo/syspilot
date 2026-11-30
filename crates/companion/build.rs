@@ -17,15 +17,6 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
 
-    // The version resource's numbers and text, from the package version.
-    let numbers = format!(
-        "VERSION_NUMBERS={},{},{},0",
-        env!("CARGO_PKG_VERSION_MAJOR"),
-        env!("CARGO_PKG_VERSION_MINOR"),
-        env!("CARGO_PKG_VERSION_PATCH")
-    );
-    let text = format!("VERSION_TEXT=\"{}\"", env!("CARGO_PKG_VERSION"));
-    embed_resource::compile("assets/companion.rc", [numbers, text]).manifest_required().expect(
-        "(icon resource): expected assets/companion.rc to compile with the Windows SDK's rc.exe",
-    );
+    // The version resource, from the package version, and the icon.
+    syspilot_resource::embed("SysPilot update", "syspilot-companion", Some("assets/companion.rc"));
 }

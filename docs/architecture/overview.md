@@ -36,6 +36,7 @@ exists today, and the seams the app plugs into.
 | `tune`   | `proto`, `hw`      | The tuner: reads and sets tuning values through a vendor's driver (`hw::tuning`), on the service's behalf. |
 | `ui`     | `proto`            | The desktop app. It links none of the privileged code.            |
 | `companion` | `proto`         | The update companion: follows an update the app started and opens the app again. |
+| `resource` | —                | The version resource: each executable's build script writes it, its test reads it back ([decision 37](../decisions.md#37-every-executable-gets-its-version-resource-from-one-crate)). A build and development dependency only. |
 
 `proto` is the only crate both sides link. If a change does not touch `proto`,
 it cannot change what the app and the service say to each other.

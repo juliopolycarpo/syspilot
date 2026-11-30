@@ -1,5 +1,6 @@
 //! Stages the self-contained Windows App SDK runtime, embeds the
-//! deployment manifest and gives the executable its icon.
+//! deployment manifest and gives the executable its icon and version
+//! resource.
 
 use std::path::{Path, PathBuf};
 
@@ -17,10 +18,9 @@ fn main() {
     println!("cargo:rerun-if-changed=assets");
     windows_reactor_setup::as_self_contained();
 
-    // The icon as a resource: what Explorer, the taskbar and shortcuts show.
-    embed_resource::compile("assets/app.rc", embed_resource::NONE)
-        .manifest_required()
-        .expect("(icon resource): expected assets/app.rc to compile with the Windows SDK's rc.exe");
+    // The version resource, and the icon as a resource: what Explorer, the
+    // taskbar and shortcuts show.
+    syspilot_resource::embed("SysPilot", "syspilot", Some("assets/app.rc"));
 
     // And as a file beside the executable: WinUI takes a window icon only
     // by path.

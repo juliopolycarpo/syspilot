@@ -39,9 +39,12 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # Tests read the SID of the account running them, to own what they make.
 syspilot-engine.workspace = true
+# Reading the built executable's version resource.
+syspilot-resource.workspace = true
 
 [build-dependencies]
-embed-resource = "3"
+# The icon and the version resource.
+syspilot-resource.workspace = true
 # Stages the Windows App SDK runtime next to the executable, so the app
 # needs nothing installed.
 windows-reactor-setup = "0.100"

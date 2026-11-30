@@ -63,7 +63,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 # Reading the built executable's version resource.
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+syspilot-resource.workspace = true
 
 [build-dependencies]
-embed-resource = "3"
+syspilot-resource.workspace = true

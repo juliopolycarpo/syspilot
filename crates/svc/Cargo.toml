@@ -47,3 +47,10 @@ windows-sys = { workspace = true, features = [
 # Tests put the processes they start in a job that ends them with the test,
 # starting them suspended and resuming their threads once they are in it.
 windows-sys = { workspace = true, features = ["Win32_System_JobObjects"] }
+# Reading the built executable's version resource.
+syspilot-resource.workspace = true
+
+# Build time only: the version resource is compiled into the executable, and
+# nothing of the crate or of `embed-resource` is linked (decision 37).
+[build-dependencies]
+syspilot-resource.workspace = true

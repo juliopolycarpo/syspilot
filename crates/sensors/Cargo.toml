@@ -29,3 +29,8 @@ syspilot-hw.workspace = true
 # Only a test asks whether the driver is installed; the worker reaches the
 # driver through `syspilot-hw`.
 syspilot-pawnio.workspace = true
+# Reading the built executable's version resource.
+syspilot-resource.workspace = true
+
+[build-dependencies]
+syspilot-resource.workspace = true

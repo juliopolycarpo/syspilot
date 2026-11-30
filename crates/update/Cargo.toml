@@ -32,3 +32,8 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # Starting, finding and ending the stand-in child of the handle test.
 windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
+# Reading the built executable's version resource.
+syspilot-resource.workspace = true
+
+[build-dependencies]
+syspilot-resource.workspace = true
