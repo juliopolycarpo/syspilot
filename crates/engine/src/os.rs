@@ -104,13 +104,18 @@ pub struct RegValue {
 }
 
 impl RegValue {
+    /// A `REG_DWORD` value holding `value`.
+    pub fn from_dword(value: u32) -> Self {
+        Self { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
+    }
+
     /// The stored form of `data`, or `None` for [`RegData::Absent`].
     pub fn from_data(data: &RegData) -> Option<Self> {
         let utf16 = |text: &str| -> Vec<u8> {
             text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
         };
         let (kind, data) = match data {
-            RegData::Dword(value) => (reg_type::DWORD, value.to_le_bytes().to_vec()),
+            RegData::Dword(value) => return Some(Self::from_dword(*value)),
             RegData::Qword(value) => (reg_type::QWORD, value.to_le_bytes().to_vec()),
             RegData::Sz(text) => (reg_type::SZ, utf16(text)),
             RegData::ExpandSz(text) => (reg_type::EXPAND_SZ, utf16(text)),
@@ -509,6 +514,20 @@ mod tests {
             let stored = RegValue::from_data(&data).unwrap();
             assert_eq!(stored.describe(), data.to_string());
         }
+    }
+
+    #[test]
+    fn a_dword_built_from_a_number_is_the_stored_form_of_that_data() {
+        assert_eq!(
+            Some(RegValue::from_dword(0x0102_0304)),
+            RegValue::from_data(&RegData::Dword(0x0102_0304)),
+            "(from_dword vs from_data): expected the same stored form"
+        );
+        assert_eq!(
+            RegValue::from_dword(1),
+            RegValue { kind: reg_type::DWORD, data: vec![1, 0, 0, 0] },
+            "(from_dword): expected a little-endian REG_DWORD"
+        );
     }
 
     #[test]

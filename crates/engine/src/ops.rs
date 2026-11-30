@@ -438,7 +438,7 @@ pub fn is_per_plan(action: &Action) -> bool {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
-    use crate::os::{Registry, reg_type};
+    use crate::os::Registry;
     use syspilot_proto::action::{CommandCheck, CommandLine};
 
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Ops";
@@ -450,10 +450,6 @@ mod tests {
 
     fn registry_action(scope: Scope, data: RegData) -> Action {
         Action::Registry(RegistryAction { scope, key: KEY.into(), name: "Value".into(), data })
-    }
-
-    fn dword(value: u32) -> RegValue {
-        RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
     }
 
     fn command_action(check: bool, undo: bool) -> Action {
@@ -472,7 +468,7 @@ mod tests {
         let fake = FakeOs::default();
         let os = fake.os();
         let action = registry_action(Scope::Machine, RegData::Dword(1));
-        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(7)));
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(7)));
 
         let detection = detect(&os, &action, &Target::Machine).unwrap();
         assert_eq!(detection, Detection::Different { current: "dword:7".into() });
@@ -483,7 +479,10 @@ mod tests {
         assert_eq!(detection, Detection::Compliant { current: "dword:1".into() });
 
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
-        assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), Some(dword(7)));
+        assert_eq!(
+            fake.registry.value(&Hive::Machine, KEY, "Value"),
+            Some(RegValue::from_dword(7))
+        );
     }
 
     #[test]
@@ -520,7 +519,7 @@ mod tests {
             &Hive::Machine,
             r"SOFTWARE\SysPilot-Test",
             "Other",
-            Some(dword(5)),
+            Some(RegValue::from_dword(5)),
         );
 
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
@@ -595,12 +594,15 @@ mod tests {
         let detection = detect(&os, &action, &Target::Machine).unwrap();
         assert_eq!(detection, Detection::Compliant { current: "(absent)".into() });
 
-        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(1)));
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(1)));
         let snapshot = capture(&os, &action, &Target::Machine).unwrap();
         apply(&os, &action, &Target::Machine).unwrap();
         assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), None);
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
-        assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), Some(dword(1)));
+        assert_eq!(
+            fake.registry.value(&Hive::Machine, KEY, "Value"),
+            Some(RegValue::from_dword(1))
+        );
     }
 
     #[test]
@@ -609,7 +611,10 @@ mod tests {
         let os = fake.os();
         let action = registry_action(Scope::User, RegData::Dword(0));
         apply(&os, &action, &Target::User(SID.into())).unwrap();
-        assert_eq!(fake.registry.value(&Hive::User(SID.into()), KEY, "Value"), Some(dword(0)));
+        assert_eq!(
+            fake.registry.value(&Hive::User(SID.into()), KEY, "Value"),
+            Some(RegValue::from_dword(0))
+        );
         assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), None);
         assert!(is_per_user(&action));
     }
@@ -901,7 +906,7 @@ mod tests {
             nearest_existing_key(&os, &Hive::Machine, KEY).unwrap(),
             Some("SOFTWARE".into())
         );
-        fake.registry.write(&Hive::Machine, KEY, "v", &dword(1)).unwrap();
+        fake.registry.write(&Hive::Machine, KEY, "v", &RegValue::from_dword(1)).unwrap();
         assert_eq!(nearest_existing_key(&os, &Hive::Machine, KEY).unwrap(), Some(KEY.into()));
     }
 }

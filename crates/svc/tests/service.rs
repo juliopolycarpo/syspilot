@@ -10,7 +10,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use syspilot_engine::os::{Hive, RegValue, Registry, Sessions, reg_type};
+use syspilot_engine::os::{Hive, RegValue, Registry, Sessions};
 use syspilot_engine::win::{WinRegistry, WinSessions, process_user_sid};
 use syspilot_proto::message::{ErrorCode, Request};
 use syspilot_proto::profile::Profile;
@@ -30,7 +30,8 @@ const PATIENCE: Duration = Duration::from_secs(20);
 fn require_elevation() {
     // Only an elevated process may write the machine hive.
     let probe = format!("Probe-{}", std::process::id());
-    let elevated = WinRegistry.write(&Hive::Machine, SCRATCH_ROOT, &probe, &dword(1)).is_ok();
+    let elevated =
+        WinRegistry.write(&Hive::Machine, SCRATCH_ROOT, &probe, &RegValue::from_dword(1)).is_ok();
     let _ = WinRegistry.delete_value(&Hive::Machine, SCRATCH_ROOT, &probe);
     let _ = WinRegistry.delete_key_if_empty(&Hive::Machine, SCRATCH_ROOT);
     assert!(
@@ -95,10 +96,6 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
-fn dword(value: u32) -> RegValue {
-    RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
-}
-
 /// A scratch key under `Software\SysPilot-Test` in one hive.
 struct Scratch {
     hive: Hive,
@@ -120,7 +117,9 @@ impl Scratch {
     }
 
     fn write(&self, name: &str, value: u32) {
-        WinRegistry.write(&self.hive, &self.key, name, &dword(value)).expect("scratch write");
+        WinRegistry
+            .write(&self.hive, &self.key, name, &RegValue::from_dword(value))
+            .expect("scratch write");
     }
 
     fn exists(&self) -> bool {
@@ -344,11 +343,13 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
     let profile = ProfileFile::write("console", &profile_text);
     let applied = succeed(&instance, &["apply", profile.path()]);
     assert!(applied.contains("1 custom action(s)"), "{applied}");
-    assert_eq!(scratch.read("Kept"), Some(dword(1)));
+    assert_eq!(scratch.read("Kept"), Some(RegValue::from_dword(1)));
 
     // Something else changes the value: it is put back.
     scratch.write("Kept", 0);
-    wait_until("the changed value to be restored", || scratch.read("Kept") == Some(dword(1)));
+    wait_until("the changed value to be restored", || {
+        scratch.read("Kept") == Some(RegValue::from_dword(1))
+    });
     let history = succeed(&instance, &["history"]);
     assert!(history.contains("restored") && history.contains("custom.keep-machine"), "{history}");
     let list = succeed(&instance, &["list", "--enabled"]);
@@ -368,12 +369,16 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
             }
         }
     }
-    assert_eq!(scratch.read("Kept"), Some(dword(1)), "the refused request changed nothing");
+    assert_eq!(
+        scratch.read("Kept"),
+        Some(RegValue::from_dword(1)),
+        "the refused request changed nothing"
+    );
 
     // Turning it off restores the value from before.
     let empty = ProfileFile::write("console-empty", "schema = 1\n");
     succeed(&instance, &["apply", empty.path()]);
-    assert_eq!(scratch.read("Kept"), Some(dword(7)));
+    assert_eq!(scratch.read("Kept"), Some(RegValue::from_dword(7)));
 
     Client::connect(&instance).unwrap().command(&Request::Shutdown).unwrap();
     let exit = console.0.wait().expect("the console run exits");
@@ -418,19 +423,25 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     );
     let profile = ProfileFile::write("service", &profile_text);
     succeed(&instance, &["apply", profile.path()]);
-    assert_eq!(machine.read("Kept"), Some(dword(1)));
+    assert_eq!(machine.read("Kept"), Some(RegValue::from_dword(1)));
     // Per-user settings reach users with an interactive session. A test run
     // from a service session (continuous integration) has none; the
     // setting then waits for a logon and is reported as not verifiable.
     let own_sid = process_user_sid().expect("the test user has a SID");
     if WinSessions.interactive_user_sids().contains(&own_sid) {
-        assert_eq!(user.read("Kept"), Some(dword(1)), "the signed-in user's hive was not written");
+        assert_eq!(
+            user.read("Kept"),
+            Some(RegValue::from_dword(1)),
+            "the signed-in user's hive was not written"
+        );
     } else {
         assert_eq!(user.read("Kept"), None, "a hive without a session was written");
         let list = succeed(&instance, &["list"]);
         assert!(list.contains("custom.keep-user     on (not verifiable)"), "{list}");
     }
-    wait_until("the command to have run", || command.read("FromCommand") == Some(dword(5)));
+    wait_until("the command to have run", || {
+        command.read("FromCommand") == Some(RegValue::from_dword(5))
+    });
 
     // Installing again updates the registration and keeps it running.
     let updated = succeed(&instance, &["install"]);
@@ -445,11 +456,15 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
         }
         machine.write("Kept", 0);
         wait_until("the value to be restored or reported as contested", || {
-            machine.read("Kept") == Some(dword(1)) || contested()
+            machine.read("Kept") == Some(RegValue::from_dword(1)) || contested()
         });
     }
     assert!(contested(), "{}", succeed(&instance, &["list"]));
-    assert_eq!(machine.read("Kept"), Some(dword(0)), "a contested value is left alone");
+    assert_eq!(
+        machine.read("Kept"),
+        Some(RegValue::from_dword(0)),
+        "a contested value is left alone"
+    );
     let history = succeed(&instance, &["history"]);
     assert!(history.contains("restored") && history.contains("contested"), "{history}");
 

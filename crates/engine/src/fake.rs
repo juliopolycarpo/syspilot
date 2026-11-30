@@ -855,11 +855,6 @@ impl FakeOs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::os::reg_type;
-
-    fn dword(value: u32) -> RegValue {
-        RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
-    }
 
     #[test]
     fn the_fake_time_and_language_knows_users_by_sid_and_refuses_unlisted_zones() {
@@ -917,17 +912,19 @@ mod tests {
     #[test]
     fn registry_paths_and_names_are_case_insensitive() {
         let registry = FakeRegistry::default();
-        registry.write(&Hive::Machine, r"SOFTWARE\Test", "Value", &dword(1)).unwrap();
+        registry
+            .write(&Hive::Machine, r"SOFTWARE\Test", "Value", &RegValue::from_dword(1))
+            .unwrap();
         assert_eq!(
             registry.read(&Hive::Machine, r"software\TEST", "VALUE").unwrap(),
-            Some(dword(1))
+            Some(RegValue::from_dword(1))
         );
     }
 
     #[test]
     fn writing_creates_parent_keys() {
         let registry = FakeRegistry::default();
-        registry.write(&Hive::Machine, r"A\B\C", "v", &dword(1)).unwrap();
+        registry.write(&Hive::Machine, r"A\B\C", "v", &RegValue::from_dword(1)).unwrap();
         for key in ["A", r"A\B", r"A\B\C"] {
             assert!(registry.key_exists(&Hive::Machine, key).unwrap(), "{key}");
         }
@@ -936,7 +933,7 @@ mod tests {
     #[test]
     fn only_empty_leaf_keys_are_deleted() {
         let registry = FakeRegistry::default();
-        registry.write(&Hive::Machine, r"A\B", "v", &dword(1)).unwrap();
+        registry.write(&Hive::Machine, r"A\B", "v", &RegValue::from_dword(1)).unwrap();
         assert!(!registry.delete_key_if_empty(&Hive::Machine, "A").unwrap(), "has a subkey");
         assert!(!registry.delete_key_if_empty(&Hive::Machine, r"A\B").unwrap(), "has a value");
         registry.delete_value(&Hive::Machine, r"A\B", "v").unwrap();
@@ -949,8 +946,9 @@ mod tests {
     fn protected_key_refuses_writes() {
         let registry = FakeRegistry::default();
         registry.protect(&Hive::Machine, r"SOFTWARE\Protected");
-        let error =
-            registry.write(&Hive::Machine, r"SOFTWARE\Protected", "v", &dword(1)).unwrap_err();
+        let error = registry
+            .write(&Hive::Machine, r"SOFTWARE\Protected", "v", &RegValue::from_dword(1))
+            .unwrap_err();
         assert_eq!(error.kind, OsErrorKind::AccessDenied);
         assert_eq!(registry.engine_writes(), 0);
     }
@@ -958,16 +956,18 @@ mod tests {
     #[test]
     fn contested_value_snaps_back_and_notifies() {
         let registry = FakeRegistry::default();
-        registry.contest(&Hive::Machine, "K", "v", Some(dword(9)));
-        registry.write(&Hive::Machine, "K", "v", &dword(1)).unwrap();
-        assert_eq!(registry.value(&Hive::Machine, "K", "v"), Some(dword(9)));
+        registry.contest(&Hive::Machine, "K", "v", Some(RegValue::from_dword(9)));
+        registry.write(&Hive::Machine, "K", "v", &RegValue::from_dword(1)).unwrap();
+        assert_eq!(registry.value(&Hive::Machine, "K", "v"), Some(RegValue::from_dword(9)));
         assert_eq!(registry.take_notification(), Some((Hive::Machine, "k".into())));
     }
 
     #[test]
     fn hives_are_separate() {
         let registry = FakeRegistry::default();
-        registry.write(&Hive::User("S-1-5-21-1".into()), "K", "v", &dword(1)).unwrap();
+        registry
+            .write(&Hive::User("S-1-5-21-1".into()), "K", "v", &RegValue::from_dword(1))
+            .unwrap();
         assert_eq!(registry.value(&Hive::User("S-1-5-21-2".into()), "K", "v"), None);
         assert_eq!(registry.value(&Hive::Machine, "K", "v"), None);
     }

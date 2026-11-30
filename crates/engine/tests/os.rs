@@ -15,7 +15,7 @@ use syspilot_engine::enforcer::{Enforcer, EnforcerConfig, Entry, TriggerEvent};
 use syspilot_engine::ops::{self, Detection, Snapshot, Target};
 use syspilot_engine::os::{
     Hive, Launcher, OsErrorKind, PowerOptions, PowerValues, RegValue, Registry, ServiceStart,
-    Services, Sessions, reg_type,
+    Services, Sessions,
 };
 use syspilot_engine::store::MemoryStateStore;
 use syspilot_engine::win::{
@@ -76,10 +76,6 @@ impl Drop for ScratchKey {
     }
 }
 
-fn dword(value: u32) -> RegValue {
-    RegValue { kind: reg_type::DWORD, data: value.to_le_bytes().to_vec() }
-}
-
 #[test]
 fn registry_values_of_every_type_round_trip() {
     let scratch = ScratchKey::new(current_user(), "types");
@@ -117,7 +113,7 @@ fn missing_values_and_keys_read_as_absent() {
     registry.delete_value(&scratch.hive, &scratch.key, "Value").unwrap();
     assert!(!registry.delete_key_if_empty(&scratch.hive, &scratch.key).unwrap());
 
-    registry.write(&scratch.hive, &scratch.key, "Other", &dword(1)).unwrap();
+    registry.write(&scratch.hive, &scratch.key, "Other", &RegValue::from_dword(1)).unwrap();
     assert_eq!(registry.read(&scratch.hive, &scratch.key, "Value").unwrap(), None);
     registry.delete_value(&scratch.hive, &scratch.key, "Value").unwrap();
 }
@@ -127,7 +123,7 @@ fn writing_creates_parents_and_only_empty_keys_are_deleted() {
     let scratch = ScratchKey::new(current_user(), "tree");
     let registry = WinRegistry;
     let leaf = scratch.child(r"a\b");
-    registry.write(&scratch.hive, &leaf, "Value", &dword(1)).unwrap();
+    registry.write(&scratch.hive, &leaf, "Value", &RegValue::from_dword(1)).unwrap();
     assert!(registry.key_exists(&scratch.hive, &scratch.child("a")).unwrap());
 
     assert!(!registry.delete_key_if_empty(&scratch.hive, &leaf).unwrap(), "it has a value");
@@ -153,11 +149,11 @@ fn keys_directly_under_a_hive_root_are_never_deleted() {
 fn machine_hive_is_writable_when_elevated() {
     let scratch = ScratchKey::new(Hive::Machine, "machine");
     let registry = WinRegistry;
-    match registry.write(&scratch.hive, &scratch.key, "Value", &dword(7)) {
+    match registry.write(&scratch.hive, &scratch.key, "Value", &RegValue::from_dword(7)) {
         Ok(()) => {
             assert_eq!(
                 registry.read(&scratch.hive, &scratch.key, "Value").unwrap(),
-                Some(dword(7))
+                Some(RegValue::from_dword(7))
             );
         }
         Err(error) if error.kind == OsErrorKind::AccessDenied => {
@@ -192,16 +188,22 @@ fn enforcer_applies_restores_and_reverts_on_the_real_registry() {
 
     enforcer.configure(entries(), ["test.scratch".to_owned()]);
     enforcer.trigger(&TriggerEvent::Logon { sid });
-    assert_eq!(registry.read(&scratch.hive, &scratch.child("a"), "Value").unwrap(), Some(dword(1)));
+    assert_eq!(
+        registry.read(&scratch.hive, &scratch.child("a"), "Value").unwrap(),
+        Some(RegValue::from_dword(1))
+    );
     assert_eq!(enforcer.status()[0].state, ActionState::Compliant);
 
     // Another writer changes the value; the next evaluation restores it.
-    registry.write(&scratch.hive, &scratch.child("a"), "Value", &dword(9)).unwrap();
+    registry.write(&scratch.hive, &scratch.child("a"), "Value", &RegValue::from_dword(9)).unwrap();
     assert_eq!(enforcer.status()[0].state, ActionState::Different);
     let watch = enforcer.watches().into_iter().next().expect("the scratch key is watched");
     assert_eq!(watch.key, scratch.child("a"));
     enforcer.trigger(&TriggerEvent::Change(watch));
-    assert_eq!(registry.read(&scratch.hive, &scratch.child("a"), "Value").unwrap(), Some(dword(1)));
+    assert_eq!(
+        registry.read(&scratch.hive, &scratch.child("a"), "Value").unwrap(),
+        Some(RegValue::from_dword(1))
+    );
     assert_eq!(enforcer.history(1)[0].kind, HistoryKind::Restored);
 
     // Disabling removes the value and every key that did not exist before.
