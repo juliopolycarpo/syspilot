@@ -21,6 +21,9 @@ pub const CARD_PADDING: f64 = 16.0;
 pub const CARD_RADIUS: f64 = 8.0;
 /// Widest a page's content gets; beyond this, lines become hard to read.
 pub const PAGE_MAX_WIDTH: f64 = 1000.0;
+/// Space at the sides and the bottom of a page, and at the sides of the
+/// banners above it, so that both line up.
+pub const PAGE_PADDING: f64 = 36.0;
 
 /// Size of captions and badges.
 pub const TEXT_CAPTION: f64 = 12.0;
@@ -397,15 +400,17 @@ pub fn page(title: &str, subtitle: &str, content: impl IntoIterator<Item = Keyed
     let header = StackPanel::new().spacing(GAP_TIGHT).children((title, dim(subtitle)));
     let children = std::iter::once(KeyedView::new("page-header", header)).chain(content);
     ScrollViewer::new().content(
-        Border::new().padding(Thickness::new(36.0, 24.0, 36.0, 36.0)).content(
-            // Stretched up to the maximum, so every page has the same width
-            // whatever its content; on a wide window the column is centred.
-            StackPanel::new()
-                .spacing(GAP_MEDIUM)
-                .max_width(PAGE_MAX_WIDTH)
-                .horizontal_alignment(HorizontalAlignment::Stretch)
-                .keyed_children(children),
-        ),
+        Border::new()
+            .padding(Thickness::new(PAGE_PADDING, GAP_LARGE, PAGE_PADDING, PAGE_PADDING))
+            .content(
+                // Stretched up to the maximum, so every page has the same width
+                // whatever its content; on a wide window the column is centred.
+                StackPanel::new()
+                    .spacing(GAP_MEDIUM)
+                    .max_width(PAGE_MAX_WIDTH)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .keyed_children(children),
+            ),
     )
 }
 

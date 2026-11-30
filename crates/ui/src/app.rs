@@ -1678,11 +1678,16 @@ impl App {
         let banners = StackPanel::new()
             .spacing(widgets::GAP_SMALL)
             .margin(if has_banners {
-                Thickness::new(36.0, widgets::GAP_MEDIUM, 36.0, 0.0)
+                Thickness::new(
+                    widgets::PAGE_PADDING,
+                    widgets::GAP_MEDIUM,
+                    widgets::PAGE_PADDING,
+                    0.0,
+                )
             } else {
                 Thickness::uniform(0.0)
             })
-            .max_width(widgets::PAGE_MAX_WIDTH + 72.0)
+            .max_width(widgets::PAGE_MAX_WIDTH + 2.0 * widgets::PAGE_PADDING)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .keyed_children(banners);
         Grid::new().rows([GridLength::Auto, GridLength::Star(1.0)]).children((
