@@ -203,7 +203,7 @@ impl Nct677xFanBus {
     /// held extends it.
     fn transact<R>(
         &mut self,
-        operation: impl FnOnce(&mut Transaction<'_>, Chip) -> Result<R, BusError>,
+        operation: impl FnOnce(&mut Transaction<'_>) -> Result<R, BusError>,
     ) -> Result<R, BusError> {
         // A handle of its own, so the guard does not borrow `self`, which the
         // contention run below updates.
@@ -222,7 +222,7 @@ impl Nct677xFanBus {
             }
         };
         let mut transaction = Transaction { io: self.io.as_mut(), base: self.base };
-        operation(&mut transaction, self.chip)
+        operation(&mut transaction)
     }
 
     fn note_contended(&mut self) {
@@ -263,13 +263,13 @@ impl Nct677xFanBus {
     /// holder of the mutex may be, which is the point.
     fn transact_without_mutex<R>(
         &mut self,
-        operation: impl FnOnce(&mut Transaction<'_>, Chip) -> Result<R, BusError>,
+        operation: impl FnOnce(&mut Transaction<'_>) -> Result<R, BusError>,
     ) -> Result<R, BusError> {
         if !self.mutex_bypass_allowed() {
             return Err(BusError::Contended(BusKind::Isa));
         }
         let mut transaction = Transaction { io: self.io.as_mut(), base: self.base };
-        operation(&mut transaction, self.chip)
+        operation(&mut transaction)
     }
 }
 
@@ -307,7 +307,7 @@ impl Nct677xChannel {
         &self,
         operation: impl FnOnce(&mut Transaction<'_>, &Self) -> Result<R, BusError>,
     ) -> Result<R, BusError> {
-        lock(&self.bus)?.transact(|transaction, _chip| operation(transaction, self))
+        lock(&self.bus)?.transact(|transaction| operation(transaction, self))
     }
 
     /// [`Self::transact`] for a safety write, without the ISA mutex once
@@ -316,7 +316,7 @@ impl Nct677xChannel {
         &self,
         operation: impl FnOnce(&mut Transaction<'_>, &Self) -> Result<R, BusError>,
     ) -> Result<R, BusError> {
-        lock(&self.bus)?.transact_without_mutex(|transaction, _chip| operation(transaction, self))
+        lock(&self.bus)?.transact_without_mutex(|transaction| operation(transaction, self))
     }
 
     /// The `(duty, mode)` values of `original` for this channel's two
@@ -630,7 +630,7 @@ may-stop = false
         /// The value of a register in the replayed chip, read through the bus.
         fn register(&self, address: u16) -> u8 {
             let mut bus = self.bus.lock().unwrap();
-            bus.transact(|transaction, _| transaction.read(address)).unwrap()
+            bus.transact(|transaction| transaction.read(address)).unwrap()
         }
     }
 
