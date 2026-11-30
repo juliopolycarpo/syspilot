@@ -15,6 +15,7 @@ use windows_reactor::ComponentContext;
 
 use super::{App, Dialog, Message};
 use crate::backend::Failure;
+use crate::model;
 use crate::model::power::{
     self as power_model, FAST_STARTUP_SWITCH, HIBERNATION_SWITCH, KEEP_SWITCH, PlanDraft,
 };
@@ -28,7 +29,7 @@ fn sleep_standing(
     power: &PowerStatus,
 ) -> (Option<bool>, Option<bool>) {
     let standing =
-        |key: &str, read: Option<bool>| read.map(|read| pending.get(key).copied().unwrap_or(read));
+        |key: &str, read: Option<bool>| read.map(|read| model::standing(pending, key, read));
     (
         standing(HIBERNATION_SWITCH, power.hibernation),
         standing(FAST_STARTUP_SWITCH, power.fast_startup),
@@ -91,26 +92,16 @@ impl App {
         self.snapshot.profile.as_ref().map(|profile| &profile.power)
     }
 
-    /// Where a switch of the Power page stands: the user's choice while a
-    /// request is under way, otherwise `reported`.
-    pub fn power_switch(&self, key: &str, reported: bool) -> bool {
-        self.pending.get(key).copied().unwrap_or(reported)
-    }
-
     /// Where the hibernation and fast startup switches stand; see
     /// [`sleep_standing`]. `None` for a switch that could not be read.
     pub fn sleep_standing(&self, power: &PowerStatus) -> (Option<bool>, Option<bool>) {
         sleep_standing(&self.pending, power)
     }
 
-    /// Sends a power change. A change made under a switch waits on it.
-    fn send_power(
-        &mut self,
-        switch: Option<&str>,
-        change: PowerChange,
-        context: &ComponentContext<Self>,
-    ) {
-        self.send(switch.map(str::to_owned), Request::ChangePower(change), context);
+    /// Sends a power change that no switch waits on; a switch goes through
+    /// [`App::flip_switch`].
+    fn send_power(&mut self, change: PowerChange, context: &ComponentContext<Self>) {
+        self.send(None, Request::ChangePower(change), context);
     }
 
     /// Sends a plan's add or rename with what the user typed, which a
@@ -139,43 +130,20 @@ impl App {
         self.request_done(None, result, context);
     }
 
-    /// Flips a switch of the Power page, unless the event only echoes where
-    /// it stands.
-    fn flip_power_switch(
-        &mut self,
-        key: &str,
-        reported: Option<bool>,
-        on: bool,
-        change: PowerChange,
-        context: &ComponentContext<Self>,
-    ) {
-        let Some(reported) = reported else { return };
-        if self.power_switch(key, reported) == on || !self.can_change() {
-            return;
-        }
-        self.pending.insert(key.to_owned(), on);
-        self.send_power(Some(key), change, context);
-    }
-
     pub(super) fn power_input(&mut self, input: PowerInput, context: &ComponentContext<Self>) {
         match input {
             PowerInput::Keep(on) => {
                 let reported = self.power_config().map(|config| config.enforce);
-                self.flip_power_switch(
-                    KEEP_SWITCH,
-                    reported,
-                    on,
-                    PowerChange::Enforce(on),
-                    context,
-                );
+                let request = Request::ChangePower(PowerChange::Enforce(on));
+                self.flip_switch(KEEP_SWITCH, reported, on, request, context);
             }
             PowerInput::Hibernation(on) => {
                 // A switch that could not be read has no value to flip from:
                 // `None` leaves the event unanswered, as it does without a
                 // status.
                 let reported = self.power_status().and_then(|power| power.hibernation);
-                let change = PowerChange::Hibernation(on);
-                self.flip_power_switch(HIBERNATION_SWITCH, reported, on, change, context);
+                let request = Request::ChangePower(PowerChange::Hibernation(on));
+                self.flip_switch(HIBERNATION_SWITCH, reported, on, request, context);
             }
             PowerInput::FastStartup(on) => {
                 // Compared with what the switch shows, not with what Windows
@@ -187,8 +155,8 @@ impl App {
                     let (hibernation, _) = self.sleep_standing(power);
                     fast_startup_in_effect(power.fast_startup, hibernation)
                 });
-                let change = PowerChange::FastStartup(on);
-                self.flip_power_switch(FAST_STARTUP_SWITCH, reported, on, change, context);
+                let request = Request::ChangePower(PowerChange::FastStartup(on));
+                self.flip_switch(FAST_STARTUP_SWITCH, reported, on, request, context);
             }
             PowerInput::PluggedInPlan(index) => {
                 let change = self
@@ -196,7 +164,7 @@ impl App {
                     .zip(self.power_config())
                     .and_then(|(power, config)| power_model::pick_plugged_in(power, config, index));
                 if let Some(change) = change.filter(|_| self.can_change()) {
-                    self.send_power(None, change, context);
+                    self.send_power(change, context);
                 }
             }
             PowerInput::BatteryPlan(index) => {
@@ -205,7 +173,7 @@ impl App {
                     .zip(self.power_config())
                     .and_then(|(power, config)| power_model::pick_battery(power, config, index));
                 if let Some(change) = change.filter(|_| self.can_change()) {
-                    self.send_power(None, change, context);
+                    self.send_power(change, context);
                 }
             }
             PowerInput::SettingsPlan(index) => {
@@ -218,7 +186,7 @@ impl App {
             PowerInput::Value { setting, battery, index } => {
                 let change = self.value_change(setting, battery, index);
                 if let Some(change) = change.filter(|_| self.can_change()) {
-                    self.send_power(None, change, context);
+                    self.send_power(change, context);
                 }
             }
             PowerInput::ApplyAgain => {
@@ -274,14 +242,12 @@ impl App {
                     .unwrap_or_else(|| Err("Wait for the plans to load and try again.".into()))
                 {
                     Ok(change) => {
-                        let draft =
-                            self.power_form.renaming.take().map(|(guid, name)| {
-                                PlanDraft::Rename(guid, name.trim().to_owned())
-                            });
                         self.notice = None;
-                        match draft {
-                            Some(draft) => self.send_plan(draft, change, context),
-                            None => self.send_power(None, change, context),
+                        // `rename_change` is `Ok` only for a plan being renamed,
+                        // so there is always one to take.
+                        if let Some((guid, name)) = self.power_form.renaming.take() {
+                            let draft = PlanDraft::Rename(guid, name.trim().to_owned());
+                            self.send_plan(draft, change, context);
                         }
                     }
                     Err(problem) => self.fail(problem),

@@ -94,38 +94,16 @@ impl App {
         }
     }
 
-    /// Sends a change. A change made under a switch waits on it.
-    fn send_region(
-        &mut self,
-        switch: Option<&str>,
-        change: RegionChange,
-        context: &ComponentContext<Self>,
-    ) {
-        self.send(switch.map(str::to_owned), Request::ChangeRegion(change), context);
-    }
-
-    /// Flips a switch or a check box of the page, unless the event only
-    /// echoes where it stands.
-    fn flip_region_switch(
-        &mut self,
-        key: &str,
-        reported: Option<bool>,
-        on: bool,
-        change: RegionChange,
-        context: &ComponentContext<Self>,
-    ) {
-        let Some(reported) = reported else { return };
-        if self.pending.get(key).copied().unwrap_or(reported) == on || !self.can_change() {
-            return;
-        }
-        self.pending.insert(key.to_owned(), on);
-        self.send_region(Some(key), change, context);
+    /// Sends a change that no switch waits on; a switch goes through
+    /// [`App::flip_switch`].
+    fn send_region(&mut self, change: RegionChange, context: &ComponentContext<Self>) {
+        self.send(None, Request::ChangeRegion(change), context);
     }
 
     /// Sends a change a pick made, if it made one.
     fn send_pick(&mut self, change: Option<RegionChange>, context: &ComponentContext<Self>) {
         if let Some(change) = change.filter(|_| self.can_change()) {
-            self.send_region(None, change, context);
+            self.send_region(change, context);
         }
     }
 
@@ -142,17 +120,17 @@ impl App {
         match input {
             RegionInput::Keep(on) => {
                 let reported = self.region_config().map(|config| config.enforce);
-                let change = RegionChange::Enforce(on);
-                self.flip_region_switch(KEEP_SWITCH, reported, on, change, context);
+                let request = Request::ChangeRegion(RegionChange::Enforce(on));
+                self.flip_switch(KEEP_SWITCH, reported, on, request, context);
             }
             RegionInput::SyncAfterApplying(on) => {
                 let reported = self.region_config().map(|config| config.sync_clock);
-                let change = RegionChange::SyncClock(on);
-                self.flip_region_switch(SYNC_SWITCH, reported, on, change, context);
+                let request = Request::ChangeRegion(RegionChange::SyncClock(on));
+                self.flip_switch(SYNC_SWITCH, reported, on, request, context);
             }
             RegionInput::SyncNow => {
                 if self.can_change() {
-                    self.send_region(None, RegionChange::SyncNow, context);
+                    self.send_region(RegionChange::SyncNow, context);
                 }
             }
             RegionInput::TimeZone(index) => {
@@ -163,13 +141,13 @@ impl App {
             }
             RegionInput::AutoTimeZone(on) => {
                 let reported = self.region_status().and_then(|region| region.auto_time_zone);
-                let change = RegionChange::AutoTimeZone(on);
-                self.flip_region_switch(AUTO_TIME_ZONE_SWITCH, reported, on, change, context);
+                let request = Request::ChangeRegion(RegionChange::AutoTimeZone(on));
+                self.flip_switch(AUTO_TIME_ZONE_SWITCH, reported, on, request, context);
             }
             RegionInput::AutoTime(on) => {
                 let reported = self.region_status().and_then(|region| region.auto_time);
-                let change = RegionChange::AutoTime(on);
-                self.flip_region_switch(AUTO_TIME_SWITCH, reported, on, change, context);
+                let request = Request::ChangeRegion(RegionChange::AutoTime(on));
+                self.flip_switch(AUTO_TIME_SWITCH, reported, on, request, context);
             }
             RegionInput::DisplayLanguage(index) => {
                 let change = self.with_user(|choices, user| {

@@ -92,34 +92,43 @@ pub fn load(file: &Path) -> Preferences {
 }
 
 /// Writes the preferences, creating the directory if needed.
+///
+/// The text goes to a sibling file that is then renamed over `file`, so a
+/// full disk or a crash in the middle of the write leaves the old
+/// preferences, not half of the new ones (which [`load`] would read as the
+/// defaults).
 pub fn save(file: &Path, preferences: &Preferences) -> io::Result<()> {
     if let Some(directory) = file.parent() {
         fs::create_dir_all(directory)?;
     }
     let text = toml::to_string(preferences).map_err(io::Error::other)?;
-    fs::write(file, text)
+    let sibling = sibling_of(file, std::process::id());
+    let written = fs::write(&sibling, text).and_then(|()| fs::rename(&sibling, file));
+    if written.is_err() {
+        // Nothing to do if it can't be removed either.
+        let _ = fs::remove_file(&sibling);
+    }
+    written
+}
+
+/// The file a save by the process `id` writes before it renames it over
+/// `file`. Two windows of one instance may save at the same moment: with one
+/// name for both, the first rename would put a file the other still writes
+/// to in place of the preferences.
+fn sibling_of(file: &Path, id: u32) -> PathBuf {
+    file.with_extension(format!("{id}.tmp"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDirectory;
 
-    /// A directory under the system temp directory, removed on drop.
-    struct ScratchDirectory(PathBuf);
-
-    impl ScratchDirectory {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("SysPilot-Test.preferences-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            Self(path)
-        }
-    }
-
-    impl Drop for ScratchDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    #[test]
+    fn each_process_writes_to_a_sibling_file_of_its_own() {
+        let file = Path::new(r"C:\Data\app.toml");
+        assert_eq!(sibling_of(file, 7), Path::new(r"C:\Data\app.7.tmp"));
+        assert_ne!(sibling_of(file, 7), sibling_of(file, 8), "(two processes)");
     }
 
     #[test]
@@ -132,7 +141,7 @@ mod tests {
     #[test]
     fn preferences_survive_a_save_and_load() {
         let scratch = ScratchDirectory::new("round-trip");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         assert!(file.ends_with(r"SysPilot-Test.ui\app.toml"), "{file:?}");
 
         let chosen = Preferences {
@@ -148,9 +157,50 @@ mod tests {
     }
 
     #[test]
+    fn a_save_that_fails_leaves_the_old_preferences_in_place() {
+        let scratch = ScratchDirectory::new("failed-save");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
+        let before = Preferences { theme: Theme::Light, ..Preferences::default() };
+        save(&file, &before).unwrap();
+        // A folder where the sibling file would go makes the write fail
+        // before the old file is touched. A save that writes to the file
+        // itself doesn't need the sibling and so goes through.
+        fs::create_dir(sibling_of(&file, std::process::id())).unwrap();
+
+        let after = Preferences { theme: Theme::Dark, ..Preferences::default() };
+        let outcome = save(&file, &after);
+        assert!(
+            outcome.is_err(),
+            "(save with the sibling file blocked): expected an error | received: {outcome:?}"
+        );
+        assert_eq!(
+            load(&file),
+            before,
+            "(preferences after the failed save): expected the old ones"
+        );
+    }
+
+    #[test]
+    fn a_save_leaves_no_sibling_file_behind() {
+        let scratch = ScratchDirectory::new("no-sibling");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
+        save(&file, &Preferences::default()).unwrap();
+        save(&file, &Preferences { theme: Theme::Dark, ..Preferences::default() }).unwrap();
+        let names: Vec<_> = fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names,
+            [std::ffi::OsString::from(FILE_NAME)],
+            "(files in the preferences folder): expected only the preferences"
+        );
+    }
+
+    #[test]
     fn a_file_from_before_hidden_sensors_hides_nothing() {
         let scratch = ScratchDirectory::new("older");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "level = \"advanced\"\ntheme = \"dark\"\n").unwrap();
         let loaded = load(&file);
@@ -161,7 +211,7 @@ mod tests {
     #[test]
     fn missing_or_damaged_file_gives_the_defaults() {
         let scratch = ScratchDirectory::new("damaged");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         assert_eq!(load(&file), Preferences::default());
 
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -173,7 +223,7 @@ mod tests {
     #[test]
     fn unknown_keys_from_a_newer_version_are_ignored() {
         let scratch = ScratchDirectory::new("newer");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "theme = \"light\"\nsomething-new = true\n").unwrap();
         assert_eq!(load(&file).theme, Theme::Light);

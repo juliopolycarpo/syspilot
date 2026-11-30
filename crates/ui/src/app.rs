@@ -18,15 +18,20 @@ use windows_reactor::*;
 
 use crate::backend::{Backend, BackendHandle, Change, Failure, Listener};
 use crate::form::{Choice, CustomForm, Field};
-use crate::model::{self, Link, Snapshot, Tone, Trends, TuningAction, TuningDrafts, ViewLevel};
+use crate::model::{
+    self, HomeSummary, Link, Snapshot, Tone, Trends, TuningAction, TuningDrafts, ViewLevel,
+};
 use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages};
 
 mod power;
+mod press;
 mod region;
 
 pub use power::PowerInput;
+pub use press::Press;
+use press::Presses;
 pub use region::RegionInput;
 
 /// Pause before trying to reach the service again.
@@ -56,7 +61,7 @@ pub struct Launch {
 }
 
 /// A destination in the navigation pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     /// Overview.
     Home,
@@ -266,7 +271,7 @@ const TUNING_SWITCH_PREFIX: &str = "tuning:";
 /// Where a device's tuning switch stands: the user's choice while a request
 /// for it is under way (`pending`), otherwise what the service reports.
 fn tuning_switch_standing(pending: &HashMap<String, bool>, device: &TuningDevice) -> bool {
-    pending.get(&tuning_switch(&device.key)).copied().unwrap_or(device.enabled)
+    model::standing(pending, &tuning_switch(&device.key), device.enabled)
 }
 
 /// The save of the values shown for `device`. Its switch goes where it stands,
@@ -289,6 +294,8 @@ pub enum Message {
     Signal(Result<Signal, Failure>),
     /// Time to try the service again.
     Retry,
+    /// The wait before [`Message::Retry`] could not start.
+    RetryRefused,
     /// The pane selection changed.
     Navigate(Option<String>),
     /// Go to a page.
@@ -407,6 +414,8 @@ pub struct App {
     /// Whether the listener should ask for a redraw on every reading.
     wants_readings: Arc<AtomicBool>,
     trends: Arc<Mutex<Trends>>,
+    /// The callbacks of the buttons on pages that draw every second.
+    presses: Presses,
     loading: bool,
     reload_wanted: bool,
     listening: bool,
@@ -419,6 +428,10 @@ pub struct App {
     pub link: Link,
     /// The data.
     pub snapshot: Snapshot,
+    /// What the home page shows of [`Self::snapshot`] at the current level.
+    /// Kept apart because that page draws with every reading and none of
+    /// this changes with one; see [`Self::refresh_home`].
+    pub home: HomeSummary,
     /// State colours for the current scheme.
     pub palette: Palette,
     /// The page shown.
@@ -483,6 +496,39 @@ const LOGGING_SETTLE: Duration = Duration::from_millis(250);
 fn settle_wait(since: Duration) -> Option<Duration> {
     LOGGING_SETTLE.checked_sub(since).filter(|wait| !wait.is_zero())
 }
+
+/// The background work that keeps the app connected.
+#[derive(Debug, Clone, Copy)]
+enum Work {
+    /// Loading the snapshot.
+    Load,
+    /// Waiting for the next change.
+    Listen,
+    /// Waiting to try the service again.
+    Retry,
+}
+
+/// The message that stands for `work` when the toolkit won't start it,
+/// which it refuses while too much of the app's background work is running
+/// or waiting to be taken up. Without one the app would wait for an answer
+/// that never comes: `loading`, `listening` and `retrying` would stay set,
+/// and the window would stay as it was.
+///
+/// A load or a listener ends as it would have had it failed, so the app
+/// shows why and tries again. A wait before that try only gives up its
+/// claim: trying at once would be refused too, and the two would follow
+/// each other without pause. The next page opened tries again.
+fn rejection(work: Work) -> Message {
+    let failure = || Failure::Other(TOO_BUSY.to_owned());
+    match work {
+        Work::Load => Message::Loaded(Err(failure())),
+        Work::Listen => Message::Signal(Err(failure())),
+        Work::Retry => Message::RetryRefused,
+    }
+}
+
+/// What the app says when its own background work could not be started.
+const TOO_BUSY: &str = "SysPilot is too busy to check on the service right now.";
 
 /// Wakes the app with [`Message::LoggingIntervalTimer`] after `wait`.
 fn wait_for_logging_interval(wait: Duration, context: &ComponentContext<App>) {
@@ -550,17 +596,35 @@ impl App {
         self.link == Link::Ready && self.snapshot.elevated
     }
 
-    /// Where a switch should stand: the user's choice while a request is
-    /// under way, otherwise what the service reports.
+    /// The callback of a button on a page that draws every second. The same
+    /// one comes back for the same `press` on every draw, so the toolkit
+    /// finds the button unchanged and leaves it alone; see [`Press`].
+    pub fn press(&self, press: Press, context: &ViewContext<Self>) -> Callback<()> {
+        self.presses.callback(press, |message| context.message(message))
+    }
+
+    /// Where a tweak's switch should stand: the user's choice while a request
+    /// is under way, otherwise what the service reports.
     pub fn switch_position(&self, id: &str) -> bool {
+        // The states are searched only for a switch with nothing pending.
         self.pending.get(id).copied().unwrap_or_else(|| {
             self.snapshot.states.iter().any(|status| status.id == id && status.enabled)
         })
     }
 
-    /// A copy of the recent readings, for drawing.
-    pub fn trends(&self) -> Trends {
-        lock(&self.trends).clone()
+    /// Where the switch under `key` stands: the user's choice while a
+    /// request for it is under way, otherwise `reported`.
+    pub fn standing(&self, key: &str, reported: bool) -> bool {
+        model::standing(&self.pending, key, reported)
+    }
+
+    /// Lends the recent readings to `draw`. They are not copied: a page that
+    /// shows readings draws every second, and a copy of every series per
+    /// draw is most of what it would cost. The listener waits for the lock
+    /// meanwhile, so `draw` builds a view and does nothing slower, and must
+    /// not call this again (the lock is not reentrant).
+    pub fn with_trends<R>(&self, draw: impl FnOnce(&Trends) -> R) -> R {
+        draw(&lock(&self.trends))
     }
 
     /// The logging interval shown in Settings: the active draft while
@@ -577,15 +641,18 @@ impl App {
         self.loading = true;
         let backend = Arc::clone(&self.backend);
         let refresh = self.page.refreshes_tuning();
-        _ = context.spawn_background(move |_| {
-            if refresh {
-                // The service looks at the devices again unless it did
-                // moments ago; what it finds arrives as a status change. A
-                // refused refresh only leaves the last look on the page.
-                let _ = backend.send(&Request::RefreshTuning);
-            }
-            Message::Loaded(backend.load().map(Box::new))
-        });
+        _ = context.spawn_background_with_rejection(
+            move |_| {
+                if refresh {
+                    // The service looks at the devices again unless it did
+                    // moments ago; what it finds arrives as a status change. A
+                    // refused refresh only leaves the last look on the page.
+                    let _ = backend.send(&Request::RefreshTuning);
+                }
+                Message::Loaded(backend.load().map(Box::new))
+            },
+            rejection(Work::Load),
+        );
     }
 
     /// Goes to `page`, and loads again on arriving at one that shows what
@@ -607,18 +674,22 @@ impl App {
         let slot = Arc::clone(&self.listener);
         let trends = Arc::clone(&self.trends);
         let wants_readings = Arc::clone(&self.wants_readings);
-        _ = context.spawn_background(move |_| {
-            Message::Signal(listen(&*backend, &slot, &trends, &wants_readings))
-        });
+        _ = context.spawn_background_with_rejection(
+            move |_| Message::Signal(listen(&*backend, &slot, &trends, &wants_readings)),
+            rejection(Work::Listen),
+        );
     }
 
     fn retry_later(&mut self, context: &ComponentContext<Self>) {
         if !self.retrying {
             self.retrying = true;
-            _ = context.spawn_background(|_| {
-                std::thread::sleep(RETRY_DELAY);
-                Message::Retry
-            });
+            _ = context.spawn_background_with_rejection(
+                |_| {
+                    std::thread::sleep(RETRY_DELAY);
+                    Message::Retry
+                },
+                rejection(Work::Retry),
+            );
         }
     }
 
@@ -631,6 +702,28 @@ impl App {
         self.logging_interval_draft = None;
         self.dialog = None;
         self.retry_later(context);
+    }
+
+    /// Flips a switch or a check box of the Power or the Time and language
+    /// page that waits on the service under `key`: its choice stands in
+    /// `pending` until the answer, and `request` is sent. Nothing happens
+    /// when the event only echoes where the switch stands, when the user may
+    /// not change things, or when the service could not read the switch
+    /// (`reported` is `None`), as there is then no value to flip from.
+    pub(super) fn flip_switch(
+        &mut self,
+        key: &str,
+        reported: Option<bool>,
+        on: bool,
+        request: Request,
+        context: &ComponentContext<Self>,
+    ) {
+        let Some(reported) = reported else { return };
+        if self.standing(key, reported) == on || !self.can_change() {
+            return;
+        }
+        self.pending.insert(key.to_owned(), on);
+        self.send(Some(key.to_owned()), request, context);
     }
 
     fn send(&mut self, entry: Option<String>, request: Request, context: &ComponentContext<Self>) {
@@ -721,10 +814,17 @@ impl App {
 
     fn set_level(&mut self, level: ViewLevel) {
         self.preferences.level = level;
+        self.refresh_home();
         if !self.page.exists_at(level) {
             self.go(Page::Home);
         }
         self.save_preferences();
+    }
+
+    /// Works out [`Self::home`] again. Called wherever the snapshot or the
+    /// level changes, and nowhere else.
+    fn refresh_home(&mut self) {
+        self.home = HomeSummary::new(&self.snapshot, self.level());
     }
 
     fn save_preferences(&mut self) {
@@ -925,6 +1025,7 @@ impl App {
         match result {
             Ok(snapshot) => {
                 self.snapshot = *snapshot;
+                self.refresh_home();
                 self.link = Link::Ready;
                 // Show the settings of a plan just added: it was made to be changed.
                 if let Some(status) = &self.snapshot.status
@@ -977,6 +1078,7 @@ impl Component for App {
             listener: ListenerSlot::default(),
             wants_readings: Arc::new(AtomicBool::new(false)),
             trends: Arc::default(),
+            presses: Presses::default(),
             loading: false,
             reload_wanted: false,
             listening: false,
@@ -984,6 +1086,7 @@ impl Component for App {
             settled: Vec::new(),
             link: Link::Connecting,
             snapshot: Snapshot::default(),
+            home: HomeSummary::default(),
             palette: Palette::new(ColorScheme::Dark, contrast::high_contrast_on()),
             page: Page::Home,
             preferences,
@@ -1031,6 +1134,7 @@ impl Component for App {
                 self.retrying = false;
                 self.load(context);
             }
+            Message::RetryRefused => self.retrying = false,
             Message::Navigate(tag) => {
                 if let Some(page) = tag.as_deref().and_then(Page::from_tag) {
                     self.open(page, context);
@@ -1310,7 +1414,9 @@ impl App {
         let mut banners: Vec<KeyedView> = Vec::new();
         if !self.snapshot.elevated {
             let restart = Button::new()
-                .on_click(context.message(Message::Elevate))
+                // A mapper that captures nothing: the toolkit finds a callback made
+                // by one unchanged from draw to draw, and so the button too.
+                .on_click(context.callback(|()| Message::Elevate))
                 .content("Restart as administrator");
             banners.push(KeyedView::new(
                 "read-only",
@@ -1329,7 +1435,7 @@ impl App {
             let install = (offer && self.can_change()).then(|| {
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .on_click(context.message(Message::InstallUpdate))
+                    .on_click(context.callback(|()| Message::InstallUpdate))
                     .content("Update now")
             });
             banners.push(KeyedView::new(
@@ -1347,7 +1453,7 @@ impl App {
         if let Some((tone, text)) = &self.notice {
             let dismiss = Button::new()
                 .style(ButtonStyle::Subtle)
-                .on_click(context.message(Message::DismissNotice))
+                .on_click(context.callback(|()| Message::DismissNotice))
                 .content("Dismiss");
             banners.push(KeyedView::new(
                 "notice",
@@ -1615,6 +1721,26 @@ mod tests {
         // The scripted backend has no second listener: reconnecting fails
         // at `listen`, which proves a new one was asked for.
         assert_eq!(listen(&backend, &slot, &trends, &wants_readings), Err(Failure::NotRunning));
+    }
+
+    #[test]
+    fn work_that_windows_will_not_start_ends_the_way_a_failure_of_it_would() {
+        let load = rejection(Work::Load);
+        assert!(
+            matches!(&load, Message::Loaded(Err(Failure::Other(text))) if !text.is_empty()),
+            "(rejected load): expected a failed load that says why"
+        );
+        let listen = rejection(Work::Listen);
+        assert!(
+            matches!(&listen, Message::Signal(Err(Failure::Other(text))) if !text.is_empty()),
+            "(rejected listen): expected a failed listener that says why"
+        );
+        // Not `Retry`: a load refused for the same reason would ask for a
+        // wait again, and the two would follow each other without pause.
+        assert!(
+            matches!(rejection(Work::Retry), Message::RetryRefused),
+            "(rejected wait): expected the wait given up, not a try at once"
+        );
     }
 
     #[test]

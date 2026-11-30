@@ -3,8 +3,9 @@
 //! Everything here is plain data and pure functions, so the wording and the
 //! state mapping are tested without a window.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Reboot, Tweak};
 use syspilot_proto::message::{
@@ -40,8 +41,10 @@ pub struct Snapshot {
     pub elevated: bool,
     /// Service, driver and feature status.
     pub status: Option<ServiceStatus>,
-    /// The built-in tweaks.
-    pub catalog: Catalog,
+    /// The built-in tweaks. Shared: the catalog is compiled into the service
+    /// and does not change while it runs, so each load hands out the copy
+    /// the first one fetched.
+    pub catalog: Arc<Catalog>,
     /// State of every tweak and custom action.
     pub states: Vec<EntryStatus>,
     /// The stored profile. Only readable when elevated.
@@ -341,7 +344,14 @@ pub struct TweakRow {
     pub note: Option<String>,
     /// How often it was restored after something changed it.
     pub restored: u32,
-    /// Extra facts for the Advanced level, as label and value.
+}
+
+/// What the Advanced level shows when a tweak's details are open. Apart
+/// from [`TweakRow`] because most rows are never opened: it is built for
+/// the open ones only (see [`tweak_details`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TweakDetails {
+    /// Extra facts, as label and value.
     pub facts: Vec<(&'static str, String)>,
     /// The settings it writes with their current values.
     pub settings: Vec<(String, String)>,
@@ -349,7 +359,21 @@ pub struct TweakRow {
     pub source: String,
 }
 
-fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
+/// The state of each entry by ID. The first state of an ID wins, as with a
+/// search of the list.
+fn state_index(snapshot: &Snapshot) -> HashMap<&str, &EntryStatus> {
+    let mut index = HashMap::with_capacity(snapshot.states.len());
+    for status in &snapshot.states {
+        index.entry(status.id.as_str()).or_insert(status);
+    }
+    index
+}
+
+/// The details of the tweak `id`, or `None` when the catalog has no such
+/// tweak.
+pub fn tweak_details(snapshot: &Snapshot, id: &str) -> Option<TweakDetails> {
+    let tweak = snapshot.catalog.get(id)?;
+    let status = snapshot.states.iter().find(|status| status.id == id);
     let mut facts = Vec::new();
     if !tweak.detail.is_empty() {
         facts.push(("How it works", tweak.detail.clone()));
@@ -374,6 +398,10 @@ fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
             (action.describe(), current.map(|c| c.current.clone()).unwrap_or_default())
         })
         .collect();
+    Some(TweakDetails { facts, settings, source: tweak.source.clone() })
+}
+
+fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
     let not_applicable =
         status.is_some_and(|s| matches!(s.state, ActionState::NotApplicable { .. }));
     TweakRow {
@@ -388,10 +416,18 @@ fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
         badge: status.and_then(|status| entry_badge(status, tweak.audit)),
         note: status.and_then(entry_note),
         restored: status.map_or(0, |status| status.drift_count),
-        facts,
-        settings,
-        source: tweak.source.clone(),
     }
+}
+
+/// How many tweaks and checks of one category are visible at `level`, which
+/// is what [`tweak_rows`] returns with no filter, without building them.
+pub fn tweak_count(snapshot: &Snapshot, category: Category, level: ViewLevel) -> usize {
+    snapshot
+        .catalog
+        .tweaks
+        .iter()
+        .filter(|tweak| tweak.category == category && visible_at(tweak, level))
+        .count()
 }
 
 /// The tweaks of one category that are visible at `level`, matching
@@ -403,6 +439,7 @@ pub fn tweak_rows(
     filter: &str,
 ) -> Vec<TweakRow> {
     let needle = filter.trim().to_lowercase();
+    let states = state_index(snapshot);
     snapshot
         .catalog
         .tweaks
@@ -414,7 +451,7 @@ pub fn tweak_rows(
                     .iter()
                     .any(|text| text.to_lowercase().contains(&needle))
         })
-        .map(|tweak| tweak_row(tweak, snapshot.states.iter().find(|s| s.id == tweak.id)))
+        .map(|tweak| tweak_row(tweak, states.get(tweak.id.as_str()).copied()))
         .collect()
 }
 
@@ -617,6 +654,25 @@ pub fn weakens_question(title: &str, risk: &str) -> (String, String) {
     )
 }
 
+/// What a page shows in place of a value the service couldn't read.
+pub const UNKNOWN: &str = "Unknown";
+
+/// Where a switch stands: the user's choice while a request for it is under
+/// way (`pending`, by the switch's key), otherwise `reported`.
+pub fn standing(pending: &HashMap<String, bool>, key: &str, reported: bool) -> bool {
+    pending.get(key).copied().unwrap_or(reported)
+}
+
+/// The sentence for a driver that is installed but older than the app needs.
+fn driver_too_old_text(version: &str, required: &str) -> String {
+    format!("PawnIO {version} is too old. Version {required} or later is needed.")
+}
+
+/// The sentence for a driver that is installed but fails.
+fn driver_failed_text(error: &str) -> String {
+    format!("PawnIO is installed but can't be used. {}", sentence(error))
+}
+
 /// One sentence about the driver, and whether it is something to act on.
 pub fn driver_text(driver: &DriverState) -> (String, Tone) {
     match driver {
@@ -625,13 +681,10 @@ pub fn driver_text(driver: &DriverState) -> (String, Tone) {
             Tone::Caution,
         ),
         DriverState::Ready { version } => (format!("PawnIO {version} is ready."), Tone::Good),
-        DriverState::TooOld { version, required } => (
-            format!("PawnIO {version} is too old. Version {required} or later is needed."),
-            Tone::Caution,
-        ),
-        DriverState::Failed { error } => {
-            (format!("PawnIO is installed but can't be used. {}", sentence(error)), Tone::Bad)
+        DriverState::TooOld { version, required } => {
+            (driver_too_old_text(version, required), Tone::Caution)
         }
+        DriverState::Failed { error } => (driver_failed_text(error), Tone::Bad),
     }
 }
 
@@ -692,12 +745,18 @@ impl Trends {
         if self.series.len() < sensor_count {
             self.series.resize_with(sensor_count, VecDeque::new);
         }
+        // The values by sensor ID, so that each series is not searched for
+        // its sample. Walked backwards so that the first sample of an ID
+        // is the one kept, as it would be if each series looked for it.
+        let mut by_id: Vec<Option<f64>> = vec![None; sensor_count];
+        for sample in samples.iter().rev() {
+            by_id[sample.id as usize] = sample.value;
+        }
         for (id, series) in self.series.iter_mut().enumerate() {
             if series.len() == TREND_LEN {
                 series.pop_front();
             }
-            let sample = samples.iter().find(|sample| sample.id as usize == id);
-            series.push_back(sample.and_then(|sample| sample.value));
+            series.push_back(by_id.get(id).copied().flatten());
         }
     }
 
@@ -706,7 +765,10 @@ impl Trends {
         self.series.get(id as usize)?.back().copied().flatten()
     }
 
-    /// The recent values of a sensor, oldest first.
+    /// The recent values of a sensor, oldest first. A copy: for tests, the
+    /// pages draw from [`Trends::numbered_chart_points`] and
+    /// [`Trends::latest`].
+    #[cfg(test)]
     pub fn series(&self, id: u32) -> Vec<Option<f64>> {
         self.series.get(id as usize).map(|s| s.iter().copied().collect()).unwrap_or_default()
     }
@@ -726,10 +788,9 @@ impl Trends {
     /// the sensor set last changed, so a chart can give each point a place
     /// that does not move when newer points arrive.
     pub fn numbered_chart_points(&self, id: u32) -> (u64, Vec<Option<f64>>) {
-        let values = self.series(id);
-        if values.is_empty() {
+        let Some(values) = self.series.get(id as usize).filter(|values| !values.is_empty()) else {
             return (0, Vec::new());
-        }
+        };
         let size = CHART_BUCKET as u64;
         let end = self.pushes;
         let first = end - values.len() as u64;
@@ -740,8 +801,12 @@ impl Trends {
             .map(|bucket| {
                 let from = (bucket.max(first) - first) as usize;
                 let to = (bucket + size - first) as usize;
-                let known: Vec<f64> = values[from..to].iter().flatten().copied().collect();
-                (!known.is_empty()).then(|| known.iter().sum::<f64>() / known.len() as f64)
+                // A running sum over the bucket: no list per point.
+                let (sum, count) = values
+                    .range(from..to)
+                    .flatten()
+                    .fold((0.0, 0_u32), |(sum, count), value| (sum + value, count + 1));
+                (count > 0).then(|| sum / f64::from(count))
             })
             .collect();
         (start / size, points)
@@ -867,15 +932,74 @@ pub fn entry_title(snapshot: &Snapshot, id: &str) -> String {
 /// How many tweaks of a category are on, and how many there are, counting
 /// what is visible at `level` and leaving out checks.
 pub fn category_count(snapshot: &Snapshot, category: Category, level: ViewLevel) -> (usize, usize) {
+    count_in(snapshot, &enabled_ids(snapshot), category, level)
+}
+
+/// The IDs of the entries that are turned on, to look a tweak up in as it is
+/// counted instead of searching the states for each one.
+fn enabled_ids(snapshot: &Snapshot) -> HashSet<&str> {
+    snapshot
+        .states
+        .iter()
+        .filter(|status| status.enabled)
+        .map(|status| status.id.as_str())
+        .collect()
+}
+
+/// [`category_count`] with the entries that are on already collected.
+fn count_in(
+    snapshot: &Snapshot,
+    enabled: &HashSet<&str>,
+    category: Category,
+    level: ViewLevel,
+) -> (usize, usize) {
     let tweaks = snapshot
         .catalog
         .tweaks
         .iter()
         .filter(|tweak| tweak.category == category && !tweak.audit && visible_at(tweak, level));
     tweaks.fold((0, 0), |(on, all), tweak| {
-        let enabled = snapshot.states.iter().any(|status| status.id == tweak.id && status.enabled);
-        (on + usize::from(enabled), all + 1)
+        (on + usize::from(enabled.contains(tweak.id.as_str())), all + 1)
     })
+}
+
+/// One card of the home page: a category and how many of its tweaks are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CategoryCount {
+    /// The category.
+    pub category: Category,
+    /// Tweaks turned on.
+    pub on: usize,
+    /// Tweaks in all, not counting checks; zero for a category of checks.
+    pub all: usize,
+}
+
+/// What the home page shows of the entry states. The page draws again with
+/// every reading, but none of this changes with one: it is worked out when
+/// the data is loaded or the level changes, not on every draw.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HomeSummary {
+    /// The headline numbers.
+    pub overview: Overview,
+    /// What needs the user's attention.
+    pub attention: Vec<AttentionItem>,
+    /// The categories with something to show at the level, in page order.
+    pub categories: Vec<CategoryCount>,
+}
+
+impl HomeSummary {
+    /// The summary of `snapshot` as shown at `level`.
+    pub fn new(snapshot: &Snapshot, level: ViewLevel) -> Self {
+        let enabled = enabled_ids(snapshot);
+        let categories = categories(snapshot, level)
+            .into_iter()
+            .map(|category| {
+                let (on, all) = count_in(snapshot, &enabled, category, level);
+                CategoryCount { category, on, all }
+            })
+            .collect();
+        Self { overview: overview(snapshot), attention: attention(snapshot), categories }
+    }
 }
 
 /// Whether a sensor is one of many of its kind on a device (one per
@@ -975,13 +1099,10 @@ pub fn fan_gate(status: &ServiceStatus) -> Option<FanGate> {
             Tone::Caution,
             "PawnIO is not installed. SysPilot reads and sets fan speeds through it.".to_owned(),
         )),
-        DriverState::TooOld { version, required } => Some((
-            Tone::Caution,
-            format!("PawnIO {version} is too old. Version {required} or later is needed."),
-        )),
-        DriverState::Failed { error } => {
-            Some((Tone::Bad, format!("PawnIO is installed but can't be used. {}", sentence(error))))
+        DriverState::TooOld { version, required } => {
+            Some((Tone::Caution, driver_too_old_text(version, required)))
         }
+        DriverState::Failed { error } => Some((Tone::Bad, driver_failed_text(error))),
     };
     if let Some((tone, why)) = driver {
         return Some(FanGate {
@@ -1681,7 +1802,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     fn snapshot(states: Vec<EntryStatus>) -> Snapshot {
-        Snapshot { catalog: Catalog::parse(CATALOG).unwrap(), states, ..Snapshot::default() }
+        Snapshot {
+            catalog: Arc::new(Catalog::parse(CATALOG).unwrap()),
+            states,
+            ..Snapshot::default()
+        }
     }
 
     #[test]
@@ -1849,19 +1974,74 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(row.enabled && row.available && !row.audit && !row.weakens);
         assert_eq!(row.badge.as_ref().unwrap().text, "Applied");
         assert_eq!(row.restored, 3);
+
+        let rows = tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "");
+        assert!(rows[0].weakens, "a weakening tweak is flagged for confirmation");
+        assert!(rows[1].audit && !rows[1].available, "a check has no switch");
+    }
+
+    #[test]
+    fn details_carry_the_facts_the_settings_and_the_source() {
+        let mut ads = status("privacy.ads", true, ActionState::Compliant);
+        ads.drift_count = 3;
+        let snapshot = snapshot(vec![ads]);
+        let details = tweak_details(&snapshot, "privacy.ads");
+        let details = details.expect("(tweak_details): expected details of a tweak in the catalog");
         assert_eq!(
-            row.facts,
+            details.facts,
             [
                 ("Side effects", "Ads are less relevant.".to_owned()),
                 ("Takes effect", "After you sign out and back in".to_owned()),
             ]
         );
-        assert_eq!(row.settings.len(), 1);
-        assert_eq!(row.settings[0].1, "dword:1");
+        assert_eq!(details.settings.len(), 1);
+        assert_eq!(details.settings[0].1, "dword:1");
+        assert_eq!(
+            Some(details.source.as_str()),
+            snapshot.catalog.get("privacy.ads").map(|tweak| tweak.source.as_str()),
+            "(details source): expected the tweak's own source"
+        );
+    }
 
-        let rows = tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "");
-        assert!(rows[0].weakens, "a weakening tweak is flagged for confirmation");
-        assert!(rows[1].audit && !rows[1].available, "a check has no switch");
+    #[test]
+    fn details_of_a_tweak_the_catalog_does_not_know_are_none() {
+        let snapshot = snapshot(vec![]);
+        assert_eq!(
+            tweak_details(&snapshot, "no.such.tweak"),
+            None,
+            "(tweak_details): expected none for an ID that is not in the catalog"
+        );
+    }
+
+    #[test]
+    fn the_count_of_tweaks_is_the_number_of_rows_at_each_level() {
+        let snapshot = snapshot(vec![]);
+        for category in Category::ALL {
+            for level in [ViewLevel::Simple, ViewLevel::Advanced] {
+                assert_eq!(
+                    tweak_count(&snapshot, category, level),
+                    tweak_rows(&snapshot, category, level, "").len(),
+                    "(tweak_count of {category:?} at {level:?}): expected the number of rows"
+                );
+            }
+        }
+        assert_eq!(tweak_count(&snapshot, Category::Security, ViewLevel::Advanced), 2);
+    }
+
+    #[test]
+    fn the_first_state_of_an_id_is_the_one_a_row_shows() {
+        let snapshot = snapshot(vec![
+            status("privacy.ads", true, ActionState::Compliant),
+            status("privacy.ads", false, ActionState::Different),
+        ]);
+        let index = state_index(&snapshot);
+        assert_eq!(index.len(), 1, "(state_index): expected one entry for one ID");
+        assert!(
+            index["privacy.ads"].enabled,
+            "(state_index): expected the first state of the ID to win"
+        );
+        let row = &tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "")[0];
+        assert!(row.enabled, "(row of privacy.ads): expected the first state, which is on");
     }
 
     #[test]
@@ -2080,6 +2260,84 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(chart_points(&trends, 9).is_empty(), "an unknown sensor has no points");
     }
 
+    /// Pushes 75 seconds, so that the oldest 15 have left the window, of three
+    /// sensors with one of the awkward shapes each: sensor 0 reads every
+    /// second, sensor 1 misses every third, and sensor 2 first shows up in the
+    /// 41st sample. The samples come in reverse order of their IDs.
+    fn pinned_history() -> Trends {
+        let mut trends = Trends::default();
+        for second in 0..75_u32 {
+            let t = f64::from(second);
+            let mut samples = Vec::new();
+            if second >= 40 {
+                samples.push(Sample { id: 2, value: Some(t * 0.5) });
+            }
+            let read_one = (second % 3 != 0).then_some(t * 10.0);
+            samples.push(Sample { id: 1, value: read_one });
+            samples.push(Sample { id: 0, value: Some(t) });
+            trends.push(7, &samples);
+        }
+        trends
+    }
+
+    #[test]
+    fn the_chart_points_of_a_known_history_are_pinned() {
+        let trends = pinned_history();
+        // Sensor 0 keeps seconds 15..=74. Its buckets start on even seconds
+        // from 14, whose first sample is gone: the bucket is what is left.
+        let (first, points) = trends.numbered_chart_points(0);
+        let mut expected = vec![Some(15.0)];
+        expected.extend((16..=72).step_by(2).map(|start| Some(f64::from(start) + 0.5)));
+        assert_eq!(first, 7, "(sensor 0, first point): expected bucket 7 | received: {first}");
+        assert_eq!(points, expected, "(sensor 0, points): expected the bucket averages");
+
+        // Sensor 1 reads nothing at the seconds 15, 18, 21, ...: a bucket
+        // with one reading is that reading, and the oldest, with none, is a gap.
+        let (first, points) = trends.numbered_chart_points(1);
+        let mut expected = vec![None];
+        expected.extend((16..=72).step_by(2).map(|start| {
+            let (a, b) = (f64::from(start) * 10.0, f64::from(start + 1) * 10.0);
+            Some(match (start % 3 == 0, (start + 1) % 3 == 0) {
+                (true, _) => b,
+                (_, true) => a,
+                _ => (a + b) / 2.0,
+            })
+        }));
+        assert_eq!(first, 7, "(sensor 1, first point): expected bucket 7 | received: {first}");
+        assert_eq!(points, expected, "(sensor 1, points): expected the bucket averages");
+
+        // Sensor 2 has 35 samples, seconds 40..=74, and starts on a bucket.
+        let (first, points) = trends.numbered_chart_points(2);
+        let expected: Vec<Option<f64>> =
+            (40..=72).step_by(2).map(|start| Some((f64::from(start) + 0.5) * 0.5)).collect();
+        assert_eq!(first, 20, "(sensor 2, first point): expected bucket 20 | received: {first}");
+        assert_eq!(points, expected, "(sensor 2, points): expected the bucket averages");
+
+        // The numbers around the points.
+        assert_eq!(trends.latest(0), Some(74.0));
+        assert_eq!(trends.latest(1), Some(740.0));
+        assert_eq!(trends.latest(2), Some(37.0));
+        assert_eq!(trends.range(0), Some((15.0, 74.0)));
+        assert_eq!(trends.range(1), Some((160.0, 740.0)));
+        assert_eq!(trends.range(2), Some((20.0, 37.0)));
+        assert_eq!(trends.series(2).len(), 35);
+    }
+
+    #[test]
+    fn a_sample_that_skips_sensors_leaves_a_gap_in_each_of_their_series() {
+        let mut trends = Trends::default();
+        trends.push(1, &[Sample { id: 3, value: Some(4.0) }, Sample { id: 1, value: Some(2.0) }]);
+        trends.push(1, &[Sample { id: 0, value: Some(1.0) }]);
+        let series: Vec<_> = (0..4).map(|id| trends.series(id)).collect();
+        let expected = vec![
+            vec![None, Some(1.0)],
+            vec![Some(2.0), None],
+            vec![None, None],
+            vec![Some(4.0), None],
+        ];
+        assert_eq!(series, expected, "(series after two sparse samples): expected a gap per skip");
+    }
+
     #[test]
     fn vitals_pick_one_sensor_per_headline_measure() {
         let sensor = |id, device, kind| SensorInfo {
@@ -2267,6 +2525,53 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
+    fn the_home_summary_holds_what_the_separate_functions_report_at_each_level() {
+        let mut restored = status("privacy.ads", true, ActionState::Compliant);
+        restored.drift_count = 2;
+        let snapshot = snapshot(vec![
+            restored,
+            status("security.mitigations", true, ActionState::Contested { retry_in_secs: 60 }),
+            status("security.check", false, ActionState::Compliant),
+        ]);
+        for level in [ViewLevel::Simple, ViewLevel::Advanced] {
+            let summary = HomeSummary::new(&snapshot, level);
+            assert_eq!(summary.overview, overview(&snapshot), "(overview at {level:?})");
+            assert_eq!(summary.attention, attention(&snapshot), "(attention at {level:?})");
+            let counted: Vec<_> =
+                summary.categories.iter().map(|card| (card.category, card.on, card.all)).collect();
+            let expected: Vec<_> = categories(&snapshot, level)
+                .into_iter()
+                .map(|category| {
+                    let (on, all) = category_count(&snapshot, category, level);
+                    (category, on, all)
+                })
+                .collect();
+            assert_eq!(counted, expected, "(category cards at {level:?}) expected the counts");
+        }
+        let advanced = HomeSummary::new(&snapshot, ViewLevel::Advanced);
+        assert_eq!(
+            advanced.categories,
+            [
+                CategoryCount { category: Category::Privacy, on: 1, all: 1 },
+                CategoryCount { category: Category::Security, on: 1, all: 1 },
+            ],
+            "(advanced cards): expected privacy and security, each with its one tweak on"
+        );
+        let simple = HomeSummary::new(&snapshot, ViewLevel::Simple);
+        assert_eq!(
+            simple.categories,
+            [CategoryCount { category: Category::Privacy, on: 1, all: 1 }],
+            "(simple cards): expected only the category with a simple tweak"
+        );
+    }
+
+    #[test]
+    fn a_home_summary_of_nothing_loaded_is_empty() {
+        let summary = HomeSummary::new(&Snapshot::default(), ViewLevel::Advanced);
+        assert_eq!(summary, HomeSummary::default());
+    }
+
+    #[test]
     fn only_hot_temperatures_are_coloured() {
         let sensor = |key: &str, kind| SensorInfo {
             id: 0,
@@ -2348,6 +2653,45 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(ready, ("PawnIO 2.2.0 is ready.".to_owned(), Tone::Good));
         let failed = driver_text(&DriverState::Failed { error: "access denied".into() });
         assert_eq!(failed.0, "PawnIO is installed but can't be used. Access denied.");
+    }
+
+    #[test]
+    fn the_fan_page_says_of_a_driver_that_fails_what_every_other_page_says() {
+        let status = |driver| status_with_fans(driver, read_only("any"));
+        for driver in [
+            DriverState::TooOld { version: "1.0".into(), required: "2.0".into() },
+            DriverState::Failed { error: "access denied".into() },
+        ] {
+            let (sentence, tone) = driver_text(&driver);
+            let gate = fan_gate(&status(driver.clone())).unwrap();
+            assert_eq!(
+                gate.text,
+                format!("Fan control is off. {sentence}"),
+                "(fan gate for {driver:?}): expected the driver sentence of the other pages"
+            );
+            assert_eq!(gate.tone, tone, "(fan gate tone for {driver:?})");
+        }
+    }
+
+    #[test]
+    fn a_value_that_could_not_be_read_shows_the_glossary_word() {
+        assert_eq!(UNKNOWN, "Unknown", "(UNKNOWN): expected the word of docs/ui-glossary.md");
+    }
+
+    #[test]
+    fn a_switch_stands_where_the_user_put_it_until_the_answer_comes() {
+        let mut pending = HashMap::new();
+        assert!(standing(&pending, "power:keep", true), "(nothing pending): expected reported");
+        assert!(!standing(&pending, "power:keep", false), "(nothing pending): expected reported");
+        pending.insert("power:keep".to_owned(), false);
+        assert!(
+            !standing(&pending, "power:keep", true),
+            "(turned off, request under way): expected the user's choice"
+        );
+        assert!(
+            standing(&pending, "region:keep", true),
+            "(another key pending): expected the reported value of this one"
+        );
     }
 
     fn update(mode: UpdateMode, state: UpdateState, checked_unix: Option<u64>) -> UpdateStatus {

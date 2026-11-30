@@ -12,7 +12,7 @@ use syspilot_proto::Instance;
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
 use syspilot_proto::win::{OwnedHandle, is_owned_by_system_or_administrators, wide};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
@@ -115,21 +115,21 @@ pub fn is_elevated() -> bool {
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return false;
     }
+    // Closed when it goes out of scope, whichever way this returns.
+    let Ok(token) = OwnedHandle::new(token) else { return false };
     let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
     let mut returned = 0u32;
     // SAFETY: `elevation` is writable for the size passed; `returned` is a
-    // valid out-pointer; `token` is the open handle from above.
+    // valid out-pointer; `token` is the open token from above.
     let queried = unsafe {
         GetTokenInformation(
-            token,
+            token.raw(),
             TokenElevation,
             (&raw mut elevation).cast(),
             size_of::<TOKEN_ELEVATION>() as u32,
             &mut returned,
         )
     };
-    // SAFETY: `token` was opened above and is closed exactly once.
-    unsafe { CloseHandle(token) };
     queried != 0 && elevation.TokenIsElevated != 0
 }
 
@@ -322,6 +322,7 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDirectory;
     use syspilot_proto::win::SecurityDescriptor;
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
@@ -447,28 +448,23 @@ mod tests {
         assert_eq!(directory, Path::new(&program_data).join("SysPilot-Test.ui"));
     }
 
-    /// A scratch directory with a stand-in companion, removed on drop.
+    /// A scratch directory with a stand-in companion in it.
     struct CompanionScratch {
         root: PathBuf,
         source: PathBuf,
+        /// Removes `root` when the test is done.
+        _directory: ScratchDirectory,
     }
 
     impl CompanionScratch {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("SysPilot-Test.ui-companion-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+            let directory = ScratchDirectory::new(&format!("companion-{name}"));
+            let root = directory.path().to_path_buf();
             let installed = root.join("installed");
             std::fs::create_dir_all(&installed).unwrap();
             let source = installed.join(COMPANION_EXECUTABLE);
             std::fs::write(&source, b"first build").unwrap();
-            Self { root, source }
-        }
-    }
-
-    impl Drop for CompanionScratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
+            Self { root, source, _directory: directory }
         }
     }
 

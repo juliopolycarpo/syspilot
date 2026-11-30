@@ -4,7 +4,7 @@ use syspilot_proto::message::{DriverState, ServiceStatus};
 use syspilot_proto::sensor::{DeviceInfo, SensorInfo};
 use windows_reactor::*;
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, Press};
 use crate::model::{self, CHART_POINTS, Trends, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
@@ -15,14 +15,14 @@ const CHART: (f64, f64) = (180.0, 28.0);
 const HIDE_GLYPH: &str = "\u{ED1A}";
 
 /// The small button at the end of an Advanced row that hides the reading.
-fn hide_button(sensor: &SensorInfo, context: &ViewContext<App>) -> View {
+fn hide_button(app: &App, sensor: &SensorInfo, context: &ViewContext<App>) -> View {
     let name = format!("Hide {}", sensor.label);
     Button::new()
         .style(ButtonStyle::Subtle)
         // Secondary to the reading, like a caption; hover still shows it.
         .opacity(widgets::DIM)
         .automation_name(name.clone())
-        .on_click(context.message(Message::HideSensor(sensor.key.clone(), true)))
+        .on_click(app.press(Press::HideSensor(sensor.key.clone(), true), context))
         .content(FontIcon::new().glyph(HIDE_GLYPH))
         .tooltip(name)
 }
@@ -78,7 +78,7 @@ fn reading(
                 .vertical_alignment(VerticalAlignment::Center)
                 .grid_column(3),
             widgets::column(4).content(if advanced {
-                hide_button(sensor, context)
+                hide_button(app, sensor, context)
             } else {
                 View::empty()
             }),
@@ -115,7 +115,7 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
                 widgets::column(1).content(
                     Button::new()
                         .automation_name(name)
-                        .on_click(context.message(Message::HideSensor(sensor.key.clone(), false)))
+                        .on_click(app.press(Press::HideSensor(sensor.key.clone(), false), context))
                         .content("Show"),
                 ),
             ));
@@ -170,9 +170,8 @@ fn per_unit_readings(
 pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let (text, tone) = model::driver_text(&status.driver);
     let action: Option<View> = (!matches!(status.driver, DriverState::Ready { .. })).then(|| {
-        let link = status.driver_url.clone();
         Button::new()
-            .on_click(context.callback(move |()| Message::OpenLink(link.clone())))
+            .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
             .content("Get PawnIO")
             .tooltip(status.driver_url.clone())
     });
@@ -206,8 +205,11 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
 
 /// The sensors page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
+    app.with_trends(|trends| page(app, trends, context))
+}
+
+fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
     let sensors = &app.snapshot.sensors;
-    let trends = app.trends();
     let mut content: Vec<KeyedView> = Vec::new();
 
     if sensors.sensors.is_empty() {
@@ -222,7 +224,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         if main.is_empty() && per_unit.is_empty() {
             continue;
         }
-        let rows = main.iter().map(|sensor| reading(app, sensor, &trends, context));
+        let rows = main.iter().map(|sensor| reading(app, sensor, trends, context));
         let heading = if index == 0 {
             widgets::strong(&device.name)
         } else {
@@ -238,7 +240,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         if !per_unit.is_empty() {
             group.push(KeyedView::new(
                 "per-unit",
-                per_unit_readings(app, device, &per_unit, &trends, context),
+                per_unit_readings(app, device, &per_unit, trends, context),
             ));
         }
         let group = StackPanel::new().spacing(GAP_TIGHT).keyed_children(group);

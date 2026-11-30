@@ -4,8 +4,8 @@
 //! touching the system. It is what the views are reviewed against, and the
 //! fake the app's tests run on.
 
-use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
@@ -229,7 +229,8 @@ struct DemoState {
 /// A backend that plays a [`Scenario`] from memory.
 pub struct DemoBackend {
     scenario: Scenario,
-    state: Mutex<DemoState>,
+    /// Built on first use; see [`DemoBackend::new`].
+    state: OnceLock<Mutex<DemoState>>,
 }
 
 fn unix_now() -> u64 {
@@ -1194,9 +1195,9 @@ fn system() -> SystemInfo {
     }
 }
 
-impl DemoBackend {
-    /// A demo playing `scenario`.
-    pub fn new(scenario: Scenario) -> Self {
+impl DemoState {
+    /// The state a demo of `scenario` starts from.
+    fn new(scenario: Scenario) -> Self {
         // The catalog is validated by its own tests; a broken one shows an
         // empty demo instead of taking the app down.
         let catalog = Catalog::parse_all(CATALOG_SOURCES).unwrap_or_default();
@@ -1214,15 +1215,26 @@ impl DemoBackend {
             history: if elevated { history(scenario) } else { Vec::new() },
             sensors: sensors(scenario),
             system: system(),
-            catalog,
+            catalog: Arc::new(catalog),
             states,
         };
-        Self { scenario, state: Mutex::new(DemoState { snapshot, listeners: Vec::new() }) }
+        Self { snapshot, listeners: Vec::new() }
+    }
+}
+
+impl DemoBackend {
+    /// A demo playing `scenario`. Nothing is built yet: parsing the catalog
+    /// takes a while, and this runs before the window exists.
+    pub fn new(scenario: Scenario) -> Self {
+        Self { scenario, state: OnceLock::new() }
     }
 
+    /// The state, built on first use, which is the first load, off the
+    /// thread that draws the window.
     fn state(&self) -> std::sync::MutexGuard<'_, DemoState> {
+        let state = self.state.get_or_init(|| Mutex::new(DemoState::new(self.scenario)));
         // The state stays usable after a panic elsewhere: it is plain data.
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -1421,9 +1433,35 @@ mod tests {
     use syspilot_proto::message::tuning_history_device;
 
     #[test]
+    fn a_demo_builds_its_data_on_the_first_load_not_when_it_is_made() {
+        let demo = DemoBackend::new(Scenario::Healthy);
+        assert!(demo.state.get().is_none(), "(demo made): expected no data built yet");
+        let snapshot = demo.load().unwrap();
+        assert!(demo.state.get().is_some(), "(demo loaded): expected the data built");
+        assert!(!snapshot.catalog.tweaks.is_empty(), "(catalog): expected the built-in tweaks");
+        // A demo of a stopped service never shows data, so it builds none.
+        let stopped = DemoBackend::new(Scenario::Stopped);
+        assert_eq!(stopped.load(), Err(Failure::NotRunning));
+        assert!(stopped.state.get().is_none(), "(stopped demo): expected no data built");
+    }
+
+    #[test]
     fn demo_covers_the_whole_built_in_catalog() {
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
-        assert!(snapshot.catalog.tweaks.len() >= 50, "{}", snapshot.catalog.tweaks.len());
+        // Counted in the files of the catalog folder, not in the demo's own
+        // list of them or by its parser: a file left out of the list, or one
+        // that lost tweaks, would otherwise go unnoticed.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog/tweaks");
+        let in_files: usize = std::fs::read_dir(&folder)
+            .unwrap_or_else(|error| panic!("(catalog folder {folder:?}): {error}"))
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .map(|file| file.lines().filter(|line| line.trim() == "[[tweak]]").count())
+            .sum();
+        assert_eq!(
+            snapshot.catalog.tweaks.len(),
+            in_files,
+            "(demo catalog): expected a tweak for every [[tweak]] of the files in catalog/tweaks"
+        );
         for tweak in &snapshot.catalog.tweaks {
             assert!(
                 snapshot.states.iter().any(|status| status.id == tweak.id),

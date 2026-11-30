@@ -7,7 +7,7 @@ use syspilot_proto::message::{FanChannelStatus, ServiceStatus};
 use syspilot_proto::sensor::SensorKind;
 use windows_reactor::*;
 
-use crate::app::{App, Message, Page};
+use crate::app::{App, Page, Press};
 use crate::model::{self, Tone, Trends};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_SUBTITLE};
 
@@ -153,9 +153,8 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
 fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let Some(gate) = model::fan_gate(status) else { return View::empty() };
     let action: Option<View> = gate.needs_driver.then(|| {
-        let link = status.driver_url.clone();
         Button::new()
-            .on_click(context.callback(move |()| Message::OpenLink(link.clone())))
+            .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
             .content("Get PawnIO")
             .tooltip(status.driver_url.clone())
     });
@@ -164,7 +163,7 @@ fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
 
 /// The switch for following curves, always shown so that the state is
 /// legible, and never usable: the app sends no fan request.
-fn follow_curves(status: &ServiceStatus, context: &ViewContext<App>) -> View {
+fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let following = status.fans.channels.iter().any(|channel| channel.active);
     widgets::card().content(
         Grid::new()
@@ -180,7 +179,7 @@ fn follow_curves(status: &ServiceStatus, context: &ViewContext<App>) -> View {
                 widgets::link(
                     "Read the documentation",
                     DOCS_LINK,
-                    context.message(Message::OpenLink(DOCS_LINK.to_owned())),
+                    app.press(Press::OpenLink(DOCS_LINK.to_owned()), context),
                 ),
             )),
             // Disabled on purpose; the position shows what the service does.
@@ -209,10 +208,9 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         );
     };
     let subtitle = model::fan_page_subtitle(&status.fans.board);
-    let trends = app.trends();
     let mut content = vec![
         KeyedView::new("gate", gate(app, status, context)),
-        KeyedView::new("follow", follow_curves(status, context)),
+        KeyedView::new("follow", follow_curves(app, status, context)),
     ];
     if status.fans.channels.is_empty() {
         content.push(KeyedView::new(
@@ -220,14 +218,16 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             StackPanel::new().spacing(GAP_SMALL).children((
                 widgets::dim(model::fan_channels_missing_text(&status.fans)),
                 Button::new()
-                    .on_click(context.message(Message::Go(Page::Sensors)))
+                    .on_click(app.press(Press::Go(Page::Sensors), context))
                     .content("Open Sensors"),
             )),
         ));
     }
-    let cards = status.fans.channels.iter().map(|channel| {
-        KeyedView::new(channel.channel.clone(), channel_card(app, channel, &trends))
+    app.with_trends(|trends| {
+        let cards = status.fans.channels.iter().map(|channel| {
+            KeyedView::new(channel.channel.clone(), channel_card(app, channel, trends))
+        });
+        content.extend(cards);
     });
-    content.extend(cards);
     widgets::page("Fans", &subtitle, content)
 }

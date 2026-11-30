@@ -4,13 +4,15 @@
 //! service in normal use and a scripted fixture in demo mode and in tests.
 
 use std::fmt;
-use std::sync::Arc;
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use syspilot_proto::catalog::Catalog;
 use syspilot_proto::frame::FrameError;
 use syspilot_proto::message::{Event, Request};
 use syspilot_proto::region::RegionChoices;
 use syspilot_proto::sensor::{Sample, SectionReader};
-use syspilot_proto::win::MappedSection;
+use syspilot_proto::win::{MappedSection, PipeStream};
 use syspilot_proto::{Client, ClientError, EventStream, Instance};
 
 use crate::model::Snapshot;
@@ -109,37 +111,105 @@ impl PartialEq for BackendHandle {
     }
 }
 
+/// The catalog the service sent, and the version of the service that sent it.
+///
+/// The catalog is compiled into the service and does not change while it
+/// runs, but a service that was stopped and started again may be a newer
+/// version with another one. So the copy is dropped whenever the connection
+/// to the service is lost ([`CatalogCache::clear`]) and is used only for a
+/// service that says it is the same version.
+#[derive(Debug, Default)]
+struct CatalogCache(Mutex<Option<(String, Arc<Catalog>)>>);
+
+impl CatalogCache {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(String, Arc<Catalog>)>> {
+        // Plain data, valid whatever a panicking holder was doing.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The catalog of the service of this `version`, if it was kept.
+    fn get(&self, version: &str) -> Option<Arc<Catalog>> {
+        let slot = self.slot();
+        slot.as_ref().filter(|(kept, _)| kept == version).map(|(_, catalog)| Arc::clone(catalog))
+    }
+
+    fn keep(&self, version: &str, catalog: &Arc<Catalog>) {
+        *self.slot() = Some((version.to_owned(), Arc::clone(catalog)));
+    }
+
+    /// Forgets the catalog: the next load asks for it again.
+    fn clear(&self) {
+        *self.slot() = None;
+    }
+}
+
+/// Reads everything the views show over `client`. The catalog comes from
+/// `cache` when it holds the one of this service's version; any failure
+/// empties the cache, since the service may be gone or replaced.
+fn load_snapshot<S: Read + Write>(
+    client: &mut Client<S>,
+    cache: &CatalogCache,
+) -> Result<Snapshot, ClientError> {
+    let result = read_snapshot(client, cache);
+    if result.is_err() {
+        cache.clear();
+    }
+    result
+}
+
+fn read_snapshot<S: Read + Write>(
+    client: &mut Client<S>,
+    cache: &CatalogCache,
+) -> Result<Snapshot, ClientError> {
+    let elevated = client.welcome().elevated;
+    // The profile and the history are for administrators only; asking
+    // without elevation would just be refused.
+    let (profile, history) = if elevated {
+        (Some(client.profile()?), client.history(HISTORY_LIMIT)?)
+    } else {
+        (None, Vec::new())
+    };
+    let version = client.welcome().version.clone();
+    let catalog = match cache.get(&version) {
+        Some(catalog) => catalog,
+        None => {
+            let catalog = Arc::new(client.catalog()?);
+            cache.keep(&version, &catalog);
+            catalog
+        }
+    };
+    let states = client.states()?;
+    // The sensors come before the status: listing them is what makes
+    // the service look at the hardware, and the status reports what
+    // that look found.
+    let (sensors, system) = (client.sensors()?, client.system_info()?);
+    let status = Some(client.status()?);
+    Ok(Snapshot { elevated, status, catalog, states, profile, history, sensors, system })
+}
+
 /// The real service, reached over its pipe.
 #[derive(Debug)]
 pub struct ServiceBackend {
     instance: Instance,
+    /// Shared with the listeners, which empty it when the service goes away.
+    catalog: Arc<CatalogCache>,
 }
 
 impl ServiceBackend {
     /// A backend for the service running as `instance`.
     pub fn new(instance: Instance) -> Self {
-        Self { instance }
+        Self { instance, catalog: Arc::default() }
     }
 }
 
 impl Backend for ServiceBackend {
     fn load(&self) -> Result<Snapshot, Failure> {
-        let mut client = Client::connect(&self.instance)?;
-        let elevated = client.welcome().elevated;
-        // The profile and the history are for administrators only; asking
-        // without elevation would just be refused.
-        let (profile, history) = if elevated {
-            (Some(client.profile()?), client.history(HISTORY_LIMIT)?)
-        } else {
-            (None, Vec::new())
-        };
-        let (catalog, states) = (client.catalog()?, client.states()?);
-        // The sensors come before the status: listing them is what makes
-        // the service look at the hardware, and the status reports what
-        // that look found.
-        let (sensors, system) = (client.sensors()?, client.system_info()?);
-        let status = Some(client.status()?);
-        Ok(Snapshot { elevated, status, catalog, states, profile, history, sensors, system })
+        let mut client = Client::connect(&self.instance).inspect_err(|_| {
+            // A service that can't be reached is not known to be the one
+            // whose catalog was kept.
+            self.catalog.clear();
+        })?;
+        Ok(load_snapshot(&mut client, &self.catalog)?)
     }
 
     fn send(&self, request: &Request) -> Result<(), Failure> {
@@ -148,7 +218,12 @@ impl Backend for ServiceBackend {
 
     fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
         let stream = Client::connect(&self.instance)?.subscribe(true)?;
-        Ok(Box::new(ServiceListener { stream, instance: self.instance.clone(), section: None }))
+        Ok(Box::new(ServiceListener {
+            stream,
+            instance: self.instance.clone(),
+            section: None,
+            catalog: Arc::clone(&self.catalog),
+        }))
     }
 
     fn region_choices(&self) -> Result<RegionChoices, Failure> {
@@ -157,15 +232,18 @@ impl Backend for ServiceBackend {
 }
 
 /// The service's event stream plus its shared sensor section.
-struct ServiceListener {
-    stream: EventStream,
+struct ServiceListener<S = PipeStream> {
+    stream: EventStream<S>,
     instance: Instance,
     /// Mapped on the first sample: the service creates it when sampling
     /// starts.
     section: Option<MappedSection>,
+    /// Emptied when the stream ends: the service stopped or broke, and the
+    /// next one to answer may be another version.
+    catalog: Arc<CatalogCache>,
 }
 
-impl ServiceListener {
+impl<S> ServiceListener<S> {
     /// Copies the current sample out of the section. `None` when the
     /// section is not there (yet) or was caught mid-write every time; the
     /// next sample is a second away.
@@ -180,8 +258,18 @@ impl ServiceListener {
     }
 }
 
-impl Listener for ServiceListener {
+impl<S: Read + Send> Listener for ServiceListener<S> {
     fn next_change(&mut self) -> Result<Change, Failure> {
+        let change = self.next_event_change();
+        if change.is_err() {
+            self.catalog.clear();
+        }
+        change
+    }
+}
+
+impl<S: Read> ServiceListener<S> {
+    fn next_event_change(&mut self) -> Result<Change, Failure> {
         loop {
             match self.stream.next_event()? {
                 Event::Stopping => return Err(Failure::NotRunning),
@@ -202,7 +290,217 @@ impl Listener for ServiceListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_proto::message::{ErrorCode, ServiceError};
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use syspilot_proto::PROTOCOL_VERSION;
+    use syspilot_proto::frame::{read_frame, write_frame};
+    use syspilot_proto::message::{ErrorCode, Response, ServiceError, Welcome};
+
+    use crate::demo::{DemoBackend, Scenario};
+
+    /// A service in memory. It answers each request from the demo's data, as
+    /// the real one would from its own, and remembers what it was asked.
+    struct FakeService {
+        version: String,
+        snapshot: Snapshot,
+        refuse_states: AtomicBool,
+        /// Sent to whoever subscribes, right after the answer to it.
+        events_after_subscribe: Vec<Event>,
+        asked: Mutex<Vec<Request>>,
+    }
+
+    impl FakeService {
+        fn of_version(version: &str) -> Arc<Self> {
+            Self::sending(version, Vec::new())
+        }
+
+        fn sending(version: &str, events: Vec<Event>) -> Arc<Self> {
+            let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
+            Arc::new(Self {
+                version: version.to_owned(),
+                snapshot,
+                refuse_states: AtomicBool::new(false),
+                events_after_subscribe: events,
+                asked: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn connect(self: &Arc<Self>) -> Client<FakeTransport> {
+            let transport = FakeTransport { service: Arc::clone(self), replies: VecDeque::new() };
+            Client::handshake(transport).unwrap()
+        }
+
+        fn answer(&self, request: &Request) -> Response {
+            let snapshot = &self.snapshot;
+            match request {
+                Request::Hello { .. } => Response::Hello(Welcome {
+                    protocol: PROTOCOL_VERSION,
+                    version: self.version.clone(),
+                    elevated: snapshot.elevated,
+                }),
+                Request::Profile => Response::Profile(snapshot.profile.clone().unwrap_or_default()),
+                Request::History { .. } => Response::History(snapshot.history.clone()),
+                Request::Catalog => Response::Catalog((*snapshot.catalog).clone()),
+                Request::States if self.refuse_states.load(Ordering::Relaxed) => {
+                    let message = "(states): the fake service refuses them".to_owned();
+                    Response::Error(ServiceError { code: ErrorCode::Failed, message })
+                }
+                Request::States => Response::States(snapshot.states.clone()),
+                Request::Sensors => Response::Sensors(snapshot.sensors.clone()),
+                Request::SystemInfo => Response::SystemInfo(snapshot.system.clone()),
+                Request::Status => Response::Status(Box::new(snapshot.status.clone().unwrap())),
+                Request::Subscribe { .. } => Response::Subscribed,
+                other => {
+                    let message = format!("(request): the fake service has no answer to {other:?}");
+                    Response::Error(ServiceError { code: ErrorCode::Invalid, message })
+                }
+            }
+        }
+
+        fn record(&self, request: Request) {
+            self.asked.lock().unwrap().push(request);
+        }
+
+        fn requests_for(&self, wanted: fn(&Request) -> bool) -> usize {
+            self.asked.lock().unwrap().iter().filter(|request| wanted(request)).count()
+        }
+
+        fn catalog_requests(&self) -> usize {
+            self.requests_for(|request| matches!(request, Request::Catalog))
+        }
+    }
+
+    /// The wire to a [`FakeService`]: each frame written is a request, and its
+    /// answer waits to be read.
+    struct FakeTransport {
+        service: Arc<FakeService>,
+        replies: VecDeque<u8>,
+    }
+
+    impl Read for FakeTransport {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.replies.read(buffer)
+        }
+    }
+
+    impl Write for FakeTransport {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            // The client writes one whole frame at a time.
+            let request: Request = read_frame(&mut &bytes[..]).map_err(std::io::Error::other)?;
+            let answer = self.service.answer(&request);
+            write_frame(&mut self.replies, &answer).map_err(std::io::Error::other)?;
+            if matches!(request, Request::Subscribe { .. }) {
+                for event in &self.service.events_after_subscribe {
+                    write_frame(&mut self.replies, &Response::Event(*event))
+                        .map_err(std::io::Error::other)?;
+                }
+            }
+            self.service.record(request);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn load(service: &Arc<FakeService>, cache: &CatalogCache) -> Result<Snapshot, ClientError> {
+        load_snapshot(&mut service.connect(), cache)
+    }
+
+    #[test]
+    fn a_second_load_from_the_same_service_does_not_ask_for_the_catalog_again() {
+        let service = FakeService::of_version("1.0.0");
+        let cache = CatalogCache::default();
+        let first = load(&service, &cache).unwrap();
+        let second = load(&service, &cache).unwrap();
+        let asked = service.catalog_requests();
+        assert_eq!(asked, 1, "(catalog requests after two loads): expected 1 | received: {asked}");
+        assert!(
+            Arc::ptr_eq(&first.catalog, &second.catalog),
+            "(catalog of the second load): expected the first load's copy"
+        );
+        assert_eq!(first, second, "(the rest of the snapshot): expected it to be read each time");
+        assert!(!first.catalog.tweaks.is_empty(), "(catalog): expected the service's tweaks");
+    }
+
+    #[test]
+    fn a_service_of_another_version_is_asked_for_its_own_catalog() {
+        let (old, new) = (FakeService::of_version("1.0.0"), FakeService::of_version("1.1.0"));
+        let cache = CatalogCache::default();
+        load(&old, &cache).unwrap();
+        load(&new, &cache).unwrap();
+        let asked = (old.catalog_requests(), new.catalog_requests());
+        assert_eq!(asked, (1, 1), "(catalog requests, old and new): expected 1 and 1");
+        // What is kept is the newer one's: the old service is asked again.
+        load(&old, &cache).unwrap();
+        assert_eq!(old.catalog_requests(), 2, "(old service after the new one): expected 2");
+    }
+
+    #[test]
+    fn a_failed_load_drops_the_catalog_that_was_kept() {
+        let service = FakeService::of_version("1.0.0");
+        let cache = CatalogCache::default();
+        load(&service, &cache).unwrap();
+        assert!(cache.get("1.0.0").is_some(), "(cache after a load): expected the catalog kept");
+
+        service.refuse_states.store(true, Ordering::Relaxed);
+        let failure = load(&service, &cache).unwrap_err();
+        assert!(
+            matches!(&failure, ClientError::Service(error) if error.code == ErrorCode::Failed),
+            "(failed load): expected the service's refusal | received: {failure:?}"
+        );
+        assert!(cache.get("1.0.0").is_none(), "(cache after a failed load): expected it empty");
+
+        service.refuse_states.store(false, Ordering::Relaxed);
+        load(&service, &cache).unwrap();
+        assert_eq!(
+            service.catalog_requests(),
+            2,
+            "(catalog requests after the failure): expected 2"
+        );
+    }
+
+    #[test]
+    fn a_missing_service_drops_the_catalog_that_was_kept() {
+        let instance = Instance::named("SysPilot-Test.ui-absent-cache").unwrap();
+        let backend = ServiceBackend::new(instance);
+        backend.catalog.keep("1.0.0", &Arc::new(Catalog::default()));
+        assert_eq!(backend.load(), Err(Failure::NotRunning));
+        assert!(
+            backend.catalog.get("1.0.0").is_none(),
+            "(cache after the service was not found): expected it empty"
+        );
+    }
+
+    /// A listener on a fake service that sends `events`, with the catalog of
+    /// a service of version 1.0.0 kept in `cache`.
+    fn listener_after(
+        events: Vec<Event>,
+        cache: &Arc<CatalogCache>,
+    ) -> ServiceListener<FakeTransport> {
+        let service = FakeService::sending("1.0.0", events);
+        cache.keep("1.0.0", &Arc::new(Catalog::default()));
+        let stream = service.connect().subscribe(false).unwrap();
+        let instance = Instance::named("SysPilot-Test.ui-fake-listener").unwrap();
+        ServiceListener { stream, instance, section: None, catalog: Arc::clone(cache) }
+    }
+
+    #[test]
+    fn a_listener_that_ends_drops_the_catalog_and_one_that_reports_data_keeps_it() {
+        let cache = Arc::default();
+        let mut listener = listener_after(vec![Event::StatesChanged], &cache);
+        assert_eq!(listener.next_change(), Ok(Change::Data));
+        assert!(cache.get("1.0.0").is_some(), "(cache after a change): expected it kept");
+        // The stream has nothing more: the service closed it.
+        assert!(listener.next_change().is_err(), "(closed stream): expected a failure");
+        assert!(cache.get("1.0.0").is_none(), "(cache after the stream closed): expected empty");
+
+        let cache = Arc::default();
+        let mut stopping = listener_after(vec![Event::Stopping], &cache);
+        assert_eq!(stopping.next_change(), Err(Failure::NotRunning));
+        assert!(cache.get("1.0.0").is_none(), "(cache after Stopping): expected it empty");
+    }
 
     #[test]
     fn a_missing_pipe_is_reported_as_the_service_not_running() {

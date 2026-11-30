@@ -3,8 +3,8 @@
 use syspilot_proto::message::DriverState;
 use windows_reactor::*;
 
-use crate::app::{App, Message, Page};
-use crate::model::{self, AttentionPlace, CHART_POINTS, Overview, Tone, ViewLevel};
+use crate::app::{App, Page, Press};
+use crate::model::{self, AttentionPlace, CHART_POINTS, CategoryCount, Overview, Tone, ViewLevel};
 use crate::widgets::{
     self, CARD_PADDING, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_FIGURE, TEXT_SUBTITLE,
 };
@@ -74,31 +74,35 @@ fn figures(overview: &Overview) -> View {
 }
 
 fn readings(app: &App) -> View {
-    let trends = app.trends();
-    let tiles = model::vitals(&app.snapshot.sensors).into_iter().map(|vital| {
-        let value = trends.latest(vital.sensor.id);
-        let tone = model::reading_tone(&vital.sensor, value);
-        let text = TextBlock::new()
-            .text(model::reading_text(value, vital.sensor.kind))
-            .font_size(TEXT_SUBTITLE)
-            .font_weight(FontWeight::SEMI_BOLD);
-        let (first, points) = trends.numbered_chart_points(vital.sensor.id);
-        let chart = widgets::sparkline(
-            (first, &points),
-            CHART_POINTS,
-            (TILE.0 - GAP_MEDIUM - 2.0 * CARD_PADDING, 36.0),
-            model::chart_scale(vital.sensor.kind),
-            app.palette.chart(),
-        );
-        let tile = widgets::card()
-            .margin(Thickness::new(0.0, 0.0, GAP_MEDIUM, GAP_MEDIUM))
-            .automation_name(vital.label)
-            .content(StackPanel::new().spacing(GAP_TIGHT).children((
-                widgets::caption(vital.label),
-                widgets::toned(text, tone, app.palette),
-                chart,
-            )));
-        KeyedView::new(vital.sensor.key.clone(), tile)
+    let tiles: Vec<KeyedView> = app.with_trends(|trends| {
+        model::vitals(&app.snapshot.sensors)
+            .into_iter()
+            .map(|vital| {
+                let value = trends.latest(vital.sensor.id);
+                let tone = model::reading_tone(&vital.sensor, value);
+                let text = TextBlock::new()
+                    .text(model::reading_text(value, vital.sensor.kind))
+                    .font_size(TEXT_SUBTITLE)
+                    .font_weight(FontWeight::SEMI_BOLD);
+                let (first, points) = trends.numbered_chart_points(vital.sensor.id);
+                let chart = widgets::sparkline(
+                    (first, &points),
+                    CHART_POINTS,
+                    (TILE.0 - GAP_MEDIUM - 2.0 * CARD_PADDING, 36.0),
+                    model::chart_scale(vital.sensor.kind),
+                    app.palette.chart(),
+                );
+                let tile = widgets::card()
+                    .margin(Thickness::new(0.0, 0.0, GAP_MEDIUM, GAP_MEDIUM))
+                    .automation_name(vital.label)
+                    .content(StackPanel::new().spacing(GAP_TIGHT).children((
+                        widgets::caption(vital.label),
+                        widgets::toned(text, tone, app.palette),
+                        chart,
+                    )));
+                KeyedView::new(vital.sensor.key.clone(), tile)
+            })
+            .collect()
     });
     VariableSizedWrapGrid::new()
         .orientation(Orientation::Horizontal)
@@ -109,7 +113,7 @@ fn readings(app: &App) -> View {
 
 fn attention(app: &App, context: &ViewContext<App>) -> View {
     let level = app.level();
-    let rows = model::attention(&app.snapshot).into_iter().enumerate().map(|(index, item)| {
+    let rows = app.home.attention.iter().enumerate().map(|(index, item)| {
         let destination = match item.place {
             AttentionPlace::Category(category) => Page::for_category(category),
             AttentionPlace::Custom => Page::Custom,
@@ -117,7 +121,7 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
         };
         let action: View = if destination.exists_at(level) {
             Button::new()
-                .on_click(context.message(Message::Go(destination)))
+                .on_click(app.press(Press::Go(destination), context))
                 .content(format!("Open {}", destination.label()))
         } else {
             View::empty()
@@ -131,11 +135,11 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
                         widgets::title_line(
                             app.narrow(),
                             vec![
-                                KeyedView::new("title", widgets::strong(item.title)),
+                                KeyedView::new("title", widgets::strong(&item.title)),
                                 KeyedView::new("badge", widgets::badge(&item.badge, app.palette)),
                             ],
                         ),
-                        widgets::dim(item.note),
+                        widgets::dim(&item.note),
                     )),
                     widgets::column(1).content(action),
                 )),
@@ -151,17 +155,14 @@ fn driver(app: &App, context: &ViewContext<App>) -> View {
         return View::empty();
     }
     let (text, tone) = model::driver_text(&status.driver);
-    let link = status.driver_url.clone();
     let get = Button::new()
-        .on_click(context.callback(move |()| Message::OpenLink(link.clone())))
+        .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
         .content("Get PawnIO");
     widgets::banner(tone, app.palette, text, Some(get))
 }
 
 fn categories(app: &App, context: &ViewContext<App>) -> View {
-    let level = app.level();
-    let cards = model::categories(&app.snapshot, level).into_iter().map(|category| {
-        let (on, all) = model::category_count(&app.snapshot, category, level);
+    let cards = app.home.categories.iter().map(|&CategoryCount { category, on, all }| {
         let count = if all == 0 { "Checks only".to_owned() } else { format!("{on} of {all} on") };
         let page = Page::for_category(category);
         let card = Button::new()
@@ -172,7 +173,7 @@ fn categories(app: &App, context: &ViewContext<App>) -> View {
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .vertical_content_alignment(VerticalAlignment::Stretch)
             .automation_name(model::category_name(category))
-            .on_click(context.message(Message::Go(page)))
+            .on_click(app.press(Press::Go(page), context))
             .content(widgets::card().content(StackPanel::new().spacing(GAP_TIGHT).children((
                 widgets::strong(model::category_name(category)),
                 widgets::caption(model::category_blurb(category)),
@@ -189,9 +190,9 @@ fn categories(app: &App, context: &ViewContext<App>) -> View {
 
 /// The home page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let overview = model::overview(&app.snapshot);
-    let attention_count = model::attention(&app.snapshot).len();
-    let (title, detail, tone) = headline(&overview, attention_count);
+    let overview = &app.home.overview;
+    let attention_count = app.home.attention.len();
+    let (title, detail, tone) = headline(overview, attention_count);
     let hero = widgets::card().content(
         Grid::new()
             .columns([GridLength::Auto, GridLength::Star(1.0)])
@@ -210,7 +211,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
 
     let mut content = vec![
         KeyedView::new("hero", hero),
-        KeyedView::new("figures", figures(&overview)),
+        KeyedView::new("figures", figures(overview)),
         KeyedView::new("driver", driver(app, context)),
     ];
     if attention_count > 0 {
@@ -225,7 +226,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 widgets::column(1).content(
                     Button::new()
                         .style(ButtonStyle::Subtle)
-                        .on_click(context.message(Message::Go(Page::Sensors)))
+                        .on_click(app.press(Press::Go(Page::Sensors), context))
                         .content("All sensors"),
                 ),
             )),

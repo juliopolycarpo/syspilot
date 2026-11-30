@@ -657,8 +657,13 @@ mod tests {
         );
     }
 
+    /// How many times `part` is the start of a key in the drawn `view`.
+    fn parts_named(view: &View, part: &str) -> usize {
+        format!("{view:?}").matches(&format!("\"{part}")).count()
+    }
+
     #[test]
-    fn a_curve_chart_builds_for_a_curve_a_lone_point_and_no_curve() {
+    fn a_curve_chart_draws_its_grid_its_marker_its_segments_and_its_points() {
         let shape = |points: Vec<(f64, f64)>, marker| CurveShape {
             points,
             grid: [95.0, 50.0, 5.0],
@@ -667,14 +672,40 @@ mod tests {
         };
         let colour = Palette::new(ColorScheme::Dark, false).chart();
         let size = (280.0, 100.0);
-        for (points, marker, followed) in [
-            (vec![(5.0, 90.0), (100.0, 50.0), (270.0, 5.0)], Some(120.0), true),
-            (vec![(5.0, 90.0)], None, false),
-            (Vec::new(), Some(10.0), true),
+        // (shape, followed, what is drawn: grid lines, marker, segments, points)
+        for (points, marker, followed, drawn) in [
+            (vec![(5.0, 90.0), (100.0, 50.0), (270.0, 5.0)], Some(120.0), true, (3, 1, 2, 3)),
+            (vec![(5.0, 90.0)], None, false, (3, 0, 0, 1)),
+            (Vec::new(), Some(10.0), true, (3, 1, 0, 0)),
         ] {
-            // Building must not panic on any shape the model can produce.
-            let _ = curve_chart(&shape(points, marker), size, colour, followed);
+            let chart = curve_chart(&shape(points.clone(), marker), size, colour, followed);
+            let found = (
+                parts_named(&chart, "grid-"),
+                parts_named(&chart, "now"),
+                parts_named(&chart, "segment-"),
+                parts_named(&chart, "point-"),
+            );
+            assert_eq!(
+                found, drawn,
+                "(parts of the chart of {points:?}): expected grid, marker, segments, points"
+            );
         }
+    }
+
+    #[test]
+    fn a_curve_that_is_not_followed_is_drawn_at_half_strength() {
+        let points = vec![(5.0, 90.0), (270.0, 5.0)];
+        let shape =
+            CurveShape { points, grid: [95.0, 50.0, 5.0], marker: None, domain: (20.0, 100.0) };
+        let colour = Palette::new(ColorScheme::Dark, false).chart();
+        let followed = curve_chart(&shape, (280.0, 100.0), colour, true);
+        let preview = curve_chart(&shape, (280.0, 100.0), colour, false);
+        assert_ne!(followed, preview, "(followed and preview): expected two different drawings");
+        assert_eq!(
+            followed,
+            curve_chart(&shape, (280.0, 100.0), colour, true),
+            "(the same curve twice): expected equal drawings"
+        );
     }
 
     #[test]
@@ -777,22 +808,79 @@ mod tests {
     }
 
     #[test]
-    fn slider_with_number_box_builds_for_valid_and_degenerate_ranges() {
-        let _ = slider_with_number_box(
+    fn a_range_with_room_gets_a_slider_beside_its_number_box() {
+        let (on_slider, on_box) = (Callback::new(|_: f64| {}), Callback::new(|_: Option<f64>| {}));
+        let view = slider_with_number_box(
             NumericRange { min: -50.0, max: 50.0, value: 0.0 },
             true,
             Some(200.0),
             104.0,
             ("Power limit slider".into(), "Power limit".into()),
-            (Callback::new(|_| {}), Callback::new(|_| {})),
+            (on_slider.clone(), on_box.clone()),
         );
-        let _ = slider_with_number_box(
+        let slider = Slider::new()
+            .minimum(-50.0)
+            .maximum(50.0)
+            .value(0.0)
+            .step_frequency(1.0)
+            .is_enabled(true)
+            .automation_name("Power limit slider")
+            .vertical_alignment(VerticalAlignment::Center)
+            .on_value_changed(on_slider);
+        let number_box = NumberBox::new()
+            .minimum(-50.0)
+            .maximum(50.0)
+            .value(0.0)
+            .is_enabled(true)
+            .automation_name("Power limit")
+            .width(104.0)
+            .vertical_alignment(VerticalAlignment::Center)
+            .on_value_changed(on_box);
+        let expected = Grid::new()
+            .columns([GridLength::Pixel(200.0), GridLength::Pixel(104.0)])
+            .column_spacing(GAP_SMALL)
+            .children((slider, number_box.grid_column(1)));
+        assert_eq!(view, expected, "(range -50..50): expected a slider and a number box");
+    }
+
+    #[test]
+    fn a_slider_without_a_width_takes_the_space_the_number_box_leaves() {
+        let view = slider_with_number_box(
+            NumericRange { min: 0.0, max: 10.0, value: 5.0 },
+            true,
+            None,
+            96.0,
+            ("Slider".into(), "Box".into()),
+            (Callback::new(|_: f64| {}), Callback::new(|_: Option<f64>| {})),
+        );
+        let drawn = format!("{view:?}");
+        assert!(
+            drawn.contains("Star(1.0)") && drawn.contains("Pixel(96.0)"),
+            "(columns of a slider with no width): expected Star(1.0) then Pixel(96.0) | received: {drawn}"
+        );
+    }
+
+    #[test]
+    fn a_range_with_no_room_gets_only_the_number_box() {
+        let on_box = Callback::new(|_: Option<f64>| {});
+        let view = slider_with_number_box(
             NumericRange { min: 100.0, max: 100.0, value: 100.0 },
             false,
             None,
             96.0,
             ("Fixed slider".into(), "Fixed".into()),
-            (Callback::new(|_| {}), Callback::new(|_| {})),
+            (Callback::new(|_: f64| {}), on_box.clone()),
         );
+        let expected: View = NumberBox::new()
+            .minimum(100.0)
+            .maximum(100.0)
+            .value(100.0)
+            .is_enabled(false)
+            .automation_name("Fixed")
+            .width(96.0)
+            .vertical_alignment(VerticalAlignment::Center)
+            .on_value_changed(on_box)
+            .into();
+        assert_eq!(view, expected, "(range 100..100): expected the number box alone");
     }
 }

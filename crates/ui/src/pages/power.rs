@@ -25,7 +25,7 @@ fn input(input: PowerInput) -> Message {
 fn keep(app: &App, config: Option<&PowerConfig>, context: &ViewContext<App>) -> View {
     let detail = widgets::dim(power_model::keep_detail(config));
     let Some(config) = config else { return widgets::card().content(detail) };
-    let checked = app.power_switch(power_model::KEEP_SWITCH, config.enforce);
+    let checked = app.standing(power_model::KEEP_SWITCH, config.enforce);
     widgets::card().content(
         StackPanel::new().spacing(GAP_TIGHT).children((
             CheckBox::new()
@@ -417,8 +417,7 @@ fn switch_setting(
     }
     // A disabled switch at off still reads as off, so a position that isn't
     // a value is shown as a word.
-    let control =
-        if shown.known { control } else { widgets::dim(power_model::UNKNOWN_STATE).into() };
+    let control = if shown.known { control } else { widgets::dim(model::UNKNOWN).into() };
     widgets::card().content(widgets::beside(
         StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
         control,
@@ -462,7 +461,7 @@ fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<A
 
 /// The power category's tweaks, as on a tweak page.
 fn power_tweaks(app: &App, context: &ViewContext<App>) -> Option<View> {
-    if model::tweak_rows(&app.snapshot, Category::Power, app.level(), "").is_empty() {
+    if model::tweak_count(&app.snapshot, Category::Power, app.level()) == 0 {
         return None;
     }
     Some(
@@ -620,7 +619,7 @@ mod tests {
                 "Hibernation",
                 unread.detail,
                 Some(caution.into()),
-                widgets::dim(power_model::UNKNOWN_STATE).into()
+                widgets::dim(model::UNKNOWN).into()
             ),
             "(hibernation unread): expected the caution under the detail and \"Unknown\" for the switch"
         );

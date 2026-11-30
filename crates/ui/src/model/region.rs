@@ -23,8 +23,6 @@ pub const AUTO_TIME_ZONE_SWITCH: &str = "region.auto-time-zone";
 pub const AUTO_TIME_SWITCH: &str = "region.auto-time";
 /// The first item of the default keyboard list: no override.
 pub const FIRST_KEYBOARD: &str = "The first keyboard of the first language";
-/// What a value the service couldn't read shows.
-pub const UNKNOWN: &str = "Unknown";
 
 /// The line under "Keep these settings", or for someone who can't read the
 /// profile, who can choose.

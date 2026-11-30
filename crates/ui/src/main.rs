@@ -15,6 +15,8 @@ mod locale;
 mod model;
 mod pages;
 mod preferences;
+#[cfg(test)]
+mod scratch;
 mod widgets;
 
 use std::path::PathBuf;

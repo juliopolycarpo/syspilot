@@ -4,7 +4,7 @@ use syspilot_proto::catalog::Category;
 use windows_reactor::*;
 
 use crate::app::{App, Message};
-use crate::model::{self, Tone, TweakRow, ViewLevel};
+use crate::model::{self, Tone, TweakDetails, TweakRow, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
 /// A switch with fixed English labels (the control's own follow the
@@ -67,13 +67,13 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
 
 /// What the Advanced level adds: mechanism, risk, the exact settings with
 /// their current values, and the source.
-fn details(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
-    let mut lines: Vec<KeyedView> = row
+fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewContext<App>) -> View {
+    let mut lines: Vec<KeyedView> = details
         .facts
         .iter()
         .map(|(label, value)| KeyedView::new(*label, widgets::fact(*label, value)))
         .collect();
-    for (index, (setting, current)) in row.settings.iter().enumerate() {
+    for (index, (setting, current)) in details.settings.iter().enumerate() {
         let label = if index == 0 { "Sets" } else { "" };
         let value =
             if current.is_empty() { setting.clone() } else { format!("{setting}\nNow: {current}") };
@@ -81,12 +81,12 @@ fn details(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
     }
     lines.push(KeyedView::new("id", widgets::fact("ID", &row.id)));
 
-    let source = row.source.clone();
+    let source = details.source.clone();
     let mut actions: Vec<KeyedView> = vec![KeyedView::new(
         "source",
         widgets::link(
             "Microsoft's documentation",
-            row.source.clone(),
+            details.source.clone(),
             context.callback(move |()| Message::OpenLink(source.clone())),
         ),
     )];
@@ -116,8 +116,18 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
         // Named, so that a screen reader says which tweak the details are
         // of; the switch inside carries the tweak's own title.
         let id = row.id.clone();
+        // Details are built for an open row only: most of the page's rows
+        // are closed, and a click on one sends `ShowDetails`, which draws
+        // the page again with that row open and its details in place.
+        let open = app.details_open.contains(&row.id);
+        let content = if open {
+            model::tweak_details(&app.snapshot, &row.id)
+                .map_or_else(View::empty, |found| details(app, row, &found, context))
+        } else {
+            View::empty()
+        };
         Expander::new()
-            .is_expanded(app.details_open.contains(&row.id))
+            .is_expanded(open)
             .on_is_expanded_changed(
                 context.callback(move |open| Message::ShowDetails(id.clone(), open)),
             )
@@ -128,7 +138,7 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
                     ExpanderSlot::Header,
                     Border::new().padding(Thickness::xy(0.0, GAP_MEDIUM)).content(summary),
                 ),
-                SlotView::new(ExpanderSlot::Content, details(app, row, context)),
+                SlotView::new(ExpanderSlot::Content, content),
             ])
     } else {
         widgets::card().content(summary)
@@ -143,7 +153,7 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     let level = app.level();
     let rows = model::tweak_rows(&app.snapshot, category, level, &app.filter);
     let mut content: Vec<KeyedView> = Vec::new();
-    let unfiltered = model::tweak_rows(&app.snapshot, category, level, "").len();
+    let unfiltered = model::tweak_count(&app.snapshot, category, level);
     // A filter is only worth its space on a long list.
     if unfiltered > 8 {
         let mut filter_bar = vec![KeyedView::new(

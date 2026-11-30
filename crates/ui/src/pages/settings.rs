@@ -46,7 +46,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
             .content(widgets::dim("Sensor logging can be set up by administrators."));
     };
     let folder = app.snapshot.status.as_ref().map_or("", |status| status.log_dir.as_str());
-    let on = app.pending.get(LOGGING_SWITCH).copied().unwrap_or(profile.logging.enabled);
+    let on = app.standing(LOGGING_SWITCH, profile.logging.enabled);
     StackPanel::new().spacing(GAP_SMALL).children((
         setting(
             "Record sensor readings",
