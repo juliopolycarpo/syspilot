@@ -181,6 +181,36 @@ impl CustomForm {
         } = text;
     }
 
+    /// The form a sent one leaves behind: nothing typed, the kind of action
+    /// kept so that the next one starts where this one did.
+    pub fn after_sending(&self) -> Self {
+        Self { kind: self.kind, ..Self::default() }
+    }
+
+    /// Whether no text has been entered, whatever the choices say.
+    fn has_no_text(&self) -> bool {
+        [
+            &self.title,
+            &self.key,
+            &self.name,
+            &self.data,
+            &self.service,
+            &self.program,
+            &self.arguments,
+        ]
+        .iter()
+        .all(|text| text.is_empty())
+    }
+
+    /// Gives back what the user entered for a request the service refused,
+    /// so that they can correct it rather than type it again. A form filled
+    /// in since is kept: it is what the user is working on now.
+    pub fn refused(&mut self, sent: Self) {
+        if self.has_no_text() {
+            *self = sent;
+        }
+    }
+
     /// Stores a choice.
     pub fn set_choice(&mut self, choice: Choice, index: usize) {
         *match choice {
@@ -290,6 +320,36 @@ mod tests {
             data: "2".into(),
             ..CustomForm::default()
         }
+    }
+
+    #[test]
+    fn a_refused_form_comes_back_with_what_was_entered() {
+        let sent = registry_form();
+        let mut form = sent.after_sending();
+        assert_eq!(form, CustomForm::default(), "(after sending): expected an empty form");
+        form.refused(sent.clone());
+        assert_eq!(form, sent, "(refused, nothing typed since): expected the entered form back");
+    }
+
+    #[test]
+    fn a_refused_form_does_not_replace_one_typed_since() {
+        let mut form = CustomForm { title: "Another".into(), ..CustomForm::default() };
+        form.refused(registry_form());
+        assert_eq!(
+            form.title, "Another",
+            "(refused, typing since): expected the newer entry kept | received: {form:?}"
+        );
+        assert!(
+            form.key.is_empty(),
+            "(refused, typing since): expected no mix | received: {form:?}"
+        );
+    }
+
+    #[test]
+    fn a_sent_form_keeps_the_kind_of_action_only() {
+        let sent =
+            CustomForm { kind: 2, title: "Run it".into(), account: 1, ..CustomForm::default() };
+        assert_eq!(sent.after_sending(), CustomForm { kind: 2, ..CustomForm::default() });
     }
 
     #[test]

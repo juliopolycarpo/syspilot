@@ -11,7 +11,7 @@ use syspilot_proto::Instance;
 use syspilot_proto::catalog::Category;
 use syspilot_proto::message::Request;
 use syspilot_proto::power::PowerChange;
-use syspilot_proto::profile::{LoggingConfig, UpdateMode};
+use syspilot_proto::profile::{CustomAction, LoggingConfig, UpdateMode};
 use syspilot_proto::region::RegionChoices;
 use syspilot_proto::tuning::{TuningDevice, TuningSetting};
 use windows_reactor::*;
@@ -322,6 +322,9 @@ pub enum Message {
     TuningSent(String, BTreeMap<String, i32>, Result<(), Failure>),
     /// A plan's add or rename finished, with what the user typed for it.
     PlanSent(model::power::PlanDraft, Result<(), Failure>),
+    /// A new custom action was sent and answered, with the form it was built
+    /// from.
+    CustomSent(CustomForm, Result<(), Failure>),
     /// The open dialog was answered.
     Answered(ContentDialogResult),
     /// The message banner was closed.
@@ -518,6 +521,8 @@ enum Work {
     DeviceRequest(String, BTreeMap<String, i32>),
     /// A plan's add or rename, with what the user typed for it.
     PlanRequest(model::power::PlanDraft),
+    /// A new custom action, with the form it was built from.
+    CustomRequest(CustomForm),
     /// The request to update now.
     Update,
     /// Reading the lists of the Time and language page.
@@ -553,6 +558,7 @@ fn rejection(work: Work) -> Message {
             Message::TuningSent(entry, draft, Err(busy(TOO_BUSY_TO_SEND)))
         }
         Work::PlanRequest(draft) => Message::PlanSent(draft, Err(busy(TOO_BUSY_TO_SEND))),
+        Work::CustomRequest(form) => Message::CustomSent(form, Err(busy(TOO_BUSY_TO_SEND))),
         Work::Update => Message::UpdateStarted(None, Err(busy(TOO_BUSY_TO_SEND))),
         Work::RegionChoices => Message::RegionChoicesLoaded(Err(busy(TOO_BUSY))),
         Work::LoggingTimer => Message::LoggingIntervalTimerRefused,
@@ -1085,12 +1091,29 @@ impl App {
         let states = &self.snapshot.states;
         match self.form.build(|id| states.iter().any(|status| status.id == id)) {
             Ok(custom) => {
-                self.form = CustomForm { kind: self.form.kind, ..CustomForm::default() };
+                let fresh = self.form.after_sending();
+                let entered = std::mem::replace(&mut self.form, fresh);
                 self.notice = None;
-                self.send(None, Request::PutCustom(custom), context);
+                self.send_custom(entered, custom, context);
             }
             Err(problem) => self.fail(problem),
         }
+    }
+
+    /// Sends a new custom action with the form it was built from, which a
+    /// refusal gives back (see [`CustomForm::refused`]).
+    fn send_custom(
+        &mut self,
+        entered: CustomForm,
+        custom: CustomAction,
+        context: &ComponentContext<Self>,
+    ) {
+        let backend = Arc::clone(&self.backend);
+        let refused = rejection(Work::CustomRequest(entered.clone()));
+        _ = context.spawn_background_with_rejection(
+            move |_| Message::CustomSent(entered, backend.send(&Request::PutCustom(custom))),
+            refused,
+        );
     }
 
     fn loaded(&mut self, result: Result<Box<Snapshot>, Failure>, context: &ComponentContext<Self>) {
@@ -1224,6 +1247,12 @@ impl Component for App {
             Message::Reapply(id) => self.send(None, Request::Reapply { id }, context),
             Message::Sent(entry, result) => self.request_done(entry, result, context),
             Message::PlanSent(draft, result) => self.plan_sent(draft, result, context),
+            Message::CustomSent(entered, result) => {
+                if result.is_err() {
+                    self.form.refused(entered);
+                }
+                self.request_done(None, result, context);
+            }
             Message::TuningSent(entry, sent, result) => {
                 // What the service now has is no longer a draft. What was
                 // entered after the request went out still is.
@@ -1880,6 +1909,14 @@ mod tests {
             describe(&received)
         );
 
+        let entered = CustomForm { title: "Keep Num Lock on".to_owned(), ..CustomForm::default() };
+        let received = rejection(Work::CustomRequest(entered.clone()));
+        assert!(
+            matches!(&received, Message::CustomSent(sent, Err(Failure::Other(_))) if *sent == entered),
+            "(rejected custom action): expected the entered form back with a refusal | received: {}",
+            describe(&received)
+        );
+
         let received = rejection(Work::Update);
         assert!(
             matches!(&received, Message::UpdateStarted(None, Err(Failure::Other(_)))),
@@ -1915,6 +1952,7 @@ mod tests {
             Message::Sent(..) => "Sent",
             Message::TuningSent(..) => "TuningSent",
             Message::PlanSent(..) => "PlanSent",
+            Message::CustomSent(..) => "CustomSent",
             Message::UpdateStarted(..) => "UpdateStarted",
             Message::RegionChoicesLoaded(_) => "RegionChoicesLoaded",
             Message::LoggingIntervalTimer => "LoggingIntervalTimer",
