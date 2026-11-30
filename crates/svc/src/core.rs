@@ -157,23 +157,20 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// changed, as [`Core::power_trigger`] does.
     pub fn region_trigger(&mut self, trigger: &RegionTrigger, now: Instant) -> Effects {
         let region = self.region.trigger(trigger, &self.profile.region, now);
-        let states = self.note_region_events();
-        Effects { region, states, ..Effects::default() }
+        self.region_effects(region)
     }
 
     /// Takes in how a time and language job ended.
     pub fn region_finished(&mut self, outcome: RegionOutcome, now: Instant, unix: u64) -> Effects {
         let region = self.region.finished(outcome, now, unix);
-        let states = self.note_region_events();
-        Effects { region, states, ..Effects::default() }
+        self.region_effects(region)
     }
 
     /// Does what the time and language settings have due: a sync tried
     /// again.
     pub fn region_run_due(&mut self, now: Instant) -> Effects {
         let region = self.region.run_due(now);
-        let states = self.note_region_events();
-        Effects { region, states, ..Effects::default() }
+        self.region_effects(region)
     }
 
     /// How long until the time and language settings have something due.
@@ -193,6 +190,14 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         self.region.watches(&self.profile.region)
     }
 
+    /// What a time and language step changed: `region` as the keeper
+    /// reported it, and `states` when it queued history lines, which this
+    /// writes.
+    fn region_effects(&mut self, region: bool) -> Effects {
+        let states = self.note_region_events();
+        Effects { region, states, ..Effects::default() }
+    }
+
     /// Writes the lines the time and language keeper queued to the history.
     /// Returns whether there were any.
     fn note_region_events(&mut self) -> bool {
@@ -200,6 +205,18 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let any = !events.is_empty();
         for event in events {
             self.enforcer.note(REGION_HISTORY_ID, event.kind, event.detail);
+        }
+        any
+    }
+
+    /// Writes the lines the power keeper queued to the history. Returns
+    /// whether there were any. The keeper doesn't reach the enforcer, which
+    /// owns the history.
+    fn note_power_events(&mut self) -> bool {
+        let events = self.power.take_events();
+        let any = !events.is_empty();
+        for event in events {
+            self.enforcer.note(POWER_HISTORY_ID, event.kind, event.detail);
         }
         any
     }
@@ -217,12 +234,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// line.
     pub fn power_trigger(&mut self, trigger: PowerTrigger, now: Instant) -> Effects {
         let power = self.power.trigger(trigger, &self.profile.power, now);
-        // The keeper doesn't reach the enforcer, which owns the history.
-        let events = self.power.take_events();
-        let states = !events.is_empty();
-        for event in events {
-            self.enforcer.note(POWER_HISTORY_ID, event.kind, event.detail);
-        }
+        let states = self.note_power_events();
         Effects { power, states, ..Effects::default() }
     }
 
