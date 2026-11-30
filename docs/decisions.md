@@ -666,6 +666,76 @@ program that keeps opening silent connections holds each for 5 seconds.
 Slots kept back for elevated administrators would close the first; that
 choice is not made here.
 
+## 31. The app checks the companion's folders through handles it holds
+
+**Decision.** `launch.rs` builds the data directory as
+`X:\ProgramData\<instance>`, with `X` from `GetSystemWindowsDirectoryW`
+(`syspilot_proto::win::program_data_directory`), which refuses anything but a
+plain drive letter. It opens the data directory and the `companion` folder with
+`FILE_FLAG_OPEN_REPARSE_POINT`, refuses a link, a file, an owner other than
+SYSTEM or Administrators, or a volume other than the Windows directory's
+(`GetVolumeInformationByHandleW` serial) for each, and keeps both handles open
+until the companion has started. The handles ask for `FILE_LIST_DIRECTORY` and share
+reading and writing but not deleting. The app makes the `companion` folder
+with Administrators as its owner (`O:BA`).
+
+**Why.** An elevated process takes its environment from the user's profile,
+so a user can set `ProgramData` to a folder of their own and put a junction
+named like the data directory there, pointing at `C:\ProgramData`. An owner
+check that follows the junction sees SYSTEM and accepts, and the app would
+copy the companion into a folder the user can swap before the elevated start.
+Opening the link itself closes that. `SHGetKnownFolderPath` was no better: it
+expands `%SystemDrive%\ProgramData` with the process's `SystemDrive`, and
+`SystemDrive=\\localhost\c$` made it return `\\localhost\c$\ProgramData`,
+`\\?\GLOBALROOT\Device\...` gave that prefix and `Z:` an error. A share or a
+volume the user controls can hold a folder owned by Administrators with an open
+ACL, and the owner and link checks pass there. So the drive comes from the
+kernel, and the handles must be on the Windows directory's volume.
+`FILE_LIST_DIRECTORY` is there because
+Windows applies a handle's share mode only when the open asked for data
+access: with just `READ_CONTROL` nothing stops a rename of the directory.
+The owner is named because an elevated administrator on Windows 11 makes
+folders owned by their own account, which the unelevated session of the same
+account can then re-ACL; the owner rule would otherwise refuse the folder the
+app had just made.
+
+An earlier version made that folder with `create_dir`, so every install that
+has run an update holds one owned by the administrator's account, which the
+new owner rule refuses. Refusing it would end the companion's progress window
+for all of them until someone deleted the folder by hand. So a real directory
+named `companion` with another owner is removed with `remove_dir_all` and made
+again with `O:BA`, under the data directory handle already held and verified.
+`remove_dir_all` deletes a link inside as the link, not what it points at. A
+link named `companion` is still refused, never removed. When removal fails,
+for example because a companion still runs from the folder, the launch is
+refused with the reason, as before.
+
+An owner says who made a folder, not who can write in it, and a folder made
+with `O:BA` inherits its parent's list. With a data directory that has the
+right owner and an open list (the service never ran, or an administrator made
+it by hand), a standard user could put a library in `companion` between the
+copy and the start, and the handles share writing. So, before every copy, the
+app sets the `companion` folder's list through its handle (`WRITE_DAC`,
+`SetSecurityInfo`): protected, `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, the
+service's entries. It refuses if it can't. The list goes on the folder alone
+(as a kernel object): set as a file object, Windows would also rewrite the
+inherited entries of everything already inside, and a hard link planted
+there is the file it names. Then it empties the folder without
+following links, since something may have been planted before the list was
+set, so the copy is all that is in it when the companion starts.
+
+**Cost.** The data directory's own access list is still not read: a data
+directory with the right owner and a wrong ACL is trusted, as far as what the
+protected `companion` folder inside it guards. The
+app deletes a folder on the strength of its owner and its place under the
+checked data directory, so a data directory that someone else can write would
+let them have the app delete a `companion` folder: only the folder and what is
+in it, never through a link. Copy and start still name the file by path, held
+in place by the two handles. A machine whose `ProgramData` is not on the
+Windows drive, which Windows does not support, gets no progress window: the
+service uses the `ProgramData` variable of its own (machine) environment, and
+the app then finds no data directory where it looks.
+
 ## 32. The tuning keeps what it told in a small file, written by hand
 
 **Decision.** The failure last told for each card and the cards whose giving

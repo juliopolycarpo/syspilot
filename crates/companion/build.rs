@@ -9,6 +9,11 @@ fn main() {
 
     let manifest = std::path::absolute("assets/companion.manifest")
         .expect("(manifest): expected assets/companion.manifest to have an absolute path");
+    // The companion runs from a folder of its own, which Windows searches
+    // before System32 for a library that is not on its fixed list of system
+    // libraries (`dwmapi.dll`, `d2d1.dll` and `dwrite.dll` are not). 0x800 is
+    // LOAD_LIBRARY_SEARCH_SYSTEM32: its static imports load from there only.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
 

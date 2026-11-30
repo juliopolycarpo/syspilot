@@ -2,7 +2,7 @@
 //! installer, a web page, a folder.
 
 use std::io;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::IntoRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,12 +11,22 @@ use std::ptr::{null, null_mut};
 use syspilot_proto::Instance;
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
-use syspilot_proto::win::{OwnedHandle, is_owned_by_system_or_administrators, wide};
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+use syspilot_proto::win::{
+    OwnedHandle, SecurityDescriptor, is_owned_by_system_or_administrators, program_data_directory,
+    wide, windows_directory,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL};
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
+use windows_sys::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+    PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationByHandleW,
+    READ_CONTROL, WRITE_DAC,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -215,39 +225,315 @@ impl Handover {
 
 /// The data directory of `instance`, which the service creates and locks
 /// down so that only SYSTEM and administrators can write it.
-fn data_directory(instance: &Instance) -> PathBuf {
-    let program_data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-    Path::new(&program_data).join(instance.name())
+///
+/// It is `X:\ProgramData\<instance>` on the drive the kernel says Windows
+/// runs from, never a path taken from the environment or from the known
+/// folder API. An elevated process takes its variables from the signed-in
+/// user's profile, where the user can set `ProgramData`, and also
+/// `SystemDrive`, which `SHGetKnownFolderPath` expands the folder with: the
+/// answer can then be a UNC share or a volume the user controls. Whether the
+/// directory is on the Windows volume is checked on its handle (see
+/// [`open_companion_folder`]).
+fn data_directory(instance: &Instance) -> io::Result<PathBuf> {
+    Ok(program_data_directory()?.join(instance.name()))
 }
 
-/// Refuses a data directory that the service did not lock down: one whose
-/// owner is neither SYSTEM nor Administrators.
+/// The serial number of the volume the open directory `handle` is on.
+fn volume_serial(handle: &OwnedHandle) -> io::Result<u32> {
+    let mut serial = 0u32;
+    // SAFETY: `handle` is an open directory handle; `serial` is a valid
+    // out-pointer; the name and file-system buffers are null with length 0, so
+    // those outputs are not asked for.
+    let read = unsafe {
+        GetVolumeInformationByHandleW(
+            handle.raw(),
+            null_mut(),
+            0,
+            &mut serial,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            0,
+        )
+    };
+    if read == 0 { Err(io::Error::last_os_error()) } else { Ok(serial) }
+}
+
+/// The serial number of the volume that holds the Windows directory, which
+/// the kernel names.
+fn windows_volume_serial() -> io::Result<u32> {
+    let windows = windows_directory()?;
+    volume_serial(&open_real_directory(&windows, "Windows directory", 0)?)
+}
+
+/// Opens the directory at `directory` itself, and refuses it unless it is a
+/// real directory that SYSTEM or Administrators own. `what` names it in the
+/// message. The returned handle keeps it in place.
 ///
-/// Existing is not enough. `%ProgramData%` comes from this process's
-/// environment, which the user can set without elevation, and any user can
-/// make folders in the real one; an elevated companion run from a folder
-/// the user owns would run whatever the user swapped in, or a DLL they put
-/// beside it. The service gives its directory the Administrators owner, and
-/// only an elevated process can.
-fn require_privileged_owner(directory: &Path) -> io::Result<()> {
-    // A directory opens only with backup semantics; reading its owner needs
-    // no more than READ_CONTROL.
-    let directory_file = std::fs::OpenOptions::new()
-        .access_mode(READ_CONTROL)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(directory)?;
-    let handle = OwnedHandle::new(directory_file.into_raw_handle() as HANDLE)?;
+/// Existing is not enough. Any user can make folders in `%ProgramData%`, and
+/// can put a junction there whose target is a folder that SYSTEM owns; an
+/// elevated companion run from a folder the user can write would run whatever
+/// the user swapped in, or a DLL they put beside it. So the path is opened
+/// as what it is, not as what it points at (`FILE_FLAG_OPEN_REPARSE_POINT`),
+/// a link or a file is refused, and the owner is read from that same handle.
+/// The service gives its directory the Administrators owner, and only an
+/// elevated process can.
+///
+/// The handle shares reading and writing but not deleting or renaming, so
+/// while it is held nobody can swap the directory, or one of its parents,
+/// for something else.
+fn open_privileged_directory(
+    directory: &Path,
+    what: &str,
+    extra_access: u32,
+) -> io::Result<OwnedHandle> {
+    let handle = open_real_directory(directory, what, extra_access)?;
     if is_owned_by_system_or_administrators(&handle)? {
+        Ok(handle)
+    } else {
+        Err(foreign_owner(directory, what))
+    }
+}
+
+/// The refusal of a directory that SYSTEM and Administrators don't own.
+fn foreign_owner(directory: &Path, what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "({what} {}): expected owner SYSTEM or Administrators | received: another owner",
+            directory.display()
+        ),
+    )
+}
+
+/// The first half of [`open_privileged_directory`]: opens `directory`
+/// itself, held as described there, and refuses a link or a file. Whose it is
+/// is left to the caller. `extra_access` is asked for on top of what looking
+/// needs, such as `WRITE_DAC` to set the access list through the handle.
+fn open_real_directory(directory: &Path, what: &str, extra_access: u32) -> io::Result<OwnedHandle> {
+    // A directory opens only with backup semantics; reading its owner needs
+    // READ_CONTROL, and its attributes FILE_READ_ATTRIBUTES. FILE_LIST_DIRECTORY
+    // is there for the share mode: Windows holds an open to its sharing rules
+    // only when it asks for data access, and without them nothing would stop
+    // another process from renaming the directory away.
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | extra_access)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(directory)?;
+    let attributes = opened.metadata()?.file_attributes();
+    let found = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        Some("a link")
+    } else if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        Some("a file")
+    } else {
+        None
+    };
+    if let Some(found) = found {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("({what} {}): expected a directory | received: {found}", directory.display()),
+        ));
+    }
+    OwnedHandle::new(opened.into_raw_handle() as HANDLE)
+}
+
+/// The companion's folder, checked and held open together with the data
+/// directory around it, so that neither can be replaced while they are held.
+#[derive(Debug)]
+struct CompanionFolder {
+    path: PathBuf,
+    _data_directory: OwnedHandle,
+    _folder: OwnedHandle,
+}
+
+/// Refuses the open directory `handle` unless it is on the volume with serial
+/// number `volume`. `what` and `path` name it in the message.
+fn require_volume(handle: &OwnedHandle, volume: u32, what: &str, path: &Path) -> io::Result<()> {
+    let found = volume_serial(handle)?;
+    if found == volume {
         Ok(())
     } else {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "(data directory {}): expected owner SYSTEM or Administrators | received: another owner",
-                directory.display()
+                "({what} {}): expected the volume of the Windows directory, serial {volume:08x} | received: serial {found:08x}",
+                path.display()
             ),
         ))
     }
+}
+
+/// Opens the companion's folder in `data_directory`, making it when it is not
+/// there. Both must be real directories owned by SYSTEM or Administrators,
+/// the folder whether it was there or just made, and on the volume with
+/// serial number `volume`, the Windows directory's: a path that leads
+/// anywhere else, such as a share or a USB drive, is refused however it is
+/// written.
+fn open_companion_folder(data_directory: &Path, volume: u32) -> io::Result<CompanionFolder> {
+    let data = open_privileged_directory(data_directory, "data directory", 0)?;
+    require_volume(&data, volume, "data directory", data_directory)?;
+    let path = data_directory.join(COMPANION_FOLDER);
+    // Not `create_dir_all`: the data directory exists and is locked down
+    // while the service runs. Were it missing, a folder made in its place
+    // would take the open permissions of %ProgramData%, and an elevated
+    // program must not run what any user could have put there.
+    match create_administrators_directory(&path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    // Whatever is at the path now, made by this call or by someone else
+    // before it, is looked at through the handle that then holds it. A link
+    // or a file is refused here and is never removed.
+    let mut folder = open_real_directory(&path, "companion folder", WRITE_DAC)?;
+    if !is_owned_by_system_or_administrators(&folder)? {
+        // Older versions made this folder with plain `create_dir`, so its owner
+        // is the administrator's own account, and that account's unelevated
+        // session can rewrite its access list. It sits in the data directory
+        // checked above and held open, which only SYSTEM and administrators can
+        // write: nobody else can have put it there or can swap it while this
+        // runs. Replace it by one that Administrators own.
+        drop(folder);
+        replace_companion_folder(&path)?;
+        folder = open_privileged_directory(&path, "companion folder", WRITE_DAC)?;
+    }
+    require_volume(&folder, volume, "companion folder", &path)?;
+    // The owner says who made the folder, not who can write in it: it
+    // inherits the access list of its parent, which is the service's only when
+    // the service made that. So the list is set, every time, before anything
+    // is copied: SYSTEM and Administrators, nobody else. What was put in the
+    // folder before that, by anyone who could write it, is removed.
+    secure_companion_folder(&folder, &path)?;
+    empty_directory(&path)?;
+    Ok(CompanionFolder { path, _data_directory: data, _folder: folder })
+}
+
+/// The access list of the companion's folder: SYSTEM and Administrators with
+/// full control, passed on to what is made inside, nobody else, and not
+/// taking anything from the parent. The shape of the service's
+/// (`crates/svc/src/storage.rs`).
+const COMPANION_FOLDER_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+/// Gives the open directory `folder` (opened with `WRITE_DAC`) the
+/// [`COMPANION_FOLDER_SDDL`] list, through the handle. Fails, with the reason,
+/// when it can't be set.
+fn secure_companion_folder(folder: &OwnedHandle, path: &Path) -> io::Result<()> {
+    let refused = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "(companion folder {}): expected an access list for SYSTEM and Administrators only | received: {error}",
+                path.display()
+            ),
+        )
+    };
+    let descriptor = SecurityDescriptor::from_sddl(COMPANION_FOLDER_SDDL).map_err(refused)?;
+    let mut dacl: *mut ACL = null_mut();
+    let (mut present, mut defaulted) = (0, 0);
+    // SAFETY: `descriptor` is a valid security descriptor; the three
+    // out-pointers are valid.
+    let found = unsafe {
+        GetSecurityDescriptorDacl(descriptor.raw(), &mut present, &mut dacl, &mut defaulted)
+    };
+    if found == 0 || present == 0 {
+        return Err(refused(io::Error::last_os_error()));
+    }
+    // As a kernel object, not a file object: for a file object the call also
+    // walks everything already in the folder to pass the list on, and what
+    // is in there may have been arranged by whoever could write to it (a
+    // hard link is the file it names). The folder is emptied next anyway.
+    // SAFETY: `folder` is an open handle with `WRITE_DAC`; `dacl` points into
+    // `descriptor`, which outlives the call; owner, group and SACL are not
+    // being set.
+    let status = unsafe {
+        SetSecurityInfo(
+            folder.raw(),
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null(),
+        )
+    };
+    if status == 0 { Ok(()) } else { Err(refused(io::Error::from_raw_os_error(status as i32))) }
+}
+
+/// Removes everything inside the directory `path`, not the directory.
+/// Nothing is followed: a link, to a file or to a folder, goes as the link and
+/// what it points at is left alone, and a real folder goes with what is in it
+/// (`remove_dir_all` does the same for links within).
+fn empty_directory(path: &Path) -> io::Result<()> {
+    let refused = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "(companion folder {}): expected it emptied before the copy | received: {error}",
+                path.display()
+            ),
+        )
+    };
+    for entry in std::fs::read_dir(path).map_err(refused)? {
+        let child = entry.map_err(refused)?.path();
+        // `symlink_metadata` describes the link itself, not what it leads to.
+        let attributes = std::fs::symlink_metadata(&child).map_err(refused)?.file_attributes();
+        let is_link = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        let is_folder = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        let removed = match (is_link, is_folder) {
+            // A link to a folder is removed like an empty folder.
+            (true, true) => std::fs::remove_dir(&child),
+            (false, true) => std::fs::remove_dir_all(&child),
+            (_, false) => std::fs::remove_file(&child),
+        };
+        removed.map_err(refused)?;
+    }
+    Ok(())
+}
+
+/// Removes the real directory `path` with what is in it and makes it again
+/// with Administrators as the owner. Fails, with the reason, when something
+/// in it can't be removed, such as a companion still running from it.
+///
+/// Nothing is followed: `remove_dir_all` deletes a link inside the folder as
+/// the link, never what it points at, so a junction that someone put in there
+/// costs only the junction.
+fn replace_companion_folder(path: &Path) -> io::Result<()> {
+    let refused = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "(companion folder {}): expected the folder an older version made replaced | received: {error}",
+                path.display()
+            ),
+        )
+    };
+    std::fs::remove_dir_all(path).map_err(refused)?;
+    create_administrators_directory(path).map_err(refused)
+}
+
+/// Makes the directory `path`, owned by Administrators.
+///
+/// The owner is named because the default is the account that makes it: an
+/// elevated administrator on Windows 11 makes folders their own account owns,
+/// and their unelevated session, which owns the folder then, can rewrite its
+/// access list. The access list itself is inherited from the parent.
+fn create_administrators_directory(path: &Path) -> io::Result<()> {
+    let descriptor = SecurityDescriptor::from_sddl("O:BA")?;
+    let path_w = wide(&path.to_string_lossy());
+    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`,
+    // which outlives the call.
+    if unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The companion's copy, with the folders it sits in held open.
+#[derive(Debug)]
+struct PlacedCompanion {
+    copy: PathBuf,
+    /// Kept so that the folders stay as checked until the copy has started.
+    _folders: CompanionFolder,
 }
 
 /// Copies the companion at `source` into its folder in `data_directory`
@@ -256,27 +542,34 @@ fn require_privileged_owner(directory: &Path) -> io::Result<()> {
 /// The companion runs from there and not from the installation folder:
 /// Windows Installer would find it holding a file it has to replace, and
 /// leave the update for a restart.
-fn place_companion(source: &Path, data_directory: &Path) -> io::Result<PathBuf> {
+///
+/// The folders are checked through handles that stay open until the returned
+/// value drops, which the caller does once the copy has started. The copy and
+/// the start still name the file by path, but nothing along that path can be
+/// renamed or deleted meanwhile. The folder's access list is set to SYSTEM and
+/// Administrators only through its handle, and what was in it is removed,
+/// before the copy goes in, so the copy is the only thing there. What remains
+/// is the data directory's own access list, which is read as far as its
+/// owner and is the service's to have set.
+///
+/// `volume` is the serial number of the volume the folders must be on.
+fn place_companion(
+    source: &Path,
+    data_directory: &Path,
+    volume: u32,
+) -> io::Result<PlacedCompanion> {
     if !source.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("(companion): expected {} | received: no such file", source.display()),
         ));
     }
-    let folder = data_directory.join(COMPANION_FOLDER);
-    // Not `create_dir_all`: the data directory exists and is locked down
-    // while the service runs. Were it missing, a folder made in its place
-    // would take the open permissions of %ProgramData%, and an elevated
-    // program must not run what any user could have put there.
-    match std::fs::create_dir(&folder) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-        _ => {}
-    }
-    let copy = folder.join(COMPANION_EXECUTABLE);
+    let folders = open_companion_folder(data_directory, volume)?;
+    let copy = folders.path.join(COMPANION_EXECUTABLE);
     // Fails while an earlier companion still runs from the copy; the
     // caller then goes on without one.
     std::fs::copy(source, &copy)?;
-    Ok(copy)
+    Ok(PlacedCompanion { copy, _folders: folders })
 }
 
 /// Starts the update companion for `handover`, from a copy of the one next
@@ -284,16 +577,17 @@ fn place_companion(source: &Path, data_directory: &Path) -> io::Result<PathBuf> 
 pub fn start_update_companion(handover: &Handover) -> io::Result<()> {
     let app = std::env::current_exe()?;
     let source = app.with_file_name(COMPANION_EXECUTABLE);
-    let data = data_directory(&handover.instance);
-    require_privileged_owner(&data)?;
-    let copy = place_companion(&source, &data)?;
-    let mut command = Command::new(&copy);
+    let data = data_directory(&handover.instance)?;
+    let placed = place_companion(&source, &data, windows_volume_serial()?)?;
+    let mut command = Command::new(&placed.copy);
     command.args(handover.arguments(&app));
     // Its working folder is its own, so that it holds nothing open in the
     // installation folder.
-    if let Some(folder) = copy.parent() {
+    if let Some(folder) = placed.copy.parent() {
         command.current_dir(folder);
     }
+    // `placed` holds the folders until here: the process has started by the
+    // time the function returns.
     command.spawn().map(drop)
 }
 
@@ -324,7 +618,15 @@ mod tests {
     use super::*;
     use crate::scratch::ScratchDirectory;
     use syspilot_proto::win::SecurityDescriptor;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Globalization::lstrlenW;
+    use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    use windows_sys::core::PWSTR;
 
     #[test]
     fn the_icon_is_found_only_when_it_is_beside_the_executable() {
@@ -442,10 +744,161 @@ mod tests {
 
     #[test]
     fn the_data_directory_is_the_instances_under_program_data() {
-        let directory = data_directory(&Instance::named("SysPilot-Test.ui").unwrap());
-        let program_data =
-            std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-        assert_eq!(directory, Path::new(&program_data).join("SysPilot-Test.ui"));
+        let directory = data_directory(&Instance::named("SysPilot-Test.ui").unwrap()).unwrap();
+        let program_data = program_data_directory().unwrap();
+        assert!(
+            program_data.is_dir(),
+            "(ProgramData folder): expected a directory | received: {program_data:?}"
+        );
+        assert_eq!(directory, program_data.join("SysPilot-Test.ui"));
+    }
+
+    /// The child half of the next test: prints what `data_directory` answers
+    /// in a process whose `ProgramData` variable points elsewhere.
+    const PROGRAM_DATA_CHILD: &str = "SYSPILOT_TEST_PROGRAM_DATA_CHILD";
+
+    /// A user sets `ProgramData` and `SystemDrive` in `HKCU\Environment`, and
+    /// an elevated process takes its environment from there. The data
+    /// directory followed `ProgramData`, and the known folder API expands
+    /// `%SystemDrive%\ProgramData` with `SystemDrive`: `\\localhost\c$`
+    /// gave `\\localhost\c$\ProgramData`, `\\?\GLOBALROOT\Device\...` that
+    /// prefix, and `Z:` an error.
+    #[test]
+    fn the_data_directory_ignores_the_variables_the_user_set() {
+        let instance = Instance::named("SysPilot-Test.ui").unwrap();
+        if std::env::var_os(PROGRAM_DATA_CHILD).is_some() {
+            match data_directory(&instance) {
+                Ok(directory) => println!("data-directory={}", directory.display()),
+                Err(error) => println!("data-directory-error={error}"),
+            }
+            return;
+        }
+        let real = data_directory(&instance).unwrap();
+        let planted = ScratchDirectory::new("planted-program-data");
+        for system_drive in [r"\\localhost\c$", r"\\?\GLOBALROOT\Device\HarddiskVolume3", "Z:"] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "launch::tests::the_data_directory_ignores_the_variables_the_user_set",
+                    "--nocapture",
+                ])
+                .env("ProgramData", planted.path())
+                .env("SystemDrive", system_drive)
+                .env(PROGRAM_DATA_CHILD, "1")
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&output.stdout);
+            let expected = format!("data-directory={}", real.display());
+            assert!(
+                printed.lines().any(|line| line == expected),
+                "(data directory with ProgramData={} SystemDrive={system_drive}): expected {expected} | received: {printed}",
+                planted.path().display()
+            );
+        }
+    }
+
+    /// A junction named `link` to `target`, made the way a standard user
+    /// can: no privilege is needed to make one.
+    fn make_junction(link: &Path, target: &Path) {
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap_or_else(|error| panic!("(mklink): expected it to run | received: {error}"));
+        assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
+    }
+
+    /// Makes `path` the way a standard user does, owned by their own account.
+    /// The owner is set explicitly because it differs by machine: an elevated
+    /// administrator on Windows 11 makes folders their own account owns, and on
+    /// Windows Server, as on CI, Administrators does.
+    fn make_user_owned_directory(path: &Path) {
+        let own_sid = syspilot_engine::win::process_user_sid().unwrap();
+        let descriptor = SecurityDescriptor::from_sddl(&format!("O:{own_sid}")).unwrap();
+        let path_w = wide(&path.to_string_lossy());
+        // SAFETY: `path_w` is NUL-terminated; the attributes borrow
+        // `descriptor`, which outlives the call.
+        let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
+        assert_ne!(created, 0, "(user-owned directory): {}", io::Error::last_os_error());
+    }
+
+    /// Makes `path` with the owner and access list `sddl` names.
+    fn make_directory_with(path: &Path, sddl: &str) {
+        let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
+        let path_w = wide(&path.to_string_lossy());
+        // SAFETY: `path_w` is NUL-terminated; the attributes borrow
+        // `descriptor`, which outlives the call.
+        let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
+        assert_ne!(created, 0, "(directory with {sddl}): {}", io::Error::last_os_error());
+    }
+
+    /// The access list of the directory at `path`, as SDDL.
+    fn access_list_of(path: &Path) -> String {
+        let handle = open_real_directory(path, "directory", 0).unwrap();
+        access_list_through(handle.raw(), path)
+    }
+
+    /// The access list of the file at `path`, as SDDL.
+    fn access_list_of_file(path: &Path) -> String {
+        use std::os::windows::io::AsRawHandle;
+        let file = std::fs::File::open(path).unwrap();
+        access_list_through(file.as_raw_handle(), path)
+    }
+
+    /// The access list of what `handle`, open with `READ_CONTROL`, refers to.
+    fn access_list_through(handle: HANDLE, path: &Path) -> String {
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: `handle` is open with READ_CONTROL; the out-pointers are
+        // valid and the unused ones null.
+        let status = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(status, 0, "(GetSecurityInfo {}): expected success", path.display());
+        let mut text: PWSTR = null_mut();
+        // SAFETY: `descriptor` was returned by the call above; `text` is a
+        // valid out-pointer.
+        let converted = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                null_mut(),
+            )
+        };
+        assert_ne!(converted, 0, "(SDDL of {}): {}", path.display(), io::Error::last_os_error());
+        // SAFETY: on success `text` is a NUL-terminated string.
+        let length = usize::try_from(unsafe { lstrlenW(text) }).unwrap_or(0);
+        // SAFETY: `text` is valid for `length` units (measured above).
+        let sddl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+        // SAFETY: both buffers were allocated by the calls above with
+        // `LocalAlloc` and are freed once, after the last use.
+        unsafe { LocalFree(text.cast()) };
+        // SAFETY: as above, for the descriptor.
+        unsafe { LocalFree(descriptor) };
+        sddl
+    }
+
+    /// Whether this test run can make directories that Administrators own
+    /// (`create_administrators_directory`): an elevated process can, a plain
+    /// one can't. The tests that need that say so and stop, as
+    /// `crates/engine/tests/os.rs` does.
+    fn can_make_administrator_owned_directories() -> bool {
+        let elevated = is_elevated();
+        if !elevated {
+            eprintln!("skipped: needs an elevated terminal to make Administrators-owned folders");
+        }
+        elevated
     }
 
     /// A scratch directory with a stand-in companion in it.
@@ -466,24 +919,215 @@ mod tests {
             std::fs::write(&source, b"first build").unwrap();
             Self { root, source, _directory: directory }
         }
+
+        /// The serial number of the volume the scratch directory is on, which
+        /// stands in for the Windows volume: `%TEMP%` need not be on it.
+        fn volume(&self) -> u32 {
+            volume_serial(&open_real_directory(&self.root, "scratch directory", 0).unwrap())
+                .unwrap()
+        }
+
+        /// `place_companion` with this scratch's companion, on its own volume.
+        fn place(&self, data: &Path) -> io::Result<PlacedCompanion> {
+            place_companion(&self.source, data, self.volume())
+        }
+    }
+
+    #[test]
+    fn the_windows_volume_holds_program_data() {
+        // The check at launch compares a data directory's volume with the
+        // Windows directory's, so the real one must pass it.
+        let program_data =
+            open_real_directory(&program_data_directory().unwrap(), "ProgramData", 0).unwrap();
+        assert_eq!(
+            volume_serial(&program_data).unwrap(),
+            windows_volume_serial().unwrap(),
+            "(volume of ProgramData): expected the Windows directory's"
+        );
+    }
+
+    /// A data directory that is on another volume is refused, whatever path
+    /// led there: a share or a stick the user controls can hold a folder with
+    /// the right owner.
+    #[test]
+    fn a_data_directory_on_another_volume_than_windows_is_refused() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("other-volume");
+        let data = scratch.root.join("data");
+        create_administrators_directory(&data).unwrap();
+
+        let elsewhere = scratch.volume() ^ 1;
+        let refused = place_companion(&scratch.source, &data, elsewhere).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::PermissionDenied,
+            "(other volume): expected PermissionDenied | received: {refused}"
+        );
+        assert!(
+            refused.to_string().contains("expected the volume of the Windows directory"),
+            "(other volume): expected the volume rule | received: {refused}"
+        );
+        assert!(
+            !data.join(COMPANION_FOLDER).exists(),
+            "(other volume): expected no companion folder made there"
+        );
     }
 
     #[test]
     fn the_companion_is_copied_into_its_folder_and_replaced_by_a_newer_copy() {
+        // The data directory is owned by Administrators, as the service
+        // leaves the real one.
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
         let scratch = CompanionScratch::new("copied");
         let data = scratch.root.join("data");
-        std::fs::create_dir(&data).unwrap();
+        create_administrators_directory(&data).unwrap();
 
-        let copy = place_companion(&scratch.source, &data).unwrap();
-        assert_eq!(copy, data.join(COMPANION_FOLDER).join(COMPANION_EXECUTABLE));
-        assert_eq!(std::fs::read(&copy).unwrap(), b"first build");
+        let placed = scratch.place(&data).unwrap();
+        assert_eq!(placed.copy, data.join(COMPANION_FOLDER).join(COMPANION_EXECUTABLE));
+        assert_eq!(std::fs::read(&placed.copy).unwrap(), b"first build");
+        drop(placed);
 
         std::fs::write(&scratch.source, b"second build").unwrap();
-        let again = place_companion(&scratch.source, &data).unwrap();
+        let again = scratch.place(&data).unwrap();
         assert_eq!(
-            std::fs::read(&again).unwrap(),
+            std::fs::read(&again.copy).unwrap(),
             b"second build",
             "(second copy): expected the newer companion over the older one"
+        );
+    }
+
+    /// The window the handles close: the folders are checked, then the copy
+    /// is made and started by path. While the placed copy is held, neither
+    /// folder can be renamed away and replaced by a link.
+    #[test]
+    fn the_folders_stay_in_place_until_the_placed_copy_is_dropped() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("pinned");
+        let data = scratch.root.join("data");
+        create_administrators_directory(&data).unwrap();
+        let placed = scratch.place(&data).unwrap();
+
+        let companion_folder = data.join(COMPANION_FOLDER);
+        let moved_folder = scratch.root.join("moved-companion");
+        let moved_data = scratch.root.join("moved-data");
+        // ERROR_SHARING_VIOLATION: the handles refuse it, not some other
+        // failure such as a missing right.
+        let sharing_violation = Some(32);
+        let companion_rename = std::fs::rename(&companion_folder, &moved_folder);
+        assert_eq!(
+            companion_rename.as_ref().err().and_then(io::Error::raw_os_error),
+            sharing_violation,
+            "(companion folder while held): expected os error 32 | received: {companion_rename:?}"
+        );
+        let data_rename = std::fs::rename(&data, &moved_data);
+        assert_eq!(
+            data_rename.as_ref().err().and_then(io::Error::raw_os_error),
+            sharing_violation,
+            "(data directory while held): expected os error 32 | received: {data_rename:?}"
+        );
+
+        drop(placed);
+        std::fs::rename(&data, &moved_data).unwrap_or_else(|error| {
+            panic!("(data directory once released): expected it can be renamed | received: {error}")
+        });
+    }
+
+    /// A user points `%ProgramData%` at a folder of their own and makes a
+    /// junction there, named as the data directory, to the real one, which
+    /// SYSTEM owns. The owner check followed the junction and accepted it.
+    #[test]
+    fn a_junction_where_the_data_directory_should_be_is_refused() {
+        // The target is owned by Administrators, like `C:\ProgramData` is by
+        // SYSTEM: a junction to a folder the user owns would be refused by the
+        // owner rule alone and prove nothing about the link check.
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("junction-data");
+        let target = scratch.root.join("target");
+        create_administrators_directory(&target).unwrap();
+        let link = scratch.root.join("data");
+        make_junction(&link, &target);
+
+        let refused = scratch.place(&link).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::PermissionDenied,
+            "(junction as data directory): expected PermissionDenied | received: {refused}"
+        );
+        assert!(
+            refused.to_string().contains("expected a directory | received: a link"),
+            "(junction as data directory): expected the link named | received: {refused}"
+        );
+        let inside: Vec<_> = std::fs::read_dir(&target).unwrap().flatten().collect();
+        assert!(
+            inside.is_empty(),
+            "(junction target): expected nothing made in it | received: {inside:?}"
+        );
+        // Removes the junction itself, not its target.
+        std::fs::remove_dir(&link).unwrap();
+    }
+
+    /// The same junction one level down: the data directory is real, and the
+    /// `companion` folder in it is a link to a folder the user can write.
+    #[test]
+    fn a_junction_where_the_companion_folder_should_be_is_refused() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("junction-folder");
+        let data = scratch.root.join("data");
+        create_administrators_directory(&data).unwrap();
+        // Owned by Administrators, so that only the link check can refuse it.
+        let target = scratch.root.join("target");
+        create_administrators_directory(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"not the companion's").unwrap();
+        let link = data.join(COMPANION_FOLDER);
+        make_junction(&link, &target);
+
+        let refused = scratch.place(&data).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::PermissionDenied,
+            "(junction as companion folder): expected PermissionDenied | received: {refused}"
+        );
+        assert!(
+            refused.to_string().contains("companion folder")
+                && refused.to_string().contains("expected a directory | received: a link"),
+            "(junction as companion folder): expected the link named | received: {refused}"
+        );
+        assert!(
+            !target.join(COMPANION_EXECUTABLE).exists(),
+            "(junction target): expected no companion copied into it"
+        );
+        // Refused, not removed through: the link is still there and what it
+        // points at is as it was.
+        assert!(link.is_dir(), "(junction as companion folder): expected it left in place");
+        assert_eq!(
+            std::fs::read(target.join("keep.txt")).unwrap(),
+            b"not the companion's",
+            "(junction target): expected its content untouched"
+        );
+        std::fs::remove_dir(&link).unwrap();
+    }
+
+    #[test]
+    fn a_file_where_the_data_directory_should_be_is_refused() {
+        let scratch = CompanionScratch::new("file-data");
+        let data = scratch.root.join("data");
+        std::fs::write(&data, b"not a directory").unwrap();
+
+        let refused = scratch.place(&data).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "(file as data): {refused}");
+        assert!(
+            refused.to_string().contains("expected a directory | received: a file"),
+            "(file as data directory): expected the file named | received: {refused}"
         );
     }
 
@@ -491,7 +1135,7 @@ mod tests {
     fn no_data_directory_is_made_where_the_service_made_none() {
         let scratch = CompanionScratch::new("no-data");
         let data = scratch.root.join("data");
-        let refused = place_companion(&scratch.source, &data).unwrap_err();
+        let refused = scratch.place(&data).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::NotFound, "(missing data directory): {refused}");
         assert!(!data.exists(), "(missing data directory): expected it still missing");
     }
@@ -499,19 +1143,12 @@ mod tests {
     #[test]
     fn a_data_directory_the_user_owns_is_refused() {
         // What a standard user makes, here or under a %ProgramData% they
-        // pointed elsewhere: owned by their own account. The owner is set
-        // explicitly: on Windows Server, as on CI, what an elevated
-        // administrator makes is owned by Administrators by default.
+        // pointed elsewhere: owned by their own account.
         let scratch = CompanionScratch::new("user-owned");
-        let own_sid = syspilot_engine::win::process_user_sid().unwrap();
-        let descriptor = SecurityDescriptor::from_sddl(&format!("O:{own_sid}")).unwrap();
-        let data = wide(&scratch.root.join("data").to_string_lossy());
-        // SAFETY: `data` is NUL-terminated; the attributes borrow
-        // `descriptor`, which outlives the call.
-        let created = unsafe { CreateDirectoryW(data.as_ptr(), &descriptor.attributes()) };
-        assert_ne!(created, 0, "(user-owned data directory): {}", io::Error::last_os_error());
+        let data = scratch.root.join("data");
+        make_user_owned_directory(&data);
 
-        let refused = require_privileged_owner(&scratch.root.join("data")).unwrap_err();
+        let refused = scratch.place(&data).unwrap_err();
         assert_eq!(
             refused.kind(),
             io::ErrorKind::PermissionDenied,
@@ -521,21 +1158,195 @@ mod tests {
             refused.to_string().contains("expected owner SYSTEM or Administrators"),
             "{refused}"
         );
+        assert!(
+            !data.join(COMPANION_FOLDER).exists(),
+            "(user-owned data directory): expected no companion folder made in it"
+        );
+    }
+
+    /// The owner says who made a folder, not who can write in it. A
+    /// `companion` folder that Administrators own but that inherited an open
+    /// list (the service never ran, or an administrator made the data
+    /// directory by hand) would let any user plant a library between the copy
+    /// and the start.
+    #[test]
+    fn a_companion_folder_with_an_open_access_list_ends_with_the_protected_one() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("open-list");
+        let data = scratch.root.join("data");
+        make_directory_with(&data, "O:BAD:(A;OICI;FA;;;WD)");
+        let folder = data.join(COMPANION_FOLDER);
+        make_directory_with(&folder, "O:BAD:(A;OICI;FA;;;WD)");
+        let before = access_list_of(&folder);
+        assert!(
+            before.contains(";FA;;;WD)"),
+            "(companion folder before): expected Everyone with full control | received: {before}"
+        );
+
+        let placed = scratch.place(&data).unwrap();
+        // `P` is the protection; the list is put on the folder alone, so
+        // nothing marks it as passed on (`AI`).
+        assert_eq!(
+            access_list_of(&folder),
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+            "(companion folder after): expected SYSTEM and Administrators only, protected"
+        );
+        // The copy takes its list from the folder and from nowhere else.
+        assert_eq!(
+            access_list_of_file(&placed.copy),
+            "D:(A;ID;FA;;;SY)(A;ID;FA;;;BA)",
+            "(placed copy): expected the folder's two entries, inherited"
+        );
+        drop(placed);
+
+        // A folder the call makes itself gets the same list, whatever its
+        // parent's list says.
+        let fresh = scratch.root.join("fresh");
+        make_directory_with(&fresh, "O:BAD:(A;OICI;FA;;;WD)");
+        let placed = scratch.place(&fresh).unwrap();
+        assert_eq!(
+            access_list_of(&fresh.join(COMPANION_FOLDER)),
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+            "(new companion folder): expected SYSTEM and Administrators only, protected"
+        );
+        drop(placed);
+    }
+
+    /// Something may be planted before the list is set. Only the copy is in
+    /// the folder when the companion starts.
+    #[test]
+    fn what_was_planted_in_the_companion_folder_is_gone_before_the_copy() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("planted");
+        let data = scratch.root.join("data");
+        create_administrators_directory(&data).unwrap();
+        let elsewhere = scratch.root.join("elsewhere");
+        create_administrators_directory(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), b"not the companion's").unwrap();
+        let folder = data.join(COMPANION_FOLDER);
+        make_directory_with(&folder, "O:BAD:(A;OICI;FA;;;WD)");
+        std::fs::write(folder.join("dwmapi.dll"), b"planted library").unwrap();
+        std::fs::write(folder.join(COMPANION_EXECUTABLE), b"planted companion").unwrap();
+        std::fs::create_dir(folder.join("subfolder")).unwrap();
+        std::fs::write(folder.join("subfolder").join("d2d1.dll"), b"planted").unwrap();
+        make_junction(&folder.join("link-out"), &elsewhere);
+
+        let placed = scratch.place(&data).unwrap_or_else(|error| {
+            panic!("(planted companion folder): expected it emptied | received: {error}")
+        });
+        let left: Vec<_> =
+            std::fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(
+            left,
+            [std::ffi::OsString::from(COMPANION_EXECUTABLE)],
+            "(companion folder after the copy): expected only the copy"
+        );
+        assert_eq!(std::fs::read(&placed.copy).unwrap(), b"first build");
+        assert_eq!(
+            std::fs::read(elsewhere.join("keep.txt")).unwrap(),
+            b"not the companion's",
+            "(junction in the companion folder): expected its target untouched"
+        );
+    }
+
+    /// Older versions made the `companion` folder with the administrator's
+    /// own account as its owner, and every install that has run an update has
+    /// one. It is replaced by a folder Administrators own, and the launch goes
+    /// on. A junction someone put inside it is removed as the junction: what
+    /// it points at is left alone.
+    #[test]
+    fn a_companion_folder_an_older_version_made_is_replaced_and_the_launch_goes_on() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("older-folder");
+        let data = scratch.root.join("data");
+        create_administrators_directory(&data).unwrap();
+        let elsewhere = scratch.root.join("elsewhere");
+        create_administrators_directory(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), b"not the companion's").unwrap();
+        let older = data.join(COMPANION_FOLDER);
+        make_user_owned_directory(&older);
+        std::fs::write(older.join(COMPANION_EXECUTABLE), b"older build").unwrap();
+        std::fs::create_dir(older.join("leftover")).unwrap();
+        std::fs::write(older.join("leftover").join("note.txt"), b"x").unwrap();
+        make_junction(&older.join("link-out"), &elsewhere);
+
+        let placed = scratch.place(&data).unwrap_or_else(|error| {
+            panic!("(older companion folder): expected it replaced | received: {error}")
+        });
+        assert_eq!(placed.copy, older.join(COMPANION_EXECUTABLE));
+        assert_eq!(std::fs::read(&placed.copy).unwrap(), b"first build");
+        let left: Vec<_> =
+            std::fs::read_dir(&older).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(
+            left,
+            [std::ffi::OsString::from(COMPANION_EXECUTABLE)],
+            "(replaced companion folder): expected only the new copy in it"
+        );
+        assert_eq!(
+            std::fs::read(elsewhere.join("keep.txt")).unwrap(),
+            b"not the companion's",
+            "(junction inside the older folder): expected its target untouched"
+        );
+        drop(placed);
+        let owned = open_privileged_directory(&older, "companion folder", 0);
+        assert!(
+            owned.is_ok(),
+            "(replaced companion folder): expected a privileged owner | received: {owned:?}"
+        );
+    }
+
+    /// What can't be removed keeps the old folder, and the launch is refused
+    /// with the reason, as it was before folders were replaced.
+    #[test]
+    fn an_older_companion_folder_that_cannot_be_removed_refuses_the_launch() {
+        if !can_make_administrator_owned_directories() {
+            return;
+        }
+        let scratch = CompanionScratch::new("older-stuck");
+        let data = scratch.root.join("data");
+        create_administrators_directory(&data).unwrap();
+        let older = data.join(COMPANION_FOLDER);
+        make_user_owned_directory(&older);
+        // A companion still running from its copy holds the file the same way.
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(older.join(COMPANION_EXECUTABLE))
+            .unwrap();
+
+        let refused = scratch.place(&data).unwrap_err();
+        assert!(
+            refused.to_string().contains("expected the folder an older version made replaced"),
+            "(older companion folder held open): expected the reason | received: {refused}"
+        );
+        assert!(
+            older.is_dir(),
+            "(older companion folder): expected it kept when it can't be removed"
+        );
+        drop(held);
     }
 
     #[test]
     fn a_directory_owned_by_system_is_accepted() {
         // %ProgramData% itself belongs to SYSTEM on every Windows install.
-        let program_data =
-            std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-        let accepted = require_privileged_owner(Path::new(&program_data));
+        let program_data = program_data_directory().unwrap();
+        let accepted = open_privileged_directory(&program_data, "data directory", 0);
         assert!(accepted.is_ok(), "(%ProgramData%): expected accepted | received: {accepted:?}");
     }
 
     #[test]
     fn a_missing_data_directory_is_refused_as_missing() {
         let scratch = CompanionScratch::new("owner-missing");
-        let refused = require_privileged_owner(&scratch.root.join("data")).unwrap_err();
+        let refused =
+            open_privileged_directory(&scratch.root.join("data"), "data directory", 0).unwrap_err();
         assert_eq!(
             refused.kind(),
             io::ErrorKind::NotFound,
@@ -547,7 +1358,7 @@ mod tests {
     fn a_missing_companion_is_reported_by_name() {
         let scratch = CompanionScratch::new("missing");
         std::fs::remove_file(&scratch.source).unwrap();
-        let refused = place_companion(&scratch.source, &scratch.root).unwrap_err();
+        let refused = scratch.place(&scratch.root).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::NotFound);
         assert!(refused.to_string().contains(COMPANION_EXECUTABLE), "{refused}");
     }

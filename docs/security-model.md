@@ -97,10 +97,51 @@ LocalSystem on every machine that has it. What a release must get past:
   `companion\` in the data directory and starts it with its own token, which
   the companion passes on to the app it opens afterwards. The app creates that
   folder only inside a data directory that already exists and is owned by
-  SYSTEM or Administrators, as the service leaves it; `%ProgramData%` comes
-  from the user's environment, so a folder the user made, there or anywhere
-  they point it, is refused. It never creates the data directory itself,
-  which would take the open permissions of `%ProgramData%`. The companion
+  SYSTEM or Administrators, as the service leaves it. That directory is
+  `X:\ProgramData\<instance>` on the drive that `GetSystemWindowsDirectoryW`
+  names, which comes from the kernel: not from `%ProgramData%`, and not from
+  the known folder API either, which expands `%SystemDrive%` from the
+  environment. An elevated process takes its environment from the user's
+  profile, and the user can set both variables, so a path from either can
+  lead to a share or a drive they control. The drive must be a plain letter
+  (a UNC or `\\?\` path is refused), and the data directory and the folder
+  are each checked, on their open handles, to be on the same volume as the
+  Windows directory. It
+  opens the data directory and the `companion` folder themselves, not what a
+  link there points at, and refuses a link, a file, or an owner other than
+  SYSTEM or Administrators, for the folder whether it was there or just made;
+  so a junction the user planted, there or anywhere they point it, is refused
+  even when it leads to a folder SYSTEM owns. It makes the folder with
+  Administrators as its owner, since an elevated administrator's own folders
+  are otherwise owned by their account, which their unelevated session can
+  then change the access list of. Older versions made it that way, so a real
+  `companion` directory with another owner, inside the data directory just
+  checked and held, is removed and made again with the right owner; nothing is
+  followed while removing, a link inside it goes as the link and not what it
+  points at, and a link named `companion` is refused, never removed. If
+  something in it can't be removed, such as a companion still running from it,
+  the launch is refused with that reason. It never creates the data directory
+  itself, which would take the open permissions of `%ProgramData%`. An owner
+  says who made a folder, not who can write in it, and a folder made with
+  `O:BA` inherits its parent's access list. So, every time and before the
+  copy, the app sets the `companion` folder's access list through its handle:
+  protected, SYSTEM and Administrators with full control and nobody else,
+  inherited by what is made inside afterwards
+  (`D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, the service's entries). It is set
+  on the folder alone and not passed down to what is already there, which is
+  removed instead. If it can't be set, the launch is refused. Anything in
+  the folder at that point, which anyone who could write it may have put
+  there, is removed without following links, so the copy is the only thing in
+  it when the companion starts. Both folders stay open, shared for reading
+  and writing but not for renaming or deleting, until the copy has started,
+  so nothing along the path can be swapped between the check, the copy and
+  the start; the copy and the start still name the file by path. What the
+  app reads of the data directory is its owner, volume and type, not its
+  access list: it trusts the service's setup of that. The companion is
+  linked with `/DEPENDENTLOADFLAG:0x800`, so its static imports, which
+  include libraries that are not on Windows' fixed list of system libraries
+  (`dwmapi.dll`, `d2d1.dll`, `dwrite.dll`), load from `System32` only and
+  never from its own folder. The companion
   sends no request: it reads the handshake and the status, with the same
   check of the pipe's owner as the app. Its window loads only Windows' own
   libraries (Direct2D, DirectWrite, DWM, UI Automation), never the
