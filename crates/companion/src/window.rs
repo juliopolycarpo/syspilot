@@ -37,8 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MSGFLT_ALLOW, RegisterClassW, RegisterWindowMessageW, SET_WINDOW_POS_FLAGS, SW_HIDE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CLOSE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETOBJECT,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
     WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CAPTION,
     WS_OVERLAPPED, WS_SYSMENU,
 };
@@ -407,9 +407,11 @@ impl State {
                 invalidate(window);
             }
             WM_LBUTTONUP => {
+                // Taken before the capture is released: releasing it sends
+                // WM_CAPTURECHANGED, which forgets a button still pressed.
+                let pressed = self.pressed.take();
                 // SAFETY: releases the capture taken on the button's press.
                 _ = unsafe { ReleaseCapture() };
-                let pressed = self.pressed.take();
                 invalidate(window);
                 if let Some(index) = pressed.filter(|&index| Some(index) == at) {
                     self.press(index);
@@ -465,6 +467,15 @@ impl State {
             }
             WM_TIMER if wparam.0 == TICK_TIMER => self.tick(window),
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => self.mouse(window, message, lparam),
+            // The capture went elsewhere (Alt+Tab, a UAC prompt, WM_CANCELMODE
+            // through `DefWindowProc`) before the button came up: the
+            // WM_LBUTTONUP goes elsewhere too, and nothing else would
+            // release the button.
+            WM_CAPTURECHANGED => {
+                if self.pressed.take().is_some() {
+                    invalidate(window);
+                }
+            }
             WM_MOUSELEAVE => {
                 self.tracking_mouse = false;
                 if self.hover.take().is_some() {
@@ -777,7 +788,7 @@ impl Drop for Window {
 mod tests {
     use std::time::Duration;
 
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW, WM_CANCELMODE};
 
     use super::*;
     use crate::follow::GiveUp;
@@ -788,6 +799,75 @@ mod tests {
         let shared = Arc::new(Mutex::new(ended));
         let give_up = GiveUp::new(Duration::from_secs(60), Phase::Failed("stuck".into()));
         window.follow(&shared, Follower::new(None, give_up))
+    }
+
+    /// A window showing a failure with two buttons, and the mouse position
+    /// (client pixels, as a mouse message has it) in the middle of the first.
+    fn window_with_a_button() -> (Window, LPARAM) {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let mut state = window.state.borrow_mut();
+        state.show_screen(window.handle, Screen::failed("It failed", "Why", true, None));
+        state.mode = Mode::Failing { choice: None };
+        let button = state.layout.buttons[0];
+        let scale = dpi_of(window.handle) as f32 / 96.0;
+        let x = ((button.x + button.width / 2.0) * scale) as i32;
+        let y = ((button.y + button.height / 2.0) * scale) as i32;
+        let at = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+        drop(state);
+        (window, at)
+    }
+
+    fn send(window: &Window, message: u32, lparam: LPARAM) {
+        // SAFETY: a live window of this thread; the message carries no pointer.
+        unsafe { SendMessageW(window.handle, message, Some(WPARAM(0)), Some(lparam)) };
+    }
+
+    fn pressed(window: &Window) -> Option<usize> {
+        window.state.borrow().pressed
+    }
+
+    #[test]
+    fn a_button_left_pressed_when_the_capture_is_lost_is_released() {
+        let (window, at) = window_with_a_button();
+        send(&window, WM_LBUTTONDOWN, at);
+        assert_eq!(pressed(&window), Some(0), "(mouse down on the first button): expected it held");
+        // Alt+Tab or a UAC prompt takes the capture: no button-up comes.
+        // SAFETY: releases the capture the press took, on this thread.
+        _ = unsafe { ReleaseCapture() };
+        assert_eq!(
+            pressed(&window),
+            None,
+            "(capture lost before the button came up): expected no button held"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_mode_releases_a_button_held_down() {
+        let (window, at) = window_with_a_button();
+        send(&window, WM_LBUTTONDOWN, at);
+        // `DefWindowProc` answers this by releasing the capture.
+        send(&window, WM_CANCELMODE, LPARAM(0));
+        assert_eq!(
+            pressed(&window),
+            None,
+            "(WM_CANCELMODE with the button down): expected no button held"
+        );
+    }
+
+    #[test]
+    fn a_click_still_presses_its_button_when_the_capture_is_released_on_button_up() {
+        let (window, at) = window_with_a_button();
+        send(&window, WM_LBUTTONDOWN, at);
+        send(&window, WM_LBUTTONUP, at);
+        let mode = &window.state.borrow().mode;
+        assert!(
+            matches!(mode, Mode::Failing { choice: Some(Choice::OpenApp) }),
+            "(click on Open SysPilot): expected the choice to open the app | received: {}",
+            match mode {
+                Mode::Failing { choice } => format!("{choice:?}"),
+                _ => "another mode".to_owned(),
+            }
+        );
     }
 
     #[test]
