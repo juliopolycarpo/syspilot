@@ -13,11 +13,16 @@ use syspilot_engine::win;
 use syspilot_proto::message::{Request, Response};
 use syspilot_proto::profile::Profile;
 use syspilot_proto::tuning::TuneJob;
-use syspilot_proto::win::wide;
+use syspilot_proto::win::{OwnedHandle, wide};
 use syspilot_proto::{APP_PREFERENCES_FILE, Client, Instance};
 use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
     ERROR_SERVICE_NOT_ACTIVE, GetLastError,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+    FILE_READ_ATTRIBUTES, FileDispositionInfo, GetFinalPathNameByHandleW,
+    SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
@@ -36,7 +41,7 @@ use crate::privilege::is_process_elevated;
 use crate::processes;
 use crate::region::{NoRegionRunner, RegionKeeper};
 use crate::runtime::{NEEDS_ELEVATION, os_build};
-use crate::storage::{DataDir, FileStore};
+use crate::storage::{DataDir, FileStore, attributes_of, open_itself};
 
 const DESCRIPTION: &str = "Keeps the settings you chose in SysPilot applied and serves hardware \
     readings to the SysPilot app. Stopping it leaves settings as they are but no longer restores them.";
@@ -344,10 +349,69 @@ fn profiles_root() -> PathBuf {
         })
 }
 
-/// Whether `path` is a directory in its own right, not a link to one.
-fn is_plain_directory(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+/// Deletes the file at `path`, and only that file.
+///
+/// A path can be redirected between a check and the use that follows: a
+/// user who owns a folder on the way may swap it for a junction at any
+/// moment. So the file is opened first, without following a link, and what
+/// the handle refers to is checked and deleted through that same handle.
+/// It must be a plain file whose final path is `path` itself (compared
+/// without regard to case), which fails when any folder on the way is a
+/// link, whenever it became one.
+fn remove_file_itself(path: &Path) -> io::Result<()> {
+    let os_error = |code: u32| io::Error::from_raw_os_error(code as i32);
+    let path_w = wide(&path.to_string_lossy());
+    let file = open_itself(&path_w, DELETE | FILE_READ_ATTRIBUTES).map_err(os_error)?;
+    let attributes = attributes_of(&file).map_err(os_error)?;
+    if attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(io::Error::other(format!(
+            "(preferences file): expected a plain file | received: a link or directory at {}",
+            path.display()
+        )));
+    }
+    let text = path.to_string_lossy();
+    let expected =
+        if text.starts_with(r"\\?\") { text.into_owned() } else { format!(r"\\?\{text}") };
+    let found = final_path_of(&file)?;
+    if found.to_lowercase() != expected.to_lowercase() {
+        return Err(io::Error::other(format!(
+            "(preferences file): expected the file at {expected} | received: {found}"
+        )));
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: `file` is open with `DELETE`; `disposition` matches the info
+    // class and size passed. The file goes when the handle closes.
+    let marked = unsafe {
+        SetFileInformationByHandle(
+            file.raw(),
+            FileDispositionInfo,
+            ptr::from_ref(&disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if marked == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Where the open `file` really is, as `\\?\C:\...`.
+fn final_path_of(file: &OwnedHandle) -> io::Result<String> {
+    let mut buffer = vec![0u16; 512];
+    loop {
+        // SAFETY: `file` is open; `buffer` is writable for its length.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.raw(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                VOLUME_NAME_DOS,
+            )
+        } as usize;
+        match length {
+            0 => return Err(io::Error::last_os_error()),
+            // Too small: the call says how many units it needs, NUL included.
+            needed if needed >= buffer.len() => buffer.resize(needed, 0),
+            length => return Ok(String::from_utf16_lossy(&buffer[..length])),
+        }
+    }
 }
 
 /// Removes what the app of `instance` kept for each user under
@@ -355,23 +419,14 @@ fn is_plain_directory(path: &Path) -> bool {
 /// how many users had one.
 ///
 /// This runs as an administrator or LocalSystem inside directories their
-/// owners control, so it follows no link (a junction in the path could
-/// point anywhere) and deletes one file by name and its directory only if
-/// that leaves it empty.
+/// owners control, so the file goes through [`remove_file_itself`], which
+/// follows no link, and its directory only if that leaves it empty.
 fn remove_user_preferences(instance: &Instance, profiles: &Path) -> usize {
     let Ok(users) = fs::read_dir(profiles) else { return 0 };
     let mut removed = 0;
     for user in users.flatten() {
-        let mut directory = user.path();
-        // Every step of the way, the profile directory itself included.
-        let plain = is_plain_directory(&directory)
-            && ["AppData", "Local", instance.name()].iter().all(|part| {
-                directory.push(part);
-                is_plain_directory(&directory)
-            });
-        let file = directory.join(APP_PREFERENCES_FILE);
-        let is_file = fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file());
-        if plain && is_file && fs::remove_file(&file).is_ok() {
+        let directory = user.path().join("AppData").join("Local").join(instance.name());
+        if remove_file_itself(&directory.join(APP_PREFERENCES_FILE)).is_ok() {
             removed += 1;
             // Fails when anything else is in it, which is then not ours.
             let _ = fs::remove_dir(&directory);
@@ -519,7 +574,12 @@ mod tests {
 
     impl FakeProfiles {
         fn new(tag: &str) -> Self {
-            let path = std::env::temp_dir()
+            // The temp directory may be spelled with 8.3 short names, while
+            // a file's final path never is.
+            let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
+            let temp = temp.to_string_lossy();
+            let temp = temp.strip_prefix(r"\\?\").unwrap_or(&temp);
+            let path = PathBuf::from(temp)
                 .join(format!("SysPilot-Test-profiles-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
@@ -573,16 +633,65 @@ mod tests {
         fs::write(target.join(APP_PREFERENCES_FILE), "not the app's").unwrap();
         let local = profiles.0.join("mallory").join("AppData").join("Local");
         fs::create_dir_all(&local).unwrap();
-        let link = local.join(instance.name());
+        make_junction(&local.join(instance.name()), &target);
+
+        assert_eq!(remove_user_preferences(&instance, &profiles.0), 0);
+        assert!(target.join(APP_PREFERENCES_FILE).is_file(), "the link's target is untouched");
+    }
+
+    /// Makes `link` a junction to `target`.
+    fn make_junction(link: &Path, target: &Path) {
         let linked = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
-            .arg(&link)
-            .arg(&target)
+            .arg(link)
+            .arg(target)
             .output()
             .unwrap();
         assert!(linked.status.success(), "(fixture): expected a junction | received: {linked:?}");
+    }
 
-        assert_eq!(remove_user_preferences(&instance, &profiles.0), 0);
+    #[test]
+    fn a_plain_file_is_removed_whatever_the_case_of_its_path() {
+        let profiles = FakeProfiles::new("plain");
+        let directory = profiles.app_directory("ana", "SysPilot-Test.plain");
+        let file = directory.join(APP_PREFERENCES_FILE);
+        fs::write(&file, "level = \"simple\"\n").unwrap();
+        let shouted = PathBuf::from(file.to_string_lossy().to_uppercase());
+
+        remove_file_itself(&shouted).unwrap();
+        assert!(!file.exists(), "(plain file): expected it deleted | received: still there");
+        let again = remove_file_itself(&file).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::NotFound, "(missing file): {again}");
+    }
+
+    #[test]
+    fn a_directory_is_not_removed_as_a_file() {
+        let profiles = FakeProfiles::new("directory");
+        let directory = profiles.app_directory("ana", "SysPilot-Test.directory");
+        let problem = remove_file_itself(&directory).unwrap_err().to_string();
+        assert!(problem.starts_with("(preferences file): expected a plain file"), "{problem}");
+        assert!(directory.is_dir());
+    }
+
+    /// The path of the file is checked as it is used, not before: here the
+    /// link already exists when the call starts, which is the state the race
+    /// ends in. The race itself, a swap between a check and the delete, is
+    /// not reproduced; it cannot happen with the handle open, which is what
+    /// this refusal comes from.
+    #[test]
+    fn a_file_reached_through_a_junction_is_refused_and_kept() {
+        let profiles = FakeProfiles::new("through-link");
+        let target = profiles.0.join("elsewhere");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join(APP_PREFERENCES_FILE), "not the app's").unwrap();
+        let link = profiles.0.join("mallory");
+        make_junction(&link, &target);
+
+        let problem = remove_file_itself(&link.join(APP_PREFERENCES_FILE)).unwrap_err();
+        assert!(
+            problem.to_string().starts_with("(preferences file): expected the file at "),
+            "(junction in the path): expected a refusal | received: {problem}"
+        );
         assert!(target.join(APP_PREFERENCES_FILE).is_file(), "the link's target is untouched");
     }
 

@@ -86,9 +86,48 @@ pub fn pipe_client_sid(pipe: &PipeStream) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syspilot_proto::win::OwnedHandle;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// What the process token itself says: `TokenIsElevated`, which is set
+    /// for an elevated administrator and for LocalSystem, and clear for a
+    /// standard user and for an administrator who has not elevated.
+    fn token_says_elevated() -> bool {
+        let mut token = ptr::null_mut();
+        // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
+        // pseudo-handle that is always valid.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: `process` is that pseudo-handle; `token` is a valid
+        // out-pointer.
+        let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+        assert_ne!(opened, 0, "(OpenProcessToken): {}", std::io::Error::last_os_error());
+        let token = OwnedHandle::new(token).expect("(process token): expected a handle");
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut returned = 0u32;
+        // SAFETY: `elevation` is writable for the size passed; `returned` is
+        // a valid out-pointer; `token` is open for `TOKEN_QUERY`.
+        let queried = unsafe {
+            GetTokenInformation(
+                token.raw(),
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut returned,
+            )
+        };
+        assert_ne!(queried, 0, "(GetTokenInformation): {}", std::io::Error::last_os_error());
+        elevation.TokenIsElevated != 0
+    }
 
     #[test]
-    fn elevation_of_this_process_is_a_stable_answer() {
-        assert_eq!(is_process_elevated(), is_process_elevated());
+    fn elevation_of_this_process_matches_its_token() {
+        assert_eq!(
+            is_process_elevated(),
+            token_says_elevated(),
+            "(is_process_elevated): expected the answer of the process token's TokenIsElevated"
+        );
     }
 }
