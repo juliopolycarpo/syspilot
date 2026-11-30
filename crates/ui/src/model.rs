@@ -505,11 +505,20 @@ pub struct Overview {
     pub restored: u32,
 }
 
+/// The catalog's tweaks by ID, so that a lookup per entry state is not a
+/// search of the whole catalog.
+pub type TweakIndex<'a> = HashMap<&'a str, &'a Tweak>;
+
+/// The index of the tweaks in `snapshot`'s catalog.
+pub fn tweak_index(snapshot: &Snapshot) -> TweakIndex<'_> {
+    snapshot.catalog.tweaks.iter().map(|tweak| (tweak.id.as_str(), tweak)).collect()
+}
+
 /// Summarises the entry states.
-pub fn overview(snapshot: &Snapshot) -> Overview {
+pub fn overview(snapshot: &Snapshot, tweaks: &TweakIndex) -> Overview {
     let mut overview = Overview::default();
     for status in &snapshot.states {
-        let audit = snapshot.catalog.get(&status.id).is_some_and(|tweak| tweak.audit);
+        let audit = tweaks.get(status.id.as_str()).is_some_and(|tweak| tweak.audit);
         if audit {
             overview.checks_total += 1;
             overview.checks_passed += usize::from(status.state == ActionState::Compliant);
@@ -551,9 +560,9 @@ pub struct AttentionItem {
 
 /// Entries that need the user's attention, with the reason, then what the
 /// power settings and the tuning devices report.
-pub fn attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
+pub fn attention(snapshot: &Snapshot, tweaks: &TweakIndex) -> Vec<AttentionItem> {
     let entries = snapshot.states.iter().filter_map(|status| {
-        let tweak = snapshot.catalog.get(&status.id);
+        let tweak = tweaks.get(status.id.as_str()).copied();
         let audit = tweak.is_some_and(|tweak| tweak.audit);
         let badge = entry_badge(status, audit)?;
         if !matches!(badge.tone, Tone::Caution | Tone::Bad) {
@@ -983,6 +992,7 @@ impl HomeSummary {
     /// The summary of `snapshot` as shown at `level`.
     pub fn new(snapshot: &Snapshot, level: ViewLevel) -> Self {
         let enabled = enabled_ids(snapshot);
+        let tweaks = tweak_index(snapshot);
         let categories = categories(snapshot, level)
             .into_iter()
             .map(|category| {
@@ -991,8 +1001,8 @@ impl HomeSummary {
             })
             .collect();
         Self {
-            overview: overview(snapshot),
-            attention: attention(snapshot),
+            overview: overview(snapshot, &tweaks),
+            attention: attention(snapshot, &tweaks),
             categories,
             vitals: vitals(&snapshot.sensors),
         }
@@ -1486,37 +1496,31 @@ pub struct TuningLayout<'a> {
 /// Arranges the controls of a device: limits in the order the service lists
 /// them, per-state controls as rows of a table.
 pub fn tuning_layout(controls: &[TuningControl]) -> TuningLayout<'_> {
-    fn row<'a, 'b>(rows: &'b mut Vec<TuningStateRow<'a>>, state: u8) -> &'b mut TuningStateRow<'a> {
-        let index = match rows.iter().position(|row| row.state == state) {
-            Some(index) => index,
-            None => {
-                rows.push(TuningStateRow { state, clock: None, voltage: None });
-                rows.len() - 1
-            }
-        };
-        &mut rows[index]
+    // Keyed by state, so that the rows come out lowest first.
+    type Table<'a> = BTreeMap<u8, TuningStateRow<'a>>;
+    fn row<'a, 'b>(rows: &'b mut Table<'a>, state: u8) -> &'b mut TuningStateRow<'a> {
+        rows.entry(state).or_insert(TuningStateRow { state, clock: None, voltage: None })
     }
-    let mut layout = TuningLayout::default();
+    let mut limits = Vec::new();
+    let (mut core, mut memory) = (Table::new(), Table::new());
     for control in controls {
         match (control.kind, control.state) {
-            (TuningKind::CoreClock, Some(state)) => {
-                row(&mut layout.core, state).clock = Some(control)
-            }
-            (TuningKind::CoreVoltage, Some(state)) => {
-                row(&mut layout.core, state).voltage = Some(control);
-            }
+            (TuningKind::CoreClock, Some(state)) => row(&mut core, state).clock = Some(control),
+            (TuningKind::CoreVoltage, Some(state)) => row(&mut core, state).voltage = Some(control),
             (TuningKind::MemoryClock, Some(state)) => {
-                row(&mut layout.memory, state).clock = Some(control);
+                row(&mut memory, state).clock = Some(control);
             }
             (TuningKind::MemoryVoltage, Some(state)) => {
-                row(&mut layout.memory, state).voltage = Some(control);
+                row(&mut memory, state).voltage = Some(control);
             }
-            _ => layout.limits.push(control),
+            _ => limits.push(control),
         }
     }
-    layout.core.sort_by_key(|row| row.state);
-    layout.memory.sort_by_key(|row| row.state);
-    layout
+    TuningLayout {
+        limits,
+        core: core.into_values().collect(),
+        memory: memory.into_values().collect(),
+    }
 }
 
 /// The values to save for a device: every shown value that is not the
@@ -2062,10 +2066,10 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             status("custom.mine", false, ActionState::Different),
         ]);
         assert_eq!(
-            overview(&snapshot),
+            overview(&snapshot, &tweak_index(&snapshot)),
             Overview { enabled: 2, applied: 1, checks_passed: 1, checks_total: 1, restored: 4 }
         );
-        let attention = attention(&snapshot);
+        let attention = attention(&snapshot, &tweak_index(&snapshot));
         assert_eq!(attention.len(), 1);
         assert_eq!(attention[0].title, "Turn off mitigations");
         assert_eq!(attention[0].badge.text, "Contested");
@@ -2082,7 +2086,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         status.power.problem = Some("the power settings could not be read".into());
         snapshot.status = Some(status);
 
-        let items = attention(&snapshot);
+        let items = attention(&snapshot, &tweak_index(&snapshot));
         let seen: Vec<_> = items
             .iter()
             .map(|item| (item.title.as_str(), item.badge.text, item.badge.tone, item.place))
@@ -2104,7 +2108,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn power_settings_in_place_ask_for_nothing() {
         let mut snapshot = snapshot(Vec::new());
         snapshot.status = Some(status_with_fans(DriverState::Missing, FanAvailability::NotInBuild));
-        let items = attention(&snapshot);
+        let items = attention(&snapshot, &tweak_index(&snapshot));
         assert!(items.is_empty(), "(power attention): expected no item | received: {items:?}");
     }
 
@@ -2135,7 +2139,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut snapshot = snapshot(Vec::new());
         snapshot.status = Some(status);
 
-        let items = attention(&snapshot);
+        let items = attention(&snapshot, &tweak_index(&snapshot));
         let seen: Vec<_> =
             items.iter().map(|item| (item.title.as_str(), item.badge.text, item.place)).collect();
         assert_eq!(
@@ -2153,7 +2157,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn failed_check_asks_for_attention_with_its_summary() {
         let snapshot = snapshot(vec![status("security.check", false, ActionState::Different)]);
-        let attention = attention(&snapshot);
+        let attention = attention(&snapshot, &tweak_index(&snapshot));
         assert_eq!(attention[0].badge.text, "Needs attention");
         assert_eq!(attention[0].note, "Secure Boot stops tampered boot software.");
         assert_eq!(attention[0].place, AttentionPlace::Category(Category::Security));
@@ -2524,8 +2528,16 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         ]);
         for level in [ViewLevel::Simple, ViewLevel::Advanced] {
             let summary = HomeSummary::new(&snapshot, level);
-            assert_eq!(summary.overview, overview(&snapshot), "(overview at {level:?})");
-            assert_eq!(summary.attention, attention(&snapshot), "(attention at {level:?})");
+            assert_eq!(
+                summary.overview,
+                overview(&snapshot, &tweak_index(&snapshot)),
+                "(overview at {level:?})"
+            );
+            assert_eq!(
+                summary.attention,
+                attention(&snapshot, &tweak_index(&snapshot)),
+                "(attention at {level:?})"
+            );
             let counted: Vec<_> =
                 summary.categories.iter().map(|card| (card.category, card.on, card.all)).collect();
             let expected: Vec<_> = categories(&snapshot, level)
