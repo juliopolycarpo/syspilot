@@ -51,8 +51,19 @@ fn active_scheme() -> Result<GUID, OsError> {
     Ok(copy)
 }
 
+/// What `PowerReadACValueIndex` and `PowerReadDCValueIndex` made of a
+/// missing setting: the same code as for a plan that doesn't exist, so the
+/// plan has to be looked at to tell them apart.
+fn read_missing(
+    scheme: &GUID,
+    context: impl FnOnce() -> String,
+) -> Result<Option<PowerValues>, OsError> {
+    if plan_exists(scheme) { Ok(None) } else { Err(os_error(context(), ERROR_FILE_NOT_FOUND)) }
+}
+
 /// Reads a setting's values in `scheme`; `Ok(None)` when it has no such
-/// setting. The GUIDs are checked before the system is asked anything.
+/// setting, and a not-found error when the plan itself is gone. The GUIDs
+/// are checked before the system is asked anything.
 fn read_values(
     scheme: &GUID,
     subgroup: &str,
@@ -68,7 +79,7 @@ fn read_values(
     };
     match status {
         0 => {}
-        ERROR_FILE_NOT_FOUND => return Ok(None),
+        ERROR_FILE_NOT_FOUND => return read_missing(scheme, context),
         code => return Err(os_error(context(), code)),
     }
     // SAFETY: as above, with `dc` as the out-pointer.
@@ -77,9 +88,30 @@ fn read_values(
     };
     match status {
         0 => Ok(Some(PowerValues { ac, dc })),
-        ERROR_FILE_NOT_FOUND => Ok(None),
+        ERROR_FILE_NOT_FOUND => read_missing(scheme, context),
         code => Err(os_error(context(), code)),
     }
+}
+
+/// Whether Windows has a plan `scheme`. Asks for the size of its name and
+/// nothing more: "file not found" says the plan is gone. Any other answer
+/// (a vendor plan's name can be unreadable) leaves it as existing, so a
+/// plan is never taken for deleted on a guess.
+fn plan_exists(scheme: &GUID) -> bool {
+    let mut size = 0u32;
+    // SAFETY: a null buffer asks for the size, written to `size`; the GUID
+    // refers to a value that outlives the call.
+    let status = unsafe {
+        PowerReadFriendlyName(
+            ptr::null_mut(),
+            scheme,
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            &mut size,
+        )
+    };
+    status != ERROR_FILE_NOT_FOUND
 }
 
 /// Writes a setting's values in `scheme`; `None` leaves that power source
@@ -535,6 +567,16 @@ mod tests {
     #[test]
     fn a_plan_name_is_written_as_utf16_with_its_terminator() {
         assert_eq!(name_bytes("Aé"), [0x41, 0, 0xe9, 0, 0, 0]);
+    }
+
+    /// Reads only: the size of a plan's name says whether the plan exists.
+    #[test]
+    fn a_plan_exists_when_windows_has_it_and_not_when_it_does_not() {
+        let active = guid(&WinPowerOptions.active_plan().unwrap(), "plan").unwrap();
+        assert!(plan_exists(&active), "(active plan): expected it to exist");
+        // Version-4 GUID no plan has.
+        let missing = guid("00000000-0000-4000-8000-5359534e4f50", "plan").unwrap();
+        assert!(!plan_exists(&missing), "(plan 5359534e4f50): expected it not to exist");
     }
 
     /// Reads only: lists the plans of this machine and the active one.
