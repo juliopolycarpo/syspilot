@@ -124,6 +124,9 @@ mod active {
         changed: bool,
         suspended: bool,
         last_step: Option<Instant>,
+        /// The newest plan that arrived while `session` was still handing
+        /// its channels back; it is opened once they are back with the BIOS.
+        deferred_plan: Option<FanPlan>,
     }
 
     /// The sensors a session's curves read: the map its controller wants and
@@ -173,6 +176,7 @@ mod active {
                 changed: false,
                 suspended: false,
                 last_step: None,
+                deferred_plan: None,
             }
         }
 
@@ -188,10 +192,24 @@ mod active {
         /// controlled is opened even for a plan with no curve, so that a
         /// channel a crashed predecessor left in manual mode is handed back
         /// whether or not the plan mentions it.
+        ///
+        /// When the old session cannot hand a channel back (another tool holds
+        /// the bus), the new plan waits: the old session stays, held at full
+        /// duty and stepped by [`Fans::tick`] until the channel is back with
+        /// the BIOS, and only then is the plan opened. Opening it earlier would
+        /// fail on the same bus and drop the one session that can still hand
+        /// the channel back.
         pub fn set_plan(&mut self, plan: FanPlan) {
-            if let Some(mut old) = self.session.take() {
-                old.stop();
+            if let Some(old) = self.session.as_mut() {
+                let runtime = old.stop();
+                if old.has_work() {
+                    self.report(runtime);
+                    self.deferred_plan = Some(plan);
+                    return;
+                }
             }
+            self.session = None;
+            self.deferred_plan = None;
             self.last_step = None;
             let enabled: Vec<&FanCurve> =
                 plan.curves.iter().filter(|curve| curve.enabled).collect();
@@ -252,10 +270,14 @@ mod active {
             self.sources.refresh(sample.values);
             let runtime = session.tick(&self.sources.readings, elapsed);
             // A session kept only to retry a restore ends when it succeeds.
-            if !session.has_work() {
+            let finished = !session.has_work();
+            if finished {
                 self.session = None;
             }
             self.report(runtime);
+            if finished && let Some(plan) = self.deferred_plan.take() {
+                self.set_plan(plan);
+            }
         }
 
         /// The machine is about to sleep: the fans go back to the BIOS.
@@ -276,8 +298,11 @@ mod active {
             }
         }
 
-        /// Hands every fan back to the BIOS and drops the session.
+        /// Hands every fan back to the BIOS and drops the session. A channel
+        /// that is still not back is retried one last time by the session's
+        /// drop, then by the next start's recovery.
         pub fn stop(&mut self) {
+            self.deferred_plan = None;
             if let Some(mut session) = self.session.take() {
                 let runtime = session.stop();
                 self.report(runtime);
@@ -574,6 +599,94 @@ mod active {
             fans.set_plan(plan(vec![curve(true)]));
             assert!(!fans.needs_steps());
             assert!(fans.take_changes().is_none());
+        }
+
+        #[test]
+        fn a_new_plan_waits_for_an_old_session_that_could_not_hand_its_fan_back() {
+            let (mut fans, handles) = fans_on_replay();
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 3);
+            fans.take_changes();
+            // Another tool holds the ISA bus mutex: the old session's restore
+            // fails, and so would opening a session on the same bus.
+            handles.hold_isa_bus_elsewhere(true);
+            fans.set_plan(plan(vec![curve(true)]));
+
+            assert_eq!(
+                handles.directories().len(),
+                1,
+                "(new plan while the bus is held): expected no session opened on a bus that \
+                 cannot be used | received an open"
+            );
+            assert!(fans.needs_steps(), "the old session stays and is stepped");
+            let runtime = fans.take_changes().unwrap();
+            assert_eq!(
+                (runtime[0].phase, runtime[0].problem.is_some()),
+                (FanPhase::ReleasePending, true),
+                "(reported phase): expected ReleasePending with the reason | received: {runtime:?}"
+            );
+            assert_eq!(handles.stored_channels(), ["pwm1"], "the saved original is kept");
+
+            // Ticks while the bus is held leave things as they are.
+            step(&mut fans, Some(45.0), 2);
+            assert_eq!(handles.directories().len(), 1);
+            assert!(fans.needs_steps());
+
+            // The other tool lets go: the next step hands the fan back, then
+            // the new plan opens.
+            handles.hold_isa_bus_elsewhere(false);
+            step(&mut fans, Some(45.0), 1);
+            assert_eq!(handles.directories().len(), 2, "the deferred plan was opened");
+            assert!(
+                handles.fan_writes().contains(&(0x102, BIOS_MODE)),
+                "(hand back): expected the BIOS mode written back | received: {:?}",
+                handles.fan_writes()
+            );
+            assert!(fans.needs_steps(), "the new session follows its curve");
+            assert_eq!(fans.take_changes().unwrap()[0].phase, FanPhase::Bios);
+            step(&mut fans, Some(45.0), 3);
+            assert_eq!(fans.take_changes().unwrap()[0].phase, FanPhase::Manual);
+        }
+
+        #[test]
+        fn a_bus_held_for_a_moment_does_not_stop_a_new_plan_from_handing_back() {
+            let (mut fans, handles) = fans_on_replay();
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 3);
+            handles.hold_isa_bus_elsewhere(true);
+            let other_tool = handles.clone();
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                other_tool.hold_isa_bus_elsewhere(false);
+            });
+            fans.set_plan(plan(vec![curve(true)]));
+            release.join().unwrap();
+
+            // The old session's own chip, not a later session's recovery of
+            // the record it would otherwise have left.
+            assert_eq!(
+                handles.fan_writes_of_session(0).last(),
+                Some(&(0x102, BIOS_MODE)),
+                "(hand back after a short hold): expected the old session to write the BIOS mode \
+                 back | received: {:?}",
+                handles.fan_writes_of_session(0)
+            );
+            assert_eq!(handles.directories().len(), 2, "the new plan opened at once");
+            assert_eq!(fans.take_changes().unwrap()[0].phase, FanPhase::Bios);
+        }
+
+        #[test]
+        fn the_last_stop_reports_a_fan_it_could_not_hand_back_as_pending_not_bios() {
+            let (mut fans, handles) = fans_on_replay();
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 3);
+            fans.take_changes();
+            handles.hold_isa_bus_elsewhere(true);
+            fans.stop();
+
+            let runtime = fans.take_changes().unwrap();
+            assert_eq!(runtime[0].phase, FanPhase::ReleasePending, "{runtime:?}");
+            assert_eq!(handles.stored_channels(), ["pwm1"], "the next start recovers it");
         }
 
         #[test]

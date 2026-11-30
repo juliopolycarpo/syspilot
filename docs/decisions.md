@@ -824,3 +824,29 @@ reported as unreadable and everything is reverted until the service restarts,
 as with any damaged profile; the real file stays where it was until the next
 change replaces it. The set-aside copy of an unreadable file holds the reason,
 not the content, and one of a UTF-16 file holds its lossy text.
+
+## 35. A fan that could not be handed back keeps its session
+
+**Decision.** `FanController::stop` and `prepare_shutdown` retry a release that
+failed for up to 500 ms (a pause of 50 ms between attempts), then hold a channel
+that is still not back with the BIOS at full duty. The channel stays "release
+pending" with its saved record. A stopped or suspended controller keeps
+retrying it on every tick, and its drop tries once more. When a new plan
+arrives while the old session still has such a channel, the worker keeps the
+old session, steps it with the ticks it already gets, and opens the new plan
+once the channel is back.
+
+**Why.** Another monitoring tool can hold the ISA bus mutex for longer than the
+100 ms one bus wait. The restore then failed once, the session was dropped and
+nothing retried: opening the next session needs the same mutex, so no session
+existed, the fan stayed in manual mode at its last curve duty and the status
+said "BIOS". Waiting is bounded because the service kills a replaced worker
+two seconds after it asks it to leave. Full duty is the fail-safe of
+decision 18 for a fan nobody follows any more. The retry adds no timer: the
+worker's own two-second step already runs while a session exists.
+
+**Cost.** A stop can take up to about 700 ms when the bus stays held (the
+window, plus an attempt that began before it ended). A plan change waits as
+long as the other tool holds the bus, with the fan at full duty. A safety
+write still goes through the shared ISA mutex, so a program that holds it can
+delay it; whether to skip that mutex for safety writes is not decided here.

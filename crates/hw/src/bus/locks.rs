@@ -219,7 +219,7 @@ impl BusLocks for SystemBusLocks {
 /// `held_elsewhere` report contention.
 #[derive(Debug, Default)]
 pub struct FakeBusLocks {
-    held_elsewhere: Vec<BusKind>,
+    held_elsewhere: Mutex<Vec<BusKind>>,
     live: Arc<AtomicUsize>,
     history: Mutex<Vec<BusKind>>,
 }
@@ -232,7 +232,15 @@ impl FakeBusLocks {
 
     /// Locks where another program holds `buses`.
     pub fn held_by_another_program(buses: &[BusKind]) -> Self {
-        Self { held_elsewhere: buses.to_vec(), ..Self::default() }
+        Self { held_elsewhere: Mutex::new(buses.to_vec()), ..Self::default() }
+    }
+
+    /// From now on another program holds exactly `buses` (none to let go of
+    /// them), as a monitoring tool takes and drops a mutex while a test runs.
+    pub fn set_held_by_another_program(&self, buses: &[BusKind]) {
+        if let Ok(mut held) = self.held_elsewhere.lock() {
+            *held = buses.to_vec();
+        }
     }
 
     /// Guards currently alive.
@@ -248,7 +256,7 @@ impl FakeBusLocks {
 
 impl BusLocks for FakeBusLocks {
     fn acquire(&self, bus: BusKind) -> Result<BusGuard<'_>, BusError> {
-        if self.held_elsewhere.contains(&bus) {
+        if self.held_elsewhere.lock().is_ok_and(|held| held.contains(&bus)) {
             return Err(BusError::Contended(bus));
         }
         if let Ok(mut history) = self.history.lock() {
@@ -350,6 +358,24 @@ mod tests {
         impl<T: ?Sized> AmbiguousIfSend<()> for T {}
         impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
         <BusGuard<'static> as AmbiguousIfSend<_>>::check();
+    }
+
+    #[test]
+    fn fake_locks_can_be_held_and_let_go_while_in_use() {
+        let locks = FakeBusLocks::free();
+        assert!(locks.acquire(BusKind::Isa).is_ok());
+        locks.set_held_by_another_program(&[BusKind::Isa]);
+        assert_eq!(
+            locks.acquire(BusKind::Isa).map(|_| ()),
+            Err(BusError::Contended(BusKind::Isa)),
+            "(held lock): expected contention after another program took the bus"
+        );
+        assert!(locks.acquire(BusKind::Smbus).is_ok(), "other buses stay free");
+        locks.set_held_by_another_program(&[]);
+        assert!(
+            locks.acquire(BusKind::Isa).is_ok(),
+            "(released lock): expected the bus free again"
+        );
     }
 
     #[test]
