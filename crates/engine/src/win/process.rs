@@ -5,7 +5,7 @@ use std::ptr;
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
-use syspilot_proto::win::{OwnedHandle, wide};
+use syspilot_proto::win::{OwnedHandle, text_at, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
@@ -30,7 +30,7 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-use super::{last_error, os_error, text_at};
+use super::{last_error, os_error};
 use crate::os::{Launcher, OsError, OsErrorKind, Sessions};
 
 /// Runs commands with `CreateProcess`, as the service account or as the

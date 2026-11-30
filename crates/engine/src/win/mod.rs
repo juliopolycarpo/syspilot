@@ -102,29 +102,6 @@ fn with_privilege<T>(
     result
 }
 
-/// The text of the NUL-terminated UTF-16 string at `text`, without the
-/// terminator.
-///
-/// # Safety
-///
-/// `text` must point at a string that is NUL-terminated and stays alive
-/// and unchanged during the call.
-unsafe fn text_at(text: *const u16) -> String {
-    let length = (0..)
-        .take_while(|&index| {
-            // SAFETY: `take_while` only reaches `index` after every earlier
-            // unit was non-NUL, so `index` is at most the terminator's
-            // position and stays inside the string the caller vouches for.
-            let unit = unsafe { text.add(index) };
-            // SAFETY: `unit` points at an initialised unit of that string:
-            // a character or the terminator itself.
-            unsafe { *unit != 0 }
-        })
-        .count();
-    // SAFETY: `text` is valid for `length` units (measured above).
-    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
-}
-
 /// The system clock.
 pub struct WinClock {
     started: Instant,
@@ -170,18 +147,6 @@ mod tests {
         assert_eq!(os_error("x", ERROR_SERVICE_DOES_NOT_EXIST).kind, OsErrorKind::NotFound);
         assert_eq!(os_error("x", 87).kind, OsErrorKind::Other);
         assert_eq!(os_error("open key", 87).to_string(), "open key: failed (error 87)");
-    }
-
-    #[test]
-    fn text_is_read_up_to_its_terminator() {
-        for expected in ["", "S", "S-1-5-18", "pt-BR \u{e9}\u{1f600}"] {
-            let mut units: Vec<u16> = expected.encode_utf16().collect();
-            // What follows the terminator is not part of the text.
-            units.extend([0, u16::from(b'x'), 0]);
-            // SAFETY: `units` is NUL-terminated and alive for the call.
-            let received = unsafe { text_at(units.as_ptr()) };
-            assert_eq!(received, expected, "(string at a pointer): expected {expected:?}");
-        }
     }
 
     #[test]
