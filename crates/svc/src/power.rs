@@ -86,6 +86,9 @@ pub struct PowerKeeper {
     held_back: bool,
     /// What the last attempt to keep the settings could not put back.
     problem: Option<String>,
+    /// What `problem` names, so that the status doesn't name it again as a
+    /// read that failed. Set and cleared with `problem`.
+    not_put_back: NotPutBack,
     /// The failure of `problem` last written to the history. Only an
     /// attempt that works clears it, not a change the user made, so that
     /// the attempt the user's write sets off doesn't tell it again.
@@ -105,6 +108,16 @@ pub struct PowerKeeper {
     /// [`PowerKeeper::take_created_plan`]: as Windows named it, not found
     /// again by comparing lists that may fail to load.
     created: Option<CreatedPlan>,
+}
+
+/// What an attempt to keep the settings could not put back, by what it is
+/// rather than by its sentence.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NotPutBack {
+    hibernation: bool,
+    fast_startup: bool,
+    /// Plan GUID and setting key of each kept value.
+    values: Vec<(String, String)>,
 }
 
 /// A plan a change copied from another.
@@ -202,6 +215,7 @@ impl PowerKeeper {
             restores: VecDeque::new(),
             held_back: false,
             problem: None,
+            not_put_back: NotPutBack::default(),
             told: None,
             source_problem: None,
             on_battery: None,
@@ -233,6 +247,9 @@ impl PowerKeeper {
     /// Windows failed to read is named with the plan it is in. Those come
     /// last and are capped (see [`name_failures`]), so that a broken plan
     /// can't push the sentences of the switches off the banner.
+    ///
+    /// What the keeper could not put back is already named by its problem,
+    /// so a failed read of the same thing gets no second sentence here.
     pub fn status(&self) -> PowerStatus {
         // The plan switch's failure, then what the keeper could not put
         // back, then each failed read.
@@ -259,10 +276,17 @@ impl PowerKeeper {
                             // without the hardware for it doesn't: normal.
                             Ok(None) => return None,
                             Err(error) => {
-                                unreadable_settings.push(format!(
-                                    "The \"{}\" setting of \"{}\" could not be read: {error}",
-                                    spec.title, plan.name
-                                ));
+                                let named = self
+                                    .not_put_back
+                                    .values
+                                    .iter()
+                                    .any(|(guid, key)| *guid == plan.guid && key == spec.key);
+                                if !named {
+                                    unreadable_settings.push(format!(
+                                        "The \"{}\" setting of \"{}\" could not be read: {error}",
+                                        spec.title, plan.name
+                                    ));
+                                }
                                 return None;
                             }
                         };
@@ -280,10 +304,24 @@ impl PowerKeeper {
             unread("The active power plan", error);
             String::new()
         });
-        let hibernation =
-            self.options.hibernation().map_err(|error| unread("Hibernation", error)).ok();
-        let fast_startup =
-            self.options.fast_startup().map_err(|error| unread("Fast startup", error)).ok();
+        let hibernation = match self.options.hibernation() {
+            Ok(on) => Some(on),
+            Err(error) => {
+                if !self.not_put_back.hibernation {
+                    unread("Hibernation", error);
+                }
+                None
+            }
+        };
+        let fast_startup = match self.options.fast_startup() {
+            Ok(on) => Some(on),
+            Err(error) => {
+                if !self.not_put_back.fast_startup {
+                    unread("Fast startup", error);
+                }
+                None
+            }
+        };
         problems.extend(name_failures(unreadable_settings, "power settings could not be read"));
         PowerStatus {
             plans,
@@ -428,6 +466,7 @@ impl PowerKeeper {
         // Not `told`: the attempt this write sets off may fail the same way,
         // and that is no news.
         self.problem = None;
+        self.not_put_back = NotPutBack::default();
         self.source_problem = None;
         if next == *config {
             return Ok(None);
@@ -476,6 +515,7 @@ impl PowerKeeper {
                     // Nothing is kept, so the only problem is what following
                     // the source says now; one told before is not told twice.
                     self.set_problem(None);
+                    self.not_put_back = NotPutBack::default();
                     // A switch that failed is tried again: clearing its
                     // problem untried would hide a plan that still isn't on
                     // until the next plug or unplug.
@@ -591,6 +631,7 @@ impl PowerKeeper {
         };
         let mut named: Vec<String> = Vec::new();
         let mut settings: Vec<String> = Vec::new();
+        let mut not_put_back = NotPutBack::default();
         // What was put back, in the order of the line that says so.
         let mut put_back: Vec<String> = Vec::new();
         let mut plan_switched = None;
@@ -628,7 +669,10 @@ impl PowerKeeper {
                     None => values.push((&value.plan, 1)),
                 },
                 Ok(false) => {}
-                Err(failure) => settings.push(failure),
+                Err(failure) => {
+                    settings.push(failure);
+                    not_put_back.values.push((value.plan.clone(), value.setting.clone()));
+                }
             }
         }
         let mut switches = Vec::new();
@@ -642,7 +686,10 @@ impl PowerKeeper {
             match attempt(result, "Hibernation could not be put back") {
                 Ok(true) => switches.push(format!("hibernation {}", on_or_off(on))),
                 Ok(false) => {}
-                Err(failure) => named.push(failure),
+                Err(failure) => {
+                    named.push(failure);
+                    not_put_back.hibernation = true;
+                }
             }
         }
         if let Some(on) = config.fast_startup {
@@ -655,7 +702,10 @@ impl PowerKeeper {
             match attempt(result, "Fast startup could not be put back") {
                 Ok(true) => switches.push(format!("fast startup {}", on_or_off(on))),
                 Ok(false) => {}
-                Err(failure) => named.push(failure),
+                Err(failure) => {
+                    named.push(failure);
+                    not_put_back.fast_startup = true;
+                }
             }
         }
         named.extend(name_failures(settings, "kept power settings could not be put back"));
@@ -681,6 +731,7 @@ impl PowerKeeper {
             self.events.push(PowerEvent { kind: HistoryKind::Restored, detail });
         }
         self.set_problem(problem);
+        self.not_put_back = not_put_back;
         changed
     }
 
@@ -2170,9 +2221,7 @@ mod tests {
             ..PowerConfig::default()
         };
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
-        // What the keeper holds, not the status: that adds the settings it
-        // could not read, which are another count.
-        let problem = keeper.problem.clone().unwrap_or_default();
+        let problem = keeper.status().problem.unwrap_or_default();
         for spec in &failing[..NAMED_FAILURES] {
             let named = format!("\"{}\" could not be put back in", spec.title);
             assert!(
@@ -2188,6 +2237,64 @@ mod tests {
         assert!(
             problem.ends_with("And 3 more kept power settings could not be put back"),
             "(six kept values unreadable): expected a count of the other three | received: {problem:?}"
+        );
+    }
+
+    /// #113: the status named what could not be put back a second time, as
+    /// a read that failed, so six unreadable settings took eight lines.
+    #[test]
+    fn what_could_not_be_put_back_is_not_named_again_as_unread() {
+        let (options, mut keeper) = laptop();
+        define_every_setting(&options, BALANCED_PLAN);
+        let failing = fail_first_settings(&options, BALANCED_PLAN, NAMED_FAILURES + 3);
+        options.fail_reads(PowerRead::Hibernation);
+        options.fail_reads(PowerRead::FastStartup);
+        let config = PowerConfig {
+            enforce: true,
+            values: failing.iter().map(|spec| kept(BALANCED_PLAN, spec)).collect(),
+            hibernation: Some(true),
+            fast_startup: Some(true),
+            ..PowerConfig::default()
+        };
+        keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
+        let kept_problem = keeper.problem.clone();
+        assert_eq!(
+            kept_problem.as_deref().map(|problem| problem.lines().count()),
+            Some(6),
+            "(two switches, six settings): expected two, three and a count | received: {kept_problem:?}"
+        );
+        let status = keeper.status();
+        assert_eq!(
+            status.problem, kept_problem,
+            "(everything unread is kept): expected one sentence per failure"
+        );
+        assert_eq!(
+            (status.hibernation, status.fast_startup),
+            (None, None),
+            "(unread switches): expected them left out, named or not"
+        );
+
+        // A setting that isn't kept is no part of that problem.
+        let other = &POWER_SETTINGS[NAMED_FAILURES + 3];
+        options.fail_value_reads(BALANCED_PLAN, other.subgroup, other.setting);
+        let problem = keeper.status().problem.unwrap_or_default();
+        let unread = format!("The \"{}\" setting of \"Balanced\" could not be read: ", other.title);
+        assert_eq!(
+            problem.lines().filter(|line| line.contains("could not be read")).collect::<Vec<_>>(),
+            [problem.lines().last().unwrap_or_default()],
+            "(one more setting, not kept): expected it alone as unread | received: {problem:?}"
+        );
+        assert!(
+            problem.lines().last().is_some_and(|line| line.starts_with(&unread)),
+            "(one more setting, not kept): expected a last line starting {unread:?} | received: {problem:?}"
+        );
+
+        // The user's change starts over: what is unread now is said as that.
+        keeper.change(PowerChange::Enforce(false), &config).unwrap();
+        let problem = keeper.status().problem.unwrap_or_default();
+        assert!(
+            problem.starts_with("Hibernation could not be read: "),
+            "(kept problem cleared): expected the failed reads named | received: {problem:?}"
         );
     }
 
