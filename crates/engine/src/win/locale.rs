@@ -34,11 +34,11 @@ use windows_sys::core::{BOOL, PCWSTR};
 
 use super::registry::value_names;
 use super::services::notify_parameters_changed;
-use super::{WinRegistry, WinServices, last_error, os_error};
+use super::{WinRegistry, WinServices, WinSessions, last_error, os_error};
 use crate::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, RegValue, Registry, ServiceStart, Services,
-    TIME_SERVICE_PARAMETERS_KEY, TimeAndLanguage, USER_DESKTOP_KEY, USER_INTERNATIONAL_KEY,
-    UserLanguageSettings,
+    Sessions, TIME_SERVICE_PARAMETERS_KEY, TimeAndLanguage, USER_DESKTOP_KEY,
+    USER_INTERNATIONAL_KEY, UserLanguageSettings,
 };
 
 /// The time zone API, the Windows Time service and a user's hive.
@@ -356,6 +356,14 @@ impl TimeAndLanguage for WinTimeAndLanguage {
     }
 
     fn user_settings(&self, sid: &str) -> Result<UserLanguageSettings, OsError> {
+        // A loaded hive isn't enough: an administrator who only elevated
+        // the app has theirs loaded, but no session to run their job in.
+        let has_session =
+            WinSessions.interactive_user_sids().iter().any(|own| own.eq_ignore_ascii_case(sid));
+        if !has_session {
+            let context = format!("read the language settings of {sid}: no session of theirs");
+            return Err(OsError::new(OsErrorKind::NotFound, context, 0));
+        }
         let hive = Hive::User(sid.to_owned());
         if !WinRegistry.key_exists(&hive, "Control Panel")? {
             let context = format!("read the language settings of {sid}: not signed in");
@@ -488,5 +496,12 @@ mod tests {
         );
         let missing = WinTimeAndLanguage.user_settings("S-1-5-21-0-0-0-999999").unwrap_err();
         assert_eq!(missing.kind, OsErrorKind::NotFound, "(signed-out user): {missing}");
+        // LocalSystem's hive is always loaded, but it has no session.
+        let no_session = WinTimeAndLanguage.user_settings("S-1-5-18").unwrap_err();
+        assert_eq!(
+            no_session.kind,
+            OsErrorKind::NotFound,
+            "(hive loaded, no session): expected not found | received: {no_session}"
+        );
     }
 }

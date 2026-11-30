@@ -44,6 +44,11 @@ use syspilot_proto::region::{
     RegionConfig, RegionStatus, UserRegion, UserRegionStatus, same_language_tag,
 };
 
+/// Why the languages can't be shown or changed for a client with no
+/// session of their own: an app elevated with another administrator's
+/// account, whose jobs would have nowhere to run.
+const NO_SESSION_TEXT: &str = "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.";
+
 /// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
 const CONTEST_THRESHOLD: usize = 3;
 /// Window in which restores are counted.
@@ -424,6 +429,7 @@ impl RegionKeeper {
             .auto_time()
             .map_err(|error| unread("Setting the time automatically", error))
             .ok();
+        let mut no_session = false;
         let user = sid.and_then(|sid| match self.system.user_settings(sid) {
             Ok(now) => Some(UserRegionStatus {
                 languages: now.languages,
@@ -433,13 +439,20 @@ impl RegionKeeper {
                 location: now.location,
                 applying: self.applying(sid),
             }),
-            // Someone who isn't signed in has nothing to show.
-            Err(error) if error.kind == OsErrorKind::NotFound => None,
+            // The client is connected, so not signed in means the app was
+            // elevated with an account that has no session here.
+            Err(error) if error.kind == OsErrorKind::NotFound => {
+                no_session = true;
+                None
+            }
             Err(error) => {
                 unread("Your language settings", error);
                 None
             }
         });
+        if no_session {
+            problems.push(NO_SESSION_TEXT.to_owned());
+        }
         if let Some(problem) = sid.and_then(|sid| self.user_problems.get(&sid.to_ascii_uppercase()))
         {
             problems.push(problem.clone());
@@ -567,8 +580,12 @@ impl RegionKeeper {
         sid: &str,
         settings: UserRegion,
     ) -> Result<(), ServiceError> {
-        if let Err(error) = self.system.user_settings(sid) {
-            return Err(failed("find your language settings", &error));
+        match self.system.user_settings(sid) {
+            Ok(_) => {}
+            Err(error) if error.kind == OsErrorKind::NotFound => {
+                return Err(refused(ErrorCode::NotFound, NO_SESSION_TEXT.to_owned()));
+            }
+            Err(error) => return Err(failed("find your language settings", &error)),
         }
         if next.enforce {
             self.record_user(next, sid, false);
@@ -1157,7 +1174,8 @@ mod tests {
 
     #[test]
     fn a_failed_job_is_named_in_the_status_and_a_page_change_writes_no_line() {
-        let (_, _, mut keeper) = keeper();
+        let (system, _, mut keeper) = keeper();
+        system.set_user_externally(OTHER_SID, signed_in_settings());
         keeper
             .change(RegionChange::Format("en-US".into()), &RegionConfig::default(), Some(SID))
             .unwrap();
@@ -1321,6 +1339,28 @@ mod tests {
         keeper.trigger(&RegionTrigger::Boot, &config, Instant::now());
         assert!(runner.started().is_empty());
         assert!(keeper.watches(&config).iter().all(|watch| watch.hive == Hive::Machine));
+    }
+
+    #[test]
+    fn an_account_with_no_session_is_told_so_and_nothing_is_started() {
+        let (system, runner, mut keeper) = keeper();
+        system.sign_out(SID);
+        let refusal = keeper
+            .change(RegionChange::Format("en-US".into()), &RegionConfig::default(), Some(SID))
+            .unwrap_err();
+        assert_eq!(
+            (refusal.code, refusal.message.as_str()),
+            (ErrorCode::NotFound, NO_SESSION_TEXT),
+            "(change for an account with no session): expected it refused"
+        );
+        assert!(runner.started().is_empty(), "(refused change): expected no job");
+        let status = keeper.status(Some(SID));
+        assert_eq!(status.user, None, "(status): expected no language settings");
+        assert_eq!(
+            status.problem.as_deref(),
+            Some(NO_SESSION_TEXT),
+            "(status): expected the reason named"
+        );
     }
 
     #[test]
