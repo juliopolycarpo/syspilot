@@ -11,7 +11,7 @@ use syspilot_proto::Instance;
 use syspilot_proto::catalog::Category;
 use syspilot_proto::message::Request;
 use syspilot_proto::power::PowerChange;
-use syspilot_proto::profile::{LoggingConfig, UpdateMode};
+use syspilot_proto::profile::{CustomAction, LoggingConfig, UpdateMode};
 use syspilot_proto::region::RegionChoices;
 use syspilot_proto::tuning::{TuningDevice, TuningSetting};
 use windows_reactor::*;
@@ -25,14 +25,17 @@ use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages};
 
+mod logging;
 mod power;
 mod press;
 mod region;
+mod settling;
 
 pub use power::PowerInput;
 pub use press::Press;
 use press::Presses;
 pub use region::RegionInput;
+use settling::Settling;
 
 /// Pause before trying to reach the service again.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -254,6 +257,24 @@ pub enum Dialog {
     },
 }
 
+impl Dialog {
+    /// The switch whose flip this dialog holds back: its choice is in
+    /// [`App::pending`] and no request carries it until the user agrees.
+    fn held_switch(&self) -> Option<String> {
+        match self {
+            Self::Weakens { id, .. } => Some(id.clone()),
+            Self::Tuning { action: TuningAction::Switch { device, .. }, .. } => {
+                Some(tuning_switch(device))
+            }
+            Self::Tuning { .. }
+            | Self::AdvancedLevel
+            | Self::RemoveCustom { .. }
+            | Self::ClearHistory
+            | Self::RemovePlan { .. } => None,
+        }
+    }
+}
+
 /// The name under which a device's tuning switch waits for the service, in
 /// [`App::pending`].
 pub fn tuning_switch(device: &str) -> String {
@@ -318,7 +339,10 @@ pub enum Message {
     /// draft the request was made from, and the outcome.
     TuningSent(String, BTreeMap<String, i32>, Result<(), Failure>),
     /// A plan's add or rename finished, with what the user typed for it.
-    PlanSent(model::power::PlanDraft, Result<(), Failure>),
+    PlanSent(model::power::PlanDraft, Result<(), Failure>, Accepted),
+    /// A new custom action was sent and answered, with the form it was built
+    /// from.
+    CustomSent(CustomForm, Result<(), Failure>, Accepted),
     /// The open dialog was answered.
     Answered(ContentDialogResult),
     /// The message banner was closed.
@@ -360,6 +384,8 @@ pub enum Message {
     LoggingInterval(Option<f64>),
     /// The timer that sends the logging interval once it settles woke up.
     LoggingIntervalTimer,
+    /// The timer could not start, so the interval is not waited for.
+    LoggingIntervalTimerRefused,
     /// An update mode was picked by index.
     PickUpdateMode(Option<usize>),
     /// "Check now" for a new version.
@@ -368,7 +394,7 @@ pub enum Message {
     InstallUpdate,
     /// The service answered "Update now": what the update companion is
     /// to be told, if there is one to hand over to, and the answer.
-    UpdateStarted(Option<launch::Handover>, Result<(), Failure>),
+    UpdateStarted(Option<launch::Handover>, Result<(), Failure>, Accepted),
     /// A tuning value was entered: device key, control key, the number.
     TuningValue(String, String, Option<f64>),
     /// The tuning switch of a device was flipped.
@@ -420,9 +446,8 @@ pub struct App {
     reload_wanted: bool,
     listening: bool,
     retrying: bool,
-    /// Entries whose request went out; their switch is released on the
-    /// next load.
-    settled: Vec<String>,
+    /// The requests switches wait on, and when a load releases them.
+    settling: Settling,
 
     /// Whether there is data to show.
     pub link: Link,
@@ -498,7 +523,7 @@ fn settle_wait(since: Duration) -> Option<Duration> {
 }
 
 /// The background work that keeps the app connected.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Work {
     /// Loading the snapshot.
     Load,
@@ -506,36 +531,138 @@ enum Work {
     Listen,
     /// Waiting to try the service again.
     Retry,
+    /// A request, with the entry whose switch waits for it (see
+    /// [`Message::Sent`]).
+    Request(Option<String>),
+    /// A request for a device's tuning, with the name of its switch and the
+    /// draft it was made from (see [`Message::TuningSent`]).
+    DeviceRequest(String, BTreeMap<String, i32>),
+    /// A plan's add or rename, with what the user typed for it.
+    PlanRequest(model::power::PlanDraft, Accepted),
+    /// A new custom action, with the form it was built from.
+    CustomRequest(CustomForm, Accepted),
+    /// The request to update now, with what the update companion is to be
+    /// told.
+    Update(Option<launch::Handover>, Accepted),
+    /// Reading the lists of the Time and language page.
+    RegionChoices,
+    /// The wait that lets a logging interval settle.
+    LoggingTimer,
 }
 
 /// The message that stands for `work` when the toolkit won't start it,
 /// which it refuses while too much of the app's background work is running
 /// or waiting to be taken up. Without one the app would wait for an answer
-/// that never comes: `loading`, `listening` and `retrying` would stay set,
-/// and the window would stay as it was.
+/// that never comes: `loading`, `listening` and `retrying` would stay set, a
+/// switch would wait for a request that was never sent, the lists of the
+/// Time and language page would stay unasked for, and the window would stay
+/// as it was.
 ///
 /// A load or a listener ends as it would have had it failed, so the app
 /// shows why and tries again. A wait before that try only gives up its
 /// claim: trying at once would be refused too, and the two would follow
-/// each other without pause. The next page opened tries again.
+/// each other without pause. The next page opened tries again, and so does
+/// a retry of the lists. A request ends as the service's refusal would end
+/// it: the switch goes back and the user is told why. The toolkit also
+/// delivers this message when the work ran and only its answer found the
+/// queue full, so a request whose outcome the app acts on (a form to give
+/// back, an update to hand over) carries an [`Accepted`] that tells the two
+/// apart. The wait for a
+/// logging interval ends at once and sends it, as the wait only keeps a
+/// drag from sending one request per pixel.
 fn rejection(work: Work) -> Message {
-    let failure = || Failure::Other(TOO_BUSY.to_owned());
+    let busy = |text: &str| Failure::Other(text.to_owned());
     match work {
-        Work::Load => Message::Loaded(Err(failure())),
-        Work::Listen => Message::Signal(Err(failure())),
+        Work::Load => Message::Loaded(Err(busy(TOO_BUSY))),
+        Work::Listen => Message::Signal(Err(busy(TOO_BUSY))),
         Work::Retry => Message::RetryRefused,
+        Work::Request(entry) => Message::Sent(entry, Err(busy(TOO_BUSY_TO_SEND))),
+        Work::DeviceRequest(entry, draft) => {
+            Message::TuningSent(entry, draft, Err(busy(TOO_BUSY_TO_SEND)))
+        }
+        Work::PlanRequest(draft, accepted) => {
+            Message::PlanSent(draft, Err(busy(TOO_BUSY_TO_SEND)), accepted)
+        }
+        Work::CustomRequest(form, accepted) => {
+            Message::CustomSent(form, Err(busy(TOO_BUSY_TO_SEND)), accepted)
+        }
+        Work::Update(handover, accepted) => {
+            Message::UpdateStarted(handover, Err(busy(TOO_BUSY_TO_SEND)), accepted)
+        }
+        Work::RegionChoices => Message::RegionChoicesLoaded(Err(busy(TOO_BUSY))),
+        Work::LoggingTimer => Message::LoggingIntervalTimerRefused,
     }
+}
+
+/// Whether arriving at `page` from `before` loads the data again: when the
+/// page shows what changes outside SysPilot (see [`Page::loads_on_arrival`]),
+/// and also whenever there is no data and nothing is on its way to get it
+/// (`on_its_way`: a load running or a retry waiting). That is what a refused
+/// retry leaves, and [`rejection`] promises the next page opened tries again.
+fn arrival_loads(before: Page, page: Page, link: &Link, on_its_way: bool) -> bool {
+    (page != before && page.loads_on_arrival()) || (*link != Link::Ready && !on_its_way)
 }
 
 /// What the app says when its own background work could not be started.
 const TOO_BUSY: &str = "SysPilot is too busy to check on the service right now.";
 
+/// What the app says when the answer to a request is lost to the same
+/// shortage. The request may or may not have been sent: the toolkit also
+/// delivers this in place of the answer of a request that ran, when its
+/// queue is full at that moment.
+const TOO_BUSY_TO_SEND: &str =
+    "SysPilot couldn't confirm that the service got that. Check the page before you try again.";
+
+/// Set by the background work of a request once the service has taken it,
+/// and shared with the message that stands for the work if the toolkit
+/// refuses it. The toolkit delivers that message in place of the real answer
+/// when its queue is full as the work ends, so a refusal does not say the
+/// request was not made: only this does.
+#[derive(Debug, Clone, Default)]
+pub struct Accepted(Arc<AtomicBool>);
+
+impl Accepted {
+    /// Records that the service took the request.
+    fn mark(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// `result` as the app is to treat it: see [`confirmed`].
+    fn confirm(&self, result: Result<(), Failure>) -> Result<(), Failure> {
+        confirmed(result, self.0.load(Ordering::Acquire))
+    }
+}
+
+/// The answer to a request, given that the service `accepted` it or not. A
+/// refusal that arrives for a request the service took is not one: the
+/// form is not given back for an action that was saved, and an update that
+/// started still hands over to the companion.
+fn confirmed(result: Result<(), Failure>, accepted: bool) -> Result<(), Failure> {
+    if accepted { Ok(()) } else { result }
+}
+
+/// Sends `request` and records in `accepted` that the service took it.
+fn send_and_mark(
+    backend: &dyn Backend,
+    request: &Request,
+    accepted: &Accepted,
+) -> Result<(), Failure> {
+    let result = backend.send(request);
+    if result.is_ok() {
+        accepted.mark();
+    }
+    result
+}
+
 /// Wakes the app with [`Message::LoggingIntervalTimer`] after `wait`.
 fn wait_for_logging_interval(wait: Duration, context: &ComponentContext<App>) {
-    _ = context.spawn_background(move |_| {
-        std::thread::sleep(wait);
-        Message::LoggingIntervalTimer
-    });
+    _ = context.spawn_background_with_rejection(
+        move |_| {
+            std::thread::sleep(wait);
+            Message::LoggingIntervalTimer
+        },
+        rejection(Work::LoggingTimer),
+    );
 }
 
 /// Clamps and rounds a user-entered logging interval to 1..=3600 seconds.
@@ -639,6 +766,7 @@ impl App {
             return;
         }
         self.loading = true;
+        self.settling.load_started();
         let backend = Arc::clone(&self.backend);
         let refresh = self.page.refreshes_tuning();
         _ = context.spawn_background_with_rejection(
@@ -660,7 +788,8 @@ impl App {
     fn open(&mut self, page: Page, context: &ComponentContext<Self>) {
         let before = self.page;
         self.go(page);
-        if self.page != before && self.page.loads_on_arrival() {
+        let on_its_way = self.loading || self.retrying;
+        if arrival_loads(before, self.page, &self.link, on_its_way) {
             self.load(context);
         }
         if self.page == Page::Region {
@@ -727,8 +856,15 @@ impl App {
     }
 
     fn send(&mut self, entry: Option<String>, request: Request, context: &ComponentContext<Self>) {
+        if let Some(key) = &entry {
+            self.settling.sent(key);
+        }
         let backend = Arc::clone(&self.backend);
-        _ = context.spawn_background(move |_| Message::Sent(entry, backend.send(&request)));
+        let refused = rejection(Work::Request(entry.clone()));
+        _ = context.spawn_background_with_rejection(
+            move |_| Message::Sent(entry, backend.send(&request)),
+            refused,
+        );
     }
 
     /// Like [`Self::send`] for a request under a device's switch, with the
@@ -742,9 +878,13 @@ impl App {
         request: Request,
         context: &ComponentContext<Self>,
     ) {
+        self.settling.sent(&entry);
         let backend = Arc::clone(&self.backend);
-        _ = context
-            .spawn_background(move |_| Message::TuningSent(entry, draft, backend.send(&request)));
+        let refused = rejection(Work::DeviceRequest(entry.clone(), draft.clone()));
+        _ = context.spawn_background_with_rejection(
+            move |_| Message::TuningSent(entry, draft, backend.send(&request)),
+            refused,
+        );
     }
 
     /// A request finished.
@@ -754,11 +894,10 @@ impl App {
         result: Result<(), Failure>,
         context: &ComponentContext<Self>,
     ) {
-        match (&result, entry) {
-            // The service has it; the next load shows the outcome.
-            (Ok(()), Some(id)) => self.settled.push(id),
-            (Err(_), Some(id)) => _ = self.pending.remove(&id),
-            (_, None) => {}
+        if let Some(id) = entry {
+            // Taken, the switch is released by a load that started after
+            // this answer; refused, it goes back at once (see [`Settling`]).
+            self.settling.answered(&id, result.is_ok(), &mut self.pending);
         }
         if let Err(failure) = result {
             // A refused interval is not saved, so the box must not keep
@@ -840,6 +979,32 @@ impl App {
 
     fn logging(&self) -> LoggingConfig {
         self.snapshot.profile.as_ref().map(|profile| profile.logging.clone()).unwrap_or_default()
+    }
+
+    /// Sends the logging interval the user settled on, if the service doesn't
+    /// have it, and ends the wait that was for it.
+    fn send_logging_interval(&mut self, context: &ComponentContext<Self>) {
+        // The switch's request carries an interval too.
+        let request_out = [pages::settings::LOGGING_INTERVAL, pages::settings::LOGGING_SWITCH]
+            .iter()
+            .any(|key| self.settling.is_out(key));
+        let (saved, can_change) = (self.logging(), self.can_change());
+        let settled = logging::settle_interval(
+            &mut self.logging_interval_changed,
+            self.logging_interval_draft,
+            &saved,
+            &self.pending,
+            (request_out, can_change),
+        );
+        match settled {
+            logging::Settled::Send(logging) => {
+                // Under its own key, so that it counts as out until answered.
+                let entry = Some(pages::settings::LOGGING_INTERVAL.to_owned());
+                self.send(entry, Request::SetLogging(logging), context);
+            }
+            logging::Settled::Discard => self.logging_interval_draft = None,
+            logging::Settled::Nothing => {}
+        }
     }
 
     fn toggle_tweak(&mut self, id: String, on: bool, context: &ComponentContext<Self>) {
@@ -1012,12 +1177,33 @@ impl App {
         let states = &self.snapshot.states;
         match self.form.build(|id| states.iter().any(|status| status.id == id)) {
             Ok(custom) => {
-                self.form = CustomForm { kind: self.form.kind, ..CustomForm::default() };
+                let fresh = self.form.after_sending();
+                let entered = std::mem::replace(&mut self.form, fresh);
                 self.notice = None;
-                self.send(None, Request::PutCustom(custom), context);
+                self.send_custom(entered, custom, context);
             }
             Err(problem) => self.fail(problem),
         }
+    }
+
+    /// Sends a new custom action with the form it was built from, which a
+    /// refusal gives back (see [`CustomForm::refused`]).
+    fn send_custom(
+        &mut self,
+        entered: CustomForm,
+        custom: CustomAction,
+        context: &ComponentContext<Self>,
+    ) {
+        let backend = Arc::clone(&self.backend);
+        let accepted = Accepted::default();
+        let refused = rejection(Work::CustomRequest(entered.clone(), accepted.clone()));
+        _ = context.spawn_background_with_rejection(
+            move |_| {
+                let result = send_and_mark(&*backend, &Request::PutCustom(custom), &accepted);
+                Message::CustomSent(entered, result, accepted)
+            },
+            refused,
+        );
     }
 
     fn loaded(&mut self, result: Result<Box<Snapshot>, Failure>, context: &ComponentContext<Self>) {
@@ -1033,9 +1219,8 @@ impl App {
                 {
                     self.power_plan = Some(guid);
                 }
-                for id in self.settled.drain(..) {
-                    self.pending.remove(&id);
-                }
+                let held = self.dialog.as_ref().and_then(Dialog::held_switch);
+                self.settling.load_finished(&mut self.pending, held.as_deref());
                 if self.logging_interval_draft == Some(self.logging().interval_secs)
                     || !self.can_change()
                 {
@@ -1083,7 +1268,7 @@ impl Component for App {
             reload_wanted: false,
             listening: false,
             retrying: false,
-            settled: Vec::new(),
+            settling: Settling::default(),
             link: Link::Connecting,
             snapshot: Snapshot::default(),
             home: HomeSummary::default(),
@@ -1152,7 +1337,16 @@ impl Component for App {
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
             Message::Reapply(id) => self.send(None, Request::Reapply { id }, context),
             Message::Sent(entry, result) => self.request_done(entry, result, context),
-            Message::PlanSent(draft, result) => self.plan_sent(draft, result, context),
+            Message::PlanSent(draft, result, accepted) => {
+                self.plan_sent(draft, accepted.confirm(result), context);
+            }
+            Message::CustomSent(entered, result, accepted) => {
+                let result = accepted.confirm(result);
+                if result.is_err() {
+                    self.form.refused(entered);
+                }
+                self.request_done(None, result, context);
+            }
             Message::TuningSent(entry, sent, result) => {
                 // What the service now has is no longer a draft. What was
                 // entered after the request went out still is.
@@ -1228,9 +1422,13 @@ impl Component for App {
             }
             Message::AskClearHistory => self.dialog = Some(Dialog::ClearHistory),
             Message::LoggingEnabled(enabled) => {
-                let mut logging = self.logging();
-                if logging.enabled != enabled && self.can_change() {
-                    logging.enabled = enabled;
+                let request = logging::switch_request(
+                    &self.logging(),
+                    &self.pending,
+                    self.logging_interval_draft,
+                    enabled,
+                );
+                if let Some(logging) = request.filter(|_| self.can_change()) {
                     self.pending.insert(pages::settings::LOGGING_SWITCH.to_owned(), enabled);
                     let entry = Some(pages::settings::LOGGING_SWITCH.to_owned());
                     self.send(entry, Request::SetLogging(logging), context);
@@ -1258,16 +1456,12 @@ impl Component for App {
                     wait_for_logging_interval(wait, context);
                     return;
                 }
-                self.logging_interval_changed = None;
-                let Some(seconds) = self.logging_interval_draft else { return };
-                let mut logging = self.logging();
-                if logging.interval_secs != seconds && self.can_change() {
-                    logging.interval_secs = seconds;
-                    self.send(None, Request::SetLogging(logging), context);
-                } else {
-                    self.logging_interval_draft = None;
-                }
+                self.send_logging_interval(context);
             }
+            // With no timer to wait on, the interval goes now: left set,
+            // `logging_interval_changed` would keep every later change from
+            // starting a timer, so none would ever be sent.
+            Message::LoggingIntervalTimerRefused => self.send_logging_interval(context),
             Message::PickUpdateMode(index) => {
                 let picked = index.and_then(|index| UpdateMode::ALL.get(index).copied());
                 let current = self.snapshot.status.as_ref().map(|status| status.update.mode);
@@ -1288,12 +1482,18 @@ impl Component for App {
                     launch::Handover::for_update(instance, status, theme)
                 });
                 let backend = Arc::clone(&self.backend);
-                _ = context.spawn_background(move |_| {
-                    Message::UpdateStarted(handover, backend.send(&Request::InstallUpdate))
-                });
+                let accepted = Accepted::default();
+                let refused = rejection(Work::Update(handover.clone(), accepted.clone()));
+                _ = context.spawn_background_with_rejection(
+                    move |_| {
+                        let result = send_and_mark(&*backend, &Request::InstallUpdate, &accepted);
+                        Message::UpdateStarted(handover, result, accepted)
+                    },
+                    refused,
+                );
             }
-            Message::UpdateStarted(handover, result) => {
-                self.update_started(handover, result, context);
+            Message::UpdateStarted(handover, result, accepted) => {
+                self.update_started(handover, accepted.confirm(result), context);
             }
             Message::TuningValue(device, control, entered) => {
                 self.enter_tuning_value(&device, &control, entered);
@@ -1586,6 +1786,44 @@ mod tests {
     }
 
     #[test]
+    fn a_dialog_holds_the_flip_it_asks_about_and_no_other() {
+        let weakens = Dialog::Weakens {
+            id: "security.mitigations".into(),
+            title: "Turn off mitigations".into(),
+            risk: "x".into(),
+        };
+        let received = weakens.held_switch();
+        assert_eq!(
+            received.as_deref(),
+            Some("security.mitigations"),
+            "(weakening tweak): expected its id | received: {received:?}"
+        );
+        let tuning = Dialog::Tuning {
+            name: "Example GPU".into(),
+            action: TuningAction::Switch { device: "gpu.0".into(), enabled: true },
+        };
+        let received = tuning.held_switch();
+        assert_eq!(
+            received,
+            Some(tuning_switch("gpu.0")),
+            "(tuning switch): expected the device's switch name | received: {received:?}"
+        );
+        for dialog in [
+            Dialog::AdvancedLevel,
+            Dialog::ClearHistory,
+            Dialog::RemoveCustom { id: "custom.a".into(), title: "A".into() },
+            Dialog::RemovePlan { guid: "g".into(), name: "n".into() },
+            Dialog::Tuning { name: "Example GPU".into(), action: TuningAction::ApplyAgain },
+        ] {
+            let received = dialog.held_switch();
+            assert_eq!(
+                received, None,
+                "({dialog:?}): expected no switch held | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_the_tuning_page_has_the_devices_looked_at_again() {
         let refreshing: Vec<Page> =
             Page::ALL.iter().copied().filter(|page| page.refreshes_tuning()).collect();
@@ -1728,19 +1966,224 @@ mod tests {
         let load = rejection(Work::Load);
         assert!(
             matches!(&load, Message::Loaded(Err(Failure::Other(text))) if !text.is_empty()),
-            "(rejected load): expected a failed load that says why"
+            "(rejected load): expected a failed load that says why | received: {}",
+            describe(&load)
         );
         let listen = rejection(Work::Listen);
         assert!(
             matches!(&listen, Message::Signal(Err(Failure::Other(text))) if !text.is_empty()),
-            "(rejected listen): expected a failed listener that says why"
+            "(rejected listen): expected a failed listener that says why | received: {}",
+            describe(&listen)
         );
         // Not `Retry`: a load refused for the same reason would ask for a
         // wait again, and the two would follow each other without pause.
+        let wait = rejection(Work::Retry);
         assert!(
-            matches!(rejection(Work::Retry), Message::RetryRefused),
-            "(rejected wait): expected the wait given up, not a try at once"
+            matches!(wait, Message::RetryRefused),
+            "(rejected wait): expected the wait given up, not a try at once | received: {}",
+            describe(&wait)
         );
+    }
+
+    #[test]
+    fn a_page_opened_after_a_refused_retry_tries_the_service_again() {
+        // The retry wait gave up its claim (`RetryRefused`): the link is
+        // down, no load runs and no retry waits.
+        let down = [Link::NotRunning, Link::Failed("too busy".to_owned())];
+        for link in &down {
+            for page in [Page::Home, Page::Sensors, Page::Tweaks(Category::Privacy)] {
+                assert!(
+                    arrival_loads(Page::Settings, page, link, false),
+                    "({page:?} opened with the link {link:?}): expected a load | received: none"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_opened_while_a_load_or_retry_is_on_its_way_does_not_start_another() {
+        for link in [Link::Connecting, Link::NotRunning] {
+            assert!(
+                !arrival_loads(Page::Settings, Page::Home, &link, true),
+                "(link {link:?}, load or retry on its way): expected no second load | received: a load"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_service_reached_only_the_pages_that_look_again_load_on_arrival() {
+        let cases = [
+            (Page::Home, Page::Sensors, false, "a page that doesn't look again"),
+            (Page::Home, Page::Power, true, "a page that looks again"),
+            // Staying on the page is not an arrival.
+            (Page::Power, Page::Power, false, "the same page"),
+        ];
+        for (before, page, expected, case) in cases {
+            let received = arrival_loads(before, page, &Link::Ready, false);
+            assert_eq!(
+                received, expected,
+                "({case}, service reached): expected a load: {expected} | received: {received}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_that_windows_will_not_start_is_answered_as_a_refusal() {
+        // Each answer carries what the request was made from, so that the
+        // switch waiting for it goes back and what the user typed comes back.
+        let entry = Some("privacy.advertising-id".to_owned());
+        let received = rejection(Work::Request(entry.clone()));
+        assert!(
+            matches!(&received, Message::Sent(sent, Err(Failure::Other(text)))
+                if *sent == entry && text == TOO_BUSY_TO_SEND),
+            "(rejected request): expected the entry's request refused, saying why | received: {}",
+            describe(&received)
+        );
+
+        let draft = BTreeMap::from([("core-clock".to_owned(), 1200)]);
+        let received = rejection(Work::DeviceRequest("tuning:gpu.0".to_owned(), draft.clone()));
+        assert!(
+            matches!(&received, Message::TuningSent(name, sent, Err(Failure::Other(_)))
+                if name == "tuning:gpu.0" && *sent == draft),
+            "(rejected tuning request): expected the switch's name and draft back with a refusal | received: {}",
+            describe(&received)
+        );
+
+        let plan = model::power::PlanDraft::Add("Quiet".to_owned());
+        let received = rejection(Work::PlanRequest(plan.clone(), Accepted::default()));
+        assert!(
+            matches!(&received, Message::PlanSent(sent, Err(Failure::Other(_)), _) if *sent == plan),
+            "(rejected plan request): expected the typed name back with a refusal | received: {}",
+            describe(&received)
+        );
+
+        let entered = CustomForm { title: "Keep Num Lock on".to_owned(), ..CustomForm::default() };
+        let received = rejection(Work::CustomRequest(entered.clone(), Accepted::default()));
+        assert!(
+            matches!(&received, Message::CustomSent(sent, Err(Failure::Other(_)), _) if *sent == entered),
+            "(rejected custom action): expected the entered form back with a refusal | received: {}",
+            describe(&received)
+        );
+
+        let received = rejection(Work::Update(None, Accepted::default()));
+        assert!(
+            matches!(&received, Message::UpdateStarted(None, Err(Failure::Other(_)), _)),
+            "(rejected update): expected a refused update | received: {}",
+            describe(&received)
+        );
+    }
+
+    #[test]
+    fn the_refusal_text_does_not_claim_the_request_was_not_sent() {
+        // The toolkit also delivers it in place of the answer of a request
+        // that ran.
+        assert!(
+            !TOO_BUSY_TO_SEND.contains("too busy to send")
+                && TOO_BUSY_TO_SEND.contains("couldn't confirm"),
+            "(refusal text): expected it to say the answer is unconfirmed | received: {TOO_BUSY_TO_SEND:?}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_in_place_of_the_answer_of_a_request_the_service_took_is_a_yes() {
+        // The toolkit delivered the rejection because its queue was full
+        // when the work ended, after `backend.send` had returned `Ok`.
+        let refused = Err(Failure::Other(TOO_BUSY_TO_SEND.to_owned()));
+        let received = confirmed(refused.clone(), true);
+        assert_eq!(
+            received,
+            Ok(()),
+            "(rejection after the service took the request): expected Ok | received: {received:?}"
+        );
+        let received = confirmed(refused.clone(), false);
+        assert_eq!(
+            received, refused,
+            "(request never accepted): expected the refusal to stand | received: {received:?}"
+        );
+        let received = confirmed(Ok(()), false);
+        assert_eq!(received, Ok(()), "(plain Ok): expected Ok | received: {received:?}");
+    }
+
+    /// A backend whose service turns every request down.
+    struct RefusingBackend;
+
+    impl Backend for RefusingBackend {
+        fn load(&self) -> Result<Snapshot, Failure> {
+            Ok(Snapshot::default())
+        }
+
+        fn send(&self, _request: &Request) -> Result<(), Failure> {
+            Err(Failure::Other("The service refused that.".to_owned()))
+        }
+
+        fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
+            Err(Failure::NotRunning)
+        }
+
+        fn region_choices(&self) -> Result<RegionChoices, Failure> {
+            Ok(RegionChoices::default())
+        }
+    }
+
+    #[test]
+    fn a_request_is_marked_accepted_only_when_the_service_took_it() {
+        let taken = Accepted::default();
+        let backend = ScriptedBackend(Mutex::new(None));
+        let sent = send_and_mark(&backend, &Request::ClearHistory, &taken);
+        assert_eq!(sent, Ok(()), "(service takes it): expected Ok | received: {sent:?}");
+        let received = taken.confirm(Err(Failure::NotRunning));
+        assert_eq!(
+            received,
+            Ok(()),
+            "(service took it, rejection delivered): expected Ok | received: {received:?}"
+        );
+
+        let turned_down = Accepted::default();
+        let sent = send_and_mark(&RefusingBackend, &Request::ClearHistory, &turned_down);
+        assert!(sent.is_err(), "(service refuses): expected Err | received: {sent:?}");
+        let received = turned_down.confirm(sent.clone());
+        assert_eq!(
+            received, sent,
+            "(service refused it): expected the refusal to stand | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn lists_and_timers_that_windows_will_not_start_are_given_up_not_waited_for() {
+        let received = rejection(Work::RegionChoices);
+        assert!(
+            matches!(&received, Message::RegionChoicesLoaded(Err(Failure::Other(text))) if !text.is_empty()),
+            "(rejected lists): expected a failed read of the lists that says why | received: {}",
+            describe(&received)
+        );
+        // Not `LoggingIntervalTimer`: it would start the wait again, be
+        // refused again and follow itself without pause.
+        let received = rejection(Work::LoggingTimer);
+        assert!(
+            matches!(&received, Message::LoggingIntervalTimerRefused),
+            "(rejected timer): expected the wait given up | received: {}",
+            describe(&received)
+        );
+    }
+
+    /// The name of a message's variant, for a failure message: `Message` is
+    /// not `Debug`.
+    fn describe(message: &Message) -> &'static str {
+        match message {
+            Message::Loaded(_) => "Loaded",
+            Message::Signal(_) => "Signal",
+            Message::Sent(..) => "Sent",
+            Message::TuningSent(..) => "TuningSent",
+            Message::PlanSent(..) => "PlanSent",
+            Message::CustomSent(..) => "CustomSent",
+            Message::UpdateStarted(..) => "UpdateStarted",
+            Message::RegionChoicesLoaded(_) => "RegionChoicesLoaded",
+            Message::LoggingIntervalTimer => "LoggingIntervalTimer",
+            Message::LoggingIntervalTimerRefused => "LoggingIntervalTimerRefused",
+            Message::Retry => "Retry",
+            Message::RetryRefused => "RetryRefused",
+            _ => "another message",
+        }
     }
 
     #[test]

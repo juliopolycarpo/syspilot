@@ -75,8 +75,9 @@ fn figures(overview: &Overview) -> View {
 
 fn readings(app: &App) -> View {
     let tiles: Vec<KeyedView> = app.with_trends(|trends| {
-        model::vitals(&app.snapshot.sensors)
-            .into_iter()
+        app.home
+            .vitals
+            .iter()
             .map(|vital| {
                 let value = trends.latest(vital.sensor.id);
                 let tone = model::reading_tone(&vital.sensor, value);
@@ -100,7 +101,7 @@ fn readings(app: &App) -> View {
                         widgets::toned(text, tone, app.palette),
                         chart,
                     )));
-                KeyedView::new(vital.sensor.key, tile)
+                KeyedView::new(vital.sensor.key.clone(), tile)
             })
             .collect()
     });

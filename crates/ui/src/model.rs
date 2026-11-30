@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Reboot, Tweak};
+use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, FanAvailability, FanChannelStatus, FanPhase, FanStatus,
     HistoryEvent, HistoryKind, POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo, UpdateState,
@@ -336,8 +336,6 @@ pub struct TweakRow {
     pub available: bool,
     /// Checks have no switch.
     pub audit: bool,
-    /// Turning it on lowers security and needs a confirmation.
-    pub weakens: bool,
     /// State label.
     pub badge: Option<Badge>,
     /// Explanation of an unusual state.
@@ -412,7 +410,6 @@ fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
         enabled: status.is_some_and(|status| status.enabled),
         available: !not_applicable && !tweak.audit,
         audit: tweak.audit,
-        weakens: tweak.direction == Some(Direction::Weakens),
         badge: status.and_then(|status| entry_badge(status, tweak.audit)),
         note: status.and_then(entry_note),
         restored: status.map_or(0, |status| status.drift_count),
@@ -500,8 +497,6 @@ pub struct Overview {
     pub enabled: usize,
     /// Of those, how many are in place.
     pub applied: usize,
-    /// Of those, how many are contested, blocked or failed.
-    pub problems: usize,
     /// Security checks that passed.
     pub checks_passed: usize,
     /// Security checks in total.
@@ -525,13 +520,7 @@ pub fn overview(snapshot: &Snapshot) -> Overview {
             continue;
         }
         overview.enabled += 1;
-        match status.state {
-            ActionState::Compliant => overview.applied += 1,
-            ActionState::Contested { .. }
-            | ActionState::NotEnforceable { .. }
-            | ActionState::Failed { .. } => overview.problems += 1,
-            _ => {}
-        }
+        overview.applied += usize::from(status.state == ActionState::Compliant);
     }
     overview
 }
@@ -974,9 +963,10 @@ pub struct CategoryCount {
     pub all: usize,
 }
 
-/// What the home page shows of the entry states. The page draws again with
-/// every reading, but none of this changes with one: it is worked out when
-/// the data is loaded or the level changes, not on every draw.
+/// What the home page shows of the entry states and the sensor list. The page
+/// draws again with every reading, but none of this changes with one: it is
+/// worked out when the data is loaded or the level changes, not on every
+/// draw.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HomeSummary {
     /// The headline numbers.
@@ -985,6 +975,8 @@ pub struct HomeSummary {
     pub attention: Vec<AttentionItem>,
     /// The categories with something to show at the level, in page order.
     pub categories: Vec<CategoryCount>,
+    /// The sensors whose readings the page shows at a glance.
+    pub vitals: Vec<Vital>,
 }
 
 impl HomeSummary {
@@ -998,7 +990,12 @@ impl HomeSummary {
                 CategoryCount { category, on, all }
             })
             .collect();
-        Self { overview: overview(snapshot), attention: attention(snapshot), categories }
+        Self {
+            overview: overview(snapshot),
+            attention: attention(snapshot),
+            categories,
+            vitals: vitals(&snapshot.sensors),
+        }
     }
 }
 
@@ -1971,12 +1968,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         ads.drift_count = 3;
         let snapshot = snapshot(vec![ads]);
         let row = &tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "")[0];
-        assert!(row.enabled && row.available && !row.audit && !row.weakens);
+        assert!(row.enabled && row.available && !row.audit);
         assert_eq!(row.badge.as_ref().unwrap().text, "Applied");
         assert_eq!(row.restored, 3);
 
         let rows = tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "");
-        assert!(rows[0].weakens, "a weakening tweak is flagged for confirmation");
         assert!(rows[1].audit && !rows[1].available, "a check has no switch");
     }
 
@@ -2067,14 +2063,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         ]);
         assert_eq!(
             overview(&snapshot),
-            Overview {
-                enabled: 2,
-                applied: 1,
-                problems: 1,
-                checks_passed: 1,
-                checks_total: 1,
-                restored: 4
-            }
+            Overview { enabled: 2, applied: 1, checks_passed: 1, checks_total: 1, restored: 4 }
         );
         let attention = attention(&snapshot);
         assert_eq!(attention.len(), 1);
@@ -2563,6 +2552,33 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             [CategoryCount { category: Category::Privacy, on: 1, all: 1 }],
             "(simple cards): expected only the category with a simple tweak"
         );
+    }
+
+    #[test]
+    fn the_home_summary_keeps_the_vitals_of_the_sensor_list() {
+        let sensor = |id, kind| SensorInfo {
+            id,
+            device: 0,
+            key: format!("cpu.s{id}"),
+            label: format!("Sensor {id}"),
+            kind,
+            driver: false,
+        };
+        let sensors = SensorList {
+            generation: 1,
+            devices: vec![DeviceInfo { name: "CPU".into(), class: DeviceClass::Cpu }],
+            sensors: vec![sensor(0, SensorKind::Frequency), sensor(1, SensorKind::Load)],
+        };
+        let snapshot = Snapshot { sensors, ..Snapshot::default() };
+        let summary = HomeSummary::new(&snapshot, ViewLevel::Simple);
+        let labelled: Vec<_> =
+            summary.vitals.iter().map(|vital| (vital.label, vital.sensor.id)).collect();
+        assert_eq!(
+            labelled,
+            [("Processor load", 1)],
+            "(vitals of the summary): expected the processor load sensor only"
+        );
+        assert_eq!(summary.vitals, vitals(&snapshot.sensors), "(summary vs. vitals())");
     }
 
     #[test]
