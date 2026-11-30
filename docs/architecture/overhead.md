@@ -54,8 +54,9 @@ all the time.
   minute.
 - **Few dependencies.** The service links `windows-sys`, `serde`, `toml` and
   `postcard`. No async runtime, no COM, no WMI. It is built for size
-  (`opt-level = "s"`, fat LTO, `panic = "abort"`, static CRT), and so are
-  `proto` and `engine`, the two libraries that make up most of it.
+  (`opt-level = "z"`, fat LTO, `panic = "abort"`, static CRT), and so are
+  `proto` and `engine`, the two libraries that make up most of it
+  ([decision 26](../decisions.md#26-the-service-is-built-with-opt-level--z)).
 
 Adding a dependency to `crates/svc` requires an entry in
 [decisions](../decisions.md) with its size impact.
@@ -90,6 +91,9 @@ Executable size is checked in CI.
 | 2026-11-25 | release 0.2.2 as published | not measured again | | 1.42 MB |
 | 2026-11-25 | the same, with `proto` and `engine` built for size | not measured again | | 1.22 MB |
 | 2026-11-25 | release, with tuning | not measured again | | 1.29 MB |
+| 2026-11-29 | release, with power and Edge | not measured again | | 1.45 MiB (1,519,616 bytes) |
+| 2026-11-29 | release, with time and language, `opt-level = "s"` | not measured again | | 1.57 MiB (1,643,520 bytes) |
+| 2026-11-29 | the same, with `opt-level = "z"` | not measured again | | 1.46 MiB (1,528,832 bytes) |
 
 Measured on a console run. The second row is after a status request, a sensor
 listing and a session of the app: the service itself does not grow. The sensor

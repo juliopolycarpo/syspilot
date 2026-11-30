@@ -525,4 +525,25 @@ with an administrator's credentials typed in for a standard user, it is the
 administrator's. The display language changes at the next sign-in. Protocol
 version 7 adds the `region` category, `Profile.region`,
 `ServiceStatus.region` and the two requests. The service grows by about
-120 KB.
+120 KB; decision 26 keeps it within its budget.
+
+## 26. The service is built with `opt-level = "z"`
+
+**Decision.** `syspilot-svc`, `proto` and `engine` are built with
+`opt-level = "z"` in release, instead of `"s"`. The dependencies they share
+with the other executables keep the default.
+
+**Why.** The time and language keeper (decision 25) adds about 120 KB to the
+service: the profile's `region` section and its TOML parsing (about 26 KB),
+the keeper's restore and hold-back logic (about 29 KB), the per-user jobs and
+hive reads (about 16 KB), and its strings. Its pick lists were moved to the
+app, which saved 42 KB, but the service was still 1,643,520 bytes against the
+1.5 MB budget (1,572,864). `"z"` brings it to 1,528,832 bytes. Raising the
+budget instead would have given up the requirement; putting the keeper in a
+worker would move the jobs but not the profile, the status or the watches.
+
+**Cost.** `"z"` gives up some loop vectorisation and inlining. Nothing in the
+service is on a hot path: it waits on handles almost all the time, and the
+work it does on an event takes microseconds. 44 KB of headroom is left, so
+the next feature in the service has to pay for itself or move work into a
+worker.
