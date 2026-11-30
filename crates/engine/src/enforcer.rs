@@ -565,6 +565,22 @@ impl Enforcer {
                 Ok(()) => {
                     self.applied.remove(position);
                     self.runtime.remove(&unit.key());
+                    // A key this unit created stays while others hold values
+                    // in it; they take over removing it.
+                    if let Some((hive, root)) =
+                        ops::created_key(&unit.action, &unit.target(), &unit.snapshot)
+                    {
+                        for other in &mut self.applied {
+                            let target = other.target();
+                            ops::adopt_created_key(
+                                &other.action,
+                                &target,
+                                &mut other.snapshot,
+                                &hive,
+                                root,
+                            );
+                        }
+                    }
                     self.record(&unit.entry, HistoryKind::Reverted, described);
                 }
                 Err(error) => {
@@ -1070,6 +1086,15 @@ mod tests {
         Entry { id: id.into(), actions: vec![action], triggers, audit: false, not_applicable: None }
     }
 
+    /// A machine-wide entry `test.at` wanting `name = 1` under `key`.
+    fn registry_entry_at(key: &str, name: &str) -> Entry {
+        let mut entry = registry_entry("test.at", Scope::Machine, name, 1);
+        if let Action::Registry(action) = &mut entry.actions[0] {
+            action.key = key.into();
+        }
+        entry
+    }
+
     /// A machine-wide fixture: one entry `test.value` wanting `Value = 1`
     /// where the system currently holds 7.
     struct Fixture {
@@ -1235,6 +1260,68 @@ mod tests {
                 Some(dword(7)),
                 "({first} applied first, renamed entry turned off): expected the original"
             );
+        }
+    }
+
+    /// #119: only the entry applied first recorded the key as created, so
+    /// turning it off before the others left the key behind, empty.
+    #[test]
+    fn a_key_created_for_several_entries_is_removed_with_the_last_of_them() {
+        let created = format!(r"{KEY}\Created");
+        let entry = |id: &str, key: &str| {
+            let action = Action::Registry(RegistryAction {
+                scope: Scope::Machine,
+                key: key.into(),
+                name: "Value".into(),
+                data: RegData::Dword(1),
+            });
+            let triggers = vec![action.default_triggers()];
+            Entry {
+                id: id.into(),
+                actions: vec![action],
+                triggers,
+                audit: false,
+                not_applicable: None,
+            }
+        };
+        let deeper = format!(r"{created}\Deeper");
+        let ids = ["test.first", "test.second", "test.deeper"];
+        // Every order of turning the three off.
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        for order in orders {
+            let mut fixture = Fixture::new();
+            let entries = || {
+                vec![
+                    entry(ids[0], &created),
+                    Entry { id: ids[1].into(), ..registry_entry_at(&created, "Other") },
+                    entry(ids[2], &deeper),
+                ]
+            };
+            let mut enabled: Vec<String> = Vec::new();
+            for id in ids {
+                enabled.push(id.to_owned());
+                fixture.enforcer.configure(entries(), enabled.clone());
+                fixture.enforcer.reconcile();
+            }
+            assert!(fixture.fake.registry.has_key(&Hive::Machine, &deeper), "(applied): keys");
+            for (turned_off, index) in order.into_iter().enumerate() {
+                enabled.retain(|id| id != ids[index]);
+                fixture.enforcer.configure(entries(), enabled.clone());
+                fixture.enforcer.reconcile();
+                let left = fixture.fake.registry.has_key(&Hive::Machine, &created);
+                assert_eq!(
+                    left,
+                    turned_off < 2,
+                    "(order {order:?}, {} turned off): expected the created key {}",
+                    turned_off + 1,
+                    if turned_off < 2 { "kept for the values in it" } else { "removed" }
+                );
+            }
+            assert!(
+                fixture.fake.registry.has_key(&Hive::Machine, KEY),
+                "(order {order:?}): expected the key that was there before left alone"
+            );
+            assert_eq!(fixture.enforcer.applied.len(), 0, "(order {order:?}): units left");
         }
     }
 

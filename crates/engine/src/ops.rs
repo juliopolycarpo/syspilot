@@ -270,6 +270,50 @@ pub fn revert(
     }
 }
 
+/// The registry key the apply behind `snapshot` created and its revert is
+/// to remove, with its hive.
+pub fn created_key<'a>(
+    action: &Action,
+    target: &Target,
+    snapshot: &'a Snapshot,
+) -> Option<(Hive, &'a str)> {
+    match (action, snapshot) {
+        (Action::Registry(action), Snapshot::Registry { first_missing_key: Some(root), .. }) => {
+            Some((hive_for(action, target), root))
+        }
+        _ => None,
+    }
+}
+
+/// Makes `snapshot` answer for removing the created key `root` of `hive`
+/// too, when its action writes at or below that key and it doesn't answer
+/// for `root` or a key above it already. Returns whether it changed.
+///
+/// Only the first apply under a key finds it missing. When that one is
+/// reverted while others still hold values there, the key stays, and the
+/// others would never remove it: their snapshots say it was there.
+pub fn adopt_created_key(
+    action: &Action,
+    target: &Target,
+    snapshot: &mut Snapshot,
+    hive: &Hive,
+    root: &str,
+) -> bool {
+    let (Action::Registry(action), Snapshot::Registry { first_missing_key, .. }) =
+        (action, snapshot)
+    else {
+        return false;
+    };
+    let below = action.key.get(..root.len()).is_some_and(|head| head.eq_ignore_ascii_case(root))
+        && matches!(action.key.as_bytes().get(root.len()), None | Some(b'\\'));
+    let answers = first_missing_key.as_ref().is_some_and(|own| own.len() <= root.len());
+    if !below || answers || hive_for(action, target) != *hive {
+        return false;
+    }
+    *first_missing_key = Some(root.to_owned());
+    true
+}
+
 /// The registry key to watch for changes to this action's state, if any.
 pub fn watch_for(action: &Action, target: &Target) -> Option<WatchSpec> {
     match action {
@@ -459,6 +503,65 @@ mod tests {
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
         assert!(!fake.registry.has_key(&Hive::Machine, KEY), "the empty leaf is removed");
         assert!(fake.registry.has_key(&Hive::Machine, r"SOFTWARE\SysPilot-Test"));
+    }
+
+    #[test]
+    fn only_a_snapshot_that_found_a_key_missing_names_a_created_key() {
+        let action = registry_action(Scope::User, RegData::Dword(1));
+        let target = Target::User(SID.into());
+        let found = Snapshot::Registry { value: None, first_missing_key: None };
+        assert_eq!(created_key(&action, &target, &found), None);
+        let missing = Snapshot::Registry { value: None, first_missing_key: Some(KEY.into()) };
+        assert_eq!(created_key(&action, &target, &missing), Some((Hive::User(SID.into()), KEY)));
+        let service = Action::Service(ServiceAction {
+            service: "SysPilotTestSvc".into(),
+            start: StartType::Disabled,
+        });
+        assert_eq!(created_key(&service, &Target::Machine, &Snapshot::Command), None);
+    }
+
+    #[test]
+    fn a_created_key_is_adopted_by_snapshots_at_or_below_it_in_the_same_hive() {
+        let action = registry_action(Scope::Machine, RegData::Dword(1));
+        let root = r"software\SysPilot-Test";
+        let adopt = |first_missing_key: Option<&str>, hive: &Hive, root: &str| {
+            let mut snapshot = Snapshot::Registry {
+                value: None,
+                first_missing_key: first_missing_key.map(str::to_owned),
+            };
+            let adopted = adopt_created_key(&action, &Target::Machine, &mut snapshot, hive, root);
+            let Snapshot::Registry { first_missing_key, .. } = snapshot else {
+                panic!("(snapshot): expected a registry snapshot | received: {snapshot:?}")
+            };
+            (adopted, first_missing_key)
+        };
+        let machine = Hive::Machine;
+        // (case, the snapshot's own created key, hive, root, expected)
+        let cases = [
+            ("found its key there", None, &machine, root, Some(root)),
+            ("created a key below", Some(KEY), &machine, root, Some(root)),
+            ("the key itself", None, &machine, KEY, Some(KEY)),
+            ("answers for a key above", Some("SOFTWARE"), &machine, root, None),
+            ("answers for the same key", Some(root), &machine, root, None),
+            ("a sibling with the same start", None, &machine, r"SOFTWARE\SysPilot", None),
+            ("a key below its own", None, &machine, r"SOFTWARE\SysPilot-Test\Ops\Deeper", None),
+            ("another hive", None, &Hive::User(SID.into()), root, None),
+        ];
+        for (case, own, hive, root, expected) in cases {
+            let (adopted, received) = adopt(own, hive, root);
+            assert_eq!(adopted, expected.is_some(), "({case}): adopted");
+            assert_eq!(
+                received.as_deref(),
+                expected.or(own),
+                "({case}): expected the created key {:?} | received: {received:?}",
+                expected.or(own)
+            );
+        }
+        let mut other = Snapshot::Command;
+        assert!(
+            !adopt_created_key(&action, &Target::Machine, &mut other, &machine, root),
+            "(snapshot of another kind): expected it left alone"
+        );
     }
 
     #[test]
