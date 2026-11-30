@@ -147,6 +147,17 @@ fn on_or_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
+/// The names of the plans Windows lists, by GUID.
+type PlanNames = HashMap<String, String>;
+
+/// A plan as the history names it: its name in quotes. A plan Windows
+/// doesn't list, or a list it won't give (`names` is `None`), falls back to
+/// the GUID, which still says which plan it was.
+fn plan_label(guid: &str, names: Option<&PlanNames>) -> String {
+    let name = names.and_then(|names| names.get(guid)).map_or(guid, String::as_str);
+    format!("\"{name}\"")
+}
+
 /// The parts as a list in a sentence: "a", "a and b", "a, b and c".
 fn join_words(parts: &[String]) -> String {
     match parts {
@@ -577,7 +588,7 @@ impl PowerKeeper {
     fn follow_source(&mut self, config: &PowerConfig, on_battery: bool) -> Result<(), String> {
         let Some(plan) = config.plan_for(on_battery) else { return Ok(()) };
         match self.activate(plan) {
-            Ok(true) => self.note_switch(plan, on_battery),
+            Ok(true) => self.note_switch(plan, on_battery, self.plan_names().as_ref()),
             Ok(false) => {}
             Err(error) => {
                 return Err(format!("The plan for this power source was not switched on: {error}"));
@@ -607,13 +618,8 @@ impl PowerKeeper {
     ) -> usize {
         let on_battery = self.options.on_battery();
         // The plans by GUID, so that a failure says which plan it is in as
-        // the page names it. `None` when the list can't be read: the GUIDs
-        // stand in, and `status()` names that failure.
-        let names: Option<HashMap<String, String>> = self
-            .options
-            .plans()
-            .ok()
-            .map(|plans| plans.into_iter().map(|plan| (plan.guid, plan.name)).collect());
+        // the page names it, and the line of what was put back too.
+        let names = self.plan_names();
         let named_plan = |guid: &str| match names.as_ref().and_then(|names| names.get(guid)) {
             Some(name) => format!("\"{name}\""),
             None => guid.to_owned(),
@@ -713,14 +719,14 @@ impl PowerKeeper {
 
         if let Some(plan) = plan_switched {
             if source_changed {
-                self.note_switch(plan, on_battery);
+                self.note_switch(plan, on_battery, names.as_ref());
             } else {
-                put_back.push(format!("{} as the plan in use", self.plan_label(plan)));
+                put_back.push(format!("{} as the plan in use", plan_label(plan, names.as_ref())));
             }
         }
         for (plan, count) in values {
             let noun = if count == 1 { "setting" } else { "settings" };
-            put_back.push(format!("{count} {noun} of {}", self.plan_label(plan)));
+            put_back.push(format!("{count} {noun} of {}", plan_label(plan, names.as_ref())));
         }
         put_back.extend(switches);
         if !put_back.is_empty() {
@@ -761,19 +767,17 @@ impl PowerKeeper {
 
     /// Queues the line for switching to `plan` because the power source
     /// changed.
-    fn note_switch(&mut self, plan: &str, on_battery: bool) {
+    fn note_switch(&mut self, plan: &str, on_battery: bool, names: Option<&PlanNames>) {
         let source = if on_battery { "on battery" } else { "plugged in" };
-        let detail = format!("Switched to {} because the PC is {source}", self.plan_label(plan));
+        let detail = format!("Switched to {} because the PC is {source}", plan_label(plan, names));
         self.events.push(PowerEvent { kind: HistoryKind::Applied, detail });
     }
 
-    /// A plan as the history names it: its name in quotes. A plan Windows
-    /// doesn't list, or a list it won't give, falls back to the GUID, which
-    /// still says which plan it was.
-    fn plan_label(&self, guid: &str) -> String {
-        let listed = self.options.plans().unwrap_or_default();
-        let name = listed.iter().find(|plan| plan.guid == guid).map(|plan| plan.name.as_str());
-        format!("\"{}\"", name.unwrap_or(guid))
+    /// The plans by GUID. `None` when the list can't be read: the GUIDs
+    /// stand in, and `status()` names that failure.
+    fn plan_names(&self) -> Option<PlanNames> {
+        let plans = self.options.plans().ok()?;
+        Some(plans.into_iter().map(|plan| (plan.guid, plan.name)).collect())
     }
 
     /// Writes a kept value back if it differs. Returns whether it wrote.
@@ -1785,6 +1789,59 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_lists_the_plans_once_however_many_lines_it_names() {
+        // The plan in use and a setting of it are both named in the line, and
+        // a failure would name a plan too: one listing serves them all.
+        let (options, mut keeper) = laptop();
+        let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
+        options.activate_externally(SAVER);
+        options.define(BALANCED_PLAN, VIDEO, DISPLAY_OFF, PowerValues { ac: 60, dc: 60 });
+        let before = options.listings();
+        keeper.trigger(PowerTrigger::Resume, &config, Instant::now());
+        assert_eq!(
+            options.listings() - before,
+            1,
+            "(listings of the plans by one restore that switched the plan and put a setting back)"
+        );
+        assert_eq!(
+            told(&mut keeper),
+            [line(
+                HistoryKind::Restored,
+                r#"Put back "Balanced" as the plan in use and 1 setting of "Balanced" after the PC woke up"#
+            )],
+            "(the line of that restore): expected both plans named"
+        );
+    }
+
+    #[test]
+    fn following_the_power_source_lists_the_plans_once() {
+        let (options, mut keeper) = laptop();
+        let plans = PowerChange::Plans {
+            plugged_in: Some(BALANCED_PLAN.into()),
+            battery: Some(SAVER.into()),
+        };
+        let config = apply(&mut keeper, &PowerConfig::default(), plans);
+        let now = Instant::now();
+        keeper.trigger(PowerTrigger::Boot, &config, now);
+        options.set_on_battery(true);
+        let before = options.listings();
+        keeper.trigger(PowerTrigger::SourceChanged, &config, now);
+        assert_eq!(
+            options.listings() - before,
+            1,
+            "(listings of the plans by one switch to the plan of the new power source)"
+        );
+        assert_eq!(
+            told(&mut keeper),
+            [line(
+                HistoryKind::Applied,
+                r#"Switched to "Power saver" because the PC is on battery"#
+            )],
+            "(the line of that switch)"
+        );
+    }
+
+    #[test]
     fn hibernation_and_fast_startup_are_told_after_the_plan_and_its_settings() {
         let (options, mut keeper) = laptop();
         let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
@@ -2140,13 +2197,22 @@ mod tests {
 
     #[test]
     fn a_plan_windows_does_not_list_is_named_by_its_guid() {
-        let (_, keeper) = laptop();
+        let (options, keeper) = laptop();
+        let names = keeper.plan_names();
         let gone = "00000000-0000-4000-8000-0000000000ff";
-        assert_eq!(keeper.plan_label(SAVER), r#""Power saver""#);
+        assert_eq!(plan_label(SAVER, names.as_ref()), r#""Power saver""#);
         assert_eq!(
-            keeper.plan_label(gone),
+            plan_label(gone, names.as_ref()),
             format!("\"{gone}\""),
             "(plan Windows doesn't list): expected the GUID, which still says which"
+        );
+
+        options.fail_reads(PowerRead::Plans);
+        assert_eq!(keeper.plan_names(), None, "(plans Windows won't list): expected no names");
+        assert_eq!(
+            plan_label(SAVER, None),
+            format!("\"{SAVER}\""),
+            "(list Windows won't give): expected the GUID"
         );
     }
 
