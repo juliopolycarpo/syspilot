@@ -221,9 +221,9 @@ pub enum AdlError {
         /// What it returned.
         code: i32,
     },
-    /// The capabilities report no performance state. The levels structure of
-    /// the SDK holds at least one, so a buffer for none is smaller than the
-    /// library may write.
+    /// No performance state: the capabilities report none, or a levels call
+    /// was given an empty list. The levels structure of the SDK holds at least
+    /// one, so a buffer for none is smaller than the library touches.
     NoLevels {
         /// The state count the capabilities gave.
         count: i32,

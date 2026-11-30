@@ -114,11 +114,6 @@ impl Hub {
         &self.list
     }
 
-    /// Whether the hub has no sensors at all.
-    pub fn is_empty(&self) -> bool {
-        self.list.sensors.is_empty()
-    }
-
     /// Reads the providers that are due on this tick (one tick per second)
     /// and returns the current value of every sensor, indexed by sensor ID.
     pub fn sample(&mut self) -> &[Option<f64>] {
@@ -146,12 +141,6 @@ impl Hub {
     /// The last values as section samples.
     pub fn samples(&self) -> impl Iterator<Item = Sample> + '_ {
         self.values.iter().enumerate().map(|(id, value)| Sample { id: id as u32, value: *value })
-    }
-
-    /// The last value of the sensor with `key`.
-    pub fn value_of(&self, key: &str) -> Option<f64> {
-        let sensor = self.list.sensors.iter().find(|sensor| sensor.key == key)?;
-        self.values[sensor.id as usize]
     }
 }
 
@@ -251,9 +240,6 @@ mod tests {
         assert_eq!(list.sensors.iter().map(|s| s.id).collect::<Vec<_>>(), [0, 1, 2]);
 
         assert_eq!(hub.sample(), [Some(40.0), Some(50.0), None]);
-        assert_eq!(hub.value_of("b.temp"), Some(50.0));
-        assert_eq!(hub.value_of("c.temp"), None);
-        assert_eq!(hub.value_of("missing"), None);
     }
 
     #[test]
