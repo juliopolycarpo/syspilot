@@ -854,7 +854,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     fn enabling_a_tweak_applies_it_and_persists_the_profile() {
         let mut fixture = Fixture::new();
         let effects = fixture.ok(set_tweak("other.first", true));
-        assert!(effects.states && effects.profile);
+        assert_eq!(
+            effects,
+            Effects { states: true, profile: true, ..Effects::default() },
+            "(enabling other.first): expected the states and the profile told changed"
+        );
         assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)));
         assert!(fixture.status("other.first").enabled);
         let saved = Profile::parse(&fixture.store.load(PROFILE_NAME).unwrap()).unwrap();
@@ -903,9 +907,21 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Request::ApplyRegion,
         ];
         for request in privileged {
-            assert!(request.requires_elevation(), "{request:?}");
+            assert!(
+                request.requires_elevation(),
+                "(request): expected {request:?} to require elevation"
+            );
+            let asked = format!("{request:?}");
             let error = fixture.refused(request, false);
-            assert_eq!(error.code, ErrorCode::AccessDenied);
+            assert_eq!(
+                error,
+                ServiceError {
+                    code: ErrorCode::AccessDenied,
+                    message: "This needs administrator rights. Restart the app as administrator."
+                        .into(),
+                },
+                "(without elevation, {asked}): expected the administrator refusal"
+            );
         }
         assert_eq!(fixture.fake.registry.engine_writes(), 0);
         assert_eq!(fixture.power.writes(), 0, "(power options): expected nothing written");
@@ -970,8 +986,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     fn invalid_custom_action_is_rejected_with_the_field() {
         let mut fixture = Fixture::new();
         let error = fixture.refused(Request::PutCustom(custom("not-custom", true)), true);
-        assert_eq!(error.code, ErrorCode::Invalid);
-        assert!(error.message.starts_with("(profile.custom[not-custom].id)"), "{}", error.message);
+        assert_eq!(
+            error,
+            ServiceError {
+                code: ErrorCode::Invalid,
+                message: "(profile.custom[not-custom].id): expected custom.<lowercase-slug> \
+                          | received: \"not-custom\""
+                    .into(),
+            },
+            "(custom action not-custom): expected the refusal to name the ID field"
+        );
     }
 
     #[test]
@@ -988,12 +1012,25 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     #[test]
     fn profile_with_unknown_or_audit_ids_is_rejected_whole() {
         let mut fixture = Fixture::new();
-        for id in ["other.nope", "security.check"] {
+        let rejected = [
+            (
+                "other.nope",
+                "(profile.enabled): expected catalog tweak ids | received: \"other.nope\"",
+            ),
+            (
+                "security.check",
+                "(profile.enabled): security.check is a check and can't be turned on",
+            ),
+        ];
+        for (id, message) in rejected {
             let profile =
                 Profile { enabled: vec!["other.first".into(), id.into()], ..Profile::default() };
             let error = fixture.refused(Request::SetProfile(profile), true);
-            assert_eq!(error.code, ErrorCode::Invalid, "{id}");
-            assert!(error.message.contains(id), "{}", error.message);
+            assert_eq!(
+                error,
+                ServiceError { code: ErrorCode::Invalid, message: message.into() },
+                "(profile enabling {id}): expected the refusal to name it"
+            );
         }
         assert_eq!(fixture.value("First"), None, "nothing from a rejected profile is applied");
     }
@@ -1008,7 +1045,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         let invalid = LoggingConfig { interval_secs: 0, ..LoggingConfig::default() };
         let error = fixture.refused(Request::SetLogging(invalid), true);
-        assert_eq!(error.code, ErrorCode::Invalid);
+        assert_eq!(
+            error,
+            ServiceError {
+                code: ErrorCode::Invalid,
+                message: "(profile.logging.interval-secs): expected 1..=3600 seconds \
+                          | received: \"0\""
+                    .into(),
+            },
+            "(logging interval 0): expected the refusal to name the field"
+        );
     }
 
     #[test]
@@ -1131,8 +1177,13 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let restarted = fixture.restarted();
         assert_eq!(restarted.value("First"), None, "nothing is enabled, so it is reverted");
         let problems = restarted.core.problems();
-        assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("The saved profile could not be read"), "{}", problems[0]);
+        assert_eq!(
+            problems,
+            ["The saved profile could not be read and was set aside; all tweaks were turned off. \
+              (profile): TOML parse error at line 2, column 11\n  |\n2 | enabled = 7\n  \
+              |           ^\ninvalid type: integer `7`, expected a sequence\n"],
+            "(unreadable profile): expected one problem naming the TOML error"
+        );
         assert_eq!(
             restarted.store.load(REJECTED_PROFILE_NAME).as_deref(),
             Some("schema = 1\nenabled = 7")
@@ -1198,7 +1249,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Request::RefreshTuning,
         ];
         for request in host_requests {
-            assert_eq!(fixture.refused(request, true).code, ErrorCode::Invalid);
+            let asked = format!("{request:?}");
+            let error = fixture.refused(request, true);
+            assert_eq!(
+                error,
+                ServiceError {
+                    code: ErrorCode::Invalid,
+                    message: "(request): not valid at this point of the connection".into(),
+                },
+                "(host request {asked}): expected the core to refuse it"
+            );
         }
     }
 
