@@ -400,7 +400,8 @@ impl WorkerProvider {
             },
         };
         self.link = link;
-        values.filter(|values| values.len() == self.specs.len())
+        // `sampled` is the only source of values and hands out one per sensor.
+        values
     }
 }
 
@@ -1297,6 +1298,63 @@ mod tests {
             [Some(tagged(2, 1)), None],
             "(first reading after a late first sample): expected worker 2's first answer | \
              received: an answer to an earlier request"
+        );
+    }
+
+    /// Starts workers that answer every request with one value too few.
+    struct ShortAnswerSpawner {
+        started: AtomicU32,
+    }
+
+    impl WorkerSpawner for ShortAnswerSpawner {
+        fn spawn(&self) -> io::Result<WorkerLink> {
+            self.started.fetch_add(1, Ordering::Relaxed);
+            let (mut request_reader, request_writer) = io::pipe()?;
+            let (frame_reader, mut frame_writer) = io::pipe()?;
+            std::thread::spawn(move || {
+                let probed = WorkerFrame::Probed(Box::new(fake_report()));
+                if write_frame(&mut frame_writer, &probed).is_err() {
+                    return;
+                }
+                let mut request = [0u8; 1];
+                while matches!(request_reader.read(&mut request), Ok(1)) {
+                    let short = WorkerFrame::Sample(vec![Some(1.0)]);
+                    if write_frame(&mut frame_writer, &short).is_err() {
+                        return;
+                    }
+                }
+            });
+            Ok(WorkerLink {
+                requests: Box::new(request_writer),
+                frames: Box::new(frame_reader),
+                process: None,
+            })
+        }
+    }
+
+    /// A sample with a different number of values than the worker listed
+    /// sensors would put values on the wrong IDs: it reads as nothing and
+    /// the worker is replaced.
+    #[test]
+    fn a_worker_that_answers_with_the_wrong_number_of_values_reads_nothing_and_is_replaced() {
+        let spawner = Arc::new(ShortAnswerSpawner { started: AtomicU32::new(0) });
+        let mut hardware = WorkerHardware::new(spawner.clone(), no_driver);
+        hardware.restart_delay = Duration::ZERO;
+        hardware.sample_timeout = TEST_SAMPLE_TIMEOUT;
+        let mut providers = hardware.providers();
+        for round in 1..=2 {
+            let mut values = Vec::new();
+            providers[0].sample(&mut values);
+            assert_eq!(
+                values,
+                [None, None],
+                "(sample {round} from a worker answering one value for two sensors): expected none"
+            );
+        }
+        assert_eq!(
+            spawner.started.load(Ordering::Relaxed),
+            2,
+            "(workers started): expected the short answer to end the first and start a second"
         );
     }
 
