@@ -99,6 +99,8 @@ Executable size is checked in CI.
 | 2026-11-30 | the same, with the told lines kept across restarts (decision 32) | not measured again | | 1.50 MiB (1,568,768 bytes) |
 | 2026-11-30 | the same, with the limit of connections per account (decision 30) | not measured again | | 1.50 MiB (1,569,792 bytes) |
 | 2026-11-30 | `main` at `b190db3`, as CI builds it | not measured again | | 1.49 MiB (1,561,088 bytes) |
+| 2026-11-30 | `main` at `e975502`, as CI builds it | not measured again | | 1.49 MiB (1,563,648 bytes) |
+| 2026-11-30 | the same, with a version resource (decision 37) | not measured again | | 1.49 MiB (1,564,672 bytes) |
 
 The size depends on how it is built. The budget's measure is CI's:
 `cargo build --release --workspace --locked`, checked in the step "Check the
