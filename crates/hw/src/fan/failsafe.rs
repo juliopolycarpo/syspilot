@@ -1889,16 +1889,17 @@ may-stop = true
         let channels: Vec<FakeFanChannel> =
             (1..=3).map(|number| FakeFanChannel::new(&format!("pwm{number}"), &log)).collect();
         let clock = ManualReleaseClock::default();
-        let controller = controller_over(&store, &channels, policy, tuning)
-            .with_release_clock(Box::new(clock.clone()));
+        let controller = controller_over(&store, &channels, policy, tuning, &clock);
         Rig { controller, log, store, channels, clock }
     }
 
+    /// A controller of `channels` that reads and spends time on `clock`.
     fn controller_over(
         store: &FakeOriginalStore,
         channels: &[FakeFanChannel],
         policy: FailSafePolicy,
         tuning: Tuning,
+        clock: &ManualReleaseClock,
     ) -> FanController {
         let catalog = BoardCatalog::parse("test", BOARD).unwrap();
         let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
@@ -1919,7 +1920,22 @@ may-stop = true
             .collect();
         FanController::new(policy, Box::new(store.clone()), planned)
             .unwrap()
-            .with_release_clock(Box::new(ManualReleaseClock::default()))
+            .with_release_clock(Box::new(clock.clone()))
+    }
+
+    /// The controller a restart builds over the same store and outputs, with
+    /// the default policy and a clock of its own.
+    fn restarted_controller(
+        store: &FakeOriginalStore,
+        channels: &[FakeFanChannel],
+    ) -> FanController {
+        controller_over(
+            store,
+            channels,
+            FailSafePolicy::default(),
+            NO_RAMP,
+            &ManualReleaseClock::default(),
+        )
     }
 
     fn rig() -> Rig {
@@ -2658,7 +2674,7 @@ may-stop = true
         let (store, channels, log) = crashed_while_controlling();
         assert!(channels.iter().all(FakeFanChannel::is_manual), "the crash left manual mode");
 
-        let mut restarted = controller_over(&store, &channels, FailSafePolicy::default(), NO_RAMP);
+        let mut restarted = restarted_controller(&store, &channels);
         log.clear();
         let events = restarted.recover();
         assert!(channels.iter().all(|c| c.registers() == (BIOS_MODE, BIOS_DUTY)));
@@ -2679,7 +2695,7 @@ may-stop = true
         let (store, channels, log) = crashed_while_controlling();
         // The crash left pwm1 at 5 %, below its minimum of 20.
         channels[0].leave_manual_at(5.0);
-        let mut restarted = controller_over(&store, &channels, FailSafePolicy::default(), NO_RAMP);
+        let mut restarted = restarted_controller(&store, &channels);
         log.clear();
         let events = restarted.recover();
 
@@ -2705,7 +2721,7 @@ may-stop = true
         // Manual mode at 10 % with no record: the crashed program's, or another
         // tool's. pwm1's minimum is 20.
         channels[0].leave_manual_at(10.0);
-        let mut restarted = controller_over(&store, &channels, FailSafePolicy::default(), NO_RAMP);
+        let mut restarted = restarted_controller(&store, &channels);
         let events = restarted.recover();
 
         assert!(events.contains(&event("pwm1", ChannelEvent::RaisedToMinimum { duty: 20.0 })));
@@ -2829,7 +2845,7 @@ may-stop = true
     #[test]
     fn a_controller_that_skips_recovery_still_uses_the_stored_original() {
         let (store, channels, log) = crashed_while_controlling();
-        let mut restarted = controller_over(&store, &channels, FailSafePolicy::default(), NO_RAMP);
+        let mut restarted = restarted_controller(&store, &channels);
         log.clear();
         for _ in 0..3 {
             restarted.tick(&good(), 1.0);
