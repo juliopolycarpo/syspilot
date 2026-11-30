@@ -94,21 +94,23 @@ impl Watch {
     /// Takes `runtime` as the new report. `true` when it differs from the
     /// last one in a channel, its phase, its problem or its rounded target.
     pub fn changed(&mut self, runtime: &[FanRuntime]) -> bool {
-        let seen: Vec<_> = runtime
-            .iter()
-            .map(|entry| {
-                (
-                    entry.channel.clone(),
-                    entry.phase,
-                    entry.target_duty_pct.map(|duty| duty / TARGET_STEP),
-                    entry.problem.clone(),
-                )
-            })
-            .collect();
-        if seen == self.told {
+        let step = |entry: &FanRuntime| entry.target_duty_pct.map(|duty| duty / TARGET_STEP);
+        // Compared in place: this runs on every sample, and almost always
+        // finds the same report, which must not cost a copy of its strings.
+        let same = self.told.len() == runtime.len()
+            && self.told.iter().zip(runtime).all(|((channel, phase, target, problem), entry)| {
+                *channel == entry.channel
+                    && *phase == entry.phase
+                    && *target == step(entry)
+                    && *problem == entry.problem
+            });
+        if same {
             return false;
         }
-        self.told = seen;
+        self.told = runtime
+            .iter()
+            .map(|entry| (entry.channel.clone(), entry.phase, step(entry), entry.problem.clone()))
+            .collect();
         true
     }
 }
@@ -318,5 +320,18 @@ mod tests {
         let cleared = FanRuntime { problem: None, ..failing };
         assert!(watch.changed(&[cleared]), "the problem went away");
         assert!(watch.changed(&[]), "the controller stopped reporting");
+    }
+
+    #[test]
+    fn the_watch_reports_a_channel_that_appears_goes_or_is_another() {
+        let mut watch = Watch::default();
+        let first = running(1, FanPhase::Manual, Some(40));
+        let second = running(2, FanPhase::Manual, Some(40));
+        assert!(watch.changed(std::slice::from_ref(&first)), "the first report");
+        assert!(watch.changed(&[first.clone(), second.clone()]), "a channel appeared");
+        assert!(!watch.changed(&[first.clone(), second.clone()]), "the same two again");
+        assert!(watch.changed(&[second.clone(), first.clone()]), "the same channels, other order");
+        assert!(watch.changed(&[running(3, FanPhase::Manual, Some(40)), first]), "another channel");
+        assert!(watch.changed(&[second]), "a channel went");
     }
 }
