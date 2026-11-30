@@ -716,8 +716,11 @@ right owner and an open list (the service never ran, or an administrator made
 it by hand), a standard user could put a library in `companion` between the
 copy and the start, and the handles share writing. So, before every copy, the
 app sets the `companion` folder's list through its handle (`WRITE_DAC`,
-`SetSecurityInfo`): protected, `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, the
-service's shape. It refuses if it can't. Then it empties the folder without
+`SetSecurityInfo`): protected, `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, the
+service's entries. It refuses if it can't. The list goes on the folder alone
+(as a kernel object): set as a file object, Windows would also rewrite the
+inherited entries of everything already inside, and a hard link planted
+there is the file it names. Then it empties the folder without
 following links, since something may have been planted before the list was
 set, so the copy is all that is in it when the companion starts.
 

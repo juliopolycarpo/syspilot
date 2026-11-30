@@ -126,8 +126,10 @@ LocalSystem on every machine that has it. What a release must get past:
   `O:BA` inherits its parent's access list. So, every time and before the
   copy, the app sets the `companion` folder's access list through its handle:
   protected, SYSTEM and Administrators with full control and nobody else,
-  passed on to what is inside (`D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, the
-  service's shape). If that can't be set, the launch is refused. Anything in
+  inherited by what is made inside afterwards
+  (`D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, the service's entries). It is set
+  on the folder alone and not passed down to what is already there, which is
+  removed instead. If it can't be set, the launch is refused. Anything in
   the folder at that point, which anyone who could write it may have put
   there, is removed without following links, so the copy is the only thing in
   it when the companion starts. Both folders stay open, shared for reading

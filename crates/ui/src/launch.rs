@@ -16,7 +16,7 @@ use syspilot_proto::win::{
     wide, windows_directory,
 };
 use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
+use windows_sys::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
     PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
@@ -412,7 +412,7 @@ fn open_companion_folder(data_directory: &Path, volume: u32) -> io::Result<Compa
 /// full control, passed on to what is made inside, nobody else, and not
 /// taking anything from the parent. The shape of the service's
 /// (`crates/svc/src/storage.rs`).
-const COMPANION_FOLDER_SDDL: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+const COMPANION_FOLDER_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 /// Gives the open directory `folder` (opened with `WRITE_DAC`) the
 /// [`COMPANION_FOLDER_SDDL`] list, through the handle. Fails, with the reason,
@@ -438,13 +438,17 @@ fn secure_companion_folder(folder: &OwnedHandle, path: &Path) -> io::Result<()> 
     if found == 0 || present == 0 {
         return Err(refused(io::Error::last_os_error()));
     }
+    // As a kernel object, not a file object: for a file object the call also
+    // walks everything already in the folder to pass the list on, and what
+    // is in there may have been arranged by whoever could write to it (a
+    // hard link is the file it names). The folder is emptied next anyway.
     // SAFETY: `folder` is an open handle with `WRITE_DAC`; `dacl` points into
     // `descriptor`, which outlives the call; owner, group and SACL are not
     // being set.
     let status = unsafe {
         SetSecurityInfo(
             folder.raw(),
-            SE_FILE_OBJECT,
+            SE_KERNEL_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             null_mut(),
             null_mut(),
@@ -616,6 +620,7 @@ mod tests {
     use syspilot_proto::win::SecurityDescriptor;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Globalization::lstrlenW;
+    use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     };
@@ -831,12 +836,24 @@ mod tests {
     /// The access list of the directory at `path`, as SDDL.
     fn access_list_of(path: &Path) -> String {
         let handle = open_real_directory(path, "directory", 0).unwrap();
+        access_list_through(handle.raw(), path)
+    }
+
+    /// The access list of the file at `path`, as SDDL.
+    fn access_list_of_file(path: &Path) -> String {
+        use std::os::windows::io::AsRawHandle;
+        let file = std::fs::File::open(path).unwrap();
+        access_list_through(file.as_raw_handle(), path)
+    }
+
+    /// The access list of what `handle`, open with `READ_CONTROL`, refers to.
+    fn access_list_through(handle: HANDLE, path: &Path) -> String {
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: `handle` is open with READ_CONTROL; the out-pointers are
         // valid and the unused ones null.
         let status = unsafe {
             GetSecurityInfo(
-                handle.raw(),
+                handle,
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 null_mut(),
@@ -1169,10 +1186,18 @@ mod tests {
         );
 
         let placed = scratch.place(&data).unwrap();
+        // `P` is the protection; the list is put on the folder alone, so
+        // nothing marks it as passed on (`AI`).
         assert_eq!(
             access_list_of(&folder),
-            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
             "(companion folder after): expected SYSTEM and Administrators only, protected"
+        );
+        // The copy takes its list from the folder and from nowhere else.
+        assert_eq!(
+            access_list_of_file(&placed.copy),
+            "D:(A;ID;FA;;;SY)(A;ID;FA;;;BA)",
+            "(placed copy): expected the folder's two entries, inherited"
         );
         drop(placed);
 
@@ -1183,7 +1208,7 @@ mod tests {
         let placed = scratch.place(&fresh).unwrap();
         assert_eq!(
             access_list_of(&fresh.join(COMPANION_FOLDER)),
-            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
             "(new companion folder): expected SYSTEM and Administrators only, protected"
         );
         drop(placed);
