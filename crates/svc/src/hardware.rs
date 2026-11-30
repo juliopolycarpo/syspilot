@@ -4,9 +4,16 @@
 //! exercised with `FakeHardware` and never touches a device in tests. The
 //! real implementation is [`crate::worker::WorkerHardware`].
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use syspilot_hw::Provider;
 use syspilot_proto::message::{DriverState, FanRuntime, FanStatus, Feature, SystemInfo};
 use syspilot_proto::worker::FanPlan;
+
+/// What the hardware calls, from any thread, when a look at the machine that
+/// it said was under way has ended, so that the event loop asks again.
+pub type LookEnded = Arc<dyn Fn() + Send + Sync>;
 
 /// Where the driver is obtained. SysPilot never ships or installs it.
 pub const DRIVER_URL: &str = "https://pawnio.eu/";
@@ -44,6 +51,20 @@ pub trait Hardware {
     /// The same for [`Hardware::providers`].
     fn providers_pending(&mut self) -> bool {
         false
+    }
+
+    /// Hands over what to call when a look that [`Hardware::report_pending`]
+    /// or [`Hardware::providers_pending`] reported ends, with its result or
+    /// without one. The event loop does not poll for it: it waits for this
+    /// call, and for [`Hardware::look_deadline`]. Called once, before
+    /// anything is asked.
+    fn notify_when_look_ends(&mut self, _notify: LookEnded) {}
+
+    /// How long until a look under way has to be asked about again even if
+    /// nothing called the notifier: a worker that never reports. `None`
+    /// while no look has such a limit.
+    fn look_deadline(&self, _now: Instant) -> Option<Duration> {
+        None
     }
 
     /// Lets go of what a finished look kept ready for
@@ -105,6 +126,10 @@ mod fake {
         probes: Arc<AtomicU32>,
         /// While set, a look at the machine is "under way".
         looking: Arc<AtomicBool>,
+        /// How often the service asked whether a look is under way.
+        asked: Arc<AtomicU32>,
+        /// What the service handed over to be called when a look ends.
+        notify: Arc<Mutex<Option<LookEnded>>>,
         fans: Arc<Mutex<FakeFans>>,
     }
 
@@ -114,6 +139,8 @@ mod fake {
                 driver: Arc::new(Mutex::new(DriverState::Missing)),
                 probes: Arc::new(AtomicU32::new(0)),
                 looking: Arc::new(AtomicBool::new(false)),
+                asked: Arc::new(AtomicU32::new(0)),
+                notify: Arc::default(),
                 fans: Arc::default(),
             }
         }
@@ -150,9 +177,28 @@ mod fake {
         }
 
         /// Makes every question about the machine answer "later" (`true`)
-        /// or lets the look end (`false`).
+        /// or lets the look end (`false`), which calls the notifier the
+        /// service handed over, as a worker that reports does.
         pub fn set_looking(&self, looking: bool) {
             self.looking.store(looking, Ordering::Relaxed);
+            if !looking {
+                let notify = self.notify.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                if let Some(notify) = notify {
+                    notify();
+                }
+            }
+        }
+
+        /// Like [`FakeHardware::set_looking`] with `false`, but the look
+        /// ends without anyone being told: what a service that polled for
+        /// the end would have found.
+        pub fn end_look_silently(&self) {
+            self.looking.store(false, Ordering::Relaxed);
+        }
+
+        /// How many times the service asked whether a look is under way.
+        pub fn questions_asked(&self) -> u32 {
+            self.asked.load(Ordering::Relaxed)
         }
 
         /// How many times the providers were opened.
@@ -230,11 +276,17 @@ mod fake {
         }
 
         fn report_pending(&mut self) -> bool {
+            self.asked.fetch_add(1, Ordering::Relaxed);
             self.looking.load(Ordering::Relaxed)
         }
 
         fn providers_pending(&mut self) -> bool {
+            self.asked.fetch_add(1, Ordering::Relaxed);
             self.looking.load(Ordering::Relaxed)
+        }
+
+        fn notify_when_look_ends(&mut self, notify: LookEnded) {
+            *self.notify.lock().unwrap_or_else(PoisonError::into_inner) = Some(notify);
         }
 
         fn fan_layout(&mut self) -> FanStatus {
