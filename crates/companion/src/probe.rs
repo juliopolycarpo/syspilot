@@ -3,9 +3,7 @@
 use syspilot_proto::message::UpdateState;
 use syspilot_proto::win::{OwnedHandle, wide};
 use syspilot_proto::{Client, ClientError, Instance};
-use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
     MUTEX_MODIFY_STATE, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
 };
@@ -83,15 +81,36 @@ fn is_held(name: &str) -> bool {
         Err(_) => return true,
     };
     // SAFETY: `mutex` is an open mutex handle with SYNCHRONIZE access.
-    match unsafe { WaitForSingleObject(mutex.raw(), 0) } {
-        WAIT_TIMEOUT => true,
-        WAIT_OBJECT_0 | WAIT_ABANDONED => {
+    match after_wait(unsafe { WaitForSingleObject(mutex.raw(), 0) }) {
+        Wait::Taken => {
             // SAFETY: this thread owns the mutex since the wait above, and
             // the handle has MUTEX_MODIFY_STATE access.
             unsafe { ReleaseMutex(mutex.raw()) };
             false
         }
-        _ => false,
+        Wait::Held => true,
+    }
+}
+
+/// What the result of waiting for the mutex without time to spare says.
+#[derive(Debug, PartialEq, Eq)]
+enum Wait {
+    /// This thread took the mutex, so nobody else held it, and must give it
+    /// back.
+    Taken,
+    /// Someone holds it, or the wait could not tell.
+    Held,
+}
+
+fn after_wait(result: u32) -> Wait {
+    match result {
+        // An abandoned mutex is the previous owner's death: it is taken
+        // all the same.
+        WAIT_OBJECT_0 | WAIT_ABANDONED => Wait::Taken,
+        // WAIT_TIMEOUT is the mutex held. WAIT_FAILED and anything else
+        // leave nothing known, and, as for a mutex that can't be opened,
+        // unknown counts as busy: see `is_held`.
+        _ => Wait::Held,
     }
 }
 
@@ -165,6 +184,19 @@ mod tests {
         ask_from_another_thread(&name, |held| assert!(held, "(held mutex): expected held"));
         // SAFETY: this thread took the mutex above.
         unsafe { ReleaseMutex(mutex.raw()) };
+    }
+
+    #[test]
+    fn only_a_taken_mutex_is_idle_and_a_wait_that_failed_counts_as_busy() {
+        use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_TIMEOUT};
+        for (what, result, expected) in [
+            ("free", WAIT_OBJECT_0, Wait::Taken),
+            ("abandoned", WAIT_ABANDONED, Wait::Taken),
+            ("held", WAIT_TIMEOUT, Wait::Held),
+            ("failed", WAIT_FAILED, Wait::Held),
+        ] {
+            assert_eq!(after_wait(result), expected, "({what} mutex, wait result {result:#x})");
+        }
     }
 
     #[test]
