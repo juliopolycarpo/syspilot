@@ -9,7 +9,7 @@ use std::ptr;
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
-use syspilot_engine::win;
+use syspilot_engine::win::{self, ScHandle};
 use syspilot_proto::message::{Request, Response};
 use syspilot_proto::profile::Profile;
 use syspilot_proto::tuning::TuneJob;
@@ -25,14 +25,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
-    CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_ACTION,
-    SC_ACTION_NONE, SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE,
-    SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
-    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
-    SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_NO_CHANGE, SERVICE_RUNNING,
-    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS,
-    StartServiceW,
+    ChangeServiceConfig2W, ChangeServiceConfigW, ControlService, CreateServiceW, DeleteService,
+    OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_ACTION, SC_ACTION_NONE, SC_ACTION_RESTART,
+    SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
+    SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_STOP,
+    SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_NO_CHANGE,
+    SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED,
+    SERVICE_WIN32_OWN_PROCESS, StartServiceW,
 };
 
 use crate::catalog;
@@ -48,17 +47,6 @@ const DESCRIPTION: &str = "Keeps the settings you chose in SysPilot applied and 
 /// How long to wait for the service to start or stop.
 const STATE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A service control manager handle, closed on drop.
-struct ScHandle(SC_HANDLE);
-
-impl Drop for ScHandle {
-    fn drop(&mut self) {
-        // SAFETY: the handle is valid (checked at construction) and closed
-        // exactly once.
-        unsafe { CloseServiceHandle(self.0) };
-    }
-}
-
 fn last_error() -> u32 {
     // SAFETY: trivially safe; reads thread-local state.
     unsafe { GetLastError() }
@@ -73,20 +61,16 @@ fn open_manager() -> Result<ScHandle, String> {
     let manager = unsafe {
         OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)
     };
-    if manager.is_null() {
-        Err(failure("open the service control manager", last_error()))
-    } else {
-        Ok(ScHandle(manager))
-    }
+    ScHandle::new(manager).ok_or_else(|| failure("open the service control manager", last_error()))
 }
 
 /// Opens the service of `instance`, or `None` when it is not installed.
 fn open_service(manager: &ScHandle, instance: &Instance) -> Result<Option<ScHandle>, String> {
     let name = wide(instance.name());
     // SAFETY: `manager` is valid and `name` NUL-terminated.
-    let service = unsafe { OpenServiceW(manager.0, name.as_ptr(), SERVICE_ALL_ACCESS) };
-    if !service.is_null() {
-        return Ok(Some(ScHandle(service)));
+    let service = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), SERVICE_ALL_ACCESS) };
+    if let Some(service) = ScHandle::new(service) {
+        return Ok(Some(service));
     }
     match last_error() {
         ERROR_SERVICE_DOES_NOT_EXIST => Ok(None),
@@ -98,7 +82,7 @@ fn current_state(service: &ScHandle) -> Result<SERVICE_STATUS_CURRENT_STATE, Str
     // SAFETY: all-zero is a valid `SERVICE_STATUS`.
     let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
     // SAFETY: `service` is valid and `status` a valid out-pointer.
-    if unsafe { QueryServiceStatus(service.0, &mut status) } == 0 {
+    if unsafe { QueryServiceStatus(service.raw(), &mut status) } == 0 {
         return Err(failure("query the service", last_error()));
     }
     Ok(status.dwCurrentState)
@@ -169,7 +153,11 @@ fn configure(service: &ScHandle) -> Result<(), String> {
     // SAFETY: `service` is valid; `info` matches the info level and points
     // at a NUL-terminated string that outlives the call.
     if unsafe {
-        ChangeServiceConfig2W(service.0, SERVICE_CONFIG_DESCRIPTION, ptr::from_ref(&info).cast())
+        ChangeServiceConfig2W(
+            service.raw(),
+            SERVICE_CONFIG_DESCRIPTION,
+            ptr::from_ref(&info).cast(),
+        )
     } == 0
     {
         return Err(failure("set the service description", last_error()));
@@ -193,7 +181,7 @@ fn configure(service: &ScHandle) -> Result<(), String> {
     // points at `actions`, which outlives the call.
     if unsafe {
         ChangeServiceConfig2W(
-            service.0,
+            service.raw(),
             SERVICE_CONFIG_FAILURE_ACTIONS,
             ptr::from_ref(&recovery).cast(),
         )
@@ -222,7 +210,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
     // outlives the call; null account and password mean LocalSystem.
     let created = unsafe {
         CreateServiceW(
-            manager.0,
+            manager.raw(),
             name.as_ptr(),
             name.as_ptr(),
             SERVICE_ALL_ACCESS,
@@ -237,8 +225,8 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
             ptr::null(),
         )
     };
-    let (service, verb) = if !created.is_null() {
-        (ScHandle(created), "installed")
+    let (service, verb) = if let Some(created) = ScHandle::new(created) {
+        (created, "installed")
     } else {
         match last_error() {
             ERROR_SERVICE_EXISTS => {}
@@ -251,7 +239,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
         // path are changed, everything else is left as it is.
         let changed = unsafe {
             ChangeServiceConfigW(
-                service.0,
+                service.raw(),
                 SERVICE_WIN32_OWN_PROCESS,
                 SERVICE_AUTO_START,
                 SERVICE_NO_CHANGE,
@@ -275,7 +263,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
         return Ok(format!("{} service {verb}.", instance.name()));
     }
     // SAFETY: `service` is valid; no arguments are passed.
-    if unsafe { StartServiceW(service.0, 0, ptr::null()) } == 0 {
+    if unsafe { StartServiceW(service.raw(), 0, ptr::null()) } == 0 {
         match last_error() {
             ERROR_SERVICE_ALREADY_RUNNING => {}
             code => return Err(failure("start the service", code)),
@@ -290,7 +278,7 @@ fn stop(service: &ScHandle) -> Result<(), String> {
     // SAFETY: all-zero is a valid `SERVICE_STATUS`.
     let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
     // SAFETY: `service` is valid and `status` a valid out-pointer.
-    if unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } == 0 {
+    if unsafe { ControlService(service.raw(), SERVICE_CONTROL_STOP, &mut status) } == 0 {
         match last_error() {
             ERROR_SERVICE_NOT_ACTIVE => return Ok(()),
             code => return Err(failure("stop the service", code)),
@@ -494,7 +482,7 @@ pub fn uninstall(
     }
     if let Some(service) = &service {
         // SAFETY: `service` is valid.
-        if unsafe { DeleteService(service.0) } == 0 {
+        if unsafe { DeleteService(service.raw()) } == 0 {
             return Err(failure("remove the service", last_error()));
         }
     }
