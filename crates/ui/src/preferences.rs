@@ -102,7 +102,7 @@ pub fn save(file: &Path, preferences: &Preferences) -> io::Result<()> {
         fs::create_dir_all(directory)?;
     }
     let text = toml::to_string(preferences).map_err(io::Error::other)?;
-    let sibling = file.with_extension("tmp");
+    let sibling = sibling_of(file, std::process::id());
     let written = fs::write(&sibling, text).and_then(|()| fs::rename(&sibling, file));
     if written.is_err() {
         // Nothing to do if it can't be removed either.
@@ -111,10 +111,25 @@ pub fn save(file: &Path, preferences: &Preferences) -> io::Result<()> {
     written
 }
 
+/// The file a save by the process `id` writes before it renames it over
+/// `file`. Two windows of one instance may save at the same moment: with one
+/// name for both, the first rename would put a file the other still writes
+/// to in place of the preferences.
+fn sibling_of(file: &Path, id: u32) -> PathBuf {
+    file.with_extension(format!("{id}.tmp"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scratch::ScratchDirectory;
+
+    #[test]
+    fn each_process_writes_to_a_sibling_file_of_its_own() {
+        let file = Path::new(r"C:\Data\app.toml");
+        assert_eq!(sibling_of(file, 7), Path::new(r"C:\Data\app.7.tmp"));
+        assert_ne!(sibling_of(file, 7), sibling_of(file, 8), "(two processes)");
+    }
 
     #[test]
     fn the_companion_is_told_the_theme_the_app_uses() {
@@ -150,7 +165,7 @@ mod tests {
         // A folder where the sibling file would go makes the write fail
         // before the old file is touched. A save that writes to the file
         // itself doesn't need the sibling and so goes through.
-        fs::create_dir(file.with_extension("tmp")).unwrap();
+        fs::create_dir(sibling_of(&file, std::process::id())).unwrap();
 
         let after = Preferences { theme: Theme::Dark, ..Preferences::default() };
         let outcome = save(&file, &after);
