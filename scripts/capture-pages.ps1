@@ -48,6 +48,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'window-finder.ps1')
 $root = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $root "target\x86_64-pc-windows-msvc\$Profile\syspilot.exe"
 if (-not (Test-Path $app)) {
@@ -64,6 +65,9 @@ foreach ($theme in $Themes) {
             $process = Start-Process $app -PassThru -ArgumentList '--demo', $Scenario,
                 '--page', $page, '--level', $level, '--theme', $theme
             try {
+                # The settling time counts from the window, not from the
+                # start of the process: a slow start would eat it.
+                Wait-SysPilotWindow -ProcessId $process.Id | Out-Null
                 Start-Sleep -Seconds $SettleSeconds
                 & (Join-Path $PSScriptRoot 'capture-window.ps1') -ProcessId $process.Id `
                     -Path "target/ui-shots/$Scenario-$theme-$level-$page.png"

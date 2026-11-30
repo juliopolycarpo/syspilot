@@ -17,13 +17,7 @@ param()
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
-
-$failures = @()
-function Assert-Equal($Case, $Expected, $Received) {
-    if ($Expected -ne $Received) {
-        $script:failures += "($Case): expected $Expected | received: $Received"
-    }
-}
+. (Join-Path $PSScriptRoot 'assert.ps1')
 
 function New-TestWindow([string] $Title, [bool] $Visible) {
     $form = New-Object System.Windows.Forms.Form
@@ -35,7 +29,24 @@ function New-TestWindow([string] $Title, [bool] $Visible) {
     $form
 }
 
+# Captures this process's SysPilot window to `$PathArgument` and checks that
+# `$Expected`, the full path it must end up at, holds a PNG with content.
+function Test-Capture([string] $Case, [string] $PathArgument, [string] $Expected) {
+    try {
+        & (Join-Path $PSScriptRoot 'capture-window.ps1') -ProcessId $PID -Path $PathArgument | Out-Null
+    } catch {
+        Add-AssertionFailure "($Case): expected a capture of process $PID | received: $($_.Exception.Message)"
+        return
+    }
+    $png = if (Test-Path -LiteralPath $Expected) { [IO.File]::ReadAllBytes($Expected) } else { [byte[]] @() }
+    # The eight bytes every PNG starts with.
+    $header = ($png | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') }) -join ''
+    Assert-Equal "${Case}: PNG header of $Expected" '89504e470d0a1a0a' $header
+    Assert-Equal "${Case}: content past the header" $true ($png.Length -gt 8)
+}
+
 $forms = @()
+$shots = $null
 try {
     # 1. Title filter, without windows.
     Assert-Equal 'title: "SysPilot - Home"' $true ([SysPilot.WindowFinder]::IsMainWindowTitle('SysPilot - Home'))
@@ -51,7 +62,7 @@ try {
     Assert-Equal 'only decoys' ([IntPtr]::Zero) ([SysPilot.WindowFinder]::FindMainWindow([uint32]$PID))
     try {
         Wait-SysPilotWindow -ProcessId $PID -TimeoutSeconds 1 | Out-Null
-        $failures += "(timeout): expected an error naming process $PID | received: a window"
+        Add-AssertionFailure "(timeout): expected an error naming process $PID | received: a window"
     } catch {
         Assert-Equal '(timeout) message' $true ($_.Exception.Message -like "(window): expected process $PID to show*within 1 seconds*")
     }
@@ -64,12 +75,33 @@ try {
 
     # 4. A process that owns no windows (the idle process, id 0) finds nothing.
     Assert-Equal 'other process' ([IntPtr]::Zero) ([SysPilot.WindowFinder]::FindMainWindow([uint32]0))
+
+    # 5. A process that has ended: the wait says so at once, not at the timeout.
+    $ended = Start-Process (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList '/c', 'exit' -WindowStyle Hidden -PassThru
+    $ended.WaitForExit()
+    $started = Get-Date
+    try {
+        Wait-SysPilotWindow -ProcessId $ended.Id -TimeoutSeconds 20 | Out-Null
+        Add-AssertionFailure "(ended process): expected an error naming process $($ended.Id) | received: a window"
+    } catch {
+        Assert-Equal '(ended process) message' "(window): expected process $($ended.Id) to show a SysPilot window | received: it ended" $_.Exception.Message
+    }
+    Assert-Equal '(ended process) waited under 5 s' $true (((Get-Date) - $started).TotalSeconds -lt 5)
+
+    # 6. capture-window.ps1 saves the window to an absolute -Path and to a
+    # relative one (#71: an absolute one was joined to the current folder).
+    $shots = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-window-finder-$PID"
+    New-Item -ItemType Directory -Force $shots | Out-Null
+    Test-Capture 'capture to an absolute path' (Join-Path $shots 'absolute\shot.png') (Join-Path $shots 'absolute\shot.png')
+    Push-Location $shots
+    try {
+        Test-Capture 'capture to a relative path' 'relative\shot.png' (Join-Path $shots 'relative\shot.png')
+    } finally {
+        Pop-Location
+    }
 } finally {
     foreach ($form in $forms) { $form.Dispose() }
+    if ($shots) { Remove-Item -LiteralPath $shots -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-if ($failures) {
-    $failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
-    exit 1
-}
-'window-finder: all cases passed'
+Complete-Assertion 'window-finder'

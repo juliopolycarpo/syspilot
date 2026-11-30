@@ -57,6 +57,11 @@ function Wait-SysPilotWindow {
     do {
         $window = [SysPilot.WindowFinder]::FindMainWindow([uint32] $ProcessId)
         if ($window -ne [IntPtr]::Zero) { return $window }
+        # A process that has ended shows no window any more: say so now, not
+        # after the whole timeout.
+        if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) {
+            throw "(window): expected process $ProcessId to show a SysPilot window | received: it ended"
+        }
         Start-Sleep -Milliseconds 100
     } while ((Get-Date) -lt $deadline)
     throw "(window): expected process $ProcessId to show a SysPilot window within $TimeoutSeconds seconds | received: none"
