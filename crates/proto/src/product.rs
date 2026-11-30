@@ -41,7 +41,7 @@ impl fmt::Display for InvalidInstanceName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "(instance): expected 1..={INSTANCE_NAME_MAX} characters of [A-Za-z0-9._-] | received: {:?}",
+            "(instance): expected 1..={INSTANCE_NAME_MAX} characters of [A-Za-z0-9._-], the last not a dot | received: {:?}",
             self.0
         )
     }
@@ -60,8 +60,12 @@ impl Instance {
     /// The name ends up in a service name, a pipe name and a directory name,
     /// so it is restricted to characters that are valid in all three.
     pub fn named(name: &str) -> Result<Self, InvalidInstanceName> {
+        // A name that ends in a dot, `.` and `..` among them, is another
+        // name to Windows once it is part of a path: the dots are dropped,
+        // and `.` and `..` are the folder itself and its parent.
         let valid = !name.is_empty()
             && name.len() <= INSTANCE_NAME_MAX
+            && !name.ends_with('.')
             && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
         if valid {
             Ok(Self { name: name.to_owned() })
@@ -116,6 +120,18 @@ mod tests {
         let instance = Instance::named("SysPilot-Test").unwrap();
         assert!(!instance.is_product());
         assert_eq!(instance.pipe_name(), r"\\.\pipe\SysPilot-Test");
+    }
+
+    #[test]
+    fn names_that_windows_would_read_as_another_folder_are_rejected() {
+        // `C:\ProgramData\.` is `C:\ProgramData`, and a trailing dot is dropped.
+        for bad in [".", "..", "...", "SysPilot.", "SysPilot-Test.dev."] {
+            let error = Instance::named(bad).unwrap_err();
+            assert_eq!(error, InvalidInstanceName(bad.to_owned()), "({bad:?})");
+        }
+        for good in ["SysPilot-Test.dev", ".hidden", "a.b.c"] {
+            assert!(Instance::named(good).is_ok(), "({good:?}): expected a valid name");
+        }
     }
 
     #[test]
