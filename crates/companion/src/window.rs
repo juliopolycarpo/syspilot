@@ -56,7 +56,7 @@ use crate::layout::{Layout, lay_out};
 use crate::paint::{Drawn, Frame, Painter};
 use crate::progress::BAR_END;
 use crate::screen::{Command, Screen};
-use crate::surface::{Choice, ProgressEnd, Surface};
+use crate::surface::{Choice, ProgressEnd, Surface, icon_name};
 use crate::system;
 use crate::theme::{Backdrop, Look, Palette, Scheme, backdrop, wanted_backdrop};
 use crate::watch::{Phase, Step};
@@ -64,8 +64,6 @@ use crate::watch::{Phase, Step};
 /// The window's title, as the task dialog had it.
 const TITLE: PCWSTR = w!("SysPilot update");
 const CLASS: PCWSTR = w!("SysPilotCompanion");
-/// The icon resource the build embeds: the app's.
-const ICON_RESOURCE: usize = 1;
 /// A dialog's frame: a title and Close, nothing to resize or maximise.
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0);
 const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(0);
@@ -654,7 +652,7 @@ impl Window {
             lpfnWndProc: Some(window_procedure),
             hInstance: module.into(),
             // SAFETY: the resource ID in a name's place, as Windows takes it.
-            hIcon: unsafe { LoadIconW(Some(module.into()), PCWSTR(ICON_RESOURCE as *const u16)) }
+            hIcon: unsafe { LoadIconW(Some(module.into()), PCWSTR(icon_name())) }
                 .unwrap_or_default(),
             // SAFETY: a system cursor.
             hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),

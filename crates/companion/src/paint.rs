@@ -43,10 +43,9 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::layout::{BADGE, BAR, Layout, MARK, Measure, Rect, Style};
 use crate::progress::BAR_END;
 use crate::screen::{Badge, Mark, Screen};
+use crate::surface::icon_name;
 use crate::theme::{Backdrop, Color, Palette};
 
-/// The icon resource the build embeds: the app's.
-const ICON_RESOURCE: usize = 1;
 /// Corner radius of the card and of a button, after Fluent's
 /// `OverlayCornerRadius` and `ControlCornerRadius`.
 const CARD_RADIUS: f32 = 8.0;
@@ -390,12 +389,7 @@ impl Painter {
         // SAFETY: the resource ID is passed in a name's place, as Windows
         // takes it; the icon is destroyed below.
         let icon = unsafe {
-            LoadIconWithScaleDown(
-                Some(module.into()),
-                PCWSTR(ICON_RESOURCE as *const u16),
-                pixels,
-                pixels,
-            )
+            LoadIconWithScaleDown(Some(module.into()), PCWSTR(icon_name()), pixels, pixels)
         }?;
         // SAFETY: `icon` is the live icon loaded above.
         let bitmap = unsafe { self.imaging.CreateBitmapFromHICON(icon) };

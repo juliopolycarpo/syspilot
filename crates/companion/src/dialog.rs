@@ -18,18 +18,16 @@ use windows_sys::Win32::UI::Controls::{
     TDN_TIMER, TaskDialogIndirect,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{IDCLOSE, SendMessageW};
-use windows_sys::core::{HRESULT, PCWSTR};
+use windows_sys::core::HRESULT;
 
 use crate::follow::{Follower, Tick};
 use crate::progress::BAR_END;
 use crate::screen::{self, Mark, Row};
-use crate::surface::{Choice, ProgressEnd, Surface};
+use crate::surface::{Choice, ProgressEnd, Surface, icon_name};
 use crate::watch::{Phase, Step};
 
 /// The dialog's title.
 const TITLE: &str = "SysPilot update";
-/// The icon resource the build embeds: the app's.
-const ICON_RESOURCE: u16 = 1;
 /// The button that opens the app from the failure dialog.
 const OPEN_BUTTON: i32 = 100;
 /// Width of both dialogs, in dialog units: room for the path of Windows
@@ -53,11 +51,6 @@ pub fn checklist(rows: &[Row]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// A resource ID in the form Windows takes in place of a name.
-fn resource(id: u16) -> PCWSTR {
-    usize::from(id) as PCWSTR
 }
 
 /// What the progress dialog's callback keeps between calls.
@@ -161,7 +154,7 @@ fn progress_config(texts: &ProgressTexts, progress: &mut Progress<'_>) -> TASKDI
         dwFlags: TDF_SHOW_PROGRESS_BAR | TDF_CALLBACK_TIMER,
         dwCommonButtons: TDCBF_CLOSE_BUTTON,
         pszWindowTitle: texts.title.as_ptr(),
-        Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: resource(ICON_RESOURCE) },
+        Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: icon_name() },
         pszMainInstruction: texts.instruction.as_ptr(),
         pszContent: texts.content.as_ptr(),
         pszFooter: texts.footer.as_ptr(),
