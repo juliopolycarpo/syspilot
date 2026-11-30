@@ -311,6 +311,7 @@ impl<'a> SectionReader<'a> {
             // it so the copy below stays in bounds either way.
             let count = (low(counts) as usize).min(SECTION_CAPACITY);
             out.clear();
+            out.reserve(count);
             for index in 0..count {
                 let base = HEADER_WORDS + index * 2;
                 let head = self.words[base].load(Ordering::Relaxed);
@@ -388,6 +389,30 @@ mod tests {
         let header = reader.read(&mut out).unwrap();
         assert_eq!(header, SampleHeader { timestamp_ms: 1_700_000_000_123, generation: 3 });
         assert_eq!(out, samples);
+    }
+
+    #[test]
+    fn read_allocates_the_buffer_once_for_the_whole_sample() {
+        // 200 entries: pushing one at a time doubles up to 256, reserving
+        // up front allocates exactly 200 for an empty buffer.
+        const ENTRIES: u32 = 200;
+        let words = section();
+        let mut writer = SectionWriter::new(&words).unwrap();
+        writer.publish(1, 1, (0..ENTRIES).map(|id| Sample { id, value: Some(1.0) }));
+        let mut out = Vec::new();
+        SectionReader::new(&words).unwrap().read(&mut out).unwrap();
+        assert_eq!(
+            out.len(),
+            ENTRIES as usize,
+            "(entries read): expected {ENTRIES} | received: {}",
+            out.len()
+        );
+        assert_eq!(
+            out.capacity(),
+            ENTRIES as usize,
+            "(buffer capacity): expected {ENTRIES}, one allocation | received: {}",
+            out.capacity()
+        );
     }
 
     #[test]
