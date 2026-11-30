@@ -11,11 +11,12 @@ use std::ptr;
 use syspilot_proto::region::{
     LanguageChoice, LocationChoice, NamedChoice, RegionChoices, validate_tag,
 };
+use syspilot_proto::win::wide;
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, LPARAM};
 use windows_sys::Win32::Globalization::{
     EnumSystemGeoID, EnumSystemLocalesEx, EnumUILanguagesW, GEO_FRIENDLYNAME, GEOCLASS_NATION,
     GetGeoInfoW, GetLocaleInfoEx, LOCALE_SENGLISHDISPLAYNAME, LOCALE_SPECIFICDATA,
-    LocaleNameToLCID, MUI_LANGUAGE_NAME,
+    LocaleNameToLCID, MUI_LANGUAGE_NAME, lstrlenW,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
@@ -40,11 +41,6 @@ const NO_LANGUAGE_IDS: [u16; 4] = [0, 0x0C00, 0x1000, 0x1400];
 /// Whether `id` names a language of its own, one a keyboard tip can name.
 fn is_language_id(id: u16) -> bool {
     !NO_LANGUAGE_IDS.contains(&id)
-}
-
-/// `text` as a NUL-terminated UTF-16 string.
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
 }
 
 /// The text in a NUL-terminated UTF-16 buffer.
@@ -74,6 +70,17 @@ fn machine_text(key: &str, name: &str) -> Option<String> {
     (code == 0).then(|| from_wide(&buffer))
 }
 
+/// An open registry key, closed on drop.
+struct OpenKey(HKEY);
+
+impl Drop for OpenKey {
+    fn drop(&mut self) {
+        // SAFETY: the key was opened by `machine_subkeys`, is owned by this
+        // guard alone and is not used after this call.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
 /// The names of the subkeys of a key under `HKEY_LOCAL_MACHINE`; empty
 /// when it can't be opened.
 fn machine_subkeys(key: &str) -> Vec<String> {
@@ -86,6 +93,7 @@ fn machine_subkeys(key: &str) -> Vec<String> {
     {
         return Vec::new();
     }
+    let handle = OpenKey(handle);
     let mut names = Vec::new();
     let mut buffer = [0u16; 256];
     for index in 0.. {
@@ -94,7 +102,7 @@ fn machine_subkeys(key: &str) -> Vec<String> {
         // `length` units; the class and time outputs are not asked for.
         let code = unsafe {
             RegEnumKeyExW(
-                handle,
+                handle.0,
                 index,
                 buffer.as_mut_ptr(),
                 &mut length,
@@ -111,8 +119,6 @@ fn machine_subkeys(key: &str) -> Vec<String> {
             _ => continue,
         }
     }
-    // SAFETY: `handle` was opened above and is closed once.
-    unsafe { RegCloseKey(handle) };
     names
 }
 
@@ -124,15 +130,8 @@ fn machine_subkeys(key: &str) -> Vec<String> {
 /// `lparam` must point at a live `Vec<String>` that nothing else uses during
 /// the enumeration, and `name` at a NUL-terminated string.
 unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL {
-    let length = (0..)
-        .take_while(|&index| {
-            // SAFETY: the caller passes a NUL-terminated string and the scan
-            // stops at the terminator, so `index` stays inside it.
-            let unit = unsafe { name.add(index) };
-            // SAFETY: `unit` points at an initialised unit of that string.
-            unsafe { *unit != 0 }
-        })
-        .count();
+    // SAFETY: the caller passes a NUL-terminated string.
+    let length = usize::try_from(unsafe { lstrlenW(name) }).unwrap_or(0);
     // SAFETY: `name` is valid for `length` units (measured above).
     let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name, length) });
     // SAFETY: see the function's safety section.
@@ -345,6 +344,29 @@ mod tests {
             "A",
             "(wide text with a null): expected it cut at the null"
         );
+    }
+
+    #[test]
+    fn the_subkeys_of_a_key_that_exists_are_listed_and_the_key_is_closed_after() {
+        let zones = machine_subkeys(TIME_ZONES_KEY);
+        assert!(
+            zones.iter().any(|zone| zone == "Tokyo Standard Time"),
+            "(subkeys of the time zones): expected Tokyo Standard Time | received {} names",
+            zones.len()
+        );
+    }
+
+    #[test]
+    fn an_enumeration_callback_adds_the_name_it_is_given_to_the_list() {
+        let mut names: Vec<String> = Vec::new();
+        for text in ["en-US", "pt-BR", "", "日本語"] {
+            let name = wide(text);
+            // SAFETY: `name` is NUL-terminated and `names` is a live
+            // `Vec<String>` that nothing else uses during the call.
+            let kept = unsafe { collect_name(name.as_ptr(), ptr::from_mut(&mut names) as isize) };
+            assert_eq!(kept, 1, "(callback for {text:?}): expected to ask for the next name");
+        }
+        assert_eq!(names, ["en-US", "pt-BR", "", "日本語"], "(collected names): expected each");
     }
 
     #[test]
