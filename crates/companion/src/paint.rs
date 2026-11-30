@@ -451,6 +451,18 @@ impl Painter {
     }
 }
 
+#[cfg(test)]
+impl Painter {
+    /// The pixel size of the render target, when there is one: what the
+    /// window tests compare with the window's client area.
+    pub fn target_pixel_size(&self) -> Option<(u32, u32)> {
+        let target = self.target.as_ref()?;
+        // SAFETY: a live target.
+        let size = unsafe { target.target.GetPixelSize() };
+        Some((size.width, size.height))
+    }
+}
+
 /// What a drawn frame leaves to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawn {
@@ -745,7 +757,14 @@ mod tests {
     use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING;
     use windows::core::Interface;
 
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPED,
+    };
+
     use super::*;
+    use crate::layout::lay_out;
+    use crate::theme::{Accent, Look, Scheme};
+    use crate::watch::Step;
     use crate::win32::initialise_com;
 
     /// A painter on this test's thread, which gets the COM the WIC factory
@@ -878,6 +897,99 @@ mod tests {
                 bounds.bottom
             );
         }
+    }
+
+    /// A plain system window to draw into, destroyed with the guard.
+    struct ScratchWindow(HWND);
+
+    impl ScratchWindow {
+        fn new() -> Self {
+            // SAFETY: the system's own STATIC class, which needs no module;
+            // a window this thread owns and destroys.
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!("SysPilot-Test scratch"),
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    300,
+                    200,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            Self(window.expect("a hidden STATIC window"))
+        }
+    }
+
+    impl Drop for ScratchWindow {
+        fn drop(&mut self) {
+            // SAFETY: the window made in `new`.
+            _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    /// Draws a working screen into `window` with `painter`.
+    fn paint_a_frame(painter: &mut Painter, window: HWND) -> Result<Drawn> {
+        let screen = Screen::working(None, Step::Preparing, 0);
+        let layout = lay_out(&screen, painter);
+        let palette = Palette::new(Look::Fluent(Scheme::Light, Accent::DEFAULT));
+        let frame = Frame {
+            screen: &screen,
+            layout: &layout,
+            palette: &palette,
+            backdrop: Backdrop::Solid,
+            hover: None,
+            pressed: None,
+            focus: None,
+            spin: 0.0,
+        };
+        painter.paint(window, &frame)
+    }
+
+    #[test]
+    fn a_good_frame_after_lost_ones_starts_the_count_again() {
+        let mut painter = test_painter();
+        let window = ScratchWindow::new();
+        painter.lost_frames = LOST_FRAME_REDRAWS;
+        let drawn = paint_a_frame(&mut painter, window.0);
+        assert_eq!(drawn, Ok(Drawn::Done), "(good frame after lost ones): expected it drawn");
+        assert_eq!(
+            painter.lost_frames, 0,
+            "(good frame after {LOST_FRAME_REDRAWS} lost): expected the count back at 0"
+        );
+    }
+
+    #[test]
+    fn a_target_made_for_another_dpi_is_dropped_on_resize_and_one_for_this_dpi_is_kept() {
+        let mut painter = test_painter();
+        let window = ScratchWindow::new();
+        painter.prepare(window.0).expect("a target on the scratch window");
+        painter.resize(window.0);
+        assert!(painter.target.is_some(), "(same dpi): expected the target kept on resize");
+        // A real DPI change needs a monitor change: pretend the target was
+        // made at another DPI.
+        let actual = dpi_of(window.0);
+        if let Some(target) = painter.target.as_mut() {
+            target.dpi = actual + 48;
+        }
+        painter.resize(window.0);
+        assert!(
+            painter.target.is_none(),
+            "(target made at {} dpi, window at {actual}): expected the target dropped",
+            actual + 48
+        );
+        let drawn = paint_a_frame(&mut painter, window.0);
+        assert_eq!(drawn, Ok(Drawn::Done), "(next frame): expected a new target and a good frame");
+        assert_eq!(
+            painter.target.as_ref().map(|target| target.dpi),
+            Some(actual),
+            "(next frame): expected a target made at the window's dpi"
+        );
     }
 
     #[test]

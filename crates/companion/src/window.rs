@@ -799,7 +799,9 @@ impl Drop for Window {
 mod tests {
     use std::time::Duration;
 
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW, WM_CANCELMODE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, SendMessageW, WM_CANCELMODE,
+    };
 
     use super::*;
     use crate::follow::GiveUp;
@@ -835,6 +837,59 @@ mod tests {
 
     fn pressed(window: &Window) -> Option<usize> {
         window.state.borrow().pressed
+    }
+
+    #[test]
+    fn a_screen_of_another_height_resizes_the_window_and_its_target_while_the_state_is_busy() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let working = Screen::working(None, Step::Installing, 10);
+        let failed =
+            Screen::failed("It failed", &"A long reason. ".repeat(12), false, Some(&working));
+        let mut state = window.state.borrow_mut();
+        for (what, screen) in [("working", working), ("failed", failed)] {
+            // The state is borrowed here, so the WM_SIZE this sends finds it
+            // busy and goes to `DefWindowProc`: `show_screen` must resize the
+            // painter's target itself.
+            state.show_screen(window.handle, screen);
+            let scale = dpi_of(window.handle) as f32 / 96.0;
+            let wanted = (
+                (state.layout.width * scale).ceil() as i32,
+                (state.layout.height * scale).ceil() as i32,
+            );
+            let mut client = RECT::default();
+            // SAFETY: the live window just opened and a valid out-pointer.
+            unsafe { GetClientRect(window.handle, &mut client) }.expect("the client rectangle");
+            assert_eq!(
+                (client.right - client.left, client.bottom - client.top),
+                wanted,
+                "({what} screen): expected the client area to match the layout"
+            );
+            assert_eq!(
+                state.painter.target_pixel_size(),
+                Some((wanted.0 as u32, wanted.1 as u32)),
+                "({what} screen): expected the render target as big as the client area"
+            );
+            assert!(
+                matches!(paint_now(&mut state, window.handle), Ok(Drawn::Done)),
+                "({what} screen): expected a paint that draws"
+            );
+        }
+    }
+
+    /// Paints the state's screen as `WM_PAINT` does, but says how it went.
+    fn paint_now(state: &mut State, window: HWND) -> Result<Drawn> {
+        let screen = state.screen.as_ref().expect("a screen shown");
+        let frame = Frame {
+            screen,
+            layout: &state.layout,
+            palette: &state.palette,
+            backdrop: state.backdrop,
+            hover: None,
+            pressed: None,
+            focus: None,
+            spin: 0.0,
+        };
+        state.painter.paint(window, &frame)
     }
 
     #[test]
