@@ -4,7 +4,7 @@ use syspilot_proto::message::DriverState;
 use windows_reactor::*;
 
 use crate::app::{App, Message, Page};
-use crate::model::{self, AttentionPlace, CHART_POINTS, Overview, Tone, ViewLevel};
+use crate::model::{self, AttentionPlace, CHART_POINTS, CategoryCount, Overview, Tone, ViewLevel};
 use crate::widgets::{
     self, CARD_PADDING, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_FIGURE, TEXT_SUBTITLE,
 };
@@ -113,7 +113,7 @@ fn readings(app: &App) -> View {
 
 fn attention(app: &App, context: &ViewContext<App>) -> View {
     let level = app.level();
-    let rows = model::attention(&app.snapshot).into_iter().enumerate().map(|(index, item)| {
+    let rows = app.home.attention.iter().enumerate().map(|(index, item)| {
         let destination = match item.place {
             AttentionPlace::Category(category) => Page::for_category(category),
             AttentionPlace::Custom => Page::Custom,
@@ -135,11 +135,11 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
                         widgets::title_line(
                             app.narrow(),
                             vec![
-                                KeyedView::new("title", widgets::strong(item.title)),
+                                KeyedView::new("title", widgets::strong(&item.title)),
                                 KeyedView::new("badge", widgets::badge(&item.badge, app.palette)),
                             ],
                         ),
-                        widgets::dim(item.note),
+                        widgets::dim(&item.note),
                     )),
                     widgets::column(1).content(action),
                 )),
@@ -163,9 +163,7 @@ fn driver(app: &App, context: &ViewContext<App>) -> View {
 }
 
 fn categories(app: &App, context: &ViewContext<App>) -> View {
-    let level = app.level();
-    let cards = model::categories(&app.snapshot, level).into_iter().map(|category| {
-        let (on, all) = model::category_count(&app.snapshot, category, level);
+    let cards = app.home.categories.iter().map(|&CategoryCount { category, on, all }| {
         let count = if all == 0 { "Checks only".to_owned() } else { format!("{on} of {all} on") };
         let page = Page::for_category(category);
         let card = Button::new()
@@ -193,9 +191,9 @@ fn categories(app: &App, context: &ViewContext<App>) -> View {
 
 /// The home page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let overview = model::overview(&app.snapshot);
-    let attention_count = model::attention(&app.snapshot).len();
-    let (title, detail, tone) = headline(&overview, attention_count);
+    let overview = &app.home.overview;
+    let attention_count = app.home.attention.len();
+    let (title, detail, tone) = headline(overview, attention_count);
     let hero = widgets::card().content(
         Grid::new()
             .columns([GridLength::Auto, GridLength::Star(1.0)])
@@ -214,7 +212,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
 
     let mut content = vec![
         KeyedView::new("hero", hero),
-        KeyedView::new("figures", figures(&overview)),
+        KeyedView::new("figures", figures(overview)),
         KeyedView::new("driver", driver(app, context)),
     ];
     if attention_count > 0 {

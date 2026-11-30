@@ -18,7 +18,9 @@ use windows_reactor::*;
 
 use crate::backend::{Backend, BackendHandle, Change, Failure, Listener};
 use crate::form::{Choice, CustomForm, Field};
-use crate::model::{self, Link, Snapshot, Tone, Trends, TuningAction, TuningDrafts, ViewLevel};
+use crate::model::{
+    self, HomeSummary, Link, Snapshot, Tone, Trends, TuningAction, TuningDrafts, ViewLevel,
+};
 use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages};
@@ -419,6 +421,10 @@ pub struct App {
     pub link: Link,
     /// The data.
     pub snapshot: Snapshot,
+    /// What the home page shows of [`Self::snapshot`] at the current level.
+    /// Kept apart because that page draws with every reading and none of
+    /// this changes with one; see [`Self::refresh_home`].
+    pub home: HomeSummary,
     /// State colours for the current scheme.
     pub palette: Palette,
     /// The page shown.
@@ -725,10 +731,17 @@ impl App {
 
     fn set_level(&mut self, level: ViewLevel) {
         self.preferences.level = level;
+        self.refresh_home();
         if !self.page.exists_at(level) {
             self.go(Page::Home);
         }
         self.save_preferences();
+    }
+
+    /// Works out [`Self::home`] again. Called wherever the snapshot or the
+    /// level changes, and nowhere else.
+    fn refresh_home(&mut self) {
+        self.home = HomeSummary::new(&self.snapshot, self.level());
     }
 
     fn save_preferences(&mut self) {
@@ -929,6 +942,7 @@ impl App {
         match result {
             Ok(snapshot) => {
                 self.snapshot = *snapshot;
+                self.refresh_home();
                 self.link = Link::Ready;
                 // Show the settings of a plan just added: it was made to be changed.
                 if let Some(status) = &self.snapshot.status
@@ -988,6 +1002,7 @@ impl Component for App {
             settled: Vec::new(),
             link: Link::Connecting,
             snapshot: Snapshot::default(),
+            home: HomeSummary::default(),
             palette: Palette::new(ColorScheme::Dark, contrast::high_contrast_on()),
             page: Page::Home,
             preferences,

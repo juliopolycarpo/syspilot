@@ -3,7 +3,7 @@
 //! Everything here is plain data and pure functions, so the wording and the
 //! state mapping are tested without a window.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 use syspilot_proto::catalog::{Catalog, Category, Direction, Level, Reboot, Tweak};
@@ -879,15 +879,74 @@ pub fn entry_title(snapshot: &Snapshot, id: &str) -> String {
 /// How many tweaks of a category are on, and how many there are, counting
 /// what is visible at `level` and leaving out checks.
 pub fn category_count(snapshot: &Snapshot, category: Category, level: ViewLevel) -> (usize, usize) {
+    count_in(snapshot, &enabled_ids(snapshot), category, level)
+}
+
+/// The IDs of the entries that are turned on, to look a tweak up in as it is
+/// counted instead of searching the states for each one.
+fn enabled_ids(snapshot: &Snapshot) -> HashSet<&str> {
+    snapshot
+        .states
+        .iter()
+        .filter(|status| status.enabled)
+        .map(|status| status.id.as_str())
+        .collect()
+}
+
+/// [`category_count`] with the entries that are on already collected.
+fn count_in(
+    snapshot: &Snapshot,
+    enabled: &HashSet<&str>,
+    category: Category,
+    level: ViewLevel,
+) -> (usize, usize) {
     let tweaks = snapshot
         .catalog
         .tweaks
         .iter()
         .filter(|tweak| tweak.category == category && !tweak.audit && visible_at(tweak, level));
     tweaks.fold((0, 0), |(on, all), tweak| {
-        let enabled = snapshot.states.iter().any(|status| status.id == tweak.id && status.enabled);
-        (on + usize::from(enabled), all + 1)
+        (on + usize::from(enabled.contains(tweak.id.as_str())), all + 1)
     })
+}
+
+/// One card of the home page: a category and how many of its tweaks are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CategoryCount {
+    /// The category.
+    pub category: Category,
+    /// Tweaks turned on.
+    pub on: usize,
+    /// Tweaks in all, not counting checks; zero for a category of checks.
+    pub all: usize,
+}
+
+/// What the home page shows of the entry states. The page draws again with
+/// every reading, but none of this changes with one: it is worked out when
+/// the data is loaded or the level changes, not on every draw.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HomeSummary {
+    /// The headline numbers.
+    pub overview: Overview,
+    /// What needs the user's attention.
+    pub attention: Vec<AttentionItem>,
+    /// The categories with something to show at the level, in page order.
+    pub categories: Vec<CategoryCount>,
+}
+
+impl HomeSummary {
+    /// The summary of `snapshot` as shown at `level`.
+    pub fn new(snapshot: &Snapshot, level: ViewLevel) -> Self {
+        let enabled = enabled_ids(snapshot);
+        let categories = categories(snapshot, level)
+            .into_iter()
+            .map(|category| {
+                let (on, all) = count_in(snapshot, &enabled, category, level);
+                CategoryCount { category, on, all }
+            })
+            .collect();
+        Self { overview: overview(snapshot), attention: attention(snapshot), categories }
+    }
 }
 
 /// Whether a sensor is one of many of its kind on a device (one per
@@ -2354,6 +2413,53 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(category_count(&snapshot, Category::Security, ViewLevel::Advanced), (1, 1));
         assert_eq!(category_count(&snapshot, Category::Security, ViewLevel::Simple), (0, 0));
         assert_eq!(category_count(&snapshot, Category::Privacy, ViewLevel::Simple), (0, 1));
+    }
+
+    #[test]
+    fn the_home_summary_holds_what_the_separate_functions_report_at_each_level() {
+        let mut restored = status("privacy.ads", true, ActionState::Compliant);
+        restored.drift_count = 2;
+        let snapshot = snapshot(vec![
+            restored,
+            status("security.mitigations", true, ActionState::Contested { retry_in_secs: 60 }),
+            status("security.check", false, ActionState::Compliant),
+        ]);
+        for level in [ViewLevel::Simple, ViewLevel::Advanced] {
+            let summary = HomeSummary::new(&snapshot, level);
+            assert_eq!(summary.overview, overview(&snapshot), "(overview at {level:?})");
+            assert_eq!(summary.attention, attention(&snapshot), "(attention at {level:?})");
+            let counted: Vec<_> =
+                summary.categories.iter().map(|card| (card.category, card.on, card.all)).collect();
+            let expected: Vec<_> = categories(&snapshot, level)
+                .into_iter()
+                .map(|category| {
+                    let (on, all) = category_count(&snapshot, category, level);
+                    (category, on, all)
+                })
+                .collect();
+            assert_eq!(counted, expected, "(category cards at {level:?}) expected the counts");
+        }
+        let advanced = HomeSummary::new(&snapshot, ViewLevel::Advanced);
+        assert_eq!(
+            advanced.categories,
+            [
+                CategoryCount { category: Category::Privacy, on: 1, all: 1 },
+                CategoryCount { category: Category::Security, on: 1, all: 1 },
+            ],
+            "(advanced cards): expected privacy and security, each with its one tweak on"
+        );
+        let simple = HomeSummary::new(&snapshot, ViewLevel::Simple);
+        assert_eq!(
+            simple.categories,
+            [CategoryCount { category: Category::Privacy, on: 1, all: 1 }],
+            "(simple cards): expected only the category with a simple tweak"
+        );
+    }
+
+    #[test]
+    fn a_home_summary_of_nothing_loaded_is_empty() {
+        let summary = HomeSummary::new(&Snapshot::default(), ViewLevel::Advanced);
+        assert_eq!(summary, HomeSummary::default());
     }
 
     #[test]
