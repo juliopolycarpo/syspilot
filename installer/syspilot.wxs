@@ -166,13 +166,28 @@
                   Directory="INSTALLFOLDER"
                   ExeCommand='"$(Service)" --instance $(Instance) uninstall --keep-tweaks --wait-for-processes'
                   Execute="deferred" Impersonate="no" Return="check" />
+    <!-- The image path of the service this package registers, if one was
+         there before the installation began. A version installed by the 0.1
+         script has no record in Windows Installer, so it looks like a first
+         installation, but its service, its profile and the originals of the
+         settings it changed are real. The search runs before any action
+         below changes the machine. -->
+    <Property Id="EXISTINGSERVICEIMAGE">
+      <RegistrySearch Id="ExistingServiceImagePath"
+                      Root="HKLM"
+                      Key="SYSTEM\CurrentControlSet\Services\$(Instance)"
+                      Name="ImagePath"
+                      Type="raw" />
+    </Property>
     <!-- Undoes RegisterService when a first installation fails later on. An
          update that fails keeps the registration: the old version, which the
-         rollback puts back, is run by it. It waits too: it runs just before
-         the rollback deletes the files, and the service that the failed
-         installation started may still be ending, the same as on removal.
-         Return="ignore" and the bound mean the wait cannot hold up or fail
-         the rollback for long. -->
+         rollback puts back, is run by it. So does a failed installation over
+         one the 0.1 script made: the removal would delete that service and
+         its data, and the settings it changed would stay with nothing to put
+         them back. It waits too: it runs just before the rollback deletes
+         the files, and the service that the failed installation started may
+         still be ending, the same as on removal. Return="ignore" and the
+         bound mean the wait cannot hold up or fail the rollback for long. -->
     <CustomAction Id="UnregisterServiceOnRollback"
                   Directory="INSTALLFOLDER"
                   ExeCommand='"$(Service)" --instance $(Instance) uninstall --keep-tweaks --wait-for-processes'
@@ -181,7 +196,7 @@
     <InstallExecuteSequence>
       <Custom Action="UnregisterServiceOnRollback"
               Before="RegisterService"
-              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT EXISTINGSERVICEIMAGE" />
       <!-- After the files are there and before the service is started. -->
       <Custom Action="RegisterService"
               Before="StartServices"
