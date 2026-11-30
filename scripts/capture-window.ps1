@@ -42,6 +42,11 @@ if ($width -le 0 -or $height -le 0) {
     throw "(window): expected a visible window | received: ${width}x${height}"
 }
 
+# A full path for .NET, which resolves a relative one against the process's
+# directory, not PowerShell's location. An absolute -Path stays as it is, and
+# the file need not exist yet.
+$target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+
 $bitmap = New-Object System.Drawing.Bitmap $width, $height
 $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
 try {
@@ -50,9 +55,9 @@ try {
     $printed = [SysPilot.Native]::PrintWindow($window, $dc, 2)
     $graphics.ReleaseHdc($dc)
     if (-not $printed) { throw "(window): PrintWindow failed for process $ProcessId" }
-    $directory = Split-Path -Parent $Path
-    if ($directory) { New-Item -ItemType Directory -Force -Path $directory | Out-Null }
-    $bitmap.Save((Join-Path (Get-Location) $Path), [System.Drawing.Imaging.ImageFormat]::Png)
+    $directory = Split-Path -Parent $target
+    if ($directory) { [void][IO.Directory]::CreateDirectory($directory) }
+    $bitmap.Save($target, [System.Drawing.Imaging.ImageFormat]::Png)
 } finally {
     $graphics.Dispose()
     $bitmap.Dispose()

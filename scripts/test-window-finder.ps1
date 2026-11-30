@@ -29,7 +29,24 @@ function New-TestWindow([string] $Title, [bool] $Visible) {
     $form
 }
 
+# Captures this process's SysPilot window to `$PathArgument` and checks that
+# `$Expected`, the full path it must end up at, holds a PNG with content.
+function Test-Capture([string] $Case, [string] $PathArgument, [string] $Expected) {
+    try {
+        & (Join-Path $PSScriptRoot 'capture-window.ps1') -ProcessId $PID -Path $PathArgument | Out-Null
+    } catch {
+        Add-AssertionFailure "($Case): expected a capture of process $PID | received: $($_.Exception.Message)"
+        return
+    }
+    $png = if (Test-Path -LiteralPath $Expected) { [IO.File]::ReadAllBytes($Expected) } else { [byte[]] @() }
+    # The eight bytes every PNG starts with.
+    $header = ($png | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') }) -join ''
+    Assert-Equal "${Case}: PNG header of $Expected" '89504e470d0a1a0a' $header
+    Assert-Equal "${Case}: content past the header" $true ($png.Length -gt 8)
+}
+
 $forms = @()
+$shots = $null
 try {
     # 1. Title filter, without windows.
     Assert-Equal 'title: "SysPilot - Home"' $true ([SysPilot.WindowFinder]::IsMainWindowTitle('SysPilot - Home'))
@@ -58,8 +75,21 @@ try {
 
     # 4. A process that owns no windows (the idle process, id 0) finds nothing.
     Assert-Equal 'other process' ([IntPtr]::Zero) ([SysPilot.WindowFinder]::FindMainWindow([uint32]0))
+
+    # 5. capture-window.ps1 saves the window to an absolute -Path and to a
+    # relative one (#71: an absolute one was joined to the current folder).
+    $shots = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-window-finder-$PID"
+    New-Item -ItemType Directory -Force $shots | Out-Null
+    Test-Capture 'capture to an absolute path' (Join-Path $shots 'absolute\shot.png') (Join-Path $shots 'absolute\shot.png')
+    Push-Location $shots
+    try {
+        Test-Capture 'capture to a relative path' 'relative\shot.png' (Join-Path $shots 'relative\shot.png')
+    } finally {
+        Pop-Location
+    }
 } finally {
     foreach ($form in $forms) { $form.Dispose() }
+    if ($shots) { Remove-Item -LiteralPath $shots -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 Complete-Assertion 'window-finder'
