@@ -1811,6 +1811,26 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
+    fn the_tweak_index_holds_each_tweak_under_its_id() {
+        let snapshot = snapshot(Vec::new());
+        let index = tweak_index(&snapshot);
+        assert_eq!(
+            index.len(),
+            snapshot.catalog.tweaks.len(),
+            "(tweak index): expected one entry per tweak"
+        );
+        for tweak in &snapshot.catalog.tweaks {
+            assert_eq!(
+                index.get(tweak.id.as_str()).map(|found| &found.title),
+                Some(&tweak.title),
+                "(tweak {}): expected the index to find it",
+                tweak.id
+            );
+        }
+        assert!(!index.contains_key("no.such-tweak"), "(unknown ID): expected none");
+    }
+
+    #[test]
     fn every_state_maps_to_one_glossary_term() {
         let text = |enabled, state, audit| {
             entry_badge(&status("a.b", enabled, state), audit).map(|badge| badge.text)
