@@ -433,6 +433,18 @@ impl CurveFollower {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_profiles_hottest_curve_point_is_the_engines_plausible_maximum() {
+        // The profile checks a point against its own constant (the protocol
+        // crate cannot see this one); they must stay the same number.
+        assert_eq!(
+            f64::from(syspilot_proto::profile::MAX_CURVE_TEMPERATURE_C),
+            *PLAUSIBLE_TEMPERATURE.end(),
+            "(profile.MAX_CURVE_TEMPERATURE_C): expected the engine's plausible maximum | \
+             received a different number"
+        );
+    }
+
     /// A small deterministic generator (xorshift64*): the property tests need
     /// repeatable "random" input, not a dependency.
     struct Sequence(u64);
