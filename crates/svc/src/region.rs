@@ -40,8 +40,8 @@ use syspilot_engine::os::{
 };
 use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
 use syspilot_proto::region::{
-    ClockStatus, HELD_BACK_TEXT, Language, RegionChange, RegionConfig, RegionStatus, UserRegion,
-    UserRegionStatus,
+    ClockStatus, HELD_BACK_TEXT, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange,
+    RegionConfig, RegionStatus, UserRegion, UserRegionStatus,
 };
 
 /// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
@@ -287,12 +287,26 @@ fn merge(into: &mut UserRegion, newer: UserRegion) {
     into.location = newer.location.or(into.location);
 }
 
-/// The settings now in effect for a user, as the profile keeps them.
+/// The settings now in effect for a user, as the profile keeps them. What
+/// Windows holds needn't pass [`RegionConfig::validate`], so it is cut to
+/// what does: at most [`MAX_LANGUAGES`] languages of at most
+/// [`MAX_KEYBOARDS`] keyboards each, and a default keyboard only when it
+/// is one of them (an override left behind by a removed keyboard isn't).
 fn as_kept(sid: &str, now: UserLanguageSettings) -> UserRegion {
-    let languages = now.languages;
+    let mut languages = now.languages;
+    languages.truncate(MAX_LANGUAGES);
+    for language in &mut languages {
+        language.keyboards.truncate(MAX_KEYBOARDS);
+    }
+    let listed = |tip: &String| {
+        languages
+            .iter()
+            .flat_map(|language| &language.keyboards)
+            .any(|kept| kept.eq_ignore_ascii_case(tip))
+    };
     UserRegion {
         sid: sid.to_owned(),
-        default_keyboard: now.default_keyboard.filter(|_| !languages.is_empty()),
+        default_keyboard: now.default_keyboard.filter(listed),
         languages,
         display_language: now.display_language,
         format: now.format,
@@ -1542,6 +1556,40 @@ mod tests {
             "(sync now that failed): expected only the first retry still due"
         );
         assert_eq!(told(&mut keeper), [], "(sync now that failed): expected no history line");
+    }
+
+    #[test]
+    fn keeping_what_windows_holds_keeps_only_what_passes_the_checks() {
+        let (system, _, mut keeper) = keeper();
+        let many = |count: usize, tip: &dyn Fn(usize) -> String| -> Vec<String> {
+            (0..count).map(tip).collect()
+        };
+        let mut languages = vec![Language {
+            tag: "pt-BR".into(),
+            keyboards: many(MAX_KEYBOARDS + 1, &|n| format!("0416:{:08X}", 0x0001_0416 + n)),
+        }];
+        languages.extend(
+            (0..MAX_LANGUAGES).map(|n| Language { tag: format!("en-{n:03}"), keyboards: vec![] }),
+        );
+        system.set_user_externally(
+            SID,
+            UserLanguageSettings {
+                languages,
+                // Left behind by a keyboard that was removed.
+                default_keyboard: Some("0409:00020409".into()),
+                ..signed_in_settings()
+            },
+        );
+        let config = kept(&mut keeper);
+        assert_eq!(config.validate(), Ok(()), "(kept settings): expected them to pass the checks");
+        let user = config.user(SID).cloned().unwrap_or_default();
+        assert_eq!(user.languages.len(), MAX_LANGUAGES, "(languages): expected the first 32");
+        assert_eq!(
+            user.languages[0].keyboards.len(),
+            MAX_KEYBOARDS,
+            "(keyboards): expected the first 16"
+        );
+        assert_eq!(user.default_keyboard, None, "(default keyboard not listed): expected none");
     }
 
     #[test]
