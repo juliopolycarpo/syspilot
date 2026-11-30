@@ -1,12 +1,13 @@
 //! The real driver: one open handle on `\Device\PawnIO`.
 
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
 use windows_sys::Wdk::System::IO::NtDeviceIoControlFile;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ,
-    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
+    GetLastError, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -28,14 +29,10 @@ use crate::version::{MIN_DRIVER_VERSION, Version};
 /// the module unloaded) on drop.
 #[derive(Debug)]
 pub struct PawnIo {
-    handle: HANDLE,
+    // `OwnedHandle` closes the handle on drop and is `Send + Sync`: the
+    // driver serialises calls on one handle with its own mutex.
+    handle: OwnedHandle,
 }
-
-// SAFETY: a file handle is a process-wide token; the driver serialises
-// calls on one handle with its own mutex, so use from any thread is fine.
-unsafe impl Send for PawnIo {}
-// SAFETY: as above; `&PawnIo` only issues IOCTLs, which the kernel serialises.
-unsafe impl Sync for PawnIo {}
 
 impl PawnIo {
     /// Opens the device and checks the driver version against
@@ -82,6 +79,9 @@ impl PawnIo {
                 other => Error::OpenFailed { win32: other },
             });
         }
+        // SAFETY: `CreateFileW` returned a valid handle (checked above) that
+        // nothing else owns or closes.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         Ok(Self { handle })
     }
 
@@ -136,7 +136,7 @@ impl PawnIo {
         // synchronous.
         let result = unsafe {
             NtDeviceIoControlFile(
-                self.handle,
+                self.handle.as_raw_handle(),
                 ptr::null_mut(),
                 None,
                 ptr::null(),
@@ -170,14 +170,6 @@ impl Executor for PawnIo {
             status::SUCCESS => Ok(()),
             other => Err(Error::from_execute_status(function, input, other)),
         }
-    }
-}
-
-impl Drop for PawnIo {
-    fn drop(&mut self) {
-        // SAFETY: `self.handle` is a valid handle owned exclusively by
-        // `self` (returned by `CreateFileW`) and is not used afterwards.
-        unsafe { CloseHandle(self.handle) };
     }
 }
 

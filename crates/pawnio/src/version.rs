@@ -31,11 +31,6 @@ impl Version {
         Self::new((raw >> 16) as u8, (raw >> 8) as u8, raw as u8)
     }
 
-    /// The raw `IOCTL_PIO_VERSION` encoding.
-    pub const fn to_raw(self) -> u32 {
-        ((self.major as u32) << 16) | ((self.minor as u32) << 8) | self.patch as u32
-    }
-
     /// Parses `2.2.0` or the four-part `2.2.0.0` form that the uninstall
     /// registry key uses. Missing trailing parts count as zero; the fourth
     /// part is ignored. Returns `None` for anything else.
@@ -75,12 +70,6 @@ mod tests {
     #[test]
     fn raw_value_of_2_2_0_decodes_to_2_2_0() {
         assert_eq!(Version::from_raw(0x0002_0200), Version::new(2, 2, 0));
-    }
-
-    #[test]
-    fn raw_encoding_round_trips() {
-        let version = Version::new(2, 17, 5);
-        assert_eq!(Version::from_raw(version.to_raw()), version);
     }
 
     #[test]

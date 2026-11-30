@@ -79,8 +79,9 @@ enum Storage {
 
 impl ExecuteInput {
     /// Whether the bytes sit in the stack buffer rather than on the heap.
+    #[cfg(test)]
     #[must_use]
-    pub const fn is_inline(&self) -> bool {
+    const fn is_inline(&self) -> bool {
         matches!(self.0, Storage::Inline { .. })
     }
 }
@@ -155,29 +156,32 @@ mod tests {
     fn a_31_character_name_is_accepted_and_32_is_not() {
         let longest = format!("{FUNCTION_PREFIX}{}", "a".repeat(25));
         assert_eq!(longest.len(), 31);
-        assert!(validate_function_name(&longest).is_ok());
+        assert_eq!(validate_function_name(&longest), Ok(()));
         let too_long = format!("{longest}a");
-        assert!(matches!(
+        assert_eq!(
             validate_function_name(&too_long),
-            Err(Error::InvalidFunctionName { reason: "longer than 31 characters", .. })
-        ));
+            Err(Error::InvalidFunctionName { name: too_long, reason: "longer than 31 characters" })
+        );
     }
 
     #[test]
-    fn names_without_the_prefix_are_rejected() {
-        for name in ["read_msr", "IOCTL_read_msr", "", "xioctl_read"] {
-            assert!(
-                matches!(validate_function_name(name), Err(Error::InvalidFunctionName { .. })),
-                "{name:?} must be rejected"
+    fn bad_names_fail_with_the_reason_of_the_first_rule_they_break() {
+        let table = [
+            ("read_msr", "does not start with `ioctl_`"),
+            ("IOCTL_read_msr", "does not start with `ioctl_`"),
+            ("", "does not start with `ioctl_`"),
+            ("xioctl_read", "does not start with `ioctl_`"),
+            ("ioctl_", "nothing follows the `ioctl_` prefix"),
+            ("ioctl_lê", "not ASCII"),
+            ("ioctl_a\0b", "contains a NUL"),
+        ];
+        for (name, reason) in table {
+            assert_eq!(
+                validate_function_name(name),
+                Err(Error::InvalidFunctionName { name: name.to_owned(), reason }),
+                "(validate_function_name {name:?})"
             );
         }
-    }
-
-    #[test]
-    fn a_bare_prefix_non_ascii_and_nul_are_rejected() {
-        assert!(validate_function_name("ioctl_").is_err());
-        assert!(validate_function_name("ioctl_lê").is_err());
-        assert!(validate_function_name("ioctl_a\0b").is_err());
     }
 
     #[test]
@@ -204,7 +208,12 @@ mod tests {
 
     #[test]
     fn encoding_rejects_a_bad_name_before_building_a_buffer() {
-        let error = encode_execute_input("not_ioctl", &[1]).unwrap_err();
-        assert!(error.to_string().contains("\"not_ioctl\""), "{error}");
+        assert_eq!(
+            encode_execute_input("not_ioctl", &[1]),
+            Err(Error::InvalidFunctionName {
+                name: "not_ioctl".into(),
+                reason: "does not start with `ioctl_`"
+            })
+        );
     }
 }

@@ -471,8 +471,10 @@ mod tests {
     #[test]
     fn display_of_an_unnamed_status_shows_the_hex_value() {
         let text = Error::Status { operation: "load".into(), status: 0xC000_0999 }.to_string();
-        assert!(text.contains("received: 0xC0000999"), "{text}");
-        assert!(text.contains("expected 0x00000000 (STATUS_SUCCESS)"), "{text}");
+        assert_eq!(
+            text,
+            "(pawnio.load): expected 0x00000000 (STATUS_SUCCESS) | received: 0xC0000999"
+        );
     }
 
     #[test]
