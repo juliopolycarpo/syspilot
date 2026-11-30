@@ -161,14 +161,19 @@ jobs:
       # Builds the installer from the release build, as a test instance,
       # then installs, updates and removes it on the runner and fails on
       # anything left behind. Catches a broken package before a tag does.
-      # Each msiexec run has its own limit in the script; this one is a
-      # backstop that still ends the step, and not the job, so the logs
-      # below are kept (#136).
+      # Each msiexec run has its own limit in the script. The whole test
+      # has one too, which ends every process the test started: the step's
+      # own timeout does not end a step whose children still run, and a
+      # run that hung that way was held for 28 minutes and kept no logs.
+      # The step's timeout stays as a backstop that ends the step, and not
+      # the job, so the logs below are kept (#136).
       - name: Install and remove the package
         id: package
         shell: pwsh
         timeout-minutes: 15
-        run: ./scripts/test-package.ps1
+        run: |
+          . ./scripts/bounded-process.ps1
+          exit (Invoke-BoundedProcess -What 'package test' -FilePath pwsh -Arguments '-NoProfile', '-File', './scripts/test-package.ps1' -Seconds 600)
 
       # Windows Installer's verbose logs of each step, the only record of
       # why a removal left something behind (#61) or where one hung (#136).

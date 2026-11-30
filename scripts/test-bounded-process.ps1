@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     Runs Windows PowerShell as the program: once ending at once with a
-    known code, once sleeping past a three-second limit; and whoami with no
-    arguments. Needs nothing else, so CI runs it, in PowerShell 7 and in
+    known code, once sleeping past a three-second limit with a child of
+    its own; and whoami with no arguments. Needs nothing else, so CI runs it, in PowerShell 7 and in
     Windows PowerShell 5.1.
 
 .EXAMPLE
@@ -26,22 +26,30 @@ Assert-Equal 'exit code of a program that ends in time' 3 $code
 
 # The sleeping program writes its process ID first, so the test can look
 # for it by ID afterwards instead of guessing how long it takes to start.
+# It starts a child that does the same: a child left running is what kept
+# a CI step open past its limit.
 $pidFile = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-bounded-$PID.txt"
-Remove-Item -LiteralPath $pidFile -ErrorAction SilentlyContinue
+$childPidFile = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-bounded-child-$PID.txt"
+Remove-Item -LiteralPath $pidFile, $childPidFile -ErrorAction SilentlyContinue
+$slow = "Start-Process '$powershell' -NoNewWindow -ArgumentList '-NoProfile', '-Command', 'Set-Content ''$childPidFile'' `$PID; Start-Sleep 60'; " +
+    "while (-not (Test-Path '$childPidFile')) { Start-Sleep -Milliseconds 50 }; Set-Content '$pidFile' `$PID; Start-Sleep 60"
 $started = Get-Date
 $message = ''
 try {
-    Invoke-BoundedProcess -What 'slow program' -FilePath $powershell -Arguments '-NoProfile', '-Command', "Set-Content '$pidFile' `$PID; Start-Sleep 60" -Seconds 3 | Out-Null
+    Invoke-BoundedProcess -What 'slow program' -FilePath $powershell -Arguments '-NoProfile', '-Command', "`"$slow`"" -Seconds 10 | Out-Null
 } catch {
     $message = $_.Exception.Message
 }
 $waited = ((Get-Date) - $started).TotalSeconds
-Assert-Equal 'failure of a program past its limit' $true ($message -like '(slow program): expected powershell.exe to end within 3 s | received: still running*')
+Assert-Equal 'failure of a program past its limit' $true ($message -like '(slow program): expected powershell.exe to end within 10 s | received: still running*')
 Assert-Equal 'returned well before the program would have ended' $true ($waited -lt 30)
 $childId = if (Test-Path -LiteralPath $pidFile) { [int] (Get-Content -LiteralPath $pidFile) } else { 0 }
 Assert-Equal 'program past its limit wrote its process ID' $true ($childId -gt 0)
 Assert-Equal 'program past its limit stopped' $false ([bool] (Get-Process -Id $childId -ErrorAction SilentlyContinue))
-Remove-Item -LiteralPath $pidFile -ErrorAction SilentlyContinue
+$grandchildId = if (Test-Path -LiteralPath $childPidFile) { [int] (Get-Content -LiteralPath $childPidFile) } else { 0 }
+Assert-Equal 'child of the program past its limit wrote its process ID' $true ($grandchildId -gt 0)
+Assert-Equal 'child of the program past its limit stopped' $false ([bool] (Get-Process -Id $grandchildId -ErrorAction SilentlyContinue))
+Remove-Item -LiteralPath $pidFile, $childPidFile -ErrorAction SilentlyContinue
 
 # No arguments at all is a call of its own: Start-Process refuses an empty list.
 $code = Invoke-BoundedProcess -What 'program without arguments' -FilePath (Join-Path $env:SystemRoot 'System32\whoami.exe') -Seconds 60
