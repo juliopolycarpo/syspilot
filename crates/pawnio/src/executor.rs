@@ -88,11 +88,6 @@ impl ScriptedExecutor {
         self.lock().calls.clone()
     }
 
-    /// Replies not yet consumed.
-    pub fn remaining_replies(&self) -> usize {
-        self.lock().replies.len()
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, ScriptState> {
         // A panic while the lock is held only happens in `execute` after the
         // guard was dropped, so poisoning can be ignored.
@@ -155,7 +150,6 @@ mod tests {
                 RecordedCall { function: "ioctl_x".into(), input: vec![1, 2], output_cells: 2 },
             ]
         );
-        assert_eq!(script.remaining_replies(), 0);
     }
 
     #[test]
