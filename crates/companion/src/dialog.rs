@@ -37,7 +37,7 @@ const WIDTH: u32 = 300;
 
 /// The checklist as text: done steps ticked, the running one marked, the
 /// rest open.
-pub fn checklist(rows: &[Row]) -> String {
+fn checklist(rows: &[Row]) -> String {
     rows.iter()
         .map(|row| {
             let mark = match row.mark {

@@ -114,7 +114,7 @@ fn rect_of(layout: &Layout, part: Part) -> Option<Rect> {
 }
 
 /// The part at `(x, y)`, in the window's content.
-pub fn part_at(screen: &Screen, layout: &Layout, x: f32, y: f32) -> Option<Part> {
+fn part_at(screen: &Screen, layout: &Layout, x: f32, y: f32) -> Option<Part> {
     parts(screen)
         .into_iter()
         .find(|&part| rect_of(layout, part).is_some_and(|rect| rect.contains(x, y)))

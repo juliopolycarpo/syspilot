@@ -242,7 +242,7 @@ pub enum Backdrop {
 }
 
 /// The first Windows build with `DWMWA_SYSTEMBACKDROP_TYPE`: Windows 11 22H2.
-pub const MICA_BUILD: u32 = 22621;
+const MICA_BUILD: u32 = 22621;
 
 /// The backdrop to ask Windows for on `build`: none under a contrast
 /// theme, whose colours must be exactly the user's.

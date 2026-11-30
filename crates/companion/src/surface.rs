@@ -9,7 +9,7 @@ use crate::watch::Phase;
 
 /// The icon resource the build embeds, the app's, which both windows show.
 /// `assets/companion.rc` gives it this number.
-pub const ICON_RESOURCE: u16 = 1;
+const ICON_RESOURCE: u16 = 1;
 
 /// The icon resource in the form Windows takes in place of a name, as
 /// `MAKEINTRESOURCE` makes it.
