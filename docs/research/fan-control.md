@@ -119,6 +119,17 @@ leaves bank 0 selected, also when a step fails.
   drives the channels using that sensor to 100 % without ramping. Control is
   taken again only after a configurable run of good readings, also after a
   resume.
+- **A bus another program won't release.** The ISA mutex has an ACL open
+  to everyone, so a hung or hostile program can hold it for good, and every
+  duty write, hold and restore would then fail with contention. The two safety
+  writes, a restore and 100 %, are repeated without the mutex once the bus has
+  seen it held for 3 seconds across at least 3 attempts
+  (`MUTEX_BYPASS_AFTER`, `MUTEX_BYPASS_MIN_ATTEMPTS` in `fan/nct677x.rs`),
+  through `FanChannel::restore_without_bus_mutex` and
+  `full_duty_without_bus_mutex`. The controller asks only straight after the
+  normal write failed with contention, reports it in the channel's status, and
+  never uses it for a curve duty, a takeover or a read. Decision 36 has the
+  numbers and what it can do to the other program.
 - A restart after a crash with a stored original raises the channel to at
   least its minimum duty and restores the BIOS mode. A channel found in
   manual mode with no stored original is never recorded as the BIOS mode: it
@@ -189,6 +200,7 @@ neither.
   | A panic in the worker | The panic hook restores from the saved registers, without the controller (the release profile aborts) |
   | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds. No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
   | A restore fails | The record is kept and the restore is retried on every step, also after a stop; the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back |
+  | Another program holds the ISA mutex for 3 seconds or more | The bus counts its own attempts at the mutex; a run of at least 3 failed attempts spanning 3 seconds ends at the first attempt that gets it. Once a run that long exists and a restore or a write of 100 % (the sensor fail-safe, the hold above) has just found the mutex held, that write is made without the mutex and the channel's status says another program is holding the hardware bus. Curve duties, taking control and every read keep refusing ([decision 36](../decisions.md)) |
 
 - **What the status says**: `ServiceStatus.fans` joins the board's channels,
   the profile's curves and the controller's report: for each channel the
@@ -210,6 +222,10 @@ Everything. In detail, the replay bus checked:
 - that every operation takes the ISA mutex (`FakeBusLocks`) and releases it
   on every path, including failures, and that a held mutex stops an
   operation before any write;
+- the run of contention (a manual clock and `FakeBusLocks`): no write
+  without the mutex before 3 seconds or 3 attempts, none after an attempt
+  that got the mutex, and a curve duty, a takeover and the reads refused
+  even after it;
 - the controller over a replayed chip: take control, sensor failure to
   100 %, stop, drop and a restart after a simulated crash;
 - the session and the worker loop over a replayed NCT6779D: curves following
