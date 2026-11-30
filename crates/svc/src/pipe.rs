@@ -327,16 +327,16 @@ fn create_instance(
 /// taken, which means another copy (or an impostor) is running. Returns what
 /// its connections have yet to write.
 pub fn start(instance: &Instance, queue: Arc<EventQueue>) -> io::Result<Arc<PendingWrites>> {
-    start_with(
-        instance,
-        queue,
-        PipeLimits {
-            handshake: HANDSHAKE_LIMIT,
-            connections: MAX_CONNECTIONS,
-            per_user: MAX_CONNECTIONS_PER_USER,
-        },
-    )
+    start_with(instance, queue, PRODUCTION_LIMITS)
 }
+
+/// The limits the service runs with, which tests that don't test a limit use
+/// too.
+const PRODUCTION_LIMITS: PipeLimits = PipeLimits {
+    handshake: HANDSHAKE_LIMIT,
+    connections: MAX_CONNECTIONS,
+    per_user: MAX_CONNECTIONS_PER_USER,
+};
 
 /// The limits [`start`] passes the production values of, so tests can use
 /// short ones.
@@ -577,11 +577,7 @@ mod tests {
 
     impl TestServer {
         fn start() -> Self {
-            Self::start_limited(PipeLimits {
-                handshake: HANDSHAKE_LIMIT,
-                connections: MAX_CONNECTIONS,
-                per_user: MAX_CONNECTIONS_PER_USER,
-            })
+            Self::start_limited(PRODUCTION_LIMITS)
         }
 
         fn start_limited(limits: PipeLimits) -> Self {
