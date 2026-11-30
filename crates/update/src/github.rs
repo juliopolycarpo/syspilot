@@ -67,7 +67,7 @@ fn opened(handle: *mut c_void, action: &str) -> Result<Handle, String> {
 
 /// The path of the repository on [`HOST`], from its address in the package
 /// metadata: `/owner/name`.
-pub fn repository_path(repository: &str) -> Result<&str, String> {
+fn repository_path(repository: &str) -> Result<&str, String> {
     let path = repository.strip_prefix("https://").and_then(|rest| rest.strip_prefix(HOST));
     match path {
         Some(path) if path.starts_with('/') && !path.ends_with('/') => Ok(path),
@@ -78,7 +78,7 @@ pub fn repository_path(repository: &str) -> Result<&str, String> {
 }
 
 /// The tag the "latest release" redirect points at.
-pub fn tag_from_location<'a>(location: &'a str, repository: &str) -> Result<&'a str, String> {
+fn tag_from_location<'a>(location: &'a str, repository: &str) -> Result<&'a str, String> {
     let page = format!("https://{HOST}{repository}/releases");
     let rest = location.strip_prefix(&page);
     // With no published release the redirect goes to the list itself.

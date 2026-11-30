@@ -29,7 +29,7 @@ use ed25519_compact::{PublicKey, Signature, sha512};
 /// The namespace a release signature must carry. It keeps a signature made
 /// for something else with the same key (a commit, a login) from passing as
 /// a release.
-pub const NAMESPACE: &str = "syspilot-update";
+const NAMESPACE: &str = "syspilot-update";
 
 /// The keys that may sign a release: the file the repository keeps for
 /// `ssh-keygen -Y verify`, compiled in.
