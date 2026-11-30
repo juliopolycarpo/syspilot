@@ -974,9 +974,10 @@ pub struct CategoryCount {
     pub all: usize,
 }
 
-/// What the home page shows of the entry states. The page draws again with
-/// every reading, but none of this changes with one: it is worked out when
-/// the data is loaded or the level changes, not on every draw.
+/// What the home page shows of the entry states and the sensor list. The page
+/// draws again with every reading, but none of this changes with one: it is
+/// worked out when the data is loaded or the level changes, not on every
+/// draw.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HomeSummary {
     /// The headline numbers.
@@ -985,6 +986,8 @@ pub struct HomeSummary {
     pub attention: Vec<AttentionItem>,
     /// The categories with something to show at the level, in page order.
     pub categories: Vec<CategoryCount>,
+    /// The sensors whose readings the page shows at a glance.
+    pub vitals: Vec<Vital>,
 }
 
 impl HomeSummary {
@@ -998,7 +1001,12 @@ impl HomeSummary {
                 CategoryCount { category, on, all }
             })
             .collect();
-        Self { overview: overview(snapshot), attention: attention(snapshot), categories }
+        Self {
+            overview: overview(snapshot),
+            attention: attention(snapshot),
+            categories,
+            vitals: vitals(&snapshot.sensors),
+        }
     }
 }
 
@@ -2563,6 +2571,33 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             [CategoryCount { category: Category::Privacy, on: 1, all: 1 }],
             "(simple cards): expected only the category with a simple tweak"
         );
+    }
+
+    #[test]
+    fn the_home_summary_keeps_the_vitals_of_the_sensor_list() {
+        let sensor = |id, kind| SensorInfo {
+            id,
+            device: 0,
+            key: format!("cpu.s{id}"),
+            label: format!("Sensor {id}"),
+            kind,
+            driver: false,
+        };
+        let sensors = SensorList {
+            generation: 1,
+            devices: vec![DeviceInfo { name: "CPU".into(), class: DeviceClass::Cpu }],
+            sensors: vec![sensor(0, SensorKind::Frequency), sensor(1, SensorKind::Load)],
+        };
+        let snapshot = Snapshot { sensors, ..Snapshot::default() };
+        let summary = HomeSummary::new(&snapshot, ViewLevel::Simple);
+        let labelled: Vec<_> =
+            summary.vitals.iter().map(|vital| (vital.label, vital.sensor.id)).collect();
+        assert_eq!(
+            labelled,
+            [("Processor load", 1)],
+            "(vitals of the summary): expected the processor load sensor only"
+        );
+        assert_eq!(summary.vitals, vitals(&snapshot.sensors), "(summary vs. vitals())");
     }
 
     #[test]
