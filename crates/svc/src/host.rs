@@ -283,6 +283,11 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             Event::LookEnded => {
                 if self.look_pending {
                     self.resume_after_look();
+                } else {
+                    // Nothing waits for what the look found: a worker started
+                    // for a client that has left, or one that a request
+                    // collected already.
+                    self.parts.hardware.release();
                 }
             }
             Event::RegionFinished(outcome) => {
@@ -641,6 +646,11 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             if self.subscribers.is_empty() {
                 self.hub = None;
             }
+            // A look started for someone who has left ends with its worker
+            // (here, or at its `LookEnded`).
+            if !self.look_pending {
+                self.parts.hardware.release();
+            }
         }
         // Dropping the hub ended the worker and with it the controller.
         self.poll_fans();
@@ -698,7 +708,9 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// Does whatever has become due: retries, resumed watches, a sample.
     fn run_due(&mut self, now: Instant) {
         // A look that has gone on too long: its end is the worker's silence.
-        if self.look_pending && self.parts.hardware.look_deadline(now) == Some(Duration::ZERO) {
+        // Also with `look_pending` clear: the client it was for may have
+        // left, and the worker still has to be given up on.
+        if self.parts.hardware.look_deadline(now) == Some(Duration::ZERO) {
             self.resume_after_look();
         }
         if self.core.enforcer().time_until_deadline() == Some(Duration::ZERO) {
@@ -760,7 +772,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             self.core.enforcer().time_until_deadline(),
             self.watches.next_resume().map(until),
             self.next_sample.map(until),
-            self.look_pending.then(|| self.parts.hardware.look_deadline(now)).flatten(),
+            self.parts.hardware.look_deadline(now),
             self.updates.next_wake(now),
             self.tuning.next_wake(now),
             self.core.region_next_wake(now),
@@ -1194,6 +1206,55 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert!(
             matches!(response, Response::SystemInfo(_)),
             "(answer after the call): expected SystemInfo | received: {response:?}"
+        );
+    }
+
+    /// A look started for a client that then left must not keep its worker:
+    /// the host has the hardware let go, when the client leaves and when the
+    /// look ends with nobody parked on it.
+    #[test]
+    fn a_worker_nobody_wants_any_more_is_released() {
+        let host = RunningHost::start();
+        let mut client = host.client();
+        // A reply means the boot settle ran: later calls are counted from here.
+        client.status().unwrap();
+
+        // The last sensor client leaves: nothing wants values, so what the
+        // look kept ready goes too, without waiting for a request.
+        let mut sensors = host.subscribe(true);
+        wait_for(&mut sensors, ClientEvent::Sampled);
+        let before = host.hardware.releases();
+        drop(sensors);
+        let after = settled(|| host.hardware.releases(), |releases| *releases > before);
+        assert!(
+            after > before,
+            "(release after the last sensor client left): expected one | received: {before} releases before, {after} after"
+        );
+
+        // A look ends with nobody parked on it: the end releases too.
+        let before = after;
+        host.hardware.set_looking(false);
+        let after = settled(|| host.hardware.releases(), |releases| *releases > before);
+        assert!(
+            after > before,
+            "(release at the end of a look nobody waits for): expected one | received: {before} releases before, {after} after"
+        );
+    }
+
+    #[test]
+    fn a_look_past_its_deadline_is_given_up_on_even_when_nobody_waits_for_it() {
+        let host = RunningHost::start();
+        let mut client = host.client();
+        client.status().unwrap();
+        let before = host.hardware.releases();
+
+        // The loop is idle: a request wakes it, which finds the look due.
+        host.hardware.pass_look_deadline();
+        client.status().unwrap();
+        let after = settled(|| host.hardware.releases(), |releases| *releases > before);
+        assert!(
+            after > before,
+            "(release of a look past its deadline, nobody waiting): expected one | received: {before} releases before, {after} after"
         );
     }
 

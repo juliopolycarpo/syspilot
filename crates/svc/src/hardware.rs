@@ -67,8 +67,10 @@ pub trait Hardware {
         None
     }
 
-    /// Lets go of what a finished look kept ready for
-    /// [`Hardware::providers`], when nobody wanted the providers after all.
+    /// Lets go of what a look kept ready for [`Hardware::providers`], when
+    /// nobody wanted the providers after all. A look still under way is not
+    /// cut short: it is let go of when it ends, which calls the notifier,
+    /// and the loop releases again then.
     fn release(&mut self) {}
 
     /// What the fans of this machine allow, from the look at the machine.
@@ -131,6 +133,10 @@ mod fake {
         /// What the service handed over to be called when a look ends.
         notify: Arc<Mutex<Option<LookEnded>>>,
         fans: Arc<Mutex<FakeFans>>,
+        /// How often the service let go of what a look kept ready.
+        releases: Arc<AtomicU32>,
+        /// While set, a look under way is past its deadline.
+        past_deadline: Arc<AtomicBool>,
     }
 
     impl Default for FakeHardware {
@@ -142,6 +148,8 @@ mod fake {
                 asked: Arc::new(AtomicU32::new(0)),
                 notify: Arc::default(),
                 fans: Arc::default(),
+                releases: Arc::new(AtomicU32::new(0)),
+                past_deadline: Arc::new(AtomicBool::new(false)),
             }
         }
     }
@@ -199,6 +207,18 @@ mod fake {
         /// How many times the service asked whether a look is under way.
         pub fn questions_asked(&self) -> u32 {
             self.asked.load(Ordering::Relaxed)
+        }
+
+        /// How many times the service let go of what a look kept ready.
+        pub fn releases(&self) -> u32 {
+            self.releases.load(Ordering::Relaxed)
+        }
+
+        /// Puts a look under way past its deadline, as a worker that never
+        /// reports is after the probe timeout. Cleared by the next
+        /// [`Hardware::release`], as giving up on the worker clears it.
+        pub fn pass_look_deadline(&self) {
+            self.past_deadline.store(true, Ordering::Relaxed);
         }
 
         /// How many times the providers were opened.
@@ -287,6 +307,15 @@ mod fake {
 
         fn notify_when_look_ends(&mut self, notify: LookEnded) {
             *self.notify.lock().unwrap_or_else(PoisonError::into_inner) = Some(notify);
+        }
+
+        fn look_deadline(&self, _now: Instant) -> Option<Duration> {
+            self.past_deadline.load(Ordering::Relaxed).then_some(Duration::ZERO)
+        }
+
+        fn release(&mut self) {
+            self.releases.fetch_add(1, Ordering::Relaxed);
+            self.past_deadline.store(false, Ordering::Relaxed);
         }
 
         fn fan_layout(&mut self) -> FanStatus {

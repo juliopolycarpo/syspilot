@@ -121,7 +121,10 @@ handled in the meantime. The loop does not poll for the report: the thread
 that reads the worker's output queues a `LookEnded` event when the report
 arrives or the worker ends, and a worker that never reports is given up on
 by a timer set for its 20-second limit. A `Status` also waits for the
-tuner's first look, which ends with its own `TuningFinished` event.
+tuner's first look, which ends with its own `TuningFinished` event. A worker
+started for a client that has left before it reported is not cut short: it
+ends when it reports (or at its time limit), because the loop lets go of what
+a look kept ready whenever nobody wants it.
 
 The split keeps the resident service small (see the
 [overhead budget](overhead.md)) and keeps its event loop out of reach of a

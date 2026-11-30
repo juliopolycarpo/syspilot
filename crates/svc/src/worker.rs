@@ -595,8 +595,18 @@ impl Hardware for WorkerHardware {
     }
 
     fn release(&mut self) {
-        // Dropping the worker ends it.
-        self.ready = None;
+        // A worker that has reported but was not looked at yet is still in
+        // `probing`: collect it first, or dropping `ready` would miss it.
+        // One that is still probing is not dropped here, which would wait
+        // for it to leave the probe or kill it in the middle; it ends when
+        // the call that tells of its report has the loop release again.
+        if !self.still_probing() {
+            // Dropping the worker ends it.
+            self.ready = None;
+            // A failure nobody was waiting for is no reason to answer the
+            // next client with "none"; the report remembers it.
+            self.failed = false;
+        }
     }
 
     fn providers(&mut self) -> Vec<Box<dyn Provider>> {
@@ -778,6 +788,8 @@ mod tests {
     struct FakeSpawner {
         behaviour: Behaviour,
         started: Arc<AtomicU32>,
+        /// How many working fakes found their input closed and returned.
+        ended: Arc<AtomicU32>,
         /// The far ends of silent workers, kept open so that they look
         /// stuck instead of gone.
         held: Arc<Mutex<Vec<Box<dyn Send>>>>,
@@ -786,7 +798,13 @@ mod tests {
     impl FakeSpawner {
         fn new(behaviour: Behaviour) -> (Self, Arc<AtomicU32>) {
             let started = Arc::new(AtomicU32::new(0));
-            (Self { behaviour, started: started.clone(), held: Arc::default() }, started)
+            let spawner = Self {
+                behaviour,
+                started: started.clone(),
+                ended: Arc::default(),
+                held: Arc::default(),
+            };
+            (spawner, started)
         }
     }
 
@@ -814,7 +832,11 @@ mod tests {
                 held.push(Box::new(request_reader));
                 held.push(Box::new(frame_writer));
             } else if works {
-                std::thread::spawn(move || fake_worker(request_reader, frame_writer));
+                let ended = self.ended.clone();
+                std::thread::spawn(move || {
+                    fake_worker(request_reader, frame_writer);
+                    ended.fetch_add(1, Ordering::Relaxed);
+                });
             } else {
                 write_frame(&mut frame_writer, &WorkerFrame::Probed(Box::new(fake_report())))
                     .map_err(io::Error::other)?;
@@ -976,6 +998,83 @@ mod tests {
         });
         assert!(!hardware.report_pending(), "(look after the call): expected it over");
         assert_eq!(hardware.driver().state, DriverState::Missing);
+    }
+
+    /// Waits until `count` fake workers have found their input closed.
+    fn wait_for_ended(ended: &AtomicU32, count: u32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ended.load(Ordering::Relaxed) < count {
+            assert!(
+                Instant::now() < deadline,
+                "(fake worker): expected its input closed | received: {} of {count} ended after 5 s",
+                ended.load(Ordering::Relaxed)
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// A worker started for a client that left, whose report nobody looked
+    /// at. Regression: `release` dropped only `ready`, so the worker stayed
+    /// in `probing` and ran until some later request collected it.
+    #[test]
+    fn releasing_ends_a_worker_that_reported_but_was_not_collected() {
+        let (spawner, _started) = FakeSpawner::new(Behaviour::Works);
+        let ended = spawner.ended.clone();
+        let mut hardware = WorkerHardware::new(Arc::new(spawner), no_driver);
+        let calls = calls_when_a_look_ends(&mut hardware);
+        assert!(hardware.providers_pending(), "the worker has yet to report");
+        calls.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|error| {
+            panic!("(look ended by a report): expected a call within 5 s | received: {error}")
+        });
+
+        hardware.release();
+        wait_for_ended(&ended, 1);
+        assert!(hardware.probing.is_none(), "(release): expected no worker left in `probing`");
+        assert!(hardware.ready.is_none(), "(release): expected no worker left in `ready`");
+    }
+
+    #[test]
+    fn a_release_during_the_probe_waits_for_the_report_and_then_ends_the_worker() {
+        let (spawner, _started) = FakeSpawner::new(Behaviour::Works);
+        let ended = spawner.ended.clone();
+        let mut hardware = WorkerHardware::new(Arc::new(spawner), no_driver);
+        let calls = calls_when_a_look_ends(&mut hardware);
+        assert!(hardware.providers_pending());
+        // Before or after the report: either way the worker is not cut short
+        // and not left, which the call below, as the host's, settles.
+        hardware.release();
+        calls.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|error| {
+            panic!("(look ended by a report): expected a call within 5 s | received: {error}")
+        });
+        hardware.release();
+        wait_for_ended(&ended, 1);
+        assert_eq!(
+            hardware.report.as_ref().map(|(_, probed)| probed.system.summary.computer.as_str()),
+            Some("FAKE-PC"),
+            "(report kept after release): expected the one the worker made"
+        );
+    }
+
+    #[test]
+    fn a_failed_look_nobody_waited_for_does_not_make_the_next_client_get_nothing() {
+        let (mut hardware, started) = hardware(Behaviour::EndsAtOnce);
+        let calls = calls_when_a_look_ends(&mut hardware);
+        assert!(hardware.providers_pending());
+        calls.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|error| {
+            panic!(
+                "(look ended by the worker's end): expected a call within 5 s | received: {error}"
+            )
+        });
+        hardware.release();
+        assert!(
+            !hardware.failed,
+            "(release): expected the failure nobody waited for to be cleared"
+        );
+        assert!(
+            hardware.providers_pending(),
+            "(next client after a release): expected a new look | received: none"
+        );
+        assert_eq!(started.load(Ordering::Relaxed), 2);
     }
 
     #[test]
