@@ -1950,6 +1950,38 @@ may-stop = true
         assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
     }
 
+    #[test]
+    fn a_restore_and_a_full_duty_write_that_both_fail_keep_the_record_and_say_nothing_more() {
+        type Release = fn(&mut FanController) -> Vec<Event>;
+        let releases: [(&str, Release); 2] = [
+            ("stop", FanController::stop),
+            ("stop without waiting", FanController::stop_without_waiting),
+        ];
+        for (name, release) in releases {
+            let mut rig = controlled();
+            // The bus is held for the restore and for the write to 100 %.
+            rig.channels[0].make_fail(FanOperation::Restore);
+            rig.channels[0].make_fail(FanOperation::SetDuty);
+            let events = release(&mut rig.controller);
+
+            assert_eq!(
+                rig.controller.phase("pwm1"),
+                Some(Phase::ReleasePending),
+                "({name}): expected the channel to stay pending | received: {:?}",
+                rig.controller.phase("pwm1")
+            );
+            assert!(
+                !events.iter().any(
+                    |e| e.channel == "pwm1" && matches!(e.event, ChannelEvent::FailSafe { .. })
+                ),
+                "({name}): expected no fail-safe event for a channel that was not held | \
+                 received: {events:?}"
+            );
+            assert!(rig.store.record("pwm1").is_some(), "({name}): the record is kept");
+            assert!(rig.channels[0].is_manual(), "({name}): nothing reached the registers");
+        }
+    }
+
     /// A board of `count` outputs that may stop, to see what a stop costs
     /// with more channels than the usual rig has.
     fn board_with_outputs(count: u8) -> String {

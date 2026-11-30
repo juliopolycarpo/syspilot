@@ -739,6 +739,36 @@ mod active {
         }
 
         #[test]
+        fn dropping_fans_that_hold_a_session_hands_back_when_it_can_and_keeps_the_record_when_not()
+        {
+            // The bus is free: the drop is the hand back.
+            let (mut fans, handles) = fans_on_replay();
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 3);
+            drop(fans);
+            assert_eq!(
+                handles.fan_writes_of_session(0).last(),
+                Some(&(0x102, BIOS_MODE)),
+                "(drop on a free bus): expected the BIOS mode written back | received: {:?}",
+                handles.fan_writes_of_session(0)
+            );
+            assert!(handles.stored_channels().is_empty(), "the record is cleared");
+
+            // The bus is held: the write cannot happen, so the record stays
+            // for the next start's recovery.
+            let (mut fans, handles) = fans_on_replay();
+            fans.set_plan(plan(vec![curve(true)]));
+            step(&mut fans, Some(45.0), 3);
+            handles.hold_isa_bus_elsewhere(true);
+            drop(fans);
+            assert_eq!(
+                handles.stored_channels(),
+                ["pwm1"],
+                "(drop on a held bus): expected the record kept"
+            );
+        }
+
+        #[test]
         fn a_plan_that_arrives_while_suspended_starts_released() {
             let (mut fans, handles) = fans_on_replay();
             fans.suspend();
