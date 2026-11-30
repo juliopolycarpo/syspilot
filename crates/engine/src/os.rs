@@ -337,8 +337,10 @@ pub trait PowerOptions {
 pub trait Launcher {
     /// Runs `command` to completion and returns its exit code. A command
     /// still running after `timeout` is terminated and reported as
-    /// [`OsErrorKind::Timeout`]. [`RunAs::User`] without a logged-on user is
-    /// [`OsErrorKind::NotFound`].
+    /// [`OsErrorKind::Timeout`]. Every process the command started ends when
+    /// it returns, also when it finished in time: a command must not start
+    /// something meant to keep running. [`RunAs::User`] without a logged-on
+    /// user is [`OsErrorKind::NotFound`].
     fn run(&self, command: &CommandLine, run_as: RunAs, timeout: Duration) -> Result<i32, OsError>;
     /// Runs `command` as the user with `sid`, in a session of theirs (the
     /// active one first), like [`Launcher::run`] otherwise. A user who isn't

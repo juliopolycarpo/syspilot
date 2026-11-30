@@ -36,7 +36,9 @@ Disabling an entry restores each unit's snapshot: the old value and type, or
 deletion if there was none, and removal of keys that were created for it and
 are empty again. Commands run their `undo` command if they have one; a command
 without one is not reversible, and the catalog rules keep such entries out of
-the Simple level.
+the Simple level. A command runs in a job object that ends every process it
+started when the command returns, also when it finished in time, so a command
+can't leave something running.
 
 Per-user units of a user who is not signed in cannot be restored now, because
 their registry hive is not loaded. They are marked pending and restored when

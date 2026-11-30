@@ -97,6 +97,10 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
 
 The schema also has a `command` action. The built-in catalog does not use it:
 every built-in entry must be reversible by the engine without running code.
+A command runs in a job object that ends every process it started when the
+command returns, whether it finished or timed out. A command must not start
+something meant to keep running (`cmd /c start ...`, a script that launches a
+helper): that process ends with the command.
 
 ## Rules
 
