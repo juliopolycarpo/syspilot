@@ -7,13 +7,13 @@
 //! ask to be called on the window's own thread, so they never race it.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::Com::SAFEARRAY;
-use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
     HeadingLevel1, IInvokeProvider_Impl, IRangeValueProvider_Impl, IRawElementProviderFragment,
@@ -34,13 +34,13 @@ use windows::Win32::UI::Accessibility::{
     UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent, UiaRaiseNotificationEvent,
     UiaRaiseStructureChangedEvent, UiaRect, UiaReturnRawElementProvider,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::{BOOL, BSTR, Error, IUnknown, Interface, Result};
 
 use crate::layout::{Layout, Rect};
 use crate::progress::BAR_END;
 use crate::screen::{Bar, Command, Mark, Screen};
+use crate::win32::dpi_of;
 
 /// What the window posts itself when a screen reader presses a button;
 /// `wparam` is the button's index.
@@ -224,6 +224,43 @@ mod provider {
 
 use provider::{Element, Element_Impl};
 
+/// A SAFEARRAY of 32-bit integers that is destroyed unless it is handed
+/// on, so that a failure halfway through filling it does not leak it.
+struct IntegerVector(*mut SAFEARRAY);
+
+impl IntegerVector {
+    /// A vector holding `values`.
+    fn of(values: &[i32]) -> Result<Self> {
+        let length = u32::try_from(values.len()).map_err(|_| Error::from(E_INVALIDARG))?;
+        // SAFETY: a new vector of `length` 32-bit integers, owned from here.
+        let array = unsafe { SafeArrayCreateVector(VT_I4, 0, length) };
+        if array.is_null() {
+            // The function sets no last error; it fails only for memory.
+            return Err(Error::from(E_OUTOFMEMORY));
+        }
+        let vector = Self(array);
+        for (index, value) in (0..).zip(values) {
+            // SAFETY: the vector holds `values.len()` integers and `index`
+            // is below that; `value` lives through the call, which copies it.
+            unsafe { SafeArrayPutElement(vector.0, &index, std::ptr::from_ref(value).cast()) }?;
+        }
+        Ok(vector)
+    }
+
+    /// Hands the array to the caller, who must destroy it.
+    fn into_raw(self) -> *mut SAFEARRAY {
+        ManuallyDrop::new(self).0
+    }
+}
+
+impl Drop for IntegerVector {
+    fn drop(&mut self) {
+        // SAFETY: the array made in `of`, which nobody else holds: `into_raw`
+        // skips this drop when it gives the array away.
+        _ = unsafe { SafeArrayDestroy(self.0) };
+    }
+}
+
 /// No element: a null pointer and success, as UI Automation reads it.
 fn none<T>() -> Result<T> {
     Err(Error::empty())
@@ -352,17 +389,7 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
         if self.part == Part::Root {
             return Ok(std::ptr::null_mut());
         }
-        // SAFETY: a new vector of two 32-bit integers, handed to the caller.
-        let array = unsafe { SafeArrayCreateVector(VT_I4, 0, 2) };
-        if array.is_null() {
-            return Err(Error::from_thread());
-        }
-        for (index, value) in [(0, UiaAppendRuntimeId as i32), (1, runtime_number(self.part))] {
-            // SAFETY: `array` holds two integers; `index` is 0 or 1 and
-            // `value` lives through the call, which copies it.
-            unsafe { SafeArrayPutElement(array, &index, (&raw const value).cast::<c_void>()) }?;
-        }
-        Ok(array)
+        Ok(IntegerVector::of(&[UiaAppendRuntimeId as i32, runtime_number(self.part)])?.into_raw())
     }
 
     fn BoundingRectangle(&self) -> Result<UiaRect> {
@@ -373,8 +400,7 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
         let mut origin = POINT::default();
         // SAFETY: a live window and a valid point.
         _ = unsafe { ClientToScreen(window, &mut origin) };
-        // SAFETY: a live window.
-        let scale = f64::from(unsafe { GetDpiForWindow(window) }.max(96)) / 96.0;
+        let scale = f64::from(dpi_of(window)) / 96.0;
         Ok(UiaRect {
             left: f64::from(origin.x) + f64::from(rect.x) * scale,
             top: f64::from(origin.y) + f64::from(rect.y) * scale,
@@ -402,8 +428,7 @@ impl IRawElementProviderFragmentRoot_Impl for Element_Impl {
             let mut point = POINT { x: x as i32, y: y as i32 };
             // SAFETY: a live window and a valid point.
             _ = unsafe { ScreenToClient(view.window, &mut point) };
-            // SAFETY: a live window.
-            let scale = 96.0 / unsafe { GetDpiForWindow(view.window) }.max(96) as f32;
+            let scale = 96.0 / dpi_of(view.window) as f32;
             part_at(&view.screen, &view.layout, point.x as f32 * scale, point.y as f32 * scale)
         });
         match found.flatten() {
@@ -599,6 +624,10 @@ impl Access {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::System::Ole::{
+        SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
+    };
+
     use super::*;
     use crate::layout::{Measure, Style, lay_out};
     use crate::watch::Step;
@@ -680,6 +709,53 @@ mod tests {
         assert_eq!(percent(&Screen::working(None, Step::Installing, 612)), Some(61));
         assert_eq!(percent(&Screen::done(None)), Some(100));
         assert_eq!(percent(&Screen::failed("h", "r", false, None)), None);
+    }
+
+    /// The integers of a SAFEARRAY made by [`IntegerVector`], which it
+    /// destroys.
+    fn drain(array: *mut SAFEARRAY) -> Vec<i32> {
+        // SAFETY: a live one-dimensional array of integers, as the tests make.
+        let low = unsafe { SafeArrayGetLBound(array, 1) }.expect("lower bound");
+        // SAFETY: as above.
+        let high = unsafe { SafeArrayGetUBound(array, 1) }.expect("upper bound");
+        let values = (low..=high)
+            .map(|index| {
+                let mut value = 0_i32;
+                // SAFETY: `index` is inside the array and `value` takes one integer.
+                unsafe { SafeArrayGetElement(array, &index, (&raw mut value).cast()) }
+                    .expect("an element inside the array");
+                value
+            })
+            .collect();
+        // SAFETY: the array is no longer used.
+        _ = unsafe { SafeArrayDestroy(array) };
+        values
+    }
+
+    #[test]
+    fn a_vector_holds_the_integers_it_was_made_of() {
+        let vector = IntegerVector::of(&[7, -3, 0]).expect("a vector of three integers");
+        assert_eq!(drain(vector.into_raw()), [7, -3, 0], "(vector's elements)");
+    }
+
+    #[test]
+    fn an_element_has_the_runtime_id_of_its_part() {
+        let shared = Rc::new(Shared::default());
+        let bar = element(&shared, Part::Bar);
+        // SAFETY: a live provider, asked as UI Automation does.
+        let array = unsafe { bar.GetRuntimeId() }.expect("a runtime ID");
+        assert_eq!(
+            drain(array),
+            [UiaAppendRuntimeId as i32, runtime_number(Part::Bar)],
+            "(bar's runtime ID)"
+        );
+        let root = element(&shared, Part::Root);
+        // SAFETY: as above.
+        let none = unsafe { root.GetRuntimeId() }.expect("the root's runtime ID");
+        assert!(
+            none.is_null(),
+            "(root's runtime ID): expected null, the window's | received: {none:?}"
+        );
     }
 
     #[test]

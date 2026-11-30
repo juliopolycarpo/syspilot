@@ -18,18 +18,16 @@ use windows_sys::Win32::UI::Controls::{
     TDN_TIMER, TaskDialogIndirect,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{IDCLOSE, SendMessageW};
-use windows_sys::core::{HRESULT, PCWSTR};
+use windows_sys::core::HRESULT;
 
 use crate::follow::{Follower, Tick};
 use crate::progress::BAR_END;
 use crate::screen::{self, Mark, Row};
-use crate::surface::{Choice, ProgressEnd, Surface};
+use crate::surface::{Choice, ProgressEnd, Surface, icon_name};
 use crate::watch::{Phase, Step};
 
 /// The dialog's title.
 const TITLE: &str = "SysPilot update";
-/// The icon resource the build embeds: the app's.
-const ICON_RESOURCE: u16 = 1;
 /// The button that opens the app from the failure dialog.
 const OPEN_BUTTON: i32 = 100;
 /// Width of both dialogs, in dialog units: room for the path of Windows
@@ -55,11 +53,6 @@ pub fn checklist(rows: &[Row]) -> String {
         .join("\n")
 }
 
-/// A resource ID in the form Windows takes in place of a name.
-fn resource(id: u16) -> PCWSTR {
-    usize::from(id) as PCWSTR
-}
-
 /// What the progress dialog's callback keeps between calls.
 struct Progress<'a> {
     shared: &'a Mutex<Phase>,
@@ -78,11 +71,20 @@ fn send(window: HWND, message: i32, wparam: WPARAM, lparam: LPARAM) {
     unsafe { SendMessageW(window, message as u32, wparam, lparam) };
 }
 
+/// Keeps `text` in place of what `kept` holds, and says whether that
+/// changed anything. The old buffer is freed when it did.
+fn replace_if_changed(kept: &mut Vec<u16>, text: &str) -> bool {
+    let text = wide(text);
+    let changed = *kept != text;
+    if changed {
+        *kept = text;
+    }
+    changed
+}
+
 impl Progress<'_> {
     fn set_text(window: HWND, element: i32, kept: &mut Vec<u16>, text: &str) {
-        let text = wide(text);
-        if *kept != text {
-            *kept = text;
+        if replace_if_changed(kept, text) {
             send(window, TDM_SET_ELEMENT_TEXT, element as WPARAM, kept.as_ptr() as LPARAM);
         }
     }
@@ -130,39 +132,60 @@ unsafe extern "system" fn progress_callback(
     S_OK
 }
 
-/// Shows the update as it runs, following the phases published in
-/// `shared`, until the watch ends it or the user closes the window.
-fn show_progress(shared: &Mutex<Phase>, follower: Follower) -> ProgressEnd {
-    let title = wide(TITLE);
-    let first = screen::Screen::working(None, Step::Preparing, 0);
-    let footer = wide(screen::NOTE);
-    let mut progress = Progress {
-        shared,
-        follower,
-        content: wide(&checklist(&first.rows)),
-        instruction: wide(&first.headline),
-        outcome: None,
-    };
-    let instruction = progress.instruction.clone();
+/// The strings the progress dialog's configuration points at. They are
+/// kept apart from [`Progress`], whose buffers the callback replaces while
+/// the dialog is open: a configuration that pointed into those would
+/// dangle.
+struct ProgressTexts {
+    title: Vec<u16>,
+    instruction: Vec<u16>,
+    content: Vec<u16>,
+    footer: Vec<u16>,
+}
+
+/// The progress dialog's configuration: its strings from `texts`, and
+/// `progress` as the callback's data.
+fn progress_config(texts: &ProgressTexts, progress: &mut Progress<'_>) -> TASKDIALOGCONFIG {
     // SAFETY: a null name asks for this executable's module, always loaded.
     let module = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let config = TASKDIALOGCONFIG {
+    TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hInstance: module,
         dwFlags: TDF_SHOW_PROGRESS_BAR | TDF_CALLBACK_TIMER,
         dwCommonButtons: TDCBF_CLOSE_BUTTON,
-        pszWindowTitle: title.as_ptr(),
-        Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: resource(ICON_RESOURCE) },
-        pszMainInstruction: instruction.as_ptr(),
-        pszContent: progress.content.as_ptr(),
-        pszFooter: footer.as_ptr(),
+        pszWindowTitle: texts.title.as_ptr(),
+        Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: icon_name() },
+        pszMainInstruction: texts.instruction.as_ptr(),
+        pszContent: texts.content.as_ptr(),
+        pszFooter: texts.footer.as_ptr(),
         pfCallback: Some(progress_callback),
-        lpCallbackData: (&raw mut progress) as isize,
+        lpCallbackData: std::ptr::from_mut(progress) as isize,
         cxWidth: WIDTH,
         ..Default::default()
+    }
+}
+
+/// Shows the update as it runs, following the phases published in
+/// `shared`, until the watch ends it or the user closes the window.
+fn show_progress(shared: &Mutex<Phase>, follower: Follower) -> ProgressEnd {
+    let first = screen::Screen::working(None, Step::Preparing, 0);
+    let texts = ProgressTexts {
+        title: wide(TITLE),
+        instruction: wide(&first.headline),
+        content: wide(&checklist(&first.rows)),
+        footer: wide(screen::NOTE),
     };
-    // SAFETY: every string in `config` is NUL-terminated and outlives the
-    // call; the callback data points at `progress`, which does too. The
+    let mut progress = Progress {
+        shared,
+        follower,
+        content: texts.content.clone(),
+        instruction: texts.instruction.clone(),
+        outcome: None,
+    };
+    let config = progress_config(&texts, &mut progress);
+    // SAFETY: every string in `config` is NUL-terminated and lives in
+    // `texts`, which the callback never touches and which outlives the call;
+    // the callback data points at `progress`, which does too. The
     // out-pointers are optional and null.
     let shown = unsafe {
         TaskDialogIndirect(
@@ -242,6 +265,67 @@ mod tests {
             "(done): expected every step ticked | received: {}",
             checklist(&rows(None))
         );
+    }
+
+    fn progress_texts() -> ProgressTexts {
+        ProgressTexts {
+            title: wide(TITLE),
+            instruction: wide("Updating"),
+            content: wide("first checklist"),
+            footer: wide("a note"),
+        }
+    }
+
+    #[test]
+    fn the_configuration_points_at_strings_the_callback_never_replaces() {
+        use crate::follow::GiveUp;
+        use std::time::Duration;
+
+        let shared = Mutex::new(Phase::Working(Step::Preparing));
+        let texts = progress_texts();
+        let mut progress = Progress {
+            shared: &shared,
+            follower: Follower::new(
+                None,
+                GiveUp::new(Duration::from_secs(60), Phase::Failed("gave up".to_owned())),
+            ),
+            content: texts.content.clone(),
+            instruction: texts.instruction.clone(),
+            outcome: None,
+        };
+        let config = progress_config(&texts, &mut progress);
+        let (content, instruction) = (config.pszContent, config.pszMainInstruction);
+        assert_eq!(
+            content,
+            texts.content.as_ptr(),
+            "(content): expected the configuration on the strings it owns, not on the callback's"
+        );
+        assert_ne!(
+            content,
+            progress.content.as_ptr(),
+            "(content): expected a buffer the callback may replace to be another one"
+        );
+        assert_ne!(
+            instruction,
+            progress.instruction.as_ptr(),
+            "(instruction): expected a buffer the callback may replace to be another one"
+        );
+        // What the callback does on a tick: the dialog's strings stay put.
+        assert!(replace_if_changed(&mut progress.content, "second checklist"));
+        assert_eq!(
+            texts.content,
+            wide("first checklist"),
+            "(content after a tick): expected the string the configuration points at unchanged"
+        );
+    }
+
+    #[test]
+    fn a_text_is_replaced_only_when_it_differs() {
+        let mut kept = wide("same");
+        assert!(!replace_if_changed(&mut kept, "same"), "(same text): expected no change");
+        assert_eq!(kept, wide("same"));
+        assert!(replace_if_changed(&mut kept, "other"), "(other text): expected a change");
+        assert_eq!(kept, wide("other"), "(other text): expected the new text kept");
     }
 
     #[test]
