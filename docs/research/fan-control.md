@@ -123,8 +123,10 @@ leaves bank 0 selected, also when a step fails.
   to everyone, so a hung or hostile program can hold it for good, and every
   duty write, hold and restore would then fail with contention. The two safety
   writes, a restore and 100 %, are repeated without the mutex once the bus has
-  seen it held for 3 seconds across at least 3 attempts
-  (`MUTEX_BYPASS_AFTER`, `MUTEX_BYPASS_MIN_ATTEMPTS` in `fan/nct677x.rs`),
+  seen it held for 3 seconds across at least 3 attempts, none more than 2.1
+  seconds after the one before, and no suspend or resume in between
+  (`MUTEX_BYPASS_AFTER`, `MUTEX_BYPASS_MIN_ATTEMPTS`, `MUTEX_RUN_MAX_GAP` in
+  `fan/nct677x.rs`),
   through `FanChannel::restore_without_bus_mutex` and
   `full_duty_without_bus_mutex`. The controller asks only straight after the
   normal write failed with contention, reports it in the channel's status, and
@@ -224,7 +226,7 @@ Everything. In detail, the replay bus checked:
   operation before any write;
 - the run of contention (a manual clock and `FakeBusLocks`): no write
   without the mutex before 3 seconds or 3 attempts, none after an attempt
-  that got the mutex, and a curve duty, a takeover and the reads refused
+  that got the mutex, a gap over the limit or a suspend, and a curve duty, a takeover and the reads refused
   even after it;
 - the controller over a replayed chip: take control, sensor failure to
   100 %, stop, drop and a restart after a simulated crash;

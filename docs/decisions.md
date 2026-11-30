@@ -896,9 +896,12 @@ take it and keep it. Two kinds of write get past it, and nothing else does:
 handing a channel back to the BIOS (the restore, in every path that restores,
 the panic hook included) and writing full duty (the sensor fail-safe and the
 hold of decision 35). The fan bus counts its own attempts at the mutex. An
-attempt that gets it ends the run; one that finds it held extends it. When a
-safety write has just found the mutex held, and the run has lasted at least 3
-seconds across at least 3 attempts, the write is repeated without the mutex,
+attempt that gets it ends the run; one that finds it held extends it, if it
+comes no more than 2.1 seconds (a worker step and a bus wait) after the
+previous one, and starts a new run otherwise. A suspend and a resume end the
+run too, and a session's bus starts without one. When a safety write has just
+found the mutex held, and the run has lasted at least 3 seconds across at least
+3 attempts, the write is repeated without the mutex,
 holding the in-process bus lock. The channel's status then says that another
 program is holding the hardware bus and that SysPilot handed the fan back (or
 set it to full speed) without waiting for it. Curve duties, taking control and
@@ -924,7 +927,10 @@ needs the steps to find it held at least three times in a row, which is 4
 seconds in practice, and it is longer than the whole retry window of a final
 stop (1.75 s), so a stop alone never goes around a mutex taken a moment
 before. The minimum of three attempts keeps two unlucky attempts far apart
-from counting as one long hold. No new timer and no longer wait: the decision
+from counting as one long hold, and the gap limit does the same for any
+number of them: a bus that was not tried for longer than a step (the machine
+slept, or the worker stood still) says nothing about the mutex now, so
+attempts spread over minutes or hours can't add up to a hold. No new timer and no longer wait: the decision
 is made on the attempt that already waited its 100 ms, so the serve thread
 blocks no longer than before (decision 35's 750 ms).
 

@@ -79,12 +79,26 @@ pub const MUTEX_BYPASS_AFTER: Duration = Duration::from_secs(3);
 /// every step is not that.
 pub const MUTEX_BYPASS_MIN_ATTEMPTS: u32 = 3;
 
+/// The worker's own step: it looks at the fans this often when the service
+/// doesn't ask (`docs/research/fan-control.md`), so a bus that is attempted at
+/// all is attempted about this often.
+const WORKER_STEP: Duration = Duration::from_secs(2);
+
+/// The longest gap between two failed attempts that still makes them one run:
+/// a worker step and the bus wait of the attempt (decision 36). A longer gap
+/// means the bus wasn't touched for a while, as across a sleep, and what was
+/// seen before says nothing about the mutex now.
+pub const MUTEX_RUN_MAX_GAP: Duration = WORKER_STEP.saturating_add(crate::bus::locks::DEFAULT_WAIT);
+
 /// A run of attempts at the ISA mutex that all found another program holding
-/// it. Any attempt that gets the mutex ends the run.
+/// it, no two more than [`MUTEX_RUN_MAX_GAP`] apart. Any attempt that gets the
+/// mutex ends the run, and so does a longer gap, a suspend and a resume.
 #[derive(Debug, Clone, Copy)]
 struct Contention {
     /// When the first attempt of the run failed.
     since: Instant,
+    /// When the latest one did.
+    last: Instant,
     /// Attempts of the run so far.
     attempts: u32,
 }
@@ -210,17 +224,31 @@ impl Nct677xFanBus {
     fn note_contended(&mut self) {
         let now = self.clock.now();
         match &mut self.contention {
-            Some(run) => run.attempts = run.attempts.saturating_add(1),
-            None => self.contention = Some(Contention { since: now, attempts: 1 }),
+            Some(run) if now.saturating_duration_since(run.last) <= MUTEX_RUN_MAX_GAP => {
+                run.last = now;
+                run.attempts = run.attempts.saturating_add(1);
+            }
+            // No run, or the previous one is too old to say anything.
+            _ => self.contention = Some(Contention { since: now, last: now, attempts: 1 }),
         }
     }
 
+    /// Forgets what the bus has seen of the mutex, around a suspend, so the
+    /// next attempt begins a run of its own. A session's bus starts with no
+    /// run, since [`Self::open`] makes a new one for every session.
+    fn end_contention_run(&mut self) {
+        self.contention = None;
+    }
+
     /// Whether the ISA mutex has been held by another program for long
-    /// enough that a safety write may go without it.
+    /// enough that a safety write may go without it: a run that is still
+    /// going, of enough attempts, over enough time.
     fn mutex_bypass_allowed(&self) -> bool {
+        let now = self.clock.now();
         self.contention.is_some_and(|run| {
             run.attempts >= MUTEX_BYPASS_MIN_ATTEMPTS
-                && self.clock.now().saturating_duration_since(run.since) >= MUTEX_BYPASS_AFTER
+                && now.saturating_duration_since(run.last) <= MUTEX_RUN_MAX_GAP
+                && now.saturating_duration_since(run.since) >= MUTEX_BYPASS_AFTER
         })
     }
 
@@ -442,6 +470,14 @@ impl FanChannel for Nct677xChannel {
         // the middle of a transaction sees the chip's index and bank change
         // at most once per write.
         self.transact_without_mutex(|bus, this| Self::write_restore(bus, this, duty, mode))
+    }
+
+    fn forget_bus_contention(&mut self) {
+        // A bus that can't be locked now has nothing to forget yet; the run
+        // is only ever extended through that same lock.
+        if let Ok(mut bus) = lock(&self.bus) {
+            bus.end_contention_run();
+        }
     }
 
     fn full_duty_without_bus_mutex(&mut self) -> Result<(), BusError> {
@@ -1145,6 +1181,81 @@ may-stop = false
         assert!(
             error.is_contended(),
             "(two attempts ten minutes apart): expected contention | received: {error}"
+        );
+        assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn the_longest_gap_inside_a_run_is_a_worker_step_and_a_bus_wait() {
+        assert_eq!(MUTEX_RUN_MAX_GAP, Duration::from_millis(2100));
+    }
+
+    #[test]
+    fn a_run_with_a_gap_over_the_limit_starts_again_after_it() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        // Four attempts spanning 4.2 s, so the old rule (count and span only)
+        // would allow the write; but the 2.2 s between the second and the
+        // third is longer than a worker step plus a bus wait: the bus was
+        // not looked at in between.
+        rig.hold_the_bus();
+        rig.failed_attempt(&mut channel, Duration::ZERO);
+        rig.failed_attempt(&mut channel, Duration::from_secs(1));
+        rig.failed_attempt(&mut channel, Duration::from_millis(2200));
+        rig.failed_attempt(&mut channel, Duration::from_secs(1));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(3 attempts, one 2.2 s gap): expected contention | received: {error}"
+        );
+        assert!(rig.fan_writes().is_empty(), "nothing was written");
+
+        // The run that began after the gap goes on to count: attempts at
+        // 3.2 s, 4.2 s, 5.2 s and 6.3 s span 3.1 s.
+        rig.failed_attempt(&mut channel, Duration::from_secs(1));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(new run at 2.0 s): expected contention | received: {error}"
+        );
+        rig.failed_attempt(&mut channel, Duration::from_millis(1100));
+        channel.restore_without_bus_mutex(&original()).unwrap();
+    }
+
+    #[test]
+    fn a_run_whose_gaps_are_all_at_the_limit_still_allows_the_write() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        rig.hold_for(&mut channel, 3, MUTEX_RUN_MAX_GAP);
+        channel.restore_without_bus_mutex(&original()).unwrap();
+        assert_eq!(rig.register_without_the_mutex(0x102), BIOS_MODE);
+    }
+
+    #[test]
+    fn a_run_that_nothing_has_extended_for_longer_than_the_limit_no_longer_allows_the_write() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        rig.hold_for(&mut channel, 4, Duration::from_secs(1));
+        // The machine slept, or the worker stood still: no attempt since.
+        rig.clock.advance(MUTEX_RUN_MAX_GAP + Duration::from_millis(1));
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(a run last extended 2.101 s ago): expected contention | received: {error}"
+        );
+        assert!(rig.fan_writes().is_empty());
+    }
+
+    #[test]
+    fn forgetting_the_contention_ends_the_run() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        rig.hold_for(&mut channel, 4, Duration::from_secs(1));
+        channel.forget_bus_contention();
+        let error = channel.restore_without_bus_mutex(&original()).unwrap_err();
+        assert!(
+            error.is_contended(),
+            "(a run forgotten at its end): expected contention | received: {error}"
         );
         assert!(rig.fan_writes().is_empty());
     }

@@ -120,6 +120,11 @@ pub trait FanChannel: Send {
     /// it can write: no other duty is a safety write.
     fn full_duty_without_bus_mutex(&mut self) -> Result<(), BusError>;
 
+    /// Forgets how long the bus mutex has been seen held, so the next attempt
+    /// starts the count again. Called around a sleep: time that passed while
+    /// the machine slept says nothing about the mutex after it.
+    fn forget_bus_contention(&mut self);
+
     /// A second handle on the same output, for the panic path
     /// ([`PanicRelease`]): it must restore without anything the controller
     /// holds across its own I/O, so it shares the bus and nothing else.
@@ -1131,7 +1136,13 @@ impl FanController {
         if self.mode == Mode::Running {
             self.mode = Mode::Suspended;
         }
-        self.release_all(ReleaseReason::Suspend)
+        let events = self.release_all(ReleaseReason::Suspend);
+        // After the release, which may itself go around a held mutex: the
+        // time until the resume says nothing about the mutex after it.
+        for channel in &mut self.channels {
+            channel.io.forget_bus_contention();
+        }
+        events
     }
 
     /// Ends a suspend. Control is retaken tick by tick, only once the
@@ -1142,6 +1153,7 @@ impl FanController {
             self.mode = Mode::Running;
             for channel in &mut self.channels {
                 channel.forget_progress();
+                channel.io.forget_bus_contention();
             }
         }
     }
@@ -1357,6 +1369,9 @@ mod tests {
         failures_left: BTreeMap<FanOperation, u32>,
         /// The duty (percent) after every change while in manual mode.
         manual_duties: Vec<f64>,
+        /// How often the controller asked the channel to forget how long the
+        /// bus mutex has been held.
+        contention_forgotten: u32,
     }
 
     const MODE_REGISTER: u16 = 0x102;
@@ -1390,6 +1405,7 @@ mod tests {
                     failing: BTreeSet::new(),
                     failures_left: BTreeMap::new(),
                     manual_duties: Vec::new(),
+                    contention_forgotten: 0,
                 })),
                 log: log.clone(),
                 bus_wait: Arc::default(),
@@ -1450,6 +1466,10 @@ mod tests {
 
         fn release_the_bus(&self) {
             locked(&self.registers).bus_held = false;
+        }
+
+        fn contention_forgotten(&self) -> u32 {
+            locked(&self.registers).contention_forgotten
         }
 
         fn check(&self, operation: FanOperation) -> Result<(), BusError> {
@@ -1577,6 +1597,10 @@ mod tests {
             // As the real write: no look at the mode first.
             self.write_duty(100.0);
             Ok(())
+        }
+
+        fn forget_bus_contention(&mut self) {
+            locked(&self.registers).contention_forgotten += 1;
         }
 
         fn duplicate(&self) -> Box<dyn FanChannel> {
@@ -3059,6 +3083,40 @@ may-stop = true
 
         assert_eq!(rig.channels[0].registers().1, curve_duty, "nothing reached the chip");
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+    }
+
+    #[test]
+    fn a_suspend_and_a_resume_each_make_every_channel_forget_the_bus_contention() {
+        let mut rig = controlled();
+        assert!(
+            rig.channels.iter().all(|channel| channel.contention_forgotten() == 0),
+            "setup: nothing forgotten yet"
+        );
+        rig.controller.suspend();
+        assert!(
+            rig.channels.iter().all(|channel| channel.contention_forgotten() == 1),
+            "(suspend): expected each channel to forget the contention once"
+        );
+        rig.controller.resume();
+        assert!(
+            rig.channels.iter().all(|channel| channel.contention_forgotten() == 2),
+            "(resume): expected each channel to forget the contention again"
+        );
+    }
+
+    #[test]
+    fn a_suspend_forgets_the_contention_after_its_own_release_has_used_it() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        rig.controller.suspend();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios));
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert_eq!(
+            rig.channels[0].contention_forgotten(),
+            1,
+            "(suspend): expected the release to run before the contention is forgotten"
+        );
     }
 
     #[test]
