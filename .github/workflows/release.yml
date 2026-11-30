@@ -28,7 +28,7 @@ jobs:
       # changelog. The job's token can write to the repository, so it is not
       # left in .git/config for the actions below to read: nothing here
       # pushes, and gh takes its token from GH_TOKEN.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -36,12 +36,11 @@ jobs:
       - name: Install the toolchain
         run: rustup show active-toolchain
 
-      # Third-party actions are pinned to the commit their tag pointed at
-      # when this was written: this job's token can write to the repository.
-      # Never saved: a cache made for a tag is not restored by any other run.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: false
+      # Every action is pinned to the commit its tag pointed at when this
+      # was written: this job's token can write to the repository.
+      # No build cache: a tag's run can restore what CI saved on main, and
+      # compiled dependencies or tool files from another run must not end up
+      # in a package that is signed afterwards. The build starts clean.
 
       - name: Check that the tag is the workspace version
         shell: pwsh
@@ -110,20 +109,23 @@ jobs:
 
       # The same package, as a test instance: installed, checked and removed
       # on the runner, which must leave nothing behind. As in CI, each
-      # msiexec run has its own limit in the script and this one is a
+      # msiexec run has its own limit in the script, the whole test has one
+      # that ends every process it started, and the step's timeout is a
       # backstop that ends the step, not the job, so the logs below are kept
       # (#136).
       - name: Install and remove the package
         id: package
         shell: pwsh
         timeout-minutes: 15
-        run: ./scripts/test-package.ps1
+        run: |
+          . ./scripts/bounded-process.ps1
+          exit (Invoke-BoundedProcess -What 'package test' -FilePath pwsh -Arguments '-NoProfile', '-File', './scripts/test-package.ps1' -Seconds 600)
 
       # As in CI: Windows Installer's logs of each step, when one failed,
       # timed out or was cancelled while it ran.
       - name: Keep the package test's logs
         if: always() && (steps.package.outcome == 'failure' || steps.package.outcome == 'cancelled')
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: package-test-logs-${{ github.ref_name }}
           path: target/package-test
