@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::action::parse_guid;
+use crate::invalid::{InvalidField, invalid};
 
 /// The GUID of the Balanced plan Windows ships, the same on every PC.
 pub const BALANCED_PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -343,36 +344,9 @@ pub struct PlanValue {
     pub battery: u32,
 }
 
-/// Why a power configuration or change is not acceptable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidPower {
-    /// Where, e.g. `battery-plan` or `value[display-off]`.
-    pub field: String,
-    /// What a valid value looks like.
-    pub expected: &'static str,
-    /// The rejected value.
-    pub received: String,
-}
-
-impl std::fmt::Display for InvalidPower {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "({}): expected {} | received: {:?}", self.field, self.expected, self.received)
-    }
-}
-
-impl std::error::Error for InvalidPower {}
-
-fn invalid(
-    field: impl Into<String>,
-    expected: &'static str,
-    received: impl ToString,
-) -> InvalidPower {
-    InvalidPower { field: field.into(), expected, received: received.to_string() }
-}
-
 /// Checks that `text` is a GUID in `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 /// form, lower case as Windows reports it.
-pub fn validate_plan_guid(field: &str, text: &str) -> Result<(), InvalidPower> {
+pub fn validate_plan_guid(field: &str, text: &str) -> Result<(), InvalidField> {
     let lower = !text.bytes().any(|b| b.is_ascii_uppercase());
     if parse_guid(text).is_some() && !text.starts_with('{') && lower {
         Ok(())
@@ -383,7 +357,7 @@ pub fn validate_plan_guid(field: &str, text: &str) -> Result<(), InvalidPower> {
 
 /// Checks a plan name: not blank, at most [`PLAN_NAME_MAX`] characters, no
 /// control characters.
-pub fn validate_plan_name(name: &str) -> Result<(), InvalidPower> {
+pub fn validate_plan_name(name: &str) -> Result<(), InvalidField> {
     let expected = "a name of 1 to 64 characters without control characters";
     let count = name.chars().count();
     if name.trim().is_empty() || count > PLAN_NAME_MAX || name.chars().any(char::is_control) {
@@ -393,7 +367,7 @@ pub fn validate_plan_name(name: &str) -> Result<(), InvalidPower> {
 }
 
 /// Checks one value against its setting.
-fn validate_value(setting: &str, value: u32) -> Result<(), InvalidPower> {
+fn validate_value(setting: &str, value: u32) -> Result<(), InvalidField> {
     let field = format!("value[{setting}]");
     let Some(spec) = power_setting(setting) else {
         return Err(invalid(field, "a known power setting", setting));
@@ -418,7 +392,7 @@ impl PowerConfig {
     }
 
     /// Checks every field.
-    pub fn validate(&self) -> Result<(), InvalidPower> {
+    pub fn validate(&self) -> Result<(), InvalidField> {
         if let Some(plan) = &self.plugged_in_plan {
             validate_plan_guid("plugged-in-plan", plan)?;
         }
@@ -499,7 +473,7 @@ pub enum PowerChange {
 impl PowerChange {
     /// Checks the shape of the change. Whether the plans exist is known to
     /// the service alone.
-    pub fn validate(&self) -> Result<(), InvalidPower> {
+    pub fn validate(&self) -> Result<(), InvalidField> {
         match self {
             Self::Enforce(_) | Self::Hibernation(_) | Self::FastStartup(_) => Ok(()),
             Self::Plans { plugged_in, battery } => PowerConfig {

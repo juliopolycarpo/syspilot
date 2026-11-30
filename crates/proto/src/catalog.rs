@@ -9,7 +9,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::action::{Action, InvalidAction, Trigger, validate_triggers};
+use crate::action::{Action, Trigger, validate_triggers};
+use crate::invalid::InvalidField;
 
 /// Which UI level an entry is shown at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -165,7 +166,7 @@ pub enum EntryProblem {
     /// The entry has no actions.
     NoActions,
     /// One of the actions is malformed.
-    Action(InvalidAction),
+    Action(InvalidField),
     /// A security entry does not say whether it hardens or weakens.
     SecurityWithoutDirection,
     /// An entry weakens the system without describing the risk.

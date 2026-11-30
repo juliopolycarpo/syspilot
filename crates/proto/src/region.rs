@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::action::parse_guid;
+use crate::invalid::{InvalidField, invalid};
 
 /// Most languages a user's list may hold.
 pub const MAX_LANGUAGES: usize = 32;
@@ -79,7 +80,7 @@ impl UserRegion {
     }
 
     /// Checks every field.
-    pub fn validate(&self) -> Result<(), InvalidRegion> {
+    pub fn validate(&self) -> Result<(), InvalidField> {
         validate_sid(&self.sid)?;
         validate_languages(&self.languages, self.default_keyboard.as_deref())?;
         if let Some(tag) = &self.display_language {
@@ -147,7 +148,7 @@ impl RegionConfig {
     }
 
     /// Checks every field.
-    pub fn validate(&self) -> Result<(), InvalidRegion> {
+    pub fn validate(&self) -> Result<(), InvalidField> {
         if let Some(id) = &self.time_zone {
             validate_time_zone(id)?;
         }
@@ -207,7 +208,7 @@ pub enum RegionChange {
 impl RegionChange {
     /// Checks the shape of the change. Whether the values exist on this PC
     /// is known to the service alone.
-    pub fn validate(&self) -> Result<(), InvalidRegion> {
+    pub fn validate(&self) -> Result<(), InvalidField> {
         match self {
             Self::Enforce(_)
             | Self::SyncClock(_)
@@ -361,37 +362,10 @@ pub fn input_tip(language_id: u16, layout: &str) -> String {
     format!("{language_id:04X}:{}", layout.to_ascii_uppercase())
 }
 
-/// Why a time and language configuration or change is not acceptable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidRegion {
-    /// Where, e.g. `time-zone` or `language[pt-BR].keyboard`.
-    pub field: String,
-    /// What a valid value looks like.
-    pub expected: &'static str,
-    /// The rejected value.
-    pub received: String,
-}
-
-impl std::fmt::Display for InvalidRegion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "({}): expected {} | received: {:?}", self.field, self.expected, self.received)
-    }
-}
-
-impl std::error::Error for InvalidRegion {}
-
-fn invalid(
-    field: impl Into<String>,
-    expected: &'static str,
-    received: impl ToString,
-) -> InvalidRegion {
-    InvalidRegion { field: field.into(), expected, received: received.to_string() }
-}
-
 /// Checks a time zone's ID: what Windows names the zone's registry key, so
 /// 1 to [`TIME_ZONE_ID_MAX`] characters with no backslash or control
 /// character.
-pub fn validate_time_zone(id: &str) -> Result<(), InvalidRegion> {
+pub fn validate_time_zone(id: &str) -> Result<(), InvalidField> {
     let expected = "a time zone ID of 1 to 128 characters without backslashes";
     let count = id.chars().count();
     if id.trim().is_empty()
@@ -407,7 +381,7 @@ pub fn validate_time_zone(id: &str) -> Result<(), InvalidRegion> {
 /// Checks a language tag: letters for the language, then up to four parts
 /// of letters and digits after hyphens (`pt-BR`, `sr-Latn-RS`). Nothing
 /// else can reach the script that sets a user's languages.
-pub fn validate_tag(field: &str, tag: &str) -> Result<(), InvalidRegion> {
+pub fn validate_tag(field: &str, tag: &str) -> Result<(), InvalidField> {
     let expected = "a language tag such as pt-BR";
     let mut parts = tag.split('-');
     let language = parts.next().unwrap_or_default();
@@ -452,7 +426,7 @@ pub fn same_language_tag(a: &str, b: &str) -> bool {
 /// Checks an input method tip: a language ID of four hexadecimal digits, a
 /// colon, then a keyboard layout of eight (`0416:00020409`) or an input
 /// method's two braced GUIDs (`0411:{…}{…}`).
-pub fn validate_tip(field: &str, tip: &str) -> Result<(), InvalidRegion> {
+pub fn validate_tip(field: &str, tip: &str) -> Result<(), InvalidField> {
     let expected = "an input method tip such as 0416:00020409";
     let hex = |text: &str, length: usize| {
         text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit())
@@ -475,7 +449,7 @@ pub fn validate_tip(field: &str, tip: &str) -> Result<(), InvalidRegion> {
 }
 
 /// Checks a SID: `S-1-` and numbers separated by hyphens.
-pub fn validate_sid(sid: &str) -> Result<(), InvalidRegion> {
+pub fn validate_sid(sid: &str) -> Result<(), InvalidField> {
     let expected = "a SID such as S-1-5-21-…";
     let numbers = sid.strip_prefix("S-1-").map(|rest| rest.split('-'));
     let ok = sid.len() <= 184
@@ -486,7 +460,7 @@ pub fn validate_sid(sid: &str) -> Result<(), InvalidRegion> {
 }
 
 /// Checks a geographical ID: Windows numbers them from 1.
-pub fn validate_location(location: u32) -> Result<(), InvalidRegion> {
+pub fn validate_location(location: u32) -> Result<(), InvalidField> {
     if location == 0 {
         return Err(invalid("location", "a geographical ID from 1", location));
     }
@@ -497,7 +471,7 @@ pub fn validate_location(location: u32) -> Result<(), InvalidRegion> {
 fn validate_languages(
     languages: &[Language],
     default_keyboard: Option<&str>,
-) -> Result<(), InvalidRegion> {
+) -> Result<(), InvalidField> {
     if languages.len() > MAX_LANGUAGES {
         return Err(invalid("language", "at most 32 languages", languages.len()));
     }

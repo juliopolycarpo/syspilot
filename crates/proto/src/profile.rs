@@ -9,7 +9,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::action::{Action, InvalidAction, Trigger, validate_triggers};
+use crate::action::{Action, Trigger, validate_triggers};
+use crate::invalid::InvalidField;
 use crate::power::PowerConfig;
 use crate::region::RegionConfig;
 use crate::tuning::{MAX_TUNING_DEVICES, MAX_TUNING_VALUES, TuningSetting, is_tuning_key};
@@ -268,7 +269,8 @@ fn invalid(location: String, expected: &'static str, received: impl ToString) ->
     ProfileError::Invalid { location, expected, received: received.to_string() }
 }
 
-fn from_action(location: &str, error: InvalidAction) -> ProfileError {
+/// `error` as a profile error at `location`, the section it was found in.
+fn from_field(location: &str, error: InvalidField) -> ProfileError {
     ProfileError::Invalid {
         location: format!("{location}.{}", error.field),
         expected: error.expected,
@@ -334,16 +336,8 @@ impl Profile {
             }
         }
         validate_tuning(&self.tuning)?;
-        self.power.validate().map_err(|error| ProfileError::Invalid {
-            location: format!("power.{}", error.field),
-            expected: error.expected,
-            received: error.received,
-        })?;
-        self.region.validate().map_err(|error| ProfileError::Invalid {
-            location: format!("region.{}", error.field),
-            expected: error.expected,
-            received: error.received,
-        })
+        self.power.validate().map_err(|error| from_field("power", error))?;
+        self.region.validate().map_err(|error| from_field("region", error))
     }
 }
 
@@ -395,8 +389,8 @@ impl CustomAction {
             // `expected` is `&'static str`; a test keeps it in step with the constant.
             return Err(invalid(format!("{location}.title"), "1..=120 characters", &self.title));
         }
-        self.action.validate().map_err(|error| from_action(&location, error))?;
-        validate_triggers(&self.triggers).map_err(|error| from_action(&location, error))
+        self.action.validate().map_err(|error| from_field(&location, error))?;
+        validate_triggers(&self.triggers).map_err(|error| from_field(&location, error))
     }
 }
 
@@ -688,6 +682,25 @@ core-p7-voltage = 1000
             error.to_string(),
             "(profile.custom[custom.flush-dns].command.apply.program): expected an absolute path \
              such as C:\\Tools\\x.exe or %SystemRoot%\\System32\\x.exe | received: \"ipconfig\""
+        );
+    }
+
+    #[test]
+    fn power_and_region_errors_name_their_section_and_field() {
+        let mut power = Profile::default();
+        power.power.plugged_in_plan = Some("{ABC}".into());
+        assert_eq!(
+            power.validate().unwrap_err().to_string(),
+            r#"(profile.power.plugged-in-plan): expected a lower-case plan GUID | received: "{ABC}""#,
+            "(power section): expected the section before the field"
+        );
+        let mut region = Profile::default();
+        region.region.time_zone = Some(r"Mars\Olympus".into());
+        assert_eq!(
+            region.validate().unwrap_err().to_string(),
+            "(profile.region.time-zone): expected a time zone ID of 1 to 128 characters without \
+             backslashes | received: \"Mars\\\\Olympus\"",
+            "(region section): expected the section before the field"
         );
     }
 
