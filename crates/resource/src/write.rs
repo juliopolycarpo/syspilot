@@ -54,7 +54,8 @@ pub fn embed(description: &str, binary: &str, extra_script: Option<&str>) {
 }
 
 /// The resource script for one executable: the template with its
-/// placeholders filled in. `version` is the package version, three numbers
+/// placeholders filled in. The text may be any Unicode without `"` or `\`:
+/// the template tells the resource compiler the file is UTF-8. `version` is the package version, three numbers
 /// such as `0.4.0`: the installer's ProductVersion must be numeric and SysPilot
 /// has no pre-releases, so a `-rc.1` or `+build` suffix is refused. The
 /// numeric form for FILEVERSION has the three numbers and a zero.
@@ -168,6 +169,26 @@ mod tests {
                 "(resource text {description:?}, {binary:?}): expected it refused | received: {received:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_description_outside_ascii_is_written_under_the_utf8_code_page() {
+        // rc.exe reads the file in the system's ANSI code page unless the
+        // script says UTF-8 before the first string; the file is UTF-8. Seen
+        // on a built executable: without the pragma an en dash read back as
+        // "â€“" in Task Manager.
+        let text = script("SysPilot \u{2013} service", "syspilot-svc", "1.2.3")
+            .expect("a description with an en dash is valid");
+        let pragma = text.find("#pragma code_page(65001)");
+        let first_string = text.find("VERSIONINFO");
+        assert!(
+            pragma.is_some() && pragma < first_string,
+            "(version script): expected `#pragma code_page(65001)` before the first resource | received: pragma at {pragma:?}, VERSIONINFO at {first_string:?}"
+        );
+        assert!(
+            text.contains("\"SysPilot \u{2013} service\""),
+            "(version script): expected the description kept as written | received: {text}"
+        );
     }
 
     #[test]
