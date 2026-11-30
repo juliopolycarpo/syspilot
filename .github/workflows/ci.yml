@@ -27,7 +27,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # rustup reads rust-toolchain.toml and installs the pinned toolchain
       # with its components.
@@ -36,12 +36,14 @@ jobs:
 
       # Saved from main only: a cache saved by a PR run is visible to that PR
       # alone and takes room from main's in the repository's 10 GB.
-      - uses: Swatinem/rust-cache@v2
+      # Pinned to a commit, like every action here: what this job saves
+      # on main is restored by later runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The version .config/nextest.toml requires.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-nextest@0.9.152
 
@@ -134,14 +136,14 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install the toolchain
         run: rustup show active-toolchain
 
       # Saved from main only: a cache saved by a PR run is visible to that PR
       # alone and takes room from main's in the repository's 10 GB.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -181,13 +183,13 @@ jobs:
       # cancelled while the step runs, by its own timeout or by hand.
       - name: Keep the package test's logs
         if: always() && (steps.package.outcome == 'failure' || steps.package.outcome == 'cancelled')
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: package-test-logs-${{ github.sha }}
           path: target/package-test
           retention-days: 14
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: syspilot-${{ github.sha }}
           path: |
