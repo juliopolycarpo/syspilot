@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -37,8 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MSGFLT_ALLOW, RegisterClassW, RegisterWindowMessageW, SET_WINDOW_POS_FLAGS, SW_HIDE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CLOSE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND, WM_GETOBJECT,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
     WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CAPTION,
     WS_OVERLAPPED, WS_SYSMENU,
 };
@@ -147,8 +148,11 @@ struct State {
 /// See the module documentation.
 pub struct Window {
     handle: HWND,
-    /// Boxed, so that its address, which the window keeps, never moves.
-    state: Box<RefCell<State>>,
+    /// Shared with the window procedure through the pointer the window
+    /// keeps (`Rc::as_ptr`), which stays valid when `Window` is moved.
+    /// A `Box` would not do: moving one by value asserts unique access to
+    /// the state and invalidates that pointer under Stacked Borrows.
+    state: Rc<RefCell<State>>,
 }
 
 /// The window's outer size for content `width` × `height` DIPs at `dpi`.
@@ -338,6 +342,11 @@ impl State {
         }
     }
 
+    /// Whether a ticked follower already ended the update.
+    fn follow_ended(&self) -> bool {
+        matches!(self.mode, Mode::Following { end: Some(_), .. })
+    }
+
     fn button_count(&self) -> usize {
         self.screen.as_ref().map_or(0, |screen| screen.buttons.len())
     }
@@ -402,9 +411,11 @@ impl State {
                 invalidate(window);
             }
             WM_LBUTTONUP => {
+                // Taken before the capture is released: releasing it sends
+                // WM_CAPTURECHANGED, which forgets a button still pressed.
+                let pressed = self.pressed.take();
                 // SAFETY: releases the capture taken on the button's press.
                 _ = unsafe { ReleaseCapture() };
-                let pressed = self.pressed.take();
                 invalidate(window);
                 if let Some(index) = pressed.filter(|&index| Some(index) == at) {
                     self.press(index);
@@ -460,6 +471,15 @@ impl State {
             }
             WM_TIMER if wparam.0 == TICK_TIMER => self.tick(window),
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => self.mouse(window, message, lparam),
+            // The capture went elsewhere (Alt+Tab, a UAC prompt, WM_CANCELMODE
+            // through `DefWindowProc`) before the button came up: the
+            // WM_LBUTTONUP goes elsewhere too, and nothing else would
+            // release the button.
+            WM_CAPTURECHANGED => {
+                if self.pressed.take().is_some() {
+                    invalidate(window);
+                }
+            }
             WM_MOUSELEAVE => {
                 self.tracking_mouse = false;
                 if self.hover.take().is_some() {
@@ -568,8 +588,13 @@ unsafe extern "system" fn window_procedure(
     }
     // SAFETY: reads back what WM_NCCREATE stored, or 0 before it.
     let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const RefCell<State>;
-    // SAFETY: when set, it points at the boxed state, which `Window`
-    // keeps alive until after the window is destroyed.
+    // SAFETY: when set, it is the `Rc::as_ptr` of the state, which `Window`
+    // keeps alive until after the window is destroyed. Moving the `Window`
+    // (and its `Rc`) moves no state and retags nothing; every access, here
+    // and in `Window`, is through a shared `&RefCell`, whose own borrow
+    // flag (`try_borrow*`) arbitrates the mutation, so no `&mut State`
+    // overlaps another reference. The window's thread is the only one that
+    // dispatches its messages, and `Rc` is not `Send`.
     let state = unsafe { state.as_ref() };
     // A screen reader asks for the window's elements; answered without
     // holding the state, as the answer can call the providers.
@@ -603,7 +628,7 @@ impl Window {
         initialise_com();
         let painter = Painter::new()?;
         let look = system::look(theme);
-        let state = Box::new(RefCell::new(State {
+        let state = Rc::new(RefCell::new(State {
             theme,
             painter,
             palette: Palette::new(look),
@@ -644,9 +669,11 @@ impl Window {
         };
         // SAFETY: `class` is valid; registering twice fails harmlessly.
         unsafe { RegisterClassW(&class) };
-        let state_pointer: *const RefCell<State> = &*state;
+        let state_pointer = Rc::as_ptr(&state);
         // SAFETY: the class is registered; the state outlives the window,
-        // as `Window` destroys the window before dropping it.
+        // as `Window` destroys the window before dropping its `Rc`. The
+        // pointer is read, never written through, and only ever turned into
+        // a shared reference (see `window_procedure`).
         let handle = unsafe {
             CreateWindowExW(
                 EX_STYLE,
@@ -709,18 +736,24 @@ impl Window {
 
 impl Surface for Window {
     fn follow(&mut self, shared: &Arc<Mutex<Phase>>, follower: Follower) -> ProgressEnd {
-        {
+        let ended = {
             let mut state = self.state.borrow_mut();
             state.mode = Mode::Following { shared: Arc::clone(shared), follower, end: None };
             state.tick(self.handle);
-        }
+            state.follow_ended()
+        };
         flush(&self.state);
-        self.show();
-        // SAFETY: a live window; the timer is killed below.
-        unsafe { SetTimer(Some(self.handle), TICK_TIMER, TICK_MS, None) };
-        self.run_until(|state| matches!(state.mode, Mode::Following { end: Some(_), .. }));
-        // SAFETY: the timer set above.
-        _ = unsafe { KillTimer(Some(self.handle), TICK_TIMER) };
+        // The watch can have ended the update before the window was made
+        // (it takes about 100 ms): the first tick then showed no screen, and
+        // showing the window would flash it empty and take the foreground.
+        if !ended {
+            self.show();
+            // SAFETY: a live window; the timer is killed below.
+            unsafe { SetTimer(Some(self.handle), TICK_TIMER, TICK_MS, None) };
+            self.run_until(State::follow_ended);
+            // SAFETY: the timer set above.
+            _ = unsafe { KillTimer(Some(self.handle), TICK_TIMER) };
+        }
         let mut state = self.state.borrow_mut();
         match std::mem::replace(&mut state.mode, Mode::Idle) {
             Mode::Following { end: Some(end), .. } => end,
@@ -764,9 +797,189 @@ impl Drop for Window {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    use std::time::Duration;
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, SendMessageW, WM_CANCELMODE,
+    };
 
     use super::*;
+    use crate::follow::GiveUp;
+
+    /// Follows an update the watch has already `ended` as, on a window that
+    /// is not shown yet.
+    fn follow_already_ended(window: &mut Window, ended: Phase) -> ProgressEnd {
+        let shared = Arc::new(Mutex::new(ended));
+        let give_up = GiveUp::new(Duration::from_secs(60), Phase::Failed("stuck".into()));
+        window.follow(&shared, Follower::new(None, give_up))
+    }
+
+    /// A window showing a failure with two buttons, and the mouse position
+    /// (client pixels, as a mouse message has it) in the middle of the first.
+    fn window_with_a_button() -> (Window, LPARAM) {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let mut state = window.state.borrow_mut();
+        state.show_screen(window.handle, Screen::failed("It failed", "Why", true, None));
+        state.mode = Mode::Failing { choice: None };
+        let button = state.layout.buttons[0];
+        let scale = dpi_of(window.handle) as f32 / 96.0;
+        let x = ((button.x + button.width / 2.0) * scale) as i32;
+        let y = ((button.y + button.height / 2.0) * scale) as i32;
+        let at = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+        drop(state);
+        (window, at)
+    }
+
+    fn send(window: &Window, message: u32, lparam: LPARAM) {
+        // SAFETY: a live window of this thread; the message carries no pointer.
+        unsafe { SendMessageW(window.handle, message, Some(WPARAM(0)), Some(lparam)) };
+    }
+
+    fn pressed(window: &Window) -> Option<usize> {
+        window.state.borrow().pressed
+    }
+
+    #[test]
+    fn a_screen_of_another_height_resizes_the_window_and_its_target_while_the_state_is_busy() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let working = Screen::working(None, Step::Installing, 10);
+        let failed =
+            Screen::failed("It failed", &"A long reason. ".repeat(12), false, Some(&working));
+        let mut state = window.state.borrow_mut();
+        for (what, screen) in [("working", working), ("failed", failed)] {
+            // The state is borrowed here, so the WM_SIZE this sends finds it
+            // busy and goes to `DefWindowProc`: `show_screen` must resize the
+            // painter's target itself.
+            state.show_screen(window.handle, screen);
+            let scale = dpi_of(window.handle) as f32 / 96.0;
+            let wanted = (
+                (state.layout.width * scale).ceil() as i32,
+                (state.layout.height * scale).ceil() as i32,
+            );
+            let mut client = RECT::default();
+            // SAFETY: the live window just opened and a valid out-pointer.
+            unsafe { GetClientRect(window.handle, &mut client) }.expect("the client rectangle");
+            assert_eq!(
+                (client.right - client.left, client.bottom - client.top),
+                wanted,
+                "({what} screen): expected the client area to match the layout"
+            );
+            assert_eq!(
+                state.painter.target_pixel_size(),
+                Some((wanted.0 as u32, wanted.1 as u32)),
+                "({what} screen): expected the render target as big as the client area"
+            );
+            assert!(
+                matches!(paint_now(&mut state, window.handle), Ok(Drawn::Done)),
+                "({what} screen): expected a paint that draws"
+            );
+        }
+    }
+
+    /// Paints the state's screen as `WM_PAINT` does, but says how it went.
+    fn paint_now(state: &mut State, window: HWND) -> Result<Drawn> {
+        let screen = state.screen.as_ref().expect("a screen shown");
+        let frame = Frame {
+            screen,
+            layout: &state.layout,
+            palette: &state.palette,
+            backdrop: state.backdrop,
+            hover: None,
+            pressed: None,
+            focus: None,
+            spin: 0.0,
+        };
+        state.painter.paint(window, &frame)
+    }
+
+    #[test]
+    fn the_pointer_the_window_keeps_is_the_states_whatever_is_done_with_the_window() {
+        let (window, at) = window_with_a_button();
+        // `main` moves the window by value into a `Box<dyn Surface>`.
+        let moved = Box::new(window);
+        // SAFETY: reads the live window's user data.
+        let kept = unsafe { GetWindowLongPtrW(moved.handle, GWLP_USERDATA) };
+        assert_eq!(
+            kept,
+            Rc::as_ptr(&moved.state) as isize,
+            "(user data after the window moved): expected the state's address"
+        );
+        send(&moved, WM_LBUTTONDOWN, at);
+        assert_eq!(
+            pressed(&moved),
+            Some(0),
+            "(message after the move): expected it reach the state"
+        );
+    }
+
+    #[test]
+    fn a_button_left_pressed_when_the_capture_is_lost_is_released() {
+        let (window, at) = window_with_a_button();
+        send(&window, WM_LBUTTONDOWN, at);
+        assert_eq!(pressed(&window), Some(0), "(mouse down on the first button): expected it held");
+        // Alt+Tab or a UAC prompt takes the capture: no button-up comes.
+        // SAFETY: releases the capture the press took, on this thread.
+        _ = unsafe { ReleaseCapture() };
+        assert_eq!(
+            pressed(&window),
+            None,
+            "(capture lost before the button came up): expected no button held"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_mode_releases_a_button_held_down() {
+        let (window, at) = window_with_a_button();
+        send(&window, WM_LBUTTONDOWN, at);
+        // `DefWindowProc` answers this by releasing the capture.
+        send(&window, WM_CANCELMODE, LPARAM(0));
+        assert_eq!(
+            pressed(&window),
+            None,
+            "(WM_CANCELMODE with the button down): expected no button held"
+        );
+    }
+
+    #[test]
+    fn a_click_still_presses_its_button_when_the_capture_is_released_on_button_up() {
+        let (window, at) = window_with_a_button();
+        send(&window, WM_LBUTTONDOWN, at);
+        send(&window, WM_LBUTTONUP, at);
+        let mode = &window.state.borrow().mode;
+        assert!(
+            matches!(mode, Mode::Failing { choice: Some(Choice::OpenApp) }),
+            "(click on Open SysPilot): expected the choice to open the app | received: {}",
+            match mode {
+                Mode::Failing { choice } => format!("{choice:?}"),
+                _ => "another mode".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_update_that_ended_before_the_window_showed_never_shows_it() {
+        for ended in [Phase::AlreadyCurrent, Phase::Failed("why".into())] {
+            let mut window = Window::open(CompanionTheme::Light).expect("a hidden window");
+            let end = follow_already_ended(&mut window, ended.clone());
+            assert_eq!(
+                end,
+                ProgressEnd::Ended(ended.clone()),
+                "({ended:?} before the first tick): expected the update's end"
+            );
+            // SAFETY: the live window just opened.
+            let visible = unsafe { IsWindowVisible(window.handle) }.as_bool();
+            assert!(
+                !visible,
+                "({ended:?} before the first tick): expected the window still hidden | \
+                 received: shown"
+            );
+            let screen = window.state.borrow().screen.clone();
+            assert_eq!(
+                screen, None,
+                "({ended:?} before the first tick): expected no screen drawn | received: {screen:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_window_is_moved_and_sized_to_the_outer_rectangle_given() {
