@@ -58,15 +58,14 @@ fn open_service(service: &str, access: u32) -> Result<Option<ScHandle>, OsError>
     // SAFETY: null machine and database names select the local active
     // database.
     let manager = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
-    if manager.is_null() {
+    let Some(manager) = ScHandle::new(manager) else {
         return Err(last_error("open the service control manager"));
-    }
-    let manager = ScHandle(manager);
+    };
     let name = wide(service);
     // SAFETY: `manager` is open; `name` is NUL-terminated.
-    let handle = unsafe { OpenServiceW(manager.0, name.as_ptr(), access) };
-    if !handle.is_null() {
-        return Ok(Some(ScHandle(handle)));
+    let handle = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), access) };
+    if let Some(handle) = ScHandle::new(handle) {
+        return Ok(Some(handle));
     }
     // SAFETY: trivially safe; reads thread-local state.
     match unsafe { GetLastError() } {
