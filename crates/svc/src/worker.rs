@@ -944,16 +944,56 @@ mod tests {
         );
     }
 
-    /// Asks until the look has ended, as the event loop does.
-    fn wait_until(mut pending: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while pending() {
-            assert!(
-                Instant::now() < deadline,
-                "(worker hardware): expected the look to end | received: still pending after 5 s"
-            );
+    /// How long a test gives something on another thread to happen.
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    /// Calls `check` every 2 ms until it returns `Ok`, and returns that. Past
+    /// `deadline` the test fails with `(what): ` and the `Err` the last call
+    /// returned, which says what was expected and what was received.
+    fn poll_until<T>(
+        deadline: Instant,
+        what: &str,
+        mut check: impl FnMut() -> Result<T, String>,
+    ) -> T {
+        loop {
+            match check() {
+                Ok(done) => return done,
+                Err(problem) => assert!(Instant::now() < deadline, "({what}): {problem}"),
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Asks until the look has ended, as the event loop does.
+    fn wait_until(mut pending: impl FnMut() -> bool) {
+        poll_until(Instant::now() + PATIENCE, "worker hardware", || {
+            if pending() {
+                Err("expected the look to end | received: still pending after 5 s".into())
+            } else {
+                Ok(())
+            }
+        });
+    }
+
+    #[test]
+    fn polling_returns_the_first_success() {
+        let mut calls = 0;
+        let found = poll_until(Instant::now() + PATIENCE, "counter", || {
+            calls += 1;
+            if calls < 3 { Err(format!("expected 3 calls | received: {calls}")) } else { Ok(calls) }
+        });
+        assert_eq!(found, 3, "(polls until the check passes): expected the third call's value");
+    }
+
+    #[test]
+    #[should_panic(expected = "(counter): expected 3 calls | received: 1")]
+    fn polling_past_the_deadline_fails_with_what_the_check_said() {
+        // A deadline already gone: the first failed check is the last.
+        poll_until::<()>(
+            Instant::now(),
+            "counter",
+            || Err("expected 3 calls | received: 1".into()),
+        );
     }
 
     #[test]
@@ -1025,15 +1065,16 @@ mod tests {
 
     /// Waits until `count` fake workers have found their input closed.
     fn wait_for_ended(ended: &AtomicU32, count: u32) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while ended.load(Ordering::Relaxed) < count {
-            assert!(
-                Instant::now() < deadline,
-                "(fake worker): expected its input closed | received: {} of {count} ended after 5 s",
-                ended.load(Ordering::Relaxed)
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        poll_until(Instant::now() + PATIENCE, "fake worker", || {
+            let so_far = ended.load(Ordering::Relaxed);
+            if so_far >= count {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected its input closed | received: {so_far} of {count} ended after 5 s"
+                ))
+            }
+        });
     }
 
     /// A worker started for a client that left, whose report nobody looked
@@ -1146,8 +1187,7 @@ mod tests {
         assert_eq!(values, [None, None], "the first worker missed its answer");
 
         // The replacement reports on its own thread; no sample waits for it.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        poll_until(Instant::now() + PATIENCE, "worker provider", || {
             values.clear();
             let before = Instant::now();
             providers[0].sample(&mut values);
@@ -1157,14 +1197,11 @@ mod tests {
                 before.elapsed()
             );
             if values == FAKE_VALUES {
-                break;
+                Ok(())
+            } else {
+                Err(format!("expected values from the replacement worker | received: {values:?}"))
             }
-            assert!(
-                Instant::now() < deadline,
-                "(worker provider): expected values from the replacement worker | received: {values:?}"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        });
         assert_eq!(started.load(Ordering::Relaxed), 2, "exactly one replacement");
     }
 
@@ -1263,17 +1300,16 @@ mod tests {
 
         // Worker 0 misses its answer; worker 1 replaces it and, once it has
         // reported, is asked a first time and does not answer in time.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !first_request_read.load(Ordering::Acquire) {
-            assert!(
-                Instant::now() < deadline,
-                "(replacement worker): expected a first sample request | received: none after 5 s"
-            );
+        let deadline = Instant::now() + PATIENCE;
+        poll_until(deadline, "replacement worker", || {
+            if first_request_read.load(Ordering::Acquire) {
+                return Ok(());
+            }
             values.clear();
             providers[0].sample(&mut values);
             assert_eq!(values, [None, None], "no worker has answered yet");
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            Err("expected a first sample request | received: none before the deadline".into())
+        });
         // The answer to that request is late now.
         release.send(()).unwrap_or_else(|error| {
             panic!("(replacement worker): expected it to wait for its gate | received: {error}")
@@ -1281,18 +1317,16 @@ mod tests {
 
         // The next reading must come from a worker that answered the request
         // it was asked, which is worker 2's first answer, not worker 1's.
-        loop {
+        poll_until(deadline, "replacement worker", || {
             values.clear();
             providers[0].sample(&mut values);
-            if values != [None, None] {
-                break;
+            if values == [None, None] {
+                Err("expected values from a later worker | received: none before the deadline"
+                    .into())
+            } else {
+                Ok(())
             }
-            assert!(
-                Instant::now() < deadline,
-                "(replacement worker): expected values from a later worker | received: none after 5 s"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        });
         assert_eq!(
             values,
             [Some(tagged(2, 1)), None],
@@ -1520,18 +1554,14 @@ mod tests {
     /// Waits until the fake worker, on its own thread, has been told `count`
     /// things.
     fn wait_for_told(told: &Mutex<Vec<Told>>, count: usize) -> Vec<Told> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        poll_until(Instant::now() + PATIENCE, "fake worker", || {
             let now = told_so_far(told);
             if now.len() >= count {
-                return now;
+                Ok(now)
+            } else {
+                Err(format!("expected {count} fan requests | received: {now:?}"))
             }
-            assert!(
-                Instant::now() < deadline,
-                "(fake worker): expected {count} fan requests | received: {now:?}"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        })
     }
 
     fn some_plan(curves: usize) -> FanPlan {
@@ -1614,16 +1644,14 @@ mod tests {
         assert_eq!(hardware.fan_runtime(), Vec::<FanRuntime>::new());
 
         // Its replacement is told the plan again.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while hardware.fan_runtime().is_empty() {
+        poll_until(Instant::now() + PATIENCE, "worker provider", || {
+            if !hardware.fan_runtime().is_empty() {
+                return Ok(());
+            }
             values.clear();
             providers[0].sample(&mut values);
-            assert!(
-                Instant::now() < deadline,
-                "(worker provider): expected the replacement to report | received: nothing"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            Err("expected the replacement to report | received: nothing".into())
+        });
         assert_eq!(wait_for_told(&told, 2), [Told::Plan(1), Told::Plan(1)]);
     }
 
@@ -1644,6 +1672,5 @@ mod tests {
         // No worker is started here; this pins where it is looked for.
         let expected = std::env::current_exe().unwrap().with_file_name(WORKER_EXECUTABLE);
         assert_eq!(expected.file_name().unwrap(), "syspilot-sensors.exe");
-        assert_eq!(expected.parent(), std::env::current_exe().unwrap().parent());
     }
 }
