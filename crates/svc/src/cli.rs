@@ -270,14 +270,18 @@ fn check_outcome(update: &UpdateStatus) -> Result<String, String> {
     if matches!(update.state, UpdateState::Failed { .. }) { Err(line) } else { Ok(line + "\n") }
 }
 
+/// The text a failed request prints.
+fn client_problem(error: ClientError) -> String {
+    error.to_string()
+}
+
 /// Asks the service to check for a new version and waits for what it finds.
 fn check_for_update(client: &mut Client) -> Result<String, String> {
-    let problem = |error: ClientError| error.to_string();
-    client.command(&Request::CheckForUpdate).map_err(problem)?;
+    client.command(&Request::CheckForUpdate).map_err(client_problem)?;
     // The check is a network request of the updater; the service answers at
     // once and the outcome shows in its status.
     for _ in 0..UPDATE_CHECK_POLLS {
-        let update = client.status().map_err(problem)?.update;
+        let update = client.status().map_err(client_problem)?.update;
         if update.state != UpdateState::Checking {
             return check_outcome(&update);
         }
@@ -373,15 +377,19 @@ fn fans_section(fans: &FanStatus) -> String {
     out
 }
 
+/// A switch the service may not have been able to read.
+fn on_off(on: Option<bool>) -> &'static str {
+    match on {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    }
+}
+
 /// What the status says about power: the active plan, the power source,
 /// hibernation and fast startup, and whether kept settings are held back.
 /// A switch the service could not read says `unknown`, not `off`.
 fn power_section(power: &PowerStatus) -> String {
-    let on_off = |on: Option<bool>| match on {
-        Some(true) => "on",
-        Some(false) => "off",
-        None => "unknown",
-    };
     // The service sends no plan when it couldn't read which one is active;
     // the problem line below says why.
     let active = match power.plan(&power.active_plan) {
@@ -417,14 +425,7 @@ fn power_section(power: &PowerStatus) -> String {
 /// zone, whether Windows sets the zone and the time, when the clock was last
 /// synced, and the language settings of whoever asks.
 fn region_section(region: &RegionStatus) -> String {
-    let on_off = |on: Option<bool>| match on {
-        Some(true) => "on",
-        Some(false) => "off",
-        None => "unknown",
-    };
-    let mut out = "Time and language
-"
-    .to_owned();
+    let mut out = "Time and language\n".to_owned();
     let zone = region.time_zone.as_deref().unwrap_or("unknown");
     let _ = writeln!(
         out,
@@ -712,17 +713,16 @@ fn connect(instance: &Instance) -> Result<Client, String> {
 
 /// Reads the sensor list and one settled sample.
 fn read_sensors(instance: &Instance) -> Result<(SensorList, Vec<Sample>), String> {
-    let problem = |error: ClientError| error.to_string();
     // Subscribing is what makes the service sample at all.
-    let mut events = connect(instance)?.subscribe(true).map_err(problem)?;
+    let mut events = connect(instance)?.subscribe(true).map_err(client_problem)?;
     // Rates need two samples; the first one only sets their baseline.
     let mut ticks = 0;
     while ticks < 2 {
-        if events.next_event().map_err(problem)? == Event::Sampled {
+        if events.next_event().map_err(client_problem)? == Event::Sampled {
             ticks += 1;
         }
     }
-    let list = connect(instance)?.sensors().map_err(problem)?;
+    let list = connect(instance)?.sensors().map_err(client_problem)?;
     let section = MappedSection::open(&instance.sensor_section_name())
         .map_err(|error| format!("open the sensor section: {error}"))?;
     let reader = SectionReader::new(section.words()).map_err(|error| error.to_string())?;
@@ -736,17 +736,16 @@ fn read_sensors(instance: &Instance) -> Result<(SensorList, Vec<Sample>), String
 
 /// Runs a command that talks to the service and returns what to print.
 pub fn run_client_command(instance: &Instance, command: Command) -> Result<String, String> {
-    let problem = |error: ClientError| error.to_string();
     if command == Command::Sensors {
         let (list, samples) = read_sensors(instance)?;
         return Ok(render_sensors(&list, &samples));
     }
     let mut client = connect(instance)?;
     match command {
-        Command::Status => Ok(render_status(&client.status().map_err(problem)?)),
+        Command::Status => Ok(render_status(&client.status().map_err(client_problem)?)),
         Command::List { enabled_only } => {
-            let catalog = client.catalog().map_err(problem)?;
-            let states = client.states().map_err(problem)?;
+            let catalog = client.catalog().map_err(client_problem)?;
+            let states = client.states().map_err(client_problem)?;
             // Custom action titles live in the profile, which only an
             // administrator may read; without it they are listed by ID.
             let custom_titles = client.profile().map_or_else(
@@ -756,15 +755,17 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
             Ok(render_list(&catalog, &states, &custom_titles, enabled_only))
         }
         Command::Show { id } => {
-            let catalog = client.catalog().map_err(problem)?;
+            let catalog = client.catalog().map_err(client_problem)?;
             let tweak = catalog
                 .get(&id)
                 .ok_or_else(|| format!("There is no tweak with the ID {id}. See `list`."))?;
-            let states = client.states().map_err(problem)?;
+            let states = client.states().map_err(client_problem)?;
             Ok(render_tweak(tweak, states.iter().find(|status| status.id == id)))
         }
-        Command::History { limit } => Ok(render_history(&client.history(limit).map_err(problem)?)),
-        Command::Info => Ok(render_info(&client.system_info().map_err(problem)?)),
+        Command::History { limit } => {
+            Ok(render_history(&client.history(limit).map_err(client_problem)?))
+        }
+        Command::Info => Ok(render_info(&client.system_info().map_err(client_problem)?)),
         Command::SetTweaks { ids, enabled } => {
             for (done, id) in ids.iter().enumerate() {
                 client
@@ -774,11 +775,11 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
             Ok(format!("{}: {}\n", turned(enabled), ids.join(", ")))
         }
         Command::Reapply { id } => {
-            client.command(&Request::Reapply { id: id.clone() }).map_err(problem)?;
+            client.command(&Request::Reapply { id: id.clone() }).map_err(client_problem)?;
             Ok(format!("Applied again: {id}\n"))
         }
         Command::Export { path } => {
-            let text = client.profile().map_err(problem)?.to_toml();
+            let text = client.profile().map_err(client_problem)?.to_toml();
             match path {
                 None => Ok(text),
                 Some(path) => std::fs::write(&path, text)
@@ -795,19 +796,19 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
                 profile.enabled.len(),
                 profile.custom.len()
             );
-            client.command(&Request::SetProfile(profile)).map_err(problem)?;
+            client.command(&Request::SetProfile(profile)).map_err(client_problem)?;
             Ok(summary)
         }
         Command::Updates { mode: None } => {
-            Ok(format!("{}\n", update_line(&client.status().map_err(problem)?.update)))
+            Ok(format!("{}\n", update_line(&client.status().map_err(client_problem)?.update)))
         }
         Command::Updates { mode: Some(mode) } => {
-            client.command(&Request::SetUpdates(mode)).map_err(problem)?;
+            client.command(&Request::SetUpdates(mode)).map_err(client_problem)?;
             Ok(format!("Updates: {}\n", mode.key()))
         }
         Command::Update { check_only: true } => check_for_update(&mut client),
         Command::Update { check_only: false } => {
-            client.command(&Request::InstallUpdate).map_err(problem)?;
+            client.command(&Request::InstallUpdate).map_err(client_problem)?;
             Ok("The newest version is being downloaded, verified and installed. The service \
                 restarts when it is in place; `syspilot-svc status` shows how it went.\n"
                 .into())
@@ -927,7 +928,13 @@ mod tests {
             assert!(problem.starts_with(expected), "{line}: {problem}");
             assert!(problem.ends_with("for the commands."), "{line}: {problem}");
         }
-        assert!(parse_words("status --instance bad/name").is_err());
+        let problem = parse_words("status --instance bad/name").unwrap_err();
+        assert!(
+            problem.starts_with("(instance): expected")
+                && problem.contains(r#"received: "bad/name""#)
+                && problem.ends_with("for the commands."),
+            "(--instance bad/name): expected the invalid name named | received: {problem}"
+        );
     }
 
     #[test]
