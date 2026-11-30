@@ -437,6 +437,17 @@ pub fn validate_triggers(triggers: &[Trigger]) -> Result<(), InvalidField> {
     Ok(())
 }
 
+/// The triggers a definition declares, or the defaults of its `action` when
+/// it declares none. With neither a declaration nor an action there are
+/// none.
+pub fn declared_or_default_triggers(declared: &[Trigger], action: Option<&Action>) -> Vec<Trigger> {
+    if declared.is_empty() {
+        action.map(Action::default_triggers).unwrap_or_default()
+    } else {
+        declared.to_vec()
+    }
+}
+
 /// Parses a GUID in `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` form (braces
 /// optional) into the field layout of the Win32 `GUID` structure.
 pub fn parse_guid(text: &str) -> Option<(u32, u16, u16, [u8; 8])> {
@@ -629,6 +640,32 @@ mod tests {
         });
         assert!(per_user.is_per_user());
         assert_eq!(per_user.default_triggers(), [Trigger::Logon, Trigger::Change]);
+    }
+
+    #[test]
+    fn declared_triggers_win_and_an_action_without_any_falls_back_to_its_defaults() {
+        let action = registry(r"SOFTWARE\X", RegData::Dword(1));
+        let declared = [Trigger::Resume, Trigger::Interval(120)];
+        assert_eq!(
+            declared_or_default_triggers(&declared, Some(&action)),
+            declared,
+            "(declared triggers): expected them as declared"
+        );
+        assert_eq!(
+            declared_or_default_triggers(&declared, None),
+            declared,
+            "(declared triggers, no action): expected them as declared"
+        );
+        assert_eq!(
+            declared_or_default_triggers(&[], Some(&action)),
+            [Trigger::Boot, Trigger::Change],
+            "(no declaration): expected the action's defaults"
+        );
+        assert_eq!(
+            declared_or_default_triggers(&[], None),
+            [],
+            "(no declaration, no action): expected no triggers"
+        );
     }
 
     #[test]

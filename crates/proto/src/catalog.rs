@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::action::{Action, Trigger, validate_triggers};
+use crate::action::{Action, Trigger, declared_or_default_triggers, validate_triggers};
 use crate::invalid::InvalidField;
 
 /// Which UI level an entry is shown at.
@@ -229,11 +229,7 @@ impl Tweak {
     /// Triggers that apply to the action at `index`: the declared ones, or
     /// the defaults for that action.
     pub fn triggers_for(&self, index: usize) -> Vec<Trigger> {
-        if self.triggers.is_empty() {
-            self.actions.get(index).map(Action::default_triggers).unwrap_or_default()
-        } else {
-            self.triggers.clone()
-        }
+        declared_or_default_triggers(&self.triggers, self.actions.get(index))
     }
 
     fn validate(&self) -> Result<(), EntryProblem> {

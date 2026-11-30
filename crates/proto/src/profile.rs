@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::action::{Action, Trigger, validate_triggers};
+use crate::action::{Action, Trigger, declared_or_default_triggers, validate_triggers};
 use crate::invalid::InvalidField;
 use crate::power::PowerConfig;
 use crate::region::RegionConfig;
@@ -137,11 +137,7 @@ fn enabled_by_default() -> bool {
 impl CustomAction {
     /// The declared triggers, or the defaults for the action.
     pub fn effective_triggers(&self) -> Vec<Trigger> {
-        if self.triggers.is_empty() {
-            self.action.default_triggers()
-        } else {
-            self.triggers.clone()
-        }
+        declared_or_default_triggers(&self.triggers, Some(&self.action))
     }
 }
 
