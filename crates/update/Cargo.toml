@@ -28,3 +28,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_SystemInformation",
 ] }
+
+[dev-dependencies]
+# Starting, finding and ending the stand-in child of the handle test.
+windows-sys = { workspace = true, features = ["Win32_System_Threading"] }

@@ -1,11 +1,17 @@
 //! Windows Installer: reading a package's version and starting an
 //! installation.
 
+use std::ffi::OsStr;
+use std::io;
+use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use syspilot_proto::win::wide;
+use windows_sys::Win32::Foundation::{
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+};
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     MSIDBOPEN_READONLY, MSIHANDLE, MsiCloseHandle, MsiDatabaseOpenViewW, MsiOpenDatabaseW,
     MsiRecordGetStringW, MsiViewExecute, MsiViewFetch,
@@ -90,27 +96,220 @@ impl Packages for WindowsInstaller {
 
     fn install(&self, package: &Path, log: &Path) -> Result<(), String> {
         // By full path: nothing is searched for, so nothing else can run in
-        // its place. Its standard streams are closed, so it holds nothing of
-        // this process, which it is about to replace.
+        // its place.
         let msiexec = system_directory()?.join("msiexec.exe");
-        Command::new(&msiexec)
-            .arg("/i")
-            .arg(package)
-            .args(["/qn", "/norestart", "/l*v"])
-            .arg(log)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
+        let arguments = [
+            OsStr::new("/i"),
+            package.as_os_str(),
+            OsStr::new("/qn"),
+            OsStr::new("/norestart"),
+            OsStr::new("/l*v"),
+            log.as_os_str(),
+        ];
+        start_detached(&msiexec, &arguments)
             .map(drop)
             .map_err(|error| format!("start {}: {error}", msiexec.display()))
     }
 }
 
+/// Clears the inherit flag of `handle`, so that a process started later does
+/// not receive it. A null or invalid handle (a process with no console has
+/// none) is left alone.
+fn make_uninheritable(handle: RawHandle) -> io::Result<()> {
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Ok(());
+    }
+    // SAFETY: `handle` is neither null nor invalid; clearing a flag does not
+    // close it or change what it refers to.
+    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Starts `program` with no window and none of this process's streams, and
+/// returns without waiting for it.
+///
+/// `Command` always starts a process with `bInheritHandles` set, so a child
+/// holds every inheritable handle of this process, whatever `Stdio` says. The
+/// service gave this process pipes for stdout and stderr, which it reads until
+/// they close: a child that kept them would hold the service's read open until
+/// the child ended, and the service would learn that an installation had
+/// started only when it finished. The three standard handles are therefore
+/// made uninheritable first. This process still writes through them: the flag
+/// only decides what a child receives.
+fn start_detached(program: &Path, arguments: &[&OsStr]) -> io::Result<Child> {
+    // Best effort: when a handle cannot be changed the child still starts, as
+    // it did before this was done.
+    let _ = make_uninheritable(io::stdin().as_raw_handle());
+    let _ = make_uninheritable(io::stdout().as_raw_handle());
+    let _ = make_uninheritable(io::stderr().as_raw_handle());
+    Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, Read};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetHandleInformation, HANDLE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    };
+
+    /// Set in the process that plays the updater in
+    /// `a_child_does_not_hold_the_streams_of_the_process_that_started_it`.
+    const STARTER_VARIABLE: &str = "SYSPILOT_TEST_UPDATE_STARTER";
+    /// What the stand-in updater prints before the process id of its child.
+    const CHILD_MARK: &str = "stand-in installer process id: ";
+
+    /// Opens the process `id` with `access`, or `None` when there is none.
+    fn open_process(id: u32, access: u32) -> Option<HANDLE> {
+        // SAFETY: plain call; a null result is handled.
+        let handle = unsafe { OpenProcess(access, 0, id) };
+        (!handle.is_null()).then_some(handle)
+    }
+
+    /// Ends the process it names when dropped, so that a failed assertion
+    /// leaves no `ping` behind.
+    struct ProcessGuard(u32);
+
+    impl ProcessGuard {
+        fn is_running(&self) -> bool {
+            let Some(handle) = open_process(self.0, PROCESS_SYNCHRONIZE) else { return false };
+            // SAFETY: `handle` is open and closed right after.
+            let wait = unsafe { WaitForSingleObject(handle, 0) };
+            // SAFETY: `handle` came from `OpenProcess` and is closed once.
+            unsafe { CloseHandle(handle) };
+            wait == WAIT_TIMEOUT
+        }
+    }
+
+    impl Drop for ProcessGuard {
+        fn drop(&mut self) {
+            let Some(handle) = open_process(self.0, PROCESS_TERMINATE) else { return };
+            // SAFETY: `handle` is open and has the right to terminate.
+            unsafe { TerminateProcess(handle, 1) };
+            // SAFETY: `handle` came from `OpenProcess` and is closed once.
+            unsafe { CloseHandle(handle) };
+        }
+    }
+
+    /// The flags of `handle`.
+    fn flags_of(handle: RawHandle) -> u32 {
+        let mut flags = 0;
+        // SAFETY: `handle` is open; `flags` is a valid out-pointer.
+        let succeeded = unsafe { GetHandleInformation(handle, &mut flags) };
+        assert_ne!(
+            succeeded,
+            0,
+            "(handle flags): expected to read them | received: {}",
+            io::Error::last_os_error()
+        );
+        flags
+    }
+
+    /// Not a test of its own: it is what
+    /// `a_child_does_not_hold_the_streams_of_the_process_that_started_it`
+    /// runs as the updater. It starts a long-lived child the way `install`
+    /// starts Windows Installer, prints its process id and ends.
+    #[test]
+    fn stand_in_updater_that_starts_a_long_lived_child() {
+        if std::env::var_os(STARTER_VARIABLE).is_none() {
+            return;
+        }
+        let ping = system_directory().unwrap().join("ping.exe");
+        let arguments = [OsStr::new("-n"), OsStr::new("20"), OsStr::new("127.0.0.1")];
+        let child_id = start_detached(&ping, &arguments).unwrap().id();
+        println!("{CHILD_MARK}{child_id}");
+    }
+
+    #[test]
+    fn a_child_does_not_hold_the_streams_of_the_process_that_started_it() {
+        let mut starter = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "msi::tests::stand_in_updater_that_starts_a_long_lived_child",
+                "--nocapture",
+            ])
+            .env(STARTER_VARIABLE, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(starter.stdout.take().unwrap());
+        let mut stderr = starter.stderr.take().unwrap();
+
+        // Up to the line that names the child, then the guard that ends it.
+        let mut child = None;
+        let mut line = String::new();
+        while child.is_none() && stdout.read_line(&mut line).unwrap() > 0 {
+            child = line.trim().strip_prefix(CHILD_MARK).and_then(|id| id.parse().ok());
+            line.clear();
+        }
+        let child = ProcessGuard(
+            child.expect("(stand-in updater): expected the id of its child | received: none"),
+        );
+
+        // Reading to the end returns once every holder of the pipes has
+        // closed them. The child runs for about 20 s: if it held them, this
+        // would take that long.
+        let started = Instant::now();
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        let mut errors = String::new();
+        stderr.read_to_string(&mut errors).unwrap();
+        let waited = started.elapsed();
+        let status = starter.wait().unwrap();
+        assert!(
+            waited < Duration::from_secs(10),
+            "(streams of the stand-in updater): expected them closed once it ended | received: still open after {waited:?}, until its child ended"
+        );
+        assert!(
+            status.success(),
+            "(stand-in updater): expected success | received: {status}\n{errors}"
+        );
+        assert!(
+            child.is_running(),
+            "(streams of the stand-in updater): expected them closed while its child still runs | received: closed only when the child ended"
+        );
+    }
+
+    #[test]
+    fn a_handle_that_children_would_inherit_is_made_not_to_be() {
+        let file = File::open("NUL").unwrap();
+        let handle = file.as_raw_handle();
+        // SAFETY: `handle` is open; the flag is the one named.
+        let set = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+        assert_ne!(
+            set,
+            0,
+            "(test setup): expected to make the handle inheritable | received: {}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(flags_of(handle) & HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT, "(test setup)");
+
+        make_uninheritable(handle).unwrap();
+        assert_eq!(
+            flags_of(handle) & HANDLE_FLAG_INHERIT,
+            0,
+            "(inherit flag): expected it cleared | received: still set"
+        );
+    }
+
+    #[test]
+    fn no_handle_and_an_invalid_handle_are_left_alone() {
+        assert!(make_uninheritable(std::ptr::null_mut()).is_ok());
+        assert!(make_uninheritable(INVALID_HANDLE_VALUE).is_ok());
+    }
 
     #[test]
     fn the_system_directory_holds_windows_installer() {
