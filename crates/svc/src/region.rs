@@ -41,7 +41,8 @@ use syspilot_engine::os::{
 use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
 use syspilot_proto::region::{
     ClockStatus, HELD_BACK_TEXT, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange,
-    RegionConfig, RegionStatus, UserRegion, UserRegionStatus, same_language_tag,
+    RegionConfig, RegionStatus, UserRegion, UserRegionStatus, same_language_tag, validate_location,
+    validate_tag,
 };
 
 /// Why the languages can't be shown or changed for a client with no
@@ -295,15 +296,29 @@ fn merge(into: &mut UserRegion, newer: UserRegion) {
 
 /// The settings now in effect for a user, as the profile keeps them. What
 /// Windows holds needn't pass [`RegionConfig::validate`], so it is cut to
-/// what does: at most [`MAX_LANGUAGES`] languages of at most
-/// [`MAX_KEYBOARDS`] keyboards each, and a default keyboard only when it
-/// is one of them (an override left behind by a removed keyboard isn't).
+/// what does: each language and keyboard once, at most [`MAX_LANGUAGES`]
+/// languages of at most [`MAX_KEYBOARDS`] keyboards each, a default
+/// keyboard only when it is one of them (an override left behind by a
+/// removed keyboard isn't), and no format, display language or location
+/// the checks refuse (a format such as `es-ES_tradnl`).
 fn as_kept(sid: &str, now: UserLanguageSettings) -> UserRegion {
-    let mut languages = now.languages;
-    languages.truncate(MAX_LANGUAGES);
-    for language in &mut languages {
-        language.keyboards.truncate(MAX_KEYBOARDS);
+    let mut languages: Vec<Language> = Vec::new();
+    for mut language in now.languages {
+        if languages.iter().any(|kept| kept.tag.eq_ignore_ascii_case(&language.tag)) {
+            continue;
+        }
+        let mut keyboards: Vec<String> = Vec::new();
+        for tip in language.keyboards {
+            if !keyboards.iter().any(|kept| kept.eq_ignore_ascii_case(&tip)) {
+                keyboards.push(tip);
+            }
+        }
+        keyboards.truncate(MAX_KEYBOARDS);
+        language.keyboards = keyboards;
+        languages.push(language);
     }
+    languages.truncate(MAX_LANGUAGES);
+    let tag = |field: &str, tag: Option<String>| tag.filter(|tag| validate_tag(field, tag).is_ok());
     let listed = |tip: &String| {
         languages
             .iter()
@@ -314,9 +329,9 @@ fn as_kept(sid: &str, now: UserLanguageSettings) -> UserRegion {
         sid: sid.to_owned(),
         default_keyboard: now.default_keyboard.filter(listed),
         languages,
-        display_language: now.display_language,
-        format: now.format,
-        location: now.location,
+        display_language: tag("display-language", now.display_language),
+        format: tag("format", now.format),
+        location: now.location.filter(|location| validate_location(*location).is_ok()),
     }
 }
 
@@ -1821,6 +1836,36 @@ mod tests {
             "(keyboards): expected the first 16"
         );
         assert_eq!(user.default_keyboard, None, "(default keyboard not listed): expected none");
+    }
+
+    #[test]
+    fn keeping_leaves_out_a_format_and_repeats_the_checks_refuse() {
+        let (system, _, mut keeper) = keeper();
+        let tips = [US_INTERNATIONAL, &US_INTERNATIONAL.to_lowercase()];
+        system.set_user_externally(
+            SID,
+            UserLanguageSettings {
+                languages: vec![portuguese(&tips), portuguese(&[ABNT])],
+                default_keyboard: None,
+                // Spanish with the traditional sort, as Windows names it.
+                display_language: Some("es-ES_tradnl".into()),
+                format: Some("es-ES_tradnl".into()),
+                location: Some(0),
+            },
+        );
+        let config = kept(&mut keeper);
+        assert_eq!(config.validate(), Ok(()), "(kept settings): expected them to pass the checks");
+        let user = config.user(SID).cloned().unwrap_or_default();
+        assert_eq!(
+            user.languages,
+            [portuguese(&[US_INTERNATIONAL])],
+            "(languages): expected each language and keyboard once"
+        );
+        assert_eq!(
+            (user.display_language, user.format, user.location),
+            (None, None, None),
+            "(values the checks refuse): expected them left out"
+        );
     }
 
     #[test]
