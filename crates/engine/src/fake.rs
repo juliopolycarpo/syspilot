@@ -187,19 +187,20 @@ impl Registry for FakeRegistry {
 
     fn delete_key_if_empty(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
         let mut state = lock(&self.0);
-        state.check_writable(hive, key, || format!(r"delete key {hive}\{key}"))?;
         let id = key_id(hive, key);
         let prefix = format!("{}\\", id.1);
         let has_subkeys =
             state.keys.keys().any(|(other, path)| *other == id.0 && path.starts_with(&prefix));
         let is_empty = state.keys.get(&id).is_some_and(BTreeMap::is_empty);
-        if is_empty && !has_subkeys {
-            state.keys.remove(&id);
-            state.writes += 1;
-            Ok(true)
-        } else {
-            Ok(false)
+        if !is_empty || has_subkeys {
+            // Windows reports a missing or non-empty key as kept before it
+            // tries a delete, so a protected one is not refused here.
+            return Ok(false);
         }
+        state.check_writable(hive, key, || format!(r"delete key {hive}\{key}"))?;
+        state.keys.remove(&id);
+        state.writes += 1;
+        Ok(true)
     }
 }
 
@@ -1019,6 +1020,44 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_protected_key_is_refused_only_when_it_is_empty() {
+        let registry = FakeRegistry::default();
+        let hive = Hive::Machine;
+        let protected = r"SOFTWARE\Protected";
+        registry.write(&hive, r"SOFTWARE\Protected\Child", "v", &RegValue::from_dword(1)).unwrap();
+        registry.write(&hive, r"SOFTWARE\Protected\Holder", "v", &RegValue::from_dword(1)).unwrap();
+        registry.create_key(&hive, r"SOFTWARE\Protected\Empty");
+        registry.protect(&hive, protected);
+        let outcome =
+            |key: &str| registry.delete_key_if_empty(&hive, key).map_err(|error| error.kind);
+
+        assert_eq!(
+            outcome(r"SOFTWARE\Protected\Missing"),
+            Ok(false),
+            "(missing key below a protected key): expected Ok(false), as Windows reports it"
+        );
+        assert_eq!(
+            outcome(protected),
+            Ok(false),
+            "(protected key with subkeys): expected Ok(false), as Windows reports it"
+        );
+        assert_eq!(
+            outcome(r"SOFTWARE\Protected\Holder"),
+            Ok(false),
+            "(protected key with a value): expected Ok(false), as Windows reports it"
+        );
+        assert_eq!(
+            outcome(r"SOFTWARE\Protected\Empty"),
+            Err(OsErrorKind::AccessDenied),
+            "(protected empty key): expected access denied"
+        );
+        assert!(
+            registry.has_key(&hive, r"SOFTWARE\Protected\Empty"),
+            "(refused delete): expected the key kept"
+        );
+    }
+
+    #[test]
     fn protected_key_refuses_writes() {
         let registry = FakeRegistry::default();
         registry.protect(&Hive::Machine, r"SOFTWARE\Protected");
@@ -1061,11 +1100,6 @@ mod tests {
             failure_of_bool(registry.delete_key_if_empty(&hive, r"SOFTWARE\Protected\Empty")),
             Err(OsErrorKind::AccessDenied),
             "(delete empty key below a protected key): expected access denied"
-        );
-        assert_eq!(
-            failure_of_bool(registry.delete_key_if_empty(&hive, r"SOFTWARE\Protected")),
-            Err(OsErrorKind::AccessDenied),
-            "(delete the protected key itself): expected access denied"
         );
         assert!(
             registry.has_key(&hive, r"SOFTWARE\Protected\Empty"),
