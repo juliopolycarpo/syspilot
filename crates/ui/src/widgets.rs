@@ -87,6 +87,23 @@ pub struct Palette {
     high_contrast: bool,
 }
 
+/// The colour of `tone` as `(red, green, blue)`: Windows' system state
+/// colours for text and icons, which are also what a wash is made of. Neutral
+/// has no state colour; it is the text colour of the scheme, white on dark and
+/// black on light.
+fn tone_rgb(tone: Tone, dark: bool) -> (u8, u8, u8) {
+    match (tone, dark) {
+        (Tone::Neutral, true) => (0xFF, 0xFF, 0xFF),
+        (Tone::Neutral, false) => (0x00, 0x00, 0x00),
+        (Tone::Good, true) => (0x6C, 0xCB, 0x5F),
+        (Tone::Good, false) => (0x0F, 0x7B, 0x0F),
+        (Tone::Caution, true) => (0xFC, 0xE1, 0x00),
+        (Tone::Caution, false) => (0x9D, 0x5D, 0x00),
+        (Tone::Bad, true) => (0xFF, 0x99, 0xA4),
+        (Tone::Bad, false) => (0xC4, 0x2B, 0x1C),
+    }
+}
+
 impl Palette {
     /// The palette for `scheme`, or the system's colours when a contrast
     /// theme is on.
@@ -101,13 +118,10 @@ impl Palette {
         if self.high_contrast {
             return None;
         }
-        let (dark, light) = match tone {
-            Tone::Neutral => return None,
-            Tone::Good => ((0x6C, 0xCB, 0x5F), (0x0F, 0x7B, 0x0F)),
-            Tone::Caution => ((0xFC, 0xE1, 0x00), (0x9D, 0x5D, 0x00)),
-            Tone::Bad => ((0xFF, 0x99, 0xA4), (0xC4, 0x2B, 0x1C)),
-        };
-        let (red, green, blue) = if self.dark { dark } else { light };
+        if tone == Tone::Neutral {
+            return None;
+        }
+        let (red, green, blue) = tone_rgb(tone, self.dark);
         Some(Color::rgb(red, green, blue).into())
     }
 
@@ -134,16 +148,7 @@ impl Palette {
         if self.high_contrast {
             return Color::transparent().into();
         }
-        let (red, green, blue) = match (tone, self.dark) {
-            (Tone::Neutral, true) => (0xFF, 0xFF, 0xFF),
-            (Tone::Neutral, false) => (0x00, 0x00, 0x00),
-            (Tone::Good, true) => (0x6C, 0xCB, 0x5F),
-            (Tone::Good, false) => (0x0F, 0x7B, 0x0F),
-            (Tone::Caution, true) => (0xFC, 0xE1, 0x00),
-            (Tone::Caution, false) => (0x9D, 0x5D, 0x00),
-            (Tone::Bad, true) => (0xFF, 0x99, 0xA4),
-            (Tone::Bad, false) => (0xC4, 0x2B, 0x1C),
-        };
+        let (red, green, blue) = tone_rgb(tone, self.dark);
         Color::argb(if tone == Tone::Neutral { 0x14 } else { 0x26 }, red, green, blue).into()
     }
 
@@ -655,6 +660,38 @@ mod tests {
             Palette::new(ColorScheme::Light, false).chart(),
             Palette::new(ColorScheme::Dark, false).chart()
         );
+    }
+
+    #[test]
+    fn text_and_wash_of_a_tone_are_made_of_the_same_colour() {
+        // (tone, dark, red, green, blue): Windows' system state colours.
+        let colours = [
+            (Tone::Neutral, true, 0xFF, 0xFF, 0xFF),
+            (Tone::Neutral, false, 0x00, 0x00, 0x00),
+            (Tone::Good, true, 0x6C, 0xCB, 0x5F),
+            (Tone::Good, false, 0x0F, 0x7B, 0x0F),
+            (Tone::Caution, true, 0xFC, 0xE1, 0x00),
+            (Tone::Caution, false, 0x9D, 0x5D, 0x00),
+            (Tone::Bad, true, 0xFF, 0x99, 0xA4),
+            (Tone::Bad, false, 0xC4, 0x2B, 0x1C),
+        ];
+        for (tone, dark, red, green, blue) in colours {
+            assert_eq!(
+                tone_rgb(tone, dark),
+                (red, green, blue),
+                "(colour of {tone:?}, dark: {dark})"
+            );
+            let scheme = if dark { ColorScheme::Dark } else { ColorScheme::Light };
+            let palette = Palette::new(scheme, false);
+            let alpha = if tone == Tone::Neutral { 0x14 } else { 0x26 };
+            assert_eq!(
+                palette.wash(tone),
+                Color::argb(alpha, red, green, blue).into(),
+                "(wash of {tone:?}, dark: {dark})"
+            );
+            let ink = (tone != Tone::Neutral).then(|| Color::rgb(red, green, blue).into());
+            assert_eq!(palette.ink(tone), ink, "(ink of {tone:?}, dark: {dark})");
+        }
     }
 
     /// How many times `part` is the start of a key in the drawn `view`.
