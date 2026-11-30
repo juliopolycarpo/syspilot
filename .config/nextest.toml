@@ -31,5 +31,11 @@ final-status-level = "slow"
 power-plans = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary_id(syspilot-engine::os) & test(/plan|power/)'
+# Exactly the tests that take one_plan_test_at_a_time() there: keep the two
+# lists the same.
+filter = '''binary_id(syspilot-engine::os) & (
+    test(=power_setting_is_read_and_rewritten_with_its_own_value)
+    | test(=a_scratch_plan_is_created_renamed_written_and_deleted)
+    | test(=a_power_action_on_a_plan_target_changes_that_plan_and_not_the_active_one)
+)'''
 test-group = "power-plans"
