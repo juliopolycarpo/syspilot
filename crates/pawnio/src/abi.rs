@@ -79,8 +79,9 @@ enum Storage {
 
 impl ExecuteInput {
     /// Whether the bytes sit in the stack buffer rather than on the heap.
+    #[cfg(test)]
     #[must_use]
-    pub const fn is_inline(&self) -> bool {
+    const fn is_inline(&self) -> bool {
         matches!(self.0, Storage::Inline { .. })
     }
 }
