@@ -358,6 +358,9 @@ pub fn validate_plan_guid(field: &str, text: &str) -> Result<(), InvalidField> {
 /// Checks a plan name: not blank, at most [`PLAN_NAME_MAX`] characters, no
 /// control characters.
 pub fn validate_plan_name(name: &str) -> Result<(), InvalidField> {
+    // The message spells the limit out; changing it breaks the build here
+    // instead of leaving the message wrong.
+    const _: () = assert!(PLAN_NAME_MAX == 64);
     let expected = "a name of 1 to 64 characters without control characters";
     if is_plain_name(name, PLAN_NAME_MAX) { Ok(()) } else { Err(invalid("name", expected, name)) }
 }
@@ -398,6 +401,8 @@ impl PowerConfig {
                 return Err(invalid("battery-plan", "a plugged-in plan as well", plan));
             }
         }
+        // The message below spells the limit out, as in `validate_tuning`.
+        const _: () = assert!(MAX_PLAN_VALUES == 256);
         if self.values.len() > MAX_PLAN_VALUES {
             return Err(invalid("value", "at most 256 values", self.values.len()));
         }

@@ -156,6 +156,8 @@ impl RegionConfig {
             let expected = "no time zone while Windows sets it automatically";
             return Err(invalid("time-zone", expected, self.time_zone.as_deref().unwrap_or("")));
         }
+        // The message below spells the limit out, as in `validate_tuning`.
+        const _: () = assert!(MAX_USERS == 64);
         if self.users.len() > MAX_USERS {
             return Err(invalid("user", "at most 64 users", self.users.len()));
         }
@@ -367,6 +369,9 @@ pub fn input_tip(language_id: u16, layout: &str) -> String {
 /// character.
 pub fn validate_time_zone(id: &str) -> Result<(), InvalidField> {
     let expected = "a time zone ID of 1 to 128 characters without backslashes";
+    // The message spells the limit out; changing it breaks the build here
+    // instead of leaving the message wrong.
+    const _: () = assert!(TIME_ZONE_ID_MAX == 128);
     if is_plain_name(id, TIME_ZONE_ID_MAX) && !id.contains('\\') {
         Ok(())
     } else {
@@ -468,6 +473,8 @@ fn validate_languages(
     languages: &[Language],
     default_keyboard: Option<&str>,
 ) -> Result<(), InvalidField> {
+    // The messages below spell the limits out, as in `validate_tuning`.
+    const _: () = assert!(MAX_LANGUAGES == 32 && MAX_KEYBOARDS == 16);
     if languages.len() > MAX_LANGUAGES {
         return Err(invalid("language", "at most 32 languages", languages.len()));
     }
