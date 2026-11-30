@@ -161,7 +161,9 @@ neither.
 - **The session** (`fan/session.rs`) opens the fan bus, puts each curve on its
   channel, runs crash recovery for every channel of the store before the
   first step and then steps from the sensor samples: once per request, and by
-  itself every two seconds if the service stops asking. With no curve to run
+  itself every two seconds if the service stops asking (the hub counts a
+  self-step as two ticks, so the 2 s and 5 s providers keep their periods).
+  With no curve to run
   and nothing in the store it opens nothing; with records and no curve it
   recovers and is dropped, unless a restore failed and has to be retried. A curve for a channel the entry does not list is that
   channel's problem and the BIOS keeps it; the others run. The entry's
