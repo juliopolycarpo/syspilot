@@ -1602,6 +1602,31 @@ mod tests {
             Ok(())
         }
 
+        /// Writes the registers of `original` in the order it lists them, as a
+        /// restore does. A record that does not end with the mode register is
+        /// refused before any write: the mode is what hands the output back, so
+        /// it must come last (the duty goes while the channel is still manual).
+        fn write_record(&self, original: &ControlSnapshot) -> Result<(), BusError> {
+            if original.registers.last().map(|&(address, _)| address) != Some(MODE_REGISTER) {
+                return Err(BusError::rejected(
+                    format!("fake channel {}", self.id),
+                    format!("a record that ends with the mode register {MODE_REGISTER:#06x}"),
+                    format!("{:?}", original.registers),
+                ));
+            }
+            let mut registers = locked(&self.registers);
+            for &(address, value) in &original.registers {
+                match address {
+                    MODE_REGISTER => registers.mode = value,
+                    DUTY_REGISTER => registers.duty = value,
+                    other => {
+                        panic!("(fake channel): expected a known register | received: {other:#x}")
+                    }
+                }
+            }
+            Ok(())
+        }
+
         fn write_duty(&self, percent: f64) {
             let mut registers = self.registers.lock().unwrap();
             registers.duty = (percent * 2.55).round() as u8;
@@ -1618,7 +1643,9 @@ mod tests {
             self.log.push(format!("{}: read_original", self.id));
             self.check(FanOperation::ReadOriginal)?;
             let (mode, duty) = self.registers();
-            Ok(ControlSnapshot { registers: vec![(MODE_REGISTER, mode), (DUTY_REGISTER, duty)] })
+            // In restore order, as the real chip reads it: the duty, then the
+            // mode that hands the output back.
+            Ok(ControlSnapshot { registers: vec![(DUTY_REGISTER, duty), (MODE_REGISTER, mode)] })
         }
 
         fn read_state(&mut self) -> Result<ChannelState, BusError> {
@@ -1655,17 +1682,7 @@ mod tests {
         fn restore(&mut self, original: &ControlSnapshot) -> Result<(), BusError> {
             self.log.push(format!("{}: restore", self.id));
             self.check(FanOperation::Restore)?;
-            let mut registers = locked(&self.registers);
-            for &(address, value) in &original.registers {
-                match address {
-                    MODE_REGISTER => registers.mode = value,
-                    DUTY_REGISTER => registers.duty = value,
-                    other => {
-                        panic!("(fake channel): expected a known register | received: {other:#x}")
-                    }
-                }
-            }
-            Ok(())
+            self.write_record(original)
         }
 
         fn restore_without_bus_mutex(
@@ -1674,17 +1691,7 @@ mod tests {
         ) -> Result<(), BusError> {
             self.log.push(format!("{}: restore_without_bus_mutex", self.id));
             self.check(FanOperation::RestoreWithoutBusMutex)?;
-            let mut registers = locked(&self.registers);
-            for &(address, value) in &original.registers {
-                match address {
-                    MODE_REGISTER => registers.mode = value,
-                    DUTY_REGISTER => registers.duty = value,
-                    other => {
-                        panic!("(fake channel): expected a known register | received: {other:#x}")
-                    }
-                }
-            }
-            Ok(())
+            self.write_record(original)
         }
 
         fn full_duty_without_bus_mutex(&mut self) -> Result<(), BusError> {
@@ -1982,7 +1989,7 @@ may-stop = true
         assert_eq!(
             rig.store.record("pwm1"),
             Some(ControlSnapshot {
-                registers: vec![(MODE_REGISTER, BIOS_MODE), (DUTY_REGISTER, BIOS_DUTY)]
+                registers: vec![(DUTY_REGISTER, BIOS_DUTY), (MODE_REGISTER, BIOS_MODE)]
             })
         );
         assert_eq!(events[0], event("pwm1", ChannelEvent::TookControl { duty: 40.0 }));
@@ -1990,6 +1997,42 @@ may-stop = true
         // The mode register is manual now and the duty is 40 %.
         assert!(rig.channels[0].is_manual());
         assert!((rig.channels[0].duty_percent() - 40.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn the_fake_reads_the_original_in_restore_order_and_refuses_a_record_that_is_not() {
+        // The real chip restores the duty, then the mode, and reads its
+        // original in that order: a fake that took either order would let a
+        // controller that breaks it pass every other test.
+        let mut channel = FakeFanChannel::new("pwm1", &EventLog::default());
+        let original = channel.read_original().unwrap();
+        assert_eq!(
+            original.registers,
+            [(DUTY_REGISTER, BIOS_DUTY), (MODE_REGISTER, BIOS_MODE)],
+            "(fake read_original): expected the duty, then the mode"
+        );
+        channel.take_manual(50.0).unwrap();
+        let manual = channel.registers();
+        let mode_first =
+            ControlSnapshot { registers: original.registers.iter().rev().copied().collect() };
+
+        let refused = [
+            ("restore", channel.restore(&mode_first)),
+            ("restore_without_bus_mutex", channel.restore_without_bus_mutex(&mode_first)),
+        ];
+        for (operation, result) in refused {
+            let error = result.expect_err("a record that ends with the duty is refused");
+            let message = error.to_string();
+            assert!(
+                message.contains("a record that ends with the mode register 0x0102")
+                    && message.contains("received: [(258, 69), (265, 102)]"),
+                "({operation} of a mode-first record): expected the record named in the refusal | \
+                 received: {message}"
+            );
+        }
+        assert_eq!(channel.registers(), manual, "a refused record writes nothing");
+        channel.restore(&original).unwrap();
+        assert_eq!(channel.registers(), (BIOS_MODE, BIOS_DUTY));
     }
 
     #[test]
