@@ -138,7 +138,8 @@ jobs:
 
       # Windows Installer's verbose logs of each step, the only record of
       # why a removal left something behind (#61) or where one hung (#136).
-      # A step past its timeout ends as cancelled, so that counts too.
+      # Kept when the step fails or times out, and when the job is
+      # cancelled while the step runs, by its own timeout or by hand.
       - name: Keep the package test's logs
         if: always() && (steps.package.outcome == 'failure' || steps.package.outcome == 'cancelled')
         uses: actions/upload-artifact@v7
