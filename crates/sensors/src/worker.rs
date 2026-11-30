@@ -6,7 +6,9 @@
 //! notice the end of its input (the service stopped or crashed) at once, so
 //! the fans go back to the BIOS in both cases.
 
+use std::fs::File;
 use std::io::{Read, Write};
+use std::os::windows::io::AsHandle;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -39,6 +41,21 @@ pub struct Machine {
     /// What opens a fan session. `None` unless the build has fan control and
     /// the board is validated; a plan then opens nothing.
     pub fan_access: Option<Access>,
+}
+
+/// An unbuffered writer onto the same pipe as `output`, for the frames.
+///
+/// `std::io::Stdout` is line buffered: a frame holding a 0x0A byte (any
+/// float or length can) would reach the pipe as two writes, which
+/// [`write_frame`] promises not to do. A [`File`] over a duplicate of the
+/// handle writes each frame with one `WriteFile`.
+///
+/// # Errors
+///
+/// The duplicate fails when `output` is not a valid handle, for example a
+/// process started without standard output.
+pub fn frame_writer(output: &impl AsHandle) -> std::io::Result<File> {
+    output.as_handle().try_clone_to_owned().map(File::from)
 }
 
 /// What the reading thread passes on.
@@ -221,6 +238,81 @@ mod tests {
         }
         let end = read_frame::<_, WorkerFrame>(&mut frames).unwrap_err();
         assert!(matches!(end, FrameError::Closed), "an unknown request gets no answer: {end:?}");
+    }
+
+    /// Counts the `write` calls that reach it and keeps their bytes.
+    #[derive(Default)]
+    struct CountingWriter {
+        writes: usize,
+        bytes: Vec<u8>,
+    }
+
+    impl Write for CountingWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A sample whose frame holds 0x0A bytes: the value is eight of them.
+    fn sample_with_newline_bytes() -> WorkerFrame {
+        WorkerFrame::Sample(vec![Some(f64::from_le_bytes([0x0A; 8])), None])
+    }
+
+    #[test]
+    fn a_frame_with_newline_bytes_is_one_write_on_an_unbuffered_writer() {
+        let mut writer = CountingWriter::default();
+        write_frame(&mut writer, &sample_with_newline_bytes()).unwrap();
+        assert!(writer.bytes.contains(&0x0A), "setup: the frame must hold a 0x0A byte");
+        assert_eq!(
+            writer.writes, 1,
+            "(frame with 0x0A bytes): expected 1 write | received: {} writes",
+            writer.writes
+        );
+    }
+
+    #[test]
+    fn a_line_buffered_writer_splits_that_frame_which_is_why_stdout_is_not_used() {
+        let mut writer = std::io::LineWriter::new(CountingWriter::default());
+        write_frame(&mut writer, &sample_with_newline_bytes()).unwrap();
+        let Ok(counting) = writer.into_inner() else {
+            panic!("(line writer): expected the buffer to flush into the counting writer");
+        };
+        assert!(
+            counting.writes > 1,
+            "(line buffered frame with 0x0A bytes): expected more than 1 write | received: {}",
+            counting.writes
+        );
+    }
+
+    /// A file in the temp directory, removed on drop.
+    struct ScratchFile(std::path::PathBuf);
+
+    impl Drop for ScratchFile {
+        fn drop(&mut self) {
+            // Best effort: a leftover file in the temp directory is harmless.
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_frame_writer_writes_through_a_duplicate_of_the_handle() {
+        let path = std::env::temp_dir()
+            .join(format!("syspilot-sensors-frame-writer-{}.bin", std::process::id()));
+        let scratch = ScratchFile(path);
+        let output = File::create(&scratch.0).unwrap();
+        let mut writer = frame_writer(&output).unwrap();
+        let frame = sample_with_newline_bytes();
+        write_frame(&mut writer, &frame).unwrap();
+        drop(writer);
+        drop(output);
+
+        let written: WorkerFrame = read_frame(&mut File::open(&scratch.0).unwrap()).unwrap();
+        assert_eq!(written, frame);
     }
 
     #[test]

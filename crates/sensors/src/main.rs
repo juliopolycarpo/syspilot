@@ -24,7 +24,18 @@ fn main() -> ExitCode {
     // Standard output carries frames, so nothing else may print there.
     // The reading thread owns standard input, which is why this is `Stdin`
     // and not its lock: a lock cannot move to another thread.
-    let (requests, frames) = (std::io::stdin(), std::io::stdout().lock());
+    let requests = std::io::stdin();
+    // Not `stdout().lock()`: that is line buffered and splits a frame at
+    // any 0x0A byte into two writes.
+    let frames = match worker::frame_writer(&std::io::stdout()) {
+        Ok(frames) => frames,
+        Err(error) => {
+            eprintln!(
+                "(worker output): expected a duplicate of the standard output handle | received: {error}"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     match worker::run(machine::probe, requests, frames) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
