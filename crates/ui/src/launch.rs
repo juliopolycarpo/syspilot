@@ -322,6 +322,7 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDirectory;
     use syspilot_proto::win::SecurityDescriptor;
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
@@ -447,28 +448,23 @@ mod tests {
         assert_eq!(directory, Path::new(&program_data).join("SysPilot-Test.ui"));
     }
 
-    /// A scratch directory with a stand-in companion, removed on drop.
+    /// A scratch directory with a stand-in companion in it.
     struct CompanionScratch {
         root: PathBuf,
         source: PathBuf,
+        /// Removes `root` when the test is done.
+        _directory: ScratchDirectory,
     }
 
     impl CompanionScratch {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("SysPilot-Test.ui-companion-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+            let directory = ScratchDirectory::new(&format!("companion-{name}"));
+            let root = directory.path().to_path_buf();
             let installed = root.join("installed");
             std::fs::create_dir_all(&installed).unwrap();
             let source = installed.join(COMPANION_EXECUTABLE);
             std::fs::write(&source, b"first build").unwrap();
-            Self { root, source }
-        }
-    }
-
-    impl Drop for CompanionScratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
+            Self { root, source, _directory: directory }
         }
     }
 

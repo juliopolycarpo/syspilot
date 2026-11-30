@@ -114,24 +114,7 @@ pub fn save(file: &Path, preferences: &Preferences) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A directory under the system temp directory, removed on drop.
-    struct ScratchDirectory(PathBuf);
-
-    impl ScratchDirectory {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("SysPilot-Test.preferences-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            Self(path)
-        }
-    }
-
-    impl Drop for ScratchDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::scratch::ScratchDirectory;
 
     #[test]
     fn the_companion_is_told_the_theme_the_app_uses() {
@@ -143,7 +126,7 @@ mod tests {
     #[test]
     fn preferences_survive_a_save_and_load() {
         let scratch = ScratchDirectory::new("round-trip");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         assert!(file.ends_with(r"SysPilot-Test.ui\app.toml"), "{file:?}");
 
         let chosen = Preferences {
@@ -161,7 +144,7 @@ mod tests {
     #[test]
     fn a_save_that_fails_leaves_the_old_preferences_in_place() {
         let scratch = ScratchDirectory::new("failed-save");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         let before = Preferences { theme: Theme::Light, ..Preferences::default() };
         save(&file, &before).unwrap();
         // A folder where the sibling file would go makes the write fail
@@ -185,7 +168,7 @@ mod tests {
     #[test]
     fn a_save_leaves_no_sibling_file_behind() {
         let scratch = ScratchDirectory::new("no-sibling");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         save(&file, &Preferences::default()).unwrap();
         save(&file, &Preferences { theme: Theme::Dark, ..Preferences::default() }).unwrap();
         let names: Vec<_> = fs::read_dir(file.parent().unwrap())
@@ -202,7 +185,7 @@ mod tests {
     #[test]
     fn a_file_from_before_hidden_sensors_hides_nothing() {
         let scratch = ScratchDirectory::new("older");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "level = \"advanced\"\ntheme = \"dark\"\n").unwrap();
         let loaded = load(&file);
@@ -213,7 +196,7 @@ mod tests {
     #[test]
     fn missing_or_damaged_file_gives_the_defaults() {
         let scratch = ScratchDirectory::new("damaged");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         assert_eq!(load(&file), Preferences::default());
 
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -225,7 +208,7 @@ mod tests {
     #[test]
     fn unknown_keys_from_a_newer_version_are_ignored() {
         let scratch = ScratchDirectory::new("newer");
-        let file = file_in(&scratch.0, "SysPilot-Test.ui");
+        let file = file_in(scratch.path(), "SysPilot-Test.ui");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "theme = \"light\"\nsomething-new = true\n").unwrap();
         assert_eq!(load(&file).theme, Theme::Light);
