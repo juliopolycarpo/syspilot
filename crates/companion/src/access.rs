@@ -624,18 +624,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::layout::{Measure, Style, lay_out};
+    use crate::layout::{GRID, lay_out};
     use crate::watch::Step;
-
-    /// Every character 7 wide, every line 20 tall, as in the layout tests.
-    struct GridMeasure;
-
-    impl Measure for GridMeasure {
-        fn measure(&self, text: &str, _style: Style, width: f32) -> (f32, f32) {
-            let full = text.chars().count() as f32 * 7.0;
-            (full.min(width), (full / width).ceil().max(1.0) * 20.0)
-        }
-    }
 
     #[test]
     fn parts_are_read_in_the_order_they_are_drawn() {
@@ -756,7 +746,7 @@ mod tests {
     #[test]
     fn a_point_finds_the_part_drawn_there() {
         let screen = Screen::failed("h", "r", true, None);
-        let layout = lay_out(&screen, &GridMeasure);
+        let layout = lay_out(&screen, &GRID);
         let close = layout.buttons[1];
         assert_eq!(part_at(&screen, &layout, close.x + 2.0, close.y + 2.0), Some(Part::Button(1)));
         let headline = layout.headline;

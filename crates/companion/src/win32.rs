@@ -40,11 +40,67 @@ pub fn dpi_of(window: HWND) -> u32 {
     }
 }
 
+/// A plain system window for tests that need a real `HWND`: the system's
+/// `STATIC` class, never shown, and one that handles none of the task dialog
+/// messages. Destroyed on drop, also when the test fails.
+#[cfg(test)]
+pub struct ScratchWindow(pub HWND);
+
+#[cfg(test)]
+impl ScratchWindow {
+    pub fn new() -> Self {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, WINDOW_EX_STYLE, WS_OVERLAPPED,
+        };
+        use windows::core::w;
+        // SAFETY: the system's own STATIC class, which needs no module;
+        // a window this thread owns and destroys.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("SysPilot-Test scratch"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                300,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        Self(window.expect("a hidden STATIC window"))
+    }
+}
+
+#[cfg(test)]
+impl Drop for ScratchWindow {
+    fn drop(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        // SAFETY: the window made in `new`.
+        _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 
     use super::*;
+
+    #[test]
+    fn a_scratch_window_is_a_live_window_until_it_is_dropped() {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+        let window = ScratchWindow::new();
+        let handle = window.0;
+        // SAFETY: plain query; a stale handle only makes it answer false.
+        assert!(unsafe { IsWindow(Some(handle)) }.as_bool(), "(live): expected a window");
+        drop(window);
+        // SAFETY: as above.
+        assert!(!unsafe { IsWindow(Some(handle)) }.as_bool(), "(dropped): expected it destroyed");
+    }
 
     #[test]
     fn a_window_that_does_not_exist_has_the_default_dpi() {

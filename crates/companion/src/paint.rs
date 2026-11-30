@@ -757,15 +757,11 @@ mod tests {
     use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING;
     use windows::core::Interface;
 
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPED,
-    };
-
     use super::*;
     use crate::layout::lay_out;
     use crate::theme::{Accent, Look, Scheme};
     use crate::watch::Step;
-    use crate::win32::initialise_com;
+    use crate::win32::{ScratchWindow, initialise_com};
 
     /// A painter on this test's thread, which gets the COM the WIC factory
     /// needs, as `Window::open` sets it up.
@@ -896,40 +892,6 @@ mod tests {
                 bounds.right,
                 bounds.bottom
             );
-        }
-    }
-
-    /// A plain system window to draw into, destroyed with the guard.
-    struct ScratchWindow(HWND);
-
-    impl ScratchWindow {
-        fn new() -> Self {
-            // SAFETY: the system's own STATIC class, which needs no module;
-            // a window this thread owns and destroys.
-            let window = unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("STATIC"),
-                    w!("SysPilot-Test scratch"),
-                    WS_OVERLAPPED,
-                    0,
-                    0,
-                    300,
-                    200,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            };
-            Self(window.expect("a hidden STATIC window"))
-        }
-    }
-
-    impl Drop for ScratchWindow {
-        fn drop(&mut self) {
-            // SAFETY: the window made in `new`.
-            _ = unsafe { DestroyWindow(self.0) };
         }
     }
 

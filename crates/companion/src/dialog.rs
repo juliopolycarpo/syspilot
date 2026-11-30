@@ -305,6 +305,7 @@ impl Surface for TaskDialogs {
 mod tests {
     use super::*;
     use crate::screen::rows;
+    use crate::win32::ScratchWindow;
 
     #[test]
     fn the_checklist_ticks_what_is_done_and_marks_what_runs() {
@@ -382,64 +383,23 @@ mod tests {
         assert_eq!(kept, wide("other"), "(other text): expected the new text kept");
     }
 
-    /// A hidden window that is not a task dialog: a message-only window of
-    /// the system's `STATIC` class, which handles none of the task dialog
-    /// messages. Destroyed on drop, also when the test fails.
-    struct NotADialog(HWND);
-
-    impl NotADialog {
-        fn new() -> Self {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE};
-            let class = wide("STATIC");
-            // SAFETY: the class name is NUL-terminated and outlives the call;
-            // the title, menu, instance and creation data are null, which
-            // the call accepts; `HWND_MESSAGE` makes a window that is never
-            // shown.
-            let window = unsafe {
-                CreateWindowExW(
-                    0,
-                    class.as_ptr(),
-                    std::ptr::null(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    HWND_MESSAGE,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                )
-            };
-            assert!(
-                !window.is_null(),
-                "(test window): expected a message-only window | received: null"
-            );
-            Self(window)
-        }
-    }
-
-    impl Drop for NotADialog {
-        fn drop(&mut self) {
-            use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
-            // SAFETY: the window was made by `new` on this thread and is
-            // destroyed only here.
-            unsafe { DestroyWindow(self.0) };
-        }
+    /// The raw handle of a window that is not a task dialog.
+    fn raw(window: &ScratchWindow) -> HWND {
+        window.0.0
     }
 
     #[test]
     fn element_text_must_end_in_a_nul_and_is_refused_before_it_is_sent() {
-        let window = NotADialog::new();
+        let window = ScratchWindow::new();
         let unterminated: Vec<u16> = "text".encode_utf16().collect();
-        let refused = set_element_text(window.0, TDE_CONTENT, &unterminated);
+        let refused = set_element_text(raw(&window), TDE_CONTENT, &unterminated);
         assert_eq!(
             refused,
             Err("(task dialog text): expected a NUL-terminated UTF-16 slice | received: 4 units ending in Some(116)"
                 .to_owned()),
             "(unterminated text): expected it refused, naming its length and last unit"
         );
-        let empty = set_element_text(window.0, TDE_CONTENT, &[]);
+        let empty = set_element_text(raw(&window), TDE_CONTENT, &[]);
         assert_eq!(
             empty,
             Err("(task dialog text): expected a NUL-terminated UTF-16 slice | received: 0 units ending in None"
@@ -447,7 +407,7 @@ mod tests {
             "(empty text): expected it refused"
         );
         assert_eq!(
-            set_element_text(window.0, TDE_CONTENT, &wide("text")),
+            set_element_text(raw(&window), TDE_CONTENT, &wide("text")),
             Ok(0),
             "(terminated text): expected it sent, and 0 from a window that ignores the message"
         );
@@ -455,14 +415,18 @@ mod tests {
 
     #[test]
     fn a_window_that_ignores_the_messages_answers_zero() {
-        let window = NotADialog::new();
-        assert_eq!(set_progress_range(window.0, 1000), 0, "(range): expected 0 from a non-dialog");
+        let window = ScratchWindow::new();
         assert_eq!(
-            set_progress_position(window.0, 500),
+            set_progress_range(raw(&window), 1000),
+            0,
+            "(range): expected 0 from a non-dialog"
+        );
+        assert_eq!(
+            set_progress_position(raw(&window), 500),
             0,
             "(position): expected 0 from a non-dialog"
         );
-        assert_eq!(click_button(window.0, IDCLOSE), 0, "(click): expected 0 from a non-dialog");
+        assert_eq!(click_button(raw(&window), IDCLOSE), 0, "(click): expected 0 from a non-dialog");
     }
 
     #[test]
