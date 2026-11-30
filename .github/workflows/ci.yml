@@ -55,6 +55,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "(test-checksum.ps1 in pwsh): expected exit code 0 | received: $LASTEXITCODE" }
           powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test-checksum.ps1
           if ($LASTEXITCODE -ne 0) { throw "(test-checksum.ps1 in powershell): expected exit code 0 | received: $LASTEXITCODE" }
+          ./scripts/test-bounded-process.ps1
+          if ($LASTEXITCODE -ne 0) { throw "(test-bounded-process.ps1 in pwsh): expected exit code 0 | received: $LASTEXITCODE" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test-bounded-process.ps1
+          if ($LASTEXITCODE -ne 0) { throw "(test-bounded-process.ps1 in powershell): expected exit code 0 | received: $LASTEXITCODE" }
 
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -123,15 +127,20 @@ jobs:
       # Builds the installer from the release build, as a test instance,
       # then installs, updates and removes it on the runner and fails on
       # anything left behind. Catches a broken package before a tag does.
+      # Each msiexec run has its own limit in the script; this one is a
+      # backstop that still ends the step, and not the job, so the logs
+      # below are kept (#136).
       - name: Install and remove the package
         id: package
         shell: pwsh
+        timeout-minutes: 15
         run: ./scripts/test-package.ps1
 
       # Windows Installer's verbose logs of each step, the only record of
-      # why a removal left something behind (#61).
+      # why a removal left something behind (#61) or where one hung (#136).
+      # A step past its timeout ends as cancelled, so that counts too.
       - name: Keep the package test's logs
-        if: failure() && steps.package.outcome == 'failure'
+        if: always() && (steps.package.outcome == 'failure' || steps.package.outcome == 'cancelled')
         uses: actions/upload-artifact@v7
         with:
           name: package-test-logs-${{ github.sha }}
