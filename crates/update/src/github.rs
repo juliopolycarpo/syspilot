@@ -287,7 +287,12 @@ mod tests {
             "https://github.com/a/b/",
         ] {
             let problem = repository_path(elsewhere).unwrap_err();
-            assert!(problem.ends_with(&format!("received: {elsewhere:?}")), "{problem}");
+            assert_eq!(
+                problem,
+                format!(
+                    "(repository): expected https://github.com/<owner>/<name> | received: {elsewhere:?}"
+                )
+            );
         }
     }
 
@@ -317,9 +322,11 @@ mod tests {
             "",
         ] {
             let problem = tag_from_location(location, REPOSITORY).unwrap_err();
-            assert!(
-                problem.starts_with("(latest release): expected a redirect to"),
-                "{location:?}: {problem}"
+            assert_eq!(
+                problem,
+                format!(
+                    "(latest release): expected a redirect to https://github.com/juliopolycarpo/syspilot/releases/tag/<tag> | received: {location:?}"
+                )
             );
         }
     }

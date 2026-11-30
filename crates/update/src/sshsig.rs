@@ -404,33 +404,39 @@ mod tests {
         let signer = TestSigner::new(1);
         let mut parsed = FileSignature::parse(&signer.sign(b"release")).unwrap();
         parsed.signature[10] ^= 0x40;
-        assert!(parsed.verify(&[signer.key()], &digest(b"release")).is_err());
+        assert_eq!(
+            parsed.verify(&[signer.key()], &digest(b"release")).unwrap_err(),
+            "(signature): expected a signature that matches the file | received: one that does not"
+        );
     }
 
     #[test]
     fn files_that_are_not_signatures_say_what_was_expected() {
         let cases = [
-            ("", "an SSH signature file"),
-            ("<html>Not Found</html>", "an SSH signature file"),
-            ("-----BEGIN SSH SIGNATURE-----\n!!!!\n-----END SSH SIGNATURE-----", "base64 text"),
+            ("", "expected an SSH signature file | received: something else"),
+            ("<html>Not Found</html>", "expected an SSH signature file | received: something else"),
+            (
+                "-----BEGIN SSH SIGNATURE-----\n!!!!\n-----END SSH SIGNATURE-----",
+                "expected base64 text | received: the byte 0x21",
+            ),
             (
                 "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----",
-                "6 bytes of magic",
+                "expected 6 bytes of magic | received: 3",
             ),
             (
                 "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAg==\n-----END SSH SIGNATURE-----",
-                "version 1",
+                "expected version 1 | received: 2",
             ),
             (
                 "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAf////8=\n-----END SSH SIGNATURE-----",
-                "4294967295 bytes of public key",
+                "expected 4294967295 bytes of public key | received: 0",
             ),
         ];
         for (text, expected) in cases {
-            let error = FileSignature::parse(text).unwrap_err();
-            assert!(
-                error.starts_with(&format!("(signature): expected {expected}")),
-                "{text:?}: {error}"
+            assert_eq!(
+                FileSignature::parse(text).unwrap_err(),
+                format!("(signature): {expected}"),
+                "{text:?}"
             );
         }
     }
@@ -440,8 +446,19 @@ mod tests {
         assert_eq!(decode_base64("TQ=="), Ok(b"M".to_vec()));
         assert_eq!(decode_base64("TWE="), Ok(b"Ma".to_vec()));
         assert_eq!(decode_base64("TW\r\nFu"), Ok(b"Man".to_vec()));
-        for bad in ["TQ", "TQ=", "T", "TQ==TQ==", "TW=u", "TWFu*"] {
-            assert!(decode_base64(bad).is_err(), "(base64): expected {bad:?} to be refused");
+        let truncated =
+            "(signature): expected base64 in groups of four | received: a truncated group";
+        let data_after_padding =
+            "(signature): expected base64 padding only at the end | received: data after it";
+        for (bad, expected) in [
+            ("TQ", truncated),
+            ("TQ=", truncated),
+            ("T", truncated),
+            ("TQ==TQ==", data_after_padding),
+            ("TW=u", data_after_padding),
+            ("TWFu*", "(signature): expected base64 text | received: the byte 0x2a"),
+        ] {
+            assert_eq!(decode_base64(bad), Err(expected.to_owned()), "(base64 {bad:?})");
         }
     }
 
@@ -452,7 +469,13 @@ mod tests {
         // Comments and lines without a key are skipped; a key that is cut
         // short is an error, not a missing key.
         assert_eq!(parse_signers("# nothing\n\nname only\n"), Ok(Vec::new()));
-        assert!(parse_signers("name ssh-ed25519 AAAA").is_err());
-        assert!(parse_signers("name ssh-ed25519").is_err());
+        assert_eq!(
+            parse_signers("name ssh-ed25519 AAAA"),
+            Err("(signature): expected 4 bytes of public key | received: 3".to_owned())
+        );
+        assert_eq!(
+            parse_signers("name ssh-ed25519"),
+            Err("(signature): expected a key after ssh-ed25519 | received: nothing".to_owned())
+        );
     }
 }

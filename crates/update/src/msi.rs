@@ -125,10 +125,12 @@ mod tests {
         std::fs::write(&file, b"not a package").unwrap();
         let problem = WindowsInstaller.product_version(&file).unwrap_err();
         std::fs::remove_file(&file).unwrap();
-        assert!(
-            problem.starts_with("(package): expected to open the database of")
-                && problem.contains("SysPilot-Test.update-not-a-package"),
-            "{problem}"
+        assert_eq!(
+            problem,
+            format!(
+                "(package): expected to open the database of {} | received: Windows Installer error 110",
+                file.display()
+            )
         );
     }
 }
