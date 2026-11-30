@@ -433,9 +433,30 @@ fn ioctl(handle: &OwnedHandle, code: u32, input: &[u8], output: &mut [u8]) -> Op
     (ok != 0).then_some(returned as usize)
 }
 
+/// The queries a health read sends. The input of an IOCTL is read only (the
+/// reply goes to a separate buffer, see [`ioctl`]), so a drive builds them
+/// once and every read sends the same bytes.
+#[derive(Debug, PartialEq, Eq)]
+struct HealthQueries {
+    nvme_health: Vec<u8>,
+    temperature_property: Vec<u8>,
+    ata_temperature: Vec<u8>,
+}
+
+impl HealthQueries {
+    fn new() -> Self {
+        Self {
+            nvme_health: nvme_health_query(),
+            temperature_property: property_query(StorageDeviceTemperatureProperty, &[]),
+            ata_temperature: ata_temperature_query(),
+        }
+    }
+}
+
 struct PhysicalDrive {
     handle: OwnedHandle,
     is_nvme: bool,
+    queries: HealthQueries,
     /// The source the last health read got a temperature from; `None` until
     /// one has, and again after a read where none did.
     answered: Option<TemperatureSource>,
@@ -454,16 +475,20 @@ impl PhysicalDrive {
 
 impl TemperatureSources for PhysicalDrive {
     fn nvme_health(&self) -> Option<NvmeHealth> {
-        let (output, valid) = self.read_log_page(&nvme_health_query())?;
+        let (output, valid) = self.read_log_page(&self.queries.nvme_health)?;
         parse_nvme_health(&output, valid)
     }
 
     /// Drivers that do not implement it (the SATA AHCI driver among them)
     /// fail with `ERROR_INVALID_FUNCTION`.
     fn property_temperature(&self) -> Option<f64> {
-        let query = property_query(StorageDeviceTemperatureProperty, &[]);
         let mut output = [0u8; 256];
-        let valid = ioctl(&self.handle, IOCTL_STORAGE_QUERY_PROPERTY, &query, &mut output)?;
+        let valid = ioctl(
+            &self.handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &self.queries.temperature_property,
+            &mut output,
+        )?;
         parse_temperature_descriptor(&output, valid)
     }
 
@@ -478,7 +503,7 @@ impl TemperatureSources for PhysicalDrive {
 
     /// Drives older than ACS-3 fail the read.
     fn statistics_temperature(&self) -> Option<f64> {
-        let (output, valid) = self.read_log_page(&ata_temperature_query())?;
+        let (output, valid) = self.read_log_page(&self.queries.ata_temperature)?;
         parse_ata_temperature(&output, valid)
     }
 }
@@ -624,7 +649,13 @@ impl DriveOpener for WindowsDrives {
         let is_nvme = identity.bus == "NVMe";
         Some((
             identity,
-            Box::new(PhysicalDrive { handle, is_nvme, answered: None, reads_since_walk: 0 }),
+            Box::new(PhysicalDrive {
+                handle,
+                is_nvme,
+                queries: HealthQueries::new(),
+                answered: None,
+                reads_since_walk: 0,
+            }),
         ))
     }
 }
@@ -1412,6 +1443,22 @@ mod tests {
         assert_eq!(word(16), 2, "health information log page");
         assert_eq!(word(24), 40, "ProtocolDataOffset");
         assert_eq!(word(28), 512, "ProtocolDataLength");
+    }
+
+    #[test]
+    fn the_health_queries_of_a_drive_are_the_ones_each_source_sends() {
+        let queries = HealthQueries::new();
+        assert_eq!(queries.nvme_health, nvme_health_query());
+        assert_eq!(queries.ata_temperature, ata_temperature_query());
+        assert_eq!(
+            queries.temperature_property,
+            [
+                StorageDeviceTemperatureProperty.to_le_bytes().as_slice(),
+                &[0; size_of::<STORAGE_PROPERTY_QUERY>() - 4],
+            ]
+            .concat(),
+            "(temperature property query): expected the property ID, the standard query type (0) and padding"
+        );
     }
 
     #[test]
