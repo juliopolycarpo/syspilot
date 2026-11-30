@@ -33,6 +33,11 @@ impl Settling {
         *self.in_flight.entry(key.to_owned()).or_default() += 1;
     }
 
+    /// Whether a request for `key` is out: sent and not answered yet.
+    pub(super) fn is_out(&self, key: &str) -> bool {
+        self.in_flight.contains_key(key)
+    }
+
     /// The request for `key` was answered, `accepted` or not. A refusal puts
     /// the switch back, unless another request for it is still out: that one
     /// decides where the switch ends up.
@@ -206,6 +211,32 @@ mod tests {
             HashMap::from([("a".to_owned(), true)]),
             "(flip made after a refusal, no request out): expected it to stand"
         );
+    }
+
+    #[test]
+    fn a_request_is_out_from_its_sending_until_its_answer() {
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        assert!(!settling.is_out("interval"), "(nothing sent): expected no request out");
+        settling.sent("interval");
+        assert!(settling.is_out("interval"), "(sent): expected a request out");
+        settling.answered("interval", true, &mut pending);
+        assert!(!settling.is_out("interval"), "(answered): expected no request out");
+    }
+
+    #[test]
+    fn a_refusal_under_a_key_no_switch_shows_changes_nothing_else() {
+        // The logging interval is counted under a key of its own: refused,
+        // it must not touch the logging switch's pending flip.
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        pending.insert("switch".to_owned(), true);
+        settling.sent("interval");
+        settling.answered("interval", false, &mut pending);
+        assert_eq!(
+            pending,
+            HashMap::from([("switch".to_owned(), true)]),
+            "(interval refused): expected the switch's flip to stand"
+        );
+        assert!(!settling.is_out("interval"), "(interval refused): expected no request out");
     }
 
     #[test]

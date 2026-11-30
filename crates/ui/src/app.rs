@@ -913,9 +913,15 @@ impl App {
     fn send_logging_interval(&mut self, context: &ComponentContext<Self>) {
         self.logging_interval_changed = None;
         let Some(seconds) = self.logging_interval_draft else { return };
-        match logging::interval_request(&self.logging(), &self.pending, seconds) {
+        // The switch's request carries an interval too.
+        let request_out = [pages::settings::LOGGING_INTERVAL, pages::settings::LOGGING_SWITCH]
+            .iter()
+            .any(|key| self.settling.is_out(key));
+        match logging::interval_request(&self.logging(), &self.pending, seconds, request_out) {
             Some(logging) if self.can_change() => {
-                self.send(None, Request::SetLogging(logging), context);
+                // Under its own key, so that it counts as out until answered.
+                let entry = Some(pages::settings::LOGGING_INTERVAL.to_owned());
+                self.send(entry, Request::SetLogging(logging), context);
             }
             _ => self.logging_interval_draft = None,
         }

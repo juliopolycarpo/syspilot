@@ -15,6 +15,10 @@ use crate::widgets::{self, GAP_SMALL, GAP_TIGHT};
 
 /// Key under which the logging switch waits for the service's answer.
 pub const LOGGING_SWITCH: &str = "settings.logging";
+/// Key under which a logging interval request is counted while it waits for
+/// the service's answer. No switch shows it: it keeps the app from dropping
+/// an interval that undoes one still out.
+pub const LOGGING_INTERVAL: &str = "settings.logging-interval";
 /// Where the project lives.
 const PROJECT_LINK: &str = "https://github.com/juliopolycarpo/syspilot";
 

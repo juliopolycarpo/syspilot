@@ -43,13 +43,19 @@ pub(super) fn switch_request(
 }
 
 /// The request a logging interval makes once it has settled on `seconds`.
-/// `None` when the service already has that interval.
+/// `None` when the service already has that interval and no logging request
+/// is out (`request_out`). One that is out may carry another interval and
+/// would land after this one is dropped: with 5 s saved, a drag to 30 s sent
+/// and a drag back to 5 s before the answer, "the service has 5 s" is no
+/// reason to send nothing.
 pub(super) fn interval_request(
     saved: &LoggingConfig,
     pending: &HashMap<String, bool>,
     seconds: u32,
+    request_out: bool,
 ) -> Option<LoggingConfig> {
-    (saved.interval_secs != seconds).then(|| wanted_logging(saved, pending, Some(seconds)))
+    (saved.interval_secs != seconds || request_out)
+        .then(|| wanted_logging(saved, pending, Some(seconds)))
 }
 
 #[cfg(test)]
@@ -125,7 +131,7 @@ mod tests {
         // The reverse order: the switch was flipped on and not answered when
         // the interval settled. Built from the report, the request said
         // `enabled: false` and turned logging off again.
-        let received = interval_request(&saved(false, 5), &flipped(true), 30);
+        let received = interval_request(&saved(false, 5), &flipped(true), 30, false);
         assert_eq!(
             received,
             Some(saved(true, 30)),
@@ -135,8 +141,22 @@ mod tests {
 
     #[test]
     fn an_interval_the_service_already_has_sends_nothing() {
-        let received = interval_request(&saved(true, 30), &HashMap::new(), 30);
+        let received = interval_request(&saved(true, 30), &HashMap::new(), 30, false);
         assert_eq!(received, None, "(same interval): expected no request | received: {received:?}");
+    }
+
+    #[test]
+    fn an_interval_dragged_back_to_the_saved_one_is_sent_while_another_is_out() {
+        // The service has 5 s, the user dragged to 30 s and the request is
+        // out, then dragged back to 5 s. The report still says 5 s, but the
+        // 30 s request lands: without a request of its own, 5 s stayed unsent
+        // and the 30 stayed for good.
+        let received = interval_request(&saved(false, 5), &HashMap::new(), 5, true);
+        assert_eq!(
+            received,
+            Some(saved(false, 5)),
+            "(back to the saved 5 s, 30 s out): expected a request for 5 s | received: {received:?}"
+        );
     }
 
     #[test]
