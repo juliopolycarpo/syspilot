@@ -338,6 +338,11 @@ impl State {
         }
     }
 
+    /// Whether a ticked follower already ended the update.
+    fn follow_ended(&self) -> bool {
+        matches!(self.mode, Mode::Following { end: Some(_), .. })
+    }
+
     fn button_count(&self) -> usize {
         self.screen.as_ref().map_or(0, |screen| screen.buttons.len())
     }
@@ -709,18 +714,24 @@ impl Window {
 
 impl Surface for Window {
     fn follow(&mut self, shared: &Arc<Mutex<Phase>>, follower: Follower) -> ProgressEnd {
-        {
+        let ended = {
             let mut state = self.state.borrow_mut();
             state.mode = Mode::Following { shared: Arc::clone(shared), follower, end: None };
             state.tick(self.handle);
-        }
+            state.follow_ended()
+        };
         flush(&self.state);
-        self.show();
-        // SAFETY: a live window; the timer is killed below.
-        unsafe { SetTimer(Some(self.handle), TICK_TIMER, TICK_MS, None) };
-        self.run_until(|state| matches!(state.mode, Mode::Following { end: Some(_), .. }));
-        // SAFETY: the timer set above.
-        _ = unsafe { KillTimer(Some(self.handle), TICK_TIMER) };
+        // The watch can have ended the update before the window was made
+        // (it takes about 100 ms): the first tick then showed no screen, and
+        // showing the window would flash it empty and take the foreground.
+        if !ended {
+            self.show();
+            // SAFETY: a live window; the timer is killed below.
+            unsafe { SetTimer(Some(self.handle), TICK_TIMER, TICK_MS, None) };
+            self.run_until(State::follow_ended);
+            // SAFETY: the timer set above.
+            _ = unsafe { KillTimer(Some(self.handle), TICK_TIMER) };
+        }
         let mut state = self.state.borrow_mut();
         match std::mem::replace(&mut state.mode, Mode::Idle) {
             Mode::Following { end: Some(end), .. } => end,
@@ -764,9 +775,45 @@ impl Drop for Window {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
     use super::*;
+    use crate::follow::GiveUp;
+
+    /// Follows an update the watch has already `ended` as, on a window that
+    /// is not shown yet.
+    fn follow_already_ended(window: &mut Window, ended: Phase) -> ProgressEnd {
+        let shared = Arc::new(Mutex::new(ended));
+        let give_up = GiveUp::new(Duration::from_secs(60), Phase::Failed("stuck".into()));
+        window.follow(&shared, Follower::new(None, give_up))
+    }
+
+    #[test]
+    fn an_update_that_ended_before_the_window_showed_never_shows_it() {
+        for ended in [Phase::AlreadyCurrent, Phase::Failed("why".into())] {
+            let mut window = Window::open(CompanionTheme::Light).expect("a hidden window");
+            let end = follow_already_ended(&mut window, ended.clone());
+            assert_eq!(
+                end,
+                ProgressEnd::Ended(ended.clone()),
+                "({ended:?} before the first tick): expected the update's end"
+            );
+            // SAFETY: the live window just opened.
+            let visible = unsafe { IsWindowVisible(window.handle) }.as_bool();
+            assert!(
+                !visible,
+                "({ended:?} before the first tick): expected the window still hidden | \
+                 received: shown"
+            );
+            let screen = window.state.borrow().screen.clone();
+            assert_eq!(
+                screen, None,
+                "({ended:?} before the first tick): expected no screen drawn | received: {screen:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_window_is_moved_and_sized_to_the_outer_rectangle_given() {
