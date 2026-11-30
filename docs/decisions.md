@@ -909,9 +909,14 @@ every read keep refusing on contention, as before. An abandoned mutex (the
 owner died) is still acquired as before, so the run ends. The write without
 the mutex is the two writes of a restore, duty then mode, or the duty register
 alone for full duty; each is the driver's whole sequence (select the bank
-register, bank, index, value, select bank 0). A channel that the BIOS has again
-(its restore went through and only clearing its record failed) is not written
-at full duty without the mutex, because that write doesn't read the mode first.
+register, bank, index, value, select bank 0). Full duty without the mutex goes
+only to a channel known to be in manual mode: SysPilot's takeover write
+succeeded or failed for any reason but contention, or a read found manual
+mode. A takeover refused for contention wrote nothing, a restore that failed
+proves nothing, and a restore that went through hands the channel back (also
+when only clearing its record failed); none of those counts. The write doesn't
+read the mode first, so on a channel the BIOS runs it would land on the duty
+register the BIOS uses.
 
 **Why.** Without this, one program that takes the mutex and never lets go
 (a standard user can, and so can a hung monitoring tool) makes every duty
@@ -947,6 +952,9 @@ process getting the mutex in between, so two programs that each take it for
 over 100 ms at three of the worker's steps in a row could, with bad luck,
 trigger it. A program that holds the mutex on purpose for more than a few seconds
 (a long firmware update, say) gets the fan handed back under it; the status
-says so. Verified on the replay bus and with fakes only, like the rest
-of the fan code.
+says so. A channel a crashed predecessor left in manual mode, with a stored
+record, is held at full duty without the mutex only if the recovery's read of
+its mode got through; if that read was refused too, the mode is unknown and the
+channel is left for the restore. Verified on the replay bus and with fakes only,
+like the rest of the fan code.
 

@@ -539,9 +539,13 @@ struct ManagedChannel {
     good_readings: u32,
     /// Why the last release failed, while it is pending.
     release_error: Option<String>,
-    /// Whether the last release failed at the restore itself, which leaves
-    /// the channel in manual mode, rather than at clearing its record.
-    restore_failed: bool,
+    /// Whether the channel is known to be in manual mode: SysPilot took it
+    /// and the write succeeded, or a read found it so. Only then may full
+    /// duty be written without the bus mutex, because that write doesn't read
+    /// the mode first and would otherwise land on the duty register of a
+    /// channel the BIOS runs. A restore that failed, a contended attempt to
+    /// take the channel and a failed read prove nothing and leave it as it was.
+    known_manual: bool,
 }
 
 impl ManagedChannel {
@@ -582,22 +586,28 @@ impl ManagedChannel {
             if self.phase != Phase::Blocked {
                 self.phase = Phase::Bios;
             }
+            self.known_manual = false;
             self.forget_progress();
             return;
         };
-        let restored = restore_even_if_bus_held(self.io.as_mut(), &original)
-            .map_err(|error| (RESTORE_STEP, error.to_string()))
-            .and_then(|without_bus_mutex| {
+        let restore = restore_even_if_bus_held(self.io.as_mut(), &original);
+        if restore.is_ok() {
+            // The registers are back with the BIOS, whatever happens to the
+            // record next.
+            self.known_manual = false;
+        }
+        let restored = restore.map_err(|error| (RESTORE_STEP, error.to_string())).and_then(
+            |without_bus_mutex| {
                 store
                     .clear(&self.plan.id)
                     .map(|()| without_bus_mutex)
                     .map_err(|error| ("clearing the stored original", error.to_string()))
-            });
+            },
+        );
         match restored {
             Ok(without_bus_mutex) => {
                 self.original.set(None);
                 self.release_error = None;
-                self.restore_failed = false;
                 self.phase = Phase::Bios;
                 self.say(out, ChannelEvent::Released { reason });
                 if without_bus_mutex {
@@ -611,7 +621,6 @@ impl ManagedChannel {
                 }
             }
             Err((what, error)) => {
-                self.restore_failed = what == RESTORE_STEP;
                 self.phase = Phase::ReleasePending;
                 self.release_error = Some(format!("{what}: {error}"));
                 self.problem(out, what, error);
@@ -623,7 +632,7 @@ impl ManagedChannel {
     /// Sends the fan to 100 %. When even that write fails the BIOS gets the
     /// channel back, which is the next best thing.
     fn fail_safe(&mut self, store: &mut dyn OriginalStore, reason: String, out: &mut Vec<Event>) {
-        match full_duty_even_if_bus_held(self.io.as_mut(), true) {
+        match full_duty_even_if_bus_held(self.io.as_mut(), self.known_manual) {
             Ok(without_bus_mutex) => {
                 self.phase = Phase::FailSafe;
                 self.good_readings = 0;
@@ -648,10 +657,11 @@ impl ManagedChannel {
     /// it, or the bus is still held) says nothing more: the release's own
     /// problem is already reported.
     fn hold_at_full_duty(&mut self, out: &mut Vec<Event>) {
-        // Only a restore that failed leaves the channel in manual mode; one
-        // that went through and failed to clear its record has handed it back.
-        let still_manual = self.restore_failed;
-        if let Ok(without_bus_mutex) = full_duty_even_if_bus_held(self.io.as_mut(), still_manual) {
+        // A restore that went through and failed to clear its record has
+        // handed the channel back, which clears `known_manual`.
+        if let Ok(without_bus_mutex) =
+            full_duty_even_if_bus_held(self.io.as_mut(), self.known_manual)
+        {
             let cause = self.release_error.as_deref().unwrap_or("unknown");
             let mut reason = format!(
                 "{}: held at 100 % until the BIOS registers are written back: {cause}",
@@ -684,6 +694,7 @@ impl ManagedChannel {
                 // release would "restore" it. Same rule as `recover`.
                 match self.io.read_state() {
                     Ok(state) if state.manual => {
+                        self.known_manual = true;
                         self.raise_to_minimum(state, out);
                         return self.block(state, out);
                     }
@@ -713,9 +724,16 @@ impl ManagedChannel {
         match self.io.take_manual(duty) {
             Ok(()) => {
                 self.phase = Phase::Manual;
+                self.known_manual = true;
                 self.say(out, ChannelEvent::TookControl { duty });
             }
             Err(error) => {
+                // A refusal for contention wrote nothing, so the channel is as
+                // it was. Any other failure may have got as far as the mode
+                // write, so the channel is held as manual from here on.
+                if !error.is_contended() {
+                    self.known_manual = true;
+                }
                 self.problem(out, "taking manual control", error);
                 self.release(store, ReleaseReason::WriteFailed, out);
             }
@@ -822,6 +840,7 @@ impl ManagedChannel {
         // Whatever the original, a channel in manual mode never stays below
         // its minimum duty.
         if let Some(state) = state.filter(|state| state.manual) {
+            self.known_manual = true;
             self.raise_to_minimum(state, out);
         }
         match (stored, state) {
@@ -839,7 +858,11 @@ impl ManagedChannel {
         let minimum = self.plan.minimum_duty();
         if state.duty_percent < minimum {
             match self.io.set_duty(minimum) {
-                Ok(()) => self.say(out, ChannelEvent::RaisedToMinimum { duty: minimum }),
+                Ok(()) => {
+                    // A duty write succeeds only in manual mode.
+                    self.known_manual = true;
+                    self.say(out, ChannelEvent::RaisedToMinimum { duty: minimum });
+                }
                 Err(error) => self.problem(out, "raising to the minimum duty", error),
             }
         }
@@ -960,7 +983,7 @@ impl FanController {
                     faults: 0,
                     good_readings: 0,
                     release_error: None,
-                    restore_failed: false,
+                    known_manual: false,
                 }
             })
             .collect();
@@ -1364,6 +1387,9 @@ mod tests {
         /// `nct677x.rs`).
         bus_held: bool,
         bypass_allowed: bool,
+        /// Operations that report contention while the rest of the bus works,
+        /// as a program that holds the mutex only now and then.
+        contended: BTreeSet<FanOperation>,
         failing: BTreeSet<FanOperation>,
         /// Operations that fail this many more times, then work.
         failures_left: BTreeMap<FanOperation, u32>,
@@ -1402,6 +1428,7 @@ mod tests {
                     duty: BIOS_DUTY,
                     bus_held: false,
                     bypass_allowed: false,
+                    contended: BTreeSet::new(),
                     failing: BTreeSet::new(),
                     failures_left: BTreeMap::new(),
                     manual_duties: Vec::new(),
@@ -1468,6 +1495,17 @@ mod tests {
             locked(&self.registers).bus_held = false;
         }
 
+        /// `operation` reports contention from now on; the others work.
+        fn make_contended(&self, operation: FanOperation) {
+            locked(&self.registers).contended.insert(operation);
+        }
+
+        /// The bus has seen the mutex held long enough for the two writes
+        /// without it.
+        fn allow_the_bypass(&self) {
+            locked(&self.registers).bypass_allowed = true;
+        }
+
         fn contention_forgotten(&self) -> u32 {
             locked(&self.registers).contention_forgotten
         }
@@ -1475,7 +1513,7 @@ mod tests {
         fn check(&self, operation: FanOperation) -> Result<(), BusError> {
             let contended = {
                 let registers = locked(&self.registers);
-                registers.bus_held
+                (registers.bus_held || registers.contended.contains(&operation))
                     && !(operation.is_without_bus_mutex() && registers.bypass_allowed)
             };
             if contended {
@@ -3180,6 +3218,96 @@ may-stop = true
         assert!(
             !log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
             "(full duty hold): expected no write around the mutex | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    /// What a restore would write back for a BIOS channel.
+    fn bios_original() -> ControlSnapshot {
+        ControlSnapshot { registers: vec![(DUTY_REGISTER, BIOS_DUTY), (MODE_REGISTER, BIOS_MODE)] }
+    }
+
+    /// A channel that nothing can be written to except around the mutex, and
+    /// not even that for the restore: the full-duty hold is the only write
+    /// the controller can still try.
+    fn leave_only_the_full_duty_write_to_try(channel: &FakeFanChannel) {
+        channel.make_contended(FanOperation::Restore);
+        channel.make_contended(FanOperation::SetDuty);
+        channel.make_fail(FanOperation::RestoreWithoutBusMutex);
+        channel.allow_the_bypass();
+    }
+
+    #[test]
+    fn a_takeover_refused_for_contention_never_leads_to_a_full_duty_write_around_the_mutex() {
+        // The takeover's write found the mutex held, so nothing was written and
+        // the BIOS still has the channel; the restore then failed too. A write
+        // of full duty that doesn't read the mode would land on the duty
+        // register the BIOS runs.
+        let mut rig = rig();
+        rig.channels[0].make_contended(FanOperation::TakeManual);
+        leave_only_the_full_duty_write_to_try(&rig.channels[0]);
+        tick(&mut rig, &good(), 3);
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        rig.controller.stop();
+
+        assert_eq!(
+            rig.channels[0].registers(),
+            (BIOS_MODE, BIOS_DUTY),
+            "(channel the BIOS runs): expected nothing written"
+        );
+        assert!(
+            !log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
+            "(full duty hold): expected no write around the mutex | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn a_stored_record_the_restore_refuses_on_a_channel_the_bios_runs_gets_no_full_duty_write_around_the_mutex()
+     {
+        // A restore that fails before writing anything (a record that holds
+        // another channel's registers, say) says nothing about the mode.
+        let mut rig = rig();
+        rig.store.clone().save("pwm1", &bios_original()).unwrap();
+        rig.channels[0].make_fail(FanOperation::Restore);
+        leave_only_the_full_duty_write_to_try(&rig.channels[0]);
+        rig.controller.recover();
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        rig.controller.stop();
+
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert!(
+            !log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
+            "(full duty hold): expected no write around the mutex | {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn a_channel_found_in_manual_mode_by_recovery_is_held_at_full_duty_around_the_mutex() {
+        let mut rig = rig();
+        rig.store.clone().save("pwm1", &bios_original()).unwrap();
+        rig.channels[0].leave_manual_at(30.0);
+        leave_only_the_full_duty_write_to_try(&rig.channels[0]);
+        rig.controller.recover();
+        rig.controller.stop();
+
+        assert!(rig.channels[0].is_manual());
+        assert_eq!(rig.channels[0].registers().1, 255, "held at full duty");
+        assert!(log_has(&rig, "pwm1: full_duty_without_bus_mutex"));
+    }
+
+    #[test]
+    fn a_takeover_that_fails_for_another_reason_may_have_reached_the_mode_and_is_held_as_manual() {
+        let mut rig = rig();
+        rig.channels[0].make_fail(FanOperation::TakeManual);
+        leave_only_the_full_duty_write_to_try(&rig.channels[0]);
+        tick(&mut rig, &good(), 3);
+        rig.controller.stop();
+
+        assert!(
+            log_has(&rig, "pwm1: full_duty_without_bus_mutex"),
+            "(takeover failed mid-way): expected the channel held at full duty | {:?}",
             rig.log.entries()
         );
     }
