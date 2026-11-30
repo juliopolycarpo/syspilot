@@ -598,3 +598,27 @@ tweaked value: the behaviour it always had. The check for a plan missed by a
 listing (#114, second case) needs no change here: decision 27 already
 refuses a listing two walks don't agree on, and if a unit were lost anyway,
 the plan's next unit lands in this rule.
+
+## 29. A Radeon library that won't open is reported only beside an AMD adapter
+
+**Decision.** `system_backends` treats a missing `atiadlxx.dll` as no
+backend. Any other failure to load it (a missing function, a failed
+`ADL2_Main_Control_Create`) becomes a backend whose listing fails with the
+error text, which reaches the report's problem, but only when the machine
+has a hardware display adapter whose driver entry has PCI vendor 0x1002. The
+adapters are the ones the graphics kernel lists now, joined to the display
+class entry by name for the vendor in `MatchingDeviceId`. Without one, the
+failure is dropped.
+
+**Why.** Before, every load error looked like no driver, so a library that was
+there and unusable gave the Tuning page no card and no reason (#157). Always
+reporting it would put a problem the user can't act on on every PC that once
+had a Radeon card: the library stays in System32 after the card is gone, and
+opening a context without a card is likely to fail. Whether the library
+returns an error code without a card was not checked on hardware, so the
+rule doesn't depend on it.
+
+**Cost.** An APU with AMD graphics counts as an AMD adapter, so a PC with
+one and a broken library shows a problem even though the library only drives
+discrete cards. The check reads the registry and the graphics kernel, but
+only after a load failure.

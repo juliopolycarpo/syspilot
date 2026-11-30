@@ -454,6 +454,7 @@ mod tests {
             topology: Some(topology()),
             graphics: vec![GraphicsAdapter {
                 name: "Radeon RX 550".into(),
+                pci_vendor: Some(0x1002),
                 dedicated_bytes: Some(4 * GIB),
                 shared_bytes: Some(32 * GIB),
                 driver_version: Some("31.0.21925.1001".into()),

@@ -68,14 +68,59 @@ impl<T: TuningBackend + ?Sized> TuningBackend for &mut T {
     }
 }
 
-/// The tuning interfaces of this machine. A machine without the vendor's
-/// driver has none, which is not a problem to report.
-pub fn system_backends() -> Vec<Box<dyn TuningBackend>> {
-    let mut backends: Vec<Box<dyn TuningBackend>> = Vec::new();
-    if let Ok(library) = adl::AdlLibrary::load() {
-        backends.push(Box::new(radeon::Radeon::new(library)));
+/// A backend for a vendor interface that is there but cannot be used: every
+/// listing and every write fails with the reason, which [`run`] puts in the
+/// report's problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnusableBackend {
+    reason: String,
+}
+
+impl UnusableBackend {
+    /// A backend that fails with `reason`.
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into() }
     }
-    backends
+}
+
+impl TuningBackend for UnusableBackend {
+    fn devices(&mut self) -> Result<Vec<TunedDevice>, String> {
+        Err(self.reason.clone())
+    }
+
+    fn apply(&mut self, _key: &str, _values: &BTreeMap<String, i32>) -> Result<(), String> {
+        Err(self.reason.clone())
+    }
+}
+
+/// The Radeon backend for the result of loading the driver's library.
+///
+/// A library that is not installed is no backend: no AMD driver, nothing to
+/// report. Any other failure means the library is there and cannot be used,
+/// which is a problem to report, but only when the machine has an AMD
+/// graphics adapter (`amd_adapter_present`, asked only then). A PC that once
+/// had a Radeon card keeps the library, and its failure to open one is
+/// nothing the user can act on.
+fn radeon_backend<A: radeon::AdlApi + 'static>(
+    loaded: Result<A, radeon::AdlError>,
+    amd_adapter_present: impl FnOnce() -> bool,
+) -> Option<Box<dyn TuningBackend>> {
+    match loaded {
+        Ok(library) => Some(Box::new(radeon::Radeon::new(library))),
+        Err(radeon::AdlError::NotInstalled) => None,
+        Err(error) if amd_adapter_present() => {
+            Some(Box::new(UnusableBackend::new(error.to_string())))
+        }
+        Err(_) => None,
+    }
+}
+
+/// The tuning interfaces of this machine. A machine without the vendor's
+/// driver has none, which is not a problem to report. A driver library that
+/// is there and fails to load is one, when the machine has a card of that
+/// vendor.
+pub fn system_backends() -> Vec<Box<dyn TuningBackend>> {
+    radeon_backend(adl::AdlLibrary::load(), crate::sysinfo::has_amd_adapter).into_iter().collect()
 }
 
 /// Carries out `job` and reports every device.
@@ -327,6 +372,121 @@ mod tests {
         let keys: Vec<&str> = report.devices.iter().map(|device| device.key.as_str()).collect();
         assert_eq!(keys, [OTHER], "(devices): expected the other interface's only");
         assert_eq!(limit_of(&report, OTHER), -20, "the other interface still did its part");
+    }
+
+    const CREATE_FAILED: radeon::AdlError =
+        radeon::AdlError::Call { function: "ADL2_Main_Control_Create", code: -3 };
+    const CREATE_FAILED_TEXT: &str =
+        "(ADL2_Main_Control_Create): expected ADL_OK (0) | received: -3";
+
+    /// Decides the Radeon backend and counts how often the machine was asked
+    /// for an AMD adapter, since looking one up reads the registry.
+    fn decide(
+        loaded: Result<radeon::FakeAdl, radeon::AdlError>,
+        amd_adapter_present: bool,
+    ) -> (Option<Box<dyn TuningBackend>>, usize) {
+        let asked = std::cell::Cell::new(0);
+        let backend = radeon_backend(loaded, || {
+            asked.set(asked.get() + 1);
+            amd_adapter_present
+        });
+        (backend, asked.get())
+    }
+
+    /// What a look at `backend` reports.
+    fn look(backend: Option<Box<dyn TuningBackend>>) -> TuneReport {
+        let mut backends: Vec<_> = backend.into_iter().collect();
+        run(&TuneJob::default(), &mut backends)
+    }
+
+    #[test]
+    fn a_library_that_loaded_is_the_radeon_backend_whether_or_not_an_amd_adapter_is_listed() {
+        for present in [true, false] {
+            let (backend, asked) = decide(Ok(radeon::FakeAdl::rx550()), present);
+            let report = look(backend);
+            assert_eq!(
+                report.devices.iter().map(|device| device.key.as_str()).collect::<Vec<_>>(),
+                ["gpu.amd-699f.bus-3"],
+                "(devices, AMD adapter {present}): expected the RX 550"
+            );
+            assert_eq!(report.problem, None, "(problem, AMD adapter {present})");
+            assert_eq!(asked, 0, "(adapter lookups): expected none for a library that loaded");
+        }
+    }
+
+    #[test]
+    fn a_library_that_is_not_installed_is_no_backend_with_or_without_an_amd_adapter() {
+        for present in [true, false] {
+            let (backend, asked) = decide(Err(radeon::AdlError::NotInstalled), present);
+            assert!(backend.is_none(), "(backend, AMD adapter {present}): expected none");
+            assert_eq!(asked, 0, "(adapter lookups): expected none when nothing is installed");
+        }
+    }
+
+    #[test]
+    fn a_library_that_fails_to_load_is_reported_when_an_amd_adapter_is_present() {
+        let (backend, asked) = decide(Err(CREATE_FAILED), true);
+        let report = look(backend);
+        assert_eq!(
+            report,
+            TuneReport { devices: Vec::new(), problem: Some(CREATE_FAILED_TEXT.to_owned()) },
+            "(report of an unusable library with an AMD adapter)"
+        );
+        assert_eq!(asked, 1, "(adapter lookups): expected one");
+    }
+
+    #[test]
+    fn a_library_that_fails_to_load_stays_silent_without_an_amd_adapter() {
+        let (backend, asked) = decide(Err(CREATE_FAILED), false);
+        assert!(backend.is_none(), "(backend): expected none for a leftover library");
+        assert_eq!(look(backend), TuneReport::default(), "(report)");
+        assert_eq!(asked, 1, "(adapter lookups): expected one");
+    }
+
+    #[test]
+    fn every_kind_of_load_failure_but_a_missing_library_is_reported() {
+        let errors = [radeon::AdlError::MissingExport("ADL2_Overdrive_Caps"), CREATE_FAILED];
+        for error in errors {
+            let text = error.to_string();
+            let report = look(decide(Err(error.clone()), true).0);
+            assert_eq!(report.problem, Some(text), "(problem for {error:?})");
+        }
+    }
+
+    #[test]
+    fn an_unusable_backend_carries_its_reason_to_a_look_and_to_an_apply_job() {
+        let job = TuneJob { apply: vec![setting(CARD, -20)], reset: vec![OTHER.into()] };
+        for (what, job) in [("look", TuneJob::default()), ("apply job", job)] {
+            let mut backends: Vec<Box<dyn TuningBackend>> =
+                vec![Box::new(UnusableBackend::new(CREATE_FAILED_TEXT))];
+            let report = run(&job, &mut backends);
+            assert_eq!(
+                report,
+                TuneReport { devices: Vec::new(), problem: Some(CREATE_FAILED_TEXT.to_owned()) },
+                "(report of a {what})"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unusable_backend_refuses_every_write_with_its_reason() {
+        let mut backend = UnusableBackend::new(CREATE_FAILED_TEXT);
+        let refused = Err(CREATE_FAILED_TEXT.to_owned());
+        assert_eq!(backend.devices(), refused.clone().map(|()| Vec::new()), "(devices)");
+        assert_eq!(backend.device_keys(), refused.clone().map(|()| Vec::new()), "(device keys)");
+        assert_eq!(backend.apply(CARD, &BTreeMap::new()), refused, "(apply)");
+        assert_eq!(backend.reset(CARD), refused, "(reset)");
+    }
+
+    #[test]
+    fn an_unusable_backend_does_not_hide_the_devices_of_another() {
+        let mut backends: Vec<Box<dyn TuningBackend>> = vec![
+            Box::new(UnusableBackend::new(CREATE_FAILED_TEXT)),
+            Box::new(FakeTuningBackend { devices: vec![card(OTHER, 4)], ..Default::default() }),
+        ];
+        let report = run(&TuneJob::default(), &mut backends);
+        assert_eq!(report.problem.as_deref(), Some(CREATE_FAILED_TEXT), "(problem)");
+        assert_eq!(limit_of(&report, OTHER), 4, "(the other backend's device)");
     }
 
     #[test]

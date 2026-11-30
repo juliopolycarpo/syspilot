@@ -19,6 +19,12 @@ yet, and a processor whose clock is locked has nothing to offer. Why tuning is
 done this way, and only this way, is decision 21 in
 [decisions](decisions.md).
 
+A PC with no AMD driver shows no tuning problem. A PC with an AMD graphics
+adapter whose driver library is there but can't be opened shows the reason
+on the Tuning page instead of an empty list. The library alone doesn't
+count: a PC that once had a Radeon card keeps it, and says nothing when it
+can't be opened without a card (decision 29 in [decisions](decisions.md)).
+
 ## What a setting means
 
 A setting belongs to one device and lists values. While it is on, the device
