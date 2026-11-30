@@ -10,7 +10,7 @@ pub const NOTE: &str = "SysPilot opens again by itself when the update is done, 
                         window is closed first. Closing it does not stop the update.";
 
 /// What the user is told a step is about, as it runs.
-pub fn step_text(step: Step) -> &'static str {
+fn step_text(step: Step) -> &'static str {
     match step {
         Step::Preparing => "Download and check the new version",
         Step::Installing => "Install it",
@@ -19,7 +19,7 @@ pub fn step_text(step: Step) -> &'static str {
 }
 
 /// The headline while the update runs.
-pub fn headline(target: Option<&str>) -> String {
+fn headline(target: Option<&str>) -> String {
     match target {
         Some(version) => format!("Updating SysPilot to {version}"),
         None => "Updating SysPilot".to_owned(),
@@ -27,7 +27,7 @@ pub fn headline(target: Option<&str>) -> String {
 }
 
 /// The headline once it is done.
-pub fn done_headline(target: Option<&str>) -> String {
+fn done_headline(target: Option<&str>) -> String {
     match target {
         Some(version) => format!("SysPilot {version} is installed"),
         None => "The update is installed".to_owned(),

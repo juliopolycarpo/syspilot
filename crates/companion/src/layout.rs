@@ -184,28 +184,33 @@ pub fn lay_out(screen: &Screen, measure: &dyn Measure) -> Layout {
     Layout { width: WIDTH, height, card, badge, headline, rows, reason, bar, note, buttons }
 }
 
+/// Text as if every character were as wide as `char_width` and every line
+/// `line_height` tall, wrapped by characters. Tests lay out with it instead
+/// of a real text engine.
+#[cfg(test)]
+pub struct GridMeasure {
+    pub char_width: f32,
+    pub line_height: f32,
+}
+
+#[cfg(test)]
+impl Measure for GridMeasure {
+    fn measure(&self, text: &str, _style: Style, width: f32) -> (f32, f32) {
+        let full = text.chars().count() as f32 * self.char_width;
+        let lines = (full / width).ceil().max(1.0);
+        (full.min(width), lines * self.line_height)
+    }
+}
+
+/// Every character 7 wide, every line 20 tall.
+#[cfg(test)]
+pub const GRID: GridMeasure = GridMeasure { char_width: 7.0, line_height: 20.0 };
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::screen::Screen;
     use crate::watch::Step;
-
-    /// Text as if every character were as wide as `char_width` and every
-    /// line `line_height` tall, wrapped by characters.
-    struct GridMeasure {
-        char_width: f32,
-        line_height: f32,
-    }
-
-    impl Measure for GridMeasure {
-        fn measure(&self, text: &str, _style: Style, width: f32) -> (f32, f32) {
-            let full = text.chars().count() as f32 * self.char_width;
-            let lines = (full / width).ceil().max(1.0);
-            (full.min(width), lines * self.line_height)
-        }
-    }
-
-    const GRID: GridMeasure = GridMeasure { char_width: 7.0, line_height: 20.0 };
 
     #[test]
     fn everything_stays_inside_the_window_and_the_card() {

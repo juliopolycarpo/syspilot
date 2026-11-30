@@ -10,7 +10,6 @@ use std::time::Instant;
 
 use syspilot_proto::win::wide;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, S_OK, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_ERROR_ICON, TDCBF_CLOSE_BUTTON,
     TDE_CONTENT, TDE_MAIN_INSTRUCTION, TDF_CALLBACK_TIMER, TDF_SHOW_PROGRESS_BAR, TDM_CLICK_BUTTON,
@@ -22,7 +21,7 @@ use windows_sys::core::HRESULT;
 
 use crate::follow::{Follower, Tick};
 use crate::progress::BAR_END;
-use crate::screen::{self, Mark, Row};
+use crate::screen::{self, Mark, Row, Screen};
 use crate::surface::{Choice, ProgressEnd, Surface, icon_name};
 use crate::watch::{Phase, Step};
 
@@ -38,7 +37,7 @@ const WIDTH: u32 = 300;
 
 /// The checklist as text: done steps ticked, the running one marked, the
 /// rest open.
-pub fn checklist(rows: &[Row]) -> String {
+fn checklist(rows: &[Row]) -> String {
     rows.iter()
         .map(|row| {
             let mark = match row.mark {
@@ -60,8 +59,17 @@ struct Progress<'a> {
     /// Text on show, kept alive for as long as the dialog may read it.
     content: Vec<u16>,
     instruction: Vec<u16>,
+    /// The screen of the last tick. Most ticks differ from it in the bar
+    /// only, and then the texts are neither rebuilt nor compared.
+    shown: Option<Screen>,
     /// The final phase, set just before the dialog is closed by the watch.
     outcome: Option<Phase>,
+}
+
+/// Whether the dialog's texts (the checklist and the headline) have to be
+/// looked at again for `screen`, given the screen `shown` by the last tick.
+fn texts_may_differ(shown: Option<&Screen>, screen: &Screen) -> bool {
+    shown.is_none_or(|shown| shown.rows != screen.rows || shown.headline != screen.headline)
 }
 
 // One helper per task dialog message the dialogs send. Each one builds the
@@ -150,9 +158,13 @@ impl Progress<'_> {
             Tick::Show(screen) => {
                 let position = screen.bar.map_or(0, |bar| bar.position);
                 set_progress_position(window, position);
-                Self::set_text(window, TDE_CONTENT, &mut self.content, &checklist(&screen.rows));
-                let headline = &screen.headline;
-                Self::set_text(window, TDE_MAIN_INSTRUCTION, &mut self.instruction, headline);
+                if texts_may_differ(self.shown.as_ref(), &screen) {
+                    let content = checklist(&screen.rows);
+                    Self::set_text(window, TDE_CONTENT, &mut self.content, &content);
+                    let headline = &screen.headline;
+                    Self::set_text(window, TDE_MAIN_INSTRUCTION, &mut self.instruction, headline);
+                }
+                self.shown = Some(screen);
             }
             // The failure dialog takes this one's place at once, so there is
             // no moment in which to show the bar in its error state.
@@ -200,8 +212,9 @@ struct ProgressTexts {
 /// The progress dialog's configuration: its strings from `texts`, and
 /// `progress` as the callback's data.
 fn progress_config(texts: &ProgressTexts, progress: &mut Progress<'_>) -> TASKDIALOGCONFIG {
-    // SAFETY: a null name asks for this executable's module, always loaded.
-    let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+    // This executable's module always exists; a null one would only leave
+    // the dialog without its icon resource.
+    let module = crate::win32::module().map_or(std::ptr::null_mut(), |module| module.0);
     TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hInstance: module,
@@ -234,6 +247,7 @@ fn show_progress(shared: &Mutex<Phase>, follower: Follower) -> ProgressEnd {
         follower,
         content: texts.content.clone(),
         instruction: texts.instruction.clone(),
+        shown: None,
         outcome: None,
     };
     let config = progress_config(&texts, &mut progress);
@@ -305,6 +319,85 @@ impl Surface for TaskDialogs {
 mod tests {
     use super::*;
     use crate::screen::rows;
+    use crate::win32::ScratchWindow;
+
+    /// A progress state over `shared` with sentinel texts, so that a test sees
+    /// whether a tick rewrote them.
+    fn progress_over(shared: &Mutex<Phase>) -> Progress<'_> {
+        use crate::follow::GiveUp;
+        use std::time::Duration;
+        Progress {
+            shared,
+            follower: Follower::new(
+                None,
+                GiveUp::new(Duration::from_secs(60), Phase::Failed("gave up".to_owned())),
+            ),
+            content: wide("sentinel content"),
+            instruction: wide("sentinel headline"),
+            shown: None,
+            outcome: None,
+        }
+    }
+
+    #[test]
+    fn a_tick_that_only_moves_the_bar_leaves_the_texts_alone() {
+        let window = ScratchWindow::new();
+        let shared = Mutex::new(Phase::Working(Step::Preparing));
+        let mut progress = progress_over(&shared);
+
+        progress.tick(raw(&window));
+        let first = (progress.content.clone(), progress.instruction.clone());
+        assert_eq!(
+            first,
+            (wide(&checklist(&rows(Some(Step::Preparing)))), wide("Updating SysPilot")),
+            "(first tick): expected the texts of the first step"
+        );
+
+        // Put the sentinels back: a tick that rebuilt or compared the texts
+        // would overwrite them.
+        progress.content = wide("sentinel content");
+        progress.instruction = wide("sentinel headline");
+        progress.tick(raw(&window));
+        assert_eq!(
+            (progress.content, progress.instruction),
+            (wide("sentinel content"), wide("sentinel headline")),
+            "(second tick, same step): expected the texts untouched"
+        );
+    }
+
+    #[test]
+    fn a_tick_after_a_step_change_sets_the_texts_again() {
+        let window = ScratchWindow::new();
+        let shared = Mutex::new(Phase::Working(Step::Preparing));
+        let mut progress = progress_over(&shared);
+        progress.tick(raw(&window));
+
+        *shared.lock().unwrap() = Phase::Working(Step::Installing);
+        progress.tick(raw(&window));
+        assert_eq!(
+            progress.content,
+            wide(&checklist(&rows(Some(Step::Installing)))),
+            "(tick after the step changed): expected the new checklist"
+        );
+    }
+
+    #[test]
+    fn the_texts_are_looked_at_again_only_when_rows_or_headline_differ() {
+        let at = |step, position| Screen::working(None, step, position);
+        assert!(texts_may_differ(None, &at(Step::Preparing, 0)), "(nothing shown yet)");
+        assert!(
+            !texts_may_differ(Some(&at(Step::Preparing, 0)), &at(Step::Preparing, 400)),
+            "(bar moved): expected the texts left alone"
+        );
+        assert!(
+            texts_may_differ(Some(&at(Step::Preparing, 400)), &at(Step::Installing, 0)),
+            "(step changed): expected the rows to differ"
+        );
+        assert!(
+            texts_may_differ(Some(&at(Step::Preparing, 0)), &Screen::done(None)),
+            "(done): expected the headline and rows to differ"
+        );
+    }
 
     #[test]
     fn the_checklist_ticks_what_is_done_and_marks_what_runs() {
@@ -345,6 +438,7 @@ mod tests {
             ),
             content: texts.content.clone(),
             instruction: texts.instruction.clone(),
+            shown: None,
             outcome: None,
         };
         let config = progress_config(&texts, &mut progress);
@@ -382,64 +476,23 @@ mod tests {
         assert_eq!(kept, wide("other"), "(other text): expected the new text kept");
     }
 
-    /// A hidden window that is not a task dialog: a message-only window of
-    /// the system's `STATIC` class, which handles none of the task dialog
-    /// messages. Destroyed on drop, also when the test fails.
-    struct NotADialog(HWND);
-
-    impl NotADialog {
-        fn new() -> Self {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE};
-            let class = wide("STATIC");
-            // SAFETY: the class name is NUL-terminated and outlives the call;
-            // the title, menu, instance and creation data are null, which
-            // the call accepts; `HWND_MESSAGE` makes a window that is never
-            // shown.
-            let window = unsafe {
-                CreateWindowExW(
-                    0,
-                    class.as_ptr(),
-                    std::ptr::null(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    HWND_MESSAGE,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                )
-            };
-            assert!(
-                !window.is_null(),
-                "(test window): expected a message-only window | received: null"
-            );
-            Self(window)
-        }
-    }
-
-    impl Drop for NotADialog {
-        fn drop(&mut self) {
-            use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
-            // SAFETY: the window was made by `new` on this thread and is
-            // destroyed only here.
-            unsafe { DestroyWindow(self.0) };
-        }
+    /// The raw handle of a window that is not a task dialog.
+    fn raw(window: &ScratchWindow) -> HWND {
+        window.0.0
     }
 
     #[test]
     fn element_text_must_end_in_a_nul_and_is_refused_before_it_is_sent() {
-        let window = NotADialog::new();
+        let window = ScratchWindow::new();
         let unterminated: Vec<u16> = "text".encode_utf16().collect();
-        let refused = set_element_text(window.0, TDE_CONTENT, &unterminated);
+        let refused = set_element_text(raw(&window), TDE_CONTENT, &unterminated);
         assert_eq!(
             refused,
             Err("(task dialog text): expected a NUL-terminated UTF-16 slice | received: 4 units ending in Some(116)"
                 .to_owned()),
             "(unterminated text): expected it refused, naming its length and last unit"
         );
-        let empty = set_element_text(window.0, TDE_CONTENT, &[]);
+        let empty = set_element_text(raw(&window), TDE_CONTENT, &[]);
         assert_eq!(
             empty,
             Err("(task dialog text): expected a NUL-terminated UTF-16 slice | received: 0 units ending in None"
@@ -447,7 +500,7 @@ mod tests {
             "(empty text): expected it refused"
         );
         assert_eq!(
-            set_element_text(window.0, TDE_CONTENT, &wide("text")),
+            set_element_text(raw(&window), TDE_CONTENT, &wide("text")),
             Ok(0),
             "(terminated text): expected it sent, and 0 from a window that ignores the message"
         );
@@ -455,14 +508,18 @@ mod tests {
 
     #[test]
     fn a_window_that_ignores_the_messages_answers_zero() {
-        let window = NotADialog::new();
-        assert_eq!(set_progress_range(window.0, 1000), 0, "(range): expected 0 from a non-dialog");
+        let window = ScratchWindow::new();
         assert_eq!(
-            set_progress_position(window.0, 500),
+            set_progress_range(raw(&window), 1000),
+            0,
+            "(range): expected 0 from a non-dialog"
+        );
+        assert_eq!(
+            set_progress_position(raw(&window), 500),
             0,
             "(position): expected 0 from a non-dialog"
         );
-        assert_eq!(click_button(window.0, IDCLOSE), 0, "(click): expected 0 from a non-dialog");
+        assert_eq!(click_button(raw(&window), IDCLOSE), 0, "(click): expected 0 from a non-dialog");
     }
 
     #[test]

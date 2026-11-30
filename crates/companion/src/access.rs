@@ -114,7 +114,7 @@ fn rect_of(layout: &Layout, part: Part) -> Option<Rect> {
 }
 
 /// The part at `(x, y)`, in the window's content.
-pub fn part_at(screen: &Screen, layout: &Layout, x: f32, y: f32) -> Option<Part> {
+fn part_at(screen: &Screen, layout: &Layout, x: f32, y: f32) -> Option<Part> {
     parts(screen)
         .into_iter()
         .find(|&part| rect_of(layout, part).is_some_and(|rect| rect.contains(x, y)))
@@ -305,9 +305,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         if !has {
             return none();
         }
-        let provider: IRawElementProviderSimple =
-            Element { shared: Rc::clone(&self.shared), part: self.part }.into();
-        provider.cast()
+        simple(&self.shared, self.part).cast()
     }
 
     #[expect(non_upper_case_globals, reason = "Windows names its property IDs in mixed case")]
@@ -526,10 +524,7 @@ impl Access {
 
     fn root(&self) -> IRawElementProviderSimple {
         let mut root = self.shared.root.borrow_mut();
-        root.get_or_insert_with(|| {
-            Element { shared: Rc::clone(&self.shared), part: Part::Root }.into()
-        })
-        .clone()
+        root.get_or_insert_with(|| simple(&self.shared, Part::Root)).clone()
     }
 
     /// Answers WM_GETOBJECT.
@@ -629,18 +624,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::layout::{Measure, Style, lay_out};
+    use crate::layout::{GRID, lay_out};
     use crate::watch::Step;
-
-    /// Every character 7 wide, every line 20 tall, as in the layout tests.
-    struct GridMeasure;
-
-    impl Measure for GridMeasure {
-        fn measure(&self, text: &str, _style: Style, width: f32) -> (f32, f32) {
-            let full = text.chars().count() as f32 * 7.0;
-            (full.min(width), (full / width).ceil().max(1.0) * 20.0)
-        }
-    }
 
     #[test]
     fn parts_are_read_in_the_order_they_are_drawn() {
@@ -761,7 +746,7 @@ mod tests {
     #[test]
     fn a_point_finds_the_part_drawn_there() {
         let screen = Screen::failed("h", "r", true, None);
-        let layout = lay_out(&screen, &GridMeasure);
+        let layout = lay_out(&screen, &GRID);
         let close = layout.buttons[1];
         assert_eq!(part_at(&screen, &layout, close.x + 2.0, close.y + 2.0), Some(Part::Button(1)));
         let headline = layout.headline;

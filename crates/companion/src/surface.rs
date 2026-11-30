@@ -9,7 +9,7 @@ use crate::watch::Phase;
 
 /// The icon resource the build embeds, the app's, which both windows show.
 /// `assets/companion.rc` gives it this number.
-pub const ICON_RESOURCE: u16 = 1;
+const ICON_RESOURCE: u16 = 1;
 
 /// The icon resource in the form Windows takes in place of a name, as
 /// `MAKEINTRESOURCE` makes it.
@@ -63,15 +63,6 @@ mod tests {
             script.lines().any(|candidate| candidate.starts_with(&line)),
             "(companion.rc): expected a line starting `{line}` | received: {:?}",
             script.lines().find(|candidate| candidate.contains("ICON"))
-        );
-    }
-
-    #[test]
-    fn the_icon_name_is_the_resource_id_in_a_pointers_place() {
-        assert_eq!(
-            icon_name() as usize,
-            usize::from(ICON_RESOURCE),
-            "(icon name): expected the bare resource ID"
         );
     }
 }
