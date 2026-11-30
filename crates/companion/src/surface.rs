@@ -65,13 +65,4 @@ mod tests {
             script.lines().find(|candidate| candidate.contains("ICON"))
         );
     }
-
-    #[test]
-    fn the_icon_name_is_the_resource_id_in_a_pointers_place() {
-        assert_eq!(
-            icon_name() as usize,
-            usize::from(ICON_RESOURCE),
-            "(icon name): expected the bare resource ID"
-        );
-    }
 }

@@ -256,10 +256,6 @@ mod tests {
         looks.iter().zip(0..).map(|(look, second)| watch.see(look, seconds(second))).collect()
     }
 
-    fn failed_with(phase: &Phase, start: &str) -> bool {
-        matches!(phase, Phase::Failed(reason) if reason.starts_with(start))
-    }
-
     #[test]
     fn an_update_that_goes_well_walks_every_step_and_ends_ready() {
         let phases = play(&[
@@ -315,12 +311,14 @@ mod tests {
             look(answering(FROM, UpdateState::Idle), false),
         ]);
         assert_eq!(phases[1], Phase::Working(Step::Installing));
-        assert!(
-            failed_with(&phases[2], "The update did not install"),
-            "(rollback): expected a failure naming the log | received: {:?}",
-            phases[2]
+        assert_eq!(
+            phases[2],
+            Phase::Failed(format!(
+                "The update did not install, and the version that was there runs again. \
+                 Windows Installer's log is {LOG}."
+            )),
+            "(rollback)"
         );
-        assert!(matches!(&phases[2], Phase::Failed(reason) if reason.contains(LOG)));
     }
 
     #[test]
@@ -331,9 +329,13 @@ mod tests {
         let almost = seconds(10) + RESTART_TIMEOUT - seconds(1);
         assert_eq!(watch.see(&gone, almost), Phase::Working(Step::Restarting));
         let phase = watch.see(&gone, seconds(10) + RESTART_TIMEOUT);
-        assert!(
-            failed_with(&phase, "Windows Installer is done, but the SysPilot service"),
-            "(service gone): expected a failure | received: {phase:?}"
+        assert_eq!(
+            phase,
+            Phase::Failed(format!(
+                "Windows Installer is done, but the SysPilot service did not start again. \
+                 Windows Installer's log is {LOG}."
+            )),
+            "(service gone)"
         );
     }
 
@@ -406,10 +408,12 @@ mod tests {
     fn an_update_that_takes_too_long_fails_naming_the_log() {
         let mut watch = Watch::new(FROM, LOG);
         let phase = watch.see(&look(Service::Absent, true), UPDATE_TIMEOUT);
-        assert!(
-            failed_with(&phase, "The update did not finish within 30 minutes")
-                && matches!(&phase, Phase::Failed(reason) if reason.contains(LOG)),
-            "(timeout): expected a failure naming the log | received: {phase:?}"
+        assert_eq!(
+            phase,
+            Phase::Failed(format!(
+                "The update did not finish within 30 minutes. Windows Installer's log is {LOG}."
+            )),
+            "(timeout)"
         );
     }
 

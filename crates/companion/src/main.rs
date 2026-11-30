@@ -370,14 +370,14 @@ mod tests {
             parse(&arguments("--instance SysPilot --from")).unwrap_err(),
             "(--from): expected a value | received: nothing"
         );
-        assert!(
-            parse(&arguments("--colour red")).unwrap_err().ends_with("received: --colour"),
-            "(unknown option): expected it named"
+        assert_eq!(
+            parse(&arguments("--colour red")).unwrap_err(),
+            "(argument): expected --instance, --from, --to, --app or --theme | received: --colour"
         );
-        let bad_instance = parse(&arguments("--instance a/b --from 1 --app a.exe"));
-        assert!(
-            bad_instance.is_err(),
-            "(--instance a/b): expected an error | received: {bad_instance:?}"
+        assert_eq!(
+            parse(&arguments("--instance a/b --from 1 --app a.exe")).unwrap_err(),
+            Instance::named("a/b").unwrap_err().to_string(),
+            "(--instance a/b): expected the instance name's own error"
         );
     }
 
