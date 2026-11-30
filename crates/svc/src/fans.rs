@@ -31,6 +31,8 @@ pub fn merge(
         other => other.clone(),
     };
     let controllable = availability == FanAvailability::Controllable;
+    // Only a controllable board has a controller whose word counts.
+    let runtime = if controllable { runtime } else { &[] };
     let curve_of = |channel: &str| curves.iter().find(|curve| curve.channel == channel);
     let runtime_of = |channel: &str| runtime.iter().find(|entry| entry.channel == channel);
 
@@ -40,8 +42,7 @@ pub fn merge(
             status.sources = curve.sources.clone();
             status.active = controllable && curve.enabled;
         }
-        // Only a controllable board has a controller whose word counts.
-        if let Some(entry) = runtime_of(&status.channel).filter(|_| controllable) {
+        if let Some(entry) = runtime_of(&status.channel) {
             status.phase = entry.phase;
             status.target_duty_pct = entry.target_duty_pct;
             status.problem = entry.problem.clone();
@@ -50,17 +51,23 @@ pub fn merge(
     };
 
     let mut channels: Vec<FanChannelStatus> = layout.channels.iter().cloned().map(fill).collect();
-    // A curve on a channel the entry does not list is shown with what the
-    // controller said about it, so the profile's mistake has a place to
-    // appear. A board with no channels has nowhere to put them.
+    // A curve on a channel the entry does not list, and a channel the
+    // controller reports that the entry does not explain (a stored record of
+    // a crashed predecessor, kept untouched), are shown with what the
+    // controller said about them, so the mistake has a place to appear. A
+    // board with no channels has nowhere to put them.
     if !layout.channels.is_empty() {
-        for curve in curves {
-            if layout.channels.iter().any(|known| known.channel == curve.channel) {
+        let unlisted = curves
+            .iter()
+            .map(|curve| &curve.channel)
+            .chain(runtime.iter().map(|entry| &entry.channel));
+        for key in unlisted {
+            if channels.iter().any(|known| known.channel == *key) {
                 continue;
             }
             channels.push(fill(FanChannelStatus {
-                channel: curve.channel.clone(),
-                label: curve.channel.clone(),
+                channel: key.clone(),
+                label: key.clone(),
                 phase: FanPhase::Bios,
                 ..FanChannelStatus::default()
             }));
@@ -213,6 +220,67 @@ mod tests {
         let extra = &status.channels[2];
         assert_eq!(extra.channel, "board.pwm9");
         assert!(extra.problem.as_deref().unwrap().contains("board's entry"), "{extra:?}");
+    }
+
+    /// What the session reports for a stored record the board's entry cannot
+    /// explain: the record's own id, not a `board.pwmN` key, and no curve.
+    fn kept_record(id: &str) -> FanRuntime {
+        FanRuntime {
+            channel: id.into(),
+            phase: FanPhase::Blocked,
+            target_duty_pct: None,
+            problem: Some(format!(
+                "(fan recovery): expected a stored original of a channel of the board's entry | \
+                 received: {id}; the record is kept"
+            )),
+        }
+    }
+
+    #[test]
+    fn a_stored_record_the_board_does_not_explain_reaches_the_status_with_its_problem() {
+        let status = merge(
+            &layout(FanAvailability::Controllable),
+            &[curve(1, true)],
+            &[running(1, FanPhase::Manual, Some(55)), kept_record("pwm7")],
+            true,
+        );
+        assert_eq!(status.channels.len(), 3, "the two channels of the entry and the record");
+        let record = &status.channels[2];
+        assert_eq!(
+            (record.channel.as_str(), record.phase),
+            ("pwm7", FanPhase::Blocked),
+            "(unexplained record): expected it listed as blocked | received: {record:?}"
+        );
+        assert!(
+            record.problem.as_deref().is_some_and(|problem| problem.contains("the record is kept")),
+            "(unexplained record): expected the problem text | received: {:?}",
+            record.problem
+        );
+        assert!(!record.active && record.curve.is_empty(), "no curve is ever followed for it");
+        assert_eq!(
+            status.channels[0].phase,
+            FanPhase::Manual,
+            "the entry's channels are unchanged"
+        );
+    }
+
+    #[test]
+    fn a_curve_and_a_report_for_the_same_unlisted_channel_make_one_row() {
+        let both = FanRuntime {
+            problem: Some("(fan curve): expected a channel of the board's entry".into()),
+            ..running(9, FanPhase::Bios, None)
+        };
+        let status =
+            merge(&layout(FanAvailability::Controllable), &[curve(9, true)], &[both], true);
+        let rows = status.channels.iter().filter(|row| row.channel == "board.pwm9").count();
+        assert_eq!(rows, 1, "(unlisted channel): expected one row | received {rows}");
+    }
+
+    #[test]
+    fn a_board_that_is_not_controllable_shows_no_row_for_a_report() {
+        let reason = FanAvailability::ReadOnly { reason: "not validated".into() };
+        let status = merge(&layout(reason), &[], &[kept_record("pwm7")], true);
+        assert_eq!(status.channels.len(), 2, "only the entry's channels: {:?}", status.channels);
     }
 
     #[test]
