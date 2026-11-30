@@ -545,33 +545,64 @@ struct LauncherState {
     launched: Vec<LaunchedCommand>,
 }
 
+impl LauncherState {
+    /// Records one run and takes its scripted result (success when none).
+    fn record(
+        &mut self,
+        command: &CommandLine,
+        run_as: RunAs,
+        user: Option<&str>,
+        timeout: Duration,
+    ) -> Result<i32, OsError> {
+        self.launched.push(LaunchedCommand {
+            command: command.clone(),
+            run_as,
+            user: user.map(str::to_owned),
+            timeout,
+        });
+        self.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+    }
+}
+
 /// A launcher that records commands and returns scripted exit codes.
-/// Unscripted programs exit with 0.
+/// Unscripted programs exit with 0. A [`RunAs::User`] run with no one signed
+/// in is [`OsErrorKind::NotFound`] and is not recorded, as in
+/// [`Launcher::run`]; [`FakeLauncher::default`] knows no one, and
+/// [`FakeOs`] gives its launcher its own [`FakeSessions`].
 #[derive(Clone, Default)]
-pub struct FakeLauncher(Arc<Mutex<LauncherState>>);
+pub struct FakeLauncher {
+    state: Arc<Mutex<LauncherState>>,
+    sessions: FakeSessions,
+}
 
 impl FakeLauncher {
+    /// A launcher that asks `sessions` who is signed in.
+    pub fn with_sessions(sessions: FakeSessions) -> Self {
+        Self { state: Arc::default(), sessions }
+    }
+
     /// Queues the result of the next run of `program`.
     pub fn script(&self, program: &str, result: Result<i32, OsError>) {
-        lock(&self.0).results.entry(program.to_owned()).or_default().push_back(result);
+        lock(&self.state).results.entry(program.to_owned()).or_default().push_back(result);
     }
 
     /// Every command run so far, in order.
     pub fn launched(&self) -> Vec<LaunchedCommand> {
-        lock(&self.0).launched.clone()
+        lock(&self.state).launched.clone()
     }
 }
 
 impl Launcher for FakeLauncher {
     fn run(&self, command: &CommandLine, run_as: RunAs, timeout: Duration) -> Result<i32, OsError> {
-        let mut state = lock(&self.0);
-        state.launched.push(LaunchedCommand {
-            command: command.clone(),
-            run_as,
-            user: None,
-            timeout,
-        });
-        state.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+        if run_as == RunAs::User && self.sessions.interactive_user_sids().is_empty() {
+            // Worded as the Windows implementation words it.
+            return Err(OsError::new(
+                OsErrorKind::NotFound,
+                "run as user: no user is logged on",
+                0,
+            ));
+        }
+        lock(&self.state).record(command, run_as, None, timeout)
     }
 
     fn run_as_user(
@@ -580,14 +611,7 @@ impl Launcher for FakeLauncher {
         command: &CommandLine,
         timeout: Duration,
     ) -> Result<i32, OsError> {
-        let mut state = lock(&self.0);
-        state.launched.push(LaunchedCommand {
-            command: command.clone(),
-            run_as: RunAs::User,
-            user: Some(sid.to_owned()),
-            timeout,
-        });
-        state.results.get_mut(&command.program).and_then(VecDeque::pop_front).unwrap_or(Ok(0))
+        lock(&self.state).record(command, RunAs::User, Some(sid), timeout)
     }
 }
 
@@ -822,7 +846,7 @@ impl Clock for FakeClock {
 }
 
 /// A complete fake operating system.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FakeOs {
     /// The registry.
     pub registry: FakeRegistry,
@@ -836,6 +860,21 @@ pub struct FakeOs {
     pub sessions: FakeSessions,
     /// The clock.
     pub clock: FakeClock,
+}
+
+impl Default for FakeOs {
+    fn default() -> Self {
+        // The launcher and the tests share one list of signed-in users.
+        let sessions = FakeSessions::default();
+        Self {
+            registry: FakeRegistry::default(),
+            services: FakeServices::default(),
+            power: FakePowerOptions::default(),
+            launcher: FakeLauncher::with_sessions(sessions.clone()),
+            sessions,
+            clock: FakeClock::default(),
+        }
+    }
 }
 
 impl FakeOs {
@@ -1137,14 +1176,65 @@ mod tests {
 
     #[test]
     fn launcher_replays_scripted_results_then_succeeds() {
-        let launcher = FakeLauncher::default();
+        let sessions = FakeSessions::default();
+        sessions.set(&["S-1-5-21-1"]);
+        let launcher = FakeLauncher::with_sessions(sessions);
         let command = CommandLine { program: r"C:\x.exe".into(), args: vec!["/a".into()] };
         launcher.script(r"C:\x.exe", Ok(3));
         let timeout = Duration::from_secs(5);
-        assert_eq!(launcher.run(&command, RunAs::System, timeout).unwrap(), 3);
-        assert_eq!(launcher.run(&command, RunAs::User, timeout).unwrap(), 0);
-        assert_eq!(launcher.launched().len(), 2);
-        assert_eq!(launcher.launched()[1].run_as, RunAs::User);
+        assert_eq!(launcher.run(&command, RunAs::System, timeout), Ok(3));
+        assert_eq!(launcher.run(&command, RunAs::User, timeout), Ok(0));
+        let launched = launcher.launched();
+        assert_eq!(
+            launched
+                .iter()
+                .map(|launched| (launched.run_as, launched.user.as_deref()))
+                .collect::<Vec<_>>(),
+            [(RunAs::System, None), (RunAs::User, None)],
+            "(launched commands): expected the accounts they ran under, in order"
+        );
+    }
+
+    #[test]
+    fn a_user_run_without_anyone_signed_in_is_not_found() {
+        let os = FakeOs::default();
+        let command = CommandLine { program: r"C:\x.exe".into(), args: vec![] };
+        let timeout = Duration::from_secs(5);
+        let refused = os.launcher.run(&command, RunAs::User, timeout);
+        assert_eq!(
+            refused.map_err(|error| error.kind),
+            Err(OsErrorKind::NotFound),
+            "(RunAs::User, nobody signed in): expected NotFound"
+        );
+        assert!(os.launcher.launched().is_empty(), "(refused run): expected nothing launched");
+
+        os.sessions.set(&["S-1-5-21-1"]);
+        assert_eq!(
+            os.launcher.run(&command, RunAs::User, timeout),
+            Ok(0),
+            "(RunAs::User, someone signed in): expected the command to run"
+        );
+        assert_eq!(
+            os.launcher.run(&command, RunAs::System, timeout),
+            Ok(0),
+            "(RunAs::System): expected it to run whoever is signed in"
+        );
+    }
+
+    #[test]
+    fn a_run_as_a_named_user_records_that_user() {
+        let launcher = FakeLauncher::default();
+        let command = CommandLine { program: r"C:\x.exe".into(), args: vec![] };
+        launcher.run_as_user("S-1-5-21-7", &command, Duration::from_secs(5)).unwrap();
+        let launched = launcher.launched();
+        assert_eq!(
+            launched
+                .iter()
+                .map(|launched| (launched.run_as, launched.user.as_deref()))
+                .collect::<Vec<_>>(),
+            [(RunAs::User, Some("S-1-5-21-7"))],
+            "(run_as_user): expected the user named recorded"
+        );
     }
 
     #[test]
