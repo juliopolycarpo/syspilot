@@ -15,8 +15,12 @@
     The agent asks for approval when the key is used.
 
     With -Tag, the package is downloaded from that release (a draft counts),
-    signed, and the signature is uploaded to it. -Publish then takes the
-    release out of draft, which is what offers it to every installed copy.
+    checked, signed, and the signature is uploaded to it. -Publish then takes
+    the release out of draft, which is what offers it to every installed copy.
+    The check (release-package.ps1) is that the package's ProductVersion is
+    the tag's version and that its ProductName and Manufacturer are the
+    product's; otherwise nothing is signed. It stops a package of another
+    version, not a rebuilt package of the same version.
 
 .EXAMPLE
     ./scripts/sign-release.ps1 -Package dist\SysPilot-0.2.0-x64.msi
@@ -37,6 +41,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release-package.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $signers = Join-Path $repository 'installer\update-signers'
 $namespace = 'syspilot-update'
@@ -60,6 +65,9 @@ if ($Tag) {
         throw "(release $Tag): expected one .msi | received: $($found.Count)"
     }
     $Package = $found[0].FullName
+    # The draft is built by CI, which the key does not trust: sign only a
+    # package that declares the tag's version, and nothing is signed if not.
+    Assert-ReleasePackage -Package $Package -Tag $Tag
 }
 $Package = (Resolve-Path $Package).Path
 
