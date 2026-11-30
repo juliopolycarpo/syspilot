@@ -3,12 +3,13 @@
 
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr;
 use std::sync::atomic::AtomicU64;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, GetLastError,
-    HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -34,40 +35,34 @@ pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// A handle that is closed on drop.
+/// A handle that is closed on drop. `Send` and `Sync` like std's handle: a
+/// kernel handle is a process-wide token.
 #[derive(Debug)]
-pub struct OwnedHandle(HANDLE);
+pub struct OwnedHandle(std::os::windows::io::OwnedHandle);
 
 impl OwnedHandle {
     /// Takes ownership of `handle`, or returns the last OS error when it is
     /// null or `INVALID_HANDLE_VALUE`.
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "taking ownership of a handle the caller just created has always been safe here; \
+                  making it `unsafe` would touch every caller in the workspace"
+    )]
     pub fn new(handle: HANDLE) -> io::Result<Self> {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             Err(io::Error::last_os_error())
         } else {
-            Ok(Self(handle))
+            // SAFETY: `handle` is neither null nor invalid, and the caller
+            // hands over its sole ownership, so std may close it on drop.
+            Ok(Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) }))
         }
     }
 
     /// The raw handle, valid for as long as `self` lives.
     pub fn raw(&self) -> HANDLE {
-        self.0
+        self.0.as_raw_handle()
     }
 }
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is a valid handle owned exclusively by `self`
-        // (checked in `new`) and is not used after this call.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-// SAFETY: a kernel handle is a process-wide token; the objects wrapped here
-// (files, pipes, sections, events) may be used from any thread.
-unsafe impl Send for OwnedHandle {}
-// SAFETY: as above; concurrent use is serialised by the kernel.
-unsafe impl Sync for OwnedHandle {}
 
 /// A security descriptor built from an SDDL string.
 pub struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
@@ -323,6 +318,7 @@ impl Drop for MappedSection {
 mod tests {
     use super::*;
     use crate::sensor::{Sample, SectionReader, SectionWriter};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_HANDLE, SetLastError};
 
     /// World-readable, so the test also passes for a non-elevated user.
     const TEST_SDDL: &str = "D:(A;;GA;;;WD)";
@@ -334,6 +330,46 @@ mod tests {
     #[test]
     fn wide_strings_are_nul_terminated() {
         assert_eq!(wide("ab"), [0x61, 0x62, 0]);
+    }
+
+    #[test]
+    fn handle_wrapper_rejects_null_and_invalid_handles_with_the_last_error() {
+        for (label, handle) in
+            [("null", ptr::null_mut()), ("INVALID_HANDLE_VALUE", INVALID_HANDLE_VALUE)]
+        {
+            // SAFETY: trivially safe; sets the calling thread's last error.
+            unsafe { SetLastError(ERROR_INVALID_HANDLE) };
+            let error = OwnedHandle::new(handle).unwrap_err();
+            assert_eq!(
+                error.raw_os_error(),
+                Some(ERROR_INVALID_HANDLE as i32),
+                "(OwnedHandle::new({label})): expected the last OS error | received: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn dropping_a_handle_wrapper_closes_the_handle() {
+        use std::os::windows::io::IntoRawHandle;
+
+        let raw = std::fs::File::open("NUL").unwrap().into_raw_handle();
+        let owned = OwnedHandle::new(raw).unwrap();
+        assert_eq!(owned.raw(), raw, "(OwnedHandle::raw): expected the wrapped handle");
+        drop(owned);
+        // SAFETY: `raw` is no longer open, so this only reports
+        // `ERROR_INVALID_HANDLE`; the process has no other thread opening
+        // handles that could have reused the value.
+        let closed_again = unsafe { CloseHandle(raw) };
+        assert_eq!(
+            closed_again, 0,
+            "(CloseHandle after drop): expected failure | received: success"
+        );
+    }
+
+    #[test]
+    fn handle_wrapper_can_cross_threads() {
+        fn assert_send_and_sync<T: Send + Sync>() {}
+        assert_send_and_sync::<OwnedHandle>();
     }
 
     #[test]
