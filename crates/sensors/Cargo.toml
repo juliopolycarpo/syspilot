@@ -24,4 +24,8 @@ fan-control = ["syspilot-hw/fan-control"]
 [dependencies]
 syspilot-proto.workspace = true
 syspilot-hw.workspace = true
+
+[dev-dependencies]
+# Only a test asks whether the driver is installed; the worker reaches the
+# driver through `syspilot-hw`.
 syspilot-pawnio.workspace = true
