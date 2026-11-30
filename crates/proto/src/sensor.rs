@@ -24,7 +24,7 @@
 //! the words it copied belong to one sample.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering, fence};
 
 use serde::{Deserialize, Serialize};
 
@@ -251,7 +251,10 @@ impl<'a> SectionWriter<'a> {
         // Odd sequence: readers back off until the matching even store.
         // `&mut self` guarantees a single writer, so a plain add suffices.
         let start = sequence.load(Ordering::Relaxed).wrapping_add(1);
-        sequence.store(start, Ordering::SeqCst);
+        sequence.store(start, Ordering::Relaxed);
+        // Keeps the data stores below from moving before the odd sequence
+        // becomes visible. Pairs with the reader's acquire fence.
+        fence(Ordering::Release);
 
         let mut count = 0;
         for sample in samples.into_iter().take(SECTION_CAPACITY) {
@@ -265,7 +268,8 @@ impl<'a> SectionWriter<'a> {
         self.words[3].store(timestamp_ms, Ordering::Relaxed);
         self.words[4].store(pack(count as u32, generation), Ordering::Relaxed);
 
-        sequence.store(start.wrapping_add(1), Ordering::SeqCst);
+        // Release: a reader that sees the even value also sees the data above.
+        sequence.store(start.wrapping_add(1), Ordering::Release);
         count
     }
 }
@@ -296,7 +300,7 @@ impl<'a> SectionReader<'a> {
     pub fn read(&self, out: &mut Vec<Sample>) -> Result<SampleHeader, SectionError> {
         let sequence = &self.words[2];
         for _ in 0..READ_ATTEMPTS {
-            let before = sequence.load(Ordering::SeqCst);
+            let before = sequence.load(Ordering::Acquire);
             if before & 1 == 1 {
                 std::hint::spin_loop();
                 continue;
@@ -314,7 +318,10 @@ impl<'a> SectionReader<'a> {
                 let value = (head & FLAG_VALID != 0).then(|| f64::from_bits(bits));
                 out.push(Sample { id: low(head), value });
             }
-            if sequence.load(Ordering::SeqCst) == before {
+            // The fence keeps the data loads above from moving after the
+            // second sequence load, which may then be relaxed.
+            fence(Ordering::Acquire);
+            if sequence.load(Ordering::Relaxed) == before {
                 return Ok(SampleHeader { timestamp_ms, generation: high(counts) });
             }
         }
