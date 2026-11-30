@@ -39,8 +39,14 @@ $scriptEntry = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$insta
 $scratch = 'HKLM:\SOFTWARE\SysPilot-Test\Msi'
 $logs = Join-Path $repository 'target\package-test'
 # How long one msiexec run may take. Each takes seconds; one past this has
-# hung, and failing then keeps the logs that say where (#136).
-$installerSeconds = 600
+# hung, and failing then keeps the logs that say where (#136). A hang, its
+# clean-up removals and the rest of the clean-up fit in the CI step's 15
+# minutes, so the failure reaches the log.
+$installerSeconds = 180
+$cleanupSeconds = 120
+# Set when an msiexec run didn't end normally, so the clean-up first ends
+# what the stuck installation may be waiting on.
+$hung = $false
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $administrator = [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -79,7 +85,12 @@ function Wait-AppOpen([Diagnostics.Process] $process) {
 function Invoke-Installer([string] $step, [string[]] $arguments) {
     $log = Join-Path $logs "$step.log"
     $all = $arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")
-    $code = Invoke-BoundedProcess -What "$step, see $log" -FilePath msiexec.exe -Arguments $all -Seconds $installerSeconds
+    try {
+        $code = Invoke-BoundedProcess -What "$step, see $log" -FilePath msiexec.exe -Arguments $all -Seconds $installerSeconds
+    } catch {
+        $script:hung = $true
+        throw
+    }
     if ($code -ne 0) {
         throw "($step): expected msiexec to exit with 0 | received: $code, see $log"
     }
@@ -175,7 +186,14 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     Assert-Same 'update mode kept' $true ($kept -match 'updates = "automatic"')
     Assert-Same 'custom action kept' $true ($kept -match 'custom\.package-test')
     Assert-Same 'setting still applied' 1 (Get-ItemProperty $scratch).Kept
-    Assert-Same 'older package refused' 1603 (Invoke-BoundedProcess -What 'older package' -FilePath msiexec.exe -Arguments '/i', "`"$first`"", '/qn', '/norestart' -Seconds $installerSeconds)
+    $olderLog = Join-Path $logs 'older-package.log'
+    try {
+        $older = Invoke-BoundedProcess -What "older package, see $olderLog" -FilePath msiexec.exe -Arguments '/i', "`"$first`"", '/qn', '/norestart', '/l*v', "`"$olderLog`"" -Seconds $installerSeconds
+    } catch {
+        $hung = $true
+        throw
+    }
+    Assert-Same 'older package refused' 1603 $older
 
     # 3. Removal, again with the app open.
     $app = Start-Process (Join-Path $folder 'syspilot.exe') -ArgumentList '--instance', $instance -PassThru
@@ -202,10 +220,20 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
         if ($app -and -not $app.HasExited) {
             Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
         }
+        if ($hung) {
+            # Windows Installer goes on in its own service after its client
+            # is stopped, and a custom action stuck on the service or the
+            # app holds it, and every removal behind it.
+            Get-InstalledProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
         foreach ($package in $second, $first) {
             # A failure here must not hide the one that brought us here.
             try {
-                Invoke-BoundedProcess -What "clean-up removal of $package" -FilePath msiexec.exe -Arguments '/x', "`"$package`"", '/qn', '/norestart' -Seconds $installerSeconds | Out-Null
+                $code = Invoke-BoundedProcess -What "clean-up removal of $package" -FilePath msiexec.exe -Arguments '/x', "`"$package`"", '/qn', '/norestart' -Seconds $cleanupSeconds
+                # 1605: that package isn't installed, which is fine here.
+                if ($code -ne 0 -and $code -ne 1605) {
+                    Write-Warning "The clean-up removal of $package ended with $code."
+                }
             } catch {
                 Write-Warning $_.Exception.Message
             }
