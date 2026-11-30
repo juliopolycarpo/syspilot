@@ -417,8 +417,7 @@ fn switch_setting(
     }
     // A disabled switch at off still reads as off, so a position that isn't
     // a value is shown as a word.
-    let control =
-        if shown.known { control } else { widgets::dim(power_model::UNKNOWN_STATE).into() };
+    let control = if shown.known { control } else { widgets::dim(model::UNKNOWN).into() };
     widgets::card().content(widgets::beside(
         StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
         control,
@@ -620,7 +619,7 @@ mod tests {
                 "Hibernation",
                 unread.detail,
                 Some(caution.into()),
-                widgets::dim(power_model::UNKNOWN_STATE).into()
+                widgets::dim(model::UNKNOWN).into()
             ),
             "(hibernation unread): expected the caution under the detail and \"Unknown\" for the switch"
         );

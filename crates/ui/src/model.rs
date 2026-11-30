@@ -654,10 +654,23 @@ pub fn weakens_question(title: &str, risk: &str) -> (String, String) {
     )
 }
 
+/// What a page shows in place of a value the service couldn't read.
+pub const UNKNOWN: &str = "Unknown";
+
 /// Where a switch stands: the user's choice while a request for it is under
 /// way (`pending`, by the switch's key), otherwise `reported`.
 pub fn standing(pending: &HashMap<String, bool>, key: &str, reported: bool) -> bool {
     pending.get(key).copied().unwrap_or(reported)
+}
+
+/// The sentence for a driver that is installed but older than the app needs.
+fn driver_too_old_text(version: &str, required: &str) -> String {
+    format!("PawnIO {version} is too old. Version {required} or later is needed.")
+}
+
+/// The sentence for a driver that is installed but fails.
+fn driver_failed_text(error: &str) -> String {
+    format!("PawnIO is installed but can't be used. {}", sentence(error))
 }
 
 /// One sentence about the driver, and whether it is something to act on.
@@ -668,13 +681,10 @@ pub fn driver_text(driver: &DriverState) -> (String, Tone) {
             Tone::Caution,
         ),
         DriverState::Ready { version } => (format!("PawnIO {version} is ready."), Tone::Good),
-        DriverState::TooOld { version, required } => (
-            format!("PawnIO {version} is too old. Version {required} or later is needed."),
-            Tone::Caution,
-        ),
-        DriverState::Failed { error } => {
-            (format!("PawnIO is installed but can't be used. {}", sentence(error)), Tone::Bad)
+        DriverState::TooOld { version, required } => {
+            (driver_too_old_text(version, required), Tone::Caution)
         }
+        DriverState::Failed { error } => (driver_failed_text(error), Tone::Bad),
     }
 }
 
@@ -1089,13 +1099,10 @@ pub fn fan_gate(status: &ServiceStatus) -> Option<FanGate> {
             Tone::Caution,
             "PawnIO is not installed. SysPilot reads and sets fan speeds through it.".to_owned(),
         )),
-        DriverState::TooOld { version, required } => Some((
-            Tone::Caution,
-            format!("PawnIO {version} is too old. Version {required} or later is needed."),
-        )),
-        DriverState::Failed { error } => {
-            Some((Tone::Bad, format!("PawnIO is installed but can't be used. {}", sentence(error))))
+        DriverState::TooOld { version, required } => {
+            Some((Tone::Caution, driver_too_old_text(version, required)))
         }
+        DriverState::Failed { error } => Some((Tone::Bad, driver_failed_text(error))),
     };
     if let Some((tone, why)) = driver {
         return Some(FanGate {
@@ -2646,6 +2653,29 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(ready, ("PawnIO 2.2.0 is ready.".to_owned(), Tone::Good));
         let failed = driver_text(&DriverState::Failed { error: "access denied".into() });
         assert_eq!(failed.0, "PawnIO is installed but can't be used. Access denied.");
+    }
+
+    #[test]
+    fn the_fan_page_says_of_a_driver_that_fails_what_every_other_page_says() {
+        let status = |driver| status_with_fans(driver, read_only("any"));
+        for driver in [
+            DriverState::TooOld { version: "1.0".into(), required: "2.0".into() },
+            DriverState::Failed { error: "access denied".into() },
+        ] {
+            let (sentence, tone) = driver_text(&driver);
+            let gate = fan_gate(&status(driver.clone())).unwrap();
+            assert_eq!(
+                gate.text,
+                format!("Fan control is off. {sentence}"),
+                "(fan gate for {driver:?}): expected the driver sentence of the other pages"
+            );
+            assert_eq!(gate.tone, tone, "(fan gate tone for {driver:?})");
+        }
+    }
+
+    #[test]
+    fn a_value_that_could_not_be_read_shows_the_glossary_word() {
+        assert_eq!(UNKNOWN, "Unknown", "(UNKNOWN): expected the word of docs/ui-glossary.md");
     }
 
     #[test]

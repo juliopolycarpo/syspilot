@@ -80,7 +80,7 @@ fn region_switch(
             let on = app.standing(key, reported);
             switch(title, on, app.can_change(), on_toggled)
         }
-        None => widgets::dim(region_model::UNKNOWN).into(),
+        None => widgets::dim(model::UNKNOWN).into(),
     };
     setting(title, detail, control)
 }
@@ -102,9 +102,7 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
         )
         .on_selection_changed(context.callback(|index| input(RegionInput::TimeZone(index))))
         .into(),
-        None => {
-            widgets::strong(region.time_zone.as_deref().unwrap_or(region_model::UNKNOWN)).into()
-        }
+        None => widgets::strong(region.time_zone.as_deref().unwrap_or(model::UNKNOWN)).into(),
     };
     let zone_detail = if auto_zone {
         "Windows sets it from where the PC is. Turn that off to pick one."

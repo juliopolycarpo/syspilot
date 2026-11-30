@@ -173,14 +173,11 @@ pub const FAST_STARTUP_NEEDS_HIBERNATION: &str =
 /// Under the fast startup switch while hibernation could not be read.
 pub const FAST_STARTUP_HIBERNATION_UNREAD: &str =
     "Windows needs hibernation for fast startup, and hibernation couldn't be read.";
-/// Under a switch whose value the service could not read. [`UNKNOWN_STATE`]
+/// Under a switch whose value the service could not read. [`super::UNKNOWN`]
 /// stands in for the switch, and the banner at the top of the page names
 /// the failure.
 pub const UNREAD_TEXT: &str =
     "Couldn't be read, so it can't be changed here. The problem above says why.";
-
-/// What the page shows in place of a switch whose position isn't known.
-pub const UNKNOWN_STATE: &str = "Unknown";
 
 /// The banner text for the service's power problem, which holds a failure
 /// a line. One failure follows "Problem:"; several go under "Problems:",
@@ -199,7 +196,7 @@ pub struct SwitchShown {
     /// Where the switch stands, when `known`.
     pub on: bool,
     /// Whether `on` is a value. When it isn't, the page shows
-    /// [`UNKNOWN_STATE`] in place of the switch: a disabled switch at off
+    /// [`super::UNKNOWN`] in place of the switch: a disabled switch at off
     /// would still read as off.
     pub known: bool,
     /// Whether the switch can be flipped, rights apart.
