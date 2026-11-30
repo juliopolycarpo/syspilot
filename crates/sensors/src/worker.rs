@@ -504,15 +504,33 @@ mod tests {
             }
         }
 
-        /// Frames the worker wrote, readable while it still runs.
-        #[derive(Clone, Default)]
-        struct SharedFrames(Arc<Mutex<Vec<u8>>>);
+        /// Frames the worker wrote, readable while it still runs. Each frame
+        /// is one write, and each write is announced on a channel so that a
+        /// test waits for a frame instead of polling for it.
+        #[derive(Clone)]
+        struct SharedFrames {
+            bytes: Arc<Mutex<Vec<u8>>>,
+            written: Sender<()>,
+        }
+
+        impl SharedFrames {
+            fn new() -> (Self, Receiver<()>) {
+                let (written, announced) = mpsc::channel();
+                (Self { bytes: Arc::default(), written }, announced)
+            }
+
+            fn bytes(&self) -> Vec<u8> {
+                // A poisoned lock only means another thread panicked; the
+                // buffer is a plain byte vector and stays usable.
+                self.bytes.lock().unwrap_or_else(PoisonError::into_inner).clone()
+            }
+        }
 
         impl Write for SharedFrames {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                // A poisoned lock only means another thread panicked; the
-                // buffer is a plain byte vector and stays usable.
-                self.0.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(bytes);
+                self.bytes.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(bytes);
+                // The test may have stopped listening; the bytes are kept.
+                let _ = self.written.send(());
                 Ok(bytes.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
@@ -520,11 +538,15 @@ mod tests {
             }
         }
 
+        /// How long a test waits for something the worker does within
+        /// milliseconds before it calls it lost.
+        const PATIENCE: Duration = Duration::from_secs(10);
+
         #[test]
         fn a_stalled_service_does_not_stall_the_curve_and_a_closed_pipe_restores() {
             let (machine, handles) = replay_machine(45.0);
-            let (feed, chunks) = std::sync::mpsc::channel();
-            let frames = SharedFrames::default();
+            let (feed, chunks) = mpsc::channel();
+            let (frames, written) = SharedFrames::new();
             let worker = {
                 let frames = frames.clone();
                 std::thread::spawn(move || {
@@ -536,28 +558,32 @@ mod tests {
                     )
                 })
             };
-            // One plan and then silence: the worker steps by itself.
+            // One plan and then silence: the worker steps by itself, and the
+            // frame that says the fan is under control is the proof.
             feed.send(plan_bytes(true)).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !handles.fan_writes().contains(&(0x109, 102)) {
-                assert!(
-                    Instant::now() < deadline,
-                    "(self step): expected the curve to take the fan without a sample request | \
-                     received: {:?}",
-                    handles.fan_writes()
-                );
-                std::thread::sleep(Duration::from_millis(5));
+            while !fan_frames(frames.bytes())
+                .iter()
+                .any(|report| report[0].phase == FanPhase::Manual)
+            {
+                if let Err(error) = written.recv_timeout(PATIENCE) {
+                    panic!(
+                        "(self step): expected a frame with the manual phase without a sample \
+                         request | received: {error} after {PATIENCE:?}, fan writes {:?}",
+                        handles.fan_writes()
+                    );
+                }
             }
+            // The write to the fan came before the frame that reports it.
+            assert!(
+                handles.fan_writes().contains(&(0x109, 102)),
+                "(self step): expected 40 % of 255 written | received: {:?}",
+                handles.fan_writes()
+            );
             // The service dies: its end of the pipe closes.
             drop(feed);
             worker.join().unwrap().unwrap();
             let writes = handles.fan_writes();
             assert_eq!(writes.last(), Some(&(0x102, BIOS_MODE)), "{writes:?}");
-            let output = frames.0.lock().unwrap().clone();
-            assert!(
-                fan_frames(output).iter().any(|report| report[0].phase == FanPhase::Manual),
-                "the manual phase reached the service even without a sample request"
-            );
         }
     }
 
