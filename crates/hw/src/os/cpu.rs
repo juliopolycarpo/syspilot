@@ -85,6 +85,13 @@ fn filled_entries(returned_bytes: u32, capacity: usize) -> usize {
     (returned_bytes as usize / ENTRY_BYTES).min(capacity)
 }
 
+/// How many entries a buffer holding `held` should have after a call that
+/// reported it needs `needed_bytes`: what the call said, and at least double
+/// so that a count that keeps rising converges.
+fn entries_wanted(needed_bytes: u32, held: usize) -> usize {
+    (needed_bytes as usize).div_ceil(ENTRY_BYTES).max(held * 2)
+}
+
 /// Where the clock scaling factor comes from.
 pub(crate) trait PerformanceSource: Send {
     /// Current frequency as a percentage of nominal, or `None` while the
@@ -115,10 +122,14 @@ unsafe extern "system" {
 struct KernelTimes {
     /// The buffer of one call: the entries of one group.
     entries: Vec<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>,
-    /// Active processor groups. One group is read with the plain call, which
-    /// needs nothing the machine might not answer; more than one needs the
-    /// `Ex` call, because the plain one stays in the caller's group.
+    /// Active processor groups: how many [`read_groups`] visits.
     groups: u16,
+    /// Whether a group is read with the `Ex` call. One group is read with the
+    /// plain call, which needs nothing the machine might not answer; more
+    /// than one needs the `Ex` call, because the plain one stays in the
+    /// caller's group. Always `groups > 1`, except in a test that sends one
+    /// group through the `Ex` path.
+    extended: bool,
 }
 
 const ENTRY_BYTES: usize = size_of::<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>();
@@ -135,18 +146,20 @@ impl KernelTimes {
         // call report the size it needs.
         let per_group = (active as usize).div_ceil(usize::from(groups)).max(1);
         let zeroed = SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default();
-        Self { entries: vec![zeroed; per_group], groups }
+        Self { entries: vec![zeroed; per_group], groups, extended: groups > 1 }
     }
 
     /// Fills `entries` with the processors of `group` and returns how many
     /// it holds, or `None` if the call failed.
     fn query(&mut self, group: u16) -> Option<usize> {
-        // The second attempt covers processors that came online since the
-        // buffer was sized.
+        // The second attempt is meant to cover processors that came online
+        // since the buffer was sized. The kernel only answers a mismatch for
+        // a length that isn't whole entries, though, so for this buffer it
+        // is not reached (decision 33).
         for _ in 0..2 {
             let capacity = u32::try_from(self.entries.len() * ENTRY_BYTES).unwrap_or(u32::MAX);
             let mut returned = 0u32;
-            let status = if self.groups > 1 {
+            let status = if self.extended {
                 // SAFETY: `group` is valid for reads of the two bytes the
                 // length says; `entries` is valid for writes of `capacity`
                 // bytes; `returned` is a valid out-pointer.
@@ -173,7 +186,7 @@ impl KernelTimes {
                 }
             };
             if status == STATUS_INFO_LENGTH_MISMATCH {
-                let wanted = (returned as usize).div_ceil(ENTRY_BYTES).max(self.entries.len() * 2);
+                let wanted = entries_wanted(returned, self.entries.len());
                 self.entries.resize(wanted, SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default());
                 continue;
             }
@@ -186,17 +199,20 @@ impl KernelTimes {
     }
 }
 
+/// The times of one entry the kernel filled.
+fn cpu_times(entry: &SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION) -> CpuTimes {
+    CpuTimes {
+        idle: u64::try_from(entry.IdleTime).unwrap_or(0),
+        total: u64::try_from(entry.KernelTime)
+            .unwrap_or(0)
+            .saturating_add(u64::try_from(entry.UserTime).unwrap_or(0)),
+    }
+}
+
 impl GroupTimes for KernelTimes {
     fn read_group(&mut self, group: u16, out: &mut Vec<CpuTimes>) -> bool {
         let Some(count) = self.query(group) else { return false };
-        out.extend(self.entries[..count].iter().map(|entry| {
-            CpuTimes {
-                idle: u64::try_from(entry.IdleTime).unwrap_or(0),
-                total: u64::try_from(entry.KernelTime)
-                    .unwrap_or(0)
-                    .saturating_add(u64::try_from(entry.UserTime).unwrap_or(0)),
-            }
-        }));
+        out.extend(self.entries[..count].iter().map(cpu_times));
         true
     }
 }
@@ -368,6 +384,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
 mod tests {
     use super::*;
     use std::collections::{HashSet, VecDeque};
+    use windows_sys::Win32::Foundation::STATUS_INVALID_PARAMETER;
 
     /// Replays scripted reads; `None` is a failed read.
     struct ScriptedTimes {
@@ -497,9 +514,8 @@ mod tests {
         assert_eq!(filled_entries(0, 8), 0, "(nothing returned)");
     }
 
-    /// The real calls, which only read counters. The `Ex` call must agree
-    /// with the plain one on a one-group machine, and must refuse a group
-    /// the machine doesn't have, which is what the group loop relies on.
+    /// The real calls, which only read counters: each group, then all of
+    /// them, return as many entries as the machine has active processors.
     #[test]
     fn the_kernel_answers_one_group_at_a_time() {
         let mut kernel = KernelTimes::new();
@@ -519,33 +535,279 @@ mod tests {
         // SAFETY: trivially safe; no pointers involved.
         let active = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as usize;
         assert_eq!(all.len(), active, "(entries of all groups): expected the active count");
+    }
 
-        // Call the `Ex` form directly, whatever the group count, so that a
-        // one-group machine tests it too.
+    // -- The `Ex` call against the plain one, on the real kernel -----------
+    //
+    // These read counters only. They compare the two calls on a machine with
+    // one processor group, where both answer for the same processors; on a
+    // machine with several the plain call answers for the calling thread's
+    // group alone (decision 33), so they return early there.
+
+    type Entry = SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
+
+    /// What one raw call to the kernel answered.
+    struct RawAnswer {
+        status: NTSTATUS,
+        /// The byte count the call reported: what it wrote, or, for
+        /// `STATUS_INFO_LENGTH_MISMATCH`, what it needs.
+        returned: u32,
+        /// The entries it filled; empty unless the call succeeded.
+        entries: Vec<Entry>,
+    }
+
+    /// Calls the `Ex` form for `group`, or the plain form for `None`, with
+    /// room for `capacity` entries.
+    fn call_kernel(group: Option<u16>, capacity: usize) -> RawAnswer {
+        call_kernel_declaring(group, capacity, 0)
+    }
+
+    /// [`call_kernel`] that tells the kernel its buffer is `short_by` bytes
+    /// shorter than the `capacity` entries it really has.
+    fn call_kernel_declaring(group: Option<u16>, capacity: usize, short_by: usize) -> RawAnswer {
+        let mut entries = vec![Entry::default(); capacity];
+        let bytes = u32::try_from(capacity * ENTRY_BYTES - short_by).unwrap_or(u32::MAX);
         let mut returned = 0u32;
-        let mut buffer = vec![SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default(); 64];
-        let bytes = u32::try_from(buffer.len() * ENTRY_BYTES).unwrap_or(u32::MAX);
-        let mut ex = |group: u16| {
-            // SAFETY: `group` is valid for reads of two bytes; `buffer` is
-            // valid for writes of `bytes` bytes; `returned` is a valid
-            // out-pointer.
-            unsafe {
+        let status = match group {
+            // SAFETY: `group` is valid for reads of the two bytes the length
+            // says; `entries` is valid for writes of `bytes` bytes;
+            // `returned` is a valid out-pointer.
+            Some(group) => unsafe {
                 NtQuerySystemInformationEx(
                     SystemProcessorPerformanceInformation,
                     (&raw const group).cast(),
-                    2,
-                    buffer.as_mut_ptr().cast(),
+                    size_of::<u16>() as u32,
+                    entries.as_mut_ptr().cast(),
                     bytes,
                     &mut returned,
                 )
-            }
+            },
+            // SAFETY: `entries` is valid for writes of `bytes` bytes;
+            // `returned` is a valid out-pointer.
+            None => unsafe {
+                NtQuerySystemInformation(
+                    SystemProcessorPerformanceInformation,
+                    entries.as_mut_ptr().cast(),
+                    bytes,
+                    &mut returned,
+                )
+            },
         };
-        assert!(ex(0) >= 0, "(Ex call for group 0): expected success");
-        let beyond = kernel.groups.max(1);
-        let refused = ex(beyond);
-        assert!(
-            refused < 0,
-            "(Ex call for group {beyond}): expected a failure | received: {refused:#x}"
+        entries.truncate(if status >= 0 { filled_entries(returned, capacity) } else { 0 });
+        RawAnswer { status, returned, entries }
+    }
+
+    fn one_group_machine() -> bool {
+        // SAFETY: trivially safe; no pointers involved.
+        let groups = unsafe { GetActiveProcessorGroupCount() };
+        groups == 1
+    }
+
+    /// The calls that answer for group 0: the `Ex` call, and the plain one
+    /// where it does.
+    fn calls_for_group_zero() -> Vec<Option<u16>> {
+        let mut calls = vec![Some(0)];
+        if one_group_machine() {
+            calls.push(None);
+        }
+        calls
+    }
+
+    fn active_processors_of_group_zero() -> usize {
+        // SAFETY: trivially safe; no pointers involved.
+        unsafe { GetActiveProcessorCount(0) as usize }
+    }
+
+    /// How far a counter may seem to step back between two reads of it: the
+    /// kernel adds the time of a tick to a processor late now and then (see
+    /// `one_processor_stepping_back_a_tick_does_not_blank_the_total`). 100 ms
+    /// in the counters' 100 ns units, several ticks, and far below what
+    /// separates the idle times of two processors on a machine that has run
+    /// for a while.
+    const COUNTER_SLACK: u64 = 1_000_000;
+
+    /// Asserts that, processor by processor, `during` lies between `before`
+    /// and `after` for both counters (within [`COUNTER_SLACK`]). Counters only
+    /// grow, so this holds only if the three readings list the same
+    /// processors in the same order with the same layout.
+    fn assert_between(what: &str, before: &[CpuTimes], during: &[CpuTimes], after: &[CpuTimes]) {
+        assert_eq!(
+            (before.len(), after.len()),
+            (during.len(), during.len()),
+            "({what}): expected the same number of entries in all three readings"
+        );
+        for (processor, ((early, middle), late)) in before.iter().zip(during).zip(after).enumerate()
+        {
+            for (counter, early, middle, late) in [
+                ("idle", early.idle, middle.idle, late.idle),
+                ("total", early.total, middle.total, late.total),
+            ] {
+                assert!(
+                    middle + COUNTER_SLACK >= early && middle <= late + COUNTER_SLACK,
+                    "({what}, processor {processor}, {counter}): expected a value between \
+                     {early} and {late} | received: {middle}"
+                );
+            }
+        }
+    }
+
+    fn times_of(entries: &[Entry]) -> Vec<CpuTimes> {
+        entries.iter().map(cpu_times).collect()
+    }
+
+    #[test]
+    fn the_ex_call_for_group_zero_answers_with_as_many_entries_as_the_plain_call() {
+        if !one_group_machine() {
+            return;
+        }
+        let active = active_processors_of_group_zero();
+        let capacity = active + 16;
+        let plain = call_kernel(None, capacity);
+        let ex = call_kernel(Some(0), capacity);
+        assert!(plain.status >= 0 && ex.status >= 0, "{:#x} {:#x}", plain.status, ex.status);
+        assert_eq!(
+            (plain.entries.len(), ex.entries.len()),
+            (active, active),
+            "(entries of the plain and the Ex call): expected GetActiveProcessorCount(0)"
+        );
+        assert_eq!(
+            plain.returned, ex.returned,
+            "(bytes of the plain and the Ex call): expected the same count"
+        );
+        assert_eq!(
+            plain.returned as usize,
+            active * ENTRY_BYTES,
+            "(bytes written): expected one {ENTRY_BYTES}-byte entry per processor"
+        );
+    }
+
+    #[test]
+    fn the_ex_call_lists_the_same_processors_in_the_same_layout_as_the_plain_call() {
+        if !one_group_machine() {
+            return;
+        }
+        let capacity = active_processors_of_group_zero() + 16;
+        let before = times_of(&call_kernel(None, capacity).entries);
+        let ex = call_kernel(Some(0), capacity);
+        let after = times_of(&call_kernel(None, capacity).entries);
+        assert_between("Ex between two plain calls", &before, &times_of(&ex.entries), &after);
+        // The whole entry, not only the two counters the provider keeps: the
+        // kernel time includes the idle time, and a layout that shifted would
+        // break that for some processor.
+        for (processor, entry) in ex.entries.iter().enumerate() {
+            assert!(
+                entry.KernelTime >= entry.IdleTime && entry.IdleTime >= 0 && entry.UserTime >= 0,
+                "(Ex entry {processor}): expected non-negative times with kernel >= idle | \
+                 received: idle {}, kernel {}, user {}",
+                entry.IdleTime,
+                entry.KernelTime,
+                entry.UserTime
+            );
+        }
+    }
+
+    #[test]
+    fn the_ex_call_refuses_a_group_the_machine_does_not_have() {
+        // SAFETY: trivially safe; no pointers involved.
+        let groups = unsafe { GetActiveProcessorGroupCount() };
+        for group in [groups, groups + 1, u16::MAX] {
+            let answer = call_kernel(Some(group), active_processors_of_group_zero() + 16);
+            assert_eq!(
+                answer.status, STATUS_INVALID_PARAMETER,
+                "(Ex call for group {group} of {groups}): expected STATUS_INVALID_PARAMETER | \
+                 received: {:#x}",
+                answer.status
+            );
+            assert!(answer.entries.is_empty());
+        }
+    }
+
+    /// Measured on this class: a length that is not a whole number of entries
+    /// and too short gets `STATUS_INFO_LENGTH_MISMATCH` and the size of the
+    /// whole group. The retry in `KernelTimes::query` relies on that answer.
+    #[test]
+    fn a_length_short_of_the_group_by_a_part_of_an_entry_reports_the_size_it_needs() {
+        let active = active_processors_of_group_zero();
+        for group in calls_for_group_zero() {
+            let answer = call_kernel_declaring(group, active, 1);
+            assert_eq!(
+                answer.status, STATUS_INFO_LENGTH_MISMATCH,
+                "(call for group {group:?}, length one byte short of {active} entries): expected \
+                 STATUS_INFO_LENGTH_MISMATCH | received: {:#x}",
+                answer.status
+            );
+            assert_eq!(
+                answer.returned as usize,
+                active * ENTRY_BYTES,
+                "(length reported for group {group:?}): expected the size of {active} entries"
+            );
+            assert!(answer.entries.is_empty());
+        }
+    }
+
+    /// Measured on this class, and what `KernelTimes::query` can't see: a
+    /// length of whole entries that holds fewer than the group is filled and
+    /// answered as a success, with the bytes it wrote. The mismatch retry
+    /// never runs for a buffer sized in whole entries, as `query` sizes it
+    /// (the problem and its cost are in decision 33).
+    #[test]
+    fn a_length_of_fewer_whole_entries_than_the_group_is_filled_and_succeeds() {
+        let active = active_processors_of_group_zero();
+        if active < 2 {
+            return;
+        }
+        for group in calls_for_group_zero() {
+            let answer = call_kernel(group, active - 1);
+            assert!(
+                answer.status >= 0,
+                "(call for group {group:?}, room for {} of {active} entries): expected a success \
+                 | received: {:#x}",
+                active - 1,
+                answer.status
+            );
+            assert_eq!(
+                (answer.entries.len(), answer.returned as usize),
+                (active - 1, (active - 1) * ENTRY_BYTES),
+                "(entries and bytes filled for group {group:?}): expected what the buffer holds"
+            );
+        }
+    }
+
+    #[test]
+    fn the_buffer_grows_to_the_size_the_kernel_reports_and_at_least_doubles() {
+        let wanted = |bytes: usize, held: usize| entries_wanted(bytes as u32, held);
+        assert_eq!(wanted(28 * ENTRY_BYTES, 1), 28, "(28 entries reported, 1 held)");
+        assert_eq!(wanted(28 * ENTRY_BYTES, 20), 40, "(28 reported, 20 held: at least double)");
+        assert_eq!(wanted(28 * ENTRY_BYTES - 1, 1), 28, "(a partial trailing entry counts)");
+        assert_eq!(wanted(0, 5), 10, "(nothing reported: double)");
+    }
+
+    #[test]
+    fn a_read_forced_through_the_group_call_matches_the_plain_read() {
+        if !one_group_machine() {
+            return;
+        }
+        let capacity = active_processors_of_group_zero();
+        let mut plain = KernelTimes::new();
+        assert!(!plain.extended, "(one group): expected the plain call");
+        // One group, sent through the path a machine with several takes.
+        let mut forced =
+            KernelTimes { entries: vec![Entry::default(); capacity], groups: 1, extended: true };
+        let (mut before, mut during, mut after) = (Vec::new(), Vec::new(), Vec::new());
+        assert!(plain.read(&mut before), "(plain read): expected success");
+        assert!(forced.read(&mut during), "(read through the Ex call): expected success");
+        assert!(plain.read(&mut after), "(plain read): expected success");
+        assert_between("forced Ex read between two plain reads", &before, &during, &after);
+    }
+
+    #[test]
+    fn a_machine_with_one_group_reads_with_the_plain_call_and_one_with_more_with_the_ex_call() {
+        let kernel = KernelTimes::new();
+        assert_eq!(
+            kernel.extended,
+            kernel.groups > 1,
+            "(call used for {} group(s)): expected the Ex call exactly when there are several",
+            kernel.groups
         );
     }
 
