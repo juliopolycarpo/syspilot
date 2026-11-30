@@ -18,7 +18,8 @@ crate makes the boundary reviewable in one place.
 ## 2. Rust, no async runtime, four dependencies in the service
 
 **Decision.** The service uses threads and blocking Win32 calls. It depends on
-`windows-sys`, `serde`, `toml` and `postcard`.
+`windows-sys` directly, and on `serde`, `toml` and `postcard` through `proto`
+and `engine`.
 
 **Why.** The workload is a handful of clients and a few dozen handles. An async
 runtime would add size and background threads for no benefit, and the
@@ -544,16 +545,17 @@ worker would move the jobs but not the profile, the status or the watches.
 
 **Cost.** `"z"` gives up some loop vectorisation and inlining. Nothing in the
 service is on a hot path: it waits on handles almost all the time, and the
-work it does on an event takes microseconds. 44 KB of headroom is left, so
-the next feature in the service has to pay for itself or move work into a
-worker.
+work it does on an event takes microseconds. 44 KB of headroom was left
+then; `docs/architecture/overhead.md` has the size since. The next feature in
+the service has to pay for itself or move work into a worker.
 
 ## 27. The power plans are listed until two walks agree
 
-**Decision.** `WinPowerOptions::plans` walks the plans with `PowerEnumerate`
-until two walks in a row list the same GUIDs in the same order, up to five
-walks, and reads the names once, for the plans they agree on. A walk that
-fails counts as one that disagrees. When no two agree, the listing fails.
+**Decision.** `WinPowerOptions::plan_guids` walks the plans with
+`PowerEnumerate` until two walks in a row list the same GUIDs in the same
+order, up to five walks; `plans` reads the names once, for the plans they
+agree on. A walk that fails counts as one that disagrees. When no two agree,
+the listing fails.
 
 **Why.** `PowerEnumerate` goes by index. A plan deleted during a walk shifts
 the ones after it, so a plan that still exists can be missed (#139). The

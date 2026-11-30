@@ -75,9 +75,9 @@ and workers) share only `crates/proto`.
 | `syspilot` (`ui`) | signed-in user | WinUI 3 app (windows-reactor); links no privileged code |
 | `syspilot-companion` (`companion`) | started by the app | Direct2D window that follows an update and reopens the app |
 
-Libraries: `proto` (contract and pipe client), `engine` (enforcement state machine and Win32
-backends, depends on `proto`), `pawnio` (driver interface), `hw` (sensor providers, sampling hub,
-tuning backends; depends on `proto`, `pawnio`).
+Libraries: `proto` (contract, pipe client and the Win32 helpers both sides share), `engine`
+(enforcement state machine and Win32 backends, depends on `proto`), `pawnio` (driver interface),
+`hw` (sensor providers, sampling hub, tuning backends; depends on `proto`, `pawnio`).
 
 - Clients talk to the service over a named pipe. The service decides rights from the caller's
   token: anyone signed in reads status, catalog, states, sensors and system info (and refreshes

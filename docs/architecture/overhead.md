@@ -43,7 +43,8 @@ all the time.
   itself. When a client subscribes to sensor values it starts a *sensor
   worker* (`syspilot-sensors.exe`, next to the service), asks it for a
   sample once a second and lets it exit when the last subscriber leaves. With
-  the app closed and logging off, no sensor is read and no worker exists.
+  the app closed, logging off and no fan curve turned on, no sensor is read
+  and no worker exists.
   The reason is measured: the first use of the Windows performance counters
   costs 6.7 MB of private memory that is never returned, and takes over a
   second. In a worker that cost ends with the worker.
@@ -52,8 +53,8 @@ all the time.
   back-off. Neither can turn into a busy loop.
 - **Batched log writes.** The CSV logger buffers rows and flushes once a
   minute.
-- **Few dependencies.** The service links `windows-sys`, `serde`, `toml` and
-  `postcard`. No async runtime, no COM, no WMI. It is built for size
+- **Few dependencies.** The service links `windows-sys` directly, and
+  `serde`, `toml` and `postcard` through `proto` and `engine`. No async runtime, no COM, no WMI. It is built for size
   (`opt-level = "z"`, fat LTO, `panic = "abort"`, static CRT), and so are
   `proto` and `engine`, the two libraries that make up most of it
   ([decision 26](../decisions.md#26-the-service-is-built-with-opt-level--z)).
