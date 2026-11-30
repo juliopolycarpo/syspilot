@@ -161,6 +161,16 @@ fn on_or_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
+/// Queues `problem` as a line of its own unless it is what was `told` last,
+/// or there is none.
+fn queue_failure(events: &mut Vec<PowerEvent>, told: Option<&str>, problem: Option<&str>) {
+    if let Some(text) = problem
+        && told != Some(text)
+    {
+        events.push(PowerEvent { kind: HistoryKind::Failed, detail: text.to_owned() });
+    }
+}
+
 /// The names of the plans Windows lists, by GUID.
 type PlanNames = HashMap<String, String>;
 
@@ -761,11 +771,7 @@ impl PowerKeeper {
     /// one last told is queued as a line too, once: the registry change
     /// that follows a failed attempt would otherwise repeat it.
     fn set_problem(&mut self, problem: Option<String>) {
-        if let Some(text) = &problem
-            && self.told.as_ref() != Some(text)
-        {
-            self.events.push(PowerEvent { kind: HistoryKind::Failed, detail: text.clone() });
-        }
+        queue_failure(&mut self.events, self.told.as_deref(), problem.as_deref());
         self.told.clone_from(&problem);
         self.problem = problem;
     }
@@ -773,11 +779,7 @@ impl PowerKeeper {
     /// Makes `problem` why the plan for the power source isn't on, queued
     /// as a line when it is new.
     fn set_source_problem(&mut self, problem: Option<String>) {
-        if let Some(text) = &problem
-            && self.source_problem.as_ref() != Some(text)
-        {
-            self.events.push(PowerEvent { kind: HistoryKind::Failed, detail: text.clone() });
-        }
+        queue_failure(&mut self.events, self.source_problem.as_deref(), problem.as_deref());
         self.source_problem = problem;
     }
 
@@ -2230,6 +2232,21 @@ mod tests {
             format!("\"{SAVER}\""),
             "(list Windows won't give): expected the GUID"
         );
+    }
+
+    #[test]
+    fn a_problem_is_queued_as_a_line_once_and_never_when_there_is_none() {
+        let line = |detail: &str| PowerEvent { kind: HistoryKind::Failed, detail: detail.into() };
+        let queued = |told: Option<&str>, problem: Option<&str>| {
+            let mut events = Vec::new();
+            queue_failure(&mut events, told, problem);
+            events
+        };
+        assert_eq!(queued(None, Some("a")), [line("a")], "(first problem): expected a line");
+        assert_eq!(queued(Some("a"), Some("b")), [line("b")], "(another problem): expected a line");
+        assert_eq!(queued(Some("a"), Some("a")), [], "(the problem told last): expected no line");
+        assert_eq!(queued(Some("a"), None), [], "(no problem now): expected no line");
+        assert_eq!(queued(None, None), [], "(no problem at all): expected no line");
     }
 
     #[test]
