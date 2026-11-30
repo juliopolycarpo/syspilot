@@ -255,7 +255,17 @@ impl Structure<'_> {
     fn text_at(&self, offset: usize) -> Option<String> {
         let index = usize::from(self.u8_at(offset)?);
         let raw = self.strings.get(index.checked_sub(1)?)?;
-        Some(clean_text(&String::from_utf8_lossy(raw))).filter(|text| !text.is_empty())
+        Some(clean_text(&decode_string(raw))).filter(|text| !text.is_empty())
+    }
+}
+
+/// Decodes one SMBIOS string. Versions before 3.x do not declare an encoding
+/// and firmware writes Latin-1 (`0xE9` for "é"), so bytes that are not valid
+/// UTF-8 are read one byte per character instead of becoming U+FFFD.
+fn decode_string(raw: &[u8]) -> String {
+    match std::str::from_utf8(raw) {
+        Ok(text) => text.to_owned(),
+        Err(_) => raw.iter().map(|&byte| char::from(byte)).collect(),
     }
 }
 
@@ -859,14 +869,32 @@ mod tests {
     }
 
     #[test]
-    fn blank_string_is_none_and_non_utf8_bytes_do_not_fail() {
-        let mut table = structure(2, 0x0F, &[(0x04, &[1]), (0x05, &[2])], &["   ", "caf\u{e9}"]);
-        // Replace the UTF-8 "é" with a lone Latin-1 byte.
-        let position = table.windows(2).position(|w| w == [0xC3, 0xA9]).unwrap();
-        table.splice(position..position + 2, [0xE9]);
+    fn blank_string_is_none() {
+        let table = structure(2, 0x0F, &[(0x04, &[1])], &["   "]);
+        assert_eq!(parse(&table).tables.board.unwrap().manufacturer, None);
+    }
+
+    #[test]
+    fn utf8_string_is_kept_as_written() {
+        let table = structure(2, 0x0F, &[(0x05, &[1])], &["caf\u{e9} \u{4e2d}"]);
         let board = parse(&table).tables.board.unwrap();
-        assert_eq!(board.manufacturer, None);
-        assert_eq!(board.product.as_deref(), Some("caf\u{FFFD}"));
+        assert_eq!(board.product.as_deref(), Some("caf\u{e9} \u{4e2d}"));
+    }
+
+    #[test]
+    fn latin1_string_is_decoded_per_byte() {
+        let mut table = structure(2, 0x0F, &[(0x05, &[1])], &["caf\u{e9} Gr\u{fc}n"]);
+        // Replace each UTF-8 pair (é, ü) with the lone Latin-1 byte.
+        for (utf8, latin1) in [([0xC3, 0xA9], 0xE9), ([0xC3, 0xBC], 0xFC)] {
+            let position = table.windows(2).position(|w| w == utf8).unwrap();
+            table.splice(position..position + 2, [latin1]);
+        }
+        let board = parse(&table).tables.board.unwrap();
+        assert_eq!(
+            board.product.as_deref(),
+            Some("caf\u{e9} Gr\u{fc}n"),
+            "(latin-1 string): expected each byte read as its own character"
+        );
     }
 
     // ---- structure walking ----------------------------------------------------------
