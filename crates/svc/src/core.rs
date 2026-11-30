@@ -746,28 +746,49 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         power.set_switches_externally(true, true);
     }
 
+    /// A core over `fake` and `store` that has run its boot.
+    fn booted_core(
+        fake: &FakeOs,
+        store: &MemoryStateStore,
+        console: bool,
+    ) -> Core<MemoryStateStore> {
+        let catalog = Catalog::parse(CATALOG).unwrap();
+        let options = Box::new(fake.power.clone());
+        let mut core =
+            Core::new(fake.os(), options, test_region(), store.clone(), catalog, 26100, console);
+        core.boot();
+        core
+    }
+
     impl Fixture {
         fn new() -> Self {
             Self::with_store(MemoryStateStore::default(), FakeOs::default(), true)
         }
 
         fn with_store(store: MemoryStateStore, fake: FakeOs, console: bool) -> Self {
-            let catalog = Catalog::parse(CATALOG).unwrap();
             // The enforcer's `Os` and the keeper reach the same machine.
             let power = fake.power.clone();
             balanced_only(&power);
-            let options = Box::new(power.clone());
-            let mut core = Core::new(
-                fake.os(),
-                options,
-                test_region(),
-                store.clone(),
-                catalog,
-                26100,
-                console,
-            );
-            core.boot();
+            let core = booted_core(&fake, &store, console);
             Self { fake, power, store, core }
+        }
+
+        /// A second service run over this machine and state: the same
+        /// registry, power options and stored files, nothing else carried
+        /// over. The power options stay as they are, so a change made
+        /// behind the first run's back is what the new run finds.
+        fn restarted_core(&self) -> Core<MemoryStateStore> {
+            booted_core(&self.fake, &self.store, true)
+        }
+
+        /// [`Fixture::restarted_core`] with the helpers of a fixture.
+        fn restarted(&self) -> Self {
+            Self {
+                fake: self.fake.clone(),
+                power: self.power.clone(),
+                store: self.store.clone(),
+                core: self.restarted_core(),
+            }
         }
 
         fn ok(&mut self, request: Request) -> Effects {
@@ -1095,7 +1116,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Some(RegValue::from_dword(0)),
         );
 
-        let mut restarted = Fixture::with_store(fixture.store.clone(), fixture.fake.clone(), true);
+        let mut restarted = fixture.restarted();
         assert_eq!(restarted.value("First"), Some(RegValue::from_dword(1)), "restored at boot");
         assert!(restarted.status("other.first").enabled);
         assert!(restarted.core.problems().is_empty());
@@ -1107,7 +1128,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         fixture.ok(set_tweak("other.first", true));
         fixture.store.save(PROFILE_NAME, "schema = 1\nenabled = 7").unwrap();
 
-        let restarted = Fixture::with_store(fixture.store.clone(), fixture.fake.clone(), true);
+        let restarted = fixture.restarted();
         assert_eq!(restarted.value("First"), None, "nothing is enabled, so it is reverted");
         let problems = restarted.core.problems();
         assert_eq!(problems.len(), 1);
@@ -1198,18 +1219,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         // Something turns fast startup off; the service starts again.
         fixture.power.set_switches_externally(false, false);
-        let options = Box::new(fixture.power.clone());
-        let catalog = Catalog::parse(CATALOG).unwrap();
-        let mut core = Core::new(
-            fixture.fake.os(),
-            options,
-            test_region(),
-            fixture.store.clone(),
-            catalog,
-            26100,
-            true,
-        );
-        core.boot();
+        let core = fixture.restarted_core();
         assert_eq!(
             core.power_status().fast_startup,
             Some(true),
@@ -1279,18 +1289,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         );
 
         // The enforcer saved it: the next start of the service lists it too.
-        let options = Box::new(fixture.power.clone());
-        let catalog = Catalog::parse(CATALOG).unwrap();
-        let mut restarted = Core::new(
-            fixture.fake.os(),
-            options,
-            test_region(),
-            fixture.store.clone(),
-            catalog,
-            26100,
-            true,
-        );
-        restarted.boot();
+        let mut restarted = fixture.restarted_core();
         let (Response::History(after), _) = restarted.handle(Request::History { limit: 10 }, true)
         else {
             panic!("expected History");
