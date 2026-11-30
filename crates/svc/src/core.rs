@@ -376,6 +376,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 Response::Ok
             }
             Request::ChangeRegion(change) => {
+                let per_user = change.is_per_user();
                 match self.region.change(change, &self.profile.region, sid) {
                     Ok(stored) => {
                         effects.region = true;
@@ -387,7 +388,12 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                                 if response != Response::Ok && self.profile.region.enforce {
                                     // Windows has the change but the profile
                                     // does not: undo it now, as the power
-                                    // settings do.
+                                    // settings do. Putting things back skips
+                                    // a user whose job runs or waits, and the
+                                    // change just queued one.
+                                    if let (true, Some(sid)) = (per_user, sid) {
+                                        self.region.undo_user_change(&self.profile.region, sid);
+                                    }
                                     self.apply_region_for_the_user();
                                 }
                                 response
@@ -619,14 +625,16 @@ fn migrate_profile(profile: &mut Profile) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::region::{FakeRegionRunner, RegionJob};
     use syspilot_engine::fake::FakeOs;
-    use syspilot_engine::fake::FakePowerOptions;
-    use syspilot_engine::os::{Hive, PowerValues, RegValue, reg_type};
+    use syspilot_engine::fake::{FakePowerOptions, FakeTimeAndLanguage};
+    use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings, reg_type};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
     use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind};
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
+    use syspilot_proto::region::RegionChange;
 
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Core";
     const CATALOG: &str = r#"
@@ -1280,6 +1288,52 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(
             history.is_empty(),
             "(change not saved, then the watch): expected no line | received: {history:?}"
+        );
+    }
+
+    /// Review of #122: a language change whose profile couldn't be saved
+    /// went on to Windows, as putting things back skipped the user whose
+    /// job the change had just started.
+    #[test]
+    fn a_language_change_that_could_not_be_saved_is_undone() {
+        const SID: &str = "S-1-5-21-1-2-3-1001";
+        let mut fixture = Fixture::new();
+        let system = FakeTimeAndLanguage::default();
+        system.set_user_externally(
+            SID,
+            UserLanguageSettings {
+                format: Some("pt-BR".into()),
+                ..UserLanguageSettings::default()
+            },
+        );
+        let runner = FakeRegionRunner::default();
+        fixture.core.region = RegionKeeper::new(Box::new(system), Box::new(runner.clone()));
+        let keep = Request::ChangeRegion(RegionChange::Enforce(true));
+        let (response, _) = fixture.core.handle_as(keep, true, Some(SID));
+        assert_eq!(response, Response::Ok, "(keep): expected Ok | received: {response:?}");
+        fixture.store.fail_saves(true);
+        let change = Request::ChangeRegion(RegionChange::Format("en-US".into()));
+        let (response, _) = fixture.core.handle_as(change, true, Some(SID));
+        assert!(
+            matches!(&response, Response::Error(error) if error.code == ErrorCode::Failed),
+            "(profile not saved): expected a Failed error | received: {response:?}"
+        );
+        let started = runner.started();
+        let Some(RegionJob::User { settings, .. }) = started.first().cloned() else {
+            panic!("(change): expected its job started | received: {started:?}");
+        };
+        let outcome = RegionOutcome { job: started[0].clone(), result: Ok(()) };
+        fixture.core.region_finished(outcome, Instant::now(), 0);
+        let started = runner.started();
+        let set_back = started.get(1).and_then(|job| match job {
+            RegionJob::User { settings, .. } => settings.format.clone(),
+            RegionJob::SyncClock => None,
+        });
+        assert_eq!(settings.format.as_deref(), Some("en-US"), "(change): expected en-US set");
+        assert_eq!(
+            set_back.as_deref(),
+            Some("pt-BR"),
+            "(change not saved): expected the kept format set after it | received: {started:?}"
         );
     }
 
