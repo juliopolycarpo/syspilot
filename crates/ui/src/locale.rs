@@ -12,7 +12,7 @@ use syspilot_proto::region::{
     LanguageChoice, LocationChoice, NamedChoice, RegionChoices, validate_tag,
 };
 use syspilot_proto::win::wide;
-use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, LPARAM};
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, LPARAM};
 use windows_sys::Win32::Globalization::{
     EnumSystemGeoID, EnumSystemLocalesEx, EnumUILanguagesW, GEO_FRIENDLYNAME, GEOCLASS_NATION,
     GetGeoInfoW, GetLocaleInfoEx, LOCALE_SENGLISHDISPLAYNAME, LOCALE_SPECIFICDATA,
@@ -112,14 +112,43 @@ fn machine_subkeys(key: &str) -> Vec<String> {
                 ptr::null_mut(),
             )
         };
-        match code {
-            0 => names.push(String::from_utf16_lossy(&buffer[..length as usize])),
-            // A name too long for a layout ID is not one; the rest still are.
-            ERROR_NO_MORE_ITEMS => break,
-            _ => continue,
+        match after_enumeration(code) {
+            EnumerationStep::Take => {
+                names.push(String::from_utf16_lossy(&buffer[..length as usize]));
+            }
+            EnumerationStep::Skip => {}
+            EnumerationStep::Stop => break,
         }
     }
     names
+}
+
+/// What a subkey enumeration does after one `RegEnumKeyExW` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnumerationStep {
+    /// The call returned a name: keep it and ask for the next index.
+    Take,
+    /// The name at this index did not fit the buffer: leave it out and ask
+    /// for the next index.
+    Skip,
+    /// There is nothing more to read, or the key can't be read at all.
+    Stop,
+}
+
+/// What to do after `RegEnumKeyExW` returned `code`.
+///
+/// Only a name too long for the buffer lets the loop go on: a name that long
+/// is not a layout ID, and the entries after it still can be. Any other
+/// error, such as `ERROR_KEY_DELETED` after the key was removed under us,
+/// repeats for every index, so the loop stops instead of running through all
+/// four billion of them.
+fn after_enumeration(code: u32) -> EnumerationStep {
+    match code {
+        0 => EnumerationStep::Take,
+        ERROR_MORE_DATA => EnumerationStep::Skip,
+        // `ERROR_NO_MORE_ITEMS` is the normal end; the rest are failures.
+        _ => EnumerationStep::Stop,
+    }
 }
 
 /// Collects the names an enumeration callback is given into the `Vec`
@@ -293,6 +322,32 @@ pub fn region_choices() -> RegionChoices {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Foundation::{ERROR_KEY_DELETED, ERROR_NO_MORE_ITEMS};
+
+    #[test]
+    fn a_subkey_listing_goes_on_only_after_a_name_or_one_too_long() {
+        assert_eq!(after_enumeration(0), EnumerationStep::Take, "(success)");
+        assert_eq!(after_enumeration(ERROR_MORE_DATA), EnumerationStep::Skip, "(more data)");
+        assert_eq!(
+            after_enumeration(ERROR_NO_MORE_ITEMS),
+            EnumerationStep::Stop,
+            "(no more items)"
+        );
+    }
+
+    /// A key removed during the listing answers every index with the same
+    /// error. The loop used to `continue` on it and run through all of the
+    /// `u32` indices, and wrapped in a release build.
+    #[test]
+    fn a_subkey_listing_stops_on_an_error_that_repeats() {
+        for code in [ERROR_KEY_DELETED, 5 /* access denied */, 1 /* incorrect function */] {
+            assert_eq!(
+                after_enumeration(code),
+                EnumerationStep::Stop,
+                "(RegEnumKeyExW status {code}): expected Stop | received: a step that goes on"
+            );
+        }
+    }
 
     #[test]
     fn time_zones_run_west_to_east() {
