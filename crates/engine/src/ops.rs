@@ -167,7 +167,7 @@ pub fn detect(os: &Os, action: &Action, target: &Target) -> Result<Detection, Os
         }
         Action::Command(action) => {
             let Some(check) = &action.check else { return Ok(Detection::Unverifiable) };
-            let exit = os.launcher.run(&check.command, action.run_as, timeout_of(action))?;
+            let exit = run_command(os, action, &check.command, target)?;
             Ok(judge(exit == check.expect_exit, format!("check exit code {exit}")))
         }
     }
@@ -224,7 +224,7 @@ pub fn apply(os: &Os, action: &Action, target: &Target) -> Result<(), OsError> {
         Action::Power(PowerAction { subgroup, setting, ac, dc }) => {
             os.power.write_value(&power_plan(os, target)?, subgroup, setting, *ac, *dc)
         }
-        Action::Command(action) => run_expecting_success(os, action, &action.apply),
+        Action::Command(action) => run_expecting_success(os, action, &action.apply, target),
     }
 }
 
@@ -259,7 +259,7 @@ pub fn revert(
             os.power.write_value(&plan, &action.subgroup, &action.setting, ac, dc)
         }
         (Action::Command(action), Snapshot::Command) => match &action.undo {
-            Some(undo) => run_expecting_success(os, action, undo),
+            Some(undo) => run_expecting_success(os, action, undo, target),
             None => Ok(()),
         },
         _ => Err(OsError::new(
@@ -385,12 +385,31 @@ fn timeout_of(action: &CommandAction) -> Duration {
     Duration::from_secs(u64::from(action.timeout_secs))
 }
 
+/// Runs `command` of `action` as the account the action names. A per-user
+/// command runs as the user of its target: every signed-in user has a unit,
+/// and running them all as the first active session would check one user
+/// several times and the others never.
+fn run_command(
+    os: &Os,
+    action: &CommandAction,
+    command: &syspilot_proto::action::CommandLine,
+    target: &Target,
+) -> Result<i32, OsError> {
+    match (action.run_as, target) {
+        (RunAs::User, Target::User(sid)) => {
+            os.launcher.run_as_user(sid, command, timeout_of(action))
+        }
+        _ => os.launcher.run(command, action.run_as, timeout_of(action)),
+    }
+}
+
 fn run_expecting_success(
     os: &Os,
     action: &CommandAction,
     command: &syspilot_proto::action::CommandLine,
+    target: &Target,
 ) -> Result<(), OsError> {
-    match os.launcher.run(command, action.run_as, timeout_of(action))? {
+    match run_command(os, action, command, target)? {
         0 => Ok(()),
         exit => Err(OsError::new(
             OsErrorKind::Other,
@@ -782,6 +801,57 @@ mod tests {
         assert_eq!(launched.len(), 1);
         assert_eq!(launched[0].command.program, r"C:\undo.exe");
         assert_eq!(launched[0].timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_per_user_command_runs_as_the_user_of_its_target() {
+        const SECOND_SID: &str = "S-1-5-21-2000";
+        let fake = FakeOs::default();
+        fake.sessions.set(&[SID, SECOND_SID]);
+        let os = fake.os();
+        let Action::Command(mut command) = command_action(true, true) else {
+            panic!("(command_action): expected a command action")
+        };
+        command.run_as = RunAs::User;
+        let action = Action::Command(command);
+        let snapshot = Snapshot::Command;
+
+        for sid in [SID, SECOND_SID] {
+            let target = Target::User(sid.into());
+            detect(&os, &action, &target).unwrap();
+            apply(&os, &action, &target).unwrap();
+            revert(&os, &action, &target, &snapshot).unwrap();
+        }
+
+        let programs_and_users: Vec<(String, Option<String>)> = fake
+            .launcher
+            .launched()
+            .into_iter()
+            .map(|launched| (launched.command.program, launched.user))
+            .collect();
+        let expected: Vec<(String, Option<String>)> = [SID, SECOND_SID]
+            .into_iter()
+            .flat_map(|sid| {
+                [r"C:\check.exe", r"C:\apply.exe", r"C:\undo.exe"]
+                    .map(|program| (program.to_owned(), Some(sid.to_owned())))
+            })
+            .collect();
+        assert_eq!(
+            programs_and_users, expected,
+            "(per-user command): expected check, apply and undo each run as the target's user"
+        );
+    }
+
+    #[test]
+    fn a_machine_command_runs_without_a_user() {
+        let fake = FakeOs::default();
+        apply(&fake.os(), &command_action(false, false), &Target::Machine).unwrap();
+        let launched = fake.launcher.launched();
+        assert_eq!(
+            launched.iter().map(|launched| launched.user.clone()).collect::<Vec<_>>(),
+            [None],
+            "(machine command): expected one run that names no user"
+        );
     }
 
     #[test]
