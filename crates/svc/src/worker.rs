@@ -63,6 +63,18 @@ pub(crate) fn spawn_sibling(executable: &str) -> io::Result<(Child, ChildStdin, 
     }
 }
 
+/// Waits until `process` has ended, at most `time`, without polling.
+/// Returns whether it ended.
+pub(crate) fn ended_within(process: &Child, time: Duration) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    // Below `INFINITE`, which would wait for good.
+    let milliseconds = u32::try_from(time.as_millis()).unwrap_or(INFINITE - 1).min(INFINITE - 1);
+    // SAFETY: the handle is the child's, valid for as long as `process` is.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), milliseconds) == WAIT_OBJECT_0 }
+}
+
 /// The two ends of a started worker.
 pub struct WorkerLink {
     /// Where sample requests are written. Dropping it ends the worker.
@@ -248,14 +260,11 @@ impl Drop for Worker {
         // doing and exit, which lets it leave buses and devices tidy.
         self.requests = None;
         let Some(mut process) = self.process.take() else { return };
-        let deadline = Instant::now() + EXIT_GRACE;
-        while Instant::now() < deadline {
-            if matches!(process.try_wait(), Ok(Some(_)) | Err(_)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        // One wait on the process, not a look every 10 ms: the loop this
+        // runs on is otherwise woken 200 times by a worker that is stuck.
+        if !ended_within(&process, EXIT_GRACE) {
+            let _ = process.kill();
         }
-        let _ = process.kill();
         let _ = process.wait();
     }
 }
@@ -620,6 +629,41 @@ impl Hardware for WorkerHardware {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_for_a_child_ends_with_it_or_with_its_time() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        let start = |program: &str, arguments: &[&str]| {
+            Command::new(program)
+                .args(arguments)
+                .stdout(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap_or_else(|error| {
+                    panic!("({program}): expected it to start | received: {error}")
+                })
+        };
+        let mut quick = start("cmd", &["/c", "exit", "0"]);
+        assert!(
+            ended_within(&quick, Duration::from_secs(10)),
+            "(child that exits at once): expected it ended within 10 s"
+        );
+        let _ = quick.wait();
+
+        // Started itself, not through `cmd`: ending `cmd` would leave it.
+        let mut slow = start("ping", &["-n", "6", "127.0.0.1"]);
+        let asked = Instant::now();
+        let ended = ended_within(&slow, Duration::from_millis(50));
+        let waited = asked.elapsed();
+        let _ = slow.kill();
+        let _ = slow.wait();
+        assert!(!ended, "(child that runs five seconds): expected it not ended after 50 ms");
+        assert!(
+            waited >= Duration::from_millis(40) && waited < Duration::from_secs(3),
+            "(wait of 50 ms): expected about 50 ms | received: {waited:?}"
+        );
+    }
     use std::sync::atomic::{AtomicU32, Ordering};
     use syspilot_hw::Hub;
     use syspilot_proto::message::{Feature, SystemSummary};

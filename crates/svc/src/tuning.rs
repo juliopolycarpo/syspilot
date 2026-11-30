@@ -36,7 +36,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::Arc;
@@ -50,11 +49,8 @@ use syspilot_proto::tuning::{
     TuningDevice, TuningSetting, TuningState, TuningStatus, check_values,
 };
 
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-use windows_sys::Win32::System::Threading::WaitForSingleObject;
-
 use crate::events::{Event, EventQueue};
-use crate::worker::spawn_sibling;
+use crate::worker::{ended_within, spawn_sibling};
 
 /// When the devices are looked at after a trigger, counted from it. The
 /// later looks catch a vendor tool that writes its own values after logon.
@@ -187,9 +183,7 @@ fn run_tuner(
     std::thread::spawn(move || {
         let _ = reported.send(read_frame::<_, TuneReport>(&mut output));
     });
-    // SAFETY: the handle is the child's, valid until `process` is dropped.
-    let waited = unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) };
-    if waited != WAIT_OBJECT_0 {
+    if !ended_within(&process, Duration::from_millis(u64::from(timeout_ms))) {
         // A tuner that is still there may be stuck in a driver call, where
         // the kill may not take, or not at once. Nothing is waited for
         // after it: the event loop must hear of the timeout, whatever the
@@ -1026,6 +1020,7 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::io::AsRawHandle;
     use syspilot_proto::tuning::{TuningControl, TuningKind, TuningUnit};
 
     const CARD: &str = "gpu.amd-699f.bus-3";
