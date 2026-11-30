@@ -1238,9 +1238,32 @@ impl DemoBackend {
     }
 }
 
+/// What the service says to a request that needs an administrator.
+fn administrator_required() -> Failure {
+    Failure::Other("Administrator rights are required.".into())
+}
+
+/// The state of the entry `id`, or the service's refusal for an unknown one.
+fn entry_state<'a>(snapshot: &'a mut Snapshot, id: &str) -> Result<&'a mut EntryStatus, Failure> {
+    snapshot
+        .states
+        .iter_mut()
+        .find(|status| status.id == id)
+        .ok_or_else(|| Failure::Other(format!("There is no entry called {id}.")))
+}
+
+/// The service status and the profile, which only an administrator has.
+fn status_and_profile(
+    snapshot: &mut Snapshot,
+) -> Result<(&mut ServiceStatus, &mut Profile), Failure> {
+    match (&mut snapshot.status, &mut snapshot.profile) {
+        (Some(status), Some(profile)) => Ok((status, profile)),
+        _ => Err(administrator_required()),
+    }
+}
+
 /// Applies a request to the demo snapshot the way the service would.
 fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Result<(), Failure> {
-    let unknown = |id: &str| Failure::Other(format!("There is no entry called {id}."));
     let record = |snapshot: &mut Snapshot, id: &str, kind| {
         let event = HistoryEvent {
             unix_secs: unix_now(),
@@ -1252,8 +1275,7 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
     };
     match request {
         Request::SetTweak { id, enabled } => {
-            let status =
-                snapshot.states.iter_mut().find(|s| s.id == *id).ok_or_else(|| unknown(id))?;
+            let status = entry_state(snapshot, id)?;
             status.enabled = *enabled;
             status.drift_count = 0;
             status.state = if *enabled { ActionState::Compliant } else { ActionState::Different };
@@ -1267,9 +1289,7 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
             record(snapshot, id, kind);
         }
         Request::Reapply { id } => {
-            let status =
-                snapshot.states.iter_mut().find(|s| s.id == *id).ok_or_else(|| unknown(id))?;
-            status.state = ActionState::Compliant;
+            entry_state(snapshot, id)?.state = ActionState::Compliant;
             record(snapshot, id, HistoryKind::Restored);
         }
         Request::PutCustom(custom) => {
@@ -1342,10 +1362,7 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
         // Nothing changes behind the demo's back, so a new look finds the same.
         Request::RefreshTuning => {}
         Request::ChangePower(change) => {
-            let (Some(status), Some(profile)) = (&mut snapshot.status, &mut snapshot.profile)
-            else {
-                return Err(Failure::Other("Administrator rights are required.".into()));
-            };
+            let (status, profile) = status_and_profile(snapshot)?;
             apply_power(&mut status.power, &mut profile.power, change)?;
         }
         Request::ApplyPower => {
@@ -1354,10 +1371,7 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
             }
         }
         Request::ChangeRegion(change) => {
-            let (Some(status), Some(profile)) = (&mut snapshot.status, &mut snapshot.profile)
-            else {
-                return Err(Failure::Other("Administrator rights are required.".into()));
-            };
+            let (status, profile) = status_and_profile(snapshot)?;
             apply_region(&mut status.region, &mut profile.region, change)?;
         }
         Request::ApplyRegion => {
@@ -1381,7 +1395,7 @@ impl Backend for DemoBackend {
     fn send(&self, request: &Request) -> Result<(), Failure> {
         let mut state = self.state();
         if !state.snapshot.elevated {
-            return Err(Failure::Other("Administrator rights are required.".into()));
+            return Err(administrator_required());
         }
         apply(self.scenario, &mut state.snapshot, request)?;
         // Tell every listener that is still there.
@@ -1572,9 +1586,9 @@ mod tests {
     #[test]
     fn demo_shows_every_kind_of_state() {
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
-        let overview = model::overview(&snapshot);
+        let overview = model::overview(&snapshot, &model::tweak_index(&snapshot));
         assert_eq!((overview.checks_passed, overview.checks_total), (4, 5));
-        assert_eq!(model::attention(&snapshot).len(), 3);
+        assert_eq!(model::attention(&snapshot, &model::tweak_index(&snapshot)).len(), 3);
         assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 8);
     }
 
@@ -1724,7 +1738,11 @@ mod tests {
             (before.fast_startup, kept_before.fast_startup),
             "(hibernation off): expected fast startup's value kept, as Windows keeps it"
         );
-        assert!(change(&demo, PowerChange::FastStartup(true)).is_err());
+        assert_eq!(
+            change(&demo, PowerChange::FastStartup(true)),
+            Err(Failure::Other("Windows needs hibernation for fast startup.".into())),
+            "(fast startup on, hibernation off): expected a refusal"
+        );
 
         change(&demo, PowerChange::Enforce(false)).unwrap();
         let (_, config) = power_of(&demo);
@@ -1850,7 +1868,11 @@ mod tests {
         assert_eq!(snapshot.profile, None);
         assert!(snapshot.history.is_empty());
         assert!(!snapshot.states.is_empty());
-        assert!(demo.send(&Request::ClearHistory).is_err());
+        assert_eq!(
+            demo.send(&Request::ClearHistory),
+            Err(Failure::Other("Administrator rights are required.".into())),
+            "(standard user clears the history): expected a refusal"
+        );
     }
 
     #[test]

@@ -757,8 +757,8 @@ mod tests {
 
     #[test]
     fn plan_names_are_limited_in_characters_not_bytes() {
-        assert!(validate_plan_name("Quiet").is_ok());
-        assert!(validate_plan_name(&"é".repeat(PLAN_NAME_MAX)).is_ok());
+        assert_eq!(validate_plan_name("Quiet"), Ok(()));
+        assert_eq!(validate_plan_name(&"é".repeat(PLAN_NAME_MAX)), Ok(()));
         for bad in ["", "   ", "a\nb"] {
             assert!(validate_plan_name(bad).is_err(), "{bad:?}");
         }

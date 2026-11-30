@@ -255,10 +255,9 @@ fn position(power: &PowerStatus, guid: &str) -> Option<usize> {
 /// another plan in its place would pass that plan off as the choice, and
 /// picking it would then change nothing.
 pub fn plugged_in_index(power: &PowerStatus, config: Option<&PowerConfig>) -> Option<usize> {
-    match config.and_then(|config| config.plugged_in_plan.as_deref()) {
-        Some(guid) => position(power, guid),
-        None => position(power, &power.active_plan),
-    }
+    let guid =
+        config.and_then(|config| config.plugged_in_plan.as_deref()).unwrap_or(&power.active_plan);
+    position(power, guid)
 }
 
 /// The item the battery list shows: 0 for [`SAME_AS_PLUGGED_IN`], else one
