@@ -349,6 +349,10 @@ pub fn nearest_existing_key(os: &Os, hive: &Hive, key: &str) -> Result<Option<St
 }
 
 fn first_missing_key(os: &Os, hive: &Hive, key: &str) -> Result<Option<String>, OsError> {
+    // The usual case, at the cost of one look instead of one per level.
+    if os.registry.key_exists(hive, key)? {
+        return Ok(None);
+    }
     let mut end = 0;
     for part in key.split('\\') {
         end += part.len();
