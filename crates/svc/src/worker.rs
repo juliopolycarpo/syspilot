@@ -245,10 +245,11 @@ impl Worker {
         }
     }
 
-    /// Asks for one sample. `None` when the worker is gone or too slow. The
-    /// fan plan and the controller's reports travel along: the plan goes
-    /// first, and a report that arrives before the answer is kept.
-    fn sample(&mut self) -> Option<Vec<Option<f64>>> {
+    /// Asks for one sample. `None` when the worker is gone or takes longer
+    /// than `timeout`. The fan plan and the controller's reports travel
+    /// along: the plan goes first, and a report that arrives before the
+    /// answer is kept.
+    fn sample(&mut self, timeout: Duration) -> Option<Vec<Option<f64>>> {
         let pipe = self.requests.clone()?;
         // A worker that samples is the one a plan or a sleep must reach.
         fans_of(&self.fans).pipe = Arc::downgrade(&pipe);
@@ -257,7 +258,7 @@ impl Worker {
             pipe.push_fans(&self.fans)?;
             pipe.send(&[SAMPLE_REQUEST])?;
         }
-        let deadline = Instant::now() + SAMPLE_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         loop {
             let wait = deadline.saturating_duration_since(Instant::now());
             match self.frames.recv_timeout(wait) {
@@ -320,6 +321,8 @@ struct WorkerProvider {
     spawner: Arc<dyn WorkerSpawner>,
     /// Wait before the first restart; doubled after each failed one.
     restart_delay: Duration,
+    /// How long a sample waits for the worker's answer.
+    sample_timeout: Duration,
     specs: Vec<SensorSpec>,
     needs_driver: Vec<bool>,
     fans: SharedFans,
@@ -331,6 +334,7 @@ impl WorkerProvider {
         sensors: &SensorList,
         spawner: Arc<dyn WorkerSpawner>,
         restart_delay: Duration,
+        sample_timeout: Duration,
         fans: SharedFans,
     ) -> Self {
         let needs_driver = sensors.sensors.iter().map(|sensor| sensor.driver).collect();
@@ -338,6 +342,7 @@ impl WorkerProvider {
             link: Link::Live(worker),
             spawner,
             restart_delay,
+            sample_timeout,
             specs: specs_of(sensors),
             needs_driver,
             fans,
@@ -349,23 +354,30 @@ impl WorkerProvider {
         Link::Down { retry_at: Instant::now() + delay, delay: (delay * 2).min(RESTART_DELAY_LIMIT) }
     }
 
+    /// Asks `worker` for a sample. The worker stays live only when it answers
+    /// with one value per sensor; otherwise it is replaced after `delay`. A
+    /// worker kept after a missed answer would still owe it: the late frame
+    /// waits in the channel and answers the next request, which leaves every
+    /// later sample one request old.
+    fn sampled(&self, mut worker: Worker, delay: Duration) -> (Link, Option<Vec<Option<f64>>>) {
+        match worker.sample(self.sample_timeout) {
+            Some(values) if values.len() == self.specs.len() => (Link::Live(worker), Some(values)),
+            _ => {
+                // The worker hands the fans back when it ends; what it
+                // last reported is no longer true.
+                fans_of(&self.fans).runtime.clear();
+                (Self::down(delay), None)
+            }
+        }
+    }
+
     /// One step with the worker: its values, or `None` while there are none.
     /// Only a live worker is ever waited for, and only once: after a missed
     /// answer it is replaced, so a stuck device costs one stall per restart.
     fn step(&mut self) -> Option<Vec<Option<f64>>> {
         let link = std::mem::replace(&mut self.link, Self::down(self.restart_delay));
         let (link, values) = match link {
-            Link::Live(mut worker) => match worker.sample() {
-                Some(values) if values.len() == self.specs.len() => {
-                    (Link::Live(worker), Some(values))
-                }
-                _ => {
-                    // The worker hands the fans back when it ends; what it
-                    // last reported is no longer true.
-                    fans_of(&self.fans).runtime.clear();
-                    (Self::down(self.restart_delay), None)
-                }
-            },
+            Link::Live(worker) => self.sampled(worker, self.restart_delay),
             Link::Down { retry_at, delay } if Instant::now() >= retry_at => {
                 match self.spawner.spawn() {
                     Ok(link) => {
@@ -380,8 +392,7 @@ impl WorkerProvider {
                 // The same sensors in the same order, or its values would
                 // land on the wrong IDs.
                 Some(Some(probed)) if specs_of(&probed.sensors) == self.specs => {
-                    let values = worker.sample();
-                    (Link::Live(worker), values)
+                    self.sampled(worker, delay)
                 }
                 Some(_) => (Self::down(delay), None),
                 None if since.elapsed() > PROBE_TIMEOUT => (Self::down(delay), None),
@@ -422,6 +433,8 @@ pub struct WorkerHardware {
     spawner: Arc<dyn WorkerSpawner>,
     /// Wait before a failed worker is replaced; see [`WorkerProvider`].
     restart_delay: Duration,
+    /// How long a sample waits for the worker's answer.
+    sample_timeout: Duration,
     /// How long a worker started without waiting may take to report.
     probe_timeout: Duration,
     /// Reads the installed driver version without opening the driver. A
@@ -454,6 +467,7 @@ impl WorkerHardware {
         Self {
             spawner,
             restart_delay: RESTART_DELAY,
+            sample_timeout: SAMPLE_TIMEOUT,
             probe_timeout: PROBE_TIMEOUT,
             installed_driver,
             report: None,
@@ -625,6 +639,7 @@ impl Hardware for WorkerHardware {
                     &probed.sensors,
                     self.spawner.clone(),
                     self.restart_delay,
+                    self.sample_timeout,
                     self.fans.clone(),
                 );
                 self.remember(Ok(probed));
@@ -713,7 +728,7 @@ mod tests {
             "(wait of 50 ms): expected about 50 ms | received: {waited:?}"
         );
     }
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use syspilot_hw::Hub;
     use syspilot_proto::message::{Feature, SystemSummary};
     use syspilot_proto::sensor::{DeviceClass, DeviceInfo, SensorInfo, SensorKind};
@@ -1143,6 +1158,139 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(started.load(Ordering::Relaxed), 2, "exactly one replacement");
+    }
+
+    /// The number of the worker in the value it answers with: worker 2's
+    /// third answer is `203.0`, so a reading says whose answer it is.
+    fn tagged(worker: u32, answer: u32) -> f64 {
+        f64::from(worker * 100 + answer)
+    }
+
+    /// A worker that answers every request with [`tagged`] values. Before
+    /// its first answer it waits for `gate` (when it has one) and tells
+    /// `first_request_read` that the request arrived.
+    fn tagged_worker(
+        mut requests: impl Read,
+        mut frames: impl Write,
+        worker: u32,
+        gate: Option<(mpsc::Receiver<()>, Arc<AtomicBool>)>,
+    ) {
+        if write_frame(&mut frames, &WorkerFrame::Probed(Box::new(fake_report()))).is_err() {
+            return;
+        }
+        let mut gate = gate;
+        let mut answers = 0;
+        let mut request = [0u8; 1];
+        while matches!(requests.read(&mut request), Ok(1)) {
+            answers += 1;
+            if let Some((release, first_request_read)) = gate.take() {
+                first_request_read.store(true, Ordering::Release);
+                // A dropped sender also lets the answer go, so a failed test
+                // does not leave this thread waiting.
+                let _ = release.recv();
+            }
+            let sample = WorkerFrame::Sample(vec![Some(tagged(worker, answers)), None]);
+            if write_frame(&mut frames, &sample).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Starts workers for the late first sample of a replacement: worker 0
+    /// reports and then never answers, worker 1 answers its first request
+    /// only when the test says so, and later ones answer at once.
+    struct LateFirstSampleSpawner {
+        started: AtomicU32,
+        /// Opens worker 1's gate; taken when worker 1 starts.
+        gate: Mutex<Option<(mpsc::Receiver<()>, Arc<AtomicBool>)>>,
+        /// The far ends of worker 0, kept open so that it looks stuck.
+        held: Mutex<Vec<Box<dyn Send>>>,
+    }
+
+    impl WorkerSpawner for LateFirstSampleSpawner {
+        fn spawn(&self) -> io::Result<WorkerLink> {
+            let worker = self.started.fetch_add(1, Ordering::Relaxed);
+            let (request_reader, request_writer) = io::pipe()?;
+            let (frame_reader, mut frame_writer) = io::pipe()?;
+            if worker == 0 {
+                write_frame(&mut frame_writer, &WorkerFrame::Probed(Box::new(fake_report())))
+                    .map_err(io::Error::other)?;
+                let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+                held.push(Box::new(request_reader));
+                held.push(Box::new(frame_writer));
+            } else {
+                let gate = (worker == 1)
+                    .then(|| self.gate.lock().unwrap_or_else(PoisonError::into_inner).take())
+                    .flatten();
+                std::thread::spawn(move || {
+                    tagged_worker(request_reader, frame_writer, worker, gate);
+                });
+            }
+            Ok(WorkerLink {
+                requests: Box::new(request_writer),
+                frames: Box::new(frame_reader),
+                process: None,
+            })
+        }
+    }
+
+    /// Regression: a replacement whose first answer came after the timeout
+    /// was kept live. The late answer stayed in the channel and was taken
+    /// for the answer to the next request, so every sample after it was one
+    /// request old and nothing noticed.
+    #[test]
+    fn a_replacement_whose_first_sample_is_late_is_replaced_not_kept() {
+        let (release, gate) = mpsc::channel();
+        let first_request_read = Arc::new(AtomicBool::new(false));
+        let spawner = LateFirstSampleSpawner {
+            started: AtomicU32::new(0),
+            gate: Mutex::new(Some((gate, first_request_read.clone()))),
+            held: Mutex::default(),
+        };
+        let mut hardware = WorkerHardware::new(Arc::new(spawner), no_driver);
+        hardware.restart_delay = Duration::ZERO;
+        hardware.sample_timeout = Duration::from_millis(50);
+        let mut providers = hardware.providers();
+        let mut values = Vec::new();
+
+        // Worker 0 misses its answer; worker 1 replaces it and, once it has
+        // reported, is asked a first time and does not answer in time.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !first_request_read.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "(replacement worker): expected a first sample request | received: none after 5 s"
+            );
+            values.clear();
+            providers[0].sample(&mut values);
+            assert_eq!(values, [None, None], "no worker has answered yet");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The answer to that request is late now.
+        release.send(()).unwrap_or_else(|error| {
+            panic!("(replacement worker): expected it to wait for its gate | received: {error}")
+        });
+
+        // The next reading must come from a worker that answered the request
+        // it was asked, which is worker 2's first answer, not worker 1's.
+        loop {
+            values.clear();
+            providers[0].sample(&mut values);
+            if values != [None, None] {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "(replacement worker): expected values from a later worker | received: none after 5 s"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            values,
+            [Some(tagged(2, 1)), None],
+            "(first reading after a late first sample): expected worker 2's first answer | \
+             received: an answer to an earlier request"
+        );
     }
 
     #[test]
