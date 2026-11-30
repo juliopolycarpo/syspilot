@@ -76,6 +76,11 @@ fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
             b'+' => 62,
             b'/' => 63,
             b'=' => {
+                // Refused here and not after the loop: the count is a `u8`,
+                // and 256 of them would read as none.
+                if padding == 2 {
+                    return Err(problem("at most two base64 padding characters", "more"));
+                }
                 padding += 1;
                 continue;
             }
@@ -459,6 +464,13 @@ mod tests {
             ("TWFu*", "(signature): expected base64 text | received: the byte 0x2a"),
         ] {
             assert_eq!(decode_base64(bad), Err(expected.to_owned()), "(base64 {bad:?})");
+        }
+        // 256 is where a count kept in a byte comes back to zero.
+        let too_many =
+            "(signature): expected at most two base64 padding characters | received: more";
+        for padding in [3, 4, 256, 258] {
+            let bad = format!("TWFu{}", "=".repeat(padding));
+            assert_eq!(decode_base64(&bad), Err(too_many.to_owned()), "({padding} padding)");
         }
     }
 
