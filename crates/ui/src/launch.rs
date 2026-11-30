@@ -617,28 +617,24 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::scratch::ScratchDirectory;
-    use syspilot_proto::win::{SecurityDescriptor, text_at};
+    use syspilot_proto::win::text_at;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
-    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
     use windows_sys::core::PWSTR;
 
     #[test]
     fn the_icon_is_found_only_when_it_is_beside_the_executable() {
-        let directory =
-            std::env::temp_dir().join(format!("SysPilot-Test-icon-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let executable = directory.join("syspilot.exe");
+        let scratch = ScratchDirectory::new("icon");
+        let executable = scratch.path().join("syspilot.exe");
         assert_eq!(icon_beside(&executable), None);
 
-        let icon = directory.join(ICON_FILE);
+        let icon = scratch.path().join(ICON_FILE);
         std::fs::write(&icon, b"icon").unwrap();
         assert_eq!(icon_beside(&executable).as_deref(), icon.to_str());
-        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
@@ -814,12 +810,7 @@ mod tests {
     /// Windows Server, as on CI, Administrators does.
     fn make_user_owned_directory(path: &Path) {
         let own_sid = syspilot_engine::win::process_user_sid().unwrap();
-        let descriptor = SecurityDescriptor::from_sddl(&format!("O:{own_sid}")).unwrap();
-        let path_w = wide(&path.to_string_lossy());
-        // SAFETY: `path_w` is NUL-terminated; the attributes borrow
-        // `descriptor`, which outlives the call.
-        let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
-        assert_ne!(created, 0, "(user-owned directory): {}", io::Error::last_os_error());
+        make_directory_with(path, &format!("O:{own_sid}"));
     }
 
     /// Makes `path` with the owner and access list `sddl` names.
