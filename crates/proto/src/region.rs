@@ -450,7 +450,7 @@ pub fn validate_tip(field: &str, tip: &str) -> Result<(), InvalidField> {
 }
 
 /// Checks a SID: `S-1-` and numbers separated by hyphens.
-pub fn validate_sid(sid: &str) -> Result<(), InvalidField> {
+fn validate_sid(sid: &str) -> Result<(), InvalidField> {
     let expected = "a SID such as S-1-5-21-…";
     let numbers = sid.strip_prefix("S-1-").map(|rest| rest.split('-'));
     let ok = sid.len() <= 184
