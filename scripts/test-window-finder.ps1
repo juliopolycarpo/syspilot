@@ -76,7 +76,19 @@ try {
     # 4. A process that owns no windows (the idle process, id 0) finds nothing.
     Assert-Equal 'other process' ([IntPtr]::Zero) ([SysPilot.WindowFinder]::FindMainWindow([uint32]0))
 
-    # 5. capture-window.ps1 saves the window to an absolute -Path and to a
+    # 5. A process that has ended: the wait says so at once, not at the timeout.
+    $ended = Start-Process (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList '/c', 'exit' -WindowStyle Hidden -PassThru
+    $ended.WaitForExit()
+    $started = Get-Date
+    try {
+        Wait-SysPilotWindow -ProcessId $ended.Id -TimeoutSeconds 20 | Out-Null
+        Add-AssertionFailure "(ended process): expected an error naming process $($ended.Id) | received: a window"
+    } catch {
+        Assert-Equal '(ended process) message' "(window): expected process $($ended.Id) to show a SysPilot window | received: it ended" $_.Exception.Message
+    }
+    Assert-Equal '(ended process) waited under 5 s' $true (((Get-Date) - $started).TotalSeconds -lt 5)
+
+    # 6. capture-window.ps1 saves the window to an absolute -Path and to a
     # relative one (#71: an absolute one was joined to the current folder).
     $shots = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-window-finder-$PID"
     New-Item -ItemType Directory -Force $shots | Out-Null
