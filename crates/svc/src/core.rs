@@ -536,9 +536,15 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         response
     }
 
-    /// Saves `profile`, makes it current and brings the system in line.
-    /// The profile is saved first: if that fails nothing is changed.
+    /// Checks and saves `profile`, makes it current and brings the system
+    /// in line. The profile is saved first: if that fails nothing is
+    /// changed.
     fn commit(&mut self, profile: Profile, effects: &mut Effects) -> Response {
+        // The next start parses the saved profile and refuses all of it on
+        // one bad value, so nothing it would refuse is saved.
+        if let Err(problem) = profile.validate() {
+            return error(ErrorCode::Invalid, format!("The profile wasn't saved: {problem}"));
+        }
         if let Err(problem) = self.store.save(PROFILE_NAME, &profile.to_toml()) {
             return error(ErrorCode::Failed, format!("The profile could not be saved: {problem}"));
         }
@@ -1334,6 +1340,26 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             set_back.as_deref(),
             Some("pt-BR"),
             "(change not saved): expected the kept format set after it | received: {started:?}"
+        );
+    }
+
+    /// #125: a value the next start refuses must never reach the disk, as
+    /// that start would refuse the whole profile.
+    #[test]
+    fn a_profile_the_next_start_would_refuse_is_not_saved() {
+        let mut fixture = Fixture::new();
+        let before = fixture.store.load(PROFILE_NAME);
+        let mut profile = fixture.core.profile.clone();
+        profile.region.user_mut("S-1-5-21-1-2-3-1001").format = Some("es-ES_tradnl".into());
+        let response = fixture.core.commit(profile, &mut Effects::default());
+        assert!(
+            matches!(&response, Response::Error(error) if error.code == ErrorCode::Invalid),
+            "(format es-ES_tradnl): expected an Invalid error | received: {response:?}"
+        );
+        assert_eq!(
+            fixture.store.load(PROFILE_NAME),
+            before,
+            "(refused profile): expected the saved profile unchanged"
         );
     }
 
