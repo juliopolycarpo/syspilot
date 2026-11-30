@@ -106,15 +106,20 @@ jobs:
         run: ./scripts/package.ps1
 
       # The same package, as a test instance: installed, checked and removed
-      # on the runner, which must leave nothing behind.
+      # on the runner, which must leave nothing behind. As in CI, each
+      # msiexec run has its own limit in the script and this one is a
+      # backstop that ends the step, not the job, so the logs below are kept
+      # (#136).
       - name: Install and remove the package
         id: package
         shell: pwsh
+        timeout-minutes: 15
         run: ./scripts/test-package.ps1
 
-      # As in CI: Windows Installer's logs of each step, when one failed.
+      # As in CI: Windows Installer's logs of each step, when one failed,
+      # timed out or was cancelled while it ran.
       - name: Keep the package test's logs
-        if: failure() && steps.package.outcome == 'failure'
+        if: always() && (steps.package.outcome == 'failure' || steps.package.outcome == 'cancelled')
         uses: actions/upload-artifact@v7
         with:
           name: package-test-logs-${{ github.ref_name }}
