@@ -39,6 +39,7 @@
 //! and [`FileApplyMark`] are the real things.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout};
@@ -119,7 +120,8 @@ pub trait Tuner {
 fn fingerprint(setting: &TuningSetting) -> String {
     let mut text = String::from(if setting.enabled { "on" } else { "off" });
     for (key, value) in &setting.values {
-        text.push_str(&format!(" {key}={value}"));
+        // Writing to a String can't fail.
+        let _ = write!(text, " {key}={value}");
     }
     text
 }
@@ -355,11 +357,7 @@ fn first_problem(report: TuneReport) -> Result<(), String> {
 /// value, or the default of a control the setting does not list.
 fn differs(device: &TunedDevice, setting: &TuningSetting) -> bool {
     let unknown = setting.values.keys().any(|key| device.controls.iter().all(|c| &c.key != key));
-    unknown
-        || device
-            .controls
-            .iter()
-            .any(|control| control.current != control.value_in(&setting.values))
+    unknown || differing_values(device, setting) > 0
 }
 
 /// How many controls of `device` hold something else than `setting` asks
@@ -2329,7 +2327,12 @@ mod tests {
                 "Radeon RX 550 Series: (tuning.values.power-limit): expected -75..=75 | received: 90"
             )
         );
-        assert!(fixture.tuning.refusal(&[setting(&[("fan-max-speed", 1)])]).is_some());
+        assert_eq!(
+            fixture.tuning.refusal(&[setting(&[("fan-max-speed", 1)])]).as_deref(),
+            Some(
+                r#"Radeon RX 550 Series: (tuning.values): expected a control of the device | received: "fan-max-speed""#
+            )
+        );
         assert_eq!(fixture.tuning.refusal(&[setting(&[("power-limit", -20)])]), None);
         let elsewhere =
             TuningSetting { device: "gpu.amd-0000.bus-9".into(), ..setting(&[("x", 1)]) };
