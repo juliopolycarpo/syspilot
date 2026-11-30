@@ -14,22 +14,27 @@
 //!   instances of the pipe.
 //! - Each connection's privilege is decided once, from the client's token,
 //!   after the handshake.
+//! - A connection that has not sent its `Hello` within [`HANDSHAKE_LIMIT`]
+//!   is closed, so a client that connects and stays silent cannot hold a
+//!   slot. One watchdog thread ends those reads; it has no timer while no
+//!   handshake is pending.
 
 use std::io;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use syspilot_proto::frame::{read_frame, write_frame};
+use syspilot_proto::frame::{FrameError, read_frame, write_frame};
 use syspilot_proto::message::{
     ErrorCode, Event as ClientEvent, Request, Response, ServiceError, Welcome,
 };
 use syspilot_proto::win::{OwnedHandle, PipeStream, SecurityDescriptor, wide};
 use syspilot_proto::{Instance, PROTOCOL_VERSION};
-use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError};
+use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe,
@@ -61,22 +66,34 @@ fn pipe_sddl() -> String {
 }
 /// Connections served at once. Further clients wait for a free instance.
 const MAX_CONNECTIONS: usize = 32;
+/// How long a connection has to send its `Hello`. Any signed-in user may
+/// connect, so a client that sends nothing would otherwise hold its slot
+/// until it exits (#152). A real client sends it as soon as it connects.
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
+/// How soon the watchdog cancels again a read that is still pending. The
+/// first cancel is lost when it lands before the connection's thread has
+/// entered its read, so it is repeated until the thread leaves the handshake.
+const CANCEL_RETRY: Duration = Duration::from_millis(50);
 /// Events buffered per subscriber before it is considered gone.
 const SUBSCRIBER_BACKLOG: usize = 64;
 const BUFFER_BYTES: u32 = 64 * 1024;
 
 /// Counts live connections so the listener can stop at the limit.
-#[derive(Default)]
 struct ConnectionLimit {
+    max: usize,
     live: Mutex<usize>,
     freed: Condvar,
 }
 
 impl ConnectionLimit {
+    fn new(max: usize) -> Self {
+        Self { max, live: Mutex::new(0), freed: Condvar::new() }
+    }
+
     /// Blocks until a connection slot is free, then takes it.
     fn acquire(&self) {
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        while *live >= MAX_CONNECTIONS {
+        while *live >= self.max {
             live = self.freed.wait(live).unwrap_or_else(PoisonError::into_inner);
         }
         *live += 1;
@@ -86,6 +103,111 @@ impl ConnectionLimit {
         *self.live.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
         self.freed.notify_one();
     }
+}
+
+/// A connection that has not finished its handshake.
+struct Watched {
+    id: u64,
+    /// The pipe handle, as an integer so the entry can be shared between
+    /// threads. Valid while the entry is in [`Handshakes`]: the connection
+    /// removes it before its stream closes.
+    handle: isize,
+    due: Instant,
+}
+
+/// What the watchdog does at one moment.
+struct Sweep {
+    /// Handles whose read to cancel now.
+    cancel: Vec<isize>,
+    /// How long to sleep before the next look; `None` while nothing is
+    /// pending, which means an untimed wait.
+    wait: Option<Duration>,
+}
+
+/// Decides which handshakes are past their limit at `now` and when to look
+/// again. A handshake that is due is scheduled for another cancel after
+/// [`CANCEL_RETRY`], until its connection takes it off the list.
+fn sweep(watched: &mut [Watched], now: Instant) -> Sweep {
+    let mut cancel = Vec::new();
+    for entry in watched.iter_mut().filter(|entry| entry.due <= now) {
+        cancel.push(entry.handle);
+        entry.due = now + CANCEL_RETRY;
+    }
+    let wait = watched.iter().map(|entry| entry.due.saturating_duration_since(now)).min();
+    Sweep { cancel, wait }
+}
+
+/// The connections still in their handshake, and the one thread that ends
+/// the reads of those that take too long. The thread sleeps until the
+/// nearest limit and waits without a timeout while none is pending, so an
+/// idle service has no wake-up from it.
+#[derive(Default)]
+struct Handshakes {
+    watched: Mutex<Vec<Watched>>,
+    changed: Condvar,
+    next_id: AtomicU64,
+}
+
+/// A connection's entry in [`Handshakes`]; dropping it takes the entry off.
+struct HandshakeWatch<'a> {
+    handshakes: &'a Handshakes,
+    id: u64,
+}
+
+impl Drop for HandshakeWatch<'_> {
+    fn drop(&mut self) {
+        // Under the lock the watchdog holds while it cancels, so no cancel
+        // is in flight once this returns and the handle may close.
+        let mut watched = self.handshakes.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        watched.retain(|entry| entry.id != self.id);
+    }
+}
+
+impl Handshakes {
+    /// Starts the clock for the connection on `handle`. The returned watch
+    /// must be dropped before the handle closes.
+    fn begin(&self, handle: &OwnedHandle, limit: Duration) -> HandshakeWatch<'_> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let entry = Watched { id, handle: handle.raw() as isize, due: Instant::now() + limit };
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
+        self.changed.notify_one();
+        HandshakeWatch { handshakes: self, id }
+    }
+
+    /// The watchdog thread's body.
+    fn watch(&self) {
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let Sweep { cancel, wait } = sweep(&mut watched, Instant::now());
+            for handle in cancel {
+                // SAFETY: the entry is still listed and the lock is held, so
+                // its connection has not dropped its watch and its stream is
+                // still open. A null `OVERLAPPED` cancels every pending
+                // operation on the handle, ours included.
+                unsafe { CancelIoEx(handle as HANDLE, ptr::null()) };
+            }
+            watched = match wait {
+                Some(wait) => {
+                    self.changed
+                        .wait_timeout(watched, wait)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+                None => self.changed.wait(watched).unwrap_or_else(PoisonError::into_inner),
+            };
+        }
+    }
+}
+
+/// Reads a connection's first frame, ended by the watchdog when it takes
+/// longer than `limit`.
+fn read_first_request(
+    stream: &mut PipeStream,
+    handshakes: &Handshakes,
+    limit: Duration,
+) -> Result<Request, FrameError> {
+    let _watch = handshakes.begin(stream.handle(), limit);
+    read_frame(stream)
 }
 
 /// What the loop has handed to connections but they have not written yet:
@@ -160,14 +282,41 @@ fn create_instance(
 /// taken, which means another copy (or an impostor) is running. Returns what
 /// its connections have yet to write.
 pub fn start(instance: &Instance, queue: Arc<EventQueue>) -> io::Result<Arc<PendingWrites>> {
+    start_with(
+        instance,
+        queue,
+        PipeLimits { handshake: HANDSHAKE_LIMIT, connections: MAX_CONNECTIONS },
+    )
+}
+
+/// The limits [`start`] passes the production values of, so tests can use
+/// short ones.
+#[derive(Clone, Copy)]
+struct PipeLimits {
+    /// How long a connection has to send its `Hello`.
+    handshake: Duration,
+    /// Connections served at once.
+    connections: usize,
+}
+
+fn start_with(
+    instance: &Instance,
+    queue: Arc<EventQueue>,
+    limits: PipeLimits,
+) -> io::Result<Arc<PendingWrites>> {
     let name = wide(&instance.pipe_name());
     let security = SecurityDescriptor::from_sddl(&pipe_sddl())?;
     let first = create_instance(&name, &security, true)?;
     let pending = Arc::new(PendingWrites::default());
     let for_listener = pending.clone();
+    let handshakes = Arc::new(Handshakes::default());
+    let for_watchdog = handshakes.clone();
+    std::thread::Builder::new()
+        .name("pipe-handshake-watchdog".into())
+        .spawn(move || for_watchdog.watch())?;
     std::thread::Builder::new()
         .name("pipe-listener".into())
-        .spawn(move || listen(name, security, first, queue, for_listener))?;
+        .spawn(move || listen(name, security, first, queue, for_listener, handshakes, limits))?;
     Ok(pending)
 }
 
@@ -177,8 +326,10 @@ fn listen(
     first: OwnedHandle,
     queue: Arc<EventQueue>,
     pending: Arc<PendingWrites>,
+    handshakes: Arc<Handshakes>,
+    limits: PipeLimits,
 ) {
-    let limit = Arc::new(ConnectionLimit::default());
+    let limit = Arc::new(ConnectionLimit::new(limits.connections));
     let mut next = Some(first);
     let mut failures = 0;
     loop {
@@ -209,8 +360,9 @@ fn listen(
         }
         let stream = PipeStream::from_handle(instance);
         let (queue, limit_for_thread, pending) = (queue.clone(), limit.clone(), pending.clone());
+        let handshakes = handshakes.clone();
         let spawned = std::thread::Builder::new().name("pipe-connection".into()).spawn(move || {
-            serve(stream, &queue, &pending);
+            serve(stream, &queue, &pending, &handshakes, limits.handshake);
             limit_for_thread.release();
         });
         if spawned.is_err() {
@@ -270,8 +422,14 @@ fn forward_events(stream: &mut PipeStream, events: &Receiver<ClientEvent>) {
 }
 
 /// Serves one connection until the client leaves or the service stops.
-fn serve(mut stream: PipeStream, queue: &EventQueue, pending: &PendingWrites) {
-    match read_frame(&mut stream) {
+fn serve(
+    mut stream: PipeStream,
+    queue: &EventQueue,
+    pending: &PendingWrites,
+    handshakes: &Handshakes,
+    handshake_limit: Duration,
+) {
+    match read_first_request(&mut stream, handshakes, handshake_limit) {
         Ok(Request::Hello { protocol }) if protocol == PROTOCOL_VERSION => {}
         Ok(Request::Hello { protocol }) => {
             let message = format!(
@@ -357,6 +515,13 @@ mod tests {
 
     impl TestServer {
         fn start() -> Self {
+            Self::start_limited(PipeLimits {
+                handshake: HANDSHAKE_LIMIT,
+                connections: MAX_CONNECTIONS,
+            })
+        }
+
+        fn start_limited(limits: PipeLimits) -> Self {
             let name = format!(
                 "SysPilot-Test.pipe-{}-{}",
                 std::process::id(),
@@ -364,7 +529,7 @@ mod tests {
             );
             let instance = Instance::named(&name).unwrap();
             let queue = EventQueue::new().unwrap();
-            let pending = start(&instance, queue.clone()).unwrap();
+            let pending = start_with(&instance, queue.clone(), limits).unwrap();
             Self { instance, queue, pending }
         }
 
@@ -547,6 +712,131 @@ mod tests {
             Response::Error(error) => assert_eq!(error.code, ErrorCode::Invalid),
             other => panic!("expected Invalid | received: {other:?}"),
         }
+    }
+
+    /// Fails unless reading from `stream` ends with an error within 5 s. The
+    /// read runs on its own thread because a pipe read has no timeout; a
+    /// connection the server never closes leaves that thread behind, which
+    /// the process exit after the failing test ends.
+    fn assert_closed_by_server(mut stream: PipeStream, what: &str) {
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(read_frame::<_, Response>(&mut stream));
+        });
+        match outcome.recv_timeout(Duration::from_secs(5)) {
+            Ok(Err(_)) => {}
+            Ok(Ok(response)) => {
+                panic!("({what}): expected closed | received a response: {response:?}")
+            }
+            Err(_) => panic!("({what}): expected closed within 5 s | received: still open"),
+        }
+    }
+
+    fn watched(id: u64, due: Instant) -> Watched {
+        Watched { id, handle: id as isize, due }
+    }
+
+    #[test]
+    fn the_watchdog_waits_without_a_timeout_while_no_handshake_is_pending() {
+        let result = sweep(&mut [], Instant::now());
+        assert!(result.cancel.is_empty(), "(handles to cancel): expected none");
+        assert_eq!(result.wait, None, "(wait with nothing pending): expected an untimed wait");
+    }
+
+    #[test]
+    fn the_watchdog_sleeps_until_the_nearest_limit() {
+        let now = Instant::now();
+        let mut entries =
+            [watched(1, now + Duration::from_secs(4)), watched(2, now + Duration::from_secs(2))];
+        let result = sweep(&mut entries, now);
+        assert!(result.cancel.is_empty(), "(handles to cancel before any limit): expected none");
+        assert_eq!(result.wait, Some(Duration::from_secs(2)), "(wait for the nearest limit)");
+    }
+
+    #[test]
+    fn the_watchdog_cancels_the_handshakes_past_their_limit_and_retries_them() {
+        let now = Instant::now();
+        let mut entries = [
+            watched(1, now - Duration::from_millis(1)),
+            watched(2, now + Duration::from_secs(2)),
+            watched(3, now),
+        ];
+        let result = sweep(&mut entries, now);
+        assert_eq!(result.cancel, [1, 3], "(handles to cancel): expected the two that are due");
+        assert_eq!(result.wait, Some(CANCEL_RETRY), "(wait after a cancel): expected the retry");
+        // The next look finds nothing due until the retry has passed.
+        let result = sweep(&mut entries, now + CANCEL_RETRY);
+        assert_eq!(result.cancel, [1, 3], "(handles to cancel after the retry): expected a repeat");
+    }
+
+    /// The regression behind #152: a client that connects and sends nothing
+    /// held its slot until it exited. With one slot and a 300 ms limit, the
+    /// silent client must be dropped and a second one served.
+    #[test]
+    fn a_client_that_sends_nothing_loses_its_slot_after_the_handshake_limit() {
+        let limits = PipeLimits { handshake: Duration::from_millis(300), connections: 1 };
+        let server = TestServer::start_limited(limits);
+        let started = Instant::now();
+        let silent = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
+
+        // The server ends the connection: the client reads end of file or an
+        // error instead of waiting for ever.
+        assert_closed_by_server(silent, "silent connection");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "(time to close a silent connection): expected about 300 ms | received: {:?}",
+            started.elapsed()
+        );
+
+        // Its slot is free: a second client completes the handshake. The pipe
+        // name can be gone for a moment between the two instances, so retry.
+        let give_up = Instant::now() + Duration::from_secs(5);
+        let client = loop {
+            let attempt = PipeStream::connect(&server.instance.pipe_name(), 1000)
+                .map_err(|error| error.to_string())
+                .and_then(|stream| Client::handshake(stream).map_err(|error| error.to_string()));
+            match attempt {
+                Ok(client) => break client,
+                Err(error) => {
+                    assert!(
+                        Instant::now() < give_up,
+                        "(second client after the first timed out): expected served | received: {error}"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        };
+        assert_eq!(client.welcome().protocol, PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn a_client_that_stalls_inside_its_first_frame_is_dropped_too() {
+        let limits = PipeLimits { handshake: Duration::from_millis(300), connections: 4 };
+        let server = TestServer::start_limited(limits);
+        let mut slow = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
+        // Two of the four header bytes, then nothing.
+        io::Write::write_all(&mut slow, &[8, 0]).unwrap();
+        assert_closed_by_server(slow, "connection after half a frame header");
+    }
+
+    #[test]
+    fn a_client_that_finished_its_handshake_may_stay_idle_past_the_limit() {
+        let limits = PipeLimits { handshake: Duration::from_millis(200), connections: 4 };
+        let server = TestServer::start_limited(limits);
+        let mut client = server.connect();
+        std::thread::sleep(Duration::from_millis(700));
+        std::thread::scope(|scope| {
+            let request = scope.spawn(|| client.request(&Request::States));
+            let Event::Request { reply, .. } = server.next_event() else {
+                panic!("expected a Request event");
+            };
+            reply.send(Response::States(vec![])).unwrap();
+            assert_eq!(
+                request.join().unwrap().unwrap(),
+                Response::States(vec![]),
+                "(request after idling three times the handshake limit)"
+            );
+        });
     }
 
     #[test]

@@ -54,7 +54,8 @@ else only puts events on a queue:
 - **Pipe threads** (`pipe.rs`). One listener and one thread per connection do
   the blocking pipe I/O. A request is forwarded with a reply channel; the thread
   writes the answer back. A client that stops reading stalls only its own
-  thread.
+  thread. A watchdog thread closes a connection that sends no `Hello` within
+  5 seconds; it has no timer while none is pending.
 - **Registry watches** (`watch.rs`). Each watched key has an event handle armed
   with `RegNotifyChangeKeyValue` and a thread-pool wait. The pool multiplexes
   any number of handles on its own threads, so there is no 64-handle limit and

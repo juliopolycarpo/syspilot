@@ -622,3 +622,34 @@ rule doesn't depend on it.
 one and a broken library shows a problem even though the library only drives
 discrete cards. The check reads the registry and the graphics kernel, but
 only after a load failure.
+
+## 30. A connection has five seconds to send its Hello
+
+**Decision.** A pipe connection that has not delivered a complete `Hello`
+frame within 5 seconds is closed and its slot freed. One watchdog thread,
+owned by the pipe listener, keeps the connections still in their handshake
+with their limits. It sleeps until the nearest limit, waits without a timeout
+while none is pending, and ends a late connection's read with `CancelIoEx`.
+A connection takes its entry off, under the watchdog's lock, as soon as its
+first frame is read and before its handle can close. The cancel is repeated
+every 50 ms until then, because one that lands before the connection's thread
+has entered its read is lost. After the handshake nothing limits a
+connection: subscribers stay connected for hours.
+
+**Why.** Any signed-in user may connect, `listen` serves at most 32
+connections, and `serve` began with a read that had no limit. A program that
+opened 32 connections and sent nothing kept every client out, the app and an
+administrator alike, until it exited (#152). The pipe is opened for
+synchronous I/O, so the read can't time out by itself. Overlapped I/O for the
+first read only would need a second handle mode, and one timer thread per
+connection would double the threads at the limit. The event loop is not
+involved and keeps its infinite idle wait.
+
+**Cost.** One extra thread in the service, idle except while a handshake is
+pending. A client that takes more than 5 seconds to send `Hello` is refused;
+the app sends it at once.
+
+**Left open.** A client that completes `Hello` 32 times and then stays
+silent still holds every slot. That takes a signed-in user and a handshake
+per slot, and closing it is a different choice: a limit per client SID, or
+slots kept back for elevated administrators. Neither is made here.

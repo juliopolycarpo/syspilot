@@ -33,6 +33,11 @@ does not allow impersonating a pipe client that has sent nothing).
 - `PIPE_REJECT_REMOTE_CLIENTS`.
 - The ACL gives authenticated users read and write data only, without
   `FILE_CREATE_PIPE_INSTANCE`: they can connect but cannot add instances.
+- The service serves 32 connections at once. One that has not sent a complete
+  `Hello` within 5 seconds is closed, so a signed-in user who connects and
+  stays silent can't hold slots (decision 30). One that completes the
+  handshake and then idles keeps its slot; limits per user or slots for
+  administrators are not implemented.
 - Clients connect with `SECURITY_IDENTIFICATION`, so the service can identify
   them but cannot act as them. The service reverts to itself immediately after
   the check and distrusts the result if reverting fails.
