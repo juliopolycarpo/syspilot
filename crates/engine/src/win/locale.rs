@@ -37,7 +37,8 @@ use super::services::notify_parameters_changed;
 use super::{WinRegistry, WinServices, last_error, os_error};
 use crate::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, RegValue, Registry, ServiceStart, Services,
-    TIME_SERVICE_PARAMETERS_KEY, TimeAndLanguage, USER_INTERNATIONAL_KEY, UserLanguageSettings,
+    TIME_SERVICE_PARAMETERS_KEY, TimeAndLanguage, USER_DESKTOP_KEY, USER_INTERNATIONAL_KEY,
+    UserLanguageSettings,
 };
 
 /// The time zone API, the Windows Time service and a user's hive.
@@ -45,8 +46,6 @@ pub struct WinTimeAndLanguage;
 
 /// A user's languages and their keyboards.
 const USER_PROFILE_KEY: &str = r"Control Panel\International\User Profile";
-/// A user's display language.
-const DESKTOP_KEY: &str = r"Control Panel\Desktop";
 /// A user's country or region.
 const GEO_KEY: &str = r"Control Panel\International\Geo";
 /// The Windows Time service.
@@ -225,6 +224,18 @@ fn read_texts(hive: &Hive, key: &str, name: &str) -> Result<Option<Vec<String>>,
     Ok(WinRegistry.read(hive, key, name)?.as_ref().and_then(RegValue::texts))
 }
 
+/// The display language a user chose, from their pending and their current
+/// lists. A display language chosen since the user signed in is pending
+/// until they sign in again; it is still their choice. A pending list with
+/// no language in it is no choice, and the current one stands.
+fn chosen_display_language(
+    pending: Option<Vec<String>>,
+    current: Option<Vec<String>>,
+) -> Option<String> {
+    let first = |list: Option<Vec<String>>| list?.into_iter().next().filter(|tag| !tag.is_empty());
+    first(pending).or_else(|| first(current))
+}
+
 /// Collects the names an enumeration callback is given into the `Vec`
 /// `lparam` points at.
 ///
@@ -347,16 +358,10 @@ impl TimeAndLanguage for WinTimeAndLanguage {
         let default_keyboard = read_text(&hive, USER_PROFILE_KEY, "InputMethodOverride")?
             .filter(|tip| validate_tip("default-keyboard", tip).is_ok())
             .map(|tip| tip.to_ascii_uppercase());
-        // A display language chosen since the user signed in is pending
-        // until they sign in again; it is still their choice.
-        let display_language = match read_texts(&hive, DESKTOP_KEY, "PreferredUILanguagesPending")?
-        {
-            Some(pending) => pending,
-            None => read_texts(&hive, DESKTOP_KEY, "PreferredUILanguages")?.unwrap_or_default(),
-        }
-        .into_iter()
-        .next()
-        .filter(|tag| !tag.is_empty());
+        let display_language = chosen_display_language(
+            read_texts(&hive, USER_DESKTOP_KEY, "PreferredUILanguagesPending")?,
+            read_texts(&hive, USER_DESKTOP_KEY, "PreferredUILanguages")?,
+        );
         let format = read_text(&hive, USER_INTERNATIONAL_KEY, "LocaleName")?;
         let location = read_text(&hive, GEO_KEY, "Nation")?.and_then(|nation| nation.parse().ok());
         Ok(UserLanguageSettings { languages, default_keyboard, display_language, format, location })
@@ -395,6 +400,26 @@ mod tests {
             keyboards_in_order(values),
             ["0416:00020409", "0416:00000416", "0416:D0010416"],
             "(keyboards): expected the order of their numbers, in upper case"
+        );
+    }
+
+    #[test]
+    fn a_pending_display_language_wins_unless_its_list_is_empty() {
+        let list = |tags: &[&str]| Some(tags.iter().map(|tag| (*tag).to_owned()).collect());
+        assert_eq!(
+            chosen_display_language(list(&["pt-BR"]), list(&["en-US"])).as_deref(),
+            Some("pt-BR"),
+            "(pending): expected it over the current one"
+        );
+        assert_eq!(
+            chosen_display_language(list(&[]), list(&["en-US"])).as_deref(),
+            Some("en-US"),
+            "(empty pending list): expected the current one"
+        );
+        assert_eq!(
+            chosen_display_language(None, list(&[""])),
+            None,
+            "(empty tag): expected no choice"
         );
     }
 
