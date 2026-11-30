@@ -142,6 +142,19 @@ impl AppliedUnit {
     fn key(&self) -> UnitKey {
         (self.entry.clone(), self.index, self.target())
     }
+
+    /// Whether `key` names this unit: `self.key() == *key` without building
+    /// a key, for the searches that run once per unit and trigger.
+    fn is(&self, key: &UnitKey) -> bool {
+        let (entry, index, target) = key;
+        let same_target = match (target, &self.user, &self.plan) {
+            (Target::User(sid), Some(user), _) => sid == user,
+            (Target::Plan(guid), None, Some(plan)) => guid == plan,
+            (Target::Machine, None, None) => true,
+            _ => false,
+        };
+        self.index == *index && same_target && self.entry == *entry
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -640,7 +653,7 @@ impl Enforcer {
         }
         for (entry, index, action, target) in wanted {
             let key = (entry, index, target);
-            if self.applied.iter().any(|unit| unit.key() == key) {
+            if self.applied.iter().any(|unit| unit.is(&key)) {
                 continue;
             }
             changed |= self.first_apply(key, action);
@@ -695,7 +708,7 @@ impl Enforcer {
         if let Some(was) = was {
             if let Err(error) = ops::apply(&self.os, &action, &target) {
                 // Nothing was changed, so there is nothing to revert later.
-                self.applied.retain(|unit| unit.key() != key);
+                self.applied.retain(|unit| !unit.is(&key));
                 self.applied_dirty = true;
                 return self.set_problem(&key, &action, Some(Problem::from_error(&error)));
             }
@@ -711,7 +724,7 @@ impl Enforcer {
 
     /// Re-evaluates one applied unit. `forced` ignores a contested back-off.
     fn enforce(&mut self, key: &UnitKey, forced: bool) -> bool {
-        let Some(position) = self.applied.iter().position(|unit| unit.key() == *key) else {
+        let Some(position) = self.applied.iter().position(|unit| unit.is(key)) else {
             return false;
         };
         let action = self.applied[position].action.clone();
@@ -1039,7 +1052,7 @@ impl Enforcer {
             }
             Ok(Detection::Compliant { current }) => (ActionState::Compliant, current),
             Ok(Detection::Unverifiable) => {
-                let applied = self.applied.iter().any(|unit| unit.key() == *key);
+                let applied = self.applied.iter().any(|unit| unit.is(key));
                 let state = match problem {
                     Some(problem) => problem.state(),
                     None if applied => ActionState::Compliant,
@@ -1180,6 +1193,43 @@ mod tests {
                 }
             }
             delivered
+        }
+    }
+
+    #[test]
+    fn a_unit_is_the_one_its_key_names_and_no_other() {
+        let unit = |user: Option<&str>, plan: Option<&str>| AppliedUnit {
+            entry: "test.value".into(),
+            index: 1,
+            user: user.map(str::to_owned),
+            plan: plan.map(str::to_owned),
+            action: registry_entry("test.value", Scope::Machine, "Value", 1).actions.remove(0),
+            snapshot: Snapshot::Command,
+            revert_pending: false,
+            drift_count: 0,
+            last_drift_unix: None,
+        };
+        // A unit stored with a user and a plan reads as the user's.
+        let units = [
+            unit(None, None),
+            unit(Some(ALICE), None),
+            unit(None, Some("p")),
+            unit(Some(BOB), Some("p")),
+        ];
+        let mut keys: Vec<UnitKey> = units.iter().map(AppliedUnit::key).collect();
+        keys.push(("test.other".into(), 1, Target::Machine));
+        keys.push(("test.value".into(), 2, Target::Machine));
+        keys.push(("test.value".into(), 1, Target::User("p".into())));
+        keys.push(("test.value".into(), 1, Target::Plan(ALICE.into())));
+        for unit in &units {
+            for key in &keys {
+                assert_eq!(
+                    unit.is(key),
+                    unit.key() == *key,
+                    "(unit {:?}, key {key:?}): expected the answer of comparing keys",
+                    unit.key()
+                );
+            }
         }
     }
 
