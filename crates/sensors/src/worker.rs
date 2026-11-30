@@ -133,8 +133,9 @@ fn serve(
             match incoming.recv_timeout(step_interval) {
                 Ok(request) => request,
                 Err(RecvTimeoutError::Timeout) => {
-                    let values = hub.sample().to_vec();
-                    fans.tick(&Sample { keys, values: &values, at: Instant::now() });
+                    // The fans read the hub's own values: no copy is needed.
+                    let values = hub.sample();
+                    fans.tick(&Sample { keys, values, at: Instant::now() });
                     send_changes(fans, frames)?;
                     continue;
                 }
@@ -149,9 +150,12 @@ fn serve(
         match request {
             Request::Closed => return Ok(()),
             Request::Sample => {
-                let values = hub.sample().to_vec();
-                write_frame(frames, &WorkerFrame::Sample(values.clone()))?;
-                fans.tick(&Sample { keys, values: &values, at: Instant::now() });
+                let values = hub.sample();
+                // The frame owns its values, so this is the one copy; the
+                // fans then read the hub's slice. The frame goes out before
+                // the fans step, as it always has.
+                write_frame(frames, &WorkerFrame::Sample(values.to_vec()))?;
+                fans.tick(&Sample { keys, values, at: Instant::now() });
                 send_changes(fans, frames)?;
             }
             Request::Plan(plan) => {
