@@ -695,16 +695,13 @@ impl RegionKeeper {
     ) -> bool {
         // The jobs waiting count too: a user's job queued behind another
         // shows as applying.
-        let shown = |keeper: &Self| {
-            (
-                keeper.held_back,
-                keeper.problem.clone(),
-                keeper.syncing(),
-                keeper.running.clone(),
-                keeper.waiting.clone(),
-            )
-        };
-        let before = shown(self);
+        let before = (
+            self.held_back,
+            self.problem.clone(),
+            self.syncing(),
+            self.running.clone(),
+            self.waiting.clone(),
+        );
         if trigger.is_fresh_start() {
             self.held_back = false;
             self.restores.clear();
@@ -732,7 +729,13 @@ impl RegionKeeper {
             // A time zone put back is applying too.
             self.queue(RegionJob::SyncClock, cause);
         }
-        before != shown(self)
+        // Compared in place: only the snapshot above is copied.
+        let (held_back, problem, syncing, running, waiting) = before;
+        held_back != self.held_back
+            || problem != self.problem
+            || syncing != self.syncing()
+            || running != self.running
+            || waiting != self.waiting
     }
 
     /// The kept users `trigger` concerns: every one on a fresh start, the
@@ -1304,6 +1307,23 @@ mod tests {
             "(other user): expected no problem"
         );
         assert_eq!(told(&mut keeper), [], "(history): expected nothing for a change on the page");
+    }
+
+    #[test]
+    fn a_trigger_with_nothing_to_put_back_changes_nothing_the_status_shows() {
+        let (_, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        for trigger in [RegionTrigger::Boot, RegionTrigger::Changed(Some(SID.into()))] {
+            assert!(
+                !keeper.trigger(&trigger, &config, Instant::now()),
+                "(status after {trigger:?} with every kept setting in place): expected no change"
+            );
+        }
+        assert!(
+            runner.started().is_empty(),
+            "(jobs): expected none | received: {:?}",
+            runner.started()
+        );
     }
 
     #[test]
