@@ -13,19 +13,13 @@
 use std::ptr;
 
 use syspilot_proto::region::{validate_tag, validate_tip};
-use syspilot_proto::win::{OwnedHandle, wide};
-use windows_sys::Win32::Foundation::{
-    ERROR_NO_MORE_ITEMS, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID,
-};
+use syspilot_proto::win::wide;
+use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, GetLastError};
 use windows_sys::Win32::Globalization::{EnumUILanguagesW, MUI_LANGUAGE_NAME};
-use windows_sys::Win32::Security::{
-    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
-    SE_TIME_ZONE_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
-};
+use windows_sys::Win32::Security::SE_TIME_ZONE_NAME;
 use windows_sys::Win32::System::EventLog::{
     EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, GetDynamicTimeZoneInformation,
     SetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
@@ -34,7 +28,7 @@ use windows_sys::core::{BOOL, PCWSTR};
 
 use super::registry::value_names;
 use super::services::notify_parameters_changed;
-use super::{WinRegistry, WinServices, WinSessions, last_error, os_error};
+use super::{WinRegistry, WinServices, WinSessions, last_error, os_error, text_at, with_privilege};
 use crate::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, RegValue, Registry, ServiceStart, Services,
     Sessions, TIME_SERVICE_PARAMETERS_KEY, TimeAndLanguage, USER_DESKTOP_KEY,
@@ -166,54 +160,6 @@ fn zones() -> Vec<DYNAMIC_TIME_ZONE_INFORMATION> {
     found
 }
 
-/// Runs `action` with the privilege `name` turned on in this process's
-/// token, and off again afterwards.
-fn with_privilege<T>(
-    name: PCWSTR,
-    action: impl FnOnce() -> Result<T, OsError>,
-) -> Result<T, OsError> {
-    let context = "turn on the time zone privilege";
-    let mut raw: HANDLE = ptr::null_mut();
-    // SAFETY: `GetCurrentProcess` has no preconditions and returns a
-    // pseudo-handle that needs no closing.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is valid; `raw` is a valid out-pointer.
-    if unsafe { OpenProcessToken(process, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut raw) } == 0 {
-        return Err(last_error(context));
-    }
-    let token = OwnedHandle::new(raw).map_err(|_| last_error(context))?;
-    let mut luid = LUID { LowPart: 0, HighPart: 0 };
-    // SAFETY: a null system name is the local one; `name` is a static
-    // NUL-terminated string; `luid` is a valid out-pointer.
-    if unsafe { LookupPrivilegeValueW(ptr::null(), name, &mut luid) } == 0 {
-        return Err(last_error(context));
-    }
-    let set = |attributes: u32| -> Result<(), OsError> {
-        let privileges = TOKEN_PRIVILEGES {
-            PrivilegeCount: 1,
-            Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: attributes }],
-        };
-        // SAFETY: `token` was opened with adjust access; `privileges` is a
-        // complete structure for one privilege; no previous state is asked.
-        let adjusted = unsafe {
-            AdjustTokenPrivileges(token.raw(), 0, &privileges, 0, ptr::null_mut(), ptr::null_mut())
-        };
-        // SAFETY: trivially safe; reads thread-local state.
-        let code = unsafe { GetLastError() };
-        // A token without the privilege "succeeds" with this code.
-        if adjusted == 0 || code == ERROR_NOT_ALL_ASSIGNED {
-            return Err(os_error(context, if adjusted == 0 { code } else { 5 }));
-        }
-        Ok(())
-    };
-    set(SE_PRIVILEGE_ENABLED)?;
-    let result = action();
-    // Left on, the privilege would only be unused; the result is what
-    // counts.
-    let _ = set(0);
-    result
-}
-
 /// The keyboards of a language from its key's values, in the order their
 /// numbers give: tips are the value names, and other values (the language's
 /// cached name) are not keyboards.
@@ -262,17 +208,8 @@ fn chosen_display_language(
 /// `lparam` must point at a live `Vec<String>` that nothing else uses during
 /// the enumeration, and `name` at a NUL-terminated string.
 unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL {
-    let length = (0..)
-        .take_while(|&index| {
-            // SAFETY: the caller passes a NUL-terminated string and the scan
-            // stops at the terminator, so `index` stays inside it.
-            let unit = unsafe { name.add(index) };
-            // SAFETY: `unit` points at an initialised unit of that string.
-            unsafe { *unit != 0 }
-        })
-        .count();
-    // SAFETY: `name` is valid for `length` units (measured above).
-    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name, length) });
+    // SAFETY: the caller passes a NUL-terminated string, alive for the call.
+    let text = unsafe { text_at(name) };
     // SAFETY: see the function's safety section.
     let names = unsafe { &mut *(lparam as *mut Vec<String>) };
     names.push(text);
@@ -309,7 +246,7 @@ impl TimeAndLanguage for WinTimeAndLanguage {
         // Daylight saving time as the zone has it, not as an older setting
         // of a static zone may have left it.
         zone.DynamicDaylightTimeDisabled = false;
-        with_privilege(SE_TIME_ZONE_NAME, || {
+        with_privilege(SE_TIME_ZONE_NAME, "turn on the time zone privilege", || {
             // SAFETY: `zone` is a complete zone as Windows listed it.
             if unsafe { SetDynamicTimeZoneInformation(&zone) } == 0 {
                 return Err(last_error(context.clone()));

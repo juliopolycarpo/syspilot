@@ -14,7 +14,8 @@
 //! in a short window it becomes *contested*, and is retried once per
 //! exponentially growing back-off period.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -142,6 +143,19 @@ impl AppliedUnit {
     fn key(&self) -> UnitKey {
         (self.entry.clone(), self.index, self.target())
     }
+
+    /// Whether `key` names this unit: `self.key() == *key` without building
+    /// a key, for the searches that run once per unit and trigger.
+    fn is(&self, key: &UnitKey) -> bool {
+        let (entry, index, target) = key;
+        let same_target = match (target, &self.user, &self.plan) {
+            (Target::User(sid), Some(user), _) => sid == user,
+            (Target::Plan(guid), None, Some(plan)) => guid == plan,
+            (Target::Machine, None, None) => true,
+            _ => false,
+        };
+        self.index == *index && same_target && self.entry == *entry
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -157,6 +171,11 @@ struct HistoryFile {
 }
 
 type UnitKey = (String, u32, Target);
+
+/// The power plans as targets, listed at most once for a pass over the
+/// entries: every power action of the pass has the same ones, and a listing
+/// walks the plans twice and reads each name.
+type PlanTargets = OnceCell<Result<Vec<Target>, OsError>>;
 
 /// Why a unit is currently not in its desired state through no drift.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,7 +363,8 @@ impl Enforcer {
     /// Current state of every entry, in definition order. Reads the system.
     pub fn status(&self) -> Vec<EntryStatus> {
         let users = self.os.sessions.interactive_user_sids();
-        self.entries.iter().map(|entry| self.entry_status(entry, &users)).collect()
+        let plans = PlanTargets::new();
+        self.entries.iter().map(|entry| self.entry_status(entry, &users, &plans)).collect()
     }
 
     /// The registry keys to watch so that drift is noticed without polling.
@@ -425,10 +445,22 @@ impl Enforcer {
     /// Moves what was applied for the entry `from` to the entry `to`, for an
     /// entry whose ID changed. Nothing on the system changes: the settings
     /// stay applied, with their original values kept for a revert.
+    ///
+    /// When `to` was applied as well, each setting has two units after the
+    /// move. The one applied first holds the original; the other captured
+    /// what the first had written, and reverting it would put the tweaked
+    /// value back, so it is dropped.
     pub fn rename_entry(&mut self, from: &str, to: &str) {
+        let mut renamed = false;
         for unit in self.applied.iter_mut().filter(|unit| unit.entry == from) {
             unit.entry = to.to_owned();
+            renamed = true;
+        }
+        if renamed {
             self.applied_dirty = true;
+            // Units are stored in the order they were applied.
+            let mut seen: HashSet<UnitKey> = HashSet::new();
+            self.applied.retain(|unit| unit.entry != to || seen.insert(unit.key()));
         }
         self.flush();
     }
@@ -553,18 +585,36 @@ impl Enforcer {
                 Ok(()) => {
                     self.applied.remove(position);
                     self.runtime.remove(&unit.key());
+                    // A key this unit created stays while others hold values
+                    // in it; they take over removing it.
+                    if let Some((hive, root)) =
+                        ops::created_key(&unit.action, &unit.target(), &unit.snapshot)
+                    {
+                        for other in &mut self.applied {
+                            let target = other.target();
+                            ops::adopt_created_key(
+                                &other.action,
+                                &target,
+                                &mut other.snapshot,
+                                &hive,
+                                root,
+                            );
+                        }
+                    }
                     self.record(&unit.entry, HistoryKind::Reverted, described);
                 }
                 Err(error) => {
                     // Keep the snapshot and try again on the next reconcile.
-                    if !unit.revert_pending {
-                        self.applied[position].revert_pending = true;
-                        self.record(
-                            &unit.entry,
-                            HistoryKind::Failed,
-                            format!("Could not revert {described}: {error}"),
-                        );
+                    // Failing again is no news: nothing to save or to tell.
+                    if unit.revert_pending {
+                        continue;
                     }
+                    self.applied[position].revert_pending = true;
+                    self.record(
+                        &unit.entry,
+                        HistoryKind::Failed,
+                        format!("Could not revert {described}: {error}"),
+                    );
                 }
             }
             self.applied_dirty = true;
@@ -578,6 +628,7 @@ impl Enforcer {
     /// plan is added.
     fn apply_missing(&mut self, plans_only: bool) -> bool {
         let users = self.os.sessions.interactive_user_sids();
+        let plans = PlanTargets::new();
         let mut wanted: Vec<(String, u32, Action, Target)> = Vec::new();
         // Actions whose targets couldn't be listed, with why.
         let mut unlisted: Vec<(UnitKey, Action, Option<Problem>)> = Vec::new();
@@ -594,7 +645,7 @@ impl Enforcer {
                 if self.legacy_power_unit_pending(&entry.id, index) {
                     continue;
                 }
-                let listing = self.targets_of(action, &users);
+                let listing = self.targets_of(action, &users, &plans);
                 if ops::is_per_plan(action) {
                     let problem = listing.as_ref().err().map(Problem::from_error);
                     unlisted.push((Self::listing_key(&entry.id, index), action.clone(), problem));
@@ -610,7 +661,7 @@ impl Enforcer {
         }
         for (entry, index, action, target) in wanted {
             let key = (entry, index, target);
-            if self.applied.iter().any(|unit| unit.key() == key) {
+            if self.applied.iter().any(|unit| unit.is(&key)) {
                 continue;
             }
             changed |= self.first_apply(key, action);
@@ -665,7 +716,7 @@ impl Enforcer {
         if let Some(was) = was {
             if let Err(error) = ops::apply(&self.os, &action, &target) {
                 // Nothing was changed, so there is nothing to revert later.
-                self.applied.retain(|unit| unit.key() != key);
+                self.applied.retain(|unit| !unit.is(&key));
                 self.applied_dirty = true;
                 return self.set_problem(&key, &action, Some(Problem::from_error(&error)));
             }
@@ -681,7 +732,7 @@ impl Enforcer {
 
     /// Re-evaluates one applied unit. `forced` ignores a contested back-off.
     fn enforce(&mut self, key: &UnitKey, forced: bool) -> bool {
-        let Some(position) = self.applied.iter().position(|unit| unit.key() == *key) else {
+        let Some(position) = self.applied.iter().position(|unit| unit.is(key)) else {
             return false;
         };
         let action = self.applied[position].action.clone();
@@ -691,17 +742,26 @@ impl Enforcer {
 
         let runtime = self.runtime.entry(key.clone()).or_default();
         let was_contested = runtime.contested_until.is_some();
-        if !forced && runtime.contested_until.is_some_and(|until| now < until) {
+        let backing_off = !forced && runtime.contested_until.is_some_and(|until| now < until);
+        // Also while backing off: an interval left in the past would be a
+        // deadline that is always due, and the timer would fire in a loop.
+        self.schedule_interval(key);
+        if backing_off {
             return false;
         }
-        self.schedule_interval(key);
 
         let detection = match ops::detect(&self.os, &action, &target) {
             Ok(detection) => detection,
-            Err(error) => return self.set_problem(key, &action, Some(Problem::from_error(&error))),
+            Err(error) => {
+                let ended = self.end_contest(key, now);
+                return self.set_problem(key, &action, Some(Problem::from_error(&error))) | ended;
+            }
         };
         let current = match detection {
-            Detection::NotApplicable { .. } => return self.set_problem(key, &action, None),
+            Detection::NotApplicable { .. } => {
+                let ended = self.end_contest(key, now);
+                return self.set_problem(key, &action, None) | ended;
+            }
             Detection::Compliant { .. } => {
                 let runtime = self.runtime.entry(key.clone()).or_default();
                 let mut changed = false;
@@ -760,6 +820,22 @@ impl Enforcer {
         true
     }
 
+    /// Ends the back-off of a contested unit whose retry could not look at
+    /// it, as the retry that finds it different does: the unit is watched
+    /// closely for one window. Left standing, the passed deadline would be
+    /// due for good and the timer would fire in a loop. Returns whether the
+    /// unit was contested.
+    fn end_contest(&mut self, key: &UnitKey, now: Duration) -> bool {
+        let window = self.config.contest_window;
+        let Some(runtime) = self.runtime.get_mut(key) else { return false };
+        let contested = runtime.contested_until.take().is_some();
+        if contested {
+            runtime.probation_until = Some(now + window);
+            runtime.recent_restores.clear();
+        }
+        contested
+    }
+
     /// Marks a unit contested and schedules the next attempt.
     fn contest(&mut self, key: &UnitKey, action: &Action, current: &str) -> bool {
         let now = self.os.clock.monotonic();
@@ -801,16 +877,25 @@ impl Enforcer {
     /// The targets `action` is evaluated against now: every logged-on user
     /// for a per-user action, every power plan Windows lists for a power
     /// action, the machine otherwise. Fails only when the plans can't be
-    /// listed; the next reconcile lists them again.
-    fn targets_of(&self, action: &Action, users: &[String]) -> Result<Vec<Target>, OsError> {
-        Ok(if ops::is_per_user(action) {
-            users.iter().cloned().map(Target::User).collect()
+    /// listed; the next reconcile lists them again. `plans` holds the
+    /// listing for the pass this is part of.
+    fn targets_of(
+        &self,
+        action: &Action,
+        users: &[String],
+        plans: &PlanTargets,
+    ) -> Result<Vec<Target>, OsError> {
+        if ops::is_per_user(action) {
+            Ok(users.iter().cloned().map(Target::User).collect())
         } else if ops::is_per_plan(action) {
-            let plans = self.os.power.plans()?;
-            plans.into_iter().map(|plan| Target::Plan(plan.guid)).collect()
+            let list = || {
+                let plans = self.os.power.plans()?;
+                Ok(plans.into_iter().map(|plan| Target::Plan(plan.guid)).collect())
+            };
+            plans.get_or_init(list).clone()
         } else {
-            vec![Target::Machine]
-        })
+            Ok(vec![Target::Machine])
+        }
     }
 
     /// Where the problem of a power action whose plans couldn't be listed
@@ -920,13 +1005,13 @@ impl Enforcer {
         self.store_error = result.err();
     }
 
-    fn entry_status(&self, entry: &Entry, users: &[String]) -> EntryStatus {
+    fn entry_status(&self, entry: &Entry, users: &[String], plans: &PlanTargets) -> EntryStatus {
         let enabled = self.enabled.contains(&entry.id);
         let actions: Vec<ActionStatus> = entry
             .actions
             .iter()
             .enumerate()
-            .map(|(index, action)| self.action_status(entry, index as u32, action, users))
+            .map(|(index, action)| self.action_status(entry, index as u32, action, users, plans))
             .collect();
         let units = || self.applied.iter().filter(|unit| unit.entry == entry.id);
         EntryStatus {
@@ -945,12 +1030,13 @@ impl Enforcer {
         index: u32,
         action: &Action,
         users: &[String],
+        plans: &PlanTargets,
     ) -> ActionStatus {
         if let Some(reason) = &entry.not_applicable {
             let state = ActionState::NotApplicable { reason: reason.clone() };
             return ActionStatus { state, current: String::new() };
         }
-        let targets = match self.targets_of(action, users) {
+        let targets = match self.targets_of(action, users, plans) {
             Ok(targets) => targets,
             Err(error) => {
                 let state = Problem::from_error(&error).state();
@@ -984,7 +1070,7 @@ impl Enforcer {
             }
             Ok(Detection::Compliant { current }) => (ActionState::Compliant, current),
             Ok(Detection::Unverifiable) => {
-                let applied = self.applied.iter().any(|unit| unit.key() == *key);
+                let applied = self.applied.iter().any(|unit| unit.is(key));
                 let state = match problem {
                     Some(problem) => problem.state(),
                     None if applied => ActionState::Compliant,
@@ -1058,6 +1144,15 @@ mod tests {
         Entry { id: id.into(), actions: vec![action], triggers, audit: false, not_applicable: None }
     }
 
+    /// A machine-wide entry `test.at` wanting `name = 1` under `key`.
+    fn registry_entry_at(key: &str, name: &str) -> Entry {
+        let mut entry = registry_entry("test.at", Scope::Machine, name, 1);
+        if let Action::Registry(action) = &mut entry.actions[0] {
+            action.key = key.into();
+        }
+        entry
+    }
+
     /// A machine-wide fixture: one entry `test.value` wanting `Value = 1`
     /// where the system currently holds 7.
     struct Fixture {
@@ -1120,6 +1215,43 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_is_the_one_its_key_names_and_no_other() {
+        let unit = |user: Option<&str>, plan: Option<&str>| AppliedUnit {
+            entry: "test.value".into(),
+            index: 1,
+            user: user.map(str::to_owned),
+            plan: plan.map(str::to_owned),
+            action: registry_entry("test.value", Scope::Machine, "Value", 1).actions.remove(0),
+            snapshot: Snapshot::Command,
+            revert_pending: false,
+            drift_count: 0,
+            last_drift_unix: None,
+        };
+        // A unit stored with a user and a plan reads as the user's.
+        let units = [
+            unit(None, None),
+            unit(Some(ALICE), None),
+            unit(None, Some("p")),
+            unit(Some(BOB), Some("p")),
+        ];
+        let mut keys: Vec<UnitKey> = units.iter().map(AppliedUnit::key).collect();
+        keys.push(("test.other".into(), 1, Target::Machine));
+        keys.push(("test.value".into(), 2, Target::Machine));
+        keys.push(("test.value".into(), 1, Target::User("p".into())));
+        keys.push(("test.value".into(), 1, Target::Plan(ALICE.into())));
+        for unit in &units {
+            for key in &keys {
+                assert_eq!(
+                    unit.is(key),
+                    unit.key() == *key,
+                    "(unit {:?}, key {key:?}): expected the answer of comparing keys",
+                    unit.key()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn enabling_applies_and_records_the_original() {
         let mut fixture = Fixture::new();
         assert_eq!(fixture.state(), ActionState::Different);
@@ -1177,6 +1309,115 @@ mod tests {
             Some(dword(7)),
             "(renamed entry turned off): expected the original from before the rename"
         );
+    }
+
+    /// #132: with the old and the new ID both applied, the rename left two
+    /// units for one setting, and the later one's original was the value
+    /// the first had written.
+    #[test]
+    fn renaming_onto_an_entry_already_applied_keeps_the_first_original() {
+        for (first, second) in [("test.value", "test.renamed"), ("test.renamed", "test.value")] {
+            let mut fixture = Fixture::new();
+            let both = |enabled: &[&str]| {
+                let entries = vec![
+                    registry_entry("test.value", Scope::Machine, "Value", 1),
+                    registry_entry("test.renamed", Scope::Machine, "Value", 1),
+                ];
+                (entries, enabled.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>())
+            };
+            // Applied one after the other: the second finds the value at 1.
+            for enabled in [&[first][..], &[first, second]] {
+                let (entries, enabled) = both(enabled);
+                fixture.enforcer.configure(entries, enabled);
+                fixture.enforcer.reconcile();
+            }
+            assert_eq!(fixture.enforcer.applied.len(), 2, "(both IDs applied): units");
+
+            fixture.enforcer.rename_entry("test.value", "test.renamed");
+            let units: Vec<(&str, &Snapshot)> = fixture
+                .enforcer
+                .applied
+                .iter()
+                .map(|unit| (unit.entry.as_str(), &unit.snapshot))
+                .collect();
+            let original = Snapshot::Registry { value: Some(dword(7)), first_missing_key: None };
+            assert_eq!(
+                units,
+                [("test.renamed", &original)],
+                "({first} applied first): expected one unit with the original from before both"
+            );
+
+            let renamed = vec![registry_entry("test.renamed", Scope::Machine, "Value", 1)];
+            fixture.enforcer.configure(renamed, []);
+            fixture.enforcer.reconcile();
+            assert_eq!(
+                fixture.value(),
+                Some(dword(7)),
+                "({first} applied first, renamed entry turned off): expected the original"
+            );
+        }
+    }
+
+    /// #119: only the entry applied first recorded the key as created, so
+    /// turning it off before the others left the key behind, empty.
+    #[test]
+    fn a_key_created_for_several_entries_is_removed_with_the_last_of_them() {
+        let created = format!(r"{KEY}\Created");
+        let entry = |id: &str, key: &str| {
+            let action = Action::Registry(RegistryAction {
+                scope: Scope::Machine,
+                key: key.into(),
+                name: "Value".into(),
+                data: RegData::Dword(1),
+            });
+            let triggers = vec![action.default_triggers()];
+            Entry {
+                id: id.into(),
+                actions: vec![action],
+                triggers,
+                audit: false,
+                not_applicable: None,
+            }
+        };
+        let deeper = format!(r"{created}\Deeper");
+        let ids = ["test.first", "test.second", "test.deeper"];
+        // Every order of turning the three off.
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        for order in orders {
+            let mut fixture = Fixture::new();
+            let entries = || {
+                vec![
+                    entry(ids[0], &created),
+                    Entry { id: ids[1].into(), ..registry_entry_at(&created, "Other") },
+                    entry(ids[2], &deeper),
+                ]
+            };
+            let mut enabled: Vec<String> = Vec::new();
+            for id in ids {
+                enabled.push(id.to_owned());
+                fixture.enforcer.configure(entries(), enabled.clone());
+                fixture.enforcer.reconcile();
+            }
+            assert!(fixture.fake.registry.has_key(&Hive::Machine, &deeper), "(applied): keys");
+            for (turned_off, index) in order.into_iter().enumerate() {
+                enabled.retain(|id| id != ids[index]);
+                fixture.enforcer.configure(entries(), enabled.clone());
+                fixture.enforcer.reconcile();
+                let left = fixture.fake.registry.has_key(&Hive::Machine, &created);
+                assert_eq!(
+                    left,
+                    turned_off < 2,
+                    "(order {order:?}, {} turned off): expected the created key {}",
+                    turned_off + 1,
+                    if turned_off < 2 { "kept for the values in it" } else { "removed" }
+                );
+            }
+            assert!(
+                fixture.fake.registry.has_key(&Hive::Machine, KEY),
+                "(order {order:?}): expected the key that was there before left alone"
+            );
+            assert_eq!(fixture.enforcer.applied.len(), 0, "(order {order:?}): units left");
+        }
     }
 
     #[test]
@@ -1259,6 +1500,84 @@ mod tests {
         fixture.fake.clock.advance(Duration::from_secs(45));
         assert_eq!(fixture.enforcer.time_until_deadline(), Some(Duration::ZERO), "overdue is zero");
         assert_eq!(fixture.kinds().last(), Some(&HistoryKind::Contested));
+    }
+
+    /// A deadline left in the past is always due: the service's loop would
+    /// send `Timer` without waiting, for as long as the back-off lasts.
+    #[test]
+    fn an_interval_that_comes_due_during_a_back_off_is_scheduled_again() {
+        let mut fixture = Fixture::new();
+        let mut entry = registry_entry("test.value", Scope::Machine, "Value", 1);
+        entry.triggers = vec![vec![Trigger::Change, Trigger::Interval(30)]];
+        fixture.enforcer.configure(vec![entry], ["test.value".to_owned()]);
+        fixture.enforcer.reconcile();
+        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(dword(9)));
+        fixture.pump_changes();
+        assert_eq!(fixture.state(), ActionState::Contested { retry_in_secs: 60 });
+        let writes_when_contested = fixture.fake.registry.engine_writes();
+
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.enforcer.time_until_deadline(),
+            Some(Duration::from_secs(30)),
+            "(interval due during the back-off): expected the next deadline ahead"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            writes_when_contested,
+            "(interval due during the back-off): expected nothing written"
+        );
+    }
+
+    /// The retry of a contested unit that could not be looked at left its
+    /// deadline in the past for good.
+    #[test]
+    fn a_contested_retry_that_cannot_look_at_the_unit_ends_the_back_off() {
+        let fake = FakeOs::default();
+        let mut entry = command_entry(vec![Trigger::Resume]);
+        let check = CommandLine { program: r"C:\check.exe".into(), args: vec![] };
+        if let Action::Command(action) = &mut entry.actions[0] {
+            action.check =
+                Some(syspilot_proto::action::CommandCheck { command: check, expect_exit: 0 });
+        }
+        // The check never finds the command's effect in place.
+        for _ in 0..5 {
+            fake.launcher.script(r"C:\check.exe", Ok(1));
+        }
+        let mut enforcer = Enforcer::new(
+            fake.os(),
+            Box::new(MemoryStateStore::default()),
+            EnforcerConfig::default(),
+        );
+        enforcer.configure(vec![entry], ["custom.command".to_owned()]);
+        enforcer.reconcile();
+        for _ in 0..4 {
+            enforcer.trigger(&TriggerEvent::Resume);
+        }
+        // Not through `status()`, which runs the check and would use up
+        // what is scripted for it.
+        assert_eq!(enforcer.history(1)[0].kind, HistoryKind::Contested, "(three restores)");
+        assert_eq!(enforcer.time_until_deadline(), Some(Duration::from_secs(60)));
+
+        fake.clock.advance(Duration::from_secs(60));
+        let refused = OsError::new(OsErrorKind::Other, "run the check", 1460);
+        fake.launcher.script(r"C:\check.exe", Err(refused));
+        assert!(
+            enforcer.trigger(&TriggerEvent::Timer),
+            "(retry that could not run the check): expected a change of state"
+        );
+        assert_eq!(
+            enforcer.time_until_deadline(),
+            None,
+            "(retry that could not run the check): expected no deadline left in the past"
+        );
+        let last = &enforcer.history(1)[0];
+        assert!(
+            last.kind == HistoryKind::Failed && last.detail.contains("run the check"),
+            "(retry that could not run the check): expected the failure told | received: {last:?}"
+        );
     }
 
     #[test]
@@ -1371,6 +1690,37 @@ mod tests {
         fixture.enforcer.trigger(&TriggerEvent::Boot);
         fixture.enforcer.trigger(&TriggerEvent::Boot);
         assert_eq!(fixture.kinds(), [HistoryKind::Refused], "the refusal is logged once");
+    }
+
+    /// A revert that kept failing rewrote the stored state and reported a
+    /// change at every reconcile.
+    #[test]
+    fn a_revert_that_fails_again_is_neither_saved_nor_reported_again() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.fake.registry.protect(&Hive::Machine, KEY);
+        fixture.configure(&[]);
+        assert!(fixture.enforcer.reconcile(), "(first failed revert): expected a change");
+        assert_eq!(fixture.enforcer.pending_reverts(), 1);
+        assert_eq!(fixture.kinds(), [HistoryKind::Applied, HistoryKind::Failed]);
+
+        // A save now would fail and leave its error behind.
+        fixture.store.fail_saves(true);
+        assert!(
+            !fixture.enforcer.reconcile(),
+            "(revert failing again): expected no change reported"
+        );
+        assert_eq!(
+            fixture.enforcer.store_error(),
+            None,
+            "(revert failing again): expected nothing saved"
+        );
+        assert_eq!(
+            fixture.kinds(),
+            [HistoryKind::Applied, HistoryKind::Failed],
+            "(revert failing again): expected the failure told once"
+        );
+        assert_eq!(fixture.enforcer.pending_reverts(), 1, "(revert failing again): still owed");
     }
 
     #[test]
@@ -1519,6 +1869,29 @@ mod tests {
             audit: false,
             not_applicable: None,
         }
+    }
+
+    #[test]
+    fn the_plans_are_listed_once_for_all_the_power_actions_of_a_pass() {
+        let mut fixture = PowerFixture::new();
+        let mut second = power_entry();
+        second.id = "test.power-too".into();
+        let entries = vec![power_entry(), second];
+        let enabled = entries.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>();
+        fixture.enforcer.configure(entries, enabled);
+
+        let before = fixture.fake.power.listings();
+        let states: Vec<ActionState> =
+            fixture.enforcer.status().into_iter().map(|status| status.state).collect();
+        assert_eq!(states, [ActionState::Different, ActionState::Different]);
+        let listed = fixture.fake.power.listings() - before;
+        assert_eq!(listed, 1, "(status of two power entries): expected one listing of the plans");
+
+        // Later passes list again: plans come and go between them.
+        fixture.fake.power.add_plan("00000000-0000-4000-8000-0000000000aa", "Added");
+        let before = fixture.fake.power.listings();
+        fixture.enforcer.status();
+        assert_eq!(fixture.fake.power.listings() - before, 1, "(next status): listings");
     }
 
     /// A PC with two plans holding the setting: Balanced (active, AC 5, DC 5)
@@ -2015,6 +2388,75 @@ dc = 5
         fixture.enforcer.configure(vec![entry], ["test.value".to_owned()]);
         fixture.enforcer.reconcile();
         assert!(fixture.enforcer.watches().is_empty());
+    }
+
+    /// An entry wanting the service `SysPilotTestSvc` disabled.
+    fn service_entry() -> Entry {
+        let action = Action::Service(syspilot_proto::action::ServiceAction {
+            service: "SysPilotTestSvc".into(),
+            start: syspilot_proto::action::StartType::Disabled,
+        });
+        let triggers = vec![action.default_triggers()];
+        Entry {
+            id: "test.service".into(),
+            actions: vec![action],
+            triggers,
+            audit: false,
+            not_applicable: None,
+        }
+    }
+
+    fn service_enforcer(fake: &FakeOs) -> Enforcer {
+        let mut enforcer = Enforcer::new(
+            fake.os(),
+            Box::new(MemoryStateStore::default()),
+            EnforcerConfig::default(),
+        );
+        enforcer.configure(vec![service_entry()], ["test.service".to_owned()]);
+        enforcer
+    }
+
+    #[test]
+    fn a_service_start_type_is_applied_once_and_put_back() {
+        use crate::os::{ServiceStart, Services};
+        let fake = FakeOs::default();
+        fake.services.install("SysPilotTestSvc", ServiceStart::Manual);
+        let mut enforcer = service_enforcer(&fake);
+        assert!(enforcer.reconcile());
+        let start = |fake: &FakeOs| fake.services.start_type("SysPilotTestSvc");
+        assert_eq!(start(&fake), Ok(Some(ServiceStart::Disabled)));
+        assert_eq!(enforcer.status()[0].state, ActionState::Compliant);
+        enforcer.trigger(&TriggerEvent::Boot);
+        assert_eq!(fake.services.engine_changes(), 1, "(already disabled): expected no write");
+
+        enforcer.configure(vec![service_entry()], []);
+        enforcer.reconcile();
+        assert_eq!(start(&fake), Ok(Some(ServiceStart::Manual)), "(turned off): the original");
+        assert_eq!(fake.services.engine_changes(), 2);
+    }
+
+    #[test]
+    fn a_protected_service_is_not_enforceable_and_left_alone() {
+        use crate::os::{ServiceStart, Services};
+        let fake = FakeOs::default();
+        fake.services.install("SysPilotTestSvc", ServiceStart::Automatic);
+        fake.services.protect("SysPilotTestSvc");
+        let mut enforcer = service_enforcer(&fake);
+        enforcer.reconcile();
+        let state = enforcer.status()[0].state.clone();
+        assert_eq!(
+            state,
+            ActionState::NotEnforceable {
+                reason: "configure service SysPilotTestSvc: access denied (error 5)".into()
+            },
+            "(protected service): expected the refusal as the state"
+        );
+        assert_eq!(fake.services.start_type("SysPilotTestSvc"), Ok(Some(ServiceStart::Automatic)));
+        assert_eq!(fake.services.engine_changes(), 0, "(protected service): expected no change");
+        assert_eq!(enforcer.pending_reverts(), 0, "(nothing applied): expected nothing to revert");
+        enforcer.trigger(&TriggerEvent::Boot);
+        let kinds: Vec<HistoryKind> = enforcer.history(10).iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, [HistoryKind::Refused], "(protected service): expected one line");
     }
 
     fn command_entry(triggers: Vec<Trigger>) -> Entry {
