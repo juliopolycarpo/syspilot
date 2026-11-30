@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
@@ -235,7 +235,8 @@ impl IntegerVector {
         // SAFETY: a new vector of `length` 32-bit integers, owned from here.
         let array = unsafe { SafeArrayCreateVector(VT_I4, 0, length) };
         if array.is_null() {
-            return Err(Error::from_thread());
+            // The function sets no last error; it fails only for memory.
+            return Err(Error::from(E_OUTOFMEMORY));
         }
         let vector = Self(array);
         for (index, value) in (0..).zip(values) {
