@@ -842,16 +842,17 @@ impl RegionKeeper {
                 self.user_problems.insert(key, text);
             }
             (RegionJob::SyncClock, Ok(())) => {
-                let cause = running.cause.or(self.clock.retry_cause);
                 self.clock = Clock { synced_unix: Some(unix_secs), ..Clock::default() };
-                if let Some(cause) = cause {
+                if let Some(cause) = running.cause {
                     let detail = format!("Synced the clock with the internet {cause}");
                     self.events.push(RegionEvent { kind: HistoryKind::Applied, detail });
                 }
             }
             (RegionJob::SyncClock, Err(problem)) => {
                 let text = format!("The clock couldn't be synced. {problem}");
-                match running.cause.or(self.clock.retry_cause) {
+                // A retry carries its cause; a sync the user asked for has
+                // none, even with a retry pending, and leaves that retry be.
+                match running.cause {
                     // Started on its own: the network may not be up yet.
                     Some(cause)
                         if self.clock.retries < SYNC_RETRIES && problem != CLOCK_TOO_FAR =>
@@ -1519,6 +1520,28 @@ mod tests {
             Some("The clock couldn't be synced. No time server answered.")
         );
         assert_eq!(told(&mut keeper), []);
+    }
+
+    #[test]
+    fn a_sync_the_user_asked_for_with_a_retry_pending_is_not_tried_again() {
+        let (_, runner, mut keeper) = keeper();
+        let config = RegionConfig { sync_clock: true, ..RegionConfig::default() };
+        let now = Instant::now();
+        keeper.trigger(&RegionTrigger::Boot, &config, now);
+        let failed = || RegionOutcome {
+            job: RegionJob::SyncClock,
+            result: Err("No time server answered.".into()),
+        };
+        keeper.finished(failed(), now, 0);
+        keeper.change(RegionChange::SyncNow, &config, None).unwrap();
+        assert_eq!(runner.started().len(), 2, "(sync now): expected it started");
+        keeper.finished(failed(), now, 0);
+        assert_eq!(
+            keeper.next_wake(now),
+            Some(SYNC_RETRY),
+            "(sync now that failed): expected only the first retry still due"
+        );
+        assert_eq!(told(&mut keeper), [], "(sync now that failed): expected no history line");
     }
 
     #[test]
