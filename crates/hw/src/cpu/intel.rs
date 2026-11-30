@@ -172,10 +172,29 @@ pub struct IntelCpuProvider {
     clock: Box<dyn Clock>,
     cores: Vec<Core>,
     package_tjmax: f64,
-    /// Package-scope registers are read on the first core.
-    package_cpu: LogicalCpu,
     domains: Vec<PowerDomain>,
+    /// What one sample reads, grouped by processor: the package register
+    /// and the power counters (package-scope registers are read on the first
+    /// core), then each core's status.
+    requests: Vec<(LogicalCpu, u32)>,
+    /// The results of `requests`, kept to reuse its allocation.
+    results: Vec<Result<u64, BusError>>,
     summary: String,
+}
+
+/// What [`IntelCpuProvider::sample`] reads, grouped so that the registers of
+/// one processor are adjacent: `PawnMsr` pins the thread once per run. The
+/// first core is `package_cpu`, so everything of the package comes before the
+/// other cores.
+fn sample_requests(
+    package_cpu: LogicalCpu,
+    cores: &[Core],
+    domains: &[PowerDomain],
+) -> Vec<(LogicalCpu, u32)> {
+    let mut requests = vec![(package_cpu, MSR_PACKAGE_THERM_STATUS)];
+    requests.extend(domains.iter().map(|domain| (package_cpu, domain.register)));
+    requests.extend(cores.iter().map(|core| (core.cpu, MSR_THERM_STATUS)));
+    requests
 }
 
 /// TjMax from `IA32_TEMPERATURE_TARGET`, or the fallback.
@@ -305,14 +324,16 @@ impl IntelCpuProvider {
             }
         }
 
+        let requests = sample_requests(package_cpu, &cores, &domains);
         Ok(Self {
             device: identity.brand.clone(),
             msr,
             clock,
             cores,
             package_tjmax,
-            package_cpu,
             domains,
+            results: Vec::with_capacity(requests.len()),
+            requests,
             summary,
         })
     }
@@ -418,20 +439,25 @@ impl Provider for IntelCpuProvider {
         let plausible =
             |temperature: f64| PLAUSIBLE_TEMPERATURE.contains(&temperature).then_some(temperature);
 
-        let package = self
-            .msr
-            .read(self.package_cpu, MSR_PACKAGE_THERM_STATUS)
-            .ok()
+        // The counters are read before the cores, so the time is taken first.
+        let now = self.clock.now();
+        self.results.clear();
+        self.msr.read_many(&self.requests, &mut self.results);
+        // The layout of `sample_requests`: the package register, the
+        // counters, then the cores.
+        let value = |index: usize| self.results.get(index).and_then(|read| read.as_ref().ok());
+        let first_core = 1 + self.domains.len();
+
+        let package = value(0)
+            .copied()
             .and_then(readout)
             .and_then(|degrees_below| plausible(self.package_tjmax - degrees_below));
         out.push(package);
 
         let mut hottest: Option<f64> = None;
-        for core in &self.cores {
-            let temperature = self
-                .msr
-                .read(core.cpu, MSR_THERM_STATUS)
-                .ok()
+        for (index, core) in self.cores.iter().enumerate() {
+            let temperature = value(first_core + index)
+                .copied()
                 .and_then(readout)
                 .and_then(|degrees_below| plausible(core.tjmax - degrees_below));
             hottest = match (hottest, temperature) {
@@ -442,13 +468,8 @@ impl Provider for IntelCpuProvider {
         }
         out.push(hottest);
 
-        let now = self.clock.now();
-        for domain in &mut self.domains {
-            let watts = self
-                .msr
-                .read(self.package_cpu, domain.register)
-                .ok()
-                .and_then(|counter| domain.meter.watts(now, counter));
+        for (index, domain) in self.domains.iter_mut().enumerate() {
+            let watts = value(1 + index).and_then(|&counter| domain.meter.watts(now, counter));
             out.push(watts);
         }
     }
@@ -763,6 +784,106 @@ mod tests {
                 assert_eq!(reader, cpu(0), "register {register:#x} is package scope");
             }
         }
+    }
+
+    /// What reads cost a `PawnMsr`: registers read, and calls to
+    /// `SetThreadGroupAffinity` (two per `read`; one per run of one processor
+    /// plus one restore per `read_many`).
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    struct MsrCost {
+        registers: usize,
+        affinity_calls: usize,
+    }
+
+    /// A [`ReplayMsr`] that keeps count of its [`MsrCost`].
+    struct CountingMsr {
+        inner: ReplayMsr,
+        cost: SharedCost,
+    }
+
+    /// The cost counted so far, behind a handle that outlives the provider.
+    type SharedCost = std::sync::Arc<std::sync::Mutex<MsrCost>>;
+
+    fn locked(cost: &SharedCost) -> std::sync::MutexGuard<'_, MsrCost> {
+        cost.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    impl Msr for CountingMsr {
+        fn read(&mut self, cpu: LogicalCpu, register: u32) -> Result<u64, BusError> {
+            let mut cost = locked(&self.cost);
+            cost.registers += 1;
+            cost.affinity_calls += 2;
+            self.inner.read(cpu, register)
+        }
+
+        fn read_many(
+            &mut self,
+            requests: &[(LogicalCpu, u32)],
+            out: &mut Vec<Result<u64, BusError>>,
+        ) {
+            let mut runs = 0;
+            let mut previous = None;
+            for &(cpu, _) in requests {
+                if previous != Some(cpu) {
+                    runs += 1;
+                }
+                previous = Some(cpu);
+            }
+            {
+                let mut cost = locked(&self.cost);
+                cost.registers += requests.len();
+                cost.affinity_calls += runs + usize::from(runs > 0);
+            }
+            self.inner.read_many(requests, out);
+        }
+    }
+
+    /// The cost of one steady-state sample of `cores` cores on `model`.
+    fn cost_of_one_sample(model: u32, cores: u8) -> MsrCost {
+        let cost = SharedCost::default();
+        let msr = CountingMsr { inner: replay(cores), cost: cost.clone() };
+        let mut provider = IntelCpuProvider::probe(
+            &identity(model),
+            &topology(cores),
+            Box::new(msr),
+            Box::new(ManualClock::new()),
+        )
+        .unwrap();
+        *locked(&cost) = MsrCost::default();
+        sample(&mut provider);
+        *locked(&cost)
+    }
+
+    #[test]
+    fn a_sample_pins_the_thread_once_per_core_and_not_once_per_register() {
+        // 8 cores and the package and DRAM counters: 1 + 2 + 8 = 11 registers.
+        // One run on the package processor, one per other core, one restore:
+        // 9 calls where a pin per register would make 22.
+        assert_eq!(
+            cost_of_one_sample(0x4F, 8),
+            MsrCost { registers: 11, affinity_calls: 9 },
+            "(intel sample cost): expected 11 registers in 9 affinity calls"
+        );
+    }
+
+    #[test]
+    fn a_sample_reads_exactly_the_registers_it_always_did() {
+        let msr = replay(2);
+        let log = msr.read_log();
+        let (mut provider, _) = provider(0x4F, msr);
+        log.lock().unwrap().clear();
+        sample(&mut provider);
+        let mut reads = log.lock().unwrap().clone();
+        reads.sort();
+        let mut expected = vec![
+            (cpu(0), MSR_PACKAGE_THERM_STATUS),
+            (cpu(0), MSR_THERM_STATUS),
+            (cpu(2), MSR_THERM_STATUS),
+            (cpu(0), MSR_PKG_ENERGY_STATUS),
+            (cpu(0), MSR_DRAM_ENERGY_STATUS),
+        ];
+        expected.sort();
+        assert_eq!(reads, expected, "(registers read by one sample)");
     }
 
     #[test]

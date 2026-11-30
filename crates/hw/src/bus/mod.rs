@@ -49,6 +49,17 @@ pub trait Msr: Send {
     /// the calling thread to `cpu` for the duration of the read, because the
     /// driver module reads on whichever processor runs the call.
     fn read(&mut self, cpu: LogicalCpu, register: u32) -> Result<u64, BusError>;
+
+    /// Reads each `(cpu, register)` of `requests` in order and appends one
+    /// result per request to `out`.
+    ///
+    /// The result is what [`Msr::read`] would give, but an implementation
+    /// that pins the thread can pin it once for a run of requests on the same
+    /// processor instead of once per register. Group the requests by
+    /// processor to get that. The default calls [`Msr::read`] for each.
+    fn read_many(&mut self, requests: &[(LogicalCpu, u32)], out: &mut Vec<Result<u64, BusError>>) {
+        out.extend(requests.iter().map(|&(cpu, register)| self.read(cpu, register)));
+    }
 }
 
 /// The AMD System Management Network, reached through the PCI window.

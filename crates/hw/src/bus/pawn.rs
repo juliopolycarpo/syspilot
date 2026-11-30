@@ -23,9 +23,12 @@ use super::{
 };
 
 /// Pins the calling thread to one logical processor and restores the
-/// previous affinity on drop.
+/// previous affinity on drop. [`ThreadPin::move_to`] moves the pin to another
+/// processor without touching the affinity to restore.
 struct ThreadPin {
     previous: GROUP_AFFINITY,
+    /// The processor the thread is pinned to now.
+    current: LogicalCpu,
 }
 
 impl ThreadPin {
@@ -39,12 +42,37 @@ impl ThreadPin {
         // refer to live `GROUP_AFFINITY` values.
         let pinned = unsafe { SetThreadGroupAffinity(thread, &target, &mut previous) };
         if pinned == 0 {
-            return Err(BusError::Os {
-                operation: "SetThreadGroupAffinity",
-                win32: std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32,
-            });
+            return Err(Self::os_error());
         }
-        Ok(Self { previous })
+        Ok(Self { previous, current: cpu })
+    }
+
+    /// Pins the thread to `cpu` instead. On failure the thread stays on the
+    /// processor it was on, and `current` still says which.
+    fn move_to(&mut self, cpu: LogicalCpu) -> Result<(), BusError> {
+        if cpu == self.current {
+            return Ok(());
+        }
+        let target = GROUP_AFFINITY { Mask: cpu.mask(), Group: cpu.group, Reserved: [0; 3] };
+        // SAFETY: `GetCurrentThread` has no preconditions; it returns a pseudo
+        // handle for the calling thread, which needs no closing.
+        let thread = unsafe { GetCurrentThread() };
+        // SAFETY: `thread` is that always-valid pseudo handle; `target` is a
+        // live `GROUP_AFFINITY` and a null out-pointer is allowed because the
+        // old affinity is not wanted (the first pin kept the one to restore).
+        let moved = unsafe { SetThreadGroupAffinity(thread, &target, std::ptr::null_mut()) };
+        if moved == 0 {
+            return Err(Self::os_error());
+        }
+        self.current = cpu;
+        Ok(())
+    }
+
+    fn os_error() -> BusError {
+        BusError::Os {
+            operation: "SetThreadGroupAffinity",
+            win32: std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32,
+        }
     }
 }
 
@@ -78,6 +106,24 @@ impl Msr for PawnMsr {
     fn read(&mut self, cpu: LogicalCpu, register: u32) -> Result<u64, BusError> {
         let _pin = ThreadPin::to(cpu)?;
         Ok(self.module.execute_scalar("ioctl_read_msr", &[u64::from(register)])?)
+    }
+
+    /// Pins the thread once for the whole batch and moves the pin when the
+    /// processor changes, so a batch grouped by processor costs one
+    /// `SetThreadGroupAffinity` call per group plus one to restore, where
+    /// [`PawnMsr::read`] costs two per register.
+    fn read_many(&mut self, requests: &[(LogicalCpu, u32)], out: &mut Vec<Result<u64, BusError>>) {
+        let mut pin: Option<ThreadPin> = None;
+        for &(cpu, register) in requests {
+            let placed = match pin.as_mut() {
+                Some(pin) => pin.move_to(cpu),
+                None => ThreadPin::to(cpu).map(|first| pin = Some(first)),
+            };
+            // A failed move leaves the thread elsewhere: never read there.
+            out.push(placed.and_then(|()| {
+                Ok(self.module.execute_scalar("ioctl_read_msr", &[u64::from(register)])?)
+            }));
+        }
     }
 }
 
@@ -533,6 +579,65 @@ mod tests {
             "{error}"
         );
         assert!(scripted.calls().is_empty(), "the driver must not be called unpinned");
+    }
+
+    fn thread_affinity_mask() -> usize {
+        let mut affinity = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
+        // SAFETY: `GetCurrentThread` has no preconditions.
+        let thread = unsafe { GetCurrentThread() };
+        // SAFETY: `thread` is a valid pseudo handle and `affinity` a live
+        // out-pointer.
+        unsafe {
+            windows_sys::Win32::System::Threading::GetThreadGroupAffinity(thread, &mut affinity)
+        };
+        affinity.Mask
+    }
+
+    #[test]
+    fn a_batch_reads_every_register_in_order_and_restores_the_affinity() {
+        let (scripted, module) = scripted();
+        scripted.reply_ok(&[11]).reply_ok(&[22]).reply_ok(&[33]);
+        let cpu = allowed_cpu();
+        let before = thread_affinity_mask();
+        let mut out = Vec::new();
+        PawnMsr::new(module).read_many(&[(cpu, 0x1B1), (cpu, 0x19C), (cpu, 0x611)], &mut out);
+        assert_eq!(out, [Ok(11), Ok(22), Ok(33)], "(batch results): expected one per request");
+        assert_eq!(
+            scripted.calls(),
+            [
+                call("ioctl_read_msr", &[0x1B1], 1),
+                call("ioctl_read_msr", &[0x19C], 1),
+                call("ioctl_read_msr", &[0x611], 1)
+            ]
+        );
+        assert_eq!(
+            thread_affinity_mask(),
+            before,
+            "(batch pin): expected the previous affinity back"
+        );
+    }
+
+    #[test]
+    fn a_batch_skips_the_read_on_a_processor_it_cannot_pin_and_carries_on() {
+        let (scripted, module) = scripted();
+        scripted.reply_ok(&[7]);
+        let cpu = allowed_cpu();
+        let missing = LogicalCpu { group: 63, index: 63 };
+        let mut out = Vec::new();
+        PawnMsr::new(module).read_many(&[(cpu, 0x19C), (missing, 0x19C), (cpu, 0x1B1)], &mut out);
+        assert_eq!(out.len(), 3, "(batch results): expected one per request | received: {out:?}");
+        assert_eq!(out[0], Ok(7));
+        assert!(
+            matches!(out[1], Err(BusError::Os { operation: "SetThreadGroupAffinity", .. })),
+            "(batch result 1): expected the pin error | received: {:?}",
+            out[1]
+        );
+        assert!(out[2].is_ok(), "(batch result 2): expected a read | received: {:?}", out[2]);
+        assert_eq!(
+            scripted.calls().len(),
+            2,
+            "(driver calls): expected none for the unpinnable processor"
+        );
     }
 
     #[test]

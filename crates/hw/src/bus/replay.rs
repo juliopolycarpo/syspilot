@@ -162,6 +162,18 @@ impl<M: Msr> Msr for RecordingMsr<M> {
         record(&self.fixture, msr_key(cpu, register), value);
         Ok(value)
     }
+
+    fn read_many(&mut self, requests: &[(LogicalCpu, u32)], out: &mut Vec<Result<u64, BusError>>) {
+        // Forward the whole batch so a wrapped `PawnMsr` still pins once per
+        // run, then record what came back.
+        let first = out.len();
+        self.inner.read_many(requests, out);
+        for (&(cpu, register), result) in requests.iter().zip(&out[first..]) {
+            if let Ok(value) = result {
+                record(&self.fixture, msr_key(cpu, register), *value);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -985,6 +997,34 @@ mod tests {
         let mut replay = ReplayMsr::from_fixture(&recorded);
         assert_eq!(replay.read(CPU1, 0x1A2), Ok(0x0064_0000));
         assert!(replay.read(CPU0, 0x10).is_err());
+    }
+
+    #[test]
+    fn a_recorded_batch_stores_each_value_it_read_and_nothing_it_did_not() {
+        let mut source = ReplayMsr::new();
+        source.set(CPU0, 0x1B1, 5).set(CPU1, 0x19C, 6);
+        let fixture: SharedFixture = Arc::default();
+        let mut recorder = RecordingMsr::new(source, fixture.clone());
+        let mut out = vec![Ok(99)];
+        recorder.read_many(&[(CPU0, 0x1B1), (CPU0, 0x10), (CPU1, 0x19C)], &mut out);
+        assert_eq!(out.len(), 4, "(batch results): expected the old entry and three more");
+        assert_eq!(out[0], Ok(99));
+        assert_eq!(out[1], Ok(5));
+        assert!(
+            out[2].is_err(),
+            "(result 2): expected the unrecorded register to fail | received: {:?}",
+            out[2]
+        );
+        assert_eq!(out[3], Ok(6));
+        let recorded = fixture.lock().unwrap().clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "(recorded entries): expected only the two reads that worked"
+        );
+        let mut replay = ReplayMsr::from_fixture(&recorded);
+        assert_eq!(replay.read(CPU0, 0x1B1), Ok(5));
+        assert_eq!(replay.read(CPU1, 0x19C), Ok(6));
     }
 
     // -- SMN ---------------------------------------------------------------
