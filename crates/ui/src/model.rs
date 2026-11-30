@@ -1195,7 +1195,8 @@ pub struct FanState {
 pub fn fan_state(channel: &FanChannelStatus) -> FanState {
     let target = channel
         .target_duty_pct
-        .map_or(String::new(), |duty| format!(" SysPilot is asking for {duty} %."));
+        // A no-break space keeps the number and "%" on one line.
+        .map_or(String::new(), |duty| format!(" SysPilot is asking for {duty}\u{a0}%."));
     let (badge, text) = match channel.phase {
         FanPhase::Manual => (
             Badge { text: "Following curve", tone: Tone::Good },
@@ -3528,12 +3529,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let state = |phase| fan_state(&channel(phase));
         let manual = state(FanPhase::Manual);
         assert_eq!(manual.badge, Badge { text: "Following curve", tone: Tone::Good });
-        assert_eq!(manual.text, "Following its curve. SysPilot is asking for 42 %.");
+        assert_eq!(manual.text, "Following its curve. SysPilot is asking for 42\u{a0}%.");
         let failsafe = state(FanPhase::FailSafe);
         assert_eq!(failsafe.badge.tone, Tone::Caution);
         assert_eq!(
             failsafe.text,
-            "Held at full speed because a temperature sensor failed. SysPilot is asking for 42 %."
+            "Held at full speed because a temperature sensor failed. SysPilot is asking for 42\u{a0}%."
         );
         let release = state(FanPhase::ReleasePending);
         assert_eq!(release.badge.text, "Release pending");
