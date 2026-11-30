@@ -23,7 +23,10 @@ pub(crate) fn format_size(bytes: u64, units: SizeUnits) -> String {
     };
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= base && unit + 1 < names.len() {
+    // Compare the value as it will be shown (whole numbers from 100 up, with
+    // ties to even as `{:.0}` does), not the raw one: 1023.6 KiB prints as
+    // 1024, which is a MiB. Below 100 there is no rounding that reaches `base`.
+    while value.round_ties_even() >= base && unit + 1 < names.len() {
         value /= base;
         unit += 1;
     }
@@ -107,6 +110,47 @@ mod tests {
     fn size_just_under_a_unit_boundary_is_not_shown_as_the_next_unit_early() {
         // 1023 KiB stays in KiB; it does not round up to "1 MiB".
         assert_eq!(format_size(1023 << 10, SizeUnits::Binary), "1023 KiB");
+    }
+
+    #[test]
+    fn size_that_rounds_up_to_the_base_moves_to_the_next_unit() {
+        assert_eq!(
+            format_size(1_048_575, SizeUnits::Binary),
+            "1 MiB",
+            "(1023.999 KiB): expected the next unit, not 1024 KiB"
+        );
+        assert_eq!(
+            format_size(999_999, SizeUnits::Decimal),
+            "1 MB",
+            "(999.999 KB): expected the next unit, not 1000 KB"
+        );
+    }
+
+    #[test]
+    fn rounding_boundary_of_every_unit_step_in_both_bases() {
+        for (units, base, names) in [
+            (SizeUnits::Binary, 1024_u64, BINARY_NAMES),
+            (SizeUnits::Decimal, 1000_u64, DECIMAL_NAMES),
+        ] {
+            // From 100 up the number shows whole, so base - 0.5 of a unit is
+            // the first size that prints as `base` and moves to the next unit.
+            for step in 1..names.len() - 1 {
+                let unit = base.pow(step as u32);
+                let boundary = unit * base - unit / 2;
+                assert_eq!(
+                    format_size(boundary - 1, units),
+                    format!("{} {}", base - 1, names[step]),
+                    "({units:?} step {step}): expected the size just below the boundary to stay"
+                );
+                assert_eq!(
+                    format_size(boundary, units),
+                    format!("1 {}", names[step + 1]),
+                    "({units:?} step {step}): expected the boundary to move to the next unit"
+                );
+            }
+            assert_eq!(format_size(base - 1, units), format!("{} B", base - 1));
+            assert_eq!(format_size(base, units), format!("1 {}", names[1]));
+        }
     }
 
     #[test]

@@ -178,7 +178,14 @@ fn count_or_sum(
     field: impl Fn(&ProcessorRecord) -> Option<u32>,
 ) -> Option<u32> {
     from_topology.filter(|&count| count > 0).or_else(|| {
-        let total: u32 = smbios.processors.iter().filter(|p| p.populated).filter_map(field).sum();
+        // Saturating: a table with enough sockets must not panic in debug or
+        // wrap to a small number in release, which has no overflow checks.
+        let total = smbios
+            .processors
+            .iter()
+            .filter(|p| p.populated)
+            .filter_map(field)
+            .fold(0u32, u32::saturating_add);
         (total > 0).then_some(total)
     })
 }
@@ -305,14 +312,15 @@ fn os_section(os: &OperatingSystem) -> Option<InfoSection> {
 /// Installed memory: the SMBIOS modules added up, or the OS's figure when the
 /// table lists none (or none with a known size).
 fn installed_memory(smbios: &Smbios, fallback: Option<u64>) -> u64 {
-    let from_modules: u64 = smbios
+    // Saturating, as in `count_or_sum`: damaged sizes must not wrap the total.
+    let from_modules = smbios
         .memory_devices
         .iter()
         .filter_map(|device| match device.size {
             MemorySize::Bytes(bytes) => Some(bytes),
             MemorySize::NotInstalled | MemorySize::Unknown => None,
         })
-        .sum();
+        .fold(0u64, u64::saturating_add);
     if from_modules > 0 { from_modules } else { fallback.unwrap_or(0) }
 }
 
@@ -775,6 +783,22 @@ mod tests {
         assert_eq!(installed_memory(&smbios, Some(GIB)), 8 * GIB);
     }
 
+    #[test]
+    fn module_sizes_that_overflow_saturate_instead_of_wrapping() {
+        let smbios = Smbios {
+            memory_devices: vec![
+                module("A1", MemorySize::Bytes(u64::MAX)),
+                module("A2", MemorySize::Bytes(GIB)),
+            ],
+            ..Smbios::default()
+        };
+        assert_eq!(
+            installed_memory(&smbios, Some(GIB)),
+            u64::MAX,
+            "(installed memory): expected a saturated total, not a wrapped one"
+        );
+    }
+
     // ---- processor ----------------------------------------------------------------------------
 
     fn socket(populated: bool, cores: u32, threads: u32) -> ProcessorRecord {
@@ -797,6 +821,26 @@ mod tests {
         assert_eq!(row(&section, "Sockets"), Some("2"));
         assert_eq!(row(&section, "Cores"), Some("16"));
         assert_eq!(row(&section, "Logical processors"), Some("32"));
+    }
+
+    #[test]
+    fn socket_counts_that_overflow_saturate_instead_of_wrapping() {
+        let smbios = Smbios {
+            processors: vec![socket(true, u32::MAX, u32::MAX), socket(true, 2, 2)],
+            ..Smbios::default()
+        };
+        let section = processor_section(None, &smbios, None).unwrap();
+        let expected = Some(u32::MAX.to_string());
+        assert_eq!(
+            row(&section, "Cores").map(str::to_owned),
+            expected,
+            "(cores): expected a saturated total"
+        );
+        assert_eq!(
+            row(&section, "Logical processors").map(str::to_owned),
+            expected,
+            "(logical processors): expected a saturated total"
+        );
     }
 
     #[test]
