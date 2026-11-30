@@ -369,6 +369,13 @@ fn system32(program: &str) -> String {
     format!(r"%SystemRoot%\System32\{program}")
 }
 
+/// The same path with `%SystemRoot%` filled in, for what the launcher
+/// doesn't expand: arguments and programs the test starts itself.
+fn expanded_system32(program: &str) -> String {
+    let root = std::env::var("SystemRoot").expect("SystemRoot is set");
+    system32(program).replace("%SystemRoot%", &root)
+}
+
 #[test]
 fn launcher_returns_the_exit_code() {
     let command =
@@ -424,6 +431,99 @@ fn launcher_terminates_a_command_that_exceeds_its_timeout() {
     assert!(
         started.elapsed() < Duration::from_secs(30),
         "the launcher waited for the command instead of terminating it"
+    );
+}
+
+/// How many `ping.exe` processes run with `marker` in their command line.
+/// Asked of PowerShell, which reads command lines; the query's own process
+/// is `powershell.exe`, so it never counts itself.
+fn pings_running_with(marker: &str) -> usize {
+    let script = format!(
+        "@(Get-CimInstance Win32_Process -Filter \"Name='ping.exe'\" | \
+         Where-Object {{ $_.CommandLine -like '*{marker}*' }}).Count"
+    );
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("powershell.exe starts");
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    text.parse().unwrap_or_else(|_| {
+        panic!("(pings with {marker:?}): expected a count from PowerShell | received: {text:?}")
+    })
+}
+
+/// Ends the `ping.exe` processes a test started with `marker`, also when
+/// the test fails, so a long ping never outlives it.
+struct PingsEnded {
+    marker: String,
+}
+
+impl Drop for PingsEnded {
+    fn drop(&mut self) {
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='ping.exe'\" | \
+             Where-Object {{ $_.CommandLine -like '*{}*' }} | \
+             ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
+            self.marker
+        );
+        let _ = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output();
+    }
+}
+
+/// `cmd /c start /b ping ...` with `marker` as the packet size, a 7 s ping
+/// no other process on the machine runs with that size. The command itself
+/// exits 0 at once; the ping is what it leaves behind.
+fn command_that_starts_a_long_ping(size: u32) -> (CommandLine, String) {
+    let ping = expanded_system32("ping.exe");
+    let marker = format!("-l {size} 127.0.0.1");
+    let args = ["/c", "start", "", "/b", &ping, "-n", "8", "-l", &size.to_string(), "127.0.0.1"];
+    let command = CommandLine {
+        program: system32("cmd.exe"),
+        args: args.iter().map(ToString::to_string).collect(),
+    };
+    (command, marker)
+}
+
+/// A command's job ends every process the command started when the command
+/// returns, also when it finished in time (#153). The first half shows that
+/// the same command leaves its ping running when no job is involved, so the
+/// second half's empty result is the job's doing.
+#[test]
+fn launcher_ends_what_a_command_started_even_when_it_finished_in_time() {
+    // Unique per test run, and below the 65500 bytes ping accepts.
+    let base = 20_000 + std::process::id() % 40_000;
+
+    let (command, control_marker) = command_that_starts_a_long_ping(base);
+    let _control_cleanup = PingsEnded { marker: control_marker.clone() };
+    // No inherited handles: the ping would hold the test's output pipes
+    // open for its whole run.
+    let status = std::process::Command::new(expanded_system32("cmd.exe"))
+        .args(&command.args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("cmd.exe starts");
+    assert!(status.success(), "(control cmd without a job): expected exit 0 | received: {status}");
+    let alive = pings_running_with(&control_marker);
+    assert_eq!(alive, 1, "(control ping without a job): expected it to keep running");
+
+    let (command, marker) = command_that_starts_a_long_ping(base + 1);
+    let _cleanup = PingsEnded { marker: marker.clone() };
+    let exit = WinLauncher.run(&command, RunAs::System, Duration::from_secs(20)).unwrap();
+    assert_eq!(exit, 0, "(command that started a ping): expected the command to finish in time");
+    // The job is closed as the launcher returns; give Windows a moment to
+    // end the process, well short of the ping's 7 s.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut alive = pings_running_with(&marker);
+    while alive != 0 && Instant::now() < deadline {
+        alive = pings_running_with(&marker);
+    }
+    assert_eq!(
+        alive, 0,
+        "(ping started by a command that exited 0): expected it ended with the command"
     );
 }
 
