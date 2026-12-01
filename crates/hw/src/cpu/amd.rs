@@ -204,6 +204,9 @@ pub struct AmdCpuProvider {
     package_cpu: LogicalCpu,
     tctl_offset: f64,
     ccds: Vec<Ccd>,
+    /// The CCD temperatures of the last successful read, one per entry of
+    /// `ccds`; kept to reuse its allocation.
+    ccd_readings: Vec<Option<f64>>,
     power: Option<EnergyMeter>,
     backoff: Backoff,
     last_problem: Option<BusError>,
@@ -334,6 +337,7 @@ impl AmdCpuProvider {
             clock,
             package_cpu,
             tctl_offset: offset,
+            ccd_readings: Vec::with_capacity(ccds.len()),
             ccds,
             power,
             backoff: Backoff::new(MAXIMUM_BACKOFF_SAMPLES),
@@ -347,16 +351,17 @@ impl AmdCpuProvider {
         &self.summary
     }
 
-    /// Tctl and the CCD temperatures, read under one hold of the PCI mutex.
-    fn read_temperatures(&mut self) -> Result<(Option<f64>, Vec<Option<f64>>), BusError> {
+    /// Tctl, returned, and the CCD temperatures, left in `ccd_readings`, read
+    /// under one hold of the PCI mutex.
+    fn read_temperatures(&mut self) -> Result<Option<f64>, BusError> {
         let locks = Arc::clone(&self.locks);
         let _pci = locks.acquire(BusKind::Pci)?;
         let tctl = tctl_celsius(self.smn.read(SMN_REPORTED_TEMPERATURE)?);
-        let mut ccds = Vec::with_capacity(self.ccds.len());
+        self.ccd_readings.clear();
         for ccd in &self.ccds {
-            ccds.push(ccd_celsius(self.smn.read(ccd.address)?));
+            self.ccd_readings.push(ccd_celsius(self.smn.read(ccd.address)?));
         }
-        Ok((tctl, ccds))
+        Ok(tctl)
     }
 
     fn tdie(&self, tctl: f64) -> Option<f64> {
@@ -413,14 +418,14 @@ impl Provider for AmdCpuProvider {
             out.extend(std::iter::repeat_n(None, temperature_values));
         } else {
             match self.read_temperatures() {
-                Ok((tctl, ccds)) => {
+                Ok(tctl) => {
                     self.backoff.record_success();
                     self.last_problem = None;
                     out.push(tctl.and_then(|tctl| self.tdie(tctl)));
                     if self.declares_tctl() {
                         out.push(tctl);
                     }
-                    out.extend(ccds);
+                    out.extend_from_slice(&self.ccd_readings);
                 }
                 Err(error) => {
                     // Another program holding the bus is routine and says
@@ -555,6 +560,25 @@ mod tests {
 
     fn keys(provider: &AmdCpuProvider) -> Vec<String> {
         provider.sensors().into_iter().map(|spec| spec.key).collect()
+    }
+
+    /// A sample keeps the CCD readings in one buffer for the provider's
+    /// life, and what it reports is what that buffer holds.
+    #[test]
+    fn the_ccd_readings_buffer_is_reused_between_samples() {
+        let mut fixtures = zen3_fixtures();
+        let first = sampled(&mut fixtures.provider);
+        let buffer = fixtures.provider.ccd_readings.as_ptr();
+        let second = sampled(&mut fixtures.provider);
+        assert_eq!(
+            fixtures.provider.ccd_readings.as_ptr(),
+            buffer,
+            "(ccd readings buffer): expected the same allocation for the second sample"
+        );
+        assert_eq!(fixtures.provider.ccd_readings, [Some(52.0), Some(58.0)]);
+        // This Zen 3 has no Tctl sensor, so the CCDs follow the package value.
+        assert_eq!(first[1..3], second[1..3], "(ccd values of two samples)");
+        assert_eq!(second[1..3], [Some(52.0), Some(58.0)]);
     }
 
     // -- decoding -----------------------------------------------------------
