@@ -182,8 +182,25 @@ changed one thing:
   sets and the drawing are the cost, not the clears.
 - Pages that show no readings stop asking for a redraw: Tweaks stays under
   0.1%.
-- A minimised window on the Sensors page still uses 2.2% (2.2 to 2.3)
-  against 2.6% visible. The toolkit reports a change of the window's size
-  once, at start, and nothing on minimise or restore, so the app can't tell
-  it is minimised without Win32 code of its own, and with no restore event
-  the first redraw afterwards would wait for the next reading.
+- A minimised window used almost as much as a visible one: 2.0% on Sensors
+  (1.9 to 2.1) and 0.8% on Home (0.6 to 0.9) at `b007bb5`. The toolkit
+  reports a change of the window's size once, at start, and nothing on
+  minimise or restore, so the app now listens to the window's own `WM_SIZE`
+  ([decision 39](../decisions.md#39-a-minimised-window-gets-no-redraw-for-a-reading)).
+  While the window is minimised a reading goes into the trends and asks for
+  no redraw, and the restore draws the page at once:
+
+  | Median of five runs, 60 s (range) | Before | After |
+  | --- | --- | --- |
+  | Sensors, visible | 2.8% (2.3 to 3.0) | 2.6% (2.5 to 2.8) |
+  | Sensors, minimised | 2.0% (1.9 to 2.1) | 0% (0 to 0) |
+  | Home, visible | 1.2% (0.9 to 1.3) | 1.1% (1.0 to 1.3) |
+  | Home, minimised | 0.8% (0.6 to 0.9) | 0% (0 to 0.03) |
+
+  The visible figures did not change beyond their ranges; they are there to
+  show the watch costs nothing. The processor clock reads in steps of 15.6
+  ms, so "0%" means under 0.03%. The window was minimised 4 s after it
+  showed, then measured from 10 s to 70 s. A window minimised in its first
+  second used no processor time at all in some runs, before the change too,
+  so the runs that count are those after the page is up. A minimised window
+  still has the service sampling for it, and the app keeps the trends.
