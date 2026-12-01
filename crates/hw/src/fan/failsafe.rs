@@ -833,7 +833,9 @@ impl ManagedChannel {
     /// wait for the bus.
     ///
     /// The stop paths hold once at the end of their own retry instead
-    /// ([`FanController::stop`]): they have a time budget to keep.
+    /// ([`FanController::stop`]): they have a time budget to keep. The drop
+    /// that follows a final stop holds after its own restore, in the room the
+    /// retry loop leaves for it.
     fn hold_if_pending_in_manual_mode(&mut self, out: &mut Vec<Event>) {
         if self.phase == Phase::ReleasePending && (self.known_manual || self.maybe_manual) {
             self.hold_at_full_duty(out);
@@ -1182,6 +1184,20 @@ const RELEASE_MARGIN: Duration = Duration::from_millis(250);
 /// that is still pending: the wait of the shared mutex.
 const BUS_WAIT: Duration = crate::bus::locks::DEFAULT_WAIT;
 
+/// The attempts of a final stop that come after its retry loop: the hold at
+/// full duty that ends the loop, the drop's restore and the drop's hold
+/// (decision 47). Each can wait [`BUS_WAIT`] for every channel still pending.
+/// A round of the loop starts only if it and these three end before the grace
+/// less [`RELEASE_MARGIN`], which is 1.75 s after the stop began. The drop's
+/// hold is one more wait per channel, so the room for it comes out of the
+/// rounds and not out of the margin. On a bus another tool holds throughout,
+/// the loop runs nine rounds for one channel as before, then 3, 1 and 0
+/// rounds for two, three and four channels instead of 4, 2 and 1; five get
+/// none, as before. The stop and the drop together then take 1.75 s at most
+/// for four channels or fewer. Five channels take the whole 2 s: the first
+/// release, the hold, the drop's restore and its hold are four waits each.
+const ATTEMPTS_AFTER_THE_LOOP: u32 = 3;
+
 /// The pause between two rounds of [`FanController::stop`]'s retry.
 const RELEASE_RETRY_PAUSE: Duration = Duration::from_millis(50);
 
@@ -1341,7 +1357,8 @@ impl FanController {
     /// [`FanController::release_all`] for a release that no retry loop follows
     /// and that no hold of its own comes after: a channel it leaves pending in
     /// manual mode is held at full duty at once, so a sleep doesn't start with
-    /// the fan at the duty a half-failed restore left.
+    /// the fan at the duty a half-failed restore left, nor does a process end
+    /// with it (the drop).
     fn release_all_and_hold(&mut self, reason: ReleaseReason) -> Vec<Event> {
         let mut events = Vec::new();
         for channel in &mut self.channels {
@@ -1397,10 +1414,11 @@ impl FanController {
     ///
     /// The retry has a budget, because the service kills the process
     /// [`SERVICE_EXIT_GRACE`] after it asks it to leave, and this runs before
-    /// the drop, which tries once more. Every attempt can wait [`BUS_WAIT`] for
-    /// each channel still pending, so a round starts only when its own worst
-    /// case, the hold at full duty and the drop's attempt all still end before
-    /// the grace less [`RELEASE_MARGIN`].
+    /// the drop, which tries once more and holds a channel it leaves pending.
+    /// Every attempt can wait [`BUS_WAIT`] for each channel still pending, so
+    /// a round starts only when its own worst case, the hold at full duty and
+    /// the drop's restore and hold ([`ATTEMPTS_AFTER_THE_LOOP`]) all still end
+    /// before the grace less [`RELEASE_MARGIN`].
     fn release_all_with_retry(&mut self, reason: ReleaseReason) -> Vec<Event> {
         let start = self.clock.now();
         let mut events = self.release_all(reason);
@@ -1411,8 +1429,10 @@ impl FanController {
                 break;
             }
             let attempt = BUS_WAIT.saturating_mul(pending);
-            // This round, then the hold at full duty and the drop's attempt.
-            let worst_end = self.clock.now() + RELEASE_RETRY_PAUSE + attempt.saturating_mul(3);
+            // This round, then the attempts after the loop.
+            let worst_end = self.clock.now()
+                + RELEASE_RETRY_PAUSE
+                + attempt.saturating_mul(1 + ATTEMPTS_AFTER_THE_LOOP);
             if worst_end > end {
                 break;
             }
@@ -1426,12 +1446,13 @@ impl FanController {
     /// Hands every channel back to the BIOS and stops controlling. A release
     /// that fails is retried within a budget taken from the service's two
     /// seconds, a round starting only if the hold at full duty and the drop's
-    /// attempt still end before them, then the fan is held at full
+    /// restore and hold still end before them, then the fan is held at full
     /// duty: the caller must check [`FanController::phase`] for
     /// [`Phase::ReleasePending`] and keep calling [`FanController::tick`] while
     /// it lasts. This is the last release of a process: it can take most of
     /// the time the service gives it to leave, so a caller with an answer to
-    /// give uses [`FanController::stop_without_waiting`].
+    /// give uses [`FanController::stop_without_waiting`]. The drop that ends
+    /// the process restores once more and holds a channel it can't hand back.
     pub fn stop(&mut self) -> Vec<Event> {
         self.mode = Mode::Stopped;
         self.release_all_with_retry(ReleaseReason::Stop)
@@ -1489,7 +1510,12 @@ impl Drop for FanController {
     fn drop(&mut self) {
         // After a stop that left a channel pending this is one more attempt;
         // after a clean stop no channel `needs_release`, so it writes nothing.
-        self.release_all(ReleaseReason::Dropped);
+        // It ends the process, so nothing retries after it: a channel it
+        // leaves pending in manual mode is held at full duty, because its
+        // restore writes the saved duty over the hold the stop made. The
+        // retry loop of a final stop leaves room for that second wait
+        // (`ATTEMPTS_AFTER_THE_LOOP`).
+        self.release_all_and_hold(ReleaseReason::Dropped);
     }
 }
 
@@ -2767,8 +2793,9 @@ may-stop = true
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
         assert_eq!(rig.controller.phase("pwm2"), Some(Phase::Bios), "other channels are released");
         // One channel pending: the retry uses what is left of the grace after
-        // the hold at full duty and the drop's attempt (each one bus wait).
-        let budget = SERVICE_EXIT_GRACE - RELEASE_MARGIN - BUS_WAIT * 3;
+        // the hold at full duty and the drop's restore and hold, and after the
+        // bus wait of the round that is under way (each one bus wait).
+        let budget = SERVICE_EXIT_GRACE - RELEASE_MARGIN - BUS_WAIT * 4;
         let waited = rig.clock.waited();
         assert!(
             waited <= budget && waited + RELEASE_RETRY_PAUSE > budget,
@@ -2814,6 +2841,124 @@ may-stop = true
             "(drop after a failed stop): expected the BIOS registers written back"
         );
         assert_eq!(store.record("pwm1"), None);
+    }
+
+    /// A rig under manual control whose restore of pwm1 writes the saved duty
+    /// and fails on the mode write, as the chip's does.
+    fn controlled_rig_whose_pwm1_restore_half_fails() -> Rig {
+        let rig = controlled();
+        rig.channels[0].make_fail(FanOperation::RestoreModeWrite);
+        rig
+    }
+
+    /// Drops the controller of `rig`, whose pwm1 is manual and whose restore
+    /// of it half-fails, and checks that the process ends with pwm1 held at
+    /// full duty: the drop's restore writes the saved duty over any hold
+    /// before it, so only a hold after it keeps the fan from ending the
+    /// process manual at that duty.
+    fn assert_the_drop_leaves_pwm1_held_at_full_duty(rig: Rig, way: &str) {
+        rig.log.clear();
+        let Rig { controller, log, store, channels, .. } = rig;
+        drop(controller);
+
+        let pwm1_io: Vec<String> =
+            log.entries().into_iter().filter(|entry| entry.starts_with("pwm1:")).collect();
+        assert_eq!(
+            pwm1_io,
+            ["pwm1: restore", "pwm1: set_duty(100)"],
+            "({way}, drop with a restore that fails on the mode write): expected the restore, then the hold at full duty"
+        );
+        assert_eq!(
+            channels[0].registers().1,
+            255,
+            "({way}, pwm1 duty after the drop): expected 100 %, not the saved {BIOS_DUTY:#04x}"
+        );
+        assert!(
+            channels[0].is_manual(),
+            "({way}, pwm1 after the drop): expected manual mode, as the half-failed restore left it"
+        );
+        assert_eq!(
+            store.record("pwm1"),
+            Some(bios_original()),
+            "({way}): expected the original kept for the next start"
+        );
+        for channel in &channels[1..] {
+            assert_eq!(
+                channel.registers(),
+                (BIOS_MODE, BIOS_DUTY),
+                "({way}, {} after the drop): expected the BIOS's registers",
+                channel.id
+            );
+        }
+        assert!(
+            !log.entries().iter().any(|entry| entry == "pwm2: set_duty(100)"),
+            "({way}): expected no hold for a channel whose restore went through"
+        );
+    }
+
+    #[test]
+    fn a_drop_whose_restore_half_fails_holds_the_fan_at_full_duty() {
+        let rig = controlled_rig_whose_pwm1_restore_half_fails();
+        assert_the_drop_leaves_pwm1_held_at_full_duty(rig, "a running controller");
+    }
+
+    #[test]
+    fn the_drop_after_a_final_stop_holds_a_fan_whose_restore_half_fails() {
+        let mut rig = controlled_rig_whose_pwm1_restore_half_fails();
+        rig.controller.stop();
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        assert_eq!(rig.channels[0].registers().1, 255, "setup: the stop holds the fan");
+        assert_the_drop_leaves_pwm1_held_at_full_duty(rig, "after stop");
+    }
+
+    #[test]
+    fn the_drop_after_prepare_shutdown_holds_a_fan_whose_restore_half_fails() {
+        let mut rig = controlled_rig_whose_pwm1_restore_half_fails();
+        rig.controller.prepare_shutdown();
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        assert_eq!(rig.channels[0].registers().1, 255, "setup: the shutdown holds the fan");
+        assert_the_drop_leaves_pwm1_held_at_full_duty(rig, "after prepare_shutdown");
+    }
+
+    #[test]
+    fn a_drop_holds_a_channel_that_may_be_in_manual_mode_after_a_half_failed_restore() {
+        // A recovery that couldn't read the mode of a channel with a stored
+        // original holds it as possibly manual; the drop does the same.
+        let (restarted, channels, _) = recovery_that_cannot_read_pwm1_and_half_fails_its_restore();
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+
+        drop(restarted);
+        assert_eq!(
+            channels[0].registers().1,
+            255,
+            "(pwm1 duty after the drop of a controller that couldn't read the mode): expected 100 %, not the saved {BIOS_DUTY:#04x}"
+        );
+    }
+
+    #[test]
+    fn a_drop_does_not_hold_a_pending_channel_the_bios_runs() {
+        // A takeover refused for contention wrote nothing, so the BIOS runs the
+        // channel: a write of 100 % would only meet the mode check and wait for
+        // a bus that is busy, with the process about to end.
+        let mut rig = rig();
+        rig.channels[0].make_contended(FanOperation::TakeManual);
+        rig.channels[0].make_fail(FanOperation::Restore);
+        tick(&mut rig, &good(), 3);
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        rig.log.clear();
+
+        let Rig { controller, log, .. } = rig;
+        drop(controller);
+        assert!(
+            log.entries().iter().any(|entry| entry == "pwm1: restore"),
+            "(drop of a pending channel): expected one more restore | received: {:?}",
+            log.entries()
+        );
+        assert!(
+            !log.entries().iter().any(|entry| entry == "pwm1: set_duty(100)"),
+            "(drop of a channel the BIOS runs): expected no write of 100 % | received: {:?}",
+            log.entries()
+        );
     }
 
     #[test]
@@ -2930,30 +3075,58 @@ may-stop = true
         rig
     }
 
+    /// How long a final release of `count` channels and the drop after it
+    /// take on a bus another tool holds: every attempt on any channel waits
+    /// the whole bus wait and fails, the write to 100 % included, so every
+    /// channel stays pending through both and the drop restores, then holds,
+    /// each one.
+    fn time_of_a_final_release_and_its_drop_on_a_held_bus(
+        count: u8,
+        release: fn(&mut FanController) -> Vec<Event>,
+    ) -> Duration {
+        let mut rig = controlled_outputs(count);
+        for channel in &rig.channels {
+            channel.make_fail(FanOperation::Restore);
+            channel.make_fail(FanOperation::SetDuty);
+            channel.wait_on_the_bus_when_failing(&rig.clock, BUS_WAIT);
+        }
+        release(&mut rig.controller);
+        assert_eq!(
+            rig.controller.pending_releases(),
+            usize::from(count),
+            "({count} channels on a held bus): expected every record kept for the next start"
+        );
+        let Rig { controller, clock, .. } = rig;
+        drop(controller);
+        clock.elapsed()
+    }
+
     #[test]
     fn a_final_stop_and_the_drop_after_it_end_before_the_service_kills_the_worker() {
-        for count in [1u8, 3, 5] {
-            let mut rig = controlled_outputs(count);
-            // Another tool holds the bus: every attempt on any channel waits
-            // the whole bus wait and fails, the write to 100 % included.
-            for channel in &rig.channels {
-                channel.make_fail(FanOperation::Restore);
-                channel.make_fail(FanOperation::SetDuty);
-                channel.wait_on_the_bus_when_failing(&rig.clock, BUS_WAIT);
+        type Release = fn(&mut FanController) -> Vec<Event>;
+        let releases: [(&str, Release); 2] =
+            [("stop", FanController::stop), ("prepare_shutdown", FanController::prepare_shutdown)];
+        // The retry loop keeps room for what follows it: the hold that ends
+        // it, then the drop's restore and the drop's hold. With four channels
+        // those three and the first release are 4 × 4 × 100 ms = 1.6 s, inside
+        // the budget, and the loop fills what is left.
+        let budget = SERVICE_EXIT_GRACE - RELEASE_MARGIN;
+        for (name, release) in releases {
+            for count in 1..=4u8 {
+                let total = time_of_a_final_release_and_its_drop_on_a_held_bus(count, release);
+                assert!(
+                    total <= budget,
+                    "({name} and its drop, {count} channels on a held bus): expected both to end within \
+                     {budget:?}, the grace less the margin | received: {total:?}"
+                );
             }
-            rig.controller.stop();
-            // The drop that follows tries once more, each channel waiting.
-            let drop_attempt = BUS_WAIT * u32::from(count);
-            let total = rig.clock.elapsed() + drop_attempt;
+            // Five channels: the first release, the hold, the drop's restore
+            // and the drop's hold alone are 4 × 5 × 100 ms, the grace itself.
+            let total = time_of_a_final_release_and_its_drop_on_a_held_bus(5, release);
             assert!(
                 total <= SERVICE_EXIT_GRACE,
-                "({count} channels, a stop and the drop on a held bus): expected both to end within \
+                "({name} and its drop, 5 channels on a held bus): expected both to end within \
                  {SERVICE_EXIT_GRACE:?} | received: {total:?}"
-            );
-            assert_eq!(
-                rig.controller.pending_releases(),
-                usize::from(count),
-                "({count} channels): the records are kept for the next start"
             );
         }
     }
