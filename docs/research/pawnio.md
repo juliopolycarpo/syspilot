@@ -362,6 +362,22 @@ NCT6779D and later:
    without `0x77`, and declares seven for the IT8686E, so it can show a
    voltage byte as a temperature. The IT8613E has three temperatures: both
    Linux drivers say so, LibreHardwareMonitor declares four.
+8. Voltage step per count, from `adc_lsb` in the Linux `it87` driver (mainline
+   `drivers/hwmon/it87.c`, and Frank Crawford's out-of-tree `it87`): 12 mV
+   (`FEAT_12MV_ADC`), 10.9 mV (`FEAT_10_9MV_ADC`), 11 mV (`FEAT_11MV_ADC`) or
+   16 mV without one. Mainline has no IT8625E, IT8655E, IT8665E, IT8686E,
+   IT8688E or IT8696E, so for those the out-of-tree driver alone backs the
+   value. The IT8613E is 11 mV in both drivers; LibreHardwareMonitor says
+   12 mV. The IT8790E (12 mV mainline, 10.9 mV out-of-tree), IT8792E and
+   IT87952E (10.9 mV mainline, 11 mV out-of-tree) are disputed and kept as they
+   were. With a scaling feature the driver doubles inputs 7 (VSB) and 8 (Vbat),
+   which the chip feeds through an internal divider (the converter's full
+   scale, 3.06 V at 12 mV, is below a 3.3 V rail), and inputs 3 and 9 when
+   configuration register `0x2C` of the GPIO device says AVCC is routed to them.
+   SysPilot doubles 7 and 8 and leaves 3 and 9 as the converter reports them,
+   because it does not read that register. LibreHardwareMonitor's board tables
+   double the same two inputs (`Ri` = `Rf` = 10 on the IT8628E, IT8686E and
+   IT8665E boards).
 
 ### Memory modules over SMBus
 
