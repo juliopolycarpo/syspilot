@@ -916,8 +916,21 @@ may-stop = true
 
     #[test]
     fn the_fan_control_chips_have_the_outputs_the_catalog_may_name() {
-        for chip in FAN_CONTROL_CHIPS {
-            assert!(chip.pwm_channels() > 0, "{} has outputs", chip.name());
+        // 1 to 3 on the NCT6776F, 1 to 5 on the NCT6779D (docs/research/fan-control.md).
+        // Listing the chips here makes a chip added to the write path name its count.
+        let expected = [(Chip::Nct6776F, 3), (Chip::Nct6779D, 5)];
+        assert_eq!(
+            FAN_CONTROL_CHIPS.to_vec(),
+            expected.map(|(chip, _)| chip).to_vec(),
+            "(fan-control chips): expected the chips whose output count is asserted below"
+        );
+        for (chip, outputs) in expected {
+            assert_eq!(
+                chip.pwm_channels(),
+                outputs,
+                "({} outputs): expected the count of the Linux driver's tables",
+                chip.name()
+            );
         }
     }
 }

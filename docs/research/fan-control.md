@@ -104,6 +104,43 @@ leaves bank 0 selected, also when a step fails.
   hook, so the hook gives up after 250 ms; the record stays in
   `fan-originals.toml` and the next start restores it. A record the hook
   could not clear is harmless: the next start writes the same registers again.
+- **A channel the hook handed back is not taken again** (decision 38). The
+  controller saves a channel's original in the shared record and then writes
+  the takeover, and the hook runs on whichever thread panicked, so the hook
+  can restore the channel and clear its record after the controller thread has
+  passed its last check and before the takeover reaches the chip. That write
+  would land behind the restore: manual mode at the curve's duty and no
+  record. With `panic = "abort"` the next start's recovery finds manual mode
+  with no original, raises the channel to its minimum and blocks it for good,
+  and the BIOS mode is lost; in an unwinding build the controller sits in the
+  manual phase with no original, so a stop writes nothing. Two guards: the
+  hook calls `FanChannel::halt_bus` on its own handle before it restores, which
+  sets a flag on the fan bus under the bus lock, and the bus then refuses every
+  write that is neither a restore nor a write of 100 % to a channel no restore
+  has handed back, on every handle (a read and a restore still go through);
+  and a takeover that finds the shared record gone once its write returned
+  hands the channel back from its own copy and does not enter the manual
+  phase. The 100 % exception is there for a hook whose restore failed: the fan
+  is still in manual mode at its last duty, and raising it is what keeps it
+  cool. Once a restore has gone through on the halted bus, the bus refuses 100
+  % to that channel too, whatever the controller believes, because the
+  write around the mutex doesn't read the mode and would overwrite the duty
+  the BIOS has again. A restore that fails on its mode write is not recorded as
+  a hand-back. The hook halts the bus of every channel, also one it holds
+  nothing on.
+- **A halted channel stays with the BIOS for the session** (decision 38). Every
+  refusal of the halt is a distinct error. The controller that meets it hands
+  the channel back from its saved registers if it has some (holding the fan at
+  100 % while that fails), reports once that fan control stopped after an
+  internal error and stays off until the service restarts, and from then on
+  reads, saves and writes nothing for the channel: no takeover is tried again,
+  so the originals file isn't rewritten and the chip isn't written every few
+  seconds. The message is true of the process: the halt is per bus, so the
+  hook also sets a process-wide flag and every bus opened afterwards (a plan
+  change in a worker that survived the panic) starts halted, takes no channel
+  and reports the same text. A restore that fails and goes through later says
+  it again, since `Released` clears the problem. This only happens in an
+  unwinding build; the release profile aborts after the hook.
 - **One hook per process, over a swappable slot.** `install_panic_release`
   installs the hook the first time (a `Once`) and puts the session's
   `PanicRelease` in a static slot; the hook reads the slot when a panic
@@ -201,9 +238,9 @@ neither.
   | The plan has no enabled curve | Restores the channels it holds and every channel the store still records, then holds no session (unless a restore failed and is being retried) |
   | The machine sleeps | Restores every channel at once and writes nothing until it wakes |
   | The machine wakes | Takes control again after a run of good readings |
-  | A panic in the worker | The panic hook restores from the saved registers, without the controller (the release profile aborts) |
+  | A panic in the worker | The panic hook halts the fan bus (it then refuses every write but a restore and a write of 100 % to a channel no restore has handed back) and restores from the saved registers, without the controller (the release profile aborts; an unwinding build takes no fan again, in any session, until the process restarts) |
   | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds. No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
-  | A restore fails | The record is kept and the restore is retried on every step, also after a stop; the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back |
+  | A restore fails | The record is kept and the restore is retried on every step, also after a stop; the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back. After a panic hook halted the bus and its restore failed, the write of 100 % still goes through (the halt lets it pass until a restore has completed), so the fan is held at full speed meanwhile |
   | Another program holds the ISA mutex for 3 seconds or more | The bus counts its own attempts at the mutex; a run of at least 3 failed attempts spanning 3 seconds ends at the first attempt that gets it. Once a run that long exists and a restore or a write of 100 % (the sensor fail-safe, the hold above) has just found the mutex held, that write is made without the mutex and the channel's status says another program is holding the hardware bus. Curve duties, taking control and every read keep refusing ([decision 36](../decisions.md)) |
 
 - **What the status says**: `ServiceStatus.fans` joins the board's channels,
@@ -232,6 +269,21 @@ Everything. In detail, the replay bus checked:
   even after it;
 - the controller over a replayed chip: take control, sensor failure to
   100 %, stop, drop and a restart after a simulated crash;
+- the panic hook against a takeover: a channel that runs the hook to its end
+  at the moment the control thread asks for the bus, on the replay bus (the
+  chip keeps the BIOS registers and nothing is written after the restore) and
+  on a fake that lets the write through (the controller hands the channel
+  back and does not enter the manual phase); the ticks after the halt (none
+  reads, saves or writes anything, and none reports anything); the write of
+  100 % that a halted bus takes while a restore has failed, and that it
+  refuses once a restore went through, through the mutex and around it (and
+  not after a restore whose mode write failed, nor for a channel restored
+  before the halt); a session opened after the hook ran, which begins halted,
+  takes no channel and reports the same text; and a hook run while its own
+  thread holds the bus lock, which gives up within its bounds and restores on
+  a second try. No second thread is involved; the order
+  of events is made by the fake, so whether the real hook, on a real thread,
+  can get there is argued from the code and not observed;
 - the session and the worker loop over a replayed NCT6779D: curves following
   samples, a sensor missing from a sample, suspend and resume, a new plan, a
   worker that steps by itself, and the restore when the input closes. The
