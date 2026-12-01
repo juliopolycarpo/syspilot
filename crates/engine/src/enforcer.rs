@@ -287,6 +287,19 @@ pub struct Enforcer {
     /// applied and `applied.toml` isn't written, so what it holds can't be
     /// replaced unseen. [`Enforcer::reconcile`] reads it again.
     applied_unread: Option<String>,
+    /// What [`Enforcer::rename_entry`] and [`Enforcer::forget_entry`] were
+    /// asked while `applied_unread` was set, in order, for the units a later
+    /// read finds.
+    pending_changes: Vec<PendingChange>,
+}
+
+/// A change to the applied units that was asked for before they were read.
+#[derive(Debug)]
+enum PendingChange {
+    /// Rename an entry: the old ID, then the new one.
+    Rename(String, String),
+    /// Forget an entry.
+    Forget(String),
 }
 
 impl Enforcer {
@@ -307,6 +320,7 @@ impl Enforcer {
             history_dirty: false,
             store_error: None,
             applied_unread: None,
+            pending_changes: Vec::new(),
         };
         if let Some(text) = enforcer.store.load(HISTORY_STATE_NAME) {
             // A damaged history is only a loss of past log lines.
@@ -353,6 +367,9 @@ impl Enforcer {
             },
             Err(reason) => Some(reason),
         };
+        if unread.is_none() {
+            self.replay_pending_changes();
+        }
         // A read that fails the same way again is no news.
         if unread == self.applied_unread {
             return false;
@@ -622,7 +639,18 @@ impl Enforcer {
     /// move. The one applied first holds the original; the other captured
     /// what the first had written, and reverting it would put the tweaked
     /// value back, so it is dropped.
+    ///
+    /// While the saved originals couldn't be read there is nothing to move:
+    /// the change is made to what a later read finds.
     pub fn rename_entry(&mut self, from: &str, to: &str) {
+        if self.applied_unread.is_some() {
+            self.pending_changes.push(PendingChange::Rename(from.to_owned(), to.to_owned()));
+        }
+        self.rename_units(from, to);
+        self.flush();
+    }
+
+    fn rename_units(&mut self, from: &str, to: &str) {
         let mut renamed = false;
         for unit in self.applied.iter_mut().filter(|unit| unit.entry == from) {
             unit.entry = to.to_owned();
@@ -634,7 +662,6 @@ impl Enforcer {
             let mut seen: HashSet<UnitKey> = HashSet::new();
             self.applied.retain(|unit| unit.entry != to || seen.insert(unit.key()));
         }
-        self.flush();
     }
 
     /// Gives the power plan `copy`, just created as a copy of `source`, the
@@ -662,11 +689,32 @@ impl Enforcer {
     /// Forgets what was applied for the entry `id` without reverting it, for
     /// an entry whose setting something else now keeps. The setting stays as
     /// it is; its original value is gone.
+    ///
+    /// As for [`Enforcer::rename_entry`], a call while the saved originals
+    /// couldn't be read is made to what a later read finds.
     pub fn forget_entry(&mut self, id: &str) {
+        if self.applied_unread.is_some() {
+            self.pending_changes.push(PendingChange::Forget(id.to_owned()));
+        }
+        self.forget_units(id);
+        self.flush();
+    }
+
+    fn forget_units(&mut self, id: &str) {
         let before = self.applied.len();
         self.applied.retain(|unit| unit.entry != id);
         self.applied_dirty |= self.applied.len() != before;
-        self.flush();
+    }
+
+    /// Makes the changes asked for while the saved originals couldn't be read
+    /// to the units now loaded, or to none when the engine starts empty.
+    fn replay_pending_changes(&mut self) {
+        for change in std::mem::take(&mut self.pending_changes) {
+            match change {
+                PendingChange::Rename(from, to) => self.rename_units(&from, &to),
+                PendingChange::Forget(id) => self.forget_units(&id),
+            }
+        }
     }
 
     /// Whether `id` names a known entry.
@@ -1398,6 +1446,11 @@ mod tests {
     /// The kinds of the history lines of `enforcer`, oldest first.
     fn kinds_of(enforcer: &Enforcer) -> Vec<HistoryKind> {
         enforcer.history(100).iter().rev().map(|event| event.kind).collect()
+    }
+
+    /// The entry of each stored unit, in storage order.
+    fn unit_entries_of(enforcer: &Enforcer) -> Vec<String> {
+        enforcer.applied.iter().map(|unit| unit.entry.clone()).collect()
     }
 
     /// The power plan of each stored unit, in storage order.
@@ -3759,6 +3812,75 @@ dc = 5
             fixture.value(),
             Some(RegValue::from_dword(7)),
             "(revert from the file written after the damaged one): expected the new original"
+        );
+    }
+
+    /// A service started while `applied.toml` was held made its renames and
+    /// forgets against nothing; the units read later kept the old IDs, which
+    /// no longer name an entry, and were reverted.
+    #[test]
+    fn a_rename_asked_while_the_originals_were_unread_is_made_to_what_is_read_later() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+
+        let mut restarted = fixture.restarted();
+        restarted.rename_entry("test.value", "test.renamed");
+        let renamed = vec![registry_entry("test.renamed", Scope::Machine, "Value", 1)];
+        restarted.configure(renamed, ["test.renamed".to_owned()]);
+        restarted.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the renamed unit is read): expected it left applied"
+        );
+        assert_eq!(
+            unit_entries_of(&restarted),
+            ["test.renamed"],
+            "(units after the late read): expected the unit under its new ID"
+        );
+        assert!(
+            !kinds_of(&restarted).contains(&HistoryKind::Reverted),
+            "(history after the late read): expected nothing reverted | received: {:?}",
+            kinds_of(&restarted)
+        );
+    }
+
+    #[test]
+    fn a_forget_asked_while_the_originals_were_unread_is_made_to_what_is_read_later() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+
+        let mut restarted = fixture.restarted();
+        restarted.forget_entry("test.value");
+        restarted.configure(Vec::new(), Vec::new());
+        restarted.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the forgotten unit is read): expected it left as it is"
+        );
+        assert!(
+            restarted.applied.is_empty(),
+            "(units after the late read): expected the forgotten one gone | received: {:?}",
+            restarted.applied
+        );
+        assert_eq!(
+            restarted.store_error(),
+            None,
+            "(store after the late read): expected the forget saved"
+        );
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).as_deref(),
+            Some("unit = []\n"),
+            "(stored units after the late read): expected none"
         );
     }
 

@@ -1645,8 +1645,8 @@ damaged file in place, and the next start would copy it again.
 **Cost.** A held `applied.toml` stops every entry from being applied until it is
 released, where applying over a lost state would have gone on. A damaged file
 that can't be kept aside blocks the same way until it can: after nine kept
-files that takes someone moving them. Units
-adopted by a later read miss the renames and the retired entries that
-`Core::new` carries over at start, so a renamed entry is reverted and applied
-again under its new ID. The profile and the history still go through `load`, so
-a held file is still damaged there (#285).
+files that takes someone moving them. `rename_entry` and `forget_entry`, which
+`Core::new` calls at start for the renamed and the retired entries, are kept in
+a list while the file is unread and made to the units a later read finds,
+before anything is decided from them. The profile and the history still go
+through `load`, so a held file is still damaged there (#285).

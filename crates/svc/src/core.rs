@@ -679,6 +679,7 @@ fn migrate_profile(profile: &mut Profile) -> bool {
 mod tests {
     use super::*;
     use crate::region::{FakeRegionRunner, RegionJob};
+    use syspilot_engine::enforcer::APPLIED_STATE_NAME;
     use syspilot_engine::fake::FakeOs;
     use syspilot_engine::fake::{FakePowerOptions, FakeTimeAndLanguage};
     use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings};
@@ -1595,6 +1596,62 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             fixture.core.power_status().fast_startup,
             Some(false),
             "(fast startup after the carry-over): expected it turned off at boot"
+        );
+    }
+
+    /// An upgrade whose start finds `applied.toml` held forgot the retired
+    /// tweak against nothing. The unit read later was reverted, which turned
+    /// fast startup back on against the power settings that keep it off.
+    #[test]
+    fn the_retired_fast_startup_unit_is_forgotten_when_the_originals_are_read_late() {
+        let fake = FakeOs::default();
+        let store = MemoryStateStore::default();
+        fake.registry.set_external(&Hive::Machine, KEY, "Retired", Some(RegValue::from_dword(7)));
+        // The service before the upgrade had applied the retired tweak.
+        let action = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: KEY.into(),
+            name: "Retired".into(),
+            data: RegData::Dword(1),
+        });
+        let retired = Entry {
+            id: RETIRED_FAST_STARTUP_OFF.into(),
+            triggers: vec![action.default_triggers()],
+            actions: vec![action],
+            audit: false,
+            not_applicable: None,
+        };
+        let mut before =
+            Enforcer::new(fake.os(), Box::new(store.clone()), EnforcerConfig::default());
+        before.configure(vec![retired], [RETIRED_FAST_STARTUP_OFF.to_owned()]);
+        before.reconcile();
+        assert_eq!(
+            fake.registry.value(&Hive::Machine, KEY, "Retired"),
+            Some(RegValue::from_dword(1)),
+            "(before the upgrade): expected the retired tweak applied"
+        );
+        let old = Profile { enabled: vec![RETIRED_FAST_STARTUP_OFF.into()], ..Profile::default() };
+        store.save(PROFILE_NAME, &old.to_toml()).unwrap();
+
+        // The upgraded service starts while another program holds the file.
+        store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut fixture = Fixture::with_store(store.clone(), fake, true);
+        store.make_unreadable(APPLIED_STATE_NAME, false);
+        fixture.core.enforcer().reconcile();
+
+        assert_eq!(
+            fixture.value("Retired"),
+            Some(RegValue::from_dword(1)),
+            "(retired tweak after the late read): expected it forgotten, not reverted"
+        );
+        let reverted: Vec<_> = fixture
+            .history()
+            .into_iter()
+            .filter(|event| event.kind == HistoryKind::Reverted)
+            .collect();
+        assert!(
+            reverted.is_empty(),
+            "(history after the late read): expected nothing reverted | received: {reverted:?}"
         );
     }
 
