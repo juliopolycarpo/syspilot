@@ -144,6 +144,22 @@ fn belongs_to(image: &Path, directory: &Path) -> bool {
     named && image.parent().is_some_and(|parent| same_folder(parent, directory))
 }
 
+/// Whether an opened process is one to hold: `image` is the path of its
+/// executable when that could be read, and `exiting` whether it is on its way
+/// out (only meaningful without an image).
+///
+/// With an image, it decides: an installed program in `directory`, and nothing
+/// else. Without one, a process on its way out is held, because that is how a
+/// program being torn down looks and it still holds its files. One that is
+/// not exiting can't be identified, and holding it would let the service wait
+/// for, and end, a process it knows nothing about: it is left alone.
+fn wanted(image: Option<&Path>, exiting: bool, directory: &Path) -> bool {
+    match image {
+        Some(image) => belongs_to(image, directory),
+        None => exiting,
+    }
+}
+
 /// The full path of the executable of the process `process` is a handle to,
 /// opened with at least `PROCESS_QUERY_LIMITED_INFORMATION`. `None` when it
 /// can't be told, as for a process that has ended.
@@ -238,14 +254,11 @@ impl ProcessTable for SystemProcesses {
             .or_else(|| open_process(pid, waiting))?;
         // Asked of the handle that is kept, so the id can't change hands
         // after this: what is waited for and ended is known to be SysPilot's.
-        let wanted = match image_of(&process) {
-            Some(image) => belongs_to(&image, directory),
-            // No image to tell by. A process that is on its way out looks like
-            // this while it is torn down, and waiting for it costs nothing, as
-            // it is leaving. One that is not can't be identified: left alone.
-            None => has_exit_status(&process),
-        };
-        wanted.then_some(SystemHeld { pid, process })
+        let image = image_of(&process);
+        // Only asked when there is no image to tell by, which is also when
+        // the answer matters.
+        let exiting = image.is_none() && has_exit_status(&process);
+        wanted(image.as_deref(), exiting, directory).then_some(SystemHeld { pid, process })
     }
 
     fn has_exited(&self, held: &SystemHeld, within: Duration) -> Result<bool, String> {
@@ -797,17 +810,14 @@ mod fake {
             let process = self.script_of(pid).ok()?;
             // What the id names now, as the real call asks the handle it opens.
             let image = process.image_at_open.as_ref().or(process.image.as_ref());
-            let wanted = match image {
-                Some(image) if self.looked.get() <= process.readable_looks => {
-                    belongs_to(image, directory)
-                }
-                // A process of the script whose image can't be read any more
-                // is being torn down, which holding it is for.
-                Some(_) => true,
-                // One that never says where it runs from can't be identified.
-                None => false,
-            };
-            wanted.then(|| FakeHeld { pid, asked_at: Cell::new(None) })
+            let readable = self.looked.get() <= process.readable_looks;
+            // A process of the script that has an image the script can't be
+            // read any more is being torn down, which is what a real one
+            // that is on its way out looks like. One that never says where it
+            // runs from is not exiting, only unidentified.
+            let exiting = image.is_some() && !readable;
+            let seen = image.filter(|_| readable).map(PathBuf::as_path);
+            wanted(seen, exiting, directory).then(|| FakeHeld { pid, asked_at: Cell::new(None) })
         }
 
         fn has_exited(&self, held: &FakeHeld, within: Duration) -> Result<bool, String> {
@@ -847,7 +857,13 @@ mod fake {
         fn terminate(&self, held: &FakeHeld) -> Result<Terminated, String> {
             self.asked.borrow_mut().push(held.pid);
             held.asked_at.set(Some(self.elapsed.get()));
-            match self.script_of(held.pid)?.on_end {
+            let process = self.script_of(held.pid)?;
+            // A process that has exited by itself refuses to end, and says it
+            // is leaving, as the system does while something holds it.
+            if self.looked.get() > process.exits_after {
+                return Ok(Terminated::Leaving);
+            }
+            match process.on_end {
                 OnEnd::Refused => Err(format!(
                     "(end process {}): expected the process ended | received: Access is denied. (os error 5)",
                     held.pid
@@ -1039,12 +1055,55 @@ mod tests {
     }
 
     #[test]
+    fn a_process_is_held_by_its_image_or_by_being_on_its_way_out() {
+        let ours = image("syspilot.exe");
+        let other_name = image("notepad.exe");
+        let other_folder = r"C:\Windows\System32\syspilot.exe";
+        // (what, image, exiting, held)
+        let cases: [(&str, Option<&str>, bool, bool); 7] = [
+            ("installed program of the folder", Some(&ours), false, true),
+            ("installed program of the folder, exiting", Some(&ours), true, true),
+            ("other name in the folder", Some(&other_name), false, false),
+            ("other folder", Some(other_folder), false, false),
+            // The image decides: a process that is leaving is not held for
+            // it when the image says it is not SysPilot's.
+            ("other folder, exiting", Some(other_folder), true, false),
+            // What a program being torn down looks like.
+            ("unreadable and on its way out", None, true, true),
+            // Holding it would let the service wait for, and end, a process
+            // it can't tell from an unrelated one with a SysPilot name.
+            ("unreadable and still running", None, false, false),
+        ];
+        for (what, image, exiting, held) in cases {
+            let image = image.map(Path::new);
+            assert_eq!(
+                wanted(image, exiting, folder()),
+                held,
+                "({what}): expected held={held} | received: image {image:?}, exiting {exiting}"
+            );
+        }
+    }
+
+    #[test]
     fn a_program_that_can_not_be_told_from_the_start_is_not_waited_for() {
         // Its image can't be read at the first look, and it is not on its way
         // out: nothing says it is SysPilot's.
         let table = FakeProcessTable::default().unreadable(4120, "syspilot.exe", usize::MAX);
         assert_eq!(wait_seen(&table, folder(), OWN_PID, FAR, QUICK), Ok(Seen::Done(None)));
         assert_eq!(table.looks(), 1, "(looks at the process list): expected 1");
+    }
+
+    #[test]
+    fn the_fake_says_a_program_that_exited_by_itself_is_leaving_when_asked_to_end() {
+        // As the system does: the program exited between the last look and
+        // the end, and refusing to end it is not a failure.
+        let table = FakeProcessTable::default().running(4120, &image("syspilot.exe"), 1);
+        table.processes().unwrap();
+        let held = table.hold(4120, folder()).expect("(hold at the first look): expected Some");
+        table.processes().unwrap();
+        assert_eq!(table.has_exited(&held, Duration::ZERO), Ok(true), "(exit after look 1)");
+        assert_eq!(table.terminate(&held), Ok(Terminated::Leaving), "(end of an exited program)");
+        assert_eq!(table.ended_ids(), Vec::<u32>::new(), "(programs ended): expected none");
     }
 
     #[test]
