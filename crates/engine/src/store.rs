@@ -7,11 +7,13 @@ use crate::enforcer::StateStore;
 
 #[derive(Default)]
 struct StoreState {
-    documents: HashMap<String, String>,
+    /// What is stored, as bytes: a file isn't always UTF-8.
+    documents: HashMap<String, Vec<u8>>,
     /// Documents that exist but can't be read, as a file another program
     /// holds open.
     unreadable: HashSet<String>,
     fail_saves: bool,
+    fail_keep_aside: bool,
 }
 
 /// Keeps documents in memory. Clones share the same documents, so a test
@@ -31,6 +33,12 @@ impl MemoryStateStore {
         self.state().fail_saves = fail;
     }
 
+    /// Makes every following [`StateStore::keep_aside`] fail (or succeed
+    /// again), while saves go on working.
+    pub fn fail_keep_aside(&self, fail: bool) {
+        self.state().fail_keep_aside = fail;
+    }
+
     /// Makes reading the document `name` fail, as for a file another program
     /// holds open, or readable again. Saving it still works, as replacing a
     /// held file can: what is stored stays, but the fake can't stop a caller
@@ -43,6 +51,17 @@ impl MemoryStateStore {
             state.unreadable.remove(name);
         }
     }
+
+    /// Stores `bytes` as the document `name`, as a file written by another
+    /// program: not necessarily UTF-8.
+    pub fn save_bytes(&self, name: &str, bytes: &[u8]) {
+        self.state().documents.insert(name.to_owned(), bytes.to_vec());
+    }
+
+    /// The bytes stored as `name`, whether or not it can be read as text.
+    pub fn bytes(&self, name: &str) -> Option<Vec<u8>> {
+        self.state().documents.get(name).cloned()
+    }
 }
 
 impl StateStore for MemoryStateStore {
@@ -51,7 +70,7 @@ impl StateStore for MemoryStateStore {
         if state.unreadable.contains(name) {
             return Err(format!("{name} couldn't be read: the fake store refuses to read it"));
         }
-        Ok(state.documents.get(name).cloned())
+        Ok(state.documents.get(name).map(|bytes| String::from_utf8_lossy(bytes).into_owned()))
     }
 
     fn save(&self, name: &str, content: &str) -> Result<(), String> {
@@ -59,7 +78,17 @@ impl StateStore for MemoryStateStore {
         if state.fail_saves {
             return Err("the fake store refuses to save".into());
         }
-        state.documents.insert(name.to_owned(), content.to_owned());
+        state.documents.insert(name.to_owned(), content.as_bytes().to_vec());
+        Ok(())
+    }
+
+    fn keep_aside(&self, from: &str, to: &str) -> Result<(), String> {
+        let mut state = self.state();
+        if state.fail_keep_aside {
+            return Err("the fake store refuses to keep a copy".into());
+        }
+        let bytes = state.documents.remove(from).ok_or_else(|| format!("{from} isn't stored"))?;
+        state.documents.insert(to.to_owned(), bytes);
         Ok(())
     }
 }
@@ -97,5 +126,39 @@ mod tests {
 
         store.make_unreadable("a", false);
         assert_eq!(store.read("a"), Ok(Some("one".into())), "(read after it is released)");
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_read_as_lossy_text_and_stay_as_they_are() {
+        let store = MemoryStateStore::default();
+        let utf16 = [0xFF, 0xFE, b'a', 0];
+        store.save_bytes("a", &utf16);
+        assert_eq!(store.load("a").as_deref(), Some("\u{FFFD}\u{FFFD}a\0"), "(lossy text)");
+        assert_eq!(
+            store.bytes("a"),
+            Some(utf16.to_vec()),
+            "(stored bytes): expected them as given"
+        );
+    }
+
+    #[test]
+    fn keeping_a_document_aside_moves_its_bytes() {
+        let store = MemoryStateStore::default();
+        store.save_bytes("a", &[0xFF, 0xFE]);
+        store.keep_aside("a", "b").unwrap();
+        assert_eq!(store.bytes("b"), Some(vec![0xFF, 0xFE]), "(copy): expected the same bytes");
+        assert_eq!(store.bytes("a"), None, "(original): expected it moved");
+        assert_eq!(
+            store.keep_aside("a", "c"),
+            Err("a isn't stored".into()),
+            "(keep aside of a missing document)"
+        );
+        store.fail_keep_aside(true);
+        assert_eq!(
+            store.keep_aside("b", "c"),
+            Err("the fake store refuses to keep a copy".into()),
+            "(keep aside while failing)"
+        );
+        assert_eq!(store.bytes("b"), Some(vec![0xFF, 0xFE]), "(original): expected it left");
     }
 }

@@ -44,10 +44,12 @@ The snapshots are in `state\applied.toml`. The engine reads the file when it
 starts, and what it does about a file it can't use depends on what it knows of
 the content (decision 49):
 
-- **Read, but not valid.** The text is kept as `state\applied.rejected.toml`
-  before anything can replace the file, the history says so, and the engine
-  starts with nothing applied. This is what a profile it can't read gets. The
-  originals are gone for the engine; the copy is for a person to recover from.
+- **Read, but not valid.** The file is renamed to `state\applied.rejected.toml`
+  before anything can replace it, so its bytes stay as they were (a UTF-16 file
+  stays UTF-16), the history says so, and the engine starts with nothing
+  applied. This is what a profile it can't read gets, except that the profile
+  is copied as text. The originals are gone for the engine; the file is for a
+  person to recover from.
 - **Can't be read.** Another program holds the file open, or access is
   denied. Its content is unknown, so the engine never replaces it: nothing is
   applied, nothing is written to `applied.toml`, the entries report Failed

@@ -48,6 +48,11 @@ pub trait StateStore {
     }
     /// Replaces the stored document.
     fn save(&self, name: &str, content: &str) -> Result<(), String>;
+    /// Moves the stored document `from` to the name `to`, which it replaces if
+    /// it exists. The bytes are what was stored: `read` turns what isn't UTF-8
+    /// into lossy text, which is not what a person recovering from the copy
+    /// needs.
+    fn keep_aside(&self, from: &str, to: &str) -> Result<(), String>;
 }
 
 /// One enforceable entry: a catalog tweak or a custom action.
@@ -313,10 +318,10 @@ impl Enforcer {
     /// whether what is known about the file changed.
     ///
     /// A file that parses is the state. One that is read but doesn't parse is
-    /// kept as [`REJECTED_APPLIED_STATE_NAME`] before anything can replace it,
-    /// as the profile is, and the engine starts with nothing applied. One that
-    /// can't be read, or can't be kept, has unknown content: it is never
-    /// replaced, and `applied_unread` says why until a later read works.
+    /// moved to [`REJECTED_APPLIED_STATE_NAME`], bytes and all, before
+    /// anything can replace it, and the engine starts with nothing applied.
+    /// One that can't be read, or can't be kept, has unknown content: it is
+    /// never replaced, and `applied_unread` says why until a later read works.
     fn load_applied(&mut self) -> bool {
         let unread = match self.store.read(APPLIED_STATE_NAME) {
             Ok(None) => None,
@@ -325,22 +330,24 @@ impl Enforcer {
                     self.applied = file.units;
                     None
                 }
-                Err(error) => match self.store.save(REJECTED_APPLIED_STATE_NAME, &text) {
-                    Ok(()) => {
-                        // The snapshots are gone: say so rather than pretend
-                        // nothing was ever applied.
-                        self.record(
+                Err(error) => {
+                    match self.store.keep_aside(APPLIED_STATE_NAME, REJECTED_APPLIED_STATE_NAME) {
+                        Ok(()) => {
+                            // The snapshots are gone: say so rather than pretend
+                            // nothing was ever applied.
+                            self.record(
                             "",
                             HistoryKind::Failed,
                             format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {REJECTED_APPLIED_STATE_NAME}: {error}"),
                         );
-                        None
+                            None
+                        }
+                        Err(saved) => Some(format!(
+                            "applied.toml is damaged ({}) and a copy couldn't be kept: {saved}",
+                            error.message()
+                        )),
                     }
-                    Err(saved) => Some(format!(
-                        "applied.toml is damaged ({}) and a copy couldn't be kept: {saved}",
-                        error.message()
-                    )),
-                },
+                }
             },
             Err(reason) => Some(reason),
         };
@@ -3737,14 +3744,33 @@ dc = 5
         );
     }
 
+    /// The copy was made from the lossy text of the file, so what isn't UTF-8
+    /// (the file Windows PowerShell 5.1 writes with `>` is UTF-16) lost its
+    /// bytes in it.
+    #[test]
+    fn a_damaged_file_that_is_not_utf8_is_kept_byte_for_byte() {
+        let fixture = Fixture::new();
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("unit = []\n".encode_utf16().flat_map(u16::to_le_bytes));
+        fixture.store.save_bytes(APPLIED_STATE_NAME, &utf16);
+
+        let _restarted = fixture.restarted();
+        assert_eq!(
+            fixture.store.bytes(REJECTED_APPLIED_STATE_NAME),
+            Some(utf16),
+            "(damaged UTF-16 applied.toml): expected the copy to hold the file's bytes"
+        );
+    }
+
     #[test]
     fn saved_originals_that_do_not_parse_and_cannot_be_kept_are_not_replaced() {
         let fixture = Fixture::new();
         fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
 
-        // The copy can't be saved: the damaged file stays where it is, and
-        // nothing is applied, as when it can't be read.
-        fixture.store.fail_saves(true);
+        // The file can't be kept aside, though the store saves: it stays where
+        // it is, and nothing is applied, as when it can't be read. Only the
+        // refusal to write over it stops the unit's save from replacing it.
+        fixture.store.fail_keep_aside(true);
         let mut restarted = fixture.restarted();
         restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
         restarted.reconcile();
@@ -3753,7 +3779,7 @@ dc = 5
             Some(RegValue::from_dword(7)),
             "(value): expected nothing written"
         );
-        fixture.store.fail_saves(false);
+        fixture.store.fail_keep_aside(false);
         assert_eq!(
             fixture.store.load(APPLIED_STATE_NAME).as_deref(),
             Some("unit = 7"),

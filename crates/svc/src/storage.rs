@@ -272,6 +272,13 @@ impl StateStore for FileStore {
     fn save(&self, name: &str, content: &str) -> Result<(), String> {
         replace_file(&self.path_of(name), content)
     }
+
+    /// Renames the file, so its bytes stay as they are.
+    fn keep_aside(&self, from: &str, to: &str) -> Result<(), String> {
+        let (source, kept) = (self.path_of(from), self.path_of(to));
+        fs::rename(&source, &kept)
+            .map_err(|error| format!("keep {} as {}: {error}", source.display(), kept.display()))
+    }
 }
 
 /// Writes `content` to `path` so that a crash or a power cut leaves either
@@ -539,8 +546,8 @@ mod tests {
         let temp = TempDir::new("storage", "start-applied");
         let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
-        fs::write(dir.state().join("applied.toml"), utf16_with_byte_order_mark("units = []\n"))
-            .unwrap();
+        let bytes = utf16_with_byte_order_mark("units = []\n");
+        fs::write(dir.state().join("applied.toml"), &bytes).unwrap();
 
         let mut core = core_over(FileStore::new(dir.clone()));
         let (Response::History(history), _) = core.handle(Request::History { limit: 10 }, true)
@@ -551,9 +558,32 @@ mod tests {
             history.iter().any(|event| event.detail.starts_with("The saved original settings")),
             "(UTF-16 applied.toml): expected a line that they couldn't be read | received: {history:?}"
         );
+        // The copy has the bytes of the file, not its lossy text.
+        let kept = fs::read(dir.state().join(REJECTED_APPLIED_STATE_NAME));
+        assert_eq!(
+            kept.as_ref().ok(),
+            Some(&bytes),
+            "(UTF-16 applied.toml): expected the copy set aside byte for byte | received: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn keeping_a_file_aside_renames_it_and_names_the_file_when_it_cannot() {
+        let temp = TempDir::new("storage", "aside");
+        let dir = DataDir::at(temp.path().to_owned());
+        fs::create_dir_all(dir.state()).unwrap();
+        let store = FileStore::new(dir.clone());
+        let bytes = utf16_with_byte_order_mark("units = []\n");
+        fs::write(dir.state().join("applied.toml"), &bytes).unwrap();
+
+        store.keep_aside("applied.toml", "applied.kept.toml").unwrap();
+        assert_eq!(fs::read(dir.state().join("applied.kept.toml")).unwrap(), bytes);
+        assert!(!dir.state().join("applied.toml").exists(), "(original): expected it moved");
+
+        let error = store.keep_aside("applied.toml", "applied.again.toml").unwrap_err();
         assert!(
-            dir.state().join(REJECTED_APPLIED_STATE_NAME).is_file(),
-            "(UTF-16 applied.toml): expected a copy set aside | received: none"
+            error.starts_with("keep ") && error.contains("applied.toml"),
+            "(keep aside of a missing file): expected the file named | received: {error}"
         );
     }
 

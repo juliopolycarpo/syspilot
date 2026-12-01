@@ -1609,8 +1609,10 @@ that save fails the unit is dropped again and nothing is written: the entry
 reports Failed with the store's reason, and the next reconcile tries again. The
 engine reads `applied.toml` with `StateStore::read`, which tells a file that
 isn't there (`Ok(None)`) from one that exists and can't be read (`Err` with the
-reason). Text that doesn't parse is kept as `applied.rejected.toml` first, as
-the profile is, and the engine starts with nothing applied. A file that can't
+reason). A file that doesn't parse is renamed to `applied.rejected.toml` first
+(`StateStore::keep_aside`, so the bytes of a UTF-16 file survive, which the
+lossy text `read` returns would not), and the engine starts with nothing
+applied. A file that can't
 be read, or can't be kept, is not replaced: nothing is applied and
 `applied.toml` isn't written until a read of it works. Every `reconcile` tries
 that read again, and a file that then parses is the state.
