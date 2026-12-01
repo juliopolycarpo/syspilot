@@ -427,6 +427,20 @@ impl Enforcer {
     /// no longer wanted, applies what is missing. Returns whether anything
     /// changed.
     pub fn reconcile(&mut self) -> bool {
+        let (mut changed, late) = self.reconcile_units();
+        for key in &late {
+            changed |= self.start_unit(key);
+        }
+        self.flush();
+        changed
+    }
+
+    /// The passes of [`Enforcer::reconcile`], without the final flush and
+    /// without [`Enforcer::start_unit`] for the units a late read found, which
+    /// are returned: a caller that evaluates some of them itself has them
+    /// skipped, so that a unit isn't evaluated twice (a command with no check
+    /// runs at each evaluation).
+    fn reconcile_units(&mut self) -> (bool, Vec<UnitKey>) {
         // Originals that couldn't be read are tried again first. Until they
         // are known nothing is applied: no unit's original can be saved.
         let retried = self.applied_unread.is_some();
@@ -443,11 +457,7 @@ impl Enforcer {
         changed |= self.forget_deleted_plans();
         changed |= self.revert_unwanted();
         changed |= self.apply_missing(false);
-        for key in &late {
-            changed |= self.start_unit(key);
-        }
-        self.flush();
-        changed
+        (changed, late)
     }
 
     /// What a start does for a unit that was applied before it, for one found
@@ -485,6 +495,9 @@ impl Enforcer {
             self.signed_out.retain(|gone| !gone.eq_ignore_ascii_case(sid));
         }
         let mut changed = false;
+        // The units a read of the saved originals found, when this event's
+        // reconcile was the one that read them.
+        let mut late: Vec<UnitKey> = Vec::new();
         // State that couldn't be read or saved is tried again at a wake, at
         // "Apply again" and when its own deadline comes. Boot and sign-in
         // reconcile anyway, and a change of a registry value says nothing
@@ -496,7 +509,9 @@ impl Enforcer {
         }
         let retried_by_event = matches!(event, TriggerEvent::Resume | TriggerEvent::Reapply { .. });
         if (retry_due || retried_by_event) && self.state_retry_owed() {
-            changed |= self.reconcile();
+            let (reconciled, found) = self.reconcile_units();
+            changed |= reconciled;
+            late = found;
         }
         // A power plan can be deleted at any time, and its units would only
         // fail from then on.
@@ -519,13 +534,17 @@ impl Enforcer {
         let forced = matches!(event, TriggerEvent::Reapply { .. });
         let keys: Vec<UnitKey> = match event {
             TriggerEvent::Boot => {
-                changed |= self.reconcile();
+                let (reconciled, found) = self.reconcile_units();
+                changed |= reconciled;
+                late = found;
                 self.units_with(|triggers, _| {
                     triggers.iter().any(|t| matches!(t, Trigger::Boot | Trigger::Change))
                 })
             }
             TriggerEvent::Logon { sid } => {
-                changed |= self.reconcile();
+                let (reconciled, found) = self.reconcile_units();
+                changed |= reconciled;
+                late = found;
                 self.units_with(|triggers, target| match target {
                     Target::User(user) => {
                         user == sid
@@ -548,6 +567,13 @@ impl Enforcer {
                 .map(AppliedUnit::key)
                 .collect(),
         };
+        // What a start does for the units that were read late, except for
+        // those this event evaluates below: a second evaluation would run a
+        // command without a check twice, and "Apply again" would be forced
+        // after an unforced one.
+        for key in late.iter().filter(|key| !keys.contains(key)) {
+            changed |= self.start_unit(key);
+        }
         for key in keys {
             changed |= self.enforce(&key, forced);
         }
@@ -4174,6 +4200,41 @@ dc = 5
             "(value after Apply again): expected the originals read and the drift put back"
         );
         assert_eq!(restarted.next_deadline(), None, "(deadline once read): expected none");
+    }
+
+    /// A command with no check runs at every evaluation. The start's pass over
+    /// the units a late read found and the event's own pass evaluated the
+    /// same unit, so the command ran twice.
+    #[test]
+    fn a_unit_read_late_is_evaluated_once_by_the_event_that_read_it() {
+        let events = [
+            ("boot", TriggerEvent::Boot),
+            ("sign-in", TriggerEvent::Logon { sid: ALICE.into() }),
+            ("wake", TriggerEvent::Resume),
+            ("apply again", TriggerEvent::Reapply { id: "custom.command".into() }),
+        ];
+        for (name, event) in events {
+            let fake = FakeOs::default();
+            let store = MemoryStateStore::default();
+            let entries = vec![command_entry(vec![Trigger::Boot, Trigger::Logon, Trigger::Resume])];
+            let enabled = ["custom.command".to_owned()];
+            let mut first = enforcer_over(&fake, &store);
+            first.configure(entries.clone(), enabled.clone());
+            first.reconcile();
+            store.make_unreadable(APPLIED_STATE_NAME, true);
+            let mut restarted = enforcer_over(&fake, &store);
+            restarted.configure(entries, enabled);
+            store.make_unreadable(APPLIED_STATE_NAME, false);
+
+            restarted.trigger(&event);
+
+            assert_eq!(
+                launched_programs(&fake),
+                [APPLY_PROGRAM, APPLY_PROGRAM],
+                "({name} that reads the originals): expected the command run once for the \
+                 first apply and once for the event"
+            );
+        }
     }
 
     /// The service control said Alice's session ends while `applied.toml` was

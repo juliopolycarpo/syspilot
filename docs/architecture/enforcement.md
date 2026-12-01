@@ -66,7 +66,10 @@ the content (decision 49):
   units: it drops the failures recorded meanwhile, schedules their intervals
   and evaluates the ones with a `boot` or `change` trigger, so a value that
   drifted meanwhile is put back at once. A unit of a user who is signed out is
-  left for their next sign-in, as everywhere else.
+  left for their next sign-in, as everywhere else. When a start, a sign-in, a
+  wake or "Apply again" is what read the file, it evaluates its own units, and
+  the pass skips those: a command with no check runs at every evaluation, so
+  none is made twice.
 - **Valid, or missing.** The units are loaded, or the engine starts empty.
 
 A damaged file that can't be set aside (the rename fails, or all nine names are
