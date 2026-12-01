@@ -12,6 +12,7 @@ mod demo;
 mod form;
 mod launch;
 mod locale;
+mod minimise;
 mod model;
 mod pages;
 mod preferences;
