@@ -146,6 +146,13 @@ An action without explicit triggers gets the defaults for its kind:
 `resume` and `interval` are opt-in. `interval` is the only trigger that makes
 the service wake on a timer.
 
+A restart loses the deadlines, so a start and a sign-in give each unit with an
+`interval` trigger and no deadline its first one, an interval from then. They
+don't evaluate it: a start evaluates the units with a `boot` or `change`
+trigger and a sign-in those with `logon` or `change`, and a unit with an
+`interval` alone is run when that deadline comes. A unit of a user who is
+signed out gets its deadline at their sign-in.
+
 ### Watching without polling
 
 Everything that can drift lives in the registry, so one mechanism covers all
@@ -203,6 +210,13 @@ during probation goes straight back to contested with a longer back-off.
 | Failed            | An unexpected error; the message says which.                             |
 
 An entry's state is the worst of its actions' states.
+
+A read of the states looks at the registry, the services and the power
+settings, but starts no program. The state of a command is what its last
+evaluation left (decision 51): Contested while it backs off, else Failed or
+Not enforceable if that was the result, else Compliant once it is applied and
+Different before. Its check runs at the first apply and at its triggers, and
+"Apply again" is one.
 
 ## What the engine will not do
 
