@@ -20,7 +20,9 @@
 //! handing the old registers back would overwrite the new state. A record of
 //! an earlier boot is therefore not there for the store's callers: it is not
 //! loaded or listed, and the next write leaves it out of the file (decision
-//! 48). A record with no boot, from a file an earlier build wrote or from a
+//! 48). A boot is a cold start of the kernel: Fast Startup and hibernation keep
+//! it, so a record from before one is still handed back (issue 277). A record
+//! with no boot, from a file an earlier build wrote or from a
 //! store that could not read the boot, is kept and handed back as before: an
 //! old record restored by mistake gives the channel to an automatic mode,
 //! which keeps the fan cooled, while one dropped by mistake leaves a channel

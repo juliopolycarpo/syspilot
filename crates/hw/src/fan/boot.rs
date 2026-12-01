@@ -8,12 +8,19 @@
 //! record of an earlier boot (decision 48).
 //!
 //! The identity is the creation time of the System process. The kernel makes
-//! that process while it starts and it lives until the machine shuts down, so
-//! every reading in one boot is the same value and two boots differ. It is read
-//! from the process and never worked out from the clock (the time now minus
-//! the time since the boot), so a clock that is stepped, by the time service
-//! or by the user, doesn't change it and can't make a record of this boot look
-//! old.
+//! that process while it starts and it lives as long as the kernel session, so
+//! every reading in one session is the same value and a cold start gives
+//! another. It is read from the process and never worked out from the clock
+//! (the time now minus the time since the boot), so a clock that is stepped, by
+//! the time service or by the user, doesn't change it and can't make a record
+//! of this session look old.
+//!
+//! **Not covered: Fast Startup and hibernation.** Fast Startup, on by default,
+//! shuts down by hibernating the kernel session instead of closing it, and a
+//! resume from hibernation restores it. The System process, and so this
+//! identity, is the same after both, although the firmware ran at power-on and
+//! the BIOS programmed the chip again. A record saved before such a shutdown
+//! still counts as the current boot's after it (decision 48, issue 277).
 
 use syspilot_proto::win::OwnedHandle;
 use windows_sys::Win32::Foundation::FILETIME;
@@ -24,8 +31,10 @@ use windows_sys::Win32::System::Threading::{
 /// The process id of the System process, which is 4 on every Windows since XP.
 const SYSTEM_PROCESS_ID: u32 = 4;
 
-/// One start of Windows: the same for every reading in that boot, and not the
-/// same as the one of another boot.
+/// One start of the Windows kernel: the same for every reading in that
+/// session, and not the same as the one of another cold start. A resume from
+/// hibernation, and a start after a Fast Startup shutdown, keep the session and
+/// so the value (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootId(i64);
 
@@ -97,7 +106,9 @@ mod tests {
 
     #[test]
     fn the_boot_is_a_time_in_the_past_and_after_windows_7() {
-        let raw = BootId::current().expect("the first test reads it").raw();
+        let raw = BootId::current()
+            .expect("(boot id): expected the System process's creation time to be readable | received: none")
+            .raw();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("a clock after 1970");
         let now_as_filetime =
             FILETIME_AT_UNIX_EPOCH + i64::try_from(now.as_nanos() / 100).expect("a time in range");

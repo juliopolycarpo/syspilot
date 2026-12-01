@@ -17,8 +17,8 @@
 //!   view shows.
 //! - `store` (feature `fan-control`): the file that keeps the BIOS registers
 //!   across a crash, and drops a record of an earlier boot.
-//! - `boot` (feature `fan-control`): which start of Windows a record was saved
-//!   in.
+//! - `boot` (feature `fan-control`): which cold start of the kernel a record was
+//!   saved in. Fast Startup and hibernation keep it.
 //!
 //! Decision 12 keeps version 1 from writing to hardware. Everything that can
 //! write a fan register is behind the `fan-control` feature, which is off by

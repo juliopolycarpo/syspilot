@@ -1512,8 +1512,10 @@ that couldn't read the boot) is kept and restored as before.
 
 The boot is the creation time of the System process (process 4), a `FILETIME`
 read with `OpenProcess` and `GetProcessTimes` once when the store is made. The
-kernel creates that process while it starts, so every reading in one boot gives
-the same number and two boots give two.
+kernel creates that process while it starts, so every reading in one kernel
+session gives the same number and a cold start gives another. A Fast Startup
+shutdown and a hibernation keep the session, so they keep the number: they are
+not covered (see Cost).
 
 **Why.** The saved registers are what the BIOS had set up in the boot that saved
 them. A reboot has the BIOS program the chip again, and the user can change the
@@ -1543,9 +1545,22 @@ nothing here has seen (replay only). On a board that keeps its registers over a
 reboot, a channel a crash left in manual mode isn't handed back after it: it is
 raised to its minimum and blocked at that duty instead. A step of the clock
 doesn't move the creation time, since Windows stores it when it makes the
-process, but no test here has stepped a clock. Whether the creation time stays
-the same across Fast Startup, which keeps the kernel across a shutdown, wasn't
-measured: if it does, a record saved before that shutdown still counts as the
-next start's, as it did before this change. When process 4 can't be opened the
-store has no boot, saves none and keeps every record, as before. A record of an
-earlier boot stays in the file, unseen, until the next write.
+process, but no test here has stepped a clock. A record of an earlier boot
+stays in the file, unseen, until the next write. When process 4 can't be opened
+the store has no boot, saves none and keeps every record, as before.
+
+**Not covered: Fast Startup and hibernation.** Fast Startup is on by default.
+Microsoft documents it as a hibernation of the kernel session at shutdown, with
+the user sessions logged off, and a resume from hibernation restores that
+session. The System process is in it, so the creation time is the same after
+both, although the firmware runs at power-on and the BIOS programs the chip
+again. A record still in the file at such a shutdown counts as the next start's
+and is restored, as it was before this change. A normal shutdown hands the fans
+back and clears the record, so that takes a restore that failed at the shutdown
+or a worker that crashed just before it. An identity that changes on a hybrid
+boot wasn't found: none could be measured without hibernating a machine, and
+the documentation of the candidates (the kernel's boot counter, the last wake
+time, the sleep time that `QueryInterruptTime` counts and
+`QueryUnbiasedInterruptTime` leaves out) doesn't say they change on one. Issue
+277 lists them and what to measure; until then the code and the research
+notes say this isn't covered.

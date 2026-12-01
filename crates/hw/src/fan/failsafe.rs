@@ -38,7 +38,9 @@
 //!    boot the original was saved in: after a reboot the BIOS has programmed
 //!    the chip again and the user may have changed its mode in the setup, so
 //!    the store hands out no record of an earlier boot (decision 48) and the
-//!    channel is treated as one with no record. A channel found in
+//!    channel is treated as one with no record. A boot is a cold start of the
+//!    kernel: a Fast Startup shutdown or a hibernation keeps it, so a record
+//!    from before one is still restored (issue 277). A channel found in
 //!    manual mode with no stored original is never recorded as an original
 //!    (that state is the crashed program's, or another tool's): it is raised
 //!    to at least its minimum duty and left alone, blocked from control. The
