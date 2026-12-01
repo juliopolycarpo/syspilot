@@ -190,6 +190,12 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         self.region.watches(&self.profile.region)
     }
 
+    /// Has the time and language settings stop watching the keys of users
+    /// who signed out. The caller lists the watches again afterwards.
+    pub fn region_signed_out(&mut self) {
+        self.region.forget_signed_out();
+    }
+
     /// What a time and language step changed: `region` as the keeper
     /// reported it, and `states` when it queued history lines, which this
     /// writes.
@@ -1472,6 +1478,34 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Some("pt-BR"),
             "(change not saved): expected the kept format set after it | received: {started:?}"
         );
+    }
+
+    #[test]
+    fn a_user_who_signed_out_has_their_language_keys_unwatched() {
+        const SID: &str = "S-1-5-21-1-2-3-1001";
+        let mut fixture = Fixture::new();
+        let system = FakeTimeAndLanguage::default();
+        system.set_user_externally(
+            SID,
+            UserLanguageSettings {
+                format: Some("pt-BR".into()),
+                ..UserLanguageSettings::default()
+            },
+        );
+        let runner = FakeRegionRunner::default();
+        fixture.core.region = RegionKeeper::new(Box::new(system.clone()), Box::new(runner));
+        let keep = Request::ChangeRegion(RegionChange::Enforce(true));
+        let (response, _) = fixture.core.handle_as(keep, true, Some(SID));
+        assert_eq!(response, Response::Ok, "(keep): expected Ok | received: {response:?}");
+        let user_hive = Hive::User(SID.into());
+        let watched = |core: &Core<MemoryStateStore>| {
+            core.region_watches().iter().any(|watch| watch.hive == user_hive)
+        };
+        assert!(watched(&fixture.core), "(signed in): expected the user's language key watched");
+
+        system.sign_out(SID);
+        fixture.core.region_signed_out();
+        assert!(!watched(&fixture.core), "(signed out): expected no watch under their hive");
     }
 
     /// #125: a value the next start refuses must never reach the disk, as

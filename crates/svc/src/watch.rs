@@ -224,8 +224,14 @@ impl WatchSet {
 
     /// Number of keys being watched.
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.active.len()
+    }
+
+    /// The keys being watched, in the order they were opened.
+    #[cfg(test)]
+    pub(crate) fn specs(&self) -> Vec<WatchSpec> {
+        self.active.iter().map(|watch| watch.spec.clone()).collect()
     }
 }
 

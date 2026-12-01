@@ -423,6 +423,19 @@ impl RegionKeeper {
         watches(config, &self.signed_in)
     }
 
+    /// Drops the users who are no longer signed in from the ones whose keys
+    /// are watched: a handle open into a hive keeps Windows from unloading
+    /// it. [`RegionKeeper::trigger`] finds them again when they sign in.
+    ///
+    /// A user whose settings come back as not found is gone, which is also
+    /// how a restore finds out.
+    pub fn forget_signed_out(&mut self) {
+        let system = &self.system;
+        self.signed_in.retain(|sid| {
+            !matches!(system.user_settings(sid), Err(error) if error.kind == OsErrorKind::NotFound)
+        });
+    }
+
     /// Whether a job for the user with `sid` runs or waits.
     fn applying(&self, sid: &str) -> bool {
         self.running.iter().chain(&self.waiting).any(|queued| {
@@ -1503,6 +1516,42 @@ mod tests {
             keeper.watches(&config).iter().all(|watch| watch.hive == Hive::Machine),
             "(watches): expected none under the hive of a user not signed in"
         );
+    }
+
+    /// Regression: a user's key stayed in the list for as long as nothing
+    /// asked for their settings (a restart, a wake, "Apply again"), so its
+    /// watch stayed open after they signed out and Windows could not unload
+    /// their hive.
+    #[test]
+    fn a_user_who_signs_out_has_their_keys_unwatched_until_they_sign_in_again() {
+        let (system, _, mut keeper) = keeper();
+        system.set_user_externally(OTHER_SID, signed_in_settings());
+        let first = kept(&mut keeper);
+        let config =
+            keeper.change(RegionChange::Enforce(true), &first, Some(OTHER_SID)).unwrap().unwrap();
+        let watched = |keeper: &RegionKeeper, sid: &str| {
+            keeper.watches(&config).iter().any(|watch| watch.hive == Hive::User(sid.into()))
+        };
+        assert!(
+            watched(&keeper, SID) && watched(&keeper, OTHER_SID),
+            "(both signed in): expected both users' keys watched"
+        );
+
+        system.sign_out(SID);
+        keeper.forget_signed_out();
+        assert!(!watched(&keeper, SID), "(signed out): expected no key under their hive");
+        assert!(
+            watched(&keeper, OTHER_SID),
+            "(the other user is still signed in): expected theirs"
+        );
+        assert!(
+            keeper.watches(&config).iter().any(|watch| watch.key == TIME_ZONE_KEY),
+            "(signed out): expected the machine's time zone key watched still"
+        );
+
+        system.set_user_externally(SID, signed_in_settings());
+        keeper.trigger(&RegionTrigger::Logon(SID.into()), &config, Instant::now());
+        assert!(watched(&keeper, SID), "(signed in again): expected their keys watched again");
     }
 
     #[test]

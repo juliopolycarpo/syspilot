@@ -308,9 +308,13 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             }
             // An open handle into the hive of the user who left keeps Windows
             // from unloading it, so the watches go with the session. Nobody
-            // is looked up: what the enforcer lists is judged against the
-            // sessions that are left.
-            Event::SessionLogoff => self.sync_watches(),
+            // is looked up: the enforcer judges its units against the
+            // sessions that are left, and the time and language keeper reads
+            // each of its users again.
+            Event::SessionLogoff => {
+                self.core.region_signed_out();
+                self.sync_watches();
+            }
             // Buffered log rows should not be lost if the machine does not
             // come back, and the fans go back to the BIOS before it sleeps.
             Event::Suspend => {
@@ -830,7 +834,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread::JoinHandle;
     use syspilot_engine::fake::{FakeOs, FakePowerOptions, FakeRegistry, FakeTimeAndLanguage};
-    use syspilot_engine::os::{Hive, OsError, RegValue, Registry};
+    use syspilot_engine::os::{Hive, OsError, RegValue, Registry, UserLanguageSettings};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_engine::win::WinRegistry;
     use syspilot_proto::catalog::Catalog;
@@ -1895,6 +1899,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     /// is there to read afterwards.
     struct SteppedHost {
         host: Host<MemoryStateStore>,
+        /// The machine the time and language keeper reaches.
+        region: FakeTimeAndLanguage,
         log_dir: PathBuf,
     }
 
@@ -1906,10 +1912,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             );
             let name = unique_instance_name();
             let queue = EventQueue::new().unwrap();
-            let keeper = RegionKeeper::new(
-                Box::new(FakeTimeAndLanguage::default()),
-                Box::new(FakeRegionRunner::default()),
-            );
+            let region = FakeTimeAndLanguage::default();
+            let keeper =
+                RegionKeeper::new(Box::new(region.clone()), Box::new(FakeRegionRunner::default()));
             let catalog = Catalog::parse(catalog).unwrap();
             let core = Core::new(
                 fake.os(),
@@ -1935,17 +1940,17 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 tuner: None,
                 tuning_mark: None,
             };
-            Self { host: Host::new(core, queue, parts).unwrap(), log_dir }
+            Self { host: Host::new(core, queue, parts).unwrap(), region, log_dir }
         }
 
-        /// Sends `request` as an elevated administrator and returns the
-        /// answer.
-        fn ask(&mut self, request: Request) -> Response {
+        /// Sends `request` as an elevated administrator, `sid` being who
+        /// asks, and returns the answer.
+        fn ask(&mut self, request: Request, sid: Option<&str>) -> Response {
             let (reply, answer) = std::sync::mpsc::sync_channel(1);
             let flow = self.host.handle(Event::Request {
                 request: Box::new(request),
                 elevated: true,
-                sid: None,
+                sid: sid.map(str::to_owned),
                 reply,
             });
             assert!(
@@ -1953,6 +1958,13 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 "(request): expected the loop to go on | received: stop"
             );
             answer.recv().unwrap()
+        }
+
+        /// The keys the host holds a watch on in the hive of the user `sid`.
+        fn watched_in_hive_of(&self, sid: &str) -> Vec<String> {
+            let hive = Hive::User(sid.to_owned());
+            let watched = self.host.watches.specs();
+            watched.into_iter().filter(|spec| spec.hive == hive).map(|spec| spec.key).collect()
         }
     }
 
@@ -2012,35 +2024,75 @@ registry = {{ scope = "user", key = '{}', name = "Value", data = {{ dword = 1 }}
         fake.sessions.set(&[sid.as_str()]);
         let mut stepped = SteppedHost::new(&fake, &catalog);
 
-        let answer = stepped.ask(Request::SetTweak { id: "other.signout".into(), enabled: true });
+        let set = Request::SetTweak { id: "other.signout".into(), enabled: true };
+        let answer = stepped.ask(set, None);
         assert!(
             matches!(answer, Response::Ok),
             "(turn the tweak on): expected Ok | received: {answer:?}"
         );
         assert_eq!(
-            stepped.host.watches.len(),
-            1,
-            "(user signed in): expected their key watched | received: {} watches",
-            stepped.host.watches.len()
+            stepped.watched_in_hive_of(&sid),
+            [scratch.key.as_str()],
+            "(user signed in): expected their key watched"
         );
 
         fake.sessions.set(&[]);
         stepped.host.handle(Event::SessionLogoff);
-        assert_eq!(
-            stepped.host.watches.len(),
-            0,
-            "(after the sign-out): expected the watch dropped | received: {} watches",
-            stepped.host.watches.len()
+        let watched = stepped.watched_in_hive_of(&sid);
+        assert!(
+            watched.is_empty(),
+            "(after the sign-out): expected no watch in their hive | received: {watched:?}"
         );
 
         // What the logon handler ends with.
         fake.sessions.set(&[sid.as_str()]);
         stepped.host.sync_watches();
         assert_eq!(
-            stepped.host.watches.len(),
-            1,
-            "(signed in again): expected the key watched again | received: {} watches",
-            stepped.host.watches.len()
+            stepped.watched_in_hive_of(&sid),
+            [scratch.key.as_str()],
+            "(signed in again): expected the key watched again"
+        );
+    }
+
+    /// The time and language settings watch the user's International key
+    /// as well; it is a real key that every user's hive has, opened for
+    /// change notifications only.
+    #[test]
+    fn a_sign_out_drops_the_watch_on_the_users_language_key_too() {
+        let sid = syspilot_engine::win::process_user_sid()
+            .expect("(test environment): expected this process to have a user SID");
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        let settings = UserLanguageSettings { format: Some("pt-BR".into()), ..Default::default() };
+        stepped.region.set_user_externally(&sid, settings);
+        let keep = Request::ChangeRegion(RegionChange::Enforce(true));
+        let answer = stepped.ask(keep, Some(&sid));
+        assert!(
+            matches!(answer, Response::Ok),
+            "(keep the settings): expected Ok | received: {answer:?}"
+        );
+        assert_eq!(
+            stepped.watched_in_hive_of(&sid),
+            [syspilot_engine::os::USER_INTERNATIONAL_KEY],
+            "(user signed in): expected their language key watched"
+        );
+
+        stepped.region.sign_out(&sid);
+        stepped.host.handle(Event::SessionLogoff);
+        let watched = stepped.watched_in_hive_of(&sid);
+        assert!(
+            watched.is_empty(),
+            "(after the sign-out): expected no watch in their hive | received: {watched:?}"
+        );
+
+        // What the logon handler does.
+        let settings = UserLanguageSettings { format: Some("pt-BR".into()), ..Default::default() };
+        stepped.region.set_user_externally(&sid, settings);
+        stepped.host.region_trigger(&RegionTrigger::Logon(sid.clone()));
+        stepped.host.sync_watches();
+        assert_eq!(
+            stepped.watched_in_hive_of(&sid),
+            [syspilot_engine::os::USER_INTERNATIONAL_KEY],
+            "(signed in again): expected their language key watched again"
         );
     }
 

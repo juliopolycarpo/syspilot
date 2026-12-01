@@ -114,7 +114,9 @@ open handle into a hive keeps Windows from unloading it when the user signs
 out: the User Profile Service logs event 1530 and unloads it by force, or
 leaves it loaded where a policy forbids that. A sign-out queues an event, and
 the loop lists the keys again against the sessions that are left, which drops
-those watches. They open again at the user's next sign-in.
+those watches. The time and language keeper, which watches a user's language
+keys itself, reads each of its users again first. The watches open again at
+the user's next sign-in.
 
 Windows does not notify for a write that leaves the data unchanged, so the
 engine restoring a value does not wake itself up again.
