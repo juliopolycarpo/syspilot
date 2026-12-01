@@ -34,7 +34,11 @@
 //!    readings ([`FailSafePolicy::good_readings_before_control`]).
 //! 5. **A restart finds the fans safe.** The stored original of a crashed
 //!    predecessor is the real BIOS mode; the channel is raised to at least its
-//!    minimum duty if below, then handed back to the BIOS. A channel found in
+//!    minimum duty if below, then handed back to the BIOS. That holds for the
+//!    boot the original was saved in: after a reboot the BIOS has programmed
+//!    the chip again and the user may have changed its mode in the setup, so
+//!    the store hands out no record of an earlier boot (decision 48) and the
+//!    channel is treated as one with no record. A channel found in
 //!    manual mode with no stored original is never recorded as an original
 //!    (that state is the crashed program's, or another tool's): it is raised
 //!    to at least its minimum duty and left alone, blocked from control. The
@@ -219,7 +223,9 @@ impl std::error::Error for StoreError {}
 /// Where the saved originals live. The service keeps them in a file so that
 /// a crash does not lose the only copy of the BIOS mode.
 pub trait OriginalStore: Send {
-    /// The original saved for `channel` and not yet cleared.
+    /// The original saved for `channel` and not yet cleared. A store that keeps
+    /// records across a reboot hands out none from an earlier boot: the BIOS
+    /// has programmed the chip again since (decision 48).
     fn load(&mut self, channel: &str) -> Result<Option<ControlSnapshot>, StoreError>;
 
     /// Saves the original of `channel`; durable when it returns.
@@ -1667,6 +1673,7 @@ mod tests {
     use crate::chips::nct67xx::Chip;
     use crate::fan::board::BoardCatalog;
     use crate::fan::curve::{CurvePoint, SourceFault};
+    use crate::fan::store::Scratch;
 
     // -- Fakes ----------------------------------------------------------
 
@@ -1836,6 +1843,14 @@ mod tests {
 
         fn make_work(&self, operation: FanOperation) {
             self.registers.lock().unwrap().failing.remove(&operation);
+        }
+
+        /// What a BIOS that programs the chip again at the start of a boot
+        /// leaves in the two registers.
+        fn bios_programs(&self, mode: u8, duty: u8) {
+            let mut registers = self.registers.lock().unwrap();
+            registers.mode = mode;
+            registers.duty = duty;
         }
 
         /// A crashed predecessor's state: manual mode at `percent`.
@@ -2258,6 +2273,17 @@ may-stop = true
         tuning: Tuning,
         clock: &ManualReleaseClock,
     ) -> FanController {
+        controller_over_store(Box::new(store.clone()), channels, policy, tuning, clock)
+    }
+
+    /// [`controller_over`] for any store: the file one, say.
+    fn controller_over_store(
+        store: Box<dyn OriginalStore>,
+        channels: &[FakeFanChannel],
+        policy: FailSafePolicy,
+        tuning: Tuning,
+        clock: &ManualReleaseClock,
+    ) -> FanController {
         let catalog = BoardCatalog::parse("test", BOARD).unwrap();
         let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let sources = [
@@ -2275,7 +2301,7 @@ may-stop = true
                 (plan, channel.duplicate())
             })
             .collect();
-        FanController::new(policy, Box::new(store.clone()), planned)
+        FanController::new(policy, store, planned)
             .unwrap()
             .with_release_clock(Box::new(clock.clone()))
     }
@@ -3330,6 +3356,128 @@ may-stop = true
         // The registers that came back are the real BIOS ones, saved by the
         // predecessor, not the manual state the chip was in.
         assert_eq!(restarted.phase("pwm1"), Some(Phase::Bios));
+    }
+
+    /// Three channels taken over by a controller whose records go to a file
+    /// store that is in boot `boot`, then left as a crash leaves them: manual,
+    /// with the records on disk.
+    fn crashed_in_boot(scratch: &Scratch, boot: i64) -> Vec<FakeFanChannel> {
+        let log = EventLog::default();
+        let channels: Vec<FakeFanChannel> =
+            (1..=3).map(|number| FakeFanChannel::new(&format!("pwm{number}"), &log)).collect();
+        let mut controller = controller_over_store(
+            Box::new(scratch.store_at_boot(boot)),
+            &channels,
+            FailSafePolicy::default(),
+            NO_RAMP,
+            &ManualReleaseClock::default(),
+        );
+        for _ in 0..3 {
+            controller.tick(&good(), 1.0);
+        }
+        assert!(channels.iter().all(FakeFanChannel::is_manual), "setup: control taken");
+        // Its `Drop` would hand the fans back; a crash does not get to run it.
+        let _crashed = ManuallyDrop::new(controller);
+        channels
+    }
+
+    /// The controller a restart in boot `boot` builds over the file store.
+    fn restarted_in_boot(
+        scratch: &Scratch,
+        boot: i64,
+        channels: &[FakeFanChannel],
+    ) -> FanController {
+        controller_over_store(
+            Box::new(scratch.store_at_boot(boot)),
+            channels,
+            FailSafePolicy::default(),
+            NO_RAMP,
+            &ManualReleaseClock::default(),
+        )
+    }
+
+    #[test]
+    fn a_restart_in_the_same_boot_hands_the_records_in_the_file_back() {
+        let scratch = Scratch::new("recover-same-boot");
+        let channels = crashed_in_boot(&scratch, 1);
+
+        let mut restarted = restarted_in_boot(&scratch, 1, &channels);
+        let events = restarted.recover();
+
+        assert_eq!(
+            events,
+            ["pwm1", "pwm2", "pwm3"].map(|channel| event(
+                channel,
+                ChannelEvent::Released { reason: ReleaseReason::Recovery }
+            )),
+            "(recovery in the boot the records were saved in): expected one release each"
+        );
+        assert!(channels.iter().all(|c| c.registers() == (BIOS_MODE, BIOS_DUTY)));
+        assert!(!scratch.file().exists(), "the records are cleared once restored");
+    }
+
+    #[test]
+    fn a_restart_after_a_reboot_drops_the_records_and_leaves_what_the_bios_set_up_alone() {
+        // The crash was in boot 1. The reboot made the BIOS program the chip
+        // again, and the user picked another automatic mode in its setup: the
+        // saved registers say nothing about the chip now.
+        let scratch = Scratch::new("recover-reboot");
+        let channels = crashed_in_boot(&scratch, 1);
+        const NEW_MODE: u8 = 0x55;
+        const NEW_DUTY: u8 = 0x80;
+        for channel in &channels {
+            channel.bios_programs(NEW_MODE, NEW_DUTY);
+        }
+
+        let mut restarted = restarted_in_boot(&scratch, 2, &channels);
+        let events = restarted.recover();
+
+        assert_eq!(
+            events,
+            [],
+            "(recovery in boot 2 of records saved in boot 1): expected nothing restored or reported"
+        );
+        for (index, channel) in channels.iter().enumerate() {
+            assert_eq!(
+                channel.registers(),
+                (NEW_MODE, NEW_DUTY),
+                "(pwm{} after the recovery): expected the BIOS's registers of boot 2, not the saved ones",
+                index + 1
+            );
+        }
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::Bios));
+        assert_eq!(
+            scratch.store_at_boot(2).channels().unwrap(),
+            Vec::<String>::new(),
+            "(records in boot 2): expected none of boot 1's"
+        );
+    }
+
+    #[test]
+    fn a_channel_the_bios_started_in_manual_mode_is_blocked_not_restored_from_an_earlier_boot() {
+        // The same reboot, but the BIOS (or the user's setup) put the header in
+        // manual mode at 10 %: that is the state to leave alone, and the stale
+        // automatic mode must not replace it.
+        let scratch = Scratch::new("recover-reboot-manual");
+        let channels = crashed_in_boot(&scratch, 1);
+        channels[0].leave_manual_at(10.0);
+        let before = channels[0].registers();
+
+        let mut restarted = restarted_in_boot(&scratch, 2, &channels);
+        let events = restarted.recover();
+
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::Blocked));
+        assert!(
+            events.contains(&event("pwm1", ChannelEvent::RaisedToMinimum { duty: 20.0 })),
+            "(pwm1 found manual below its minimum): expected the raise | received: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e.event, ChannelEvent::Released { .. })),
+            "(recovery in boot 2): expected no release from boot 1's records | received: {events:?}"
+        );
+        assert!(channels[0].is_manual(), "(pwm1 mode): expected the mode left as found");
+        assert_ne!(channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert_eq!(channels[0].registers().0, before.0);
     }
 
     #[test]

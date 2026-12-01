@@ -1499,3 +1499,53 @@ reports the hold again each time. The fan runs at full speed until a restore
 goes through. The drop that follows a final stop still tries once more and
 doesn't hold after it, so a restore that writes the saved duty and fails there
 can leave the fan at it as the process ends.
+
+## 48. A saved original belongs to the boot it was saved in
+
+**Decision.** Each record in `fan-originals.toml` carries the boot it was saved
+in, and the store hands out only the records of the boot the machine is in. A
+record of an earlier boot isn't loaded or listed, so the recovery treats its
+channel as one with no record: one in manual mode is raised to its minimum and
+blocked, one the BIOS runs is left alone. The next write leaves the record out
+of the file. A record with no boot (a file an earlier build wrote, or a store
+that couldn't read the boot) is kept and restored as before.
+
+The boot is the creation time of the System process (process 4), a `FILETIME`
+read with `OpenProcess` and `GetProcessTimes` once when the store is made. The
+kernel creates that process while it starts, so every reading in one boot gives
+the same number and two boots give two.
+
+**Why.** The saved registers are what the BIOS had set up in the boot that saved
+them. A reboot has the BIOS program the chip again, and the user can change the
+header's mode in the setup in between, so a recovery that writes the old
+registers puts the old mode over the new one. It did that after every reboot
+that followed a crash or a power cut, since the record outlived the boot.
+
+**Alternatives.** The time now minus `GetTickCount64`. Two readings in one boot
+differ by every step of the clock: the time service steps a clock that a dead
+battery set years back soon after the boot, and the user can set it. Comparing
+them needs a tolerance, and any tolerance has a reboot inside it that counts as
+the same boot, while a step larger than it drops a record that is still good.
+The creation time of a process is a value stored once and compared for
+equality, with no clock in it. A random id in a volatile registry key would do
+the same, but `hw` writes no registry value and would need a key under the
+instance's name.
+
+Dropping a record with no boot, as the stricter rule, was not taken because the
+two mistakes aren't alike. An old record restored by mistake hands the channel
+to the BIOS's automatic mode, which keeps the fan cooled and at worst overrides
+a changed setting until the next boot. One dropped by mistake leaves a channel
+in manual mode that nobody follows. No release has fan control, so the files
+without a boot are a developer's.
+
+**Cost.** This rests on the BIOS programming the chip at every start, which
+nothing here has seen (replay only). On a board that keeps its registers over a
+reboot, a channel a crash left in manual mode isn't handed back after it: it is
+raised to its minimum and blocked at that duty instead. A step of the clock
+doesn't move the creation time, since Windows stores it when it makes the
+process, but no test here has stepped a clock. Whether the creation time stays
+the same across Fast Startup, which keeps the kernel across a shutdown, wasn't
+measured: if it does, a record saved before that shutdown still counts as the
+next start's, as it did before this change. When process 4 can't be opened the
+store has no boot, saves none and keeps every record, as before. A record of an
+earlier boot stays in the file, unseen, until the next write.

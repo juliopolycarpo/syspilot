@@ -13,6 +13,18 @@
 //! one and never half of either. A file that does not parse is an error and
 //! is never overwritten: the controller then takes no control of a channel it
 //! cannot be sure to give back.
+//!
+//! Each record carries the [`BootId`] it was saved in. The registers are what
+//! the BIOS had set up in that boot; the next boot has the BIOS program the
+//! chip again, and the user may have changed the header's mode in its setup, so
+//! handing the old registers back would overwrite the new state. A record of
+//! an earlier boot is therefore not there for the store's callers: it is not
+//! loaded or listed, and the next write leaves it out of the file (decision
+//! 48). A record with no boot, from a file an earlier build wrote or from a
+//! store that could not read the boot, is kept and handed back as before: an
+//! old record restored by mistake gives the channel to an automatic mode,
+//! which keeps the fan cooled, while one dropped by mistake leaves a channel
+//! in manual mode at a duty nobody follows.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -21,6 +33,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::boot::BootId;
 use super::failsafe::{ControlSnapshot, OriginalStore, StoreError};
 
 /// The file's name inside the store's directory.
@@ -28,22 +41,78 @@ pub const STORE_FILE_NAME: &str = "fan-originals.toml";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Records {
-    /// Channel id to the `(register address, value)` pairs, in restore order.
+    /// Channel id to its record.
     #[serde(default)]
-    channel: BTreeMap<String, Vec<(u16, u8)>>,
+    channel: BTreeMap<String, Record>,
+}
+
+/// One channel's record: the registers, and the boot they were saved in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "RecordOnDisk")]
+struct Record {
+    /// [`BootId::raw`] of the boot the registers were saved in; `None` when
+    /// that was not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boot: Option<i64>,
+    /// The `(register address, value)` pairs, in restore order.
+    registers: Vec<(u16, u8)>,
+}
+
+/// What a file may hold for a channel: a table with the boot, or, in a file
+/// an earlier build wrote, the registers alone (`pwm1 = [[265, 102], ...]`).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RecordOnDisk {
+    Bare(Vec<(u16, u8)>),
+    Table {
+        #[serde(default)]
+        boot: Option<i64>,
+        registers: Vec<(u16, u8)>,
+    },
+}
+
+impl From<RecordOnDisk> for Record {
+    fn from(on_disk: RecordOnDisk) -> Self {
+        match on_disk {
+            RecordOnDisk::Bare(registers) => Self { boot: None, registers },
+            RecordOnDisk::Table { boot, registers } => Self { boot, registers },
+        }
+    }
+}
+
+impl Record {
+    /// Whether the record was saved in a boot other than `current`. One with
+    /// no boot, and any record while `current` is unknown, can't be told from
+    /// this boot's, so it is not from an earlier one.
+    fn is_from_earlier_boot(&self, current: Option<BootId>) -> bool {
+        matches!((self.boot, current), (Some(saved), Some(now)) if saved != now.raw())
+    }
 }
 
 /// An [`OriginalStore`] in a file.
 #[derive(Debug, Clone)]
 pub struct FileOriginalStore {
     path: PathBuf,
+    /// The boot this store saves its records in and keeps them from.
+    boot: Option<BootId>,
 }
 
 impl FileOriginalStore {
-    /// A store that keeps its file in `directory`, which must exist. It is
-    /// not created: the service creates its data directory with the owner
-    /// and permissions the security model requires.
+    /// A store that keeps its file in `directory`, which must exist, and
+    /// records of the boot this machine is in ([`BootId::current`]). The
+    /// directory is not created: the service creates its data directory with
+    /// the owner and permissions the security model requires.
     pub fn in_directory(directory: &Path) -> Result<Self, StoreError> {
+        Self::in_directory_at_boot(directory, BootId::current())
+    }
+
+    /// [`FileOriginalStore::in_directory`] for a store that is in boot `boot`,
+    /// `None` for one that can't tell. Records saved in another boot are not
+    /// handed out, and a record with no boot always is.
+    pub fn in_directory_at_boot(
+        directory: &Path,
+        boot: Option<BootId>,
+    ) -> Result<Self, StoreError> {
         if !directory.is_dir() {
             // `StoreError` already says what was expected: a record that can
             // be read and written.
@@ -52,21 +121,26 @@ impl FileOriginalStore {
                 directory.display()
             )));
         }
-        Ok(Self { path: directory.join(STORE_FILE_NAME) })
+        Ok(Self { path: directory.join(STORE_FILE_NAME), boot })
     }
 
     fn failure(&self, what: &str, error: impl std::fmt::Display) -> StoreError {
         StoreError(format!("{what} {}: {error}", self.path.display()))
     }
 
+    /// The records of this boot (and those of no known boot). A record of an
+    /// earlier one is left out, so the write that follows a read drops it
+    /// from the file.
     fn read(&self) -> Result<Records, StoreError> {
-        match fs::read_to_string(&self.path) {
+        let mut records = match fs::read_to_string(&self.path) {
             Ok(text) => {
-                toml::from_str(&text).map_err(|error| self.failure("could not parse", error))
+                toml::from_str(&text).map_err(|error| self.failure("could not parse", error))?
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Records::default()),
-            Err(error) => Err(self.failure("could not read", error)),
-        }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Records::default(),
+            Err(error) => return Err(self.failure("could not read", error)),
+        };
+        records.channel.retain(|_, record| !record.is_from_earlier_boot(self.boot));
+        Ok(records)
     }
 
     fn write(&self, records: &Records) -> Result<(), StoreError> {
@@ -99,12 +173,19 @@ impl FileOriginalStore {
 
 impl OriginalStore for FileOriginalStore {
     fn load(&mut self, channel: &str) -> Result<Option<ControlSnapshot>, StoreError> {
-        Ok(self.read()?.channel.remove(channel).map(|registers| ControlSnapshot { registers }))
+        Ok(self
+            .read()?
+            .channel
+            .remove(channel)
+            .map(|record| ControlSnapshot { registers: record.registers }))
     }
 
     fn save(&mut self, channel: &str, original: &ControlSnapshot) -> Result<(), StoreError> {
         let mut records = self.read()?;
-        records.channel.insert(channel.to_owned(), original.registers.clone());
+        records.channel.insert(
+            channel.to_owned(),
+            Record { boot: self.boot.map(BootId::raw), registers: original.registers.clone() },
+        );
         self.write(&records)
     }
 
@@ -121,36 +202,46 @@ impl OriginalStore for FileOriginalStore {
     }
 }
 
+/// A scratch directory removed when the test ends, for the tests of the store
+/// and of a controller over it.
+#[cfg(test)]
+pub(crate) struct Scratch(PathBuf);
+
+#[cfg(test)]
+impl Scratch {
+    pub(crate) fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("syspilot-fan-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    /// A store over this directory, in the boot this machine is in.
+    pub(crate) fn store(&self) -> FileOriginalStore {
+        FileOriginalStore::in_directory(&self.0).unwrap()
+    }
+
+    /// A store over this directory that says it is in boot `boot`.
+    pub(crate) fn store_at_boot(&self, boot: i64) -> FileOriginalStore {
+        FileOriginalStore::in_directory_at_boot(&self.0, Some(BootId::from_raw(boot))).unwrap()
+    }
+
+    pub(crate) fn file(&self) -> PathBuf {
+        self.0.join(STORE_FILE_NAME)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A scratch directory removed when the test ends.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("syspilot-fan-store-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn store(&self) -> FileOriginalStore {
-            FileOriginalStore::in_directory(&self.0).unwrap()
-        }
-
-        fn file(&self) -> PathBuf {
-            self.0.join(STORE_FILE_NAME)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn snapshot(duty: u8, mode: u8) -> ControlSnapshot {
         ControlSnapshot { registers: vec![(0x109, duty), (0x102, mode)] }
@@ -250,5 +341,126 @@ mod tests {
         let absent = std::env::temp_dir().join("syspilot-fan-store-absent-directory");
         let error = FileOriginalStore::in_directory(&absent).unwrap_err().to_string();
         assert!(error.contains("does not exist") && error.contains("absent-directory"), "{error}");
+    }
+
+    // -- A record belongs to the boot it was saved in (decision 48) -----------
+
+    #[test]
+    fn a_record_of_another_boot_is_dropped_and_one_of_this_boot_is_kept() {
+        let scratch = Scratch::new("boots");
+        scratch.store_at_boot(1).save("pwm1", &snapshot(0x66, 0x45)).unwrap();
+
+        // A restart in the same boot finds the record.
+        let mut same_boot = scratch.store_at_boot(1);
+        assert_eq!(same_boot.load("pwm1").unwrap(), Some(snapshot(0x66, 0x45)));
+        assert_eq!(same_boot.channels().unwrap(), ["pwm1"]);
+
+        // After a reboot the BIOS has programmed the chip again: the record is
+        // not loaded and its channel is not listed.
+        let mut next_boot = scratch.store_at_boot(2);
+        assert_eq!(
+            next_boot.load("pwm1").unwrap(),
+            None,
+            "(record of boot 1 read in boot 2): expected it dropped"
+        );
+        assert_eq!(
+            next_boot.channels().unwrap(),
+            Vec::<String>::new(),
+            "(channels listed in boot 2): expected none"
+        );
+    }
+
+    #[test]
+    fn the_next_write_leaves_a_record_of_an_earlier_boot_out_of_the_file() {
+        let scratch = Scratch::new("boots-pruned");
+        scratch.store_at_boot(1).save("pwm1", &snapshot(1, 2)).unwrap();
+
+        let mut next_boot = scratch.store_at_boot(2);
+        next_boot.save("pwm3", &snapshot(3, 4)).unwrap();
+
+        let text = fs::read_to_string(scratch.file()).unwrap();
+        assert!(
+            text.contains("pwm3") && text.contains("boot = 2") && !text.contains("pwm1"),
+            "(file after a save in boot 2): expected only pwm3, saved in boot 2 | received: {text}"
+        );
+        assert_eq!(next_boot.channels().unwrap(), ["pwm3"]);
+    }
+
+    #[test]
+    fn a_save_replaces_a_stale_record_of_the_same_channel_with_one_of_this_boot() {
+        let scratch = Scratch::new("boots-replaced");
+        scratch.store_at_boot(1).save("pwm1", &snapshot(1, 2)).unwrap();
+        let mut next_boot = scratch.store_at_boot(2);
+        next_boot.save("pwm1", &snapshot(5, 6)).unwrap();
+        assert_eq!(next_boot.load("pwm1").unwrap(), Some(snapshot(5, 6)));
+    }
+
+    #[test]
+    fn clearing_the_last_record_of_this_boot_also_removes_the_file_of_an_earlier_one() {
+        let scratch = Scratch::new("boots-cleared");
+        scratch.store_at_boot(1).save("pwm1", &snapshot(1, 2)).unwrap();
+        let mut next_boot = scratch.store_at_boot(2);
+        next_boot.save("pwm3", &snapshot(3, 4)).unwrap();
+        next_boot.clear("pwm3").unwrap();
+        assert!(!scratch.file().exists(), "(file with nothing of this boot left): expected none");
+    }
+
+    #[test]
+    fn a_record_with_no_boot_is_kept_and_stays_without_one_when_the_file_is_rewritten() {
+        // What a build before the boot was recorded wrote: the registers alone.
+        let scratch = Scratch::new("boots-bare");
+        fs::write(scratch.file(), "[channel]\npwm1 = [[265, 102], [258, 69]]\n").unwrap();
+
+        let mut store = scratch.store_at_boot(7);
+        assert_eq!(
+            store.load("pwm1").unwrap(),
+            Some(snapshot(0x66, 0x45)),
+            "(record with no boot): expected it kept and read in its restore order"
+        );
+        assert_eq!(store.channels().unwrap(), ["pwm1"]);
+
+        store.save("pwm3", &snapshot(3, 4)).unwrap();
+        let mut later_boot = scratch.store_at_boot(8);
+        assert_eq!(
+            later_boot.load("pwm1").unwrap(),
+            Some(snapshot(0x66, 0x45)),
+            "(record with no boot, after a rewrite and a later boot): expected it still kept, not stamped with boot 7"
+        );
+        assert_eq!(
+            later_boot.load("pwm3").unwrap(),
+            None,
+            "(pwm3 saved in boot 7, read in boot 8)"
+        );
+    }
+
+    #[test]
+    fn a_store_that_cannot_tell_the_boot_keeps_every_record_and_saves_none_with_one() {
+        let scratch = Scratch::new("boots-unknown");
+        scratch.store_at_boot(1).save("pwm1", &snapshot(1, 2)).unwrap();
+
+        let mut unknown = FileOriginalStore::in_directory_at_boot(&scratch.0, None).unwrap();
+        assert_eq!(
+            unknown.load("pwm1").unwrap(),
+            Some(snapshot(1, 2)),
+            "(record of boot 1 read where the boot is unknown): expected it kept"
+        );
+        unknown.save("pwm3", &snapshot(3, 4)).unwrap();
+        let text = fs::read_to_string(scratch.file()).unwrap();
+        assert!(
+            text.contains("boot = 1") && text.matches("boot").count() == 1,
+            "(file after a save where the boot is unknown): expected pwm3 without a boot | received: {text}"
+        );
+    }
+
+    #[test]
+    fn a_record_that_is_neither_registers_nor_a_table_is_an_error_and_is_not_overwritten() {
+        let scratch = Scratch::new("boots-bad-shape");
+        let text = "[channel]\npwm1 = \"not registers\"\n";
+        fs::write(scratch.file(), text).unwrap();
+        let mut store = scratch.store();
+        let error = store.load("pwm1").unwrap_err().to_string();
+        assert!(error.contains("could not parse"), "{error}");
+        assert!(store.save("pwm3", &snapshot(3, 4)).is_err());
+        assert_eq!(fs::read_to_string(scratch.file()).unwrap(), text);
     }
 }
