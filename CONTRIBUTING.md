@@ -30,6 +30,9 @@ skips doctests, hence the separate `cargo test --doc`. Plain `cargo test
 --workspace` runs the same tests. It can be the quicker of the two on a
 machine whose antivirus scans every process that starts.
 
+Windows App Control can block a freshly linked test executable, which shows as
+`os error 4551`. Change or touch a source file of that crate and build again.
+
 ### Tests that touch the system
 
 Most tests run against fakes and need nothing. Some exercise the real

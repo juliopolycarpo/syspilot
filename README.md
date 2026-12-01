@@ -247,6 +247,7 @@ client claims.
 | `crates/engine`    | Apply, snapshot, revert, drift and contested handling.        |
 | `crates/hw`        | Sensor providers, the sampling hub and the tuning backends.   |
 | `crates/pawnio`    | Thin wrapper over the PawnIO driver interface.                |
+| `crates/resource`  | The version resource each executable carries.                 |
 | `crates/sensors`   | The sensor worker.                                            |
 | `crates/svc`       | The service, its registration and the command line.           |
 | `crates/update`    | The updater.                                                  |
@@ -328,6 +329,7 @@ hold, so start from the defaults and move in small steps
 ## License
 
 The service and the app are licensed under [GPL-3.0-or-later](LICENSE). The
-reusable libraries (`proto`, `engine`, `pawnio`) are dual-licensed under
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Third-party components are
+reusable libraries (`proto`, `engine`, `pawnio`, `resource`) and `xtask` are
+dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+Third-party components are
 listed in [THIRD-PARTY.md](THIRD-PARTY.md).
