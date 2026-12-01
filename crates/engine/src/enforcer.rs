@@ -291,9 +291,9 @@ pub struct Enforcer {
     /// applied and `applied.toml` isn't written, so what it holds can't be
     /// replaced unseen. [`Enforcer::reconcile`] reads it again.
     applied_unread: Option<String>,
-    /// What [`Enforcer::rename_entry`] and [`Enforcer::forget_entry`] were
-    /// asked while `applied_unread` was set, in order, for the units a later
-    /// read finds.
+    /// What [`Enforcer::rename_entry`], [`Enforcer::forget_entry`] and
+    /// [`Enforcer::adopt_plan_copy`] were asked while `applied_unread` was
+    /// set, in order, for the units a later read finds.
     pending_changes: Vec<PendingChange>,
     /// Set when a unit was left unapplied because its original couldn't be
     /// saved. [`Enforcer::reconcile`] tries it again and clears the flag.
@@ -312,6 +312,9 @@ enum PendingChange {
     Rename(String, String),
     /// Forget an entry.
     Forget(String),
+    /// Give a power plan copy the units of its source: the source's ID, then
+    /// the copy's.
+    AdoptPlanCopy(String, String),
 }
 
 impl Enforcer {
@@ -797,7 +800,21 @@ impl Enforcer {
     /// values, so its own reading would record them as the originals and a
     /// revert would leave the copy tweaked. Call [`Enforcer::reconcile`]
     /// next, for whatever `source` had no unit for.
+    ///
+    /// As for [`Enforcer::rename_entry`], a call while the saved originals
+    /// couldn't be read is made to what a later read finds. Until then the
+    /// copy gets no unit of its own, so its tweaked value is never read as an
+    /// original.
     pub fn adopt_plan_copy(&mut self, source: &str, copy: &str) {
+        if self.applied_unread.is_some() {
+            self.pending_changes
+                .push(PendingChange::AdoptPlanCopy(source.to_owned(), copy.to_owned()));
+        }
+        self.adopt_plan_copy_units(source, copy);
+        self.flush();
+    }
+
+    fn adopt_plan_copy_units(&mut self, source: &str, copy: &str) {
         let copied: Vec<AppliedUnit> = self
             .applied
             .iter()
@@ -811,7 +828,6 @@ impl Enforcer {
             .collect();
         self.applied_dirty |= !copied.is_empty();
         self.applied.extend(copied);
-        self.flush();
     }
 
     /// Forgets what was applied for the entry `id` without reverting it, for
@@ -841,6 +857,9 @@ impl Enforcer {
             match change {
                 PendingChange::Rename(from, to) => self.rename_units(&from, &to),
                 PendingChange::Forget(id) => self.forget_units(&id),
+                PendingChange::AdoptPlanCopy(source, copy) => {
+                    self.adopt_plan_copy_units(&source, &copy);
+                }
             }
         }
     }
@@ -2706,6 +2725,43 @@ mod tests {
 
         fixture.enforcer.configure(vec![power_entry()], []);
         fixture.enforcer.reconcile();
+        fixture.assert_ac(&copy, "quiet", 30);
+        fixture.assert_ac(SAVER, "saver", 30);
+        fixture.assert_ac(BALANCED, "balanced", 5);
+    }
+
+    /// A copy made through SysPilot while `applied.toml` was held had no
+    /// source units to take from, and the copy's own reading would have
+    /// recorded the tweaked value as its original.
+    #[test]
+    fn a_copy_made_while_the_originals_are_unread_gets_the_original_of_its_source_later() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut restarted = fixture.restarted();
+        restarted.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
+
+        let copy = fixture.fake.power.create_plan(SAVER, "Quiet").unwrap();
+        fixture.assert_ac(&copy, "quiet", 100);
+        restarted.adopt_plan_copy(SAVER, &copy);
+        restarted.reconcile();
+        assert!(
+            unit_plans_of(&restarted).is_empty(),
+            "(units while the originals are unread): expected none, so no tweaked value is \
+             taken for an original | received: {:?}",
+            unit_plans_of(&restarted)
+        );
+
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        restarted.reconcile();
+        assert_eq!(
+            unit_plans_of(&restarted),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned()), Some(copy.clone())],
+            "(units after the late read): expected the copy's unit after its source's"
+        );
+
+        restarted.configure(vec![power_entry()], []);
+        restarted.reconcile();
         fixture.assert_ac(&copy, "quiet", 30);
         fixture.assert_ac(SAVER, "saver", 30);
         fixture.assert_ac(BALANCED, "balanced", 5);

@@ -1657,11 +1657,12 @@ mostly doesn't happen, against the idle rule in `overhead.md`.
 released, where applying over a lost state would have gone on. A damaged file
 that can't be kept aside blocks the same way until it can: after nine kept
 files that takes someone moving them. `rename_entry` and `forget_entry`, which
-`Core::new` calls at start for the renamed and the retired entries, are kept in
-a list while the file is unread and made to the units a later read finds,
-before anything is decided from them. The retry is a timer the idle rule didn't
-list. It exists only in a failure, so a healthy service has none and keeps its
-infinite wait; in one, a retry of a held file costs the event loop 0.4 s (decision 34) and
-comes 30, 60, 120 seconds and so on after the last, never farther than an
-hour. The profile and the
-history still go through `load`, so a held file is still damaged there (#285).
+`Core::new` calls at start for the renamed and the retired entries, and
+`adopt_plan_copy`, which a plan copy made through SysPilot calls, are kept in a
+list while the file is unread and made to the units a later read finds, in
+order and before anything is decided from them. The retry is a timer the idle
+rule didn't list. It exists only in a failure, so a healthy service has none and
+keeps its infinite wait; in one, a retry of a held file costs the event loop
+0.4 s (decision 34) and comes 30, 60, 120 seconds and so on after the last,
+never farther than an hour. The profile and the history still go through
+`load`, so a held file is still damaged there (#285).
