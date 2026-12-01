@@ -18,8 +18,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, PAINTSTRUCT,
+    BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    PAINTSTRUCT,
 };
 use windows::Win32::UI::Accessibility::UiaRootObjectId;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
@@ -34,14 +34,13 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ChangeWindowMessageFilterEx,
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
-    GetMessageW, GetWindowLongPtrW, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW,
-    MSG, MSGFLT_ALLOW, RegisterClassW, RegisterWindowMessageW, SET_WINDOW_POS_FLAGS, SW_HIDE,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ERASEBKGND,
-    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_CAPTION,
-    WS_OVERLAPPED, WS_SYSMENU,
+    GetMessageW, IDC_ARROW, LoadCursorW, LoadIconW, MSG, MSGFLT_ALLOW, RegisterClassW,
+    RegisterWindowMessageW, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED,
+    WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCCREATE, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
+    WNDCLASSW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -56,7 +55,7 @@ use crate::surface::{Choice, ProgressEnd, Surface, icon_name};
 use crate::system;
 use crate::theme::{Backdrop, Look, Palette, Scheme, backdrop, wanted_backdrop};
 use crate::watch::{Phase, Step};
-use crate::win32::{create_in_process, dpi_of, initialise_com, module};
+use crate::win32::{WindowHandle, create_in_process, dpi_of, initialise_com, module};
 
 /// The window's title, as the task dialog had it.
 const TITLE: PCWSTR = w!("SysPilot update");
@@ -513,8 +512,7 @@ impl State {
 }
 
 fn invalidate(window: HWND) {
-    // SAFETY: a live window; the whole client area is drawn again.
-    _ = unsafe { InvalidateRect(Some(window), None, false) };
+    WindowHandle(window).invalidate();
 }
 
 /// Asks for Mica, or takes it back, and says whether Windows took it.
@@ -586,8 +584,8 @@ unsafe extern "system" fn window_procedure(
         // SAFETY: stores the state's address with the live window.
         unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, created.lpCreateParams as isize) };
     }
-    // SAFETY: reads back what WM_NCCREATE stored, or 0 before it.
-    let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const RefCell<State>;
+    // What WM_NCCREATE stored, or null before it.
+    let state = WindowHandle(window).user_data().cast::<RefCell<State>>();
     // SAFETY: when set, it is the `Rc::as_ptr` of the state, which `Window`
     // keeps alive until after the window is destroyed. Moving the `Window`
     // (and its `Rc`) moves no state and retags nothing; every access, here
@@ -704,13 +702,12 @@ impl Window {
     }
 
     fn show(&self) {
-        // SAFETY: a live window.
-        if !unsafe { IsWindowVisible(self.handle) }.as_bool() {
-            // SAFETY: as above.
-            _ = unsafe { ShowWindow(self.handle, SW_SHOWNORMAL) };
-            // SAFETY: as above; the app that started this had the
-            // foreground, so Windows lets it take it.
-            _ = unsafe { SetForegroundWindow(self.handle) };
+        let window = WindowHandle(self.handle);
+        if !window.is_visible() {
+            window.show(SW_SHOWNORMAL);
+            // The app that started this had the foreground, so Windows lets
+            // it take it.
+            window.bring_to_foreground();
         }
     }
 
@@ -748,11 +745,10 @@ impl Surface for Window {
         // showing the window would flash it empty and take the foreground.
         if !ended {
             self.show();
-            // SAFETY: a live window; the timer is killed below.
-            unsafe { SetTimer(Some(self.handle), TICK_TIMER, TICK_MS, None) };
+            // Stopped below, before the window goes.
+            WindowHandle(self.handle).start_timer(TICK_TIMER, TICK_MS);
             self.run_until(State::follow_ended);
-            // SAFETY: the timer set above.
-            _ = unsafe { KillTimer(Some(self.handle), TICK_TIMER) };
+            WindowHandle(self.handle).stop_timer(TICK_TIMER);
         }
         let mut state = self.state.borrow_mut();
         match std::mem::replace(&mut state.mode, Mode::Idle) {
@@ -781,8 +777,7 @@ impl Surface for Window {
     }
 
     fn hide(&mut self) {
-        // SAFETY: a live window.
-        _ = unsafe { ShowWindow(self.handle, SW_HIDE) };
+        WindowHandle(self.handle).show(SW_HIDE);
     }
 }
 
@@ -799,9 +794,7 @@ impl Drop for Window {
 mod tests {
     use std::time::Duration;
 
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, SendMessageW, WM_CANCELMODE,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CANCELMODE};
 
     use super::*;
     use crate::follow::GiveUp;
@@ -856,9 +849,7 @@ mod tests {
                 (state.layout.width * scale).ceil() as i32,
                 (state.layout.height * scale).ceil() as i32,
             );
-            let mut client = RECT::default();
-            // SAFETY: the live window just opened and a valid out-pointer.
-            unsafe { GetClientRect(window.handle, &mut client) }.expect("the client rectangle");
+            let client = WindowHandle(window.handle).client_rect().expect("the client rectangle");
             assert_eq!(
                 (client.right - client.left, client.bottom - client.top),
                 wanted,
@@ -897,11 +888,10 @@ mod tests {
         let (window, at) = window_with_a_button();
         // `main` moves the window by value into a `Box<dyn Surface>`.
         let moved = Box::new(window);
-        // SAFETY: reads the live window's user data.
-        let kept = unsafe { GetWindowLongPtrW(moved.handle, GWLP_USERDATA) };
+        let kept = WindowHandle(moved.handle).user_data();
         assert_eq!(
-            kept,
-            Rc::as_ptr(&moved.state) as isize,
+            kept.addr(),
+            Rc::as_ptr(&moved.state).addr(),
             "(user data after the window moved): expected the state's address"
         );
         send(&moved, WM_LBUTTONDOWN, at);
@@ -966,8 +956,7 @@ mod tests {
                 ProgressEnd::Ended(ended.clone()),
                 "({ended:?} before the first tick): expected the update's end"
             );
-            // SAFETY: the live window just opened.
-            let visible = unsafe { IsWindowVisible(window.handle) }.as_bool();
+            let visible = WindowHandle(window.handle).is_visible();
             assert!(
                 !visible,
                 "({ended:?} before the first tick): expected the window still hidden | \
@@ -985,9 +974,7 @@ mod tests {
     fn a_window_is_moved_and_sized_to_the_outer_rectangle_given() {
         let window = Window::open(CompanionTheme::Light).expect("a hidden window");
         set_window_position(window.handle, (10, 20), (300, 200), SWP_NOZORDER | SWP_NOACTIVATE);
-        let mut rect = RECT::default();
-        // SAFETY: the live window just opened and a valid out-pointer.
-        unsafe { GetWindowRect(window.handle, &mut rect) }.expect("the window's rectangle");
+        let rect = WindowHandle(window.handle).window_rect().expect("the window's rectangle");
         assert_eq!(
             (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top),
             (10, 20, 300, 200),

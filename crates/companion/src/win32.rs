@@ -1,12 +1,19 @@
 //! Win32 and COM calls that more than one module makes, as safe functions:
 //! each unsafe call is argued here once, and the callers have none.
 
+use std::ffi::c_void;
+
 use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWLP_USERDATA, GetWindowLongPtrW, IsWindowVisible, KillTimer, SHOW_WINDOW_CMD,
+    SetForegroundWindow, SetTimer, ShowWindow,
+};
 use windows::core::{GUID, Interface, Result};
 
 /// Joins this thread to COM, as a single-threaded apartment. A second call
@@ -37,6 +44,137 @@ pub fn dpi_of(window: HWND) -> u32 {
     match unsafe { GetDpiForWindow(window) } {
         0 => 96,
         dpi => dpi,
+    }
+}
+
+/// A window handle, with the calls on a window that are safe whatever the
+/// handle is: a destroyed window, another thread's or another process's, or
+/// none at all. Each call has only integers, a handle and `&mut` or `&`
+/// references as parameters, and the system validates the handle itself, so
+/// a bad one makes the call fail or answer "no", never read through it.
+///
+/// Calls that carry a pointer or run the window's own procedure on the
+/// caller's data stay `unsafe` at their callers: `SendMessageW` and
+/// `PostMessageW` (a message's `LPARAM` can be a pointer), `DefWindowProcW`,
+/// `SetWindowLongPtrW` (the window procedure trusts what it stores) and
+/// `DestroyWindow` (the procedure's state must outlive the window).
+///
+/// A null handle is refused here before the system sees it, for the calls
+/// where the system gives it a meaning: `InvalidateRect` redraws every
+/// window on the desktop and `SetTimer` makes a thread timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowHandle(pub HWND);
+
+impl WindowHandle {
+    /// Whether the handle is a window that exists (`IsWindow`). Any value only
+    /// makes it answer false.
+    #[cfg(test)]
+    pub fn exists(self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+        // SAFETY: a plain query; a stale or null handle answers false.
+        unsafe { IsWindow(Some(self.0)) }.as_bool()
+    }
+
+    /// Whether the window and every window above it are shown
+    /// (`IsWindowVisible`); false for a handle that is not a window.
+    pub fn is_visible(self) -> bool {
+        // SAFETY: a plain query; a stale or null handle answers false.
+        unsafe { IsWindowVisible(self.0) }.as_bool()
+    }
+
+    /// Shows, hides or minimises the window as `command` says (`ShowWindow`)
+    /// and answers whether it was visible before. A handle that is not a
+    /// window makes the call do nothing and answer false.
+    pub fn show(self, command: SHOW_WINDOW_CMD) -> bool {
+        // SAFETY: the handle and an integer; the system validates both.
+        unsafe { ShowWindow(self.0, command) }.as_bool()
+    }
+
+    /// Asks Windows to give the window the foreground and answers whether it
+    /// did (`SetForegroundWindow`). Windows refuses unless the process has the
+    /// right to it, and refuses a handle that is not a window.
+    pub fn bring_to_foreground(self) -> bool {
+        // SAFETY: only the handle, which the system validates.
+        unsafe { SetForegroundWindow(self.0) }.as_bool()
+    }
+
+    /// Redraws the whole client area at the next `WM_PAINT`
+    /// (`InvalidateRect` with no rectangle), and answers whether it asked.
+    /// A null handle asks nothing: the system would take it for every window
+    /// on the desktop.
+    pub fn invalidate(self) -> bool {
+        if self.0.is_invalid() {
+            return false;
+        }
+        // SAFETY: no rectangle is passed, so the call reads no memory; a stale
+        // handle makes it fail.
+        unsafe { InvalidateRect(Some(self.0), None, false) }.as_bool()
+    }
+
+    /// Starts the timer `id` on the window, which then gets `WM_TIMER` every
+    /// `milliseconds` (`SetTimer` with no callback), and answers whether it
+    /// started. A window of another thread, or a handle that is not a window,
+    /// refuses it; so does a null handle here, which the system would take as a
+    /// timer of the thread's queue.
+    pub fn start_timer(self, id: usize, milliseconds: u32) -> bool {
+        if self.0.is_invalid() {
+            return false;
+        }
+        // SAFETY: no callback is passed, so the system runs none of our code
+        // from the timer; a bad handle makes the call fail.
+        unsafe { SetTimer(Some(self.0), id, milliseconds, None) != 0 }
+    }
+
+    /// Stops the timer `id` of the window (`KillTimer`), and answers whether
+    /// there was one.
+    pub fn stop_timer(self, id: usize) -> bool {
+        if self.0.is_invalid() {
+            return false;
+        }
+        // SAFETY: an integer and a handle; the system looks the timer up by
+        // both and fails for one that doesn't exist.
+        unsafe { KillTimer(Some(self.0), id) }.is_ok()
+    }
+
+    /// The size of the client area, with `left` and `top` at 0
+    /// (`GetClientRect`); an error for a handle that is not a window.
+    #[cfg(test)]
+    pub fn client_rect(self) -> Result<windows::Win32::Foundation::RECT> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is a valid out-reference; a bad handle makes the call
+        // fail and leaves it alone.
+        unsafe { GetClientRect(self.0, &mut rect) }?;
+        Ok(rect)
+    }
+
+    /// The outer rectangle in screen coordinates, frame included
+    /// (`GetWindowRect`); an error for a handle that is not a window.
+    #[cfg(test)]
+    pub fn window_rect(self) -> Result<windows::Win32::Foundation::RECT> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is a valid out-reference; a bad handle makes the call
+        // fail and leaves it alone.
+        unsafe { GetWindowRect(self.0, &mut rect) }?;
+        Ok(rect)
+    }
+
+    /// The pointer-sized value the window keeps for its owner (`GWLP_USERDATA`),
+    /// as an address; null when nothing was stored or the handle is not a
+    /// window.
+    ///
+    /// Reading it is safe. Using what it points at is not, and stays with the
+    /// caller, who knows what was stored.
+    pub fn user_data(self) -> *const c_void {
+        // SAFETY: a plain read of the window's own slot; a bad handle makes the
+        // call return 0.
+        let stored = unsafe { GetWindowLongPtrW(self.0, GWLP_USERDATA) };
+        // The slot holds what `SetWindowLongPtrW` was given, a pointer that
+        // was turned into an integer before being stored.
+        std::ptr::with_exposed_provenance(stored as usize)
     }
 }
 
@@ -87,19 +225,119 @@ impl Drop for ScratchWindow {
 #[cfg(test)]
 mod tests {
     use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE};
 
     use super::*;
 
     #[test]
     fn a_scratch_window_is_a_live_window_until_it_is_dropped() {
-        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
         let window = ScratchWindow::new();
-        let handle = window.0;
-        // SAFETY: plain query; a stale handle only makes it answer false.
-        assert!(unsafe { IsWindow(Some(handle)) }.as_bool(), "(live): expected a window");
+        let handle = WindowHandle(window.0);
+        assert!(handle.exists(), "(live): expected a window");
         drop(window);
-        // SAFETY: as above.
-        assert!(!unsafe { IsWindow(Some(handle)) }.as_bool(), "(dropped): expected it destroyed");
+        assert!(!handle.exists(), "(dropped): expected it destroyed");
+        assert!(!WindowHandle(HWND::default()).exists(), "(null): expected no window");
+    }
+
+    #[test]
+    fn a_window_is_hidden_until_it_is_shown_and_hidden_again_by_the_same_call() {
+        let scratch = ScratchWindow::new();
+        let window = WindowHandle(scratch.0);
+        assert!(!window.is_visible(), "(new window): expected it hidden");
+        // Not activated, so the test takes no focus from whoever runs it.
+        assert!(!window.show(SW_SHOWNOACTIVATE), "(show): expected it was hidden before");
+        assert!(window.is_visible(), "(after show): expected it visible");
+        assert!(window.show(SW_HIDE), "(hide): expected it was visible before");
+        assert!(!window.is_visible(), "(after hide): expected it hidden");
+    }
+
+    #[test]
+    fn showing_and_asking_about_no_window_answers_no() {
+        let none = WindowHandle(HWND::default());
+        assert!(!none.is_visible(), "(null): expected not visible");
+        assert!(!none.show(SW_HIDE), "(null): expected it was not visible");
+        assert!(!none.bring_to_foreground(), "(null): expected Windows to refuse");
+    }
+
+    #[test]
+    fn a_timer_is_started_once_and_stopped_once() {
+        let scratch = ScratchWindow::new();
+        let window = WindowHandle(scratch.0);
+        assert!(window.start_timer(7, 60_000), "(start): expected a timer");
+        assert!(window.stop_timer(7), "(first stop): expected it stopped");
+        assert!(!window.stop_timer(7), "(second stop): expected no timer left");
+    }
+
+    #[test]
+    fn no_window_gets_no_timer_and_no_redraw() {
+        let none = WindowHandle(HWND::default());
+        assert!(!none.start_timer(7, 60_000), "(null start): expected a refusal");
+        assert!(!none.stop_timer(7), "(null stop): expected a refusal");
+        assert!(!none.invalidate(), "(null invalidate): expected a refusal");
+    }
+
+    #[test]
+    fn a_window_asks_for_a_redraw() {
+        let scratch = ScratchWindow::new();
+        assert!(WindowHandle(scratch.0).invalidate(), "(live window): expected the request made");
+    }
+
+    #[test]
+    fn the_rectangles_of_a_window_are_its_size_and_place() {
+        let scratch = ScratchWindow::new();
+        let window = WindowHandle(scratch.0);
+        // `ScratchWindow` makes a 300 x 200 window at the origin.
+        let outer = window.window_rect().expect("the window's rectangle");
+        assert_eq!(
+            (outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top),
+            (0, 0, 300, 200),
+            "(outer rectangle): expected left, top, width and height of 0, 0, 300, 200"
+        );
+        let client = window.client_rect().expect("the client rectangle");
+        assert_eq!(
+            (client.left, client.top),
+            (0, 0),
+            "(client rectangle): expected it to start at 0, 0 | received: {client:?}"
+        );
+        assert!(
+            client.right > 0 && client.right <= 300 && client.bottom > 0 && client.bottom <= 200,
+            "(client rectangle): expected a size inside the window's 300 x 200 | received: {client:?}"
+        );
+    }
+
+    #[test]
+    fn the_rectangles_of_no_window_are_errors() {
+        let none = WindowHandle(HWND::default());
+        let client = none.client_rect();
+        assert!(
+            client.is_err(),
+            "(client rectangle of null): expected an error | received: {client:?}"
+        );
+        let outer = none.window_rect();
+        assert!(
+            outer.is_err(),
+            "(window rectangle of null): expected an error | received: {outer:?}"
+        );
+    }
+
+    #[test]
+    fn the_user_data_of_a_window_is_what_was_stored_in_it() {
+        use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
+        let scratch = ScratchWindow::new();
+        let window = WindowHandle(scratch.0);
+        assert!(window.user_data().is_null(), "(new window): expected null");
+        // SAFETY: stores an integer in the slot of a window this test owns,
+        // whose class (STATIC) never reads it.
+        unsafe { SetWindowLongPtrW(scratch.0, GWLP_USERDATA, 0x1234) };
+        let received = window.user_data().addr();
+        assert_eq!(
+            received, 0x1234,
+            "(user data): expected the stored address | received: {received:#x}"
+        );
+        assert!(
+            WindowHandle(HWND::default()).user_data().is_null(),
+            "(null window): expected null"
+        );
     }
 
     #[test]
