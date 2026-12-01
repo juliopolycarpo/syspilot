@@ -556,10 +556,12 @@ the service has to pay for itself or move work into a worker.
 inlined into them. Building those three for `"z"` takes
 `cargo build --release -p syspilot-svc` from 1,575,424 to 1,500,672 bytes
 (74,752 less): `toml` and `toml_parser` give 69,632 and `winnow` another
-5,120. The rest of what the service links (`serde`, `serde_core`, `postcard`,
-`cobs`, `serde_spanned`, `toml_datetime`, `toml_writer`) gave 512 bytes more
-together, so they stay at the default. `syspilot-hw` is not on the list: the
-service links about 1 KB of it, and the sensor worker samples through it.
+5,120. CI builds it at 1,502,720 bytes instead of 1,571,328, which leaves
+70,144 under the budget. The rest of what the service links (`serde`,
+`serde_core`, `postcard`, `cobs`, `serde_spanned`, `toml_datetime`,
+`toml_writer`) gave 512 bytes more together, so they stay at the default.
+`syspilot-hw` is not on the list: the service links about 1 KB of it, and the
+sensor worker samples through it.
 
 A package override applies to every executable that links the crate, so the
 app gets it as well. The cost is parse time: the built-in catalog (119

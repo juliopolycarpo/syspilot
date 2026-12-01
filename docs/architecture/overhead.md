@@ -109,6 +109,7 @@ Executable size is checked in CI.
 | 2026-12-01 | `main` at `6987945`, as CI builds it | not measured again | | 1.50 MiB (1,571,328 bytes) |
 | 2026-12-01 | the same, `cargo build --release -p syspilot-svc` | not measured again | | 1.50 MiB (1,575,424 bytes) |
 | 2026-12-01 | the same, with the TOML parser built with `opt-level = "z"` | not measured again | | 1.43 MiB (1,500,672 bytes) |
+| 2026-12-01 | the same, as CI builds it (#292) | not measured again | | 1.43 MiB (1,502,720 bytes) |
 
 The size depends on how it is built. The budget's measure is CI's:
 `cargo build --release --workspace --locked`, checked in the step "Check the
