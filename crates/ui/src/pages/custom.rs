@@ -7,7 +7,7 @@ use crate::app::{App, Message};
 use crate::form::{self, Choice, Field};
 use crate::model::{self, Tone};
 use crate::pages::tweaks::switch;
-use crate::widgets::{self, CARD_PADDING, GAP_MEDIUM, GAP_TIGHT};
+use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
 
 fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> KeyedView {
     let status = app.snapshot.states.iter().find(|status| status.id == custom.id);
@@ -191,9 +191,9 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
 const FORM_MAX_WIDTH: f64 = 520.0;
 
 /// The width of the form's column in a page column `content` wide: the most
-/// it takes, or what the card leaves inside its padding.
+/// it takes, or what the card leaves inside its padding and its border.
 fn form_width(content: f64) -> f64 {
-    (content - 2.0 * CARD_PADDING).clamp(0.0, FORM_MAX_WIDTH)
+    model::card_inner_width(content).min(FORM_MAX_WIDTH)
 }
 
 /// The custom actions page.
@@ -231,9 +231,13 @@ mod tests {
         for (content, expected) in [
             // The window as it opens: the page column is 788 px.
             (788.0, FORM_MAX_WIDTH),
-            (552.0, FORM_MAX_WIDTH),
-            (500.0, 468.0),
-            (428.0, 396.0),
+            // The card's inside is 34 px less than its column (padding and
+            // border at both sides): the form fills it in a column under
+            // 554 px, and 520 px is all it takes above.
+            (554.0, FORM_MAX_WIDTH),
+            (553.0, 519.0),
+            (500.0, 466.0),
+            (428.0, 394.0),
             (10.0, 0.0),
         ] {
             let received = form_width(content);

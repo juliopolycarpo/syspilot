@@ -20,7 +20,7 @@ use syspilot_proto::tuning::{
     TuningUnit,
 };
 
-use crate::widgets::{CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
+use crate::widgets::{CARD_BORDER, CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
 
 pub mod power;
 pub mod region;
@@ -143,6 +143,16 @@ pub fn page_content_width(window: f64) -> f64 {
     (window - pane - 2.0 * PAGE_PADDING).clamp(0.0, PAGE_MAX_WIDTH)
 }
 
+/// The width a card leaves for what is in it, in a page column `content` wide:
+/// the column less the padding and the border at both sides.
+///
+/// Content that takes a width of its own (a box of the custom action form, a
+/// row in a folded group) has to take this and not the padding alone: it ended
+/// 2 px past the padding edge of the card, at the border's thickness twice.
+pub fn card_inner_width(content: f64) -> f64 {
+    (content - 2.0 * (CARD_PADDING + CARD_BORDER)).max(0.0)
+}
+
 /// The least width a reading tile on the Home page gets, with its sparkline.
 pub const READING_TILE_MIN: f64 = 224.0;
 
@@ -204,15 +214,13 @@ pub const SENSOR_NAME_MIN: f64 = 160.0;
 /// takes 320 px of the window, so a window that is not narrow can have a
 /// column of 616 px.
 pub fn sensor_row_stacks(content: f64, advanced: bool) -> bool {
-    // The card's padding and its border, at both sides.
-    let card = 2.0 * (CARD_PADDING + 1.0);
     // Five columns, so four gaps, at both levels: the range's column is empty
     // at the Simple level, not gone.
     let gaps = 4.0 * GAP_MEDIUM;
     let others = SENSOR_CHART.0
         + SENSOR_VALUE_COLUMN
         + if advanced { SENSOR_RANGE_COLUMN + SENSOR_HIDE_COLUMN } else { 0.0 };
-    content - card < SENSOR_NAME_MIN + others + gaps
+    card_inner_width(content) < SENSOR_NAME_MIN + others + gaps
 }
 
 /// Colour meaning of a badge or figure.
@@ -1925,6 +1933,24 @@ mod tests {
     }
 
     #[test]
+    fn a_card_leaves_its_column_less_the_padding_and_the_border_at_both_sides() {
+        for (content, expected) in [
+            // The opening size: the cards are 788 px wide and hold 754.
+            (788.0, 754.0),
+            (568.0, 534.0),
+            (428.0, 394.0),
+            (34.0, 0.0),
+            (10.0, 0.0),
+        ] {
+            let received = card_inner_width(content);
+            assert_eq!(
+                received, expected,
+                "(page column {content}): expected {expected} inside the card | received: {received}"
+            );
+        }
+    }
+
+    #[test]
     fn reading_tiles_share_the_row_and_wrap_when_they_would_be_too_narrow() {
         let gap = 12.0;
         for (content, count, columns, case) in [
@@ -1996,8 +2022,7 @@ mod tests {
                 // The card's inside, less the column of the reading and the
                 // button's, and the two gaps between the three columns (the
                 // button's column is empty at the Simple level, not gone).
-                let name_column = content
-                    - 2.0 * (CARD_PADDING + 1.0)
+                let name_column = card_inner_width(content)
                     - SENSOR_STACKED_COLUMN
                     - if advanced { SENSOR_HIDE_COLUMN } else { 0.0 }
                     - 2.0 * GAP_MEDIUM;
