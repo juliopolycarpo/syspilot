@@ -23,7 +23,7 @@ use crate::model::{
 };
 use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
-use crate::{contrast, launch, pages};
+use crate::{contrast, launch, minimise, pages};
 
 mod actions;
 mod logging;
@@ -327,6 +327,9 @@ pub enum Message {
     Scheme(ColorScheme),
     /// The window was resized.
     Resized(WindowSize),
+    /// The window was minimised (`true`) or came back (`false`); see
+    /// [`crate::minimise`].
+    Minimised(bool),
     /// The tweak filter text changed.
     Filter(String),
     /// A tweak switch was flipped.
@@ -439,8 +442,12 @@ pub struct App {
     install_arguments: Vec<String>,
     companion_instance: Option<Instance>,
     listener: ListenerSlot,
-    /// Whether the listener should ask for a redraw on every reading.
+    /// Whether the listener should ask for a redraw on every reading: the
+    /// page shows them and the window isn't minimised. Set only by
+    /// [`Self::sync_wants_readings`].
     wants_readings: Arc<AtomicBool>,
+    /// Whether the window is minimised, as [`crate::minimise`] last said.
+    minimised: bool,
     trends: Arc<Mutex<Trends>>,
     /// The callbacks of the buttons on pages that draw every second.
     presses: Presses,
@@ -680,6 +687,21 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     // Everything behind these locks is plain data that stays valid if a
     // holder panicked.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Has the window's minimising and restoring queued as
+/// [`Message::Minimised`], starting with the state it is in now. The toolkit
+/// reports neither. Without the window (or if it can't be watched) the app
+/// stays as it was: it draws readings whether or not it is seen.
+fn watch_minimising(sender: &LocalSender<Message>) {
+    let Some(window) = minimise::main_window() else {
+        return;
+    };
+    let notify = sender.clone();
+    let on_change = move |minimised| _ = notify.send(Message::Minimised(minimised));
+    if minimise::watch(window, on_change) == Some(true) {
+        _ = sender.send(Message::Minimised(true));
+    }
 }
 
 /// Waits for the next thing worth telling the app. Readings are stored on
@@ -984,8 +1006,77 @@ impl App {
         if page.exists_at(self.level()) {
             self.page = page;
             self.filter.clear();
-            self.wants_readings.store(page.shows_readings(), Ordering::Relaxed);
+            self.sync_wants_readings();
         }
+    }
+
+    /// The app as a launch leaves it before anything is loaded or shown.
+    fn opened(launch: &Launch) -> Self {
+        let mut preferences =
+            launch.preferences_file.as_deref().map(preferences::load).unwrap_or_default();
+        if let Some(level) = launch.level {
+            preferences.level = level;
+        }
+        if let Some(theme) = launch.theme {
+            preferences.theme = theme;
+        }
+        Self {
+            backend: Arc::clone(&launch.backend.0),
+            preferences_file: launch.preferences_file.clone(),
+            arguments: launch.arguments.clone(),
+            install_arguments: launch.install_arguments.clone(),
+            companion_instance: launch.companion_instance.clone(),
+            listener: ListenerSlot::default(),
+            wants_readings: Arc::new(AtomicBool::new(false)),
+            minimised: false,
+            trends: Arc::default(),
+            presses: Presses::default(),
+            loading: false,
+            reload_wanted: false,
+            listening: false,
+            retrying: false,
+            settling: Settling::default(),
+            link: Link::Connecting,
+            snapshot: Snapshot::default(),
+            home: HomeSummary::default(),
+            palette: Palette::new(ColorScheme::Dark, contrast::high_contrast_on()),
+            page: Page::Home,
+            preferences,
+            filter: String::new(),
+            pending: HashMap::new(),
+            dialog: None,
+            notice: None,
+            form: CustomForm::default(),
+            unfolded: HashSet::new(),
+            details_open: HashSet::new(),
+            tuning_drafts: TuningDrafts::new(),
+            logging_interval_draft: None,
+            logging_interval_changed: None,
+            power_plan: None,
+            power_form: model::power::PowerForm::default(),
+            rename_box: ElementRef::new(),
+            region_choices: None,
+            region_choices_loading: false,
+            pane_open: None,
+            narrow: false,
+            window_width: model::OPENING_WIDTH,
+        }
+    }
+
+    /// Takes in that the window was minimised or came back. On a restore the
+    /// message that leads here is also what draws the page again: the
+    /// readings of the time away are in the trends already.
+    fn set_minimised(&mut self, minimised: bool) {
+        self.minimised = minimised;
+        self.sync_wants_readings();
+    }
+
+    /// Tells the listener whether a reading should ask for a redraw. A
+    /// message always draws the page again, so a minimised window is kept
+    /// from getting one: its readings go into the trends and wait there.
+    fn sync_wants_readings(&self) {
+        let wanted = model::redraw_on_reading(self.page.shows_readings(), self.minimised);
+        self.wants_readings.store(wanted, Ordering::Relaxed);
     }
 
     fn set_level(&mut self, level: ViewLevel) {
@@ -1276,54 +1367,7 @@ impl Component for App {
     type Message = Message;
 
     fn create(launch: &Launch, context: &ComponentContext<Self>) -> Self {
-        let mut preferences =
-            launch.preferences_file.as_deref().map(preferences::load).unwrap_or_default();
-        if let Some(level) = launch.level {
-            preferences.level = level;
-        }
-        if let Some(theme) = launch.theme {
-            preferences.theme = theme;
-        }
-        let mut app = Self {
-            backend: Arc::clone(&launch.backend.0),
-            preferences_file: launch.preferences_file.clone(),
-            arguments: launch.arguments.clone(),
-            install_arguments: launch.install_arguments.clone(),
-            companion_instance: launch.companion_instance.clone(),
-            listener: ListenerSlot::default(),
-            wants_readings: Arc::new(AtomicBool::new(false)),
-            trends: Arc::default(),
-            presses: Presses::default(),
-            loading: false,
-            reload_wanted: false,
-            listening: false,
-            retrying: false,
-            settling: Settling::default(),
-            link: Link::Connecting,
-            snapshot: Snapshot::default(),
-            home: HomeSummary::default(),
-            palette: Palette::new(ColorScheme::Dark, contrast::high_contrast_on()),
-            page: Page::Home,
-            preferences,
-            filter: String::new(),
-            pending: HashMap::new(),
-            dialog: None,
-            notice: None,
-            form: CustomForm::default(),
-            unfolded: HashSet::new(),
-            details_open: HashSet::new(),
-            tuning_drafts: TuningDrafts::new(),
-            logging_interval_draft: None,
-            logging_interval_changed: None,
-            power_plan: None,
-            power_form: model::power::PowerForm::default(),
-            rename_box: ElementRef::new(),
-            region_choices: None,
-            region_choices_loading: false,
-            pane_open: None,
-            narrow: false,
-            window_width: model::OPENING_WIDTH,
-        };
+        let mut app = Self::opened(launch);
         app.go(Page::Home);
         app.go(launch.page);
         app.load(context);
@@ -1366,6 +1410,7 @@ impl Component for App {
                 self.narrow = model::is_narrow(size.width);
                 self.window_width = size.width;
             }
+            Message::Minimised(minimised) => self.set_minimised(minimised),
             Message::Filter(text) => self.filter = text,
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
@@ -1581,6 +1626,11 @@ impl Component for App {
         context.window_visuals(visuals);
         context.on_color_scheme(context.callback(Message::Scheme));
         context.on_window_size(context.callback(Message::Resized));
+        let sender = context.sender();
+        context.use_effect("watch-minimise", (), move || {
+            watch_minimising(&sender);
+            None
+        });
         // Renaming a plan starts in its name box, not on the Save button
         // that took the Rename button's place.
         let renaming = self.power_form.renaming.as_ref().map(|(guid, _)| guid.clone());
@@ -1996,6 +2046,74 @@ mod tests {
         wants_readings.store(true, Ordering::Relaxed);
         assert_eq!(next(), Ok(Signal::Redraw));
         assert_eq!(lock(&trends).latest(0), Some(3.0));
+    }
+
+    #[test]
+    fn readings_of_a_minimised_window_wait_in_the_trends_for_the_restore() {
+        // A `Data` after each stretch of readings, which is where `listen`
+        // returns when it has no redraw to ask for.
+        let script = vec![
+            reading(1.0),
+            reading(2.0),
+            Change::Data,
+            reading(3.0),
+            Change::Data,
+            reading(4.0),
+        ];
+        let backend = Arc::new(ScriptedBackend(Mutex::new(Some(script))));
+        let launch = Launch {
+            backend: BackendHandle(backend),
+            preferences_file: None,
+            page: Page::Sensors,
+            level: None,
+            theme: None,
+            arguments: Vec::new(),
+            install_arguments: Vec::new(),
+            companion_instance: None,
+        };
+        let mut app = App::opened(&launch);
+        let wants = |app: &App, state: &str, expected: bool| {
+            let received = app.wants_readings.load(Ordering::Relaxed);
+            assert_eq!(
+                received, expected,
+                "({state}): expected readings wanted: {expected} | received: {received}"
+            );
+        };
+        let next = |app: &App, state: &str, expected: Signal| {
+            let received = listen(&*app.backend, &app.listener, &app.trends, &app.wants_readings);
+            assert_eq!(
+                received,
+                Ok(expected),
+                "({state}): expected the signal {expected:?} for the next change | received: {received:?}"
+            );
+        };
+        let stored = |app: &App| lock(&app.trends).series(0);
+
+        app.go(Page::Sensors);
+        wants(&app, "Sensors, visible", true);
+
+        // Minimised: two readings arrive and wait in the trends, with no
+        // redraw asked for.
+        app.set_minimised(true);
+        wants(&app, "Sensors, minimised", false);
+        next(&app, "Sensors, minimised, two readings", Signal::Reload);
+        assert_eq!(stored(&app), [Some(1.0), Some(2.0)]);
+
+        // Leaving the page and coming back doesn't wake it under a minimised window.
+        app.go(Page::Settings);
+        app.go(Page::Sensors);
+        wants(&app, "Sensors again, minimised", false);
+        next(&app, "Sensors again, minimised, a reading", Signal::Reload);
+        assert_eq!(stored(&app), [Some(1.0), Some(2.0), Some(3.0)]);
+
+        // Restored: wanted on a page that shows readings, not on one that doesn't.
+        app.set_minimised(false);
+        wants(&app, "Sensors, restored", true);
+        app.go(Page::Settings);
+        wants(&app, "Settings, restored", false);
+        app.go(Page::Sensors);
+        next(&app, "Sensors, restored, a reading", Signal::Redraw);
+        assert_eq!(stored(&app), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
     }
 
     #[test]

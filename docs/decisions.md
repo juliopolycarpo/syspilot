@@ -1109,3 +1109,36 @@ start, as before. Verified
 only on the replay bus and with fakes that run the hook at the moment the
 control thread asks for the bus; no second thread and no real hardware was
 involved.
+
+## 39. A minimised window gets no redraw for a reading
+
+**Decision.** The app subclasses its own top-level window (`minimise.rs`) and
+reads `WM_SIZE`: `SIZE_MINIMIZED` is minimised, `SIZE_RESTORED` and
+`SIZE_MAXIMIZED` are back. Each change is queued as `Message::Minimised`, and
+the app then tells the listener to stop asking for a redraw per reading,
+through the flag that already stops it on pages that show no readings. The
+readings still go into the trends. The message of a restore is also what draws
+the page again, so it comes back at once with the current values and a full
+chart. The window is found by its class, `WinUIDesktopWin32WindowClass`, among
+the windows of the UI thread, from an effect that runs once after the first
+draw.
+
+**Why.** The toolkit reports a change of the window size once, at start, and
+nothing on minimise or restore, so the app had to ask Windows. Every message
+the toolkit delivers draws the view again (reactor 0.100 marks the component
+dirty for each one, and `update` has no way to say nothing changed), so a
+reading can't be absorbed in `update`; it has to not become a message. The
+listener already decided that for pages without readings, so a second input to
+the same decision (`model::redraw_on_reading`) is the smallest change. The
+subclass callback runs on the window's thread, which is the components' thread,
+so it may queue a message through the component's own sender. A timer that
+asked `IsIconic` would break the rule that the app wakes for nothing it can't
+name, and would be late.
+
+**Cost.** A module of Win32 code with `unsafe` in the app, and a hard-coded
+class name: if a later toolkit names the window otherwise, no watch is
+installed and the app draws readings under a minimised window as before, which
+is the old behaviour, not a failure. Every other state a user can't see (a window
+covered by another, a locked screen) is still drawn. A minimise and a restore
+each cost one draw. The service keeps sampling while the app is minimised: the
+trends need the readings, and the app is still a subscriber.
