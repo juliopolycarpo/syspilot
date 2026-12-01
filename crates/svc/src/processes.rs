@@ -1657,7 +1657,14 @@ mod tests {
         let folder = app.folder_as_reported();
         let bound = Duration::from_millis(300);
         let outcome = wait_seen(&SystemProcesses, &folder, own, bound, POLL);
-        assert_eq!(outcome, Ok(Seen::TimedOut(vec![program(app.child.id(), "syspilot.exe")])));
+        // A copy that another test ends at the bound, elsewhere, can be listed
+        // too while it is torn down (see below): only this program is asked
+        // for, by its id.
+        let ours = program(app.child.id(), "syspilot.exe");
+        assert!(
+            matches!(&outcome, Ok(Seen::TimedOut(running)) if running.contains(&ours)),
+            "(program of the folder that outlives the bound): expected timed out with {ours:?} | received: {outcome:?}"
+        );
         // Not a SysPilot name: nothing of the folder to wait for. A program
         // with a SysPilot name that another test ends at this moment, anywhere
         // on the system, is held while it is torn down (its image can't be
