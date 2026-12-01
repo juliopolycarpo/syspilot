@@ -15,6 +15,26 @@
     $left = Get-LeftoverName 'C:\Program Files\SysPilot-Test.msi'
 #>
 
+# What a verbose Windows Installer log says about folders it could not remove,
+# one line for each distinct failure with how often it happened, such as
+# "45 x Windows error 32 removing C:\Program Files\X\". Windows Installer notes
+# each as "1: 2327 2: <Windows error> 3: <folder>"; error 32 is a sharing
+# violation (something holds the folder open, or runs with it as its current
+# folder) and 145 is "not empty". None when the log has no such note; a log
+# that is missing is named, so the reader doesn't take it for a clean one.
+# The log is UTF-16, as `/l*v` writes it.
+function Get-InstallerFolderFinding([Parameter(Mandatory)] [string] $Log) {
+    if (-not (Test-Path -LiteralPath $Log)) {
+        return @("no installer log at $Log")
+    }
+    $found = foreach ($line in Get-Content -LiteralPath $Log -Encoding Unicode) {
+        if ($line -match '1: 2327 2: (\d+) 3: (.+?)\s*$') {
+            "Windows error $($Matches[1]) removing $($Matches[2])"
+        }
+    }
+    @($found | Group-Object | ForEach-Object { "$($_.Count) x $($_.Name)" })
+}
+
 # The names of everything under $Folder, hidden items included; none when
 # $Folder does not exist, and its own name when it is a file. A folder that
 # cannot be read is named as "unreadable: <path>", so that a check built on
