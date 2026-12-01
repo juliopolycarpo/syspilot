@@ -1208,7 +1208,7 @@ pub fn fan_state(channel: &FanChannelStatus) -> FanState {
         ),
         FanPhase::ReleasePending => (
             Badge { text: "Release pending", tone: Tone::Caution },
-            "Handing this fan back to the BIOS didn't work. SysPilot is retrying.".to_owned(),
+            "Handing this fan back to the BIOS didn't work. SysPilot tries again.".to_owned(),
         ),
         FanPhase::Blocked => (
             Badge { text: "Left alone", tone: Tone::Caution },
@@ -3704,7 +3704,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         let release = state(FanPhase::ReleasePending);
         assert_eq!(release.badge.text, "Release pending");
-        assert!(release.text.ends_with("SysPilot is retrying."), "{}", release.text);
+        assert!(release.text.ends_with("SysPilot tries again."), "{}", release.text);
         let blocked = state(FanPhase::Blocked);
         assert_eq!(blocked.badge.text, "Left alone");
         assert!(

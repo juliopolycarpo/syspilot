@@ -360,7 +360,7 @@ fn fans_section(fans: &FanStatus) -> String {
                     percent(channel.target_duty_pct)
                 )
             }
-            FanPhase::ReleasePending => "handing back to the BIOS didn't work, retrying".into(),
+            FanPhase::ReleasePending => "handing back to the BIOS didn't work, trying again".into(),
             FanPhase::Blocked => "left alone: found in manual mode with no saved setting".into(),
             FanPhase::Bios if channel.active => "BIOS control, curve waiting for sensors".into(),
             FanPhase::Bios if !channel.curve.is_empty() => {
@@ -515,7 +515,7 @@ fn state_label(status: &EntryStatus, audit: bool) -> String {
         (_, false, _) => "off".into(),
         (ActionState::Different, true, _) => "on (not applied yet)".into(),
         (ActionState::Contested { retry_in_secs }, true, _) => {
-            format!("contested (retry in {})", human_duration(u64::from(*retry_in_secs)))
+            format!("contested (tries again in {})", human_duration(u64::from(*retry_in_secs)))
         }
         (ActionState::NotEnforceable { .. }, true, _) => "blocked by Windows".into(),
         (ActionState::Unknown, true, _) => "on (not verifiable)".into(),
@@ -1471,7 +1471,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
         assert_eq!(label(true, ActionState::Different), "on (not applied yet)");
         assert_eq!(
             label(true, ActionState::Contested { retry_in_secs: 125 }),
-            "contested (retry in 2m 5s)"
+            "contested (tries again in 2m 5s)"
         );
         assert_eq!(
             label(true, ActionState::NotEnforceable { reason: "x".into() }),
