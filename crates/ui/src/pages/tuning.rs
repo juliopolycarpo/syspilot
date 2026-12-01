@@ -8,7 +8,7 @@
 use syspilot_proto::tuning::{TuningControl, TuningDevice, TuningState, TuningStatus};
 use windows_reactor::*;
 
-use crate::app::{App, Message};
+use crate::app::{Action, App, Message};
 use crate::model::{self, Badge, Tone, TuningStateRow};
 use crate::pages::tweaks::switch;
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
@@ -313,7 +313,10 @@ fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<Vi
         _ => Tone::Caution,
     };
     let action: Option<View> = (again && app.can_change()).then(|| {
-        Button::new().on_click(context.message(Message::ApplyTuning)).content("Apply again")
+        Button::new()
+            .is_enabled(app.can_start(&Action::ApplyTuning))
+            .on_click(context.message(Message::ApplyTuning))
+            .content("Apply again")
     });
     Some(widgets::banner(tone, app.palette, text, action))
 }

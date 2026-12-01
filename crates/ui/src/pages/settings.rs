@@ -6,7 +6,7 @@ use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::profile::UpdateMode;
 use windows_reactor::*;
 
-use crate::app::{App, Message};
+use crate::app::{Action, App, Message};
 use crate::model::{self, ViewLevel};
 use crate::pages::sensors::hardware_access;
 use crate::pages::tweaks::switch;
@@ -117,7 +117,9 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
     }
     let found = matches!(update.state, UpdateState::Available { .. });
     let busy = matches!(update.state, UpdateState::Checking | UpdateState::Installing);
-    let button = Button::new().is_enabled(app.can_change() && !busy);
+    // Also disabled while the app's own request is out: the service
+    // reports Checking or Installing only after it has the request.
+    let button = Button::new().is_enabled(app.can_start(&Action::Update) && !busy);
     let act = if found {
         button
             .style(ButtonStyle::Accent)

@@ -3,7 +3,7 @@
 use syspilot_proto::catalog::Category;
 use windows_reactor::*;
 
-use crate::app::{App, Message};
+use crate::app::{Action, App, Message};
 use crate::model::{self, Tone, TweakDetails, TweakRow, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
@@ -96,6 +96,7 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
         actions.push(KeyedView::new(
             "reapply",
             Button::new()
+                .is_enabled(app.can_start(&Action::Reapply(row.id.clone())))
                 .on_click(context.callback(move |()| Message::Reapply(id.clone())))
                 .content("Apply again"),
         ));

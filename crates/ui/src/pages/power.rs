@@ -5,7 +5,7 @@ use syspilot_proto::catalog::Category;
 use syspilot_proto::power::{PowerConfig, PowerPlanStatus, PowerSettingSpec, PowerStatus};
 use windows_reactor::*;
 
-use crate::app::{App, Message, PowerInput};
+use crate::app::{Action, App, Message, PowerInput};
 use crate::model::power::{self as power_model, PowerRow, SwitchShown};
 use crate::model::{self, Tone};
 use crate::pages::settings::setting_with_wide_control;
@@ -497,6 +497,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         // as on the Tuning page.
         let again = app.can_change().then(|| {
             Button::new()
+                .is_enabled(app.can_start(&Action::ApplyPower))
                 .on_click(context.message(input(PowerInput::ApplyAgain)))
                 .content("Apply again")
         });
