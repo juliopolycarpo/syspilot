@@ -1151,7 +1151,8 @@ trends need the readings, and the app is still a subscriber.
 **Decision.** `uninstall --wait-for-processes`, which the installer runs just
 before it deletes the files, waits up to 10 s for SysPilot's programs in its
 own folder to exit, as before. Whatever still runs then is ended with
-`TerminateProcess` and given 2 s to leave the process list. Before ending,
+`TerminateProcess` and given 2 s, all together, to exit: a program counts as
+ended when the handle that ended it is signaled. Before ending,
 the image path of the opened handle is checked: it must be an installed
 program in that folder, because Windows reuses a process id soon after its
 process exits and the service runs as LocalSystem. What was ended, and
@@ -1180,6 +1181,32 @@ only visible when the command runs by hand. The holder of the folder in the
 failed run was not seen directly: the timings fit an app that stayed alive,
 and `scripts/test-package.ps1` now reports what the installer log says about
 the folder if it recurs.
+
+**Ended means exited.** `TerminateProcess` is asynchronous: Microsoft's page
+says to call `WaitForSingleObject` on the process handle to be sure the process
+has terminated. The first version looked at the process list instead, which
+counts a program whose image path can't be read as gone. While a process is
+torn down that read fails before its object is signaled (issue #269): in
+runs of a test program ended with `TerminateProcess`, the read failed with the
+object unsignaled in 15 of 600 runs on an idle machine and 145 of 1,000 with
+the CPU loaded, and deleting the executable then failed with "Access is
+denied" in 91 of those 145. The Toolhelp list itself kept the process until it
+was signaled in every run. `a_real_program_that_does_not_leave_is_ended`
+failed once on CI for this reason (#268); the full sequence passed 1,100 of
+1,100 times here, because the list snapshot takes several milliseconds after
+the end and covers most of the window, so that failure itself was not
+reproduced. The handle that ends the process is opened with
+`PROCESS_SYNCHRONIZE` as well, every program is ended first, and the 2 s are
+then spent waiting on those handles, so one stuck program does not use up the
+time of the others. A handle still unsignaled after the 2 s is a program that
+stays, named in the error output. The wait on a handle also covers a program
+that refuses to end because it is already exiting.
+
+**Not covered.** A program that exits by itself during the 10 s wait is still
+judged by the list and its image path, and so is the identification before
+ending (#269). A program that refused `TerminateProcess` while still running
+and then exits on its own within the grace is named as a survivor and not
+waited for, because no handle is kept for it.
 
 ## 41. The package test fails where the app shows no window, and says what it was doing
 
