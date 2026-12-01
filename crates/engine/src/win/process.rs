@@ -238,14 +238,11 @@ pub fn session_user_sid(session: u32) -> Option<String> {
 }
 
 impl Sessions for WinSessions {
-    fn interactive_user_sids(&self) -> Vec<String> {
-        let mut sids: Vec<String> = session_ids()
+    fn interactive_sessions(&self) -> Vec<(u32, String)> {
+        session_ids()
             .into_iter()
-            .filter_map(|(session, _)| session_user_sid(session))
-            .collect();
-        sids.sort();
-        sids.dedup();
-        sids
+            .filter_map(|(session, _)| Some((session, session_user_sid(session)?)))
+            .collect()
     }
 }
 

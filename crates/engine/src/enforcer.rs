@@ -255,6 +255,9 @@ pub struct Enforcer {
     history: VecDeque<HistoryEvent>,
     /// Resolved watches and the units each one covers.
     watch_map: HashMap<WatchSpec, Vec<UnitKey>>,
+    /// SIDs of users whose last session was told to end and who have not
+    /// logged on since. The session list may still name them for a while.
+    signed_out: Vec<String>,
     /// Set when applied units or history changed and must be saved.
     applied_dirty: bool,
     history_dirty: bool,
@@ -274,6 +277,7 @@ impl Enforcer {
             runtime: HashMap::new(),
             history: VecDeque::new(),
             watch_map: HashMap::new(),
+            signed_out: Vec::new(),
             applied_dirty: false,
             history_dirty: false,
             store_error: None,
@@ -321,6 +325,10 @@ impl Enforcer {
     /// Re-evaluates the units `event` concerns. Returns whether any state
     /// visible to clients changed.
     pub fn trigger(&mut self, event: &TriggerEvent) -> bool {
+        if let TriggerEvent::Logon { sid } = event {
+            // Before anything reads who is signed in.
+            self.signed_out.retain(|gone| !gone.eq_ignore_ascii_case(sid));
+        }
         // A power plan can be deleted at any time, and its units would only
         // fail from then on.
         let mut changed = self.forget_deleted_plans();
@@ -380,7 +388,7 @@ impl Enforcer {
 
     /// Current state of every entry, in definition order. Reads the system.
     pub fn status(&self) -> Vec<EntryStatus> {
-        let users = self.os.sessions.interactive_user_sids();
+        let users = self.signed_in_users();
         let plans = PlanTargets::new();
         self.entries.iter().map(|entry| self.entry_status(entry, &users, &plans)).collect()
     }
@@ -441,8 +449,48 @@ impl Enforcer {
     /// [`AppliedUnit::reachable`] for the sessions as they are now, read at
     /// most once into `users` and not at all for a unit without a user.
     fn is_reachable(&self, unit: &AppliedUnit, users: &OnceCell<Vec<String>>) -> bool {
-        unit.user.is_none()
-            || unit.reachable(users.get_or_init(|| self.os.sessions.interactive_user_sids()))
+        unit.user.is_none() || unit.reachable(users.get_or_init(|| self.signed_in_users()))
+    }
+
+    /// SIDs of the users who are signed in: those of the sessions listed,
+    /// except the users whose last session was told to end (see
+    /// [`Enforcer::session_ended`]) and who have not logged on since.
+    fn signed_in_users(&self) -> Vec<String> {
+        let mut users = self.os.sessions.interactive_user_sids();
+        users.retain(|sid| !self.has_signed_out(sid));
+        users
+    }
+
+    /// Whether the user with `sid` is one whose last session was told to end
+    /// and who has not logged on since.
+    pub fn has_signed_out(&self, sid: &str) -> bool {
+        self.signed_out.iter().any(|gone| gone.eq_ignore_ascii_case(sid))
+    }
+
+    /// Takes in that `session` is logging off, as the service control says
+    /// ahead of the end of the session. Returns the SID of the user who has
+    /// no session left because of it, if there is one.
+    ///
+    /// The session list may still name the session and its user when this
+    /// arrives: Windows documents the notification as "a user has logged
+    /// off the session" and says nothing of what the list holds then. So the
+    /// user is counted as signed out from here on, with no reading of the
+    /// system, unless another session names them. The count ends at their
+    /// next [`TriggerEvent::Logon`]. A session the list no longer names
+    /// changes nothing: the list already leaves its user out.
+    pub fn session_ended(&mut self, session: u32) -> Option<String> {
+        let sessions = self.os.sessions.interactive_sessions();
+        let (_, sid) = sessions.iter().find(|(listed, _)| *listed == session)?;
+        let another = sessions
+            .iter()
+            .any(|(listed, other)| *listed != session && other.eq_ignore_ascii_case(sid));
+        if another {
+            return None;
+        }
+        if !self.has_signed_out(sid) {
+            self.signed_out.push(sid.clone());
+        }
+        Some(sid.clone())
     }
 
     /// How long until [`Enforcer::next_deadline`], zero when it has passed.
@@ -587,7 +635,7 @@ impl Enforcer {
     }
 
     fn revert_unwanted(&mut self) -> bool {
-        let users = self.os.sessions.interactive_user_sids();
+        let users = self.signed_in_users();
         let mut changed = false;
         // Newest first, so later actions of an entry are undone before
         // earlier ones.
@@ -682,7 +730,7 @@ impl Enforcer {
     /// `plans_only`, only the power actions, which gain a unit whenever a
     /// plan is added.
     fn apply_missing(&mut self, plans_only: bool) -> bool {
-        let users = self.os.sessions.interactive_user_sids();
+        let users = self.signed_in_users();
         let plans = PlanTargets::new();
         // Each target to apply, with whether the plans already held units of
         // the action before this pass: a plan that gets its unit then and
@@ -1200,7 +1248,7 @@ fn combine<'a>(states: impl Iterator<Item = &'a ActionState>) -> ActionState {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
-    use crate::os::{Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue};
+    use crate::os::{Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Sessions};
     use crate::store::MemoryStateStore;
     use syspilot_proto::action::{
         CommandAction, CommandLine, PowerAction, RegData, RegistryAction, RunAs, Scope,
@@ -3042,14 +3090,10 @@ dc = 5
         );
     }
 
-    /// Regression: the keys of every applied unit were listed whoever was
-    /// signed in, so the watch on a signed-out user's key stayed open and
-    /// Windows could not unload their hive.
-    #[test]
-    fn the_keys_of_a_user_who_signed_out_are_not_watched_until_they_sign_in_again() {
-        let fake = FakeOs::default();
-        fake.sessions.set(&[ALICE, BOB]);
-        let mut enforcer = fresh_enforcer(&fake);
+    /// An enforcer on `fake` with a per-user entry and a machine-wide one
+    /// applied, for the users `fake` lists.
+    fn enforcer_with_a_user_key_and_a_machine_key(fake: &FakeOs) -> Enforcer {
+        let mut enforcer = fresh_enforcer(fake);
         enforcer.configure(
             vec![
                 registry_entry("test.user", Scope::User, "Value", 0),
@@ -3058,14 +3102,32 @@ dc = 5
             ["test.user".to_owned(), "test.machine".to_owned()],
         );
         enforcer.reconcile();
-        let key = |hive: Hive| WatchSpec { hive, key: KEY.into(), subtree: false };
-        let (alice, bob, machine) =
-            (key(Hive::User(ALICE.into())), key(Hive::User(BOB.into())), key(Hive::Machine));
-        let sorted = |mut specs: Vec<WatchSpec>| {
-            specs.sort();
-            specs
-        };
-        let everyone = sorted(vec![alice.clone(), bob, machine.clone()]);
+        enforcer
+    }
+
+    /// The watch on [`KEY`] in `hive`.
+    fn watch_on_key_in(hive: Hive) -> WatchSpec {
+        WatchSpec { hive, key: KEY.into(), subtree: false }
+    }
+
+    /// `specs` in the order [`Enforcer::watches`] lists them.
+    fn sorted(mut specs: Vec<WatchSpec>) -> Vec<WatchSpec> {
+        specs.sort();
+        specs
+    }
+
+    /// Regression: the keys of every applied unit were listed whoever was
+    /// signed in, so the watch on a signed-out user's key stayed open and
+    /// Windows could not unload their hive.
+    #[test]
+    fn the_keys_of_a_user_who_signed_out_are_not_watched_until_they_sign_in_again() {
+        let fake = FakeOs::default();
+        fake.sessions.set(&[ALICE, BOB]);
+        let mut enforcer = enforcer_with_a_user_key_and_a_machine_key(&fake);
+        let alice = watch_on_key_in(Hive::User(ALICE.into()));
+        let machine = watch_on_key_in(Hive::Machine);
+        let everyone =
+            sorted(vec![alice.clone(), watch_on_key_in(Hive::User(BOB.into())), machine.clone()]);
         assert_eq!(
             enforcer.watches(),
             everyone,
@@ -3091,6 +3153,127 @@ dc = 5
             enforcer.watches(),
             everyone,
             "(Alice and Bob signed back in): expected every key watched again"
+        );
+    }
+
+    /// Regression: only the session list said who was signed in, and
+    /// Windows doesn't say the list has dropped a session by the time it
+    /// tells a service that the session logs off. A user in a session still
+    /// listed kept their watch, and so their hive loaded.
+    #[test]
+    fn a_session_still_listed_when_it_ends_drops_the_users_watches_until_they_sign_in_again() {
+        let fake = FakeOs::default();
+        fake.sessions.open(1, ALICE);
+        fake.sessions.open(2, BOB);
+        let mut enforcer = enforcer_with_a_user_key_and_a_machine_key(&fake);
+        let alice = watch_on_key_in(Hive::User(ALICE.into()));
+        let machine = watch_on_key_in(Hive::Machine);
+        let everyone =
+            sorted(vec![alice.clone(), watch_on_key_in(Hive::User(BOB.into())), machine.clone()]);
+        assert_eq!(enforcer.watches(), everyone, "(both signed in): expected every key watched");
+
+        assert_eq!(
+            enforcer.session_ended(2),
+            Some(BOB.to_owned()),
+            "(Bob's session logs off): expected Bob named as signed out"
+        );
+        assert!(
+            fake.sessions.interactive_sessions().contains(&(2, BOB.to_owned())),
+            "(test setup): expected the list to still name Bob's session"
+        );
+        let after = sorted(vec![alice, machine]);
+        assert_eq!(
+            enforcer.watches(),
+            after,
+            "(Bob's session logs off, still listed): expected his key dropped"
+        );
+
+        fake.sessions.close(2);
+        assert_eq!(enforcer.watches(), after, "(Bob's session left the list): expected no change");
+
+        fake.sessions.open(3, BOB);
+        enforcer.trigger(&TriggerEvent::Logon { sid: BOB.into() });
+        assert_eq!(
+            enforcer.watches(),
+            everyone,
+            "(Bob signed in on a new session): expected his key watched again"
+        );
+    }
+
+    #[test]
+    fn a_user_with_another_session_keeps_the_watches_until_the_last_one_ends() {
+        let fake = FakeOs::default();
+        fake.sessions.open(1, BOB);
+        fake.sessions.open(2, BOB);
+        let mut enforcer = enforcer_with_a_user_key_and_a_machine_key(&fake);
+        let bob = watch_on_key_in(Hive::User(BOB.into()));
+        let machine = watch_on_key_in(Hive::Machine);
+        let both = sorted(vec![bob, machine.clone()]);
+        assert_eq!(enforcer.watches(), both, "(two sessions): expected Bob's key watched once");
+
+        assert_eq!(
+            enforcer.session_ended(2),
+            None,
+            "(one of two sessions logs off, still listed): expected nobody signed out"
+        );
+        assert_eq!(enforcer.watches(), both, "(one of two sessions logs off): expected no change");
+
+        fake.sessions.close(2);
+        assert_eq!(
+            enforcer.session_ended(1),
+            Some(BOB.to_owned()),
+            "(the last session logs off): expected Bob named as signed out"
+        );
+        assert_eq!(
+            enforcer.watches(),
+            [machine],
+            "(the last session logs off): expected his key dropped"
+        );
+    }
+
+    #[test]
+    fn a_session_the_list_no_longer_names_signs_nobody_out_by_itself() {
+        let fake = FakeOs::default();
+        fake.sessions.open(1, ALICE);
+        let mut enforcer = enforcer_with_a_user_key_and_a_machine_key(&fake);
+        assert_eq!(
+            enforcer.session_ended(9),
+            None,
+            "(a session that isn't listed logs off): expected nobody named"
+        );
+        assert!(!enforcer.has_signed_out(ALICE), "(unrelated session): expected Alice signed in");
+
+        fake.sessions.close(1);
+        assert_eq!(
+            enforcer.watches(),
+            [watch_on_key_in(Hive::Machine)],
+            "(Alice's session is gone from the list): expected the list alone to drop her key"
+        );
+    }
+
+    #[test]
+    fn a_user_whose_session_is_ending_has_no_deadline_and_no_interval_run() {
+        let (fake, mut enforcer) = two_users_with_an_interval_command();
+        assert_eq!(
+            enforcer.next_deadline(),
+            Some(Duration::from_secs(600)),
+            "(both signed in): expected their interval"
+        );
+        // Sessions 1 and 2 are Alice's and Bob's, and stay listed.
+        enforcer.session_ended(1);
+        enforcer.session_ended(2);
+        assert_eq!(
+            enforcer.next_deadline(),
+            None,
+            "(both sessions logging off, still listed): expected no deadline"
+        );
+
+        fake.clock.advance(Duration::from_secs(600));
+        enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            launched_users(&fake),
+            [ALICE, BOB],
+            "(interval, both sessions logging off): expected no new run"
         );
     }
 

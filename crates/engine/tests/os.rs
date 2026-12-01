@@ -660,3 +660,21 @@ fn at_least_the_current_user_is_logged_on() {
     assert!(!sids.is_empty(), "expected at least one user SID | received: none");
     assert!(sids.iter().all(|sid| sid.starts_with("S-1-")), "{sids:?}");
 }
+
+#[test]
+fn the_user_sids_are_those_of_the_listed_sessions() {
+    let sessions = WinSessions.interactive_sessions();
+    assert!(!sessions.is_empty(), "expected at least one session | received: none");
+    let mut sids: Vec<String> = sessions.into_iter().map(|(_, sid)| sid).collect();
+    sids.sort();
+    sids.dedup();
+    // A user who signs in or out between the two reads would differ; the
+    // SIDs of this process's user are in both.
+    let own = process_user_sid().expect("(test environment): expected this process's user SID");
+    let listed = WinSessions.interactive_user_sids();
+    assert_eq!(
+        (sids.contains(&own), listed.contains(&own)),
+        (true, true),
+        "(sessions and user SIDs): expected this process's user in both | received: {sids:?} and {listed:?}"
+    );
+}

@@ -54,6 +54,12 @@ deadline, so it doesn't wake the service, and its keys aren't watched. The
 deadline it kept is in the past when the user signs in again, and the unit
 runs at once.
 
+A user counts as signed out from the moment the service is told their last
+session logs off, not from when the session list stops naming them: Windows
+doesn't say when the list drops a session, and the hive stays loaded while a
+watch holds it. Until their next sign-in, such a user is left out of the
+engine's reading of who is signed in. A user with another session left is not.
+
 The units of a power plan that was deleted are dropped without a revert: there
 is nothing left to restore. A plan created later gets its units the next time
 the engine reconciles (at service start, at sign-in, or when the profile

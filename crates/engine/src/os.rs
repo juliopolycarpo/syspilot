@@ -436,9 +436,19 @@ pub trait TimeAndLanguage {
 
 /// Logged-on users.
 pub trait Sessions {
+    /// The sessions with a user logged on interactively, each with its ID and
+    /// the SID of that user.
+    fn interactive_sessions(&self) -> Vec<(u32, String)>;
+
     /// SIDs of the users whose registry hives are loaded because they are
-    /// logged on interactively.
-    fn interactive_user_sids(&self) -> Vec<String>;
+    /// logged on interactively, sorted, each once.
+    fn interactive_user_sids(&self) -> Vec<String> {
+        let mut sids: Vec<String> =
+            self.interactive_sessions().into_iter().map(|(_, sid)| sid).collect();
+        sids.sort();
+        sids.dedup();
+        sids
+    }
 }
 
 /// Time source.
