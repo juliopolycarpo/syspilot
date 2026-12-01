@@ -3044,7 +3044,7 @@ dc = 5
         assert_eq!(
             enforcer.status()[0].state,
             ActionState::Failed {
-                error: r"run C:\apply.exe: expected exit code 0 | received: 1: failed".into()
+                error: r"run C:\apply.exe: expected exit code 0 | received: 1".into()
             },
             "(command exiting 1): expected the failure as the state"
         );
