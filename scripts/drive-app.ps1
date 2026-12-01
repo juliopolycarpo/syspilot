@@ -15,7 +15,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [int] $ProcessId,
-    # Accessible name of the control.
+    # Accessible name of the control. Required unless -List or -Unnamed is given.
     [string] $Name,
     [ValidateSet('Toggle', 'Invoke', 'Select', 'Expand')] [string] $Action = 'Invoke',
     # Lists the named controls of the window instead of acting.
@@ -28,6 +28,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Without a name the search below would match controls whose name is empty
+# and act on the first one. Checked before the window is looked up, so it
+# fails at once and needs no window.
+if (-not $List -and -not $Unnamed -and [string]::IsNullOrEmpty($Name)) {
+    throw "(arguments): expected -Name with the accessible name of a control, or -List, or -Unnamed | received: no name"
+}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
 $automation = [System.Windows.Automation.AutomationElement]

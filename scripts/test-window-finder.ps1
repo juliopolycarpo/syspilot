@@ -6,6 +6,8 @@
     Opens real windows in this process, among them a small untitled one like
     the UAC overlay an elevated WinUI process owns, and fails if
     Wait-SysPilotWindow returns anything but the visible "SysPilot - ..." one.
+    It also captures that window to an absolute and a relative path, and
+    checks that drive-app.ps1 refuses a call with no control to act on.
     Needs an interactive desktop, so CI does not run it.
 
 .EXAMPLE
@@ -43,6 +45,17 @@ function Test-Capture([string] $Case, [string] $PathArgument, [string] $Expected
     $header = ($png | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') }) -join ''
     Assert-Equal "${Case}: PNG header of $Expected" '89504e470d0a1a0a' $header
     Assert-Equal "${Case}: content past the header" $true ($png.Length -gt 8)
+}
+
+# The message drive-app.ps1 fails with for `$ProcessId` and `$Arguments`
+# (parameters by name), "no error" when it does not fail.
+function Get-DriveAppError([int] $ProcessId, [hashtable] $Arguments) {
+    try {
+        & (Join-Path $PSScriptRoot 'drive-app.ps1') -ProcessId $ProcessId @Arguments | Out-Null
+    } catch {
+        return $_.Exception.Message
+    }
+    'no error'
 }
 
 $forms = @()
@@ -108,6 +121,14 @@ try {
     } finally {
         Pop-Location
     }
+
+    # 7. drive-app.ps1 without a name, -List or -Unnamed refuses at once. It
+    # used to look for controls whose name is empty and act on the first one.
+    # The process is the ended one of case 5: a call that got past the check
+    # would fail at the window, with another message.
+    $namelessMessage = '(arguments): expected -Name with the accessible name of a control, or -List, or -Unnamed | received: no name'
+    Assert-Equal 'drive-app without -Name' $namelessMessage (Get-DriveAppError $ended.Id @{})
+    Assert-Equal 'drive-app with an empty -Name' $namelessMessage (Get-DriveAppError $ended.Id @{ Name = '' })
 } finally {
     foreach ($form in $forms) { $form.Dispose() }
     if ($shots) { Remove-Item -LiteralPath $shots -Recurse -Force -ErrorAction SilentlyContinue }
