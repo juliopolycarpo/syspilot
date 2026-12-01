@@ -7,8 +7,12 @@
     Runs a hidden Windows PowerShell that sleeps, which owns no SysPilot
     window and loads no UI toolkit, and one that has already ended, and checks
     that every field of the report is there in the shape the failure message
-    of test-package.ps1 relies on. Needs nothing else, so CI runs it, in
-    PowerShell 7 and in Windows PowerShell 5.1.
+    of test-package.ps1 relies on. The sleeping one is also dumped, for real:
+    the file has to be a minidump with the threads and modules, under the size
+    limit, and a dump that can't be written has to say why. The package test
+    reaches that code only when the app shows no window, so this is where it
+    runs on every push. Needs nothing else, so CI runs it, in PowerShell 7 and
+    in Windows PowerShell 5.1.
 
 .EXAMPLE
     ./scripts/test-app-diagnostics.ps1
@@ -40,6 +44,18 @@ function Get-FieldName([string[]] $Lines) {
     @($Lines | ForEach-Object { $_.Substring(0, $_.IndexOf(': ')) })
 }
 
+# The stream types of the minidump at `$Path`, none when it is not one. The
+# header is "MDMP", a version, the number of streams and where their directory
+# is; each entry of the directory is a type, a size and an offset, 4 bytes
+# each. Type 3 is the list of threads, with their stacks, and 4 the modules.
+function Get-DumpStreamType([string] $Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 32 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 4) -ne 'MDMP') { return @() }
+    $count = [BitConverter]::ToUInt32($bytes, 8)
+    $directory = [BitConverter]::ToUInt32($bytes, 12)
+    @(for ($entry = 0; $entry -lt $count; $entry++) { [BitConverter]::ToUInt32($bytes, $directory + 12 * $entry) })
+}
+
 $sleeping = $null
 try {
     New-Item -ItemType Directory -Force $scratch | Out-Null
@@ -60,13 +76,25 @@ try {
     Assert-Equal 'running: windows' $true ((Get-Field $report 'windows') -match '^(none|0x[0-9a-f]+ class=.* visible=(True|False) title=.*)$')
     Assert-Equal 'running: service' "$instance is not installed" (Get-Field $report 'service')
     Assert-Equal 'running: events present' $true ($null -ne (Get-Field $report 'events'))
+    # A live process has to be dumped, in both shells: the first dumper
+    # (rundll32 with comsvcs.dll) wrote nothing in PowerShell 7 and passed
+    # this test when it accepted "not written" (#251). Where the dump can't be
+    # written the field says why, and this fails with that reason in it.
     $dump = Get-Field $report 'dump'
-    Assert-Equal 'running: dump says what came of it' $true ($dump -match '^(written .+\.dmp \(\d+\.\d\d MB\)|not written: .+)$')
-    if ($dump -like 'written *') {
-        $file = Join-Path $scratch "syspilot-no-window-$($sleeping.Id).dmp"
-        Assert-Equal 'running: dump file exists' $true (Test-Path -LiteralPath $file)
-        Assert-Equal 'running: dump file has content' $true ((Get-Item -LiteralPath $file).Length -gt 0)
+    $file = Join-Path $scratch "syspilot-no-window-$($sleeping.Id).dmp"
+    Assert-Equal 'running: dump' "written $file" ($dump -replace ' \(\d+\.\d\d MB\)$')
+    Assert-Equal 'running: dump file exists' $true (Test-Path -LiteralPath $file)
+    if (Test-Path -LiteralPath $file) {
+        $size = (Get-Item -LiteralPath $file).Length
+        $sizeShown = if ($size -gt 0 -and $size -le $script:DumpLimitBytes) { "1 to $script:DumpLimitBytes bytes" } else { "$size bytes" }
+        Assert-Equal 'running: dump file size' "1 to $script:DumpLimitBytes bytes" $sizeShown
+        $head = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file), 0, 4)
+        Assert-Equal 'running: dump file signature' 'MDMP' $head
+        $streams = @(Get-DumpStreamType $file)
+        Assert-Equal 'running: dump has the thread list (stream 3)' $true ($streams -contains 3)
+        Assert-Equal 'running: dump has the module list (stream 4)' $true ($streams -contains 4)
     }
+    Assert-Equal 'running: no reason file left' $false (Test-Path -LiteralPath "$file.error")
     Assert-Equal 'running: still running after the report' $false $sleeping.HasExited
 
     # 2. No dump folder and no instance: those parts say they were not asked.
@@ -76,8 +104,7 @@ try {
     Assert-Equal 'bare: service' 'not asked' (Get-Field $bare 'service')
     Assert-Equal 'bare: events' 'not asked' (Get-Field $bare 'events')
 
-    # 3. A dump past the limit is deleted, not kept. (When the dumper is not
-    # there at all, the field says that instead, and there is nothing to check.)
+    # 3. A dump past the limit is deleted, not kept.
     $limit = $script:DumpLimitBytes
     $script:DumpLimitBytes = 1
     try {
@@ -85,13 +112,27 @@ try {
     } finally {
         $script:DumpLimitBytes = $limit
     }
-    $oversize = Get-Field $refused 'dump'
-    Assert-Equal 'over the limit: dump says why' $true ($oversize -match '^not written: ')
-    if ($oversize -like '*so it was deleted') {
-        Assert-Equal 'over the limit: dump deleted' $false (Test-Path -LiteralPath (Join-Path $scratch "syspilot-no-window-$($sleeping.Id).dmp"))
-    }
+    $oversize = (Get-Field $refused 'dump') -replace 'at \d+\.\d\d MB', 'at N MB'
+    Assert-Equal 'over the limit: dump says why' 'not written: the dump came out at N MB, more than the 0.00 MB allowed, so it was deleted' $oversize
+    Assert-Equal 'over the limit: dump deleted' $false (Test-Path -LiteralPath (Join-Path $scratch "syspilot-no-window-$($sleeping.Id).dmp"))
 
-    # 4. A process that has ended: the exit code, and nothing thrown.
+    # 4. A dumper that doesn't end is stopped at the limit of time, and says so.
+    # The fake is a script with the dumper's parameters that only sleeps.
+    $realDumper = $script:DumpScript
+    $script:DumpScript = Join-Path $scratch 'hung-dumper.ps1'
+    Set-Content -LiteralPath $script:DumpScript -Value 'param($ProcessId, $Path) Start-Sleep 120'
+    try {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $hung = Write-DiagnosticDump $sleeping $scratch 3
+        $clock.Stop()
+    } finally {
+        $script:DumpScript = $realDumper
+    }
+    Assert-Equal 'hung dumper: dump says why' 'not written: (minidump): expected SHELL to end within 3 s | received: still running, so it was stopped' ($hung -replace '\w+\.exe', 'SHELL')
+    Assert-Equal 'hung dumper: stopped within 30 s' $true ($clock.Elapsed.TotalSeconds -lt 30)
+    Assert-Equal 'hung dumper: no dump left' $false (Test-Path -LiteralPath (Join-Path $scratch "syspilot-no-window-$($sleeping.Id).dmp"))
+
+    # 5. A process that has ended: the exit code, and nothing thrown.
     $ended = Start-Process $powershell -ArgumentList '-NoProfile', '-Command', 'exit 3' -WindowStyle Hidden -PassThru
     $null = $ended.Handle
     $ended.WaitForExit()
@@ -102,6 +143,30 @@ try {
     Assert-Equal 'ended: modules' 'not read, the process ended' (Get-Field $after 'modules')
     Assert-Equal 'ended: windows' 'none' (Get-Field $after 'windows')
     Assert-Equal 'ended: dump' 'not written: the process ended' (Get-Field $after 'dump')
+
+    # 6. A process that ends before its dump is taken (the report looks, takes
+    # time on the event log, and only then dumps): the dump says what Windows
+    # said and that the process had ended, and leaves no file.
+    $late = Write-DiagnosticDump $ended $scratch 60
+    # Windows decides which call fails on a process that has ended (the open
+    # of its id, or the read of it), and words the error in the system's language.
+    $lateShape = $late -replace '(OpenProcess|MiniDumpWriteDump) failed with error 0x[0-9a-f]{8}: .+; the process ended', '<call> failed with error 0x<code>: <message>; the process ended'
+    Assert-Equal 'ended before the dump: says what failed' 'not written: <call> failed with error 0x<code>: <message>; the process ended (exit code 3) before it was dumped' $lateShape
+    Assert-Equal 'ended before the dump: no dump left' $false (Test-Path -LiteralPath (Join-Path $scratch "syspilot-no-window-$($ended.Id).dmp"))
+    Assert-Equal 'ended before the dump: no reason file left' $false (Test-Path -LiteralPath (Join-Path $scratch "syspilot-no-window-$($ended.Id).dmp.error"))
+
+    # 7. A process id that doesn't exist: dump-process.ps1 fails with exit code
+    # 1, writes no dump, and names OpenProcess and error 87 in its reason file.
+    # Ids are multiples of 4; walk up from a high one to a free one.
+    $missing = 4194300
+    while (Get-Process -Id $missing -ErrorAction SilentlyContinue) { $missing -= 4 }
+    $missingFile = Join-Path $scratch 'missing.dmp'
+    $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $missingCode = Invoke-BoundedProcess -What 'dump of a missing process' -FilePath $shell -Seconds 60 -Arguments '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$script:DumpScript`"", '-ProcessId', "$missing", '-Path', "`"$missingFile`""
+    Assert-Equal 'missing process: exit code' 1 $missingCode
+    Assert-Equal 'missing process: no dump' $false (Test-Path -LiteralPath $missingFile)
+    $reason = if (Test-Path -LiteralPath "$missingFile.error") { (Get-Content -LiteralPath "$missingFile.error" -Raw).Trim() } else { 'no reason file' }
+    Assert-Equal 'missing process: reason' 'OpenProcess failed with error 0x00000057' ($reason -replace '^(OpenProcess failed with error 0x[0-9a-f]{8}): .+$', '$1')
 } finally {
     if ($sleeping -and -not $sleeping.HasExited) {
         Stop-Process -Id $sleeping.Id -Force -ErrorAction SilentlyContinue

@@ -28,6 +28,9 @@
 # is not what was asked for, and is deleted.
 $script:DumpLimitBytes = 100MB
 
+# What writes the dump, in a process of its own.
+$script:DumpScript = Join-Path $PSScriptRoot 'dump-process.ps1'
+
 # Seconds with no processor time to spare a second apart for "hung": a
 # process that used less than this over one second isn't doing anything.
 $script:IdleSeconds = 0.05
@@ -72,40 +75,48 @@ function Get-DiagnosticEvent([string] $Source, [int] $Count, [int] $Seconds) {
     }
 }
 
-# A minidump of the running `$Process` in `$Folder`, through the dumper
-# Windows ships (comsvcs.dll, which needs the rights the CI job has). Says
-# what came of it in one line, whichever way it went.
+# A minidump of the running `$Process` in `$Folder`, written by
+# dump-process.ps1 (MiniDumpWriteDump) in a process of its own that is stopped
+# after `$Seconds`: a target that hung can hold its dumper too. Says what came
+# of it in one line, whichever way it went, with the error Windows gave.
 function Write-DiagnosticDump([Diagnostics.Process] $Process, [string] $Folder, [int] $Seconds) {
-    $rundll = Join-Path $env:SystemRoot 'System32\rundll32.exe'
-    $dumper = Join-Path $env:SystemRoot 'System32\comsvcs.dll'
-    foreach ($tool in $rundll, $dumper) {
-        if (-not (Test-Path -LiteralPath $tool)) {
-            return "not written: $tool is missing"
-        }
-    }
     New-Item -ItemType Directory -Force $Folder | Out-Null
     $file = Join-Path $Folder "syspilot-no-window-$($Process.Id).dmp"
-    Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
-    # The dumper reads its own command line; a path with a space needs quotes.
-    $target = if ($file.Contains(' ')) { "`"$file`"" } else { $file }
+    $reasonFile = "$file.error"
+    Remove-Item -LiteralPath $file, $reasonFile -ErrorAction SilentlyContinue
+    # The shell this one runs in: each of the two the scripts support then
+    # compiles and runs the dumper as it is, and none is needed besides it.
+    $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    # Start-Process joins the arguments with spaces, so a path needs its quotes.
+    $arguments = '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$script:DumpScript`"", '-ProcessId', "$($Process.Id)", '-Path', "`"$file`""
     $failure = $null
     try {
-        # With the DLL path unquoted, as here, the dumper writes a 0.6 MB
-        # minidump with the threads' stacks, with or without a trailing
-        # `full`: what a hang needs. Only a quoted DLL path writes all memory
-        # (230 MB for an idle shell), and that run did not end within 15 s
-        # when started through Start-Process.
-        $code = Invoke-BoundedProcess -What 'minidump' -FilePath $rundll -Arguments "$dumper,", 'MiniDump', "$($Process.Id)", $target -Seconds $Seconds
+        $code = Invoke-BoundedProcess -What 'minidump' -FilePath $shell -Arguments $arguments -Seconds $Seconds
     } catch {
         $failure = $_.Exception.Message
     }
     $written = Get-Item -LiteralPath $file -ErrorAction SilentlyContinue
+    # What dump-process.ps1 says went wrong, when it got far enough to say.
+    $reason = $null
+    if (Test-Path -LiteralPath $reasonFile) {
+        $reason = (Get-Content -LiteralPath $reasonFile -Raw).Trim()
+    }
+    Remove-Item -LiteralPath $reasonFile -ErrorAction SilentlyContinue
+    if (-not $failure -and $code -ne 0) {
+        $failure = if ($reason) { $reason } else { "the dumper exited with $code and said nothing" }
+    }
     if ($failure) {
         Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+        # The usual cause of a dump that can't be read: the app went away
+        # while the rest of the report was being collected.
+        $Process.Refresh()
+        if ($Process.HasExited) {
+            $failure += "; the process ended (exit code $($Process.ExitCode)) before it was dumped"
+        }
         return "not written: $failure"
     }
     if (-not $written) {
-        return "not written: rundll32 exited with $code and left no file"
+        return 'not written: the dumper exited with 0 and left no file'
     }
     if ($written.Length -gt $script:DumpLimitBytes) {
         Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue

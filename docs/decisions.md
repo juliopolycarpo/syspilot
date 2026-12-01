@@ -1205,9 +1205,25 @@ is the only one in which the process can still be looked at.
 **Cost.** A runner whose desktop never shows the window now fails the job
 instead of skipping the check of closing the app. Every part of the report is
 best effort and bounded (the event log in a job of 15 s, the dump 60 s), so a
-failure costs at most about 80 s more before the clean-up. The dump is the
-dumper's default minidump, about 0.6 MB; the all-memory form was not used
-because it ran past its limit when started from `Start-Process`.
+failure costs at most about 80 s more before the clean-up. The dump has the
+threads' stacks, the modules and the thread states, about 1 MB, not the
+process's memory (hundreds of MB).
+
+**The dump.** `scripts/dump-process.ps1` calls `MiniDumpWriteDump` from
+`dbghelp.dll` through `Add-Type`, in a process of its own that
+`Write-DiagnosticDump` stops after 60 s: the call suspends its target and reads
+it, and a target that hung can hold the dumper too, which no timeout inside the
+call can end. It first used `rundll32 comsvcs.dll, MiniDump <pid> <file>`,
+which exits with `0x80070057` and writes no file when nothing follows the file
+name on the command line. Windows PowerShell 5.1's `Start-Process` ends the
+command line with a space, PowerShell 7's doesn't (a trailing `full` makes it a
+dump of all memory, 250 MB), so the dump worked in the shell it was written in
+and failed in the package test on CI, which runs in PowerShell 7. The failure
+said only the exit code. `dump-process.ps1` names the call that failed and the
+error Windows gave, and the report says when the process had ended before it
+was dumped. The package test reaches this code only when the app shows no
+window, so `scripts/test-app-diagnostics.ps1` dumps a live process in
+PowerShell 7 and in Windows PowerShell 5.1 on every push.
 
 ## 42. A load starts the listener with it
 
