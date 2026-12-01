@@ -32,6 +32,12 @@ When an entry is enabled, for each unit the engine:
 The order matters: if the service dies between steps, the worst case is a saved
 snapshot for a value that was never changed, and reverting that is harmless.
 
+If the save fails (the disk is full, the state directory can't be written), the
+engine writes nothing: it drops the unit again and the entry reports Failed with
+the store's reason. Writing anyway would let a crash before a later save works
+lose the original, and the next start would record the tweaked value as the
+original. The next reconcile tries the unit again.
+
 ## Reverting
 
 Disabling an entry restores each unit's snapshot: the old value and type, or

@@ -831,8 +831,22 @@ impl Enforcer {
         });
         // The snapshot must be durable before the system is changed: a
         // crash in between would otherwise lose the original state.
+        let owed = self.applied_dirty;
         self.applied_dirty = true;
         self.flush();
+        if self.applied_dirty {
+            // Not saved. Writing now could lose the original for good: a crash
+            // before a later save works would leave the next start to record
+            // the tweaked value as the original. The unit goes back out, so
+            // nothing is tracked that isn't stored, and the next reconcile
+            // tries again. A save that was already owed stays owed.
+            self.applied.retain(|unit| !unit.is(&key));
+            self.applied_dirty = owed;
+            let error = self.store_error.clone().unwrap_or_default();
+            let problem =
+                format!("the original value couldn't be saved, so nothing was changed: {error}");
+            return self.set_problem(&key, &action, Some(Problem::Failed(problem)));
+        }
 
         let was = match &detection {
             Detection::Compliant { .. } => None,
@@ -3439,9 +3453,102 @@ dc = 5
         fixture.store.fail_saves(true);
         fixture.enforcer.reconcile();
         assert_eq!(fixture.enforcer.store_error(), Some("the fake store refuses to save"));
+        // The original couldn't be saved, so the value must not be written:
+        // a crash before a later save works would lose it.
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value after its original failed to save): expected it left as it was"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            0,
+            "(registry writes after its original failed to save): expected none"
+        );
+        assert!(
+            fixture.enforcer.applied.is_empty(),
+            "(units after a failed save): expected none tracked | received: {:?}",
+            fixture.enforcer.applied
+        );
+        assert_eq!(
+            fixture.state(),
+            ActionState::Failed {
+                error: "the original value couldn't be saved, so nothing was changed: \
+                        the fake store refuses to save"
+                    .into()
+            },
+            "(entry state after a failed save): expected Failed with the store's reason"
+        );
+        assert_eq!(fixture.kinds(), [HistoryKind::Failed], "(history): expected the failure once");
         fixture.store.fail_saves(false);
         fixture.enforcer.clear_history();
         assert_eq!(fixture.enforcer.store_error(), None);
+    }
+
+    /// The failed save is not final: the next reconcile saves the original
+    /// first and then writes, and the revert puts the original back.
+    #[test]
+    fn a_value_is_written_once_its_original_can_be_saved() {
+        let mut fixture = Fixture::new();
+        fixture.store.fail_saves(true);
+        fixture.enforcer.reconcile();
+        fixture.store.fail_saves(false);
+
+        assert!(
+            fixture.enforcer.reconcile(),
+            "(reconcile after the store works): expected a change"
+        );
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
+        assert_eq!(fixture.kinds(), [HistoryKind::Failed, HistoryKind::Applied]);
+        assert_eq!(fixture.enforcer.store_error(), None);
+
+        // The saved original is the 7 that was there, not the tweaked value.
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), []);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value after a revert from a restart): expected the original"
+        );
+    }
+
+    /// A revert that was waiting to be saved stays owed when the next unit's
+    /// save fails: it is not the failed unit's to forget.
+    #[test]
+    fn a_save_owed_before_a_failed_one_is_still_owed() {
+        let mut fixture = Fixture::new();
+        let entries = vec![
+            registry_entry("test.value", Scope::Machine, "Value", 1),
+            registry_entry("test.other", Scope::Machine, "Other", 2),
+        ];
+        fixture.enforcer.configure(entries.clone(), ["test.value".to_owned()]);
+        fixture.enforcer.reconcile();
+
+        // The first entry goes off and the second comes on in one pass, and
+        // the store fails after the revert was made.
+        fixture.store.fail_saves(true);
+        fixture.enforcer.configure(entries, ["test.other".to_owned()]);
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(first entry): expected reverted"
+        );
+        assert_eq!(
+            fixture.fake.registry.value(&Hive::Machine, KEY, "Other"),
+            None,
+            "(second entry): expected nothing written without its original saved"
+        );
+
+        // Something that saves with nothing new to apply.
+        fixture.store.fail_saves(false);
+        fixture.enforcer.note("test", HistoryKind::Applied, "a line");
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).as_deref(),
+            Some("unit = []\n"),
+            "(stored units after the revert): expected the revert saved though a later unit failed"
+        );
     }
 
     #[test]
