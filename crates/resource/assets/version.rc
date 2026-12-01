@@ -1,6 +1,11 @@
 // The version resource of every SysPilot executable. `src/write.rs` fills in
 // the words between at signs and compiles the result.
 //
+// write.rs saves the result as UTF-8, and rc.exe reads a script in the system's
+// ANSI code page unless told otherwise: without this line an en dash in a
+// description comes out as three wrong characters.
+#pragma code_page(65001)
+//
 // Windows names a window's taskbar button and a process in Task Manager after
 // FileDescription, and Explorer's Details tab lists the rest; without it each
 // falls back to the file name. The numbers below are VOS_NT_WINDOWS32 and

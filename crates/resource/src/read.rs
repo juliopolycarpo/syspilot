@@ -41,7 +41,7 @@ pub fn version_string(path: &str, name: &str) -> Option<String> {
 }
 
 /// Panics unless the executable at `path` carries the version resource that
-/// [`embed`](crate::embed()) writes for `description`, `binary` and `version`.
+/// `embed` writes for `description`, `binary` and `version`.
 pub fn assert_version_resource(path: &str, description: &str, binary: &str, version: &str) {
     let original_filename = format!("{binary}.exe");
     for (name, expected) in [

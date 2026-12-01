@@ -982,7 +982,15 @@ workspace version; ProductName is "SysPilot"; FileDescription is "SysPilot"
 for the app and "SysPilot service", "SysPilot sensor reader", "SysPilot
 updater", "SysPilot tuning helper" and "SysPilot update" for the others. The
 crate is a build dependency and a development dependency, never a normal one.
-A package's icon script, if it has one, is passed as `extra` and compiled in
+`embed` and its dependency `embed-resource` are behind the crate's `write`
+feature, which only the `[build-dependencies]` entries turn on: a test build
+links the reader and `windows-sys` and compiles nothing of `embed-resource`'s
+tree, which `build.target` would otherwise build a second time, for the target,
+beside the host copy the build scripts use. The generated script is UTF-8 and
+says so with `#pragma code_page(65001)`, so a description may hold any text
+without `"` or `\`; the version must be three plain numbers, because the
+installer's ProductVersion is numeric and SysPilot has no pre-releases. A
+package's icon script, if it has one, is passed as `extra` and compiled in
 the same resource object.
 
 **Why.** Without a resource, Windows shows the file name where it would show a

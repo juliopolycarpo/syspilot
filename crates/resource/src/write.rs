@@ -1,6 +1,6 @@
 //! Writing the version resource: what a build script calls.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The resource script every executable shares, with `@NAME@` placeholders.
 const TEMPLATE: &str = include_str!("../assets/version.rc");
@@ -17,10 +17,14 @@ const TEMPLATE: &str = include_str!("../assets/version.rc");
 /// Call it from a build script, which cargo runs in the package's folder and
 /// with the `CARGO_PKG_VERSION` and `OUT_DIR` variables set. A failure ends
 /// the build with a message that names the value.
+///
+/// Only with the `write` feature, which a build script's dependency on this
+/// crate turns on: it brings in `embed-resource`, which a test has no use for.
+#[cfg(feature = "write")]
 pub fn embed(description: &str, binary: &str, extra_script: Option<&str>) {
     let version = std::env::var("CARGO_PKG_VERSION")
         .expect("(CARGO_PKG_VERSION): expected cargo to set it for the build script");
-    let out_dir = PathBuf::from(
+    let out_dir = std::path::PathBuf::from(
         std::env::var_os("OUT_DIR")
             .expect("(OUT_DIR): expected cargo to set it for the build script"),
     );
@@ -54,8 +58,11 @@ pub fn embed(description: &str, binary: &str, extra_script: Option<&str>) {
 }
 
 /// The resource script for one executable: the template with its
-/// placeholders filled in. `version` is the package version, `0.4.0` or
-/// `0.4.0-rc.1`; the numeric form has the three numbers and a zero.
+/// placeholders filled in. The text may be any Unicode without `"` or `\`:
+/// the template tells the resource compiler the file is UTF-8. `version` is the package version, three numbers
+/// such as `0.4.0`: the installer's ProductVersion must be numeric and SysPilot
+/// has no pre-releases, so a `-rc.1` or `+build` suffix is refused. The
+/// numeric form for FILEVERSION has the three numbers and a zero.
 pub fn script(description: &str, binary: &str, version: &str) -> Result<String, String> {
     for (what, value) in [("description", description), ("binary", binary), ("version", version)] {
         // Both would end or escape the string they are written into.
@@ -73,21 +80,39 @@ pub fn script(description: &str, binary: &str, version: &str) -> Result<String, 
         .replace("@BINARY@", binary))
 }
 
-/// `major,minor,patch,0`, as FILEVERSION wants it, from a version that may
-/// carry a pre-release or build suffix.
+/// `major,minor,patch,0`, as FILEVERSION wants it. Anything but three plain
+/// numbers is an error: a suffix would reach `wix build`, whose ProductVersion
+/// takes numbers only (`scripts/package.ps1`).
 fn version_numbers(version: &str) -> Result<String, String> {
-    let core = version.split(['-', '+']).next().unwrap_or(version);
-    let parts: Vec<u16> = core.split('.').map_while(|part| part.parse().ok()).collect();
-    match parts.as_slice() {
-        [major, minor, patch] => Ok(format!("{major},{minor},{patch},0")),
+    let parts: Option<Vec<u16>> =
+        version
+            .split('.')
+            // `parse` alone would accept a leading `+`.
+            .map(|part| {
+                if part.bytes().all(|byte| byte.is_ascii_digit()) {
+                    part.parse().ok()
+                } else {
+                    None
+                }
+            })
+            .collect();
+    match parts.as_deref() {
+        Some([major, minor, patch]) => Ok(format!("{major},{minor},{patch},0")),
         _ => Err(format!(
-            "(package version): expected major.minor.patch, each at most 65535 | received: {version}"
+            "(package version): expected major.minor.patch, each at most 65535, with no pre-release or build suffix | received: {version}"
         )),
     }
 }
 
 /// The line that pulls another script into the generated one. The path has
 /// forward slashes: a backslash starts an escape in a resource script.
+#[cfg_attr(
+    not(any(feature = "write", test)),
+    expect(
+        dead_code,
+        reason = "only `embed` calls it, and that needs the `write` feature; its test builds without it"
+    )
+)]
 fn include_line(script: &Path) -> String {
     format!("\n#include \"{}\"\n", script.display().to_string().replace('\\', "/"))
 }
@@ -121,16 +146,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_release_suffix_stays_in_the_text_and_out_of_the_numbers() {
-        let text = script("SysPilot", "syspilot", "0.5.0-rc.1+build.7").expect("valid arguments");
-        assert!(
-            text.contains("FILEVERSION 0,5,0,0"),
-            "(file version): expected 0,5,0,0 | received: {text}"
-        );
-        assert!(
-            text.contains(r#"VALUE "ProductVersion", "0.5.0-rc.1+build.7""#),
-            "(product version): expected the whole version text | received: {text}"
-        );
+    fn a_pre_release_or_build_suffix_is_refused() {
+        for version in ["0.5.0-rc.1", "0.5.0+build.7", "0.5.0-rc.1+build.7", "1.+2.3"] {
+            let received = script("SysPilot", "syspilot", version);
+            assert!(
+                received.as_ref().is_err_and(|message| message.starts_with("(package version)")
+                    && message.contains("no pre-release or build suffix")
+                    && message.ends_with(version)),
+                "(package version {version}): expected refused, naming the suffix rule and the value | received: {received:?}"
+            );
+        }
     }
 
     #[test]
@@ -155,6 +180,26 @@ mod tests {
                 "(resource text {description:?}, {binary:?}): expected it refused | received: {received:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_description_outside_ascii_is_written_under_the_utf8_code_page() {
+        // rc.exe reads the file in the system's ANSI code page unless the
+        // script says UTF-8 before the first string; the file is UTF-8. Seen
+        // on a built executable: without the pragma an en dash read back as
+        // "â€“" in Task Manager.
+        let text = script("SysPilot \u{2013} service", "syspilot-svc", "1.2.3")
+            .expect("a description with an en dash is valid");
+        let pragma = text.find("#pragma code_page(65001)");
+        let first_string = text.find("VERSIONINFO");
+        assert!(
+            pragma.is_some() && pragma < first_string,
+            "(version script): expected `#pragma code_page(65001)` before the first resource | received: pragma at {pragma:?}, VERSIONINFO at {first_string:?}"
+        );
+        assert!(
+            text.contains("\"SysPilot \u{2013} service\""),
+            "(version script): expected the description kept as written | received: {text}"
+        );
     }
 
     #[test]
