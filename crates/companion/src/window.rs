@@ -622,8 +622,11 @@ unsafe extern "system" fn window_procedure(
 impl Window {
     /// Makes the window, hidden, in the app's `theme`.
     pub fn open(theme: CompanionTheme) -> Result<Self> {
-        // COM for this thread, for Direct2D's helpers and the taskbar.
-        initialise_com();
+        // COM for this thread, for Direct2D's helpers and the taskbar, and
+        // as a single-threaded apartment, which the accessibility providers
+        // need. A thread that is already multithreaded fails here, and the
+        // caller falls back to the task dialog.
+        initialise_com()?;
         let painter = Painter::new()?;
         let look = system::look(theme);
         let state = Rc::new(RefCell::new(State {
@@ -794,6 +797,8 @@ impl Drop for Window {
 mod tests {
     use std::time::Duration;
 
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CANCELMODE};
 
     use super::*;
@@ -830,6 +835,25 @@ mod tests {
 
     fn pressed(window: &Window) -> Option<usize> {
         window.state.borrow().pressed
+    }
+
+    #[test]
+    fn no_window_opens_on_a_multithreaded_thread() {
+        let code = std::thread::spawn(|| {
+            // SAFETY: no reserved argument; the thread is new, so this
+            // makes it a multithreaded apartment.
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                .ok()
+                .expect("a fresh thread joins as multithreaded");
+            Window::open(CompanionTheme::Light).err().map(|error| error.code())
+        })
+        .join()
+        .expect("the thread ends");
+        assert_eq!(
+            code,
+            Some(RPC_E_CHANGED_MODE),
+            "(window on a multithreaded thread): expected RPC_E_CHANGED_MODE | received: {code:?}"
+        );
     }
 
     #[test]

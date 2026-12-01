@@ -209,6 +209,13 @@ mod provider {
 
     /// A provider for one part. One type for all, with the patterns each
     /// part has offered through `GetPatternProvider`.
+    ///
+    /// The `Rc` makes this sound only when every call arrives on the window's
+    /// thread. That holds because `ProviderOptions` asks for
+    /// `UseComThreading` AND the thread is a single-threaded apartment:
+    /// `Window::open` fails unless `initialise_com` made it one. On a
+    /// multithreaded thread UI Automation would call from its own threads
+    /// and race the reference counts.
     #[implement(
         IRawElementProviderSimple,
         IRawElementProviderFragment,
