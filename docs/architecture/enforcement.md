@@ -49,7 +49,8 @@ the content (decision 49):
   stays UTF-16), the history says so, and the engine starts with nothing
   applied. This is what a profile it can't read gets, except that the profile
   is copied as text. The originals are gone for the engine; the file is for a
-  person to recover from.
+  person to recover from. A file kept earlier is never replaced: the next one
+  is `applied.rejected.2.toml`, and so on up to nine.
 - **Can't be read.** Another program holds the file open, or access is
   denied. Its content is unknown, so the engine never replaces it: nothing is
   applied, nothing is written to `applied.toml`, the entries report Failed
@@ -59,8 +60,8 @@ the content (decision 49):
   originals.
 - **Valid, or missing.** The units are loaded, or the engine starts empty.
 
-A damaged file that can't be set aside is treated like one that can't be read,
-until a copy can be saved.
+A damaged file that can't be set aside (the rename fails, or all nine names are
+taken) is treated like one that can't be read, until it can.
 
 ## Reverting
 

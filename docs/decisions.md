@@ -1611,11 +1611,11 @@ engine reads `applied.toml` with `StateStore::read`, which tells a file that
 isn't there (`Ok(None)`) from one that exists and can't be read (`Err` with the
 reason). A file that doesn't parse is renamed to `applied.rejected.toml` first
 (`StateStore::keep_aside`, so the bytes of a UTF-16 file survive, which the
-lossy text `read` returns would not), and the engine starts with nothing
-applied. A file that can't
-be read, or can't be kept, is not replaced: nothing is applied and
-`applied.toml` isn't written until a read of it works. Every `reconcile` tries
-that read again, and a file that then parses is the state.
+lossy text `read` returns would not), or to `applied.rejected.2.toml` and on to
+nine when one is kept already, and the engine starts with nothing applied. A
+file that can't be read, or can't be kept, is not replaced: nothing is applied
+and `applied.toml` isn't written until a read of it works. Every `reconcile`
+tries that read again, and a file that then parses is the state.
 
 **Why.** `first_apply` ignored the result of its save. With the disk full or
 the state directory unwritable, the value was written anyway, and a crash
@@ -1636,11 +1636,16 @@ written for it, as a compliant one needs no write: the later read would have to
 merge those units with the file's, and a unit tracked without a stored original
 is the state this removes. Change `load` to return a `Result`, which decision 34
 turned down for the size and the churn: `read` sits beside it and only the
-enforcer calls it.
+enforcer calls it. Overwrite the copy of an earlier damaged file, or keep the
+first and say so: the file started after the first damage holds the originals of
+what was applied since, the first holds those from before, and both can still be
+tweaked on the machine. A copy by `fs::copy` instead of a rename would leave the
+damaged file in place, and the next start would copy it again.
 
 **Cost.** A held `applied.toml` stops every entry from being applied until it is
 released, where applying over a lost state would have gone on. A damaged file
-that can't be kept aside blocks the same way until a copy can be saved. Units
+that can't be kept aside blocks the same way until it can: after nine kept
+files that takes someone moving them. Units
 adopted by a later read miss the renames and the retired entries that
 `Core::new` carries over at start, so a renamed entry is reverted and applied
 again under its new ID. The profile and the history still go through `load`, so

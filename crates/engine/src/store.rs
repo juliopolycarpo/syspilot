@@ -87,6 +87,9 @@ impl StateStore for MemoryStateStore {
         if state.fail_keep_aside {
             return Err("the fake store refuses to keep a copy".into());
         }
+        if state.documents.contains_key(to) {
+            return Err(format!("{to} exists already"));
+        }
         let bytes = state.documents.remove(from).ok_or_else(|| format!("{from} isn't stored"))?;
         state.documents.insert(to.to_owned(), bytes);
         Ok(())
@@ -148,6 +151,13 @@ mod tests {
         store.keep_aside("a", "b").unwrap();
         assert_eq!(store.bytes("b"), Some(vec![0xFF, 0xFE]), "(copy): expected the same bytes");
         assert_eq!(store.bytes("a"), None, "(original): expected it moved");
+        store.save("d", "other").unwrap();
+        assert_eq!(
+            store.keep_aside("d", "b"),
+            Err("b exists already".into()),
+            "(keep aside onto a kept document): expected it refused"
+        );
+        assert_eq!(store.bytes("b"), Some(vec![0xFF, 0xFE]), "(kept document): expected it intact");
         assert_eq!(
             store.keep_aside("a", "c"),
             Err("a isn't stored".into()),

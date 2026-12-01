@@ -276,8 +276,15 @@ impl StateStore for FileStore {
     /// Renames the file, so its bytes stay as they are.
     fn keep_aside(&self, from: &str, to: &str) -> Result<(), String> {
         let (source, kept) = (self.path_of(from), self.path_of(to));
-        fs::rename(&source, &kept)
-            .map_err(|error| format!("keep {} as {}: {error}", source.display(), kept.display()))
+        let refused = |reason: &dyn std::fmt::Display| {
+            format!("keep {} as {}: {reason}", source.display(), kept.display())
+        };
+        // A rename replaces what is at the target, which here would be a
+        // copy kept earlier.
+        if kept.exists() {
+            return Err(refused(&"it exists already"));
+        }
+        fs::rename(&source, &kept).map_err(|error| refused(&error))
     }
 }
 
@@ -585,6 +592,16 @@ mod tests {
             error.starts_with("keep ") && error.contains("applied.toml"),
             "(keep aside of a missing file): expected the file named | received: {error}"
         );
+
+        // What was kept is never replaced by another.
+        fs::write(dir.state().join("applied.toml"), "next").unwrap();
+        let error = store.keep_aside("applied.toml", "applied.kept.toml").unwrap_err();
+        assert!(
+            error.ends_with("it exists already"),
+            "(keep aside onto a kept file): expected the refusal | received: {error}"
+        );
+        assert_eq!(fs::read(dir.state().join("applied.kept.toml")).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(dir.state().join("applied.toml")).unwrap(), "next");
     }
 
     /// A file another program holds can't be read, so what it holds is

@@ -27,8 +27,12 @@ use crate::os::{Os, OsError, OsErrorKind};
 
 /// Name under which the applied units are stored.
 pub const APPLIED_STATE_NAME: &str = "applied.toml";
-/// Name under which a saved state that could not be parsed is kept.
+/// Name under which a saved state that could not be parsed is kept. A second
+/// one is kept as `applied.rejected.2.toml`, and so on up to nine files, so
+/// that no earlier one is replaced.
 pub const REJECTED_APPLIED_STATE_NAME: &str = "applied.rejected.toml";
+/// Most damaged saved states kept aside.
+const KEPT_APPLIED_STATES: u32 = 9;
 /// Name under which the history is stored.
 pub const HISTORY_STATE_NAME: &str = "history.toml";
 
@@ -48,10 +52,10 @@ pub trait StateStore {
     }
     /// Replaces the stored document.
     fn save(&self, name: &str, content: &str) -> Result<(), String>;
-    /// Moves the stored document `from` to the name `to`, which it replaces if
-    /// it exists. The bytes are what was stored: `read` turns what isn't UTF-8
-    /// into lossy text, which is not what a person recovering from the copy
-    /// needs.
+    /// Moves the stored document `from` to the name `to`, which must not
+    /// exist: what is kept aside is never replaced. The bytes are what was
+    /// stored: `read` turns what isn't UTF-8 into lossy text, which is not
+    /// what a person recovering from the copy needs.
     fn keep_aside(&self, from: &str, to: &str) -> Result<(), String>;
 }
 
@@ -330,24 +334,22 @@ impl Enforcer {
                     self.applied = file.units;
                     None
                 }
-                Err(error) => {
-                    match self.store.keep_aside(APPLIED_STATE_NAME, REJECTED_APPLIED_STATE_NAME) {
-                        Ok(()) => {
-                            // The snapshots are gone: say so rather than pretend
-                            // nothing was ever applied.
-                            self.record(
+                Err(error) => match self.keep_damaged_applied() {
+                    Ok(kept) => {
+                        // The snapshots are gone: say so rather than pretend
+                        // nothing was ever applied.
+                        self.record(
                             "",
                             HistoryKind::Failed,
-                            format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {REJECTED_APPLIED_STATE_NAME}: {error}"),
+                            format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {kept}: {error}"),
                         );
-                            None
-                        }
-                        Err(saved) => Some(format!(
-                            "applied.toml is damaged ({}) and a copy couldn't be kept: {saved}",
-                            error.message()
-                        )),
+                        None
                     }
-                }
+                    Err(saved) => Some(format!(
+                        "applied.toml is damaged ({}) and a copy couldn't be kept: {saved}",
+                        error.message()
+                    )),
+                },
             },
             Err(reason) => Some(reason),
         };
@@ -364,6 +366,22 @@ impl Enforcer {
         }
         self.applied_unread = unread;
         true
+    }
+
+    /// Moves the damaged `applied.toml` to the first free name of
+    /// [`REJECTED_APPLIED_STATE_NAME`], then `applied.rejected.2.toml` and so
+    /// on, and returns that name. An earlier one is never replaced: it may
+    /// hold the originals of settings that are still tweaked, which the file
+    /// started afterwards doesn't.
+    fn keep_damaged_applied(&self) -> Result<String, String> {
+        let names = (1..=KEPT_APPLIED_STATES).map(|number| match number {
+            1 => REJECTED_APPLIED_STATE_NAME.to_owned(),
+            _ => format!("applied.rejected.{number}.toml"),
+        });
+        let free = names.into_iter().find(|name| matches!(self.store.read(name), Ok(None)));
+        let name = free.ok_or_else(|| format!("{KEPT_APPLIED_STATES} copies are kept already"))?;
+        self.store.keep_aside(APPLIED_STATE_NAME, &name)?;
+        Ok(name)
     }
 
     /// Replaces the entry definitions and the set of enabled entry IDs.
@@ -3759,6 +3777,71 @@ dc = 5
             fixture.store.bytes(REJECTED_APPLIED_STATE_NAME),
             Some(utf16),
             "(damaged UTF-16 applied.toml): expected the copy to hold the file's bytes"
+        );
+    }
+
+    /// A second damaged file replaced the copy of the first, which held the
+    /// originals of settings that are still tweaked.
+    #[test]
+    fn a_second_damaged_file_is_kept_beside_the_first_not_over_it() {
+        let fixture = Fixture::new();
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
+        let mut first = fixture.restarted();
+        first.configure(Fixture::entries(), ["test.value".to_owned()]);
+        first.reconcile();
+
+        // The file the engine wrote since is damaged in its turn.
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 8").unwrap();
+        let second = fixture.restarted();
+
+        assert_eq!(
+            fixture.store.load(REJECTED_APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(first copy after a second damaged start): expected it kept"
+        );
+        assert_eq!(
+            fixture.store.load("applied.rejected.2.toml").as_deref(),
+            Some("unit = 8"),
+            "(second copy): expected the second damaged file under its own name"
+        );
+        let said = details_of_kind(&second, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.contains("kept as applied.rejected.2.toml")),
+            "(history after a second damaged start): expected the line to name the copy | received: {said:?}"
+        );
+
+        // The moved file isn't met again: another start makes no third copy.
+        let _third = fixture.restarted();
+        assert_eq!(fixture.store.load("applied.rejected.3.toml"), None, "(third copy)");
+    }
+
+    #[test]
+    fn a_damaged_file_is_left_alone_when_every_name_for_a_copy_is_taken() {
+        let fixture = Fixture::new();
+        fixture.store.save(REJECTED_APPLIED_STATE_NAME, "kept 1").unwrap();
+        for number in 2..=KEPT_APPLIED_STATES {
+            fixture.store.save(&format!("applied.rejected.{number}.toml"), "kept").unwrap();
+        }
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
+
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(damaged applied.toml with every copy name taken): expected it untouched"
+        );
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value): expected nothing written"
+        );
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.contains("9 copies are kept already")),
+            "(history): expected the reason | received: {said:?}"
         );
     }
 
