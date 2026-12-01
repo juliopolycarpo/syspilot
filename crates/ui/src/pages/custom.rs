@@ -7,7 +7,7 @@ use crate::app::{App, Message};
 use crate::form::{self, Choice, Field};
 use crate::model::{self, Tone};
 use crate::pages::tweaks::switch;
-use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
+use crate::widgets::{self, CARD_PADDING, GAP_MEDIUM, GAP_TIGHT};
 
 fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> KeyedView {
     let status = app.snapshot.states.iter().find(|status| status.id == custom.id);
@@ -58,6 +58,9 @@ fn text_field(
         .text(value)
         .placeholder_text(hint)
         .automation_name(label)
+        // Fills the form's column, so a registry path isn't cut at the width
+        // the text happens to have.
+        .horizontal_alignment(HorizontalAlignment::Stretch)
         .on_text_changed(context.callback(move |text| Message::FormText(field, text)));
     let view = StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(label), input));
     KeyedView::new(label, view)
@@ -175,10 +178,22 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
     widgets::card().content(
         StackPanel::new()
             .spacing(GAP_MEDIUM)
-            .max_width(520.0)
+            // A width, not a maximum: a panel aligned to the left is as wide
+            // as its widest child, which left the key box at the width of its
+            // text with room to spare.
+            .width(form_width(app.content_width()))
             .horizontal_alignment(HorizontalAlignment::Left)
             .keyed_children(fields),
     )
+}
+
+/// The widest the form's column gets: enough for a registry path.
+const FORM_MAX_WIDTH: f64 = 520.0;
+
+/// The width of the form's column in a page column `content` wide: the most
+/// it takes, or what the card leaves inside its padding.
+fn form_width(content: f64) -> f64 {
+    (content - 2.0 * CARD_PADDING).clamp(0.0, FORM_MAX_WIDTH)
 }
 
 /// The custom actions page.
@@ -205,4 +220,35 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         "Settings of your own that SysPilot keeps in place the same way as its tweaks, and puts back when you remove them.",
         content,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_form_takes_what_its_card_leaves_up_to_room_for_a_registry_path() {
+        for (content, expected) in [
+            // The window as it opens: the page column is 788 px.
+            (788.0, FORM_MAX_WIDTH),
+            (552.0, FORM_MAX_WIDTH),
+            (500.0, 468.0),
+            (428.0, 396.0),
+            (10.0, 0.0),
+        ] {
+            let received = form_width(content);
+            assert_eq!(
+                received, expected,
+                "(page column {content}): expected a form {expected} wide | received: {received}"
+            );
+        }
+        // The key the form hints at has to fit in the box at its widest,
+        // at about 7 px a character.
+        let key = r"SOFTWARE\Policies\Microsoft\Windows\Explorer";
+        assert!(
+            key.len() as f64 * 7.0 < FORM_MAX_WIDTH,
+            "(key hint): expected it to fit a {FORM_MAX_WIDTH} px box | received: {} chars",
+            key.len()
+        );
+    }
 }
