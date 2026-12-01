@@ -116,6 +116,18 @@ pub fn is_narrow(width: f64) -> bool {
 /// app assumes until the first resize is reported.
 pub const OPENING_WIDTH: f64 = 1180.0;
 
+/// The least client width of the window, in device-independent pixels.
+///
+/// Pages were laid out down to this width and not below it. At 440 px every
+/// page but Sensors held; at 400 px the figures of Home clipped, and at 360 px
+/// the check box in the title bar ran under the caption buttons. 500 px leaves
+/// 60 px over the first of those.
+pub const MIN_WINDOW_WIDTH: f64 = 500.0;
+
+/// The least client height of the window, in device-independent pixels: the
+/// title bar and a few rows of a page, which scrolls.
+pub const MIN_WINDOW_HEIGHT: f64 = 400.0;
+
 /// The width of a page's column of content in a window `window` wide: the
 /// window less the navigation pane (hidden below 641 px, 48 px up to
 /// 1008 px, 320 px from there), up to [`PAGE_MAX_WIDTH`], with the page's
@@ -1974,8 +1986,8 @@ mod tests {
     /// be as wide as the chart at every width a stacked row has, or the chart
     /// would run into the column of the range.
     #[test]
-    fn a_stacked_sensor_row_leaves_its_chart_the_room_from_500_px_up() {
-        for window in (500..=2560).map(f64::from) {
+    fn a_stacked_sensor_row_leaves_its_chart_the_room_from_the_least_window_up() {
+        for window in (MIN_WINDOW_WIDTH as u32..=2560).map(f64::from) {
             let content = page_content_width(window);
             for advanced in [false, true] {
                 if !sensor_row_stacks(content, advanced) {

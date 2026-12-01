@@ -1276,3 +1276,30 @@ process of the same user and integrity level can send the window a
 `WM_WTSSESSION_CHANGE`, which can only pause or resume its redraws (the
 measurements use this). If the registration fails, only minimising is watched.
 Verified with the message sent to the window, not with a locked screen.
+
+## 44. The window has a least size of 500 by 400
+
+**Decision.** The view sets `WindowVisuals::constraints` with a minimum of 500
+by 400 device-independent pixels of client area and no maximum
+(`window_constraints` in `app.rs`, `model::MIN_WINDOW_WIDTH` and
+`MIN_WINDOW_HEIGHT`). The window can't be dragged or snapped below it.
+
+**Why.** The window opened at 1180 by 800 and could be made any size, and the
+pages were laid out for widths from about 440 px up. Captured in `--demo` at
+the Advanced level, every page but Sensors held at 440 px; at 400 px the
+three figures of Home clipped, and at 360 px the check box in the title bar
+ran under the caption buttons. 500 px leaves 60 px over the first failure
+and is the narrowest width every page was captured at in both levels. Below
+641 px the navigation pane is hidden behind the menu button, so 500 px is a
+single column. The height of 400 px keeps the title bar and a few rows of a
+page, which scrolls.
+
+**Alternative.** Answering `WM_GETMINMAXINFO` in the subclass of
+decision 39 would work, but the toolkit already applies a minimum through
+`IOverlappedPresenter3`, and that avoids another unsafe block.
+
+**Cost.** The toolkit turns the minimum into pixels once, with the DPI of the
+monitor the window opens on. After the window moves to a monitor of another
+scale, the minimum stays at the old pixel count until the app restarts, so it
+is too small on a monitor of a higher scale and too large on one of a lower
+scale.
