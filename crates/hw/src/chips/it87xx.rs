@@ -214,7 +214,7 @@ impl Chip {
             // Both Linux drivers know three temperatures of the IT8613E; the
             // fourth that LibreHardwareMonitor reads is not confirmed.
             Self::It8613E => spec(10, 3, 5, 4, true, 0.012),
-            Self::It8620E => spec(9, 3, 5, 5, true, 0.012),
+            Self::It8620E => Spec { shared_inputs: true, ..spec(9, 6, 5, 5, true, 0.012) },
             Self::It8625E => Spec { alternate_sixth: true, ..spec(7, 3, 6, 6, true, 0.011) },
             Self::It8628E => Spec { shared_inputs: true, ..spec(10, 6, 6, 6, true, 0.012) },
             Self::It8631E | Self::It8638E => spec(9, 2, 2, 2, true, 0.012),
@@ -884,6 +884,7 @@ mod tests {
             (spec.voltages, spec.temperatures, spec.fans, spec.controls)
         };
         assert_eq!(counts(Chip::It8613E), (10, 3, 5, 4));
+        assert_eq!(counts(Chip::It8620E), (9, 6, 5, 5));
         assert_eq!(counts(Chip::It8686E), (10, 6, 6, 5));
         assert_eq!(counts(Chip::It8688E), (10, 6, 6, 5));
         assert_eq!(counts(Chip::It8792E), (9, 3, 3, 3));
@@ -1117,8 +1118,8 @@ mod tests {
 
     /// The chips whose registers `0x2C` to `0x2E` follow [`SHARED_INPUT_SELECT`]
     /// (`FEAT_SIX_TEMP` in both Linux drivers).
-    const SHARED_INPUT_CHIPS: [Chip; 5] =
-        [Chip::It8628E, Chip::It8686E, Chip::It8688E, Chip::It8689E, Chip::It8696E];
+    const SHARED_INPUT_CHIPS: [Chip; 6] =
+        [Chip::It8620E, Chip::It8628E, Chip::It8686E, Chip::It8688E, Chip::It8689E, Chip::It8696E];
 
     /// Regression: voltage inputs 10 to 12 were published only when the
     /// chip's voltage count reached them (10 or 11), so a register the
