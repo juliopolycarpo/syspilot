@@ -16,13 +16,17 @@
 //!   of one validated board, run by the controller, with the state the status
 //!   view shows.
 //! - `store` (feature `fan-control`): the file that keeps the BIOS registers
-//!   across a crash.
+//!   across a crash, and drops a record of an earlier boot.
+//! - `boot` (feature `fan-control`): which cold start of the kernel a record was
+//!   saved in. Fast Startup and hibernation keep it.
 //!
 //! Decision 12 keeps version 1 from writing to hardware. Everything that can
 //! write a fan register is behind the `fan-control` feature, which is off by
 //! default and in release builds; without it none of that code exists.
 
 pub mod board;
+#[cfg(feature = "fan-control")]
+pub mod boot;
 pub mod curve;
 #[cfg(feature = "fan-control")]
 pub mod failsafe;

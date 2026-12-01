@@ -79,6 +79,17 @@ leaves bank 0 selected, also when a step fails.
 - The original registers are saved to an `OriginalStore` before the first
   write and kept until a restore is confirmed. A failed restore keeps the
   record and is retried on every tick.
+- **A restore that fails holds the fan at 100 %** (decision 47). A restore
+  writes the saved duty, then the saved mode. The saved duty is what the BIOS's
+  automatic mode had left in the manual-duty register, which can be 0, so a
+  restore that fails on the mode write leaves the channel manual at that
+  value. A release that fails in a tick (a curve write, the sensor fail-safe's
+  write, a takeover), in a recovery or in a suspend therefore holds a channel
+  known to be in manual mode at 100 % in the same step, and every retry that
+  fails again does the same, because it writes the saved duty again. So does a recovery
+  that found a stored original and couldn't read the channel's mode: the
+  record says SysPilot may have taken it, and the write reads the mode first.
+  A channel that is neither is not held. The write order stays as it is.
 - Stop, pre-shutdown, suspend, drop and a panic path restore the originals.
   The release profile has `panic = "abort"`, so `Drop` does not run on a
   panic: `install_panic_release` wraps the panic hook and `PanicRelease`
@@ -172,7 +183,14 @@ leaves bank 0 selected, also when a step fails.
   never uses it for a curve duty, a takeover or a read. Decision 36 has the
   numbers and what it can do to the other program.
 - A restart after a crash with a stored original raises the channel to at
-  least its minimum duty and restores the BIOS mode. A channel found in
+  least its minimum duty and restores the BIOS mode, if the original was saved
+  in the boot the machine is in. After a reboot the BIOS has programmed the
+  chip again and the user may have changed the header's mode in its setup, so
+  the store hands out no record of an earlier boot and the channel is treated
+  as one with no record (decision 48). A boot is a cold start of the kernel: a
+  Fast Startup shutdown (on by default) or a hibernation keeps it, although
+  the BIOS programs the chip again, so a record from before one is still
+  restored (issue 277). A channel found in
   manual mode with no stored original is never recorded as the BIOS mode: it
   is raised to its minimum if below and left blocked. The same holds when
   control is about to be taken: the controller reads the channel's state first,
@@ -225,7 +243,13 @@ neither.
 - **The original registers** are kept in `fan-originals.toml` in the
   service's state directory (`FileOriginalStore`): written to a temporary
   file, flushed and renamed over the old one, before the first write to a
-  channel, and removed once the restore is confirmed. A file that does not
+  channel, and removed once the restore is confirmed. Each record carries the
+  boot it was saved in (the creation time of the System process, which doesn't
+  move when the clock does, or across Fast Startup and hibernation); a record
+  of an earlier boot is neither loaded nor
+  listed, and the next write leaves it out of the file. A record with no boot
+  (a file an earlier build wrote, or a store that couldn't read the boot) is
+  kept and restored as before (decision 48). A file that does not
   parse is never overwritten, which leaves the channel alone.
 - **What happens at each event**:
 
@@ -236,11 +260,11 @@ neither.
   | The service stops asking for samples | Steps by itself every two seconds |
   | The plan changes | Restores the channels, then opens a session for the new curves. The restore is one attempt per channel, with no waiting: the service follows the plan with a sample request and gives up on the worker after 750 ms. A channel that can't be handed back (another tool holds the bus) gets one try at 100 %, which needs the same bus and can fail too. The old session stays, retries on its steps, and the new plan opens when the channel is back ([decision 35](../decisions.md)) |
   | The plan has no enabled curve | Restores the channels it holds and every channel the store still records, then holds no session (unless a restore failed and is being retried) |
-  | The machine sleeps | Restores every channel at once and writes nothing until it wakes |
+  | The machine sleeps | Restores every channel at once and writes nothing until it wakes, except for a channel whose restore failed while it was in manual mode: that one is held at 100 % and its restore is retried on every tick (decision 47) |
   | The machine wakes | Takes control again after a run of good readings |
   | A panic in the worker | The panic hook halts the fan bus (it then refuses every write but a restore and a write of 100 % to a channel no restore has handed back) and restores from the saved registers, without the controller (the release profile aborts; an unwinding build takes no fan again, in any session, until the process restarts) |
-  | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds. No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
-  | A restore fails | The record is kept and the restore is retried on every step, also after a stop; the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back. After a panic hook halted the bus and its restore failed, the write of 100 % still goes through (the halt lets it pass until a restore has completed), so the fan is held at full speed meanwhile |
+  | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds, if the machine hasn't had a cold start since: a cold start has the BIOS program the chip again, so the saved registers are dropped (decision 48). A Fast Startup shutdown or a hibernation keeps the boot, so they are not (issue 277). No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
+  | A restore fails | The record is kept and the restore is retried on every step, also after a stop. A channel known to be in manual mode is held at 100 % after the failed release and after each retry that fails again (decision 47); the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back. After a panic hook halted the bus and its restore failed, the write of 100 % still goes through (the halt lets it pass until a restore has completed), so the fan is held at full speed meanwhile |
   | Another program holds the ISA mutex for 3 seconds or more | The bus counts its own attempts at the mutex; a run of at least 3 failed attempts spanning 3 seconds ends at the first attempt that gets it. Once a run that long exists and a restore or a write of 100 % (the sensor fail-safe, the hold above) has just found the mutex held, that write is made without the mutex and the channel's status says another program is holding the hardware bus. Curve duties, taking control and every read keep refusing ([decision 36](../decisions.md)) |
 
 - **What the status says**: `ServiceStatus.fans` joins the board's channels,

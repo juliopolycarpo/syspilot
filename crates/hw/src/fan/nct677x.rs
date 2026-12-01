@@ -1322,11 +1322,53 @@ may-stop = false
     /// A rig whose write of pwm 1's fan-mode register fails while the returned
     /// flag is set.
     fn rig_with_a_failing_mode_write() -> (Rig, Arc<AtomicBool>) {
-        let inner = ReplaySuperIo::new(chip_fixture());
+        rig_with_a_failing_mode_write_over_bios_duty(BIOS_DUTY)
+    }
+
+    /// [`rig_with_a_failing_mode_write`] on a chip whose BIOS left `bios_duty`
+    /// in pwm 1's duty register. A BIOS automatic mode does not use that
+    /// register as the output, so it can hold anything, 0 on a board whose fans
+    /// stop.
+    fn rig_with_a_failing_mode_write_over_bios_duty(bios_duty: u8) -> (Rig, Arc<AtomicBool>) {
+        let mut fixture = chip_fixture();
+        // The duty register and the register the duty is read back from.
+        for address in [0x109u16, 0x001] {
+            let key = superio_hwm_key(SuperIoSlot::Primary, (address >> 8) as u8, address as u8);
+            fixture.set(key, u64::from(bios_duty));
+        }
+        let inner = ReplaySuperIo::new(fixture);
         let writes = inner.write_log();
         let failing = Arc::new(AtomicBool::new(false));
         let io = FailingModeWriteSuperIo { inner, failing: failing.clone() };
         (rig_over(Box::new(io), writes), failing)
+    }
+
+    /// The rig of a fan that stops under the BIOS's automatic mode (its duty
+    /// register holds 0), with pwm 1 under manual control at 40 %, then another
+    /// program holding the ISA mutex long enough for the two safety writes to
+    /// go around it and the chip refusing every write of the fan-mode
+    /// register. What a half-failed restore leaves behind is then the saved 0
+    /// in the duty register of a channel still in manual mode.
+    fn controlled_fan_whose_restore_fails_on_the_mode_write()
+    -> (Rig, MemoryOriginalStore, FanController, Arc<AtomicBool>) {
+        let (rig, failing) = rig_with_a_failing_mode_write_over_bios_duty(0);
+        let store = MemoryOriginalStore::default();
+        let mut controller = controller_over(&rig, &store);
+        for _ in 0..3 {
+            controller.tick(&readings(Some(45.0)), 1.0);
+        }
+        assert_eq!(rig.register(0x102), 0x05, "setup: pwm1 is in manual mode");
+        assert_eq!(rig.register(0x109), 102, "setup: pwm1 follows the curve at 40 %");
+        let mut other_program = rig.channel(1);
+        rig.hold_for(&mut other_program, 3, Duration::from_secs(2));
+        failing.store(true, Ordering::SeqCst);
+        (rig, store, controller, failing)
+    }
+
+    /// pwm 1's mode and duty registers, read without the mutex that a test
+    /// has another program hold.
+    fn pwm1_registers_without_the_mutex(rig: &Rig) -> (u8, u8) {
+        (rig.register_without_the_mutex(0x102), rig.register_without_the_mutex(0x109))
     }
 
     #[test]
@@ -1351,7 +1393,8 @@ may-stop = false
         assert!(rig.register(0x102) & MODE_FIELD == 0, "setup: the channel is still manual");
 
         // So the fan can still be held at 100 %, which is what the controller
-        // does when a restore fails.
+        // does when a restore fails (`a_restore_that_half_fails_in_a_tick...`,
+        // below, drives it through `FanController::tick`).
         channel.set_duty(100.0).unwrap();
         assert_eq!(
             rig.fan_writes()[before..],
@@ -1365,6 +1408,125 @@ may-stop = false
             channel.set_duty(100.0).unwrap_err().to_string(),
             handed_back_refusal("0x0109"),
             "(100 % after the restore that went through)"
+        );
+    }
+
+    #[test]
+    fn a_restore_that_half_fails_in_a_tick_leaves_the_fan_at_full_duty_not_at_the_saved_duty() {
+        let (rig, store, mut controller, _failing) =
+            controlled_fan_whose_restore_fails_on_the_mode_write();
+
+        // A hotter reading asks for 80 %, which the held mutex refuses, so
+        // the controller lets go. Its restore goes around the mutex, writes
+        // the saved duty (0, which stops this fan) and fails on the mode.
+        let events = controller.tick(&readings(Some(70.0)), 1.0);
+
+        assert_eq!(
+            controller.phase("pwm1"),
+            Some(Phase::ReleasePending),
+            "(pwm1 after a restore that failed on the mode write): expected the restore pending"
+        );
+        let (mode, duty) = pwm1_registers_without_the_mutex(&rig);
+        assert_eq!(mode & MODE_FIELD, 0, "(pwm1 mode): expected the channel still manual");
+        assert_eq!(
+            duty, 255,
+            "(pwm1 duty after a restore that wrote the saved 0 and failed on the mode): expected the fan held at 100 % | received: {duty:#04x}"
+        );
+        let writes = rig.fan_writes();
+        assert_eq!(
+            writes[writes.len() - 2..],
+            [(0x109, 0), (0x109, 255)],
+            "(last two writes): expected the restore's saved duty, then the hold at full duty"
+        );
+        assert!(
+            events.iter().any(|event| matches!(&event.event, ChannelEvent::FailSafe { reason }
+                if reason.starts_with("pwm1: held at 100 % until the BIOS registers are written back"))),
+            "(events): expected the hold at full duty reported | received: {events:?}"
+        );
+        assert_eq!(store.records().len(), 1, "(store): expected the record kept for the restore");
+    }
+
+    #[test]
+    fn every_retry_that_half_fails_holds_the_fan_at_full_duty_until_one_goes_through() {
+        let (rig, store, mut controller, failing) =
+            controlled_fan_whose_restore_fails_on_the_mode_write();
+        controller.tick(&readings(Some(70.0)), 1.0);
+
+        // The next ticks retry the restore, which writes the saved 0 again
+        // over the hold and fails on the mode again.
+        for round in 1..=2 {
+            let before = rig.fan_writes().len();
+            controller.tick(&readings(Some(70.0)), 1.0);
+            let (mode, duty) = pwm1_registers_without_the_mutex(&rig);
+            assert_eq!(mode & MODE_FIELD, 0, "(retry {round}, pwm1 mode): expected still manual");
+            assert_eq!(
+                duty, 255,
+                "(retry {round}, pwm1 duty): expected the fan held at 100 % after the retry | received: {duty:#04x}"
+            );
+            assert_eq!(
+                rig.fan_writes()[before..],
+                [(0x109, 0), (0x109, 255)],
+                "(retry {round}): expected the restore's saved duty, then the hold at full duty"
+            );
+        }
+
+        // The chip takes the mode write and the other program lets go: the
+        // restore goes through, and nothing holds the channel after it.
+        failing.store(false, Ordering::SeqCst);
+        rig.free_the_bus();
+        let before = rig.fan_writes().len();
+        let events = controller.tick(&readings(Some(70.0)), 1.0);
+        assert_eq!(controller.phase("pwm1"), Some(Phase::Bios));
+        assert!(
+            events.iter().any(|event| matches!(event.event, ChannelEvent::Released { .. })),
+            "(tick after the chip works): expected the release | received: {events:?}"
+        );
+        assert_eq!(rig.fan_writes()[before..], [(0x109, 0), (0x102, BIOS_MODE)]);
+        assert_eq!(rig.register(0x102), BIOS_MODE);
+        assert_eq!(rig.register(0x109), 0, "(pwm1 duty): expected the BIOS's own saved duty");
+        assert!(store.records().is_empty(), "(store): expected the record cleared");
+    }
+
+    #[test]
+    fn a_stopped_controllers_retry_that_half_fails_holds_the_fan_at_full_duty_too() {
+        let (rig, _store, mut controller, _failing) =
+            controlled_fan_whose_restore_fails_on_the_mode_write();
+
+        // One attempt and the hold, as a plan change makes them.
+        controller.stop_without_waiting();
+        assert_eq!(controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        assert_eq!(pwm1_registers_without_the_mutex(&rig).1, 255, "setup: held after the stop");
+
+        controller.tick(&readings(Some(45.0)), 1.0);
+        assert_eq!(
+            pwm1_registers_without_the_mutex(&rig).1,
+            255,
+            "(pwm1 duty after the retry of a stopped controller): expected the fan held at 100 %"
+        );
+    }
+
+    #[test]
+    fn a_recovery_whose_restore_half_fails_leaves_the_fan_at_full_duty() {
+        let (rig, failing) = rig_with_a_failing_mode_write_over_bios_duty(0);
+        let store = MemoryOriginalStore::default();
+        let mut crashed = controller_over(&rig, &store);
+        for _ in 0..3 {
+            crashed.tick(&readings(Some(45.0)), 1.0);
+        }
+        // Its `Drop` would hand the fan back; a crash does not get to run it.
+        let _crashed = ManuallyDrop::new(crashed);
+        assert_eq!(rig.register(0x102), 0x05, "setup: the crash left manual mode");
+
+        failing.store(true, Ordering::SeqCst);
+        let mut restarted = controller_over(&rig, &store);
+        restarted.recover();
+
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::ReleasePending));
+        assert_eq!(rig.register(0x102) & MODE_FIELD, 0, "(pwm1 mode): expected still manual");
+        assert_eq!(
+            rig.register(0x109),
+            255,
+            "(pwm1 duty after a recovery whose restore wrote the saved 0 and failed on the mode): expected the fan held at 100 %"
         );
     }
 

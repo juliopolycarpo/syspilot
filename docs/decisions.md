@@ -1453,3 +1453,119 @@ at the thread: PDH's pages for `PdhOpenQuery` and `PdhCollectQueryData` say
 nothing about threads, and a counter opened on one thread and read on another
 returned a plausible percentage when tried. That is a measurement, not a
 promise.
+
+## 47. A restore that fails on the mode write is followed by a hold at 100 %
+
+**Decision.** A restore keeps its order, the saved duty and then the saved
+mode. A channel that a release leaves pending while it is known to be in manual
+mode is held at 100 % in the same step, and again after every retry that fails,
+whether the controller is running, suspended or stopped. "Known to be in manual
+mode" is what decision 36 uses for the write around the mutex: SysPilot's
+takeover reached the chip, or a read found manual mode. A recovery that found a
+stored original and could not read the channel's mode counts too, because the
+record says SysPilot may have taken the channel: the write of 100 % reads the
+mode first and is refused on a channel the BIOS runs, and only the write around
+the mutex stays limited to a channel known to be manual. A channel that is
+neither is left alone, since the write would only meet the mode check and wait
+for the bus. The releases that hold are the ones after a failed write in a tick
+(the curve's duty, the sensor fail-safe's 100 %, a takeover), after a recovery
+and after a suspend, plus the retry of every tick. The final stop and the stop
+for a plan change keep their single hold at the end of their own retry
+(decision 35).
+
+**Why.** The saved duty is what the BIOS's automatic mode left in the
+manual-duty register. That mode doesn't use the register as the output, so
+nothing checked the value against the channel's minimum, and a board whose
+fans stop leaves 0. The restore writes it while the channel is still manual,
+so the output doesn't jump when the mode hands it over. When the mode write
+then fails, the channel stays manual at that value, and the controller only
+reported a pending restore: a tick that failed to write held nothing, and each
+retry wrote the saved duty again over any hold before it. Only the stop paths
+held, and a stopped controller's own retries undid that hold. The chip-level
+test drives it with a board whose duty register holds 0 and a mode write that
+fails: before, the fan sat at 0 % in manual mode, after, at 100 %.
+
+**Alternative.** Write the mode first and the duty after, so a failure of the
+second write leaves the channel with the BIOS. Not taken. The Linux nct6775
+driver, the one description of these registers available here, writes 255 to
+the manual-duty register and then the mode when it switches a channel to full
+speed (`store_pwm_enable`, mode `off`), the order the takeover here uses. It
+refuses a write to that register while an automatic mode is selected
+(`store_pwm` returns `-EBUSY`: "it will fail to set") and reads the output of
+an automatic mode from the separate read-back register instead. A duty written
+after the mode is the write the driver refuses, and nothing says what the chip
+does with it. No chip has run this code (replay only), so reordering would move
+that unknown from the failure case to every restore, the case that works. The
+hold changes only what happens after a failure.
+
+**Cost.** A tick that retries a restore that keeps failing makes a second bus
+attempt for the hold, so on a held bus it takes up to one bus wait more, and it
+reports the hold again each time. The fan runs at full speed until a restore
+goes through. The drop that follows a final stop still tries once more and
+doesn't hold after it, so a restore that writes the saved duty and fails there
+can leave the fan at it as the process ends.
+
+## 48. A saved original belongs to the boot it was saved in
+
+**Decision.** Each record in `fan-originals.toml` carries the boot it was saved
+in, and the store hands out only the records of the boot the machine is in. A
+record of an earlier boot isn't loaded or listed, so the recovery treats its
+channel as one with no record: one in manual mode is raised to its minimum and
+blocked, one the BIOS runs is left alone. The next write leaves the record out
+of the file. A record with no boot (a file an earlier build wrote, or a store
+that couldn't read the boot) is kept and restored as before.
+
+The boot is the creation time of the System process (process 4), a `FILETIME`
+read with `OpenProcess` and `GetProcessTimes` once when the store is made. The
+kernel creates that process while it starts, so every reading in one kernel
+session gives the same number and a cold start gives another. A Fast Startup
+shutdown and a hibernation keep the session, so they keep the number: they are
+not covered (see Cost).
+
+**Why.** The saved registers are what the BIOS had set up in the boot that saved
+them. A reboot has the BIOS program the chip again, and the user can change the
+header's mode in the setup in between, so a recovery that writes the old
+registers puts the old mode over the new one. It did that after every reboot
+that followed a crash or a power cut, since the record outlived the boot.
+
+**Alternatives.** The time now minus `GetTickCount64`. Two readings in one boot
+differ by every step of the clock: the time service steps a clock that a dead
+battery set years back soon after the boot, and the user can set it. Comparing
+them needs a tolerance, and any tolerance has a reboot inside it that counts as
+the same boot, while a step larger than it drops a record that is still good.
+The creation time of a process is a value stored once and compared for
+equality, with no clock in it. A random id in a volatile registry key would do
+the same, but `hw` writes no registry value and would need a key under the
+instance's name.
+
+Dropping a record with no boot, as the stricter rule, was not taken because the
+two mistakes aren't alike. An old record restored by mistake hands the channel
+to the BIOS's automatic mode, which keeps the fan cooled and at worst overrides
+a changed setting until the next boot. One dropped by mistake leaves a channel
+in manual mode that nobody follows. No release has fan control, so the files
+without a boot are a developer's.
+
+**Cost.** This rests on the BIOS programming the chip at every start, which
+nothing here has seen (replay only). On a board that keeps its registers over a
+reboot, a channel a crash left in manual mode isn't handed back after it: it is
+raised to its minimum and blocked at that duty instead. A step of the clock
+doesn't move the creation time, since Windows stores it when it makes the
+process, but no test here has stepped a clock. A record of an earlier boot
+stays in the file, unseen, until the next write. When process 4 can't be opened
+the store has no boot, saves none and keeps every record, as before.
+
+**Not covered: Fast Startup and hibernation.** Fast Startup is on by default.
+Microsoft documents it as a hibernation of the kernel session at shutdown, with
+the user sessions logged off, and a resume from hibernation restores that
+session. The System process is in it, so the creation time is the same after
+both, although the firmware runs at power-on and the BIOS programs the chip
+again. A record still in the file at such a shutdown counts as the next start's
+and is restored, as it was before this change. A normal shutdown hands the fans
+back and clears the record, so that takes a restore that failed at the shutdown
+or a worker that crashed just before it. An identity that changes on a hybrid
+boot wasn't found: none could be measured without hibernating a machine, and
+the documentation of the candidates (the kernel's boot counter, the last wake
+time, the sleep time that `QueryInterruptTime` counts and
+`QueryUnbiasedInterruptTime` leaves out) doesn't say they change on one. Issue
+277 lists them and what to measure; until then the code and the research
+notes say this isn't covered.
