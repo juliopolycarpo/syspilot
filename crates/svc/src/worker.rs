@@ -525,7 +525,7 @@ impl WorkerHardware {
                 true
             }
             Err(error) => {
-                self.fail(&format!("The sensor worker could not be started: {error}"));
+                self.fail(&format!("The sensor worker couldn't be started: {error}"));
                 false
             }
         }
@@ -540,7 +540,7 @@ impl WorkerHardware {
         let link = self
             .spawner
             .spawn()
-            .map_err(|error| format!("The sensor worker could not be started: {error}"))?;
+            .map_err(|error| format!("The sensor worker couldn't be started: {error}"))?;
         // Waited for right here: nobody needs telling.
         let mut worker = Worker::start(link, self.fans.clone(), nobody_to_tell());
         let probed = worker.probed()?;
@@ -1411,7 +1411,7 @@ mod tests {
         let DriverState::Failed { error } = installed.driver().state else {
             panic!("(worker hardware): expected a failed driver state when the worker is missing");
         };
-        assert!(error.starts_with("The sensor worker could not be started"), "{error}");
+        assert!(error.starts_with("The sensor worker couldn't be started"), "{error}");
         assert_eq!(installed.system_info(), SystemInfo::default());
         assert_eq!(started.load(Ordering::Relaxed), 0);
 

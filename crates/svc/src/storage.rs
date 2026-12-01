@@ -259,7 +259,7 @@ impl StateStore for FileStore {
                 Ok(bytes) => return Some(String::from_utf8_lossy(&bytes).into_owned()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
                 Err(error) if tried == READ_ATTEMPTS => {
-                    return Some(format!("{name} could not be read: {error}"));
+                    return Some(format!("{name} couldn't be read: {error}"));
                 }
                 Err(_) => {
                     tried += 1;
@@ -469,7 +469,7 @@ mod tests {
 
         let text = store.load("applied.toml").expect("a held file is not `None`");
         assert!(
-            text.starts_with("applied.toml could not be read: "),
+            text.starts_with("applied.toml couldn't be read: "),
             "(held file): expected the reason | received: {text:?}"
         );
         drop(held);
@@ -521,7 +521,7 @@ mod tests {
         let core = core_over(FileStore::new(dir.clone()));
         let problems = core.problems();
         assert!(
-            problems.len() == 1 && problems[0].starts_with("The saved profile could not be read"),
+            problems.len() == 1 && problems[0].starts_with("The saved profile couldn't be read"),
             "(UTF-16 profile): expected one problem about the saved profile | received: {problems:?}"
         );
         assert!(

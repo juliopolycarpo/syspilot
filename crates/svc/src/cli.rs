@@ -223,7 +223,7 @@ fn human_duration(seconds: u64) -> String {
 
 fn driver_line(driver: &DriverState, url: &str) -> String {
     match driver {
-        DriverState::Missing => format!("PawnIO is not installed. Get it from {url}"),
+        DriverState::Missing => format!("PawnIO isn't installed. Get it from {url}"),
         DriverState::Ready { version } => format!("PawnIO {version}"),
         DriverState::TooOld { version, required } => {
             format!(
@@ -237,10 +237,10 @@ fn driver_line(driver: &DriverState, url: &str) -> String {
 /// How SysPilot updates itself and where that stands, in one line.
 fn update_line(update: &UpdateStatus) -> String {
     let state = match &update.state {
-        UpdateState::Unavailable => return "this copy does not update itself".into(),
+        UpdateState::Unavailable => return "this copy doesn't update itself".into(),
         UpdateState::Idle if update.checked_unix.is_some() => "up to date".to_owned(),
         UpdateState::Idle if update.mode == UpdateMode::Off => "not checking".to_owned(),
-        UpdateState::Idle => "has not checked yet".to_owned(),
+        UpdateState::Idle => "hasn't checked yet".to_owned(),
         UpdateState::Checking => "checking for a new version".to_owned(),
         UpdateState::Available { version } => format!("version {version} is available"),
         UpdateState::Installing => "installing a new version".to_owned(),
@@ -360,7 +360,7 @@ fn fans_section(fans: &FanStatus) -> String {
                     percent(channel.target_duty_pct)
                 )
             }
-            FanPhase::ReleasePending => "handing back to the BIOS did not work, retrying".into(),
+            FanPhase::ReleasePending => "handing back to the BIOS didn't work, retrying".into(),
             FanPhase::Blocked => "left alone: found in manual mode with no saved setting".into(),
             FanPhase::Bios if channel.active => "BIOS control, curve waiting for sensors".into(),
             FanPhase::Bios if !channel.curve.is_empty() => {
@@ -483,7 +483,7 @@ fn tuning_section(tuning: &TuningStatus) -> String {
                 "setting held back: the machine stopped after it was last applied".to_owned()
             }
             TuningState::Failed { reason } => format!("setting failed: {reason}"),
-            TuningState::Missing => "setting for a device that is not there".to_owned(),
+            TuningState::Missing => "setting for a device that isn't there".to_owned(),
         };
         let _ = writeln!(out, "  {} - {state}", device.name);
         for control in device.controls.iter().filter(|control| control.current != control.default) {
@@ -704,7 +704,7 @@ pub fn render_info(info: &SystemInfo) -> String {
 fn connect(instance: &Instance) -> Result<Client, String> {
     Client::connect(instance).map_err(|error| match error {
         ClientError::NotRunning => format!(
-            "{} is not running. Start the service, or run `syspilot-svc run` in an elevated terminal.",
+            "{} isn't running. Start the service, or run `syspilot-svc run` in an elevated terminal.",
             instance.name()
         ),
         other => other.to_string(),
@@ -1022,7 +1022,7 @@ mod tests {
                 auto_time: Some(true),
                 ..RegionStatus::default()
             },
-            problems: vec!["Settings could not be saved to disk: disk full".into()],
+            problems: vec!["Settings couldn't be saved to disk: disk full".into()],
         }
     }
 
@@ -1067,7 +1067,7 @@ mod tests {
         );
         view.power.on_battery = true;
         view.power.held_back = true;
-        view.power.problem = Some("The plan was not switched on".into());
+        view.power.problem = Some("The plan wasn't switched on".into());
         let text = render_status(&view);
         assert_eq!(
             section(&text, "Power"),
@@ -1076,7 +1076,7 @@ mod tests {
                  \x20 Plan           Balanced (on battery)\n\
                  \x20 Hibernation    on, fast startup off\n\
                  \x20 ! Something else keeps changing the power settings, so they are no longer put back. Apply them again on the Power page, or wake or restart the PC.\n\
-                 \x20 ! The plan was not switched on\n"
+                 \x20 ! The plan wasn't switched on\n"
             ),
             "(power section, on battery and held back): expected both problems | received:\n{text}"
         );
@@ -1102,7 +1102,7 @@ mod tests {
     fn status_view_marks_each_line_of_the_power_problem() {
         let mut view = status();
         view.power.problem =
-            Some("Hibernation could not be read: x\nFast startup could not be read: y".into());
+            Some("Hibernation couldn't be read: x\nFast startup couldn't be read: y".into());
         let text = render_status(&view);
         assert_eq!(
             section(&text, "Power"),
@@ -1110,8 +1110,8 @@ mod tests {
                 "Power\n\
                  \x20 Plan           Balanced (plugged in)\n\
                  \x20 Hibernation    on, fast startup off\n\
-                 \x20 ! Hibernation could not be read: x\n\
-                 \x20 ! Fast startup could not be read: y\n"
+                 \x20 ! Hibernation couldn't be read: x\n\
+                 \x20 ! Fast startup couldn't be read: y\n"
             ),
             "(two-line power problem): expected each line marked on its own | received:\n{text}"
         );
@@ -1166,10 +1166,10 @@ mod tests {
             render_status(&status()),
             "SysPilot 0.1.0 (service, up 2m 5s)\n\
              \x20 Windows build  26100\n\
-             \x20 Driver         PawnIO is not installed. Get it from https://pawnio.eu/\n\
+             \x20 Driver         PawnIO isn't installed. Get it from https://pawnio.eu/\n\
              \x20 Clients        1 subscribed, sampling sensors\n\
              \x20 Sensor logs    C:\\ProgramData\\SysPilot\\logs\n\
-             \x20 Updates        notify, has not checked yet\n\
+             \x20 Updates        notify, hasn't checked yet\n\
              Features\n\
              \x20  no  Fan speeds (needs PawnIO)\n\
              Power\n\
@@ -1179,7 +1179,7 @@ mod tests {
              \x20 Time zone      UTC (set automatically: off)\n\
              \x20 Clock          set automatically: on, not synced by SysPilot yet\n\
              Problems\n\
-             \x20 ! Settings could not be saved to disk: disk full\n"
+             \x20 ! Settings couldn't be saved to disk: disk full\n"
         );
     }
 
@@ -1188,13 +1188,10 @@ mod tests {
         let line =
             |mode, state, checked_unix| update_line(&UpdateStatus { mode, state, checked_unix });
         let found = UpdateState::Available { version: "0.2.1".into() };
-        let failed = UpdateState::Failed { reason: "github.com could not be reached".into() };
+        let failed = UpdateState::Failed { reason: "github.com couldn't be reached".into() };
         assert_eq!(line(UpdateMode::Notify, UpdateState::Idle, Some(1)), "notify, up to date");
         assert_eq!(line(UpdateMode::Off, UpdateState::Idle, None), "off, not checking");
-        assert_eq!(
-            line(UpdateMode::Notify, UpdateState::Idle, None),
-            "notify, has not checked yet"
-        );
+        assert_eq!(line(UpdateMode::Notify, UpdateState::Idle, None), "notify, hasn't checked yet");
         assert_eq!(line(UpdateMode::Off, UpdateState::Idle, Some(1)), "off, up to date");
         assert_eq!(
             line(UpdateMode::Automatic, UpdateState::Checking, None),
@@ -1207,11 +1204,11 @@ mod tests {
         );
         assert_eq!(
             line(UpdateMode::Notify, failed, None),
-            "notify, failed: github.com could not be reached"
+            "notify, failed: github.com couldn't be reached"
         );
         assert_eq!(
             line(UpdateMode::Automatic, UpdateState::Unavailable, None),
-            "this copy does not update itself"
+            "this copy doesn't update itself"
         );
     }
 
@@ -1242,10 +1239,10 @@ mod tests {
     fn a_failed_update_check_is_an_error_and_any_other_outcome_is_not() {
         let status =
             |state| UpdateStatus { mode: UpdateMode::Notify, state, checked_unix: Some(1) };
-        let failed = UpdateState::Failed { reason: "github.com could not be reached".into() };
+        let failed = UpdateState::Failed { reason: "github.com couldn't be reached".into() };
         assert_eq!(
             check_outcome(&status(failed)),
-            Err("notify, failed: github.com could not be reached".to_owned())
+            Err("notify, failed: github.com couldn't be reached".to_owned())
         );
         assert_eq!(check_outcome(&status(UpdateState::Idle)), Ok("notify, up to date\n".into()));
         let found = UpdateState::Available { version: "0.2.1".into() };
@@ -1329,7 +1326,7 @@ mod tests {
              \x20 Radeon RX 550 Series - setting applied\n\
              \x20   power-limit         -20 % (default 0 %)\n\
              \x20   core-p7-voltage     1000 mV (default 1050 mV)\n\
-             \x20 gpu.amd-0000.bus-9 - setting for a device that is not there\n";
+             \x20 gpu.amd-0000.bus-9 - setting for a device that isn't there\n";
         assert_eq!(
             section(&text, "Tuning"),
             Some(expected),
@@ -1372,7 +1369,7 @@ mod tests {
         let mut view = status();
         view.fans = FanStatus {
             availability: FanAvailability::ReadOnly {
-                reason: "the board's entry has not been validated".into(),
+                reason: "the board's entry hasn't been validated".into(),
             },
             board: "ACME A320".into(),
             channels: vec![FanChannelStatus {
@@ -1386,7 +1383,7 @@ mod tests {
             section(&text, "Fans"),
             Some(
                 "Fans (ACME A320)\n\
-                 \x20 Control        read-only: the board's entry has not been validated\n\
+                 \x20 Control        read-only: the board's entry hasn't been validated\n\
                  \x20 board.pwm1    CPU fan - BIOS control\n"
             ),
             "(fans section of a read-only board): expected the reason | received:\n{text}"
@@ -1548,7 +1545,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             unix_secs: 1_795_444_745,
             id: "power".into(),
             kind: HistoryKind::Failed,
-            detail: "Hibernation could not be put back: denied\nFast startup could not be put back: denied".into(),
+            detail: "Hibernation couldn't be put back: denied\nFast startup couldn't be put back: denied".into(),
         }];
         let received = render_history(&events);
         let head = "2026-11-23T14:39:05Z  failed     power  ";
@@ -1556,7 +1553,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
         assert_eq!(
             received,
             format!(
-                "{head}Hibernation could not be put back: denied\n{under}Fast startup could not be put back: denied\n"
+                "{head}Hibernation couldn't be put back: denied\n{under}Fast startup couldn't be put back: denied\n"
             ),
             "(two-line detail): expected the second line under the first | received: {received:?}"
         );
@@ -1568,12 +1565,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             unix_secs: 1_795_444_745,
             id: String::new(),
             kind: HistoryKind::Failed,
-            detail: "The saved original settings could not be read".into(),
+            detail: "The saved original settings couldn't be read".into(),
         }];
         let received = render_history(&events);
         assert_eq!(
             received,
-            "2026-11-23T14:39:05Z  failed     syspilot  The saved original settings could not be read\n",
+            "2026-11-23T14:39:05Z  failed     syspilot  The saved original settings couldn't be read\n",
             "(empty ID): expected syspilot in the ID column | received: {received:?}"
         );
     }

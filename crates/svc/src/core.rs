@@ -104,7 +104,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                     // reverted, which is the one consistent state left.
                     let _ = store.save(REJECTED_PROFILE_NAME, &text);
                     let message = format!(
-                        "The saved profile could not be read and was set aside; all tweaks were turned off. {problem}"
+                        "The saved profile couldn't be read and was set aside; all tweaks were turned off. {problem}"
                     );
                     (Profile::default(), Some(message))
                 }
@@ -284,7 +284,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let store_problem = self
             .enforcer
             .store_error()
-            .map(|problem| format!("Settings could not be saved to disk: {problem}"));
+            .map(|problem| format!("Settings couldn't be saved to disk: {problem}"));
         self.profile_problem.iter().cloned().chain(store_problem).collect()
     }
 
@@ -342,7 +342,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             },
             Request::SetFans(fans) => {
                 if !self.fan_control && !fans.is_empty() {
-                    let message = "Fan control is not enabled in this build.";
+                    let message = "Fan control isn't enabled in this build.";
                     return (error(ErrorCode::Unsupported, message), effects);
                 }
                 let mut profile = self.profile.clone();
@@ -539,7 +539,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             }
         }
         if !self.fan_control && !profile.fans.is_empty() {
-            return error(ErrorCode::Unsupported, "Fan control is not enabled in this build.");
+            return error(ErrorCode::Unsupported, "Fan control isn't enabled in this build.");
         }
         effects.logging = profile.logging != self.profile.logging;
         effects.updates = profile.updates != self.profile.updates;
@@ -573,7 +573,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             return error(ErrorCode::Failed, message);
         }
         if let Err(problem) = self.store.save(PROFILE_NAME, &profile.to_toml()) {
-            return error(ErrorCode::Failed, format!("The profile could not be saved: {problem}"));
+            return error(ErrorCode::Failed, format!("The profile couldn't be saved: {problem}"));
         }
         self.profile = profile;
         self.profile_problem = None;
@@ -1179,7 +1179,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let problems = restarted.core.problems();
         assert_eq!(
             problems,
-            ["The saved profile could not be read and was set aside; all tweaks were turned off. \
+            ["The saved profile couldn't be read and was set aside; all tweaks were turned off. \
               (profile): TOML parse error at line 2, column 11\n  |\n2 | enabled = 7\n  \
               |           ^\ninvalid type: integer `7`, expected a sequence\n"],
             "(unreadable profile): expected one problem naming the TOML error"

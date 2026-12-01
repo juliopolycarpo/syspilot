@@ -292,7 +292,7 @@ impl Enforcer {
                     enforcer.record(
                         "",
                         HistoryKind::Failed,
-                        format!("The saved original settings could not be read, so earlier changes can't be reverted automatically: {error}"),
+                        format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically: {error}"),
                     );
                 }
             }
@@ -621,7 +621,7 @@ impl Enforcer {
                     &unit.entry,
                     HistoryKind::Failed,
                     format!(
-                        "Could not revert {described}: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now."
+                        "Couldn't revert {described}: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now."
                     ),
                 );
                 self.applied_dirty = true;
@@ -660,7 +660,7 @@ impl Enforcer {
                     self.record(
                         &unit.entry,
                         HistoryKind::Failed,
-                        format!("Could not revert {described}: {error}"),
+                        format!("Couldn't revert {described}: {error}"),
                     );
                 }
             }
@@ -1940,7 +1940,7 @@ mod tests {
         );
         // What follows the prefix is the TOML parser's own message, which a
         // dependency update may reword.
-        let prefix = "The saved original settings could not be read, so earlier changes can't be \
+        let prefix = "The saved original settings couldn't be read, so earlier changes can't be \
                       reverted automatically: ";
         let detail = &enforcer.history(1)[0].detail;
         assert!(
@@ -2359,7 +2359,7 @@ mod tests {
     /// whose original value was unknown.
     fn unknown_original_failure(plan_name: &str) -> String {
         format!(
-            "Could not revert Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged in plan \
+            "Couldn't revert Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged in plan \
              {plan_name}: the plan already had this value when SysPilot first saw it, so its \
              own value is unknown. It keeps whatever it holds now."
         )

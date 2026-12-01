@@ -202,10 +202,10 @@ mod tests {
         assert!(!row.available, "{row:?}");
         assert_eq!(row.detail, "ACME B550 is validated for fan control; this build leaves it out");
 
-        let reason = "the board's entry has not been validated".to_owned();
+        let reason = "the board's entry hasn't been validated".to_owned();
         describe_fan_feature(&mut row, &status(FanAvailability::ReadOnly { reason }));
         assert!(!row.available, "{row:?}");
-        assert_eq!(row.detail, "Fans are read-only: the board's entry has not been validated");
+        assert_eq!(row.detail, "Fans are read-only: the board's entry hasn't been validated");
     }
 
     // Probing opens the real driver. With the feature on, that is a build that

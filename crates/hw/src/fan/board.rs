@@ -375,8 +375,8 @@ pub enum ReadOnlyReason {
 impl fmt::Display for ReadOnlyReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownBoard => f.write_str("the board is not in the catalog"),
-            Self::NotValidated => f.write_str("the board's entry has not been validated"),
+            Self::UnknownBoard => f.write_str("the board isn't in the catalog"),
+            Self::NotValidated => f.write_str("the board's entry hasn't been validated"),
             Self::ChipMismatch { catalog, detected } => write!(
                 f,
                 "the entry is for {} but the board has {}",
@@ -670,10 +670,10 @@ may-stop = true
 
     #[test]
     fn read_only_reasons_say_what_is_missing() {
-        assert_eq!(ReadOnlyReason::UnknownBoard.to_string(), "the board is not in the catalog");
+        assert_eq!(ReadOnlyReason::UnknownBoard.to_string(), "the board isn't in the catalog");
         assert_eq!(
             ReadOnlyReason::NotValidated.to_string(),
-            "the board's entry has not been validated"
+            "the board's entry hasn't been validated"
         );
     }
 

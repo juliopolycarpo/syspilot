@@ -143,10 +143,10 @@ pub fn detect(os: &Os, action: &Action, target: &Target) -> Result<Detection, Os
         }
         Action::Service(action) => match os.services.start_type(&action.service)? {
             None => Ok(Detection::NotApplicable {
-                reason: format!("service {} is not installed", action.service),
+                reason: format!("service {} isn't installed", action.service),
             }),
             Some(ServiceStart::Boot | ServiceStart::System) => Ok(Detection::NotApplicable {
-                reason: format!("{} is a boot-start driver and is not managed", action.service),
+                reason: format!("{} is a boot-start driver and isn't managed", action.service),
             }),
             Some(start) => Ok(judge(start == service_start(action.start), start.to_string())),
         },
@@ -637,7 +637,7 @@ mod tests {
         let detection = detect(&os, &action("Ghost"), &Target::Machine).unwrap();
         assert_eq!(
             detection,
-            Detection::NotApplicable { reason: "service Ghost is not installed".into() }
+            Detection::NotApplicable { reason: "service Ghost isn't installed".into() }
         );
         assert_eq!(
             capture(&os, &action("Ghost"), &Target::Machine).unwrap_err().kind,
@@ -649,7 +649,7 @@ mod tests {
         assert_eq!(
             detection,
             Detection::NotApplicable {
-                reason: "disk is a boot-start driver and is not managed".into()
+                reason: "disk is a boot-start driver and isn't managed".into()
             },
             "(boot-start driver): expected it left alone"
         );

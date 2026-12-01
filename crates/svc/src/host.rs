@@ -1519,7 +1519,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             [(
                 tuning_history_id(CARD),
                 HistoryKind::Failed,
-                format!("The values could not be set: {reason}")
+                format!("The values couldn't be set: {reason}")
             )],
             "(apply refused by the driver): expected one failure under the card's ID within 2 s"
         );
@@ -1666,7 +1666,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     #[test]
     fn curves_on_a_read_only_board_keep_no_worker_and_say_why() {
         let host = RunningHost::start_with(true);
-        let reason = "the board's entry has not been validated".to_owned();
+        let reason = "the board's entry hasn't been validated".to_owned();
         host.hardware
             .set_fan_layout(board_layout(FanAvailability::ReadOnly { reason: reason.clone() }));
         let mut client = host.client();

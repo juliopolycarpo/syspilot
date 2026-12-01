@@ -147,7 +147,7 @@ fn failed(what: &str, error: &OsError) -> ServiceError {
         OsErrorKind::NotFound => ErrorCode::NotFound,
         _ => ErrorCode::Failed,
     };
-    refused(code, format!("Windows did not {what}. {error}"))
+    refused(code, format!("Windows didn't {what}. {error}"))
 }
 
 fn on_or_off(on: bool) -> &'static str {
@@ -276,7 +276,7 @@ impl PowerKeeper {
             self.source_problem.iter().chain(&self.problem).cloned().collect();
         let mut unreadable_settings: Vec<String> = Vec::new();
         let mut unread = |what: &str, error: OsError| {
-            problems.push(format!("{what} could not be read: {error}"));
+            problems.push(format!("{what} couldn't be read: {error}"));
         };
         let plans = self.options.plans().unwrap_or_else(|error| {
             unread("The power plans", error);
@@ -302,7 +302,7 @@ impl PowerKeeper {
                                     .any(|(guid, key)| *guid == plan.guid && key == spec.key);
                                 if !named {
                                     unreadable_settings.push(format!(
-                                        "The \"{}\" setting of \"{}\" could not be read: {error}",
+                                        "The \"{}\" setting of \"{}\" couldn't be read: {error}",
                                         spec.title, plan.name
                                     ));
                                 }
@@ -341,7 +341,7 @@ impl PowerKeeper {
                 None
             }
         };
-        problems.extend(name_failures(unreadable_settings, "power settings could not be read"));
+        problems.extend(name_failures(unreadable_settings, "power settings couldn't be read"));
         PowerStatus {
             plans,
             active_plan,
@@ -591,7 +591,7 @@ impl PowerKeeper {
             Ok(true) => self.note_switch(plan, on_battery, self.plan_names().as_ref()),
             Ok(false) => {}
             Err(error) => {
-                return Err(format!("The plan for this power source was not switched on: {error}"));
+                return Err(format!("The plan for this power source wasn't switched on: {error}"));
             }
         }
         Ok(())
@@ -642,7 +642,7 @@ impl PowerKeeper {
         let mut put_back: Vec<String> = Vec::new();
         let mut plan_switched = None;
         if let Some(plan) = config.plan_for(on_battery) {
-            let what = format!("The plan {} could not be switched on", named_plan(plan));
+            let what = format!("The plan {} couldn't be switched on", named_plan(plan));
             match attempt(self.activate(plan), &what) {
                 Ok(true) => plan_switched = Some(plan),
                 Ok(false) => {}
@@ -656,7 +656,7 @@ impl PowerKeeper {
             if gone(&value.plan) {
                 // One sentence for the plan, not one per setting kept in it.
                 let lost = format!(
-                    "The kept plan {} is no longer in Windows, so its settings could not be put back",
+                    "The kept plan {} is no longer in Windows, so its settings couldn't be put back",
                     value.plan
                 );
                 if !named.contains(&lost) {
@@ -665,7 +665,7 @@ impl PowerKeeper {
                 continue;
             }
             let what = format!(
-                "\"{}\" could not be put back in plan {}",
+                "\"{}\" couldn't be put back in plan {}",
                 spec.title,
                 named_plan(&value.plan)
             );
@@ -687,7 +687,7 @@ impl PowerKeeper {
             KeptSwitch {
                 wanted: config.hibernation,
                 name: "hibernation",
-                failure: "Hibernation could not be put back",
+                failure: "Hibernation couldn't be put back",
                 read: |options| options.hibernation(),
                 write: |options, on| options.set_hibernation(on),
                 not_put_back: &mut not_put_back.hibernation,
@@ -695,7 +695,7 @@ impl PowerKeeper {
             KeptSwitch {
                 wanted: config.fast_startup,
                 name: "fast startup",
-                failure: "Fast startup could not be put back",
+                failure: "Fast startup couldn't be put back",
                 read: |options| options.fast_startup(),
                 write: |options, on| options.set_fast_startup(on),
                 not_put_back: &mut not_put_back.fast_startup,
@@ -716,7 +716,7 @@ impl PowerKeeper {
                 }
             }
         }
-        named.extend(name_failures(settings, "kept power settings could not be put back"));
+        named.extend(name_failures(settings, "kept power settings couldn't be put back"));
         let problem = (!named.is_empty()).then(|| named.join(PROBLEM_SEPARATOR));
 
         if let Some(plan) = plan_switched {
@@ -944,16 +944,16 @@ mod tests {
     #[test]
     fn failures_past_the_cap_name_the_first_few_and_count_the_rest() {
         let all = ["One failed", "Two failed", "Three failed", "Four failed", "Five failed"];
-        let named = name_failures(sentences(&all), "settings could not be read");
+        let named = name_failures(sentences(&all), "settings couldn't be read");
         assert_eq!(
             named.as_deref(),
-            Some("One failed\nTwo failed\nThree failed\nAnd 2 more settings could not be read"),
+            Some("One failed\nTwo failed\nThree failed\nAnd 2 more settings couldn't be read"),
             "(five failures): expected the first three and a count of the other two"
         );
         let many: Vec<String> = (1..=12).map(|n| format!("Failure {n}")).collect();
-        let named = name_failures(many, "settings could not be read").unwrap_or_default();
+        let named = name_failures(many, "settings couldn't be read").unwrap_or_default();
         assert!(
-            named.ends_with("Failure 3\nAnd 9 more settings could not be read"),
+            named.ends_with("Failure 3\nAnd 9 more settings couldn't be read"),
             "(twelve failures): expected the first three and a count of nine | received: {named:?}"
         );
         assert!(
@@ -964,7 +964,7 @@ mod tests {
 
     #[test]
     fn a_failure_told_twice_is_named_once_and_counted_once() {
-        let same = name_failures(sentences(&["Gone"; 10]), "settings could not be read");
+        let same = name_failures(sentences(&["Gone"; 10]), "settings couldn't be read");
         assert_eq!(
             same.as_deref(),
             Some("Gone"),
@@ -973,10 +973,10 @@ mod tests {
         // Five distinct failures hide behind six sentences: the count is of
         // those, not of the sentences.
         let mixed =
-            name_failures(sentences(&["A", "B", "A", "C", "D", "E"]), "settings could not be read");
+            name_failures(sentences(&["A", "B", "A", "C", "D", "E"]), "settings couldn't be read");
         assert_eq!(
             mixed.as_deref(),
-            Some("A\nB\nC\nAnd 2 more settings could not be read"),
+            Some("A\nB\nC\nAnd 2 more settings couldn't be read"),
             "(six sentences, five distinct): expected a count of two"
         );
     }
@@ -1043,7 +1043,7 @@ mod tests {
         );
         let problem = status.problem.unwrap_or_default();
         assert!(
-            problem.starts_with("Hibernation could not be read: "),
+            problem.starts_with("Hibernation couldn't be read: "),
             "(problem after a failed hibernation read): expected it to name hibernation | received: {problem:?}"
         );
         assert!(
@@ -1065,7 +1065,7 @@ mod tests {
         );
         let problem = status.problem.unwrap_or_default();
         assert!(
-            problem.starts_with("Fast startup could not be read: "),
+            problem.starts_with("Fast startup couldn't be read: "),
             "(problem after a failed fast startup read): expected it to name fast startup | received: {problem:?}"
         );
     }
@@ -1087,9 +1087,9 @@ mod tests {
         assert!(status.plans.is_empty(), "(plans after a failed read): expected none listed");
         let problem = status.problem.unwrap_or_default();
         for named in [
-            "The power plans could not be read: ",
-            "Hibernation could not be read: ",
-            "Fast startup could not be read: ",
+            "The power plans couldn't be read: ",
+            "Hibernation couldn't be read: ",
+            "Fast startup couldn't be read: ",
         ] {
             assert!(
                 problem.contains(named),
@@ -1113,7 +1113,7 @@ mod tests {
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
         options.fail_reads(PowerRead::Hibernation);
         let problem = keeper.status().problem.unwrap_or_default();
-        for named in [GONE_PLAN, "Hibernation could not be read: "] {
+        for named in [GONE_PLAN, "Hibernation couldn't be read: "] {
             assert!(
                 problem.contains(named),
                 "(kept plan missing, hibernation unread): expected {named:?} in the problem | received: {problem:?}"
@@ -1129,7 +1129,7 @@ mod tests {
         options.fail_value_reads(SAVER, VIDEO, DISPLAY_OFF);
         let status = keeper.status();
         let expected = format!(
-            "The \"Turn off the screen after\" setting of \"Power saver\" could not be read: \
+            "The \"Turn off the screen after\" setting of \"Power saver\" couldn't be read: \
              read power setting {VIDEO}/{DISPLAY_OFF}: access denied (error 5)"
         );
         assert_eq!(
@@ -1176,7 +1176,7 @@ mod tests {
         let problem = keeper.status().problem.unwrap_or_default();
         for spec in &failing[..NAMED_FAILURES] {
             let named =
-                format!("The \"{}\" setting of \"Balanced\" could not be read: ", spec.title);
+                format!("The \"{}\" setting of \"Balanced\" couldn't be read: ", spec.title);
             assert!(
                 problem.contains(&named),
                 "(six unreadable settings): expected the first three named, {named:?} | received: {problem:?}"
@@ -1187,7 +1187,7 @@ mod tests {
             "(six unreadable settings): expected the fourth counted, not named | received: {problem:?}"
         );
         assert!(
-            problem.ends_with("And 3 more power settings could not be read"),
+            problem.ends_with("And 3 more power settings couldn't be read"),
             "(six unreadable settings): expected a count of the other three | received: {problem:?}"
         );
     }
@@ -1202,11 +1202,11 @@ mod tests {
         options.fail_reads(PowerRead::Hibernation);
         let problem = keeper.status().problem.unwrap_or_default();
         assert!(
-            problem.starts_with("Hibernation could not be read: "),
+            problem.starts_with("Hibernation couldn't be read: "),
             "(every setting of Balanced and hibernation unreadable): expected hibernation named first | received: {problem:?}"
         );
         let hidden = POWER_SETTINGS.len() - NAMED_FAILURES;
-        let counted = format!("And {hidden} more power settings could not be read");
+        let counted = format!("And {hidden} more power settings couldn't be read");
         assert!(
             problem.ends_with(&counted),
             "(every setting of Balanced unreadable): expected {counted:?} at the end | received: {problem:?}"
@@ -1540,7 +1540,7 @@ mod tests {
             "(fast startup on, hibernation unread): expected a failure, not Invalid | received: {error:?}"
         );
         assert!(
-            error.message.starts_with("Windows did not say whether hibernation is on."),
+            error.message.starts_with("Windows didn't say whether hibernation is on."),
             "(fast startup on, hibernation unread): expected the unread hibernation named | received: {:?}",
             error.message
         );
@@ -1990,7 +1990,7 @@ mod tests {
         keeper.trigger(PowerTrigger::Boot, &config, now);
         let lines = told(&mut keeper);
         // A plan that is gone has no name to give, so the GUID stands in.
-        let expected = format!("The plan {GONE_PLAN} could not be switched on: ");
+        let expected = format!("The plan {GONE_PLAN} couldn't be switched on: ");
         assert!(
             matches!(lines.as_slice(), [(HistoryKind::Failed, detail)] if detail.starts_with(&expected)),
             "(kept plan that is gone): expected one Failed line starting {expected:?} | received: {lines:?}"
@@ -2039,7 +2039,7 @@ mod tests {
         let lines = told(&mut keeper);
         assert!(
             matches!(lines.as_slice(), [(HistoryKind::Failed, detail)]
-                if detail.starts_with("The plan for this power source was not switched on: ")),
+                if detail.starts_with("The plan for this power source wasn't switched on: ")),
             "(battery plan that is gone): expected one Failed line | received: {lines:?}"
         );
     }
@@ -2225,13 +2225,13 @@ mod tests {
         let saver = power_status_plan_name(&keeper, SAVER);
         for line in [
             format!(
-                "The plan {GONE_PLAN} could not be switched on: activate power plan {GONE_PLAN}: not found"
+                "The plan {GONE_PLAN} couldn't be switched on: activate power plan {GONE_PLAN}: not found"
             ),
             format!(
-                "\"{}\" could not be put back in plan \"{saver}\": read power setting {VIDEO}/{DISPLAY_OFF}: access denied",
+                "\"{}\" couldn't be put back in plan \"{saver}\": read power setting {VIDEO}/{DISPLAY_OFF}: access denied",
                 screen_setting.title
             ),
-            "Hibernation could not be put back: read the power capabilities: access denied"
+            "Hibernation couldn't be put back: read the power capabilities: access denied"
                 .to_owned(),
         ] {
             assert!(
@@ -2265,7 +2265,7 @@ mod tests {
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
         let problem = keeper.status().problem.unwrap_or_default();
         for spec in &failing[..NAMED_FAILURES] {
-            let named = format!("\"{}\" could not be put back in", spec.title);
+            let named = format!("\"{}\" couldn't be put back in", spec.title);
             assert!(
                 problem.contains(&named),
                 "(six kept values unreadable): expected the first three named, {named:?} | received: {problem:?}"
@@ -2277,7 +2277,7 @@ mod tests {
             "(six kept values unreadable): expected {fourth} counted, not named | received: {problem:?}"
         );
         assert!(
-            problem.ends_with("And 3 more kept power settings could not be put back"),
+            problem.ends_with("And 3 more kept power settings couldn't be put back"),
             "(six kept values unreadable): expected a count of the other three | received: {problem:?}"
         );
     }
@@ -2320,9 +2320,9 @@ mod tests {
         let other = &POWER_SETTINGS[NAMED_FAILURES + 3];
         options.fail_value_reads(BALANCED_PLAN, other.subgroup, other.setting);
         let problem = keeper.status().problem.unwrap_or_default();
-        let unread = format!("The \"{}\" setting of \"Balanced\" could not be read: ", other.title);
+        let unread = format!("The \"{}\" setting of \"Balanced\" couldn't be read: ", other.title);
         assert_eq!(
-            problem.lines().filter(|line| line.contains("could not be read")).collect::<Vec<_>>(),
+            problem.lines().filter(|line| line.contains("couldn't be read")).collect::<Vec<_>>(),
             [problem.lines().last().unwrap_or_default()],
             "(one more setting, not kept): expected it alone as unread | received: {problem:?}"
         );
@@ -2335,7 +2335,7 @@ mod tests {
         keeper.change(PowerChange::Enforce(false), &config).unwrap();
         let problem = keeper.status().problem.unwrap_or_default();
         assert!(
-            problem.starts_with("Hibernation could not be read: "),
+            problem.starts_with("Hibernation couldn't be read: "),
             "(kept problem cleared): expected the failed reads named | received: {problem:?}"
         );
     }
@@ -2362,8 +2362,8 @@ mod tests {
         let problem = keeper.problem.clone().unwrap_or_default();
         for named in [
             format!("The kept plan {GONE_PLAN} is no longer in Windows"),
-            "Hibernation could not be put back: ".to_owned(),
-            "And 3 more kept power settings could not be put back".to_owned(),
+            "Hibernation couldn't be put back: ".to_owned(),
+            "And 3 more kept power settings couldn't be put back".to_owned(),
         ] {
             assert!(
                 problem.lines().any(|line| line.starts_with(&named)),
@@ -2385,7 +2385,7 @@ mod tests {
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
         let problem = keeper.problem.clone().unwrap_or_default();
         let balanced = power_status_plan_name(&keeper, BALANCED_PLAN);
-        let expected = format!("The plan \"{balanced}\" could not be switched on: ");
+        let expected = format!("The plan \"{balanced}\" couldn't be switched on: ");
         assert!(
             problem.starts_with(&expected),
             "(active plan unreadable): expected {expected:?} | received: {problem:?}"
@@ -2407,13 +2407,13 @@ mod tests {
             ..PowerConfig::default()
         };
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
-        let kept_failure = "Hibernation could not be put back: ";
+        let kept_failure = "Hibernation couldn't be put back: ";
 
         options.fail_reads(PowerRead::ActivePlan);
         options.set_on_battery(true);
         keeper.trigger(PowerTrigger::SourceChanged, &config, Instant::now());
         let problem = keeper.status().problem.unwrap_or_default();
-        for named in ["The plan for this power source was not switched on: ", kept_failure] {
+        for named in ["The plan for this power source wasn't switched on: ", kept_failure] {
             assert!(
                 problem.lines().any(|line| line.starts_with(named)),
                 "(unplugged, switch failed): expected a line starting {named:?} | received: {problem:?}"
@@ -2425,7 +2425,7 @@ mod tests {
         keeper.trigger(PowerTrigger::SourceChanged, &config, Instant::now());
         let problem = keeper.status().problem.unwrap_or_default();
         assert!(
-            !problem.contains("was not switched on"),
+            !problem.contains("wasn't switched on"),
             "(plugged in, switch worked): expected the switch's failure gone | received: {problem:?}"
         );
         assert!(
@@ -2449,7 +2449,7 @@ mod tests {
         assert_eq!(
             problem,
             format!(
-                "The kept plan {GONE_PLAN} is no longer in Windows, so its settings could not be put back"
+                "The kept plan {GONE_PLAN} is no longer in Windows, so its settings couldn't be put back"
             ),
             "(every setting of a deleted plan kept): expected one sentence | received: {problem:?}"
         );
