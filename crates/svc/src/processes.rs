@@ -1658,9 +1658,18 @@ mod tests {
         let bound = Duration::from_millis(300);
         let outcome = wait_seen(&SystemProcesses, &folder, own, bound, POLL);
         assert_eq!(outcome, Ok(Seen::TimedOut(vec![program(app.child.id(), "syspilot.exe")])));
-        // Not a SysPilot name: nothing to wait for.
+        // Not a SysPilot name: nothing of the folder to wait for. A program
+        // with a SysPilot name that another test ends at this moment, anywhere
+        // on the system, is held while it is torn down (its image can't be
+        // read then, decision 40), so the wait may last until it has exited:
+        // a moment, never the bound.
         let folder = other.folder_as_reported();
-        assert_eq!(wait_seen(&SystemProcesses, &folder, own, FAR, POLL), Ok(Seen::Done(None)));
+        let outcome = wait_seen(&SystemProcesses, &folder, own, FAR, POLL);
+        assert!(
+            matches!(outcome, Ok(Seen::Done(None)))
+                || matches!(outcome, Ok(Seen::Done(Some(waited))) if waited < Duration::from_secs(2)),
+            "(folder with a program of another name): expected done, at most after a short wait for a program elsewhere that is exiting | received: {outcome:?}"
+        );
     }
 
     #[test]
