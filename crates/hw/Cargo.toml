@@ -46,7 +46,6 @@ windows-sys = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Ioctl",
-    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Performance",
@@ -58,5 +57,6 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-# The sensors example reports the process's private memory after each probe.
-windows-sys = { workspace = true, features = ["Win32_System_ProcessStatus"] }
+# The sensors example reports the process's private memory after each probe;
+# the PawnIO tests ask which processor they run on.
+windows-sys = { workspace = true, features = ["Win32_System_Kernel", "Win32_System_ProcessStatus"] }
