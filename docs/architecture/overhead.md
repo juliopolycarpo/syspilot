@@ -15,15 +15,18 @@ treated as a requirement.
 | Disk writes while idle                    | none            |
 
 *Idle* means: no client connected, logging off, nothing contested, no
-`interval` trigger in the profile. That is the state the service is in almost
-all the time.
+`interval` trigger in the profile, and the saved state read and saved. That is
+the state the service is in almost all the time.
 
 ## How the design meets it
 
 - **No timers by default.** The event loop waits on one handle with an infinite
   timeout. A timeout exists only while something is due: a contested retry, a
-  paused watch, an `interval` trigger, a look at tuned devices, or sensor
-  sampling for a connected client or the logger. The one exception is the look
+  paused watch, an `interval` trigger, a look at tuned devices, sensor
+  sampling for a connected client or the logger, or a retry of saved state
+  that couldn't be read or written (30 seconds after the failure, then twice
+  as long each time up to an hour, and none once it works; decision 49). The
+  one exception is the look
   for a new version, once every 24 hours; with updates off the timeout is
   infinite again.
 - **Updates in another process.** Looking for a release and installing it is

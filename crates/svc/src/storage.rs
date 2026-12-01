@@ -244,20 +244,22 @@ const READ_ATTEMPTS: u32 = 5;
 const READ_RETRY: Duration = Duration::from_millis(100);
 
 impl StateStore for FileStore {
-    /// `None` only for a file that isn't there. A file that isn't UTF-8 comes
-    /// back as lossy text, and one that can't be read (another program holds
-    /// it open, access is denied) as a sentence saying why. Neither parses,
-    /// so the caller reports it as a damaged document rather than starting as
-    /// if nothing had been stored, and then overwriting it.
-    fn load(&self, name: &str) -> Option<String> {
+    /// `Ok(None)` only for a file that isn't there. A file that isn't UTF-8
+    /// comes back as lossy text, which doesn't parse, so the caller reports
+    /// it as a damaged document. One that can't be read (another program holds
+    /// it open, access is denied) is an error saying why, and
+    /// [`StateStore::load`] turns it into a sentence that doesn't parse
+    /// either, so a caller that starts as if nothing had been stored does not
+    /// go on to overwrite it unknowingly.
+    fn read(&self, name: &str) -> Result<Option<String>, String> {
         let path = self.path_of(name);
         let mut tried = 1;
         loop {
             match fs::read(&path) {
-                Ok(bytes) => return Some(String::from_utf8_lossy(&bytes).into_owned()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+                Ok(bytes) => return Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(error) if tried == READ_ATTEMPTS => {
-                    return Some(format!("{name} couldn't be read: {error}"));
+                    return Err(format!("{name} couldn't be read: {error}"));
                 }
                 Err(_) => {
                     tried += 1;
@@ -269,6 +271,20 @@ impl StateStore for FileStore {
 
     fn save(&self, name: &str, content: &str) -> Result<(), String> {
         replace_file(&self.path_of(name), content)
+    }
+
+    /// Renames the file, so its bytes stay as they are.
+    fn keep_aside(&self, from: &str, to: &str) -> Result<(), String> {
+        let (source, kept) = (self.path_of(from), self.path_of(to));
+        let refused = |reason: &dyn std::fmt::Display| {
+            format!("keep {} as {}: {reason}", source.display(), kept.display())
+        };
+        // A rename replaces what is at the target, which here would be a
+        // copy kept earlier.
+        if kept.exists() {
+            return Err(refused(&"it exists already"));
+        }
+        fs::rename(&source, &kept).map_err(|error| refused(&error))
     }
 }
 
@@ -293,6 +309,7 @@ mod tests {
     use crate::privilege::is_process_elevated;
     use crate::region::RegionKeeper;
     use crate::testing::{TempDir, make_junction};
+    use syspilot_engine::enforcer::REJECTED_APPLIED_STATE_NAME;
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{Request, Response};
     use syspilot_proto::profile::Profile;
@@ -471,6 +488,8 @@ mod tests {
             text.starts_with("applied.toml couldn't be read: "),
             "(held file): expected the reason | received: {text:?}"
         );
+        let error = store.read("applied.toml").expect_err("a held file is not read");
+        assert_eq!(error, text, "(read of a held file): expected the same reason, as an error");
         drop(held);
         assert_eq!(fs::read_to_string(&path).unwrap(), "units = []\n", "the file is untouched");
         assert_eq!(store.load("applied.toml").as_deref(), Some("units = []\n"));
@@ -534,10 +553,10 @@ mod tests {
         let temp = TempDir::new("storage", "start-applied");
         let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
-        fs::write(dir.state().join("applied.toml"), utf16_with_byte_order_mark("units = []\n"))
-            .unwrap();
+        let bytes = utf16_with_byte_order_mark("units = []\n");
+        fs::write(dir.state().join("applied.toml"), &bytes).unwrap();
 
-        let mut core = core_over(FileStore::new(dir));
+        let mut core = core_over(FileStore::new(dir.clone()));
         let (Response::History(history), _) = core.handle(Request::History { limit: 10 }, true)
         else {
             panic!("(history): expected a History response");
@@ -546,6 +565,73 @@ mod tests {
             history.iter().any(|event| event.detail.starts_with("The saved original settings")),
             "(UTF-16 applied.toml): expected a line that they couldn't be read | received: {history:?}"
         );
+        // The copy has the bytes of the file, not its lossy text.
+        let kept = fs::read(dir.state().join(REJECTED_APPLIED_STATE_NAME));
+        assert_eq!(
+            kept.as_ref().ok(),
+            Some(&bytes),
+            "(UTF-16 applied.toml): expected the copy set aside byte for byte | received: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn keeping_a_file_aside_renames_it_and_names_the_file_when_it_cannot() {
+        let temp = TempDir::new("storage", "aside");
+        let dir = DataDir::at(temp.path().to_owned());
+        fs::create_dir_all(dir.state()).unwrap();
+        let store = FileStore::new(dir.clone());
+        let bytes = utf16_with_byte_order_mark("units = []\n");
+        fs::write(dir.state().join("applied.toml"), &bytes).unwrap();
+
+        store.keep_aside("applied.toml", "applied.kept.toml").unwrap();
+        assert_eq!(fs::read(dir.state().join("applied.kept.toml")).unwrap(), bytes);
+        assert!(!dir.state().join("applied.toml").exists(), "(original): expected it moved");
+
+        let error = store.keep_aside("applied.toml", "applied.again.toml").unwrap_err();
+        assert!(
+            error.starts_with("keep ") && error.contains("applied.toml"),
+            "(keep aside of a missing file): expected the file named | received: {error}"
+        );
+
+        // What was kept is never replaced by another.
+        fs::write(dir.state().join("applied.toml"), "next").unwrap();
+        let error = store.keep_aside("applied.toml", "applied.kept.toml").unwrap_err();
+        assert!(
+            error.ends_with("it exists already"),
+            "(keep aside onto a kept file): expected the refusal | received: {error}"
+        );
+        assert_eq!(fs::read(dir.state().join("applied.kept.toml")).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(dir.state().join("applied.toml")).unwrap(), "next");
+    }
+
+    /// A file another program holds can't be read, so what it holds is
+    /// unknown: it stays as it is, and the history says why nothing is applied.
+    #[test]
+    fn a_held_original_state_is_left_alone_and_reported_in_the_history_at_start() {
+        let temp = TempDir::new("storage", "start-held-applied");
+        let dir = DataDir::at(temp.path().to_owned());
+        fs::create_dir_all(dir.state()).unwrap();
+        let path = dir.state().join("applied.toml");
+        fs::write(&path, "unit = []\n").unwrap();
+        let held = hold_exclusively(&path);
+
+        let mut core = core_over(FileStore::new(dir.clone()));
+        let (Response::History(history), _) = core.handle(Request::History { limit: 10 }, true)
+        else {
+            panic!("(history): expected a History response");
+        };
+        drop(held);
+        assert!(
+            history.iter().any(|event| event.detail.starts_with(
+                "The saved original settings couldn't be read, so nothing is changed"
+            )),
+            "(held applied.toml): expected a line that nothing is changed | received: {history:?}"
+        );
+        assert!(
+            !dir.state().join(REJECTED_APPLIED_STATE_NAME).exists(),
+            "(held applied.toml): expected no copy, as nothing was read"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "unit = []\n", "the file is untouched");
     }
 
     #[test]

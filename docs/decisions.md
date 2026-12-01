@@ -1601,3 +1601,71 @@ time, the sleep time that `QueryInterruptTime` counts and
 `QueryUnbiasedInterruptTime` leaves out) doesn't say they change on one. Issue
 277 lists them and what to measure; until then the code and the research
 notes say this isn't covered.
+
+## 49. The saved originals are replaced only when they are known
+
+**Decision.** A unit's snapshot is saved before its value is written, and when
+that save fails the unit is dropped again and nothing is written: the entry
+reports Failed with the store's reason, and the next reconcile tries again. The
+engine reads `applied.toml` with `StateStore::read`, which tells a file that
+isn't there (`Ok(None)`) from one that exists and can't be read (`Err` with the
+reason). A file that doesn't parse is renamed to `applied.rejected.toml` first
+(`StateStore::keep_aside`, so the bytes of a UTF-16 file survive, which the
+lossy text `read` returns would not), or to `applied.rejected.2.toml` and on to
+nine when one is kept already, and the engine starts with nothing applied. A
+file that can't be read, or can't be kept, is not replaced: nothing is applied
+and `applied.toml` isn't written until a read of it works. Every `reconcile`
+tries that read again, and so do a wake and "Apply again"; a file that then
+parses is the state, and its units get what a start gives them (problems
+dropped, intervals scheduled, `boot` and `change` units evaluated, except those
+of a user who is signed out). With no unit there is no watch and no deadline to
+bring any of those, so the enforcer arms one while the file is unread, or a save
+is owed (a unit's snapshot, the units or the history): 30 seconds after the
+failure, doubling to an hour, and gone once everything is read and saved. At the
+deadline it reconciles.
+
+**Why.** `first_apply` ignored the result of its save. With the disk full or
+the state directory unwritable, the value was written anyway, and a crash
+before a later save worked left the next start to read the tweaked value and
+store it as the original. At start, a file another program held open loaded as
+a sentence that doesn't parse (decision 34), so the engine started empty, the
+boot applied every entry with its tweaked value as the original, and the first
+flush replaced the file: every saved original was gone, with one history line.
+
+**Alternatives.** Refuse to write whenever the file doesn't parse, and keep no
+copy: a file damaged by hand would then stop every entry until someone deletes
+it, where the profile's way (keep the text, start over) keeps the service
+working and the text recoverable. Read the file again at every flush: a held
+file costs the event loop 0.4 s per attempt (decision 34) and a flush follows
+every trigger, while a `reconcile` runs only at start, at sign-in and when the
+profile changes. Keep a unit in memory when its save fails and nothing was
+written for it, as a compliant one needs no write: the later read would have to
+merge those units with the file's, and a unit tracked without a stored original
+is the state this removes. Change `load` to return a `Result`, which decision 34
+turned down for the size and the churn: `read` sits beside it and only the
+enforcer calls it. Overwrite the copy of an earlier damaged file, or keep the
+first and say so: the file started after the first damage holds the originals of
+what was applied since, the first holds those from before, and both can still be
+tweaked on the machine. A copy by `fs::copy` instead of a rename would leave the
+damaged file in place, and the next start would copy it again. Wait for the next
+trigger alone: a held file is usually released within seconds, and the next
+sign-in or profile change can be hours away, so nothing would be enforced for
+that long. Retry at a fixed period: a wake-up every few seconds for a fault that
+mostly doesn't happen, against the idle rule in `overhead.md`.
+
+**Cost.** A held `applied.toml` stops every entry from being applied until it is
+released, where applying over a lost state would have gone on. A damaged file
+that can't be kept aside blocks the same way until it can: after nine kept
+files that takes someone moving them. `rename_entry` and `forget_entry`, which
+`Core::new` calls at start for the renamed and the retired entries, and
+`adopt_plan_copy`, which a plan copy made through SysPilot calls, are kept in a
+list while the file is unread and made to the units a later read finds, in
+order and before anything is decided from them. That list lives in memory, so
+the forget of the retired entry doesn't wait for the profile to name it: the
+start that held the file saves the migrated profile without the ID, and a
+restart would otherwise have nothing to forget it from. The retry is a timer
+the idle rule didn't list. It exists only in a failure, so a healthy service has
+none and keeps its infinite wait; in one, a retry of a held file costs the event
+loop 0.4 s (decision 34) and comes 30, 60, 120 seconds and so on after the last,
+never farther than an hour. The profile and the history still go through
+`load`, so a held file is still damaged there (#285).

@@ -634,11 +634,11 @@ fn migrate(profile: &mut Profile, enforcer: &mut Enforcer) -> bool {
     for (old, new) in RENAMED {
         enforcer.rename_entry(old, new);
     }
-    if profile.enabled.iter().any(|id| id == RETIRED_FAST_STARTUP_OFF) {
-        // The setting is already off, so the old entry is forgotten rather
-        // than reverted.
-        enforcer.forget_entry(RETIRED_FAST_STARTUP_OFF);
-    }
+    // The setting is already off, so the old entry is forgotten rather than
+    // reverted. Whatever the profile says: it may be one this very step saved
+    // without the ID, while the unit was still unread (a start with
+    // `applied.toml` held), and that start's forget is held in memory only.
+    enforcer.forget_entry(RETIRED_FAST_STARTUP_OFF);
     migrate_profile(profile)
 }
 
@@ -679,6 +679,7 @@ fn migrate_profile(profile: &mut Profile) -> bool {
 mod tests {
     use super::*;
     use crate::region::{FakeRegionRunner, RegionJob};
+    use syspilot_engine::enforcer::APPLIED_STATE_NAME;
     use syspilot_engine::fake::FakeOs;
     use syspilot_engine::fake::{FakePowerOptions, FakeTimeAndLanguage};
     use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings};
@@ -1596,6 +1597,96 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Some(false),
             "(fast startup after the carry-over): expected it turned off at boot"
         );
+    }
+
+    /// A machine the service before an upgrade left with the retired fast
+    /// startup tweak applied (value `Retired` 1, originally 7) and enabled in
+    /// the stored profile, and the store that holds both.
+    fn the_retired_tweak_applied_before_an_upgrade() -> (FakeOs, MemoryStateStore) {
+        let fake = FakeOs::default();
+        let store = MemoryStateStore::default();
+        fake.registry.set_external(&Hive::Machine, KEY, "Retired", Some(RegValue::from_dword(7)));
+        let action = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: KEY.into(),
+            name: "Retired".into(),
+            data: RegData::Dword(1),
+        });
+        let retired = Entry {
+            id: RETIRED_FAST_STARTUP_OFF.into(),
+            triggers: vec![action.default_triggers()],
+            actions: vec![action],
+            audit: false,
+            not_applicable: None,
+        };
+        let mut before =
+            Enforcer::new(fake.os(), Box::new(store.clone()), EnforcerConfig::default());
+        before.configure(vec![retired], [RETIRED_FAST_STARTUP_OFF.to_owned()]);
+        before.reconcile();
+        assert_eq!(
+            fake.registry.value(&Hive::Machine, KEY, "Retired"),
+            Some(RegValue::from_dword(1)),
+            "(before the upgrade): expected the retired tweak applied"
+        );
+        let old = Profile { enabled: vec![RETIRED_FAST_STARTUP_OFF.into()], ..Profile::default() };
+        store.save(PROFILE_NAME, &old.to_toml()).unwrap();
+        (fake, store)
+    }
+
+    /// Asserts that the retired tweak is still applied and nothing reverted it.
+    fn assert_the_retired_tweak_is_left_applied(fixture: &mut Fixture, when: &str) {
+        assert_eq!(
+            fixture.value("Retired"),
+            Some(RegValue::from_dword(1)),
+            "(retired tweak {when}): expected it forgotten, not reverted"
+        );
+        let reverted: Vec<_> = fixture
+            .history()
+            .into_iter()
+            .filter(|event| event.kind == HistoryKind::Reverted)
+            .collect();
+        assert!(
+            reverted.is_empty(),
+            "(history {when}): expected nothing reverted | received: {reverted:?}"
+        );
+    }
+
+    /// An upgrade whose start finds `applied.toml` held forgot the retired
+    /// tweak against nothing. The unit read later was reverted, which turned
+    /// fast startup back on against the power settings that keep it off.
+    #[test]
+    fn the_retired_fast_startup_unit_is_forgotten_when_the_originals_are_read_late() {
+        let (fake, store) = the_retired_tweak_applied_before_an_upgrade();
+
+        // The upgraded service starts while another program holds the file.
+        store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut fixture = Fixture::with_store(store.clone(), fake, true);
+        store.make_unreadable(APPLIED_STATE_NAME, false);
+        fixture.core.enforcer().reconcile();
+
+        assert_the_retired_tweak_is_left_applied(&mut fixture, "after the late read");
+    }
+
+    /// The held start saved the migrated profile, which no longer names the
+    /// retired tweak. A restart before any late read had nothing to tell it to
+    /// forget the unit, so it reverted it.
+    #[test]
+    fn the_retired_fast_startup_unit_is_forgotten_at_a_restart_after_a_held_start() {
+        let (fake, store) = the_retired_tweak_applied_before_an_upgrade();
+        store.make_unreadable(APPLIED_STATE_NAME, true);
+        let held = Fixture::with_store(store.clone(), fake, true);
+        let saved = Profile::parse(&store.load(PROFILE_NAME).unwrap_or_default())
+            .map(|profile| profile.enabled)
+            .unwrap_or_default();
+        assert!(
+            !saved.iter().any(|id| id == RETIRED_FAST_STARTUP_OFF),
+            "(profile saved by the held start): expected the retired ID gone | received: {saved:?}"
+        );
+
+        store.make_unreadable(APPLIED_STATE_NAME, false);
+        let mut restarted = held.restarted();
+
+        assert_the_retired_tweak_is_left_applied(&mut restarted, "after a restart");
     }
 
     #[test]

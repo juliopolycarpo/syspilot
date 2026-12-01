@@ -32,6 +32,49 @@ When an entry is enabled, for each unit the engine:
 The order matters: if the service dies between steps, the worst case is a saved
 snapshot for a value that was never changed, and reverting that is harmless.
 
+If the save fails (the disk is full, the state directory can't be written), the
+engine writes nothing: it drops the unit again and the entry reports Failed with
+the store's reason. Writing anyway would let a crash before a later save works
+lose the original, and the next start would record the tweaked value as the
+original. The next reconcile tries the unit again, and so does the retry
+deadline the engine keeps while a unit's snapshot, the units or the history
+are not saved (30 seconds, doubling up to an hour; none once they are).
+
+## Saved originals that can't be read
+
+The snapshots are in `state\applied.toml`. The engine reads the file when it
+starts, and what it does about a file it can't use depends on what it knows of
+the content (decision 49):
+
+- **Read, but not valid.** The file is renamed to `state\applied.rejected.toml`
+  before anything can replace it, so its bytes stay as they were (a UTF-16 file
+  stays UTF-16), the history says so, and the engine starts with nothing
+  applied. This is what a profile it can't read gets, except that the profile
+  is copied as text. The originals are gone for the engine; the file is for a
+  person to recover from. A file kept earlier is never replaced: the next one
+  is `applied.rejected.2.toml`, and so on up to nine.
+- **Can't be read.** Another program holds the file open, or access is
+  denied. Its content is unknown, so the engine never replaces it: nothing is
+  applied, nothing is written to `applied.toml`, the entries report Failed
+  with the reason, and the history and the status problems say why. Each
+  reconcile (service start, sign-in, a change to the profile), a wake and
+  "Apply again" read the file again, and so does a retry deadline: with no
+  unit there is no watch and no deadline of a unit, so the engine keeps its
+  own, 30 seconds after the failure and then twice as long each time, up to an
+  hour. Once it can be read, its units are in use again, and so are their
+  originals. The reconcile that reads them also does what the start does for
+  units: it drops the failures recorded meanwhile, schedules their intervals
+  and evaluates the ones with a `boot` or `change` trigger, so a value that
+  drifted meanwhile is put back at once. A unit of a user who is signed out is
+  left for their next sign-in, as everywhere else. When a start, a sign-in, a
+  wake or "Apply again" is what read the file, it evaluates its own units, and
+  the pass skips those: a command with no check runs at every evaluation, so
+  none is made twice.
+- **Valid, or missing.** The units are loaded, or the engine starts empty.
+
+A damaged file that can't be set aside (the rename fails, or all nine names are
+taken) is treated like one that can't be read, until it can.
+
 ## Reverting
 
 Disabling an entry restores each unit's snapshot: the old value and type, or

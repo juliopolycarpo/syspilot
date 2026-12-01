@@ -27,16 +27,40 @@ use crate::os::{Os, OsError, OsErrorKind};
 
 /// Name under which the applied units are stored.
 pub const APPLIED_STATE_NAME: &str = "applied.toml";
+/// Name under which a saved state that could not be parsed is kept. A second
+/// one is kept as `applied.rejected.2.toml`, and so on up to nine files, so
+/// that no earlier one is replaced.
+pub const REJECTED_APPLIED_STATE_NAME: &str = "applied.rejected.toml";
+/// Most damaged saved states kept aside.
+const KEPT_APPLIED_STATES: u32 = 9;
+/// Wait before the first retry of state that couldn't be read or saved.
+const FIRST_STATE_RETRY: Duration = Duration::from_secs(30);
+/// The longest wait between two such retries.
+const LONGEST_STATE_RETRY: Duration = Duration::from_secs(3600);
 /// Name under which the history is stored.
 pub const HISTORY_STATE_NAME: &str = "history.toml";
 
 /// Durable storage for the enforcer's state. The service backs this with
 /// files only administrators can write.
 pub trait StateStore {
-    /// The stored document, or `None` when nothing was stored yet.
-    fn load(&self, name: &str) -> Option<String>;
+    /// The stored document, or `Ok(None)` when nothing was stored yet. A
+    /// document that exists but can't be read (another program holds it open,
+    /// access is denied) is an error saying why: what it holds is unknown, and
+    /// a caller that goes on as if it were empty may replace it.
+    fn read(&self, name: &str) -> Result<Option<String>, String>;
+    /// [`StateStore::read`] for a caller that treats a document it can't read
+    /// as a damaged one: the reason stands in for the text, and no document
+    /// parses from it.
+    fn load(&self, name: &str) -> Option<String> {
+        self.read(name).unwrap_or_else(Some)
+    }
     /// Replaces the stored document.
     fn save(&self, name: &str, content: &str) -> Result<(), String>;
+    /// Moves the stored document `from` to the name `to`, which must not
+    /// exist: what is kept aside is never replaced. The bytes are what was
+    /// stored: `read` turns what isn't UTF-8 into lossy text, which is not
+    /// what a person recovering from the copy needs.
+    fn keep_aside(&self, from: &str, to: &str) -> Result<(), String>;
 }
 
 /// One enforceable entry: a catalog tweak or a custom action.
@@ -262,6 +286,35 @@ pub struct Enforcer {
     applied_dirty: bool,
     history_dirty: bool,
     store_error: Option<String>,
+    /// Why the saved originals are unknown: `applied.toml` exists but can't be
+    /// read, or is damaged and can't be kept aside. While set, nothing is
+    /// applied and `applied.toml` isn't written, so what it holds can't be
+    /// replaced unseen. [`Enforcer::reconcile`] reads it again.
+    applied_unread: Option<String>,
+    /// What [`Enforcer::rename_entry`], [`Enforcer::forget_entry`] and
+    /// [`Enforcer::adopt_plan_copy`] were asked while `applied_unread` was
+    /// set, in order, for the units a later read finds.
+    pending_changes: Vec<PendingChange>,
+    /// Set when a unit was left unapplied because its original couldn't be
+    /// saved. [`Enforcer::reconcile`] tries it again and clears the flag.
+    snapshot_unsaved: bool,
+    /// Monotonic time of the next retry of state that couldn't be read or
+    /// saved, while there is any. See [`Enforcer::next_deadline`].
+    state_retry_at: Option<Duration>,
+    /// The wait before the retry after the one at `state_retry_at`.
+    state_retry_wait: Duration,
+}
+
+/// A change to the applied units that was asked for before they were read.
+#[derive(Debug)]
+enum PendingChange {
+    /// Rename an entry: the old ID, then the new one.
+    Rename(String, String),
+    /// Forget an entry.
+    Forget(String),
+    /// Give a power plan copy the units of its source: the source's ID, then
+    /// the copy's.
+    AdoptPlanCopy(String, String),
 }
 
 impl Enforcer {
@@ -281,27 +334,89 @@ impl Enforcer {
             applied_dirty: false,
             history_dirty: false,
             store_error: None,
+            applied_unread: None,
+            pending_changes: Vec::new(),
+            snapshot_unsaved: false,
+            state_retry_at: None,
+            state_retry_wait: FIRST_STATE_RETRY,
         };
         if let Some(text) = enforcer.store.load(HISTORY_STATE_NAME) {
             // A damaged history is only a loss of past log lines.
             let file: HistoryFile = toml::from_str(&text).unwrap_or_default();
             enforcer.history = file.events.into();
         }
-        if let Some(text) = enforcer.store.load(APPLIED_STATE_NAME) {
-            match toml::from_str::<AppliedFile>(&text) {
-                Ok(file) => enforcer.applied = file.units,
-                Err(error) => {
-                    // The snapshots are gone: say so rather than pretend
-                    // nothing was ever applied.
-                    enforcer.record(
-                        "",
-                        HistoryKind::Failed,
-                        format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically: {error}"),
-                    );
-                }
-            }
-        }
+        enforcer.load_applied();
         enforcer
+    }
+
+    /// Reads `applied.toml` into `applied`, which is empty when this runs:
+    /// at start, and later only while nothing could be applied. Returns
+    /// whether what is known about the file changed.
+    ///
+    /// A file that parses is the state. One that is read but doesn't parse is
+    /// moved to [`REJECTED_APPLIED_STATE_NAME`], bytes and all, before
+    /// anything can replace it, and the engine starts with nothing applied.
+    /// One that can't be read, or can't be kept, has unknown content: it is
+    /// never replaced, and `applied_unread` says why until a later read works.
+    fn load_applied(&mut self) -> bool {
+        let unread = match self.store.read(APPLIED_STATE_NAME) {
+            Ok(None) => None,
+            Ok(Some(text)) => match toml::from_str::<AppliedFile>(&text) {
+                Ok(file) => {
+                    self.applied = file.units;
+                    None
+                }
+                Err(error) => match self.keep_damaged_applied() {
+                    Ok(kept) => {
+                        // The snapshots are gone: say so rather than pretend
+                        // nothing was ever applied.
+                        self.record(
+                            "",
+                            HistoryKind::Failed,
+                            format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {kept}: {error}"),
+                        );
+                        None
+                    }
+                    Err(saved) => Some(format!(
+                        "applied.toml is damaged ({}) and a copy couldn't be kept: {saved}",
+                        error.message()
+                    )),
+                },
+            },
+            Err(reason) => Some(reason),
+        };
+        if unread.is_none() {
+            self.replay_pending_changes();
+        }
+        // A read that fails the same way again is no news.
+        if unread == self.applied_unread {
+            return false;
+        }
+        if let Some(reason) = &unread {
+            self.record(
+                "",
+                HistoryKind::Failed,
+                format!("The saved original settings couldn't be read, so nothing is changed until they can be. The file is left as it is: {reason}"),
+            );
+        }
+        self.applied_unread = unread;
+        true
+    }
+
+    /// Moves the damaged `applied.toml` to the first free name of
+    /// [`REJECTED_APPLIED_STATE_NAME`], then `applied.rejected.2.toml` and so
+    /// on, and returns that name. An earlier one is never replaced: it may
+    /// hold the originals of settings that are still tweaked, which the file
+    /// started afterwards doesn't.
+    fn keep_damaged_applied(&self) -> Result<String, String> {
+        let names = (1..=KEPT_APPLIED_STATES).map(|number| match number {
+            1 => REJECTED_APPLIED_STATE_NAME.to_owned(),
+            _ => format!("applied.rejected.{number}.toml"),
+        });
+        let free = names.into_iter().find(|name| matches!(self.store.read(name), Ok(None)));
+        let name = free.ok_or_else(|| format!("{KEPT_APPLIED_STATES} copies are kept already"))?;
+        self.store.keep_aside(APPLIED_STATE_NAME, &name)?;
+        Ok(name)
     }
 
     /// Replaces the entry definitions and the set of enabled entry IDs.
@@ -315,10 +430,63 @@ impl Enforcer {
     /// no longer wanted, applies what is missing. Returns whether anything
     /// changed.
     pub fn reconcile(&mut self) -> bool {
-        let mut changed = self.forget_deleted_plans();
+        let (mut changed, late) = self.reconcile_units();
+        for key in &late {
+            changed |= self.start_unit(key);
+        }
+        self.flush();
+        changed
+    }
+
+    /// The passes of [`Enforcer::reconcile`], without the final flush and
+    /// without [`Enforcer::start_unit`] for the units a late read found, which
+    /// are returned: a caller that evaluates some of them itself has them
+    /// skipped, so that a unit isn't evaluated twice (a command with no check
+    /// runs at each evaluation).
+    fn reconcile_units(&mut self) -> (bool, Vec<UnitKey>) {
+        // Originals that couldn't be read are tried again first. Until they
+        // are known nothing is applied: no unit's original can be saved.
+        let retried = self.applied_unread.is_some();
+        let mut changed = retried && self.load_applied();
+        // Whatever couldn't be saved is tried again by the passes below.
+        self.snapshot_unsaved = false;
+        // Units a late read found were not there at the start, so nothing
+        // has looked at them yet.
+        let late: Vec<UnitKey> = if retried && self.applied_unread.is_none() {
+            self.applied.iter().map(AppliedUnit::key).collect()
+        } else {
+            Vec::new()
+        };
+        changed |= self.forget_deleted_plans();
         changed |= self.revert_unwanted();
         changed |= self.apply_missing(false);
-        self.flush();
+        (changed, late)
+    }
+
+    /// What a start does for a unit that was applied before it, for one found
+    /// after it: the failures recorded while it was unread are dropped, its
+    /// interval is scheduled, and a unit that boot or a change evaluates is
+    /// evaluated now. Nothing else would: a unit is looked at only when one
+    /// of its triggers fires, and the start was a while ago.
+    ///
+    /// A unit of a user who is signed out, or whose session is ending, is
+    /// left as it is: nothing can be read or run for them now, and their next
+    /// sign-in evaluates the unit.
+    fn start_unit(&mut self, key: &UnitKey) -> bool {
+        let Some(unit) = self.applied.iter().find(|unit| unit.is(key)) else { return false };
+        if unit.revert_pending || !self.is_reachable(unit, &OnceCell::new()) {
+            return false;
+        }
+        let action = unit.action.clone();
+        let at_start = self
+            .triggers_of(unit)
+            .iter()
+            .any(|trigger| matches!(trigger, Trigger::Boot | Trigger::Change));
+        let mut changed = self.set_problem(key, &action, None);
+        self.schedule_interval(key);
+        if at_start {
+            changed |= self.enforce(key, false);
+        }
         changed
     }
 
@@ -329,9 +497,28 @@ impl Enforcer {
             // Before anything reads who is signed in.
             self.signed_out.retain(|gone| !gone.eq_ignore_ascii_case(sid));
         }
+        let mut changed = false;
+        // The units a read of the saved originals found, when this event's
+        // reconcile was the one that read them.
+        let mut late: Vec<UnitKey> = Vec::new();
+        // State that couldn't be read or saved is tried again at a wake, at
+        // "Apply again" and when its own deadline comes. Boot and sign-in
+        // reconcile anyway, and a change of a registry value says nothing
+        // of the disk. With nothing owed this is no work at all.
+        let retry_due = matches!(event, TriggerEvent::Timer) && self.state_retry_is_due();
+        if retry_due {
+            self.state_retry_at = None;
+            self.state_retry_wait = longer_state_retry(self.state_retry_wait);
+        }
+        let retried_by_event = matches!(event, TriggerEvent::Resume | TriggerEvent::Reapply { .. });
+        if (retry_due || retried_by_event) && self.state_retry_owed() {
+            let (reconciled, found) = self.reconcile_units();
+            changed |= reconciled;
+            late = found;
+        }
         // A power plan can be deleted at any time, and its units would only
         // fail from then on.
-        let mut changed = self.forget_deleted_plans();
+        changed |= self.forget_deleted_plans();
         // A plan made outside SysPilot, in Control Panel or with powercfg,
         // has no unit until one is applied. A change under the plans key,
         // a wake and "Apply again" each give it one, so that it gets the
@@ -350,13 +537,17 @@ impl Enforcer {
         let forced = matches!(event, TriggerEvent::Reapply { .. });
         let keys: Vec<UnitKey> = match event {
             TriggerEvent::Boot => {
-                changed |= self.reconcile();
+                let (reconciled, found) = self.reconcile_units();
+                changed |= reconciled;
+                late = found;
                 self.units_with(|triggers, _| {
                     triggers.iter().any(|t| matches!(t, Trigger::Boot | Trigger::Change))
                 })
             }
             TriggerEvent::Logon { sid } => {
-                changed |= self.reconcile();
+                let (reconciled, found) = self.reconcile_units();
+                changed |= reconciled;
+                late = found;
                 self.units_with(|triggers, target| match target {
                     Target::User(user) => {
                         user == sid
@@ -379,6 +570,13 @@ impl Enforcer {
                 .map(AppliedUnit::key)
                 .collect(),
         };
+        // What a start does for the units that were read late, except for
+        // those this event evaluates below: a second evaluation would run a
+        // command without a check twice, and "Apply again" would be forced
+        // after an unforced one.
+        for key in late.iter().filter(|key| !keys.contains(key)) {
+            changed |= self.start_unit(key);
+        }
         for key in keys {
             changed |= self.enforce(&key, forced);
         }
@@ -432,9 +630,15 @@ impl Enforcer {
     /// A unit of a user who is signed out has no deadline: it is not run
     /// until they sign in again, so waking for it would do nothing. The
     /// deadline it kept is then in the past and the unit runs at once.
+    ///
+    /// Also the retry of state that couldn't be read or saved (see
+    /// [`Enforcer::reconcile`]): 30 seconds after the failure, then twice as
+    /// long each time up to an hour, and only while something is owed. A
+    /// store that works has no such deadline.
     pub fn next_deadline(&self) -> Option<Duration> {
         let users = OnceCell::new();
-        self.applied
+        let units = self
+            .applied
             .iter()
             .filter(|unit| !unit.revert_pending)
             .filter_map(|unit| {
@@ -443,7 +647,34 @@ impl Enforcer {
                     [runtime.contested_until, runtime.next_interval].into_iter().flatten().min()?;
                 self.is_reachable(unit, &users).then_some(deadline)
             })
-            .min()
+            .min();
+        [units, self.state_retry_at].into_iter().flatten().min()
+    }
+
+    /// Whether the saved originals are unread, or something the engine
+    /// decided is not saved: the snapshot of a unit it left unapplied, the
+    /// units or the history. Nothing else brings it back to those.
+    fn state_retry_owed(&self) -> bool {
+        self.applied_unread.is_some()
+            || self.snapshot_unsaved
+            || self.applied_dirty
+            || self.history_dirty
+    }
+
+    fn state_retry_is_due(&self) -> bool {
+        self.state_retry_at.is_some_and(|at| at <= self.os.clock.monotonic())
+    }
+
+    /// Arms the retry when state is owed and none is, and drops it when
+    /// nothing is. A retry that is armed keeps its time, so a busy engine
+    /// that flushes often doesn't push it back.
+    fn arm_state_retry(&mut self) {
+        if !self.state_retry_owed() {
+            self.state_retry_at = None;
+            self.state_retry_wait = FIRST_STATE_RETRY;
+        } else if self.state_retry_at.is_none() {
+            self.state_retry_at = Some(self.os.clock.monotonic() + self.state_retry_wait);
+        }
     }
 
     /// [`AppliedUnit::reachable`] for the sessions as they are now, read at
@@ -539,7 +770,18 @@ impl Enforcer {
     /// move. The one applied first holds the original; the other captured
     /// what the first had written, and reverting it would put the tweaked
     /// value back, so it is dropped.
+    ///
+    /// While the saved originals couldn't be read there is nothing to move:
+    /// the change is made to what a later read finds.
     pub fn rename_entry(&mut self, from: &str, to: &str) {
+        if self.applied_unread.is_some() {
+            self.pending_changes.push(PendingChange::Rename(from.to_owned(), to.to_owned()));
+        }
+        self.rename_units(from, to);
+        self.flush();
+    }
+
+    fn rename_units(&mut self, from: &str, to: &str) {
         let mut renamed = false;
         for unit in self.applied.iter_mut().filter(|unit| unit.entry == from) {
             unit.entry = to.to_owned();
@@ -551,7 +793,6 @@ impl Enforcer {
             let mut seen: HashSet<UnitKey> = HashSet::new();
             self.applied.retain(|unit| unit.entry != to || seen.insert(unit.key()));
         }
-        self.flush();
     }
 
     /// Gives the power plan `copy`, just created as a copy of `source`, the
@@ -559,7 +800,21 @@ impl Enforcer {
     /// values, so its own reading would record them as the originals and a
     /// revert would leave the copy tweaked. Call [`Enforcer::reconcile`]
     /// next, for whatever `source` had no unit for.
+    ///
+    /// As for [`Enforcer::rename_entry`], a call while the saved originals
+    /// couldn't be read is made to what a later read finds. Until then the
+    /// copy gets no unit of its own, so its tweaked value is never read as an
+    /// original.
     pub fn adopt_plan_copy(&mut self, source: &str, copy: &str) {
+        if self.applied_unread.is_some() {
+            self.pending_changes
+                .push(PendingChange::AdoptPlanCopy(source.to_owned(), copy.to_owned()));
+        }
+        self.adopt_plan_copy_units(source, copy);
+        self.flush();
+    }
+
+    fn adopt_plan_copy_units(&mut self, source: &str, copy: &str) {
         let copied: Vec<AppliedUnit> = self
             .applied
             .iter()
@@ -573,17 +828,40 @@ impl Enforcer {
             .collect();
         self.applied_dirty |= !copied.is_empty();
         self.applied.extend(copied);
-        self.flush();
     }
 
     /// Forgets what was applied for the entry `id` without reverting it, for
     /// an entry whose setting something else now keeps. The setting stays as
     /// it is; its original value is gone.
+    ///
+    /// As for [`Enforcer::rename_entry`], a call while the saved originals
+    /// couldn't be read is made to what a later read finds.
     pub fn forget_entry(&mut self, id: &str) {
+        if self.applied_unread.is_some() {
+            self.pending_changes.push(PendingChange::Forget(id.to_owned()));
+        }
+        self.forget_units(id);
+        self.flush();
+    }
+
+    fn forget_units(&mut self, id: &str) {
         let before = self.applied.len();
         self.applied.retain(|unit| unit.entry != id);
         self.applied_dirty |= self.applied.len() != before;
-        self.flush();
+    }
+
+    /// Makes the changes asked for while the saved originals couldn't be read
+    /// to the units now loaded, or to none when the engine starts empty.
+    fn replay_pending_changes(&mut self) {
+        for change in std::mem::take(&mut self.pending_changes) {
+            match change {
+                PendingChange::Rename(from, to) => self.rename_units(&from, &to),
+                PendingChange::Forget(id) => self.forget_units(&id),
+                PendingChange::AdoptPlanCopy(source, copy) => {
+                    self.adopt_plan_copy_units(&source, &copy);
+                }
+            }
+        }
     }
 
     /// Whether `id` names a known entry.
@@ -831,8 +1109,23 @@ impl Enforcer {
         });
         // The snapshot must be durable before the system is changed: a
         // crash in between would otherwise lose the original state.
+        let owed = self.applied_dirty;
         self.applied_dirty = true;
         self.flush();
+        if self.applied_dirty {
+            // Not saved. Writing now could lose the original for good: a crash
+            // before a later save works would leave the next start to record
+            // the tweaked value as the original. The unit goes back out, so
+            // nothing is tracked that isn't stored, and the next reconcile
+            // tries again. A save that was already owed stays owed.
+            self.applied.retain(|unit| !unit.is(&key));
+            self.applied_dirty = owed;
+            self.snapshot_unsaved = true;
+            let error = self.store_error.clone().unwrap_or_default();
+            let problem =
+                format!("the original value couldn't be saved, so nothing was changed: {error}");
+            return self.set_problem(&key, &action, Some(Problem::Failed(problem)));
+        }
 
         let was = match &detection {
             Detection::Compliant { .. } => None,
@@ -1118,22 +1411,35 @@ impl Enforcer {
     fn flush(&mut self) {
         // A flag is cleared only by a successful save, so a failed one is
         // retried on the next flush.
-        let mut result = Ok(());
-        if self.applied_dirty {
+        let blocked = self.applied_unread.is_some();
+        let mut result = match &self.applied_unread {
+            // Whatever is in the file was never read, so a save would replace
+            // it without knowing what. Reported at every flush, not only one
+            // that has something to save.
+            Some(reason) => Err(format!(
+                "the saved original settings aren't replaced while they can't be read: {reason}"
+            )),
+            None => Ok(()),
+        };
+        if self.applied_dirty && !blocked {
             let file = AppliedFile { units: self.applied.clone() };
             result = toml::to_string(&file)
                 .map_err(|error| error.to_string())
                 .and_then(|text| self.store.save(APPLIED_STATE_NAME, &text));
             self.applied_dirty = result.is_err();
         }
-        if self.history_dirty && result.is_ok() {
+        // Not held back by the unread originals: the line that says why
+        // nothing is applied belongs on disk too.
+        if self.history_dirty && (result.is_ok() || blocked) {
             let file = HistoryFile { events: self.history.iter().cloned().collect() };
-            result = toml::to_string(&file)
+            let saved = toml::to_string(&file)
                 .map_err(|error| error.to_string())
                 .and_then(|text| self.store.save(HISTORY_STATE_NAME, &text));
-            self.history_dirty = result.is_err();
+            self.history_dirty = saved.is_err();
+            result = result.and(saved);
         }
         self.store_error = result.err();
+        self.arm_state_retry();
     }
 
     fn entry_status(&self, entry: &Entry, users: &[String], plans: &PlanTargets) -> EntryStatus {
@@ -1227,6 +1533,12 @@ impl Enforcer {
     }
 }
 
+/// The wait after `wait` before the next retry of state that couldn't be read
+/// or saved: twice as long, up to [`LONGEST_STATE_RETRY`].
+fn longer_state_retry(wait: Duration) -> Duration {
+    wait.saturating_mul(2).min(LONGEST_STATE_RETRY)
+}
+
 /// Combines the states of an entry's parts into one: the most severe
 /// problem wins; parts with nothing to do do not hide compliant ones.
 fn combine<'a>(states: impl Iterator<Item = &'a ActionState>) -> ActionState {
@@ -1248,7 +1560,9 @@ fn combine<'a>(states: impl Iterator<Item = &'a ActionState>) -> ActionState {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
-    use crate::os::{Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Sessions};
+    use crate::os::{
+        Clock, Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Sessions,
+    };
     use crate::store::MemoryStateStore;
     use syspilot_proto::action::{
         CommandAction, CommandLine, PowerAction, RegData, RegistryAction, RunAs, Scope,
@@ -1289,6 +1603,11 @@ mod tests {
     /// The kinds of the history lines of `enforcer`, oldest first.
     fn kinds_of(enforcer: &Enforcer) -> Vec<HistoryKind> {
         enforcer.history(100).iter().rev().map(|event| event.kind).collect()
+    }
+
+    /// The entry of each stored unit, in storage order.
+    fn unit_entries_of(enforcer: &Enforcer) -> Vec<String> {
+        enforcer.applied.iter().map(|unit| unit.entry.clone()).collect()
     }
 
     /// The power plan of each stored unit, in storage order.
@@ -1997,7 +2316,7 @@ mod tests {
         // What follows the prefix is the TOML parser's own message, which a
         // dependency update may reword.
         let prefix = "The saved original settings couldn't be read, so earlier changes can't be \
-                      reverted automatically: ";
+                      reverted automatically. The file was kept as applied.rejected.toml: ";
         let detail = &enforcer.history(1)[0].detail;
         assert!(
             detail.starts_with(prefix),
@@ -2406,6 +2725,43 @@ mod tests {
 
         fixture.enforcer.configure(vec![power_entry()], []);
         fixture.enforcer.reconcile();
+        fixture.assert_ac(&copy, "quiet", 30);
+        fixture.assert_ac(SAVER, "saver", 30);
+        fixture.assert_ac(BALANCED, "balanced", 5);
+    }
+
+    /// A copy made through SysPilot while `applied.toml` was held had no
+    /// source units to take from, and the copy's own reading would have
+    /// recorded the tweaked value as its original.
+    #[test]
+    fn a_copy_made_while_the_originals_are_unread_gets_the_original_of_its_source_later() {
+        let mut fixture = PowerFixture::new();
+        fixture.enforcer.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut restarted = fixture.restarted();
+        restarted.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
+
+        let copy = fixture.fake.power.create_plan(SAVER, "Quiet").unwrap();
+        fixture.assert_ac(&copy, "quiet", 100);
+        restarted.adopt_plan_copy(SAVER, &copy);
+        restarted.reconcile();
+        assert!(
+            unit_plans_of(&restarted).is_empty(),
+            "(units while the originals are unread): expected none, so no tweaked value is \
+             taken for an original | received: {:?}",
+            unit_plans_of(&restarted)
+        );
+
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        restarted.reconcile();
+        assert_eq!(
+            unit_plans_of(&restarted),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned()), Some(copy.clone())],
+            "(units after the late read): expected the copy's unit after its source's"
+        );
+
+        restarted.configure(vec![power_entry()], []);
+        restarted.reconcile();
         fixture.assert_ac(&copy, "quiet", 30);
         fixture.assert_ac(SAVER, "saver", 30);
         fixture.assert_ac(BALANCED, "balanced", 5);
@@ -3439,9 +3795,790 @@ dc = 5
         fixture.store.fail_saves(true);
         fixture.enforcer.reconcile();
         assert_eq!(fixture.enforcer.store_error(), Some("the fake store refuses to save"));
+        // The original couldn't be saved, so the value must not be written:
+        // a crash before a later save works would lose it.
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value after its original failed to save): expected it left as it was"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            0,
+            "(registry writes after its original failed to save): expected none"
+        );
+        assert!(
+            fixture.enforcer.applied.is_empty(),
+            "(units after a failed save): expected none tracked | received: {:?}",
+            fixture.enforcer.applied
+        );
+        assert_eq!(
+            fixture.state(),
+            ActionState::Failed {
+                error: "the original value couldn't be saved, so nothing was changed: \
+                        the fake store refuses to save"
+                    .into()
+            },
+            "(entry state after a failed save): expected Failed with the store's reason"
+        );
+        assert_eq!(fixture.kinds(), [HistoryKind::Failed], "(history): expected the failure once");
         fixture.store.fail_saves(false);
         fixture.enforcer.clear_history();
         assert_eq!(fixture.enforcer.store_error(), None);
+    }
+
+    /// The failed save is not final: the next reconcile saves the original
+    /// first and then writes, and the revert puts the original back.
+    #[test]
+    fn a_value_is_written_once_its_original_can_be_saved() {
+        let mut fixture = Fixture::new();
+        fixture.store.fail_saves(true);
+        fixture.enforcer.reconcile();
+        fixture.store.fail_saves(false);
+
+        assert!(
+            fixture.enforcer.reconcile(),
+            "(reconcile after the store works): expected a change"
+        );
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
+        assert_eq!(fixture.kinds(), [HistoryKind::Failed, HistoryKind::Applied]);
+        assert_eq!(fixture.enforcer.store_error(), None);
+
+        // The saved original is the 7 that was there, not the tweaked value.
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), []);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value after a revert from a restart): expected the original"
+        );
+    }
+
+    /// A revert that was waiting to be saved stays owed when the next unit's
+    /// save fails: it is not the failed unit's to forget.
+    #[test]
+    fn a_save_owed_before_a_failed_one_is_still_owed() {
+        let mut fixture = Fixture::new();
+        let entries = vec![
+            registry_entry("test.value", Scope::Machine, "Value", 1),
+            registry_entry("test.other", Scope::Machine, "Other", 2),
+        ];
+        fixture.enforcer.configure(entries.clone(), ["test.value".to_owned()]);
+        fixture.enforcer.reconcile();
+
+        // The first entry goes off and the second comes on in one pass, and
+        // the store fails after the revert was made.
+        fixture.store.fail_saves(true);
+        fixture.enforcer.configure(entries, ["test.other".to_owned()]);
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(first entry): expected reverted"
+        );
+        assert_eq!(
+            fixture.fake.registry.value(&Hive::Machine, KEY, "Other"),
+            None,
+            "(second entry): expected nothing written without its original saved"
+        );
+
+        // Something that saves with nothing new to apply.
+        fixture.store.fail_saves(false);
+        fixture.enforcer.note("test", HistoryKind::Applied, "a line");
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).as_deref(),
+            Some("unit = []\n"),
+            "(stored units after the revert): expected the revert saved though a later unit failed"
+        );
+    }
+
+    /// The history lines of `enforcer` that are kind `kind`, newest first.
+    fn details_of_kind(enforcer: &Enforcer, kind: HistoryKind) -> Vec<String> {
+        let events = enforcer.history(100);
+        events.into_iter().filter(|event| event.kind == kind).map(|event| event.detail).collect()
+    }
+
+    /// A start while another program held `applied.toml` open found nothing
+    /// there, applied the entries again with the tweaked value as their
+    /// original, and replaced the file: every saved original was lost.
+    #[test]
+    fn saved_originals_that_cannot_be_read_are_not_replaced_and_are_used_once_they_can() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        let stored = fixture.store.load(APPLIED_STATE_NAME).unwrap_or_default();
+        assert!(!stored.is_empty(), "(applied.toml after the first apply): expected the unit");
+        // Something else changes the value while the service is down, and the
+        // file is held when it starts again.
+        fixture.set_external_value(3);
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        restarted.trigger(&TriggerEvent::Boot);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(3)),
+            "(value while the originals can't be read): expected nothing written"
+        );
+        let state = restarted.status()[0].state.clone();
+        assert!(
+            matches!(&state, ActionState::Failed { error } if error.contains("applied.toml couldn't be read")),
+            "(entry state while the originals can't be read): expected Failed with the reason | received: {state:?}"
+        );
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.starts_with(
+                "The saved original settings couldn't be read, so nothing is changed"
+            ) && line.contains("applied.toml couldn't be read")),
+            "(history while the originals can't be read): expected a line with the reason | received: {said:?}"
+        );
+        assert!(
+            restarted
+                .store_error()
+                .is_some_and(|error| error.contains("applied.toml couldn't be read")),
+            "(store error while the originals can't be read): expected the reason | received: {:?}",
+            restarted.store_error()
+        );
+        // The same failure again is no new line.
+        restarted.reconcile();
+        assert_eq!(
+            details_of_kind(&restarted, HistoryKind::Failed).len(),
+            said.len(),
+            "(history after a second failed read): expected no new line"
+        );
+
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME),
+            Some(stored),
+            "(applied.toml after a start that couldn't read it): expected it untouched"
+        );
+
+        // Released: the next sign-in (the service sends no second boot) reads
+        // it, adopts the unit and restores the drift.
+        restarted.trigger(&TriggerEvent::Logon { sid: ALICE.into() });
+        assert_eq!(restarted.store_error(), None);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the originals can be read): expected the drift restored"
+        );
+        assert_eq!(
+            restarted.status()[0].state,
+            ActionState::Compliant,
+            "(entry state after the originals can be read): expected the old failure gone"
+        );
+        // The original in the file is the 7 from before the first apply.
+        restarted.configure(Fixture::entries(), []);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value after a revert): expected the original saved before the restart"
+        );
+    }
+
+    /// A service that started while `applied.toml` was held, and still is:
+    /// the unit was applied and tweaked, then `Value` drifted to 3 while it
+    /// was down.
+    fn restarted_with_the_originals_held(fixture: &mut Fixture, entries: Vec<Entry>) -> Enforcer {
+        fixture.enforcer.configure(entries.clone(), ["test.value".to_owned()]);
+        fixture.enforcer.reconcile();
+        fixture.set_external_value(3);
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut restarted = fixture.restarted();
+        restarted.configure(entries, ["test.value".to_owned()]);
+        restarted.trigger(&TriggerEvent::Boot);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(3)),
+            "(value while the originals are held): expected nothing written"
+        );
+        restarted
+    }
+
+    /// The seconds from `from` to the deadline `enforcer` keeps, if it keeps one.
+    fn deadline_in_secs(enforcer: &Enforcer, from: Duration) -> Option<u64> {
+        enforcer.next_deadline().map(|deadline| deadline.saturating_sub(from).as_secs())
+    }
+
+    /// Units a late read found got no pass of the start, so a drift stayed,
+    /// and the failure recorded while the file was held kept the entry Failed.
+    #[test]
+    fn units_read_late_at_a_reconcile_are_put_back_and_their_failures_dropped() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        assert!(
+            matches!(restarted.status()[0].state, ActionState::Failed { .. }),
+            "(entry state while the originals are held): expected Failed"
+        );
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        // A change of the profile, as `Core` commits it.
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        assert!(restarted.reconcile(), "(reconcile after the release): expected a change");
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after a reconcile that read the originals): expected the drift put back"
+        );
+        assert_eq!(
+            restarted.status()[0].state,
+            ActionState::Compliant,
+            "(entry state after the originals were read): expected the old failure gone"
+        );
+        assert_eq!(restarted.store_error(), None);
+    }
+
+    #[test]
+    fn units_read_late_get_their_interval() {
+        let mut fixture = Fixture::new();
+        let action = registry_entry("test.value", Scope::Machine, "Value", 1).actions;
+        let timed = Entry {
+            id: "test.value".into(),
+            triggers: vec![vec![Trigger::Boot, Trigger::Interval(60)]],
+            actions: action,
+            audit: false,
+            not_applicable: None,
+        };
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, vec![timed]);
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        restarted.reconcile();
+        let now = fixture.fake.clock.monotonic();
+        assert_eq!(
+            restarted.next_deadline(),
+            Some(now + Duration::from_secs(60)),
+            "(deadline after the originals were read): expected the interval scheduled"
+        );
+    }
+
+    #[test]
+    fn the_state_retry_wait_doubles_up_to_an_hour_and_stays_there() {
+        let mut wait = FIRST_STATE_RETRY;
+        let mut waits = vec![wait.as_secs()];
+        for _ in 0..9 {
+            wait = longer_state_retry(wait);
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(
+            waits,
+            [30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600],
+            "(seconds between retries): expected 30 doubling to 3600"
+        );
+    }
+
+    #[test]
+    fn a_store_that_works_leaves_no_retry_deadline() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.enforcer.note("test.value", HistoryKind::Applied, "a line that is saved");
+        fixture.enforcer.trigger(&TriggerEvent::Resume);
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.enforcer.next_deadline(),
+            None,
+            "(deadline with nothing unread or unsaved): expected none"
+        );
+        assert_eq!(fixture.enforcer.store_error(), None);
+    }
+
+    /// Nothing sent a trigger that reads the file: the service was idle, as
+    /// `applied` had no units and so no watch and no deadline.
+    #[test]
+    fn originals_held_at_start_are_read_again_at_the_retry_deadline_with_no_trigger() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        let start = fixture.fake.clock.monotonic();
+        assert_eq!(
+            deadline_in_secs(&restarted, start),
+            Some(30),
+            "(retry deadline while the originals are held): expected 30 seconds out"
+        );
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        fixture.fake.clock.advance(Duration::from_secs(29));
+        assert_eq!(
+            restarted.time_until_deadline(),
+            Some(Duration::from_secs(1)),
+            "(time to the retry, 29 seconds in): expected one second left"
+        );
+        restarted.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(3)),
+            "(value at a timer before the retry is due): expected no read yet"
+        );
+
+        fixture.fake.clock.advance(Duration::from_secs(1));
+        assert_eq!(
+            restarted.time_until_deadline(),
+            Some(Duration::ZERO),
+            "(time to the retry, 30 seconds in): expected it due"
+        );
+        restarted.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the retry read the originals): expected enforcement to resume"
+        );
+        assert_eq!(
+            restarted.status()[0].state,
+            ActionState::Compliant,
+            "(entry state after the retry read the originals): expected the old failure gone"
+        );
+        assert_eq!(
+            restarted.next_deadline(),
+            None,
+            "(deadline once the originals are read): expected none"
+        );
+        assert_eq!(restarted.store_error(), None);
+    }
+
+    #[test]
+    fn a_retry_that_finds_the_originals_still_held_waits_twice_as_long_and_says_nothing_new() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        let lines = restarted.history(100).len();
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            let now = fixture.fake.clock.monotonic();
+            let wait = deadline_in_secs(&restarted, now).expect("a retry deadline while held");
+            waits.push(wait);
+            fixture.fake.clock.advance(Duration::from_secs(wait));
+            restarted.trigger(&TriggerEvent::Timer);
+        }
+        assert_eq!(
+            waits,
+            [30, 60, 120, 240, 480, 960, 1920, 3600, 3600],
+            "(seconds to each retry while held): expected 30 doubling to 3600"
+        );
+        assert_eq!(
+            restarted.history(100).len(),
+            lines,
+            "(history lines after nine failed retries): expected no new line"
+        );
+
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        fixture.fake.clock.advance(Duration::from_secs(3600));
+        restarted.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the hour's retry read the originals): expected enforcement to resume"
+        );
+        assert_eq!(restarted.next_deadline(), None, "(deadline once read): expected none");
+    }
+
+    /// A save that fails leaves the unit unapplied; nothing else brings it back.
+    #[test]
+    fn a_unit_left_unapplied_for_want_of_a_save_is_tried_again_at_the_retry_deadline() {
+        let mut fixture = Fixture::new();
+        fixture.store.fail_saves(true);
+        fixture.enforcer.reconcile();
+        let start = fixture.fake.clock.monotonic();
+        assert_eq!(
+            deadline_in_secs(&fixture.enforcer, start),
+            Some(30),
+            "(retry deadline after a failed save): expected 30 seconds out"
+        );
+
+        fixture.store.fail_saves(false);
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the retry saved the original): expected it written"
+        );
+        assert_eq!(fixture.state(), ActionState::Compliant);
+        assert_eq!(fixture.enforcer.next_deadline(), None, "(deadline once saved): expected none");
+        assert_eq!(fixture.enforcer.store_error(), None);
+    }
+
+    #[test]
+    fn a_history_that_could_not_be_saved_is_saved_at_the_retry_deadline() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.store.fail_saves(true);
+        fixture.enforcer.note("test.value", HistoryKind::Applied, "a line saved late");
+        let start = fixture.fake.clock.monotonic();
+        assert_eq!(
+            deadline_in_secs(&fixture.enforcer, start),
+            Some(30),
+            "(retry deadline after a failed history save): expected 30 seconds out"
+        );
+
+        fixture.store.fail_saves(false);
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+
+        let stored = fixture.store.load(HISTORY_STATE_NAME).unwrap_or_default();
+        assert!(
+            stored.contains("a line saved late"),
+            "(stored history after the retry): expected the line | received: {stored}"
+        );
+        assert_eq!(fixture.enforcer.next_deadline(), None, "(deadline once saved): expected none");
+    }
+
+    /// A wake and "Apply again" read the file again, as the sign-in does:
+    /// the user has no reason to wait for the next deadline after either.
+    #[test]
+    fn a_wake_reads_the_originals_again() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        restarted.trigger(&TriggerEvent::Resume);
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after a wake): expected the originals read and the drift put back"
+        );
+        assert_eq!(restarted.next_deadline(), None, "(deadline once read): expected none");
+    }
+
+    #[test]
+    fn apply_again_reads_the_originals_again() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        restarted.trigger(&TriggerEvent::Reapply { id: "test.value".into() });
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after Apply again): expected the originals read and the drift put back"
+        );
+        assert_eq!(restarted.next_deadline(), None, "(deadline once read): expected none");
+    }
+
+    /// A command with no check runs at every evaluation. The start's pass over
+    /// the units a late read found and the event's own pass evaluated the
+    /// same unit, so the command ran twice.
+    #[test]
+    fn a_unit_read_late_is_evaluated_once_by_the_event_that_read_it() {
+        let events = [
+            ("boot", TriggerEvent::Boot),
+            ("sign-in", TriggerEvent::Logon { sid: ALICE.into() }),
+            ("wake", TriggerEvent::Resume),
+            ("apply again", TriggerEvent::Reapply { id: "custom.command".into() }),
+        ];
+        for (name, event) in events {
+            let fake = FakeOs::default();
+            let store = MemoryStateStore::default();
+            let entries = vec![command_entry(vec![Trigger::Boot, Trigger::Logon, Trigger::Resume])];
+            let enabled = ["custom.command".to_owned()];
+            let mut first = enforcer_over(&fake, &store);
+            first.configure(entries.clone(), enabled.clone());
+            first.reconcile();
+            store.make_unreadable(APPLIED_STATE_NAME, true);
+            let mut restarted = enforcer_over(&fake, &store);
+            restarted.configure(entries, enabled);
+            store.make_unreadable(APPLIED_STATE_NAME, false);
+
+            restarted.trigger(&event);
+
+            assert_eq!(
+                launched_programs(&fake),
+                [APPLY_PROGRAM, APPLY_PROGRAM],
+                "({name} that reads the originals): expected the command run once for the \
+                 first apply and once for the event"
+            );
+        }
+    }
+
+    /// The service control said Alice's session ends while `applied.toml` was
+    /// held; the session list still names her. The pass over what a late
+    /// read found leaves her unit alone, as every other trigger does.
+    #[test]
+    fn units_read_late_of_a_user_who_is_signing_out_wait_for_their_next_sign_in() {
+        let fake = FakeOs::default();
+        fake.sessions.open(1, ALICE);
+        let store = MemoryStateStore::default();
+        let alice = Hive::User(ALICE.into());
+        let mut entry = registry_entry("test.user", Scope::User, "Value", 1);
+        entry.triggers = vec![vec![Trigger::Logon, Trigger::Change, Trigger::Interval(60)]];
+        let entries = vec![entry];
+        let mut first = enforcer_over(&fake, &store);
+        first.configure(entries.clone(), ["test.user".to_owned()]);
+        first.reconcile();
+        let value = || fake.registry.value(&alice, KEY, "Value");
+        assert_eq!(value(), Some(RegValue::from_dword(1)), "(setup): expected the unit applied");
+        fake.registry.set_external(&alice, KEY, "Value", Some(RegValue::from_dword(3)));
+        store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut restarted = enforcer_over(&fake, &store);
+        restarted.configure(entries, ["test.user".to_owned()]);
+        restarted.trigger(&TriggerEvent::Boot);
+        assert_eq!(restarted.session_ended(1), Some(ALICE.to_owned()));
+        store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        restarted.reconcile();
+
+        assert_eq!(
+            value(),
+            Some(RegValue::from_dword(3)),
+            "(Alice's value after a late read, her session ending): expected it left alone"
+        );
+        assert_eq!(
+            restarted.next_deadline(),
+            None,
+            "(deadline after a late read, her session ending): expected none"
+        );
+        // The unit keeps no interval of its own either: it is scheduled when
+        // she signs in, like a unit whose user was out at the start.
+        let key: UnitKey = ("test.user".into(), 0, Target::User(ALICE.into()));
+        let scheduled = restarted.runtime.get(&key).and_then(|runtime| runtime.next_interval);
+        assert_eq!(
+            scheduled, None,
+            "(Alice's interval after a late read, her session ending): expected none scheduled"
+        );
+
+        fake.sessions.close(1);
+        fake.sessions.open(2, ALICE);
+        restarted.trigger(&TriggerEvent::Logon { sid: ALICE.into() });
+        assert_eq!(
+            value(),
+            Some(RegValue::from_dword(1)),
+            "(Alice's value after she signs in again): expected it put back"
+        );
+        assert!(
+            restarted.next_deadline().is_some(),
+            "(deadline after she signs in again): expected her interval scheduled"
+        );
+    }
+
+    /// The service replaced a damaged `applied.toml` at the first change and
+    /// kept nothing of it, where a damaged profile is kept for the user.
+    #[test]
+    fn saved_originals_that_do_not_parse_are_kept_aside_before_they_are_replaced() {
+        let fixture = Fixture::new();
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
+
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.store.load(REJECTED_APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(damaged applied.toml): expected a copy kept as {REJECTED_APPLIED_STATE_NAME}"
+        );
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter()
+                .any(|line| line.starts_with("The saved original settings couldn't be read")
+                    && line.contains(REJECTED_APPLIED_STATE_NAME)),
+            "(history after a damaged applied.toml): expected a line naming the copy | received: {said:?}"
+        );
+        // With the file kept, the engine starts from nothing and goes on.
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(entry): expected it applied");
+        assert_eq!(restarted.store_error(), None);
+        let mut again = fixture.restarted();
+        again.configure(Fixture::entries(), []);
+        again.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(revert from the file written after the damaged one): expected the new original"
+        );
+    }
+
+    /// A service started while `applied.toml` was held made its renames and
+    /// forgets against nothing; the units read later kept the old IDs, which
+    /// no longer name an entry, and were reverted.
+    #[test]
+    fn a_rename_asked_while_the_originals_were_unread_is_made_to_what_is_read_later() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+
+        let mut restarted = fixture.restarted();
+        restarted.rename_entry("test.value", "test.renamed");
+        let renamed = vec![registry_entry("test.renamed", Scope::Machine, "Value", 1)];
+        restarted.configure(renamed, ["test.renamed".to_owned()]);
+        restarted.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the renamed unit is read): expected it left applied"
+        );
+        assert_eq!(
+            unit_entries_of(&restarted),
+            ["test.renamed"],
+            "(units after the late read): expected the unit under its new ID"
+        );
+        assert!(
+            !kinds_of(&restarted).contains(&HistoryKind::Reverted),
+            "(history after the late read): expected nothing reverted | received: {:?}",
+            kinds_of(&restarted)
+        );
+    }
+
+    #[test]
+    fn a_forget_asked_while_the_originals_were_unread_is_made_to_what_is_read_later() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+
+        let mut restarted = fixture.restarted();
+        restarted.forget_entry("test.value");
+        restarted.configure(Vec::new(), Vec::new());
+        restarted.reconcile();
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the forgotten unit is read): expected it left as it is"
+        );
+        assert!(
+            restarted.applied.is_empty(),
+            "(units after the late read): expected the forgotten one gone | received: {:?}",
+            restarted.applied
+        );
+        assert_eq!(
+            restarted.store_error(),
+            None,
+            "(store after the late read): expected the forget saved"
+        );
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).as_deref(),
+            Some("unit = []\n"),
+            "(stored units after the late read): expected none"
+        );
+    }
+
+    /// The copy was made from the lossy text of the file, so what isn't UTF-8
+    /// (the file Windows PowerShell 5.1 writes with `>` is UTF-16) lost its
+    /// bytes in it.
+    #[test]
+    fn a_damaged_file_that_is_not_utf8_is_kept_byte_for_byte() {
+        let fixture = Fixture::new();
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("unit = []\n".encode_utf16().flat_map(u16::to_le_bytes));
+        fixture.store.save_bytes(APPLIED_STATE_NAME, &utf16);
+
+        let _restarted = fixture.restarted();
+        assert_eq!(
+            fixture.store.bytes(REJECTED_APPLIED_STATE_NAME),
+            Some(utf16),
+            "(damaged UTF-16 applied.toml): expected the copy to hold the file's bytes"
+        );
+    }
+
+    /// A second damaged file replaced the copy of the first, which held the
+    /// originals of settings that are still tweaked.
+    #[test]
+    fn a_second_damaged_file_is_kept_beside_the_first_not_over_it() {
+        let fixture = Fixture::new();
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
+        let mut first = fixture.restarted();
+        first.configure(Fixture::entries(), ["test.value".to_owned()]);
+        first.reconcile();
+
+        // The file the engine wrote since is damaged in its turn.
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 8").unwrap();
+        let second = fixture.restarted();
+
+        assert_eq!(
+            fixture.store.load(REJECTED_APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(first copy after a second damaged start): expected it kept"
+        );
+        assert_eq!(
+            fixture.store.load("applied.rejected.2.toml").as_deref(),
+            Some("unit = 8"),
+            "(second copy): expected the second damaged file under its own name"
+        );
+        let said = details_of_kind(&second, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.contains("kept as applied.rejected.2.toml")),
+            "(history after a second damaged start): expected the line to name the copy | received: {said:?}"
+        );
+
+        // The moved file isn't met again: another start makes no third copy.
+        let _third = fixture.restarted();
+        assert_eq!(fixture.store.load("applied.rejected.3.toml"), None, "(third copy)");
+    }
+
+    #[test]
+    fn a_damaged_file_is_left_alone_when_every_name_for_a_copy_is_taken() {
+        let fixture = Fixture::new();
+        fixture.store.save(REJECTED_APPLIED_STATE_NAME, "kept 1").unwrap();
+        for number in 2..=KEPT_APPLIED_STATES {
+            fixture.store.save(&format!("applied.rejected.{number}.toml"), "kept").unwrap();
+        }
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
+
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(damaged applied.toml with every copy name taken): expected it untouched"
+        );
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value): expected nothing written"
+        );
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.contains("9 copies are kept already")),
+            "(history): expected the reason | received: {said:?}"
+        );
+    }
+
+    #[test]
+    fn saved_originals_that_do_not_parse_and_cannot_be_kept_are_not_replaced() {
+        let fixture = Fixture::new();
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
+
+        // The file can't be kept aside, though the store saves: it stays where
+        // it is, and nothing is applied, as when it can't be read. Only the
+        // refusal to write over it stops the unit's save from replacing it.
+        fixture.store.fail_keep_aside(true);
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value): expected nothing written"
+        );
+        fixture.store.fail_keep_aside(false);
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(damaged applied.toml with no copy kept): expected it untouched"
+        );
+        assert_eq!(fixture.store.load(REJECTED_APPLIED_STATE_NAME), None);
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.contains("a copy couldn't be kept")),
+            "(history): expected a line saying no copy could be kept | received: {said:?}"
+        );
+
+        // The store works again: the copy is kept and the entry applied.
+        assert!(restarted.reconcile(), "(reconcile once a copy can be kept): expected a change");
+        assert_eq!(
+            fixture.store.load(REJECTED_APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(damaged applied.toml, store working): expected the copy kept"
+        );
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(entry): expected it applied");
     }
 
     #[test]
