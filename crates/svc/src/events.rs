@@ -46,6 +46,9 @@ pub enum Event {
     RegistryChanged(u64),
     /// A user logged on to the given session.
     SessionLogon(u32),
+    /// A user logged off a session. The user isn't looked up: whoever is
+    /// still signed in decides what is watched afterwards.
+    SessionLogoff,
     /// The machine is about to sleep.
     Suspend,
     /// The machine woke up.

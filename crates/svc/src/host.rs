@@ -306,6 +306,11 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 // its values over a setting.
                 self.tuning_step(|tuning| tuning.logged_on(Instant::now()));
             }
+            // An open handle into the hive of the user who left keeps Windows
+            // from unloading it, so the watches go with the session. Nobody
+            // is looked up: what the enforcer lists is judged against the
+            // sessions that are left.
+            Event::SessionLogoff => self.sync_watches(),
             // Buffered log rows should not be lost if the machine does not
             // come back, and the fans go back to the BIOS before it sleeps.
             Event::Suspend => {
@@ -827,6 +832,7 @@ mod tests {
     use syspilot_engine::fake::{FakeOs, FakePowerOptions, FakeRegistry, FakeTimeAndLanguage};
     use syspilot_engine::os::{Hive, OsError, RegValue, Registry};
     use syspilot_engine::store::MemoryStateStore;
+    use syspilot_engine::win::WinRegistry;
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
     use syspilot_proto::message::{HistoryKind, POWER_HISTORY_ID};
@@ -862,6 +868,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     const UPDATE_LOG: &str = r"C:\fake\SysPilot\updates\install.log";
 
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(0);
+
+    /// An instance name no other test in any process uses.
+    fn unique_instance_name() -> String {
+        format!(
+            "SysPilot-Test.host-{}-{}",
+            std::process::id(),
+            NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed)
+        )
+    }
 
     /// The fake registry, counting the key lookups the enforcer makes to
     /// list what to watch (`Enforcer::watches` looks at each applied
@@ -964,11 +979,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 is_process_elevated(),
                 "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
             );
-            let name = format!(
-                "SysPilot-Test.host-{}-{}",
-                std::process::id(),
-                NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed)
-            );
+            let name = unique_instance_name();
             let instance = Instance::named(&name).unwrap();
             let queue = EventQueue::new().unwrap();
             let fake = FakeOs::default();
@@ -1876,6 +1887,160 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert_eq!(
             wake_cost, one_sync,
             "(key lookups for one wake): expected the cost of one sync ({one_sync}) | received: {wake_cost}"
+        );
+    }
+
+    /// A host over fakes that the test steps itself: no loop and no pipe,
+    /// so each event is handled on the test's thread and what the host did
+    /// is there to read afterwards.
+    struct SteppedHost {
+        host: Host<MemoryStateStore>,
+        log_dir: PathBuf,
+    }
+
+    impl SteppedHost {
+        fn new(fake: &FakeOs, catalog: &str) -> Self {
+            assert!(
+                is_process_elevated(),
+                "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
+            );
+            let name = unique_instance_name();
+            let queue = EventQueue::new().unwrap();
+            let keeper = RegionKeeper::new(
+                Box::new(FakeTimeAndLanguage::default()),
+                Box::new(FakeRegionRunner::default()),
+            );
+            let catalog = Catalog::parse(catalog).unwrap();
+            let core = Core::new(
+                fake.os(),
+                Box::new(fake.power.clone()),
+                keeper,
+                MemoryStateStore::default(),
+                catalog,
+                26100,
+                true,
+            );
+            let log_dir = std::env::temp_dir().join(&name);
+            std::fs::create_dir_all(&log_dir).unwrap();
+            let parts = HostParts {
+                instance: Instance::named(&name).unwrap(),
+                console: true,
+                os_build: 26100,
+                hardware: Box::new(FakeHardware::default()),
+                logger: SensorLogger::new(log_dir.clone(), LoggingConfig::default()),
+                log_dir: log_dir.display().to_string(),
+                fan_store_directory: FAN_STORE.into(),
+                updater: None,
+                update_log: UPDATE_LOG.into(),
+                tuner: None,
+                tuning_mark: None,
+            };
+            Self { host: Host::new(core, queue, parts).unwrap(), log_dir }
+        }
+
+        /// Sends `request` as an elevated administrator and returns the
+        /// answer.
+        fn ask(&mut self, request: Request) -> Response {
+            let (reply, answer) = std::sync::mpsc::sync_channel(1);
+            let flow = self.host.handle(Event::Request {
+                request: Box::new(request),
+                elevated: true,
+                sid: None,
+                reply,
+            });
+            assert!(
+                flow == Flow::Continue,
+                "(request): expected the loop to go on | received: stop"
+            );
+            answer.recv().unwrap()
+        }
+    }
+
+    impl Drop for SteppedHost {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.log_dir);
+        }
+    }
+
+    /// A key in the real hive of the user this test runs as, so that the
+    /// host has something to open a watch on. Removed on drop.
+    struct HiveKey {
+        hive: Hive,
+        key: String,
+    }
+
+    impl HiveKey {
+        fn new(tag: &str, sid: &str) -> Self {
+            let hive = Hive::User(sid.to_owned());
+            let key = format!(r"Software\SysPilot-Test\host-{tag}-{}", std::process::id());
+            WinRegistry.write(&hive, &key, "Value", &RegValue::from_dword(0)).unwrap();
+            Self { hive, key }
+        }
+    }
+
+    impl Drop for HiveKey {
+        fn drop(&mut self) {
+            let registry = WinRegistry;
+            let _ = registry.delete_value(&self.hive, &self.key, "Value");
+            let _ = registry.delete_key_if_empty(&self.hive, &self.key);
+            let _ = registry.delete_key_if_empty(&self.hive, r"Software\SysPilot-Test");
+        }
+    }
+
+    /// Regression: nothing followed a sign-out, so the watch on a signed-out
+    /// user's key stayed open and Windows could not unload their hive.
+    #[test]
+    fn a_sign_out_drops_the_watch_on_the_users_key_and_the_next_sign_in_opens_it_again() {
+        let sid = syspilot_engine::win::process_user_sid()
+            .expect("(test environment): expected this process to have a user SID");
+        let scratch = HiveKey::new("signout", &sid);
+        let catalog = format!(
+            r#"
+[[tweak]]
+id = "other.signout"
+title = "Sign-out value"
+summary = "Sets a value for each user."
+level = "simple"
+category = "other"
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = {{ scope = "user", key = '{}', name = "Value", data = {{ dword = 1 }} }}
+"#,
+            scratch.key
+        );
+        let fake = FakeOs::default();
+        fake.sessions.set(&[sid.as_str()]);
+        let mut stepped = SteppedHost::new(&fake, &catalog);
+
+        let answer = stepped.ask(Request::SetTweak { id: "other.signout".into(), enabled: true });
+        assert!(
+            matches!(answer, Response::Ok),
+            "(turn the tweak on): expected Ok | received: {answer:?}"
+        );
+        assert_eq!(
+            stepped.host.watches.len(),
+            1,
+            "(user signed in): expected their key watched | received: {} watches",
+            stepped.host.watches.len()
+        );
+
+        fake.sessions.set(&[]);
+        stepped.host.handle(Event::SessionLogoff);
+        assert_eq!(
+            stepped.host.watches.len(),
+            0,
+            "(after the sign-out): expected the watch dropped | received: {} watches",
+            stepped.host.watches.len()
+        );
+
+        // What the logon handler ends with.
+        fake.sessions.set(&[sid.as_str()]);
+        stepped.host.sync_watches();
+        assert_eq!(
+            stepped.host.watches.len(),
+            1,
+            "(signed in again): expected the key watched again | received: {} watches",
+            stepped.host.watches.len()
         );
     }
 

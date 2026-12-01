@@ -109,6 +109,13 @@ three declarative kinds:
 If the key does not exist yet, the nearest existing ancestor is watched and the
 watch moves down once the key appears.
 
+A key under a user's hive is watched only while that user is signed in. An
+open handle into a hive keeps Windows from unloading it when the user signs
+out: the User Profile Service logs event 1530 and unloads it by force, or
+leaves it loaded where a policy forbids that. A sign-out queues an event, and
+the loop lists the keys again against the sessions that are left, which drops
+those watches. They open again at the user's next sign-in.
+
 Windows does not notify for a write that leaves the data unchanged, so the
 engine restoring a value does not wake itself up again.
 
