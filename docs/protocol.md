@@ -41,18 +41,19 @@ Administrators, and refuses to talk to anything else.
 ### Requests
 
 After the handshake the client sends one request and reads one response, in
-strict alternation.
+strict alternation. The rows are in the order of the `Request` enum, which is
+the order postcard encodes them in (`Hello` is the handshake above).
 
 | Request                         | Response      | Needs elevation |
 | ------------------------------- | ------------- | --------------- |
 | `Status`                        | `Status`      | no              |
 | `Catalog`                       | `Catalog`     | no              |
 | `States`                        | `States`      | no              |
+| `Profile`                       | `Profile`     | yes             |
+| `History { limit }`             | `History`     | yes             |
 | `Sensors`                       | `Sensors`     | no              |
 | `SystemInfo`                    | `SystemInfo`  | no              |
 | `Subscribe { sensors }`         | `Subscribed`  | no              |
-| `Profile`                       | `Profile`     | yes             |
-| `History { limit }`             | `History`     | yes             |
 | `SetTweak { id, enabled }`      | `Ok`          | yes             |
 | `PutCustom(action)`             | `Ok`          | yes             |
 | `RemoveCustom { id }`           | `Ok`          | yes             |
@@ -70,6 +71,8 @@ strict alternation.
 | `RefreshTuning`                 | `Ok`          | no              |
 | `ChangePower(change)`           | `Ok`          | yes             |
 | `ApplyPower`                    | `Ok`          | yes             |
+| `ChangeRegion(change)`          | `Ok`          | yes             |
+| `ApplyRegion`                   | `Ok`          | yes             |
 
 Any request can instead be answered with `Error { code, message }`. The message
 is written for the person using the app and can be shown as is.
@@ -87,21 +90,23 @@ The profile and the history are privileged to read, not only to write: custom
 actions can contain command lines, and the history shows what changed on the
 machine.
 
-A history line's `id` is the tweak or custom action it is about, or one of two
+A history line's `id` is the tweak or custom action it is about, or one of three
 reserved forms for what a part of the service did on its own:
 
 - `power` for the power settings: switching plans with the power source,
   putting settings back, holding them back.
+- `region` for the time and language settings: putting settings back, holding
+  them back, syncing the clock.
 - `tuning:<device key>` for the tuning of one device (`tuning:gpu.amd-699f.bus-3`,
   keys as in `TuningDevice.key`): setting values again after a restart, a
   wake, a sign-in or a change by something else, giving up when something
   else changed them again after they were set three times, holding them
   back, and a failure to set them.
 
-Neither is an entry, and no entry can have either. Catalog IDs are lowercase
+None is an entry, and no entry can have any of them. Catalog IDs are lowercase
 letters, digits and hyphens in words joined by dots, and have at least one dot
-(`power.something` is a tweak of the Power category), so `power` and anything
-with a colon are refused; custom action IDs start with `custom.`. The tuning
+(`power.something` is a tweak of the Power category), so `power`, `region` and
+anything with a colon are refused; custom action IDs start with `custom.`. The tuning
 form uses a colon because `tuning.something` would be a valid catalog ID the day
 a category has that name. A client that doesn't know an ID, such as an entry
 removed since, shows it as it is.
@@ -245,6 +250,47 @@ While the settings are kept (`Profile.power.enforce`), the service puts them
 back at start, on wake and when the power keys change; three restores within a
 minute hold them back until the next start or wake, `ApplyPower` or the next
 change.
+
+### Time and language in the status
+
+`Status` carries `region`, a `RegionStatus`, read from Windows on each request:
+
+| Field            | Content                                                               |
+| ---------------- | --------------------------------------------------------------------- |
+| `time_zone`      | The time zone's Windows ID, or `None` when it couldn't be read.       |
+| `auto_time_zone` | Whether Windows sets the time zone from the PC's location, or `None` when it couldn't be read. |
+| `auto_time`      | Whether Windows sets the clock from the internet, or `None` when it couldn't be read. |
+| `user`           | The asking user's language settings, a `UserRegionStatus`; `None` when the service doesn't know who asks or that user isn't signed in. |
+| `clock`          | A `ClockStatus`: `syncing` (a sync is under way or waiting to be tried again), `synced_unix` (when the last one worked, `None` since the service started) and `problem` (why the last one didn't work). |
+| `held_back`      | The kept settings stopped being put back because something else keeps changing them. |
+| `problem`        | What went wrong reading or keeping the settings, if it is still so.   |
+
+`UserRegionStatus` holds `languages` (preferred first, each with its
+keyboards), `default_keyboard`, `display_language` (`None` follows the language
+Windows was installed with), `format`, `location` (a Windows geographical ID)
+and `applying`, which is true while SysPilot is setting them.
+
+The lists the page picks from (time zones, languages, keyboards, countries) are
+not in the protocol: the app reads them from Windows itself.
+
+`ChangeRegion` carries one `RegionChange`, done at once. `Languages`,
+`DisplayLanguage`, `Format` and `Location` are for the user who asks; the others
+are for the PC:
+
+| Change                                  | Effect                                                     |
+| --------------------------------------- | ---------------------------------------------------------- |
+| `Enforce(on)`                           | Start keeping the settings, recording the time settings and the asking user's language settings as they are now; or stop keeping them. |
+| `SyncClock(on)`                         | Turn syncing the clock after the settings are applied on or off. |
+| `SyncNow`                               | Sync the clock with the internet now.                      |
+| `TimeZone(id)`, `AutoTimeZone(on)`, `AutoTime(on)` | Set the time zone by its Windows ID (this turns setting it automatically off), or turn setting the time zone or the clock automatically on or off. |
+| `Languages { languages, default_keyboard }` | Set the user's languages, their keyboards and the default keyboard. At least one language. |
+| `DisplayLanguage(tag)`, `Format(tag)`, `Location(id)` | Set the user's display language, regional format, or country or region. |
+
+While the settings are kept (`Profile.region.enforce`), the service puts them
+back at start, on wake and when a user signs in; `ApplyRegion` applies them
+again now, also after they were held back, and syncs the clock if
+`Profile.region.sync-clock` asks for it. The history lines the service writes
+for these have the `id` `region`.
 
 ## Sensor section
 
