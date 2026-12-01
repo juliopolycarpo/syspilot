@@ -12,8 +12,8 @@ use syspilot_proto::Instance;
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
 use syspilot_proto::win::{
-    OwnedHandle, SecurityDescriptor, is_owned_by_system_or_administrators, program_data_directory,
-    token_is_elevated, wide, windows_directory,
+    OwnedHandle, SecurityDescriptor, create_dir_with, is_owned_by_system_or_administrators,
+    program_data_directory, token_is_elevated, wide, windows_directory,
 };
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
@@ -22,10 +22,9 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationByHandleW,
-    READ_CONTROL, WRITE_DAC,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -506,13 +505,9 @@ fn replace_companion_folder(path: &Path) -> io::Result<()> {
 /// access list. The access list itself is inherited from the parent.
 fn create_administrators_directory(path: &Path) -> io::Result<()> {
     let descriptor = SecurityDescriptor::from_sddl("O:BA")?;
-    let path_w = wide(&path.to_string_lossy());
-    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`,
-    // which outlives the call.
-    if unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    // Something already there is refused (`ERROR_ALREADY_EXISTS`): whatever it
+    // is, it isn't the folder this made, and its owner is unknown.
+    create_dir_with(path, &descriptor)
 }
 
 /// The companion's copy, with the folders it sits in held open.
@@ -805,11 +800,11 @@ mod tests {
     /// Makes `path` with the owner and access list `sddl` names.
     fn make_directory_with(path: &Path, sddl: &str) {
         let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
-        let path_w = wide(&path.to_string_lossy());
-        // SAFETY: `path_w` is NUL-terminated; the attributes borrow
-        // `descriptor`, which outlives the call.
-        let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
-        assert_ne!(created, 0, "(directory with {sddl}): {}", io::Error::last_os_error());
+        let created = create_dir_with(path, &descriptor);
+        assert!(
+            created.is_ok(),
+            "(directory with {sddl}): expected it made | received: {created:?}"
+        );
     }
 
     /// The access list of the directory at `path`, as SDDL.

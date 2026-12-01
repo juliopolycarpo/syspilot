@@ -118,6 +118,8 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
         .map_err(|error| format!("(sddl): expected a valid descriptor | received: {error}"))?;
     let attributes = descriptor.attributes();
     let path_w = wide(&path.to_string_lossy());
+    // Not `create_dir_with`: a directory that exists is no failure here, it is
+    // inspected and secured below, so the error code is read by this caller.
     // SAFETY: `path_w` is NUL-terminated; `attributes` borrows `descriptor`,
     // which outlives the call.
     if unsafe { CreateDirectoryW(path_w.as_ptr(), &attributes) } != 0 {
@@ -294,6 +296,7 @@ mod tests {
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{Request, Response};
     use syspilot_proto::profile::Profile;
+    use syspilot_proto::win::create_dir_with;
 
     #[test]
     fn data_dir_is_named_after_the_instance() {
@@ -330,11 +333,11 @@ mod tests {
         let own_sid = syspilot_engine::win::process_user_sid().unwrap();
         let descriptor = SecurityDescriptor::from_sddl(&format!("O:{own_sid}")).unwrap();
         let path = temp.path().join("data");
-        let path_w = wide(&path.to_string_lossy());
-        // SAFETY: `path_w` is NUL-terminated; the attributes borrow
-        // `descriptor`, which outlives the call.
-        let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
-        assert_ne!(created, 0, "{}", io::Error::last_os_error());
+        let created = create_dir_with(&path, &descriptor);
+        assert!(
+            created.is_ok(),
+            "(directory owned by {own_sid}): expected it made | received: {created:?}"
+        );
 
         let problem = DataDir::at(path).secure().unwrap_err();
         assert!(problem.contains("owned by SYSTEM or Administrators"), "{problem}");

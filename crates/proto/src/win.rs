@@ -24,7 +24,8 @@ use windows_sys::Win32::Security::{
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    CreateDirectoryW, CreateFileW, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
@@ -238,6 +239,23 @@ impl SecurityDescriptor {
     pub fn raw(&self) -> PSECURITY_DESCRIPTOR {
         self.0.as_ptr()
     }
+}
+
+/// Makes the directory `path` with `descriptor` as its security descriptor
+/// (`CreateDirectoryW`).
+///
+/// Anything already at `path`, a directory or not, fails with
+/// `ERROR_ALREADY_EXISTS`: the caller made it a moment ago or means to be
+/// its maker, and what it finds there isn't what it asked for. A caller that
+/// takes an existing directory and inspects it reads the code itself.
+pub fn create_dir_with(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<()> {
+    let path_w = wide(&path.to_string_lossy());
+    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`,
+    // which outlives the call.
+    if unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Whether the kernel object behind `handle` is owned by LocalSystem or the
@@ -696,7 +714,7 @@ mod tests {
     use crate::sensor::{Sample, SectionReader, SectionWriter};
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_KEY_DELETED,
-        ERROR_NO_MORE_ITEMS, SetLastError,
+        ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, SetLastError,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::TOKEN_QUERY;
@@ -1007,6 +1025,67 @@ mod tests {
             error.raw_os_error(),
             Some(ERROR_INVALID_HANDLE as i32),
             "(token_is_elevated of a file handle): expected ERROR_INVALID_HANDLE | received: {error}"
+        );
+    }
+
+    /// A path in the temp folder that is free now and removed when this drops.
+    struct ScratchPath(PathBuf);
+
+    impl ScratchPath {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("SysPilot-Test-create-dir-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for ScratchPath {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_directory_is_made_once_and_refused_as_existing_after() {
+        let scratch = ScratchPath::new("once");
+        let descriptor = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        let first = create_dir_with(&scratch.0, &descriptor);
+        assert!(first.is_ok(), "(create_dir_with a new path): expected Ok | received: {first:?}");
+        assert!(scratch.0.is_dir(), "(create_dir_with): expected a directory at the path");
+        let second = create_dir_with(&scratch.0, &descriptor).unwrap_err();
+        assert_eq!(
+            second.raw_os_error(),
+            Some(ERROR_ALREADY_EXISTS as i32),
+            "(create_dir_with an existing directory): expected ERROR_ALREADY_EXISTS | received: {second}"
+        );
+    }
+
+    #[test]
+    fn a_file_in_the_way_is_refused_as_existing() {
+        let scratch = ScratchPath::new("file");
+        std::fs::write(&scratch.0, "not a directory").unwrap();
+        let descriptor = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        let received = create_dir_with(&scratch.0, &descriptor);
+        // The cleanup removes a directory tree, so take the file away here.
+        std::fs::remove_file(&scratch.0).unwrap();
+        let error = received.unwrap_err();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_ALREADY_EXISTS as i32),
+            "(create_dir_with over a file): expected ERROR_ALREADY_EXISTS | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_directory_under_a_missing_parent_is_an_error_with_the_system_code() {
+        let scratch = ScratchPath::new("orphan");
+        let descriptor = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        let error = create_dir_with(&scratch.0.join("child"), &descriptor).unwrap_err();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_PATH_NOT_FOUND as i32),
+            "(create_dir_with under a missing parent): expected ERROR_PATH_NOT_FOUND | received: {error}"
         );
     }
 
