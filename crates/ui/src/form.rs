@@ -13,7 +13,7 @@ use syspilot_proto::profile::{CUSTOM_ID_PREFIX, CUSTOM_TITLE_MAX, CustomAction};
 /// Seconds a custom command may run before it is stopped.
 const COMMAND_TIMEOUT_SECS: u32 = 60;
 
-/// Choices of the "What to enforce" box.
+/// Choices of the "What to keep in place" box.
 pub const KINDS: [&str; 3] = ["Registry value", "Service start type", "Command"];
 /// Choices of the registry "Where" box, in [`Scope`] order.
 pub const SCOPES: [&str; 2] = ["This PC (HKEY_LOCAL_MACHINE)", "Every user (HKEY_CURRENT_USER)"];

@@ -87,7 +87,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
         // The hints form one example that is valid with the choices the
         // form starts on: a machine-wide number.
         text_field(context, Field::Title, "Name", &form.title, "Hide recommendations in Start"),
-        choice_field(context, Choice::Kind, "What to enforce", &form::KINDS, form.kind),
+        choice_field(context, Choice::Kind, "What to keep in place", &form::KINDS, form.kind),
     ];
     match form.kind {
         0 => {

@@ -1919,6 +1919,30 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         }
     }
 
+    /// Words the glossary lists under "Not", with the word to use, as they
+    /// would show in the text of a page. The pages and the demo are read as
+    /// source: a page's text is built inside its view, out of a test's reach.
+    const OFF_GLOSSARY: [(&str, &str); 1] = [("What to enforce", "What to keep in place")];
+
+    #[test]
+    fn no_page_writes_a_phrase_the_glossary_rules_out() {
+        let sources = [
+            ("pages/custom.rs", include_str!("pages/custom.rs")),
+            ("pages/settings.rs", include_str!("pages/settings.rs")),
+            ("pages/tweaks.rs", include_str!("pages/tweaks.rs")),
+            ("pages/tuning.rs", include_str!("pages/tuning.rs")),
+            ("demo.rs", include_str!("demo.rs")),
+        ];
+        for (name, text) in sources {
+            for (phrase, instead) in OFF_GLOSSARY {
+                assert!(
+                    !text.contains(phrase),
+                    "({name}): expected {instead:?} | received: {phrase:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_question_before_a_weakening_tweak_does_not_repeat_its_title_as_its_own() {
         let (question, text) = weakens_question(
