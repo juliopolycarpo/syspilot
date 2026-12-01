@@ -59,7 +59,8 @@ the state the service is in almost all the time.
 - **Few dependencies.** The service links `windows-sys` directly, and
   `serde`, `toml` and `postcard` through `proto` and `engine`. No async runtime, no COM, no WMI. It is built for size
   (`opt-level = "z"`, fat LTO, `panic = "abort"`, static CRT), and so are
-  `proto` and `engine`, the two libraries that make up most of it
+  `proto` and `engine`, the two libraries that make up most of it, and the
+  TOML parser (`toml`, `toml_parser`, `winnow`)
   ([decision 26](../decisions.md#26-the-service-is-built-with-opt-level--z)).
 
 Adding a dependency to `crates/svc` requires an entry in
@@ -105,6 +106,9 @@ Executable size is checked in CI.
 | 2026-11-30 | `main` at `e975502`, CI's command on a developer machine | not measured again | | 1.49 MiB (1,563,648 bytes) |
 | 2026-11-30 | the same, with a version resource (decision 37) | not measured again | | 1.49 MiB (1,564,672 bytes) |
 | 2026-11-30 | `main` at `5f4e232`, as CI builds it | not measured again | | 1.49 MiB (1,560,576 bytes) |
+| 2026-12-01 | `main` at `6987945`, as CI builds it | not measured again | | 1.50 MiB (1,571,328 bytes) |
+| 2026-12-01 | the same, `cargo build --release -p syspilot-svc` | not measured again | | 1.50 MiB (1,575,424 bytes) |
+| 2026-12-01 | the same, with the TOML parser built with `opt-level = "z"` | not measured again | | 1.43 MiB (1,500,672 bytes) |
 
 The size depends on how it is built. The budget's measure is CI's:
 `cargo build --release --workspace --locked`, checked in the step "Check the

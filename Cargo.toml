@@ -72,5 +72,19 @@ opt-level = "z"
 [profile.release.package.syspilot-engine]
 opt-level = "z"
 
+# The TOML parser is the service's biggest dependency (283 KB of its code
+# before this). A package override applies to every executable that links the
+# crate, so the app and the sensor worker get it too: they parse TOML only
+# for `--demo`, a preferences file and a 1 KB board catalog at start
+# (decision 26).
+[profile.release.package.toml]
+opt-level = "z"
+
+[profile.release.package.toml_parser]
+opt-level = "z"
+
+[profile.release.package.winnow]
+opt-level = "z"
+
 [profile.dev]
 debug = "line-tables-only"
