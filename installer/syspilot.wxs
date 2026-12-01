@@ -155,9 +155,12 @@
          process has exited, and a service reports itself stopped before its
          process is gone. A file such a process still holds is deleted only
          when it closes, by which time the installer has found the folder not
-         empty and left it, empty, behind. The wait is bounded and never fails
-         the action. It does not apply to an update: removing the old version
-         then runs none of these. -->
+         empty and left it, empty, behind. What still runs when the wait
+         ends is ended there: the installer's own close action for the app
+         runs after the files and the folder are removed, so an app that
+         does not close would hold the folder until then. The wait is bounded
+         and never fails the action. It does not apply to an update: removing
+         the old version then runs none of these. -->
     <CustomAction Id="RemoveService"
                   Directory="INSTALLFOLDER"
                   ExeCommand='"$(Service)" --instance $(Instance) uninstall --wait-for-processes'

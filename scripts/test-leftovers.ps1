@@ -53,6 +53,22 @@ try {
         throw "(icacls deny): expected exit code 0 | received: $LASTEXITCODE, for $closed"
     }
     Assert-Equal 'folder with an unreadable subfolder' "closed, unreadable: $closed" ((Get-LeftoverName (Split-Path $closed)) -join ', ')
+
+    # The installer's log is UTF-16, as /l*v writes it. The same failure is
+    # counted once, and a line that isn't about a folder is left out.
+    $log = Join-Path $root 'remove.log'
+    Set-Content -LiteralPath $log -Encoding Unicode -Value @(
+        'MSI (s) (AC:30) [07:49:22:092]: Note: 1: 2327 2: 32 3: C:\Program Files\X\ ',
+        'MSI (s) (AC:30) [07:49:22:094]: Note: 1: 2318 2:  ',
+        'MSI (s) (AC:30) [07:49:22:094]: Note: 1: 2327 2: 32 3: C:\Program Files\X\ ',
+        'MSI (s) (AC:30) [07:49:22:096]: Note: 1: 2327 2: 145 3: C:\Program Files\X\sub\'
+    )
+    Assert-Equal 'installer log with folder failures' '2 x Windows error 32 removing C:\Program Files\X\, 1 x Windows error 145 removing C:\Program Files\X\sub\' ((Get-InstallerFolderFinding $log) -join ', ')
+    $clean = Join-Path $root 'clean.log'
+    Set-Content -LiteralPath $clean -Encoding Unicode -Value 'MSI (s) (AC:30) [07:49:22:094]: Note: 1: 2318 2:  '
+    Assert-Equal 'installer log without folder failures' '' ((Get-InstallerFolderFinding $clean) -join ', ')
+    $absent = Join-Path $root 'absent.log'
+    Assert-Equal 'missing installer log' "no installer log at $absent" ((Get-InstallerFolderFinding $absent) -join ', ')
 } finally {
     if (Test-Path -LiteralPath $closed) {
         icacls $closed /remove:d $user | Out-Null

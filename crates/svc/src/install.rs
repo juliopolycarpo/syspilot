@@ -458,11 +458,13 @@ fn unremovable_data_note(data: &DataDir) -> Option<String> {
 /// restored first.
 ///
 /// With `wait_for_processes`, it also waits (see [`processes::EXIT_WAIT`])
-/// until no SysPilot program runs from this executable's folder. That is for
-/// the installer, which deletes the folder's files as soon as this returns:
-/// a program still ending would hold some of them open. A wait that runs out
-/// is reported on the error output and the removal goes on, so a stuck
-/// program cannot keep SysPilot from being removed.
+/// until no SysPilot program runs from this executable's folder, and ends
+/// those that still do. That is for the installer, which deletes the
+/// folder's files and then the folder as soon as this returns: a program
+/// still running would hold some of them open and keep the folder from being
+/// removed. What was ended, and anything that could not be, is reported on
+/// the error output and the removal goes on, so a stuck program cannot keep
+/// SysPilot from being removed.
 pub fn uninstall(
     instance: &Instance,
     keep_tweaks: bool,

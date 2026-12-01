@@ -25,8 +25,8 @@ pub enum Command {
     /// Register and start the service.
     Install { start: bool },
     /// Remove the service. `wait_for_processes` also waits, before the data
-    /// is deleted, for SysPilot's programs in this folder to exit, which only
-    /// the installer asks for.
+    /// is deleted, for SysPilot's programs in this folder to exit and ends
+    /// those that don't, which only the installer asks for.
     Uninstall { keep_tweaks: bool, wait_for_processes: bool },
     /// Run in the console.
     Run,
@@ -99,8 +99,8 @@ Service (administrator):
                              Restore all settings, then remove the service.
                              --wait-for-processes also waits up to 10 s for
                              SysPilot's programs in this folder to exit,
-                             before the data is deleted; the installer asks
-                             for it
+                             ends any still running, before the data is
+                             deleted; the installer asks for it
   run                        Run in this console until Ctrl+C
 
 Options:

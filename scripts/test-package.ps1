@@ -54,12 +54,15 @@ if (-not ([Security.Principal.WindowsPrincipal] $identity).IsInRole($administrat
     throw '(test environment): expected an elevated PowerShell (the test installs a service) | received: a standard user'
 }
 
-# Fails the test unless `$received` is `$expected`.
-function Assert-Same([string] $what, $expected, $received) {
+# Fails the test unless `$received` is `$expected`. `$detail` is a script block
+# that is run only on a failure, and what it returns is added to the message:
+# for the things that are expensive or only worth saying when they went wrong.
+function Assert-Same([string] $what, $expected, $received, [scriptblock] $detail = $null) {
     if ($expected -ne $received) {
         # An empty string is how the checks below say "nothing left".
         $shown = foreach ($value in $expected, $received) { if ("$value" -eq '') { 'nothing' } else { $value } }
-        throw "($what): expected $($shown[0]) | received: $($shown[1])"
+        $more = if ($detail) { " ($(& $detail))" } else { '' }
+        throw "($what): expected $($shown[0]) | received: $($shown[1])$more"
     }
     "ok  $what"
 }
@@ -213,6 +216,7 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     # 3. Removal, again with the app open.
     $app = Start-Process (Join-Path $folder 'syspilot.exe') -ArgumentList '--instance', $instance -PassThru
     Wait-AppOpen $app
+    $removalStarted = Get-Date
     Invoke-Installer 'remove' @('/x', "`"$second`"")
     Assert-Same 'app closed by the removal' $true $app.HasExited
     Assert-Same 'service left' $false ([bool](Get-Service $instance -ErrorAction SilentlyContinue))
@@ -220,7 +224,17 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     Assert-Same 'event log source left' $false (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$instance")
     Assert-Same 'processes left' 0 @(Get-InstalledProcesses).Count
     Assert-Same 'files left in the install folder' '' ((Get-LeftoverName $folder) -join ', ')
-    Assert-Same 'install folder left' $false (Test-Path $folder)
+    # An empty folder that stays is Windows Installer failing to remove it: it
+    # does not try again, so waiting here would not help. What the message
+    # adds is what the installer logged about the folder, and the processes
+    # that started since the removal began, to name what held it.
+    Assert-Same 'install folder left' $false (Test-Path $folder) {
+        $recent = Get-Process | Where-Object {
+            try { $_.StartTime -ge $removalStarted } catch { $false }
+        } | ForEach-Object { "$($_.Name) ($($_.Id))" }
+        $finding = Get-InstallerFolderFinding (Join-Path $logs 'remove.log')
+        "installer log: $($finding -join '; '); entries in the folder: $((Get-LeftoverName $folder) -join ', '); started since the removal began: $($recent -join ', ')"
+    }
     Assert-Same 'data folder left' $false (Test-Path $data)
     Assert-Same 'start menu shortcut left' $false (Test-Path $shortcut)
     Assert-Same 'user preferences left' $false (Test-Path $preferences)
