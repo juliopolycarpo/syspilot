@@ -387,10 +387,18 @@ impl Enforcer {
 
     /// The registry keys to watch so that drift is noticed without polling.
     /// The result is also remembered for routing [`TriggerEvent::Change`].
+    ///
+    /// The keys of a user who is signed out are left out, as their units have
+    /// no deadline (see [`Enforcer::next_deadline`]): a handle open into
+    /// their hive keeps Windows from unloading it at sign-out. The keys are
+    /// listed again once they sign in.
     pub fn watches(&mut self) -> Vec<WatchSpec> {
         let mut map: HashMap<WatchSpec, Vec<UnitKey>> = HashMap::new();
+        let users = OnceCell::new();
         for unit in self.applied.iter().filter(|unit| !unit.revert_pending) {
-            if !self.triggers_of(unit).contains(&Trigger::Change) {
+            if !self.triggers_of(unit).contains(&Trigger::Change)
+                || !self.is_reachable(unit, &users)
+            {
                 continue;
             }
             let Some(spec) = ops::watch_for(&unit.action, &unit.target()) else { continue };
@@ -3031,6 +3039,58 @@ dc = 5
             fake.registry.value(&alice, KEY, "Value"),
             Some(RegValue::from_dword(0)),
             "(apply again, Alice signed in): expected the value restored"
+        );
+    }
+
+    /// Regression: the keys of every applied unit were listed whoever was
+    /// signed in, so the watch on a signed-out user's key stayed open and
+    /// Windows could not unload their hive.
+    #[test]
+    fn the_keys_of_a_user_who_signed_out_are_not_watched_until_they_sign_in_again() {
+        let fake = FakeOs::default();
+        fake.sessions.set(&[ALICE, BOB]);
+        let mut enforcer = fresh_enforcer(&fake);
+        enforcer.configure(
+            vec![
+                registry_entry("test.user", Scope::User, "Value", 0),
+                registry_entry("test.machine", Scope::Machine, "Value", 1),
+            ],
+            ["test.user".to_owned(), "test.machine".to_owned()],
+        );
+        enforcer.reconcile();
+        let key = |hive: Hive| WatchSpec { hive, key: KEY.into(), subtree: false };
+        let (alice, bob, machine) =
+            (key(Hive::User(ALICE.into())), key(Hive::User(BOB.into())), key(Hive::Machine));
+        let sorted = |mut specs: Vec<WatchSpec>| {
+            specs.sort();
+            specs
+        };
+        let everyone = sorted(vec![alice.clone(), bob, machine.clone()]);
+        assert_eq!(
+            enforcer.watches(),
+            everyone,
+            "(Alice and Bob signed in): expected every key watched"
+        );
+
+        fake.sessions.set(&[ALICE]);
+        assert_eq!(
+            enforcer.watches(),
+            sorted(vec![alice, machine.clone()]),
+            "(Bob signed out): expected his key dropped and the others kept"
+        );
+
+        fake.sessions.set(&[]);
+        assert_eq!(
+            enforcer.watches(),
+            [machine],
+            "(nobody signed in): expected only the machine-wide key"
+        );
+
+        fake.sessions.set(&[ALICE, BOB]);
+        assert_eq!(
+            enforcer.watches(),
+            everyone,
+            "(Alice and Bob signed back in): expected every key watched again"
         );
     }
 
