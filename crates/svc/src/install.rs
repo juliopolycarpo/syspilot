@@ -17,7 +17,7 @@ use syspilot_proto::win::{OwnedHandle, wide};
 use syspilot_proto::{APP_PREFERENCES_FILE, Client, Instance};
 use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
-    ERROR_SERVICE_NOT_ACTIVE, GetLastError,
+    ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_SPECIFIC_ERROR, GetLastError, NO_ERROR,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
@@ -78,14 +78,37 @@ fn open_service(manager: &ScHandle, instance: &Instance) -> Result<Option<ScHand
     }
 }
 
-fn current_state(service: &ScHandle) -> Result<SERVICE_STATUS_CURRENT_STATE, String> {
+fn current_status(service: &ScHandle) -> Result<SERVICE_STATUS, String> {
     // SAFETY: all-zero is a valid `SERVICE_STATUS`.
     let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
     // SAFETY: `service` is valid and `status` a valid out-pointer.
     if unsafe { QueryServiceStatus(service.raw(), &mut status) } == 0 {
         return Err(failure("query the service", last_error()));
     }
-    Ok(status.dwCurrentState)
+    Ok(status)
+}
+
+/// What the command says when a service that was asked to start is stopped
+/// again, from the exit codes of the status it left.
+///
+/// Only a service that reported a failure of its own
+/// (`ERROR_SERVICE_SPECIFIC_ERROR`) has written the reason to the event log.
+/// One that never reached `service_main`, such as a file Windows App Control
+/// blocked, leaves a Windows code and no event, so the log is not pointed at.
+fn stopped_after_starting(win32_exit_code: u32, service_exit_code: u32) -> String {
+    const PREFIX: &str = "The service stopped right after starting";
+    match win32_exit_code {
+        NO_ERROR => format!("{PREFIX} and reported no error."),
+        ERROR_SERVICE_SPECIFIC_ERROR => format!(
+            "{PREFIX} and reported its own error code {service_exit_code}. The Windows \
+             Application event log has the reason."
+        ),
+        code => format!(
+            "{PREFIX}. Windows reported: {}. The service gave no reason of its own, so the \
+             Windows Application event log may have none.",
+            io::Error::from_raw_os_error(code as i32)
+        ),
+    }
 }
 
 /// Polls until the service reaches `wanted`. Polling is fine here: this is
@@ -93,15 +116,17 @@ fn current_state(service: &ScHandle) -> Result<SERVICE_STATUS_CURRENT_STATE, Str
 fn wait_for_state(service: &ScHandle, wanted: SERVICE_STATUS_CURRENT_STATE) -> Result<(), String> {
     let deadline = Instant::now() + STATE_TIMEOUT;
     loop {
-        let state = current_state(service)?;
+        let status = current_status(service)?;
+        let state = status.dwCurrentState;
         if state == wanted {
             return Ok(());
         }
         // A service that was asked to start and is stopped again has failed.
         if wanted == SERVICE_RUNNING && state == SERVICE_STOPPED {
-            return Err("The service stopped right after starting. The Windows Application \
-                event log has the reason."
-                .into());
+            return Err(stopped_after_starting(
+                status.dwWin32ExitCode,
+                status.dwServiceSpecificExitCode,
+            ));
         }
         if Instant::now() >= deadline {
             return Err(format!(
@@ -534,6 +559,44 @@ mod tests {
             line,
             r#""C:\Program Files\SysPilot\syspilot-svc.exe" service --instance SysPilot-Test"#
         );
+    }
+
+    #[test]
+    fn a_service_that_stopped_after_starting_says_what_its_exit_codes_mean() {
+        // (Win32 exit code, service-specific exit code, parts the text must
+        // have, parts it must not have)
+        let cases: [(u32, u32, &[&str], &[&str]); 4] = [
+            (NO_ERROR, 0, &["stopped right after starting and reported no error."], &["event log"]),
+            (
+                ERROR_SERVICE_SPECIFIC_ERROR,
+                7,
+                &["reported its own error code 7", "Application event log has the reason"],
+                &["os error"],
+            ),
+            // ERROR_PROCESS_ABORTED: the process ended without reporting.
+            (1067, 0, &["Windows reported: ", "os error 1067", "gave no reason of its own"], &[]),
+            // ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION: Windows App Control.
+            (4551, 0, &["os error 4551", "gave no reason of its own"], &["has the reason"]),
+        ];
+        for (win32, specific, wanted, unwanted) in cases {
+            let text = stopped_after_starting(win32, specific);
+            assert!(
+                text.starts_with("The service stopped right after starting"),
+                "(exit codes {win32}/{specific}): expected the sentence to start with the state | received: {text}"
+            );
+            for part in wanted {
+                assert!(
+                    text.contains(part),
+                    "(exit codes {win32}/{specific}): expected {part:?} | received: {text}"
+                );
+            }
+            for part in unwanted {
+                assert!(
+                    !text.contains(part),
+                    "(exit codes {win32}/{specific}): expected no {part:?} | received: {text}"
+                );
+            }
+        }
     }
 
     #[test]
