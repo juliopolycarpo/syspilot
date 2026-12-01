@@ -7,12 +7,19 @@
 //! service holds no network code and verifies nothing itself; it starts the
 //! executable next to its own and reads one line.
 //!
+//! A job has a time limit ([`Job::limit`]), because WinHTTP's timeouts apply
+//! to each read and a connection that sends a few bytes at a time passes all
+//! of them. A job still running at its limit is ended and fails, which frees
+//! [`Updates`] to start the next one. Only the updater is ended, never what it
+//! started: decision 50.
+//!
 //! [`Updates`] is the state machine, free of processes and clocks so that it
 //! runs against `FakeUpdater` in tests. [`ProcessUpdater`] is the real
 //! thing.
 
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,6 +30,7 @@ use syspilot_proto::update::{
 };
 
 use crate::events::{Event, EventQueue};
+use crate::worker::ended_within;
 
 /// How long after the service starts the first look is made. Not at once: a
 /// service start is usually a boot, when the machine is busy and may not be
@@ -37,6 +45,13 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Longest reason kept from the updater, in characters.
 const REASON_MAX: usize = 300;
+/// How long a look gets. It makes two requests, and WinHTTP lets each wait
+/// 120 s in all (its four timeouts: 15, 15, 30 and 60 s), so a server that
+/// answers nothing holds a look for 240 s at most.
+const CHECK_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// How long an installation gets, for a download of at most 512 MiB: that is
+/// the cap at 0.6 Mbit/s, and a release (about 30 MiB) at 36 kbit/s.
+const INSTALL_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// What the updater is asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +60,18 @@ pub enum Job {
     Check,
     /// Download, verify and install the newest version.
     Install,
+}
+
+impl Job {
+    /// How long the updater gets for this job before it is ended. The
+    /// installation itself is not part of it: the updater exits as soon as it
+    /// has started Windows Installer.
+    const fn limit(self) -> Duration {
+        match self {
+            Self::Check => CHECK_LIMIT,
+            Self::Install => INSTALL_LIMIT,
+        }
+    }
 }
 
 /// What a finished job reported, or why it failed.
@@ -105,38 +132,87 @@ fn remove_installed_packages(directory: &Path) {
     }
 }
 
+/// Starts the updater executable for `job`, with its output piped.
+fn spawn_updater(job: Job, directory: &Path) -> io::Result<Child> {
+    use std::os::windows::process::CommandExt;
+    let updater = std::env::current_exe()?.with_file_name(UPDATER_EXECUTABLE);
+    let mut command = Command::new(updater);
+    match job {
+        Job::Check => command.arg(CHECK_COMMAND),
+        Job::Install => command.arg(INSTALL_COMMAND).arg(directory),
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+}
+
+/// What a job that did not end within `limit` reports, in seconds: "300
+/// seconds" for a look.
+fn timeout_message(limit: Duration) -> String {
+    format!(
+        "The updater didn't finish within {} seconds, so SysPilot ended it.",
+        limit.as_secs_f64()
+    )
+}
+
+/// Runs the updater that `spawn` starts and waits for it, at most `limit`.
+/// Returns what it reported, or why it failed.
+///
+/// An updater still running at the limit is ended, and only it: whatever it
+/// started goes on, which is what keeps a running Windows Installer alive
+/// (decision 50). Nothing is waited for after that. A stuck process may not
+/// end at once, and the event loop must hear of the timeout either way.
+///
+/// What the updater prints is read once it has ended: it is one line, far
+/// less than a pipe holds, so it never blocks the updater.
+fn run_updater(spawn: impl FnOnce() -> io::Result<Child>, limit: Duration) -> Outcome {
+    let mut process =
+        spawn().map_err(|error| format!("The updater couldn't be started: {error}"))?;
+    if !ended_within(&process, limit) {
+        let _ = process.kill();
+        return Err(timeout_message(limit));
+    }
+    // It has ended: this reads what it left in its pipes, which close with
+    // it. `start_detached` in the updater keeps the installer it starts from
+    // holding them.
+    let output = process
+        .wait_with_output()
+        .map_err(|error| format!("(updater): expected its output | received: {error}"))?;
+    outcome_of(
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
 impl Updater for ProcessUpdater {
     fn start(&mut self, job: Job) {
-        use std::os::windows::process::CommandExt;
         let (queue, directory) = (self.queue.clone(), self.directory.clone());
-        // A job is a download; the event loop must not wait for it.
-        std::thread::spawn(move || {
+        start_job(queue, job, job.limit(), move || {
             if job == Job::Check {
                 remove_installed_packages(&directory);
             }
-            let outcome = std::env::current_exe()
-                .map(|service| service.with_file_name(UPDATER_EXECUTABLE))
-                .and_then(|updater| {
-                    let mut command = Command::new(updater);
-                    match job {
-                        Job::Check => command.arg(CHECK_COMMAND),
-                        Job::Install => command.arg(INSTALL_COMMAND).arg(&directory),
-                    };
-                    command.stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output()
-                })
-                .map_or_else(
-                    |error| Err(format!("The updater couldn't be started: {error}")),
-                    |output| {
-                        outcome_of(
-                            output.status.success(),
-                            &String::from_utf8_lossy(&output.stdout),
-                            &String::from_utf8_lossy(&output.stderr),
-                        )
-                    },
-                );
-            queue.push(Event::UpdateFinished { job, outcome });
+            spawn_updater(job, &directory)
         });
     }
+}
+
+/// Runs `job` on a thread of its own, so that the event loop doesn't wait for
+/// a download, and queues how it ended. The updater that `spawn` starts gets
+/// `limit`; a test gives it less than [`Job::limit`].
+fn start_job(
+    queue: Arc<EventQueue>,
+    job: Job,
+    limit: Duration,
+    spawn: impl FnOnce() -> io::Result<Child> + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let outcome = run_updater(spawn, limit);
+        queue.push(Event::UpdateFinished { job, outcome });
+    });
 }
 
 /// When and whether SysPilot updates itself.
@@ -386,7 +462,8 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TempDir;
+    use crate::testing::{EVENT_PATIENCE, TempDir, wait_for_event};
+    use std::cell::Cell;
 
     const LOG: &str = r"C:\ProgramData\SysPilot\updates\install.log";
     const UNIX: u64 = 1_800_000_000;
@@ -663,5 +740,202 @@ mod tests {
         );
         let long = "x".repeat(REASON_MAX + 50);
         assert_eq!(outcome_of(false, "", &long).unwrap_err().len(), REASON_MAX);
+    }
+
+    /// Starts `program` as a stand-in for the updater: piped output, no
+    /// window.
+    fn spawn_stand_in(program: &str, arguments: &[&str]) -> io::Result<Child> {
+        use std::os::windows::process::CommandExt;
+        Command::new(program)
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+    }
+
+    /// An updater that outlasts every limit the tests give it, and has no
+    /// child for a kill to miss: `ping` sends 20 echoes, a second apart.
+    fn spawn_stuck_updater() -> io::Result<Child> {
+        spawn_stand_in("ping", &["-n", "20", "127.0.0.1"])
+    }
+
+    /// Whether the process `id` ended within `patience`; also when it is
+    /// already gone.
+    fn has_ended_within(id: u32, patience: Duration) -> bool {
+        use syspilot_proto::win::OwnedHandle;
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        // SAFETY: no pointers are passed; a failed open returns null, which
+        // `OwnedHandle::new` rejects.
+        let process = match OwnedHandle::new(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) }) {
+            Ok(process) => process,
+            // No process has that id any more.
+            Err(error) => return error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32),
+        };
+        let milliseconds = u32::try_from(patience.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: `process` is an open handle with the right to wait.
+        unsafe { WaitForSingleObject(process.raw(), milliseconds) == WAIT_OBJECT_0 }
+    }
+
+    #[test]
+    fn an_updater_that_never_ends_is_ended_at_the_limit() {
+        let id = Cell::new(0);
+        let started = Cell::new(Instant::now());
+        let spawn = || {
+            let spawned = spawn_stuck_updater();
+            started.set(Instant::now());
+            id.set(spawned.as_ref().map_or(0, Child::id));
+            spawned
+        };
+        let outcome = run_updater(spawn, Duration::from_millis(300));
+        let took = started.get().elapsed();
+        assert_eq!(
+            outcome,
+            Err("The updater didn't finish within 0.3 seconds, so SysPilot ended it.".to_owned()),
+            "(outcome for an updater that never ends)"
+        );
+        assert!(
+            took < Duration::from_secs(5),
+            "(time to give up on an updater): expected about 0.3 s | received: {took:?}"
+        );
+        assert!(
+            has_ended_within(id.get(), Duration::from_secs(5)),
+            "(updater process {}): expected it ended with the timeout | received: still running",
+            id.get()
+        );
+    }
+
+    #[test]
+    fn an_updater_that_reports_in_time_is_read_as_before() {
+        let spawn = || spawn_stand_in("cmd", &["/c", "echo", "current"]);
+        assert_eq!(run_updater(spawn, Duration::from_secs(30)), Ok(UpdaterReport::Current));
+
+        let spawn = || spawn_stand_in("cmd", &["/c", "exit", "3"]);
+        assert_eq!(
+            run_updater(spawn, Duration::from_secs(30)),
+            Err("The updater ended without saying why.".to_owned()),
+            "(outcome for an updater that failed without a sentence)"
+        );
+    }
+
+    #[test]
+    fn an_updater_that_cannot_be_started_says_why() {
+        let spawn = || Err(io::Error::other("no such file"));
+        assert_eq!(
+            run_updater(spawn, Duration::from_secs(30)),
+            Err("The updater couldn't be started: no such file".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_look_gets_five_minutes_and_an_installation_two_hours_and_both_are_named_in_seconds() {
+        assert_eq!(Job::Check.limit(), Duration::from_secs(300));
+        assert_eq!(Job::Install.limit(), Duration::from_secs(7200));
+        assert_eq!(
+            timeout_message(Job::Check.limit()),
+            "The updater didn't finish within 300 seconds, so SysPilot ended it."
+        );
+        assert_eq!(
+            timeout_message(Job::Install.limit()),
+            "The updater didn't finish within 7200 seconds, so SysPilot ended it."
+        );
+    }
+
+    #[test]
+    fn the_limits_outlast_what_an_honest_job_can_take() {
+        // A look: two requests, each up to the sum of WinHTTP's four timeouts.
+        let request = Duration::from_secs(15 + 15 + 30 + 60);
+        assert!(
+            Job::Check.limit() > 2 * request,
+            "(limit of a look): expected more than {:?} | received: {:?}",
+            2 * request,
+            Job::Check.limit()
+        );
+        // An installation: the largest package the updater downloads
+        // (`PACKAGE_MAX` in its `release.rs`), at 0.6 Mbit/s.
+        let package_max = 512 * 1024 * 1024;
+        let bytes_per_second = 600_000 / 8;
+        let needed = Duration::from_secs(package_max / bytes_per_second);
+        assert!(
+            Job::Install.limit() >= needed,
+            "(limit of an installation): expected at least {needed:?} | received: {:?}",
+            Job::Install.limit()
+        );
+    }
+
+    /// The updater process as the service runs it, with an executable that
+    /// never ends and a limit of the test's choosing. Records the jobs it
+    /// starts as `FakeUpdater` does.
+    struct StuckProcessUpdater {
+        jobs: FakeUpdater,
+        queue: Arc<EventQueue>,
+        limit: Duration,
+    }
+
+    impl Updater for StuckProcessUpdater {
+        fn start(&mut self, job: Job) {
+            self.jobs.start(job);
+            start_job(self.queue.clone(), job, self.limit, spawn_stuck_updater);
+        }
+    }
+
+    /// With no limit a job that never ends keeps `running` set, and every
+    /// later look and installation is refused until the service restarts.
+    #[test]
+    fn a_job_that_never_ends_is_ended_at_its_limit_and_the_next_one_runs() {
+        let queue = EventQueue::new().unwrap();
+        let jobs = FakeUpdater::default();
+        let updater = StuckProcessUpdater {
+            jobs: jobs.clone(),
+            queue: queue.clone(),
+            limit: Duration::from_millis(300),
+        };
+        let start = Instant::now();
+        let mut updates =
+            Updates::new(Some(Box::new(updater)), UpdateMode::Notify, LOG.into(), start);
+        let reason = "The updater didn't finish within 0.3 seconds, so SysPilot ended it.";
+        let failed = UpdateState::Failed { reason: reason.to_owned() };
+
+        let end_of_job = |updates: &mut Updates| {
+            let picked = wait_for_event(&queue, EVENT_PATIENCE, |event| match event {
+                Event::UpdateFinished { job, outcome } => Some((job, outcome)),
+                _ => None,
+            });
+            let (job, outcome) = picked.unwrap_or_else(|| {
+                panic!("(update queue): expected the end of the job | received: none in {EVENT_PATIENCE:?}")
+            });
+            updates.finished(job, outcome, 0, start, UNIX);
+            job
+        };
+
+        updates.check_now().unwrap();
+        assert_eq!(updates.status().state, UpdateState::Checking);
+        assert_eq!(end_of_job(&mut updates), Job::Check);
+        assert_eq!(updates.status().state, failed, "(state after a look that never ended)");
+        assert_eq!(updates.next_wake(start), Some(CHECK_PERIOD), "the daily look goes on");
+
+        // Not refused as "one job at a time": a second look runs.
+        updates.check_now().unwrap();
+        assert_eq!(jobs.jobs(), [Job::Check, Job::Check], "(jobs after asking again)");
+        assert_eq!(end_of_job(&mut updates), Job::Check);
+
+        // And so does an installation, which fails the same way.
+        updates.install_now().unwrap();
+        assert_eq!(jobs.jobs(), [Job::Check, Job::Check, Job::Install]);
+        assert_eq!(updates.status().state, UpdateState::Installing);
+        assert_eq!(end_of_job(&mut updates), Job::Install);
+        assert_eq!(
+            updates.status().state,
+            failed,
+            "(state after an installation that never ended)"
+        );
+
+        updates.check_now().unwrap();
+        assert_eq!(jobs.jobs().len(), 4, "(jobs after the failed installation): expected a look");
+        assert_eq!(end_of_job(&mut updates), Job::Check);
     }
 }

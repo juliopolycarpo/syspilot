@@ -175,8 +175,11 @@ mode, the daily timer and whether an app is connected). The work is done by
 for the newest release, and to install it downloads the package into
 `updates\`, verifies its signature against the keys compiled into it and
 starts Windows Installer, which stops the service, replaces the files and
-starts it again. The reasoning is in decisions 19 and 20 and what a release
-must get past is in the [security model](../security-model.md#updates).
+starts it again. A job has a time limit, 5 minutes for a look and 2 hours for
+an installation; one that runs past it is ended and fails, and only the updater
+is ended, never Windows Installer (decision 50). The reasoning is in decisions
+19 and 20 and what a release must get past is in the
+[security model](../security-model.md#updates).
 
 An update the user starts from the app is followed by
 `syspilot-companion.exe` (crate `companion`, decision 22). The app starts it
