@@ -5,11 +5,11 @@ use std::ptr;
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
-use syspilot_proto::win::{OwnedHandle, last_error_code, sid_to_string, wide};
+use syspilot_proto::win::{OwnedHandle, last_error_code, token_user_sid, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::System::Environment::{
     CreateEnvironmentBlock, DestroyEnvironmentBlock, ExpandEnvironmentStringsW,
 };
@@ -189,34 +189,6 @@ fn session_ids() -> Vec<(u32, bool)> {
     // exactly once, after the slice above is no longer used.
     unsafe { WTSFreeMemory(info.cast()) };
     sessions
-}
-
-/// The string SID of the user a token belongs to.
-fn token_user_sid(token: &OwnedHandle) -> Option<String> {
-    // TOKEN_USER is followed by the SID it points to; 256 bytes hold any
-    // SID. `u64` elements give the buffer the alignment the structure needs.
-    let mut buffer = [0u64; 32];
-    let mut returned = 0u32;
-    // SAFETY: `buffer` is writable for the size passed and suitably
-    // aligned; `returned` is a valid out-pointer.
-    let ok = unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            size_of_val(&buffer) as u32,
-            &mut returned,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    // SAFETY: the call succeeded, so the buffer starts with an initialised
-    // `TOKEN_USER` whose SID pointer refers into the same buffer.
-    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    // SAFETY: `sid` is a valid SID (see above) inside `buffer`, which is
-    // alive for the call.
-    unsafe { sid_to_string(sid) }
 }
 
 /// The SID of the user this process runs as.

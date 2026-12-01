@@ -13,13 +13,13 @@ use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
 use syspilot_proto::win::{
     OwnedHandle, SecurityDescriptor, is_owned_by_system_or_administrators, program_data_directory,
-    wide, windows_directory,
+    token_is_elevated, wide, windows_directory,
 };
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-    PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -127,20 +127,7 @@ pub fn is_elevated() -> bool {
     }
     // Closed when it goes out of scope, whichever way this returns.
     let Ok(token) = OwnedHandle::new(token) else { return false };
-    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-    let mut returned = 0u32;
-    // SAFETY: `elevation` is writable for the size passed; `returned` is a
-    // valid out-pointer; `token` is the open token from above.
-    let queried = unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenElevation,
-            (&raw mut elevation).cast(),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut returned,
-        )
-    };
-    queried != 0 && elevation.TokenIsElevated != 0
+    token_is_elevated(&token).unwrap_or(false)
 }
 
 /// The arguments for the elevated copy: the given ones plus

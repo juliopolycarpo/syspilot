@@ -19,7 +19,8 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_USER, TokenElevation, TokenUser,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -279,13 +280,67 @@ pub fn is_owned_by_system_or_administrators(handle: &OwnedHandle) -> io::Result<
     Ok(trusted)
 }
 
+/// The string SID (`S-1-5-21-...`) of the user a token belongs to; `None`
+/// when the token can't be queried (it wasn't opened with `TOKEN_QUERY`, or
+/// it isn't a token).
+pub fn token_user_sid(token: &OwnedHandle) -> Option<String> {
+    // TOKEN_USER is followed by the SID it points to; 256 bytes hold any
+    // SID. `u64` elements give the buffer the alignment the structure needs.
+    let mut buffer = [0u64; 32];
+    let mut returned = 0u32;
+    // SAFETY: `buffer` is writable for the size passed and suitably
+    // aligned; `returned` is a valid out-pointer.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+            &mut returned,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded, so the buffer starts with an initialised
+    // `TOKEN_USER` whose SID pointer refers into the same buffer.
+    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    // SAFETY: `sid` is a valid SID (see above) inside `buffer`, which is
+    // alive for the call.
+    unsafe { sid_to_string(sid) }
+}
+
+/// Whether a token is elevated (`TokenIsElevated`): set for an elevated
+/// administrator and for LocalSystem, clear for a standard user and for an
+/// administrator who hasn't elevated. The error is why the token couldn't be
+/// queried.
+pub fn token_is_elevated(token: &OwnedHandle) -> io::Result<bool> {
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned = 0u32;
+    // SAFETY: `elevation` is writable for the size passed, which is what the
+    // `TokenElevation` class fills; `returned` is a valid out-pointer.
+    let queried = unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    if queried == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(elevation.TokenIsElevated != 0)
+}
+
 /// The string form of the SID at `sid` (`S-1-5-18`), or `None` when the
 /// system refuses it.
 ///
 /// # Safety
 ///
 /// `sid` must point at a valid SID that stays alive during the call.
-pub unsafe fn sid_to_string(sid: PSID) -> Option<String> {
+unsafe fn sid_to_string(sid: PSID) -> Option<String> {
     let mut text: PWSTR = ptr::null_mut();
     // SAFETY: the caller vouches for `sid`; `text` is a valid out-pointer.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
@@ -644,7 +699,9 @@ mod tests {
         ERROR_NO_MORE_ITEMS, SetLastError,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::TOKEN_QUERY;
     use windows_sys::Win32::System::Memory::{LMEM_FIXED, LocalAlloc};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     /// World-readable, so the test also passes for a non-elevated user.
     const TEST_SDDL: &str = "D:(A;;GA;;;WD)";
@@ -874,6 +931,83 @@ mod tests {
                 "(sid_to_string): expected {expected} | received: {received:?}"
             );
         }
+    }
+
+    /// This process's token, open for queries.
+    fn own_token() -> OwnedHandle {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
+        // pseudo-handle that needs no closing.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: `process` is that pseudo-handle; `token` is a valid
+        // out-pointer.
+        let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+        assert_ne!(opened, 0, "(OpenProcessToken): {}", io::Error::last_os_error());
+        OwnedHandle::new(token).expect("(process token): expected a handle")
+    }
+
+    /// A handle that is not a token: an open file.
+    fn file_handle() -> OwnedHandle {
+        use std::os::windows::io::IntoRawHandle;
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        OwnedHandle::new(file.into_raw_handle()).unwrap()
+    }
+
+    /// What `whoami` prints for `arguments`, which no code of ours produced.
+    fn whoami(arguments: &[&str]) -> String {
+        let program = windows_directory().unwrap().join(r"System32\whoami.exe");
+        let output = std::process::Command::new(program).args(arguments).output().unwrap();
+        assert!(
+            output.status.success(),
+            "(whoami {arguments:?}): expected success | received: {output:?}"
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn the_user_of_a_token_is_the_one_whoami_reports() {
+        let sid = token_user_sid(&own_token());
+        assert!(
+            sid.as_deref().is_some_and(|sid| sid.starts_with("S-1-")),
+            "(token_user_sid): expected a string SID like S-1-5-... | received: {sid:?}"
+        );
+        // `"DOMAIN\user","S-1-5-21-..."`: the SID is the last quoted field.
+        let line = whoami(&["/user", "/fo", "csv", "/nh"]);
+        let reported = line.trim().rsplit(',').next().unwrap_or_default().trim_matches('"');
+        assert_eq!(
+            sid.as_deref(),
+            Some(reported),
+            "(token_user_sid): expected the SID whoami reports | received: {sid:?}"
+        );
+    }
+
+    #[test]
+    fn the_elevation_of_a_token_is_the_one_whoami_reports() {
+        let elevated = token_is_elevated(&own_token());
+        // An elevated administrator runs at High integrity (S-1-16-12288) and
+        // LocalSystem at System (S-1-16-16384); a standard user and an
+        // unelevated administrator at Medium. The SID is read, not the
+        // level's name, which the system's language translates.
+        let groups = whoami(&["/groups", "/fo", "csv", "/nh"]);
+        let expected = groups.contains("\"S-1-16-12288\"") || groups.contains("\"S-1-16-16384\"");
+        assert_eq!(
+            elevated.as_ref().ok(),
+            Some(&expected),
+            "(token_is_elevated): expected {expected} (integrity level in whoami /groups) | received: {elevated:?}"
+        );
+    }
+
+    #[test]
+    fn a_handle_that_is_not_a_token_has_no_user_and_no_elevation() {
+        let file = file_handle();
+        let sid = token_user_sid(&file);
+        assert_eq!(sid, None, "(token_user_sid of a file handle): expected None");
+        let error = token_is_elevated(&file).unwrap_err();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_INVALID_HANDLE as i32),
+            "(token_is_elevated of a file handle): expected ERROR_INVALID_HANDLE | received: {error}"
+        );
     }
 
     #[test]
