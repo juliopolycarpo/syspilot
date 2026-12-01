@@ -30,7 +30,16 @@ catalog category and `Tweak.section`; version 7 added `Profile.region`,
 and `ApplyRegion` requests.
 
 The service closes a connection whose `Hello` has not arrived complete within
-5 seconds (decision 30). A client sends it as soon as it connects.
+5 seconds (decision 30). A client sends it as soon as it connects. A first
+frame that is not `Hello` is answered with `Error(Invalid)` and the connection
+closes.
+
+The service serves 32 connections at once; a further client waits for a free
+one. One account may hold 16 of them. The 17th gets `Error(Failed)` after its
+`Hello` ("SysPilot has too many connections open from this account. Close other
+SysPilot windows and try again.") and the connection closes. An app window holds
+one connection for its events and opens another for each load and each change
+while it runs, so a few windows and a command line stay well under the limit.
 
 `elevated` tells the client how the service sees it. It is computed once per
 connection from the client's token and does not change afterwards.
