@@ -84,9 +84,9 @@ leaves bank 0 selected, also when a step fails.
   automatic mode had left in the manual-duty register, which can be 0, so a
   restore that fails on the mode write leaves the channel manual at that
   value. A release that fails in a tick (a curve write, the sensor fail-safe's
-  write, a takeover) or in a recovery therefore holds a channel known to be in
-  manual mode at 100 % in the same step, and every retry that fails again
-  does the same, because it writes the saved duty again. So does a recovery
+  write, a takeover), in a recovery or in a suspend therefore holds a channel
+  known to be in manual mode at 100 % in the same step, and every retry that
+  fails again does the same, because it writes the saved duty again. So does a recovery
   that found a stored original and couldn't read the channel's mode: the
   record says SysPilot may have taken it, and the write reads the mode first.
   A channel that is neither is not held. The write order stays as it is.
@@ -260,7 +260,7 @@ neither.
   | The service stops asking for samples | Steps by itself every two seconds |
   | The plan changes | Restores the channels, then opens a session for the new curves. The restore is one attempt per channel, with no waiting: the service follows the plan with a sample request and gives up on the worker after 750 ms. A channel that can't be handed back (another tool holds the bus) gets one try at 100 %, which needs the same bus and can fail too. The old session stays, retries on its steps, and the new plan opens when the channel is back ([decision 35](../decisions.md)) |
   | The plan has no enabled curve | Restores the channels it holds and every channel the store still records, then holds no session (unless a restore failed and is being retried) |
-  | The machine sleeps | Restores every channel at once and writes nothing until it wakes |
+  | The machine sleeps | Restores every channel at once and writes nothing until it wakes, except for a channel whose restore failed while it was in manual mode: that one is held at 100 % and its restore is retried on every tick (decision 47) |
   | The machine wakes | Takes control again after a run of good readings |
   | A panic in the worker | The panic hook halts the fan bus (it then refuses every write but a restore and a write of 100 % to a channel no restore has handed back) and restores from the saved registers, without the controller (the release profile aborts; an unwinding build takes no fan again, in any session, until the process restarts) |
   | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds, if the machine hasn't had a cold start since: a cold start has the BIOS program the chip again, so the saved registers are dropped (decision 48). A Fast Startup shutdown or a hibernation keeps the boot, so they are not (issue 277). No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |

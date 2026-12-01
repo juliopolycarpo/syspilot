@@ -22,9 +22,11 @@
 //!    before the mode, so one that fails on the mode write leaves a manual
 //!    channel at the duty the BIOS's automatic mode had left in that register,
 //!    which is never checked against the minimum and can be 0 (decision 47).
-//!    So a release that fails in a tick or a recovery holds a channel known to
-//!    be in manual mode at 100 %, and so does every retry that fails again,
-//!    whether the controller is running, suspended or stopped.
+//!    So a release that fails in a tick, a recovery or a suspend holds a
+//!    channel known to be in manual mode at 100 % (or one whose mode a recovery
+//!    could not read while a record says it may be), and so does every retry
+//!    that fails again, whether the controller is running, suspended or
+//!    stopped.
 //! 3. **A sensor that fails drives its fans to 100 %**: a missing, `None`,
 //!    non-finite or implausible reading, or a gap between ticks so long that
 //!    the machine was probably asleep. Only the channels that use the sensor
@@ -852,12 +854,23 @@ impl ManagedChannel {
         self.hold_if_pending_in_manual_mode(out);
     }
 
-    /// The retry of a pending release that a tick makes, on a running, a
-    /// suspended or a stopped controller: [`Self::release_keeping_halt`], then
-    /// the hold of [`Self::hold_if_pending_in_manual_mode`] again.
-    fn retry_release(&mut self, store: &mut dyn OriginalStore, out: &mut Vec<Event>) {
-        self.release_keeping_halt(store, ReleaseReason::Retry, out);
+    /// [`Self::release_keeping_halt`], then the hold of
+    /// [`Self::hold_if_pending_in_manual_mode`]: for a release of a channel
+    /// that is already under way, so that it ends held if it ends pending.
+    fn release_keeping_halt_and_hold(
+        &mut self,
+        store: &mut dyn OriginalStore,
+        reason: ReleaseReason,
+        out: &mut Vec<Event>,
+    ) {
+        self.release_keeping_halt(store, reason, out);
         self.hold_if_pending_in_manual_mode(out);
+    }
+
+    /// The retry of a pending release that a tick makes, on a running, a
+    /// suspended or a stopped controller.
+    fn retry_release(&mut self, store: &mut dyn OriginalStore, out: &mut Vec<Event>) {
+        self.release_keeping_halt_and_hold(store, ReleaseReason::Retry, out);
     }
 
     /// A write came back as a [`halted_bus_error`]: the panic path has handed
@@ -1325,6 +1338,20 @@ impl FanController {
         events
     }
 
+    /// [`FanController::release_all`] for a release that no retry loop follows
+    /// and that no hold of its own comes after: a channel it leaves pending in
+    /// manual mode is held at full duty at once, so a sleep doesn't start with
+    /// the fan at the duty a half-failed restore left.
+    fn release_all_and_hold(&mut self, reason: ReleaseReason) -> Vec<Event> {
+        let mut events = Vec::new();
+        for channel in &mut self.channels {
+            if channel.needs_release() {
+                channel.release_keeping_halt_and_hold(&mut self.store, reason, &mut events);
+            }
+        }
+        events
+    }
+
     /// One round of [`FanController::release_all_with_retry`]. It does not hold
     /// the channels that stay pending: the round that follows may still hand
     /// them back, and the loop holds once at its end, inside its time budget.
@@ -1427,13 +1454,15 @@ impl FanController {
         self.release_all_with_retry(ReleaseReason::Shutdown)
     }
 
-    /// Hands every channel back to the BIOS for a sleep. Ticks do nothing
-    /// until [`FanController::resume`].
+    /// Hands every channel back to the BIOS for a sleep. A channel whose
+    /// restore fails while it is in manual mode is held at full duty, and each
+    /// tick retries the restore. Apart from that, ticks do nothing until
+    /// [`FanController::resume`].
     pub fn suspend(&mut self) -> Vec<Event> {
         if self.mode == Mode::Running {
             self.mode = Mode::Suspended;
         }
-        let events = self.release_all(ReleaseReason::Suspend);
+        let events = self.release_all_and_hold(ReleaseReason::Suspend);
         // After the release, which may itself go around a held mutex: the
         // time until the resume says nothing about the mutex after it.
         for channel in &mut self.channels {
@@ -3094,6 +3123,41 @@ may-stop = true
             !restarted.channels[0].maybe_manual,
             "(pwm1 after a restore that went through): expected it no longer held as possibly manual"
         );
+    }
+
+    #[test]
+    fn a_suspend_whose_restore_half_fails_holds_the_fan_at_full_duty() {
+        // The restore writes the saved duty and fails on the mode: without a
+        // hold the fan would go to sleep, and stay until the first tick after
+        // the wake, at the duty the BIOS's automatic mode left.
+        let mut rig = controlled();
+        rig.channels[0].make_fail(FanOperation::RestoreModeWrite);
+        let events = rig.controller.suspend();
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+        assert!(rig.channels[0].is_manual(), "setup: the half-failed restore left manual mode");
+        assert_eq!(
+            rig.channels[0].registers().1,
+            255,
+            "(pwm1 duty after a suspend whose restore half-failed): expected 100 %, not the saved {BIOS_DUTY:#04x}"
+        );
+        assert!(
+            reports_a_hold(&events, "pwm1"),
+            "(pwm1): expected the hold at full duty reported | received: {events:?}"
+        );
+        for channel in &rig.channels[1..] {
+            assert_eq!(
+                channel.registers(),
+                (BIOS_MODE, BIOS_DUTY),
+                "({} after a suspend whose restore went through): expected the BIOS's registers",
+                channel.id
+            );
+            assert!(
+                !reports_a_hold(&events, &channel.id),
+                "({}): expected no hold after a restore that went through | received: {events:?}",
+                channel.id
+            );
+        }
     }
 
     #[test]
