@@ -84,14 +84,15 @@ leaves bank 0 selected, also when a step fails.
   automatic mode had left in the manual-duty register, which can be 0, so a
   restore that fails on the mode write leaves the channel manual at that
   value. A release that fails in a tick (a curve write, the sensor fail-safe's
-  write, a takeover), in a recovery, in a suspend or in the drop that ends a
-  process therefore holds a channel known to be in manual mode at 100 % in the
-  same step, and every retry that
+  write, a takeover), in a recovery or in a suspend therefore holds a channel
+  known to be in manual mode at 100 % in the same step, and every retry that
   fails again does the same, because it writes the saved duty again. So does a recovery
   that found a stored original and couldn't read the channel's mode: the
   record says SysPilot may have taken it, and the write reads the mode first.
   A channel that is neither is not held. The write order stays as it is.
 - Stop, pre-shutdown, suspend, drop and a panic path restore the originals.
+  The drop that ends a process also holds a channel whose last restore
+  half-fails, with the time a final stop leaves it (decision 47).
   The release profile has `panic = "abort"`, so `Drop` does not run on a
   panic: `install_panic_release` wraps the panic hook and `PanicRelease`
   restores from it.

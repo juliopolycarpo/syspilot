@@ -723,11 +723,10 @@ mod active {
             fans.stop();
             let took = before.elapsed();
             // The service kills a worker two seconds after it asks it to
-            // leave; the drop that follows the stop restores once more and
-            // holds the fan (100 ms each here) and the process still has to
-            // end.
+            // leave; the drop that follows the stop tries once more (100 ms
+            // here) and the process still has to end.
             assert!(
-                took + Duration::from_millis(200) < Duration::from_secs(2),
+                took + Duration::from_millis(100) < Duration::from_secs(2),
                 "(last stop on a held bus): expected the stop and the drop to end within the \
                  service's 2 s grace | received: {took:?} for the stop alone"
             );

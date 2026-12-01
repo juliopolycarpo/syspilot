@@ -834,8 +834,8 @@ impl ManagedChannel {
     ///
     /// The stop paths hold once at the end of their own retry instead
     /// ([`FanController::stop`]): they have a time budget to keep. The drop
-    /// that follows a final stop holds after its own restore, in the room the
-    /// retry loop leaves for it.
+    /// that follows a final stop holds after its own restore, with the time
+    /// of the stop's hold and that restore that wasn't spent.
     fn hold_if_pending_in_manual_mode(&mut self, out: &mut Vec<Event>) {
         if self.phase == Phase::ReleasePending && (self.known_manual || self.maybe_manual) {
             self.hold_at_full_duty(out);
@@ -1184,26 +1184,12 @@ const RELEASE_MARGIN: Duration = Duration::from_millis(250);
 /// that is still pending: the wait of the shared mutex.
 const BUS_WAIT: Duration = crate::bus::locks::DEFAULT_WAIT;
 
-/// The attempts of a final stop that come after its retry loop: the hold at
-/// full duty that ends the loop, the drop's restore and the drop's hold
-/// (decision 47). Each can wait [`BUS_WAIT`] for every channel still pending.
-/// A round of the loop starts only if it and these three end before the grace
-/// less [`RELEASE_MARGIN`], which is 1.75 s after the stop began. The drop's
-/// hold is one more wait per channel, so the room for it comes out of the
-/// rounds and not out of the margin. On a bus another tool holds throughout,
-/// the loop runs nine rounds for one channel as before, then 3, 1 and 0
-/// rounds for two, three and four channels instead of 4, 2 and 1; five get
-/// none, as before. The stop and the drop together then take 1.75 s at most
-/// for four channels or fewer. Five channels take the whole 2 s: the first
-/// release, the hold, the drop's restore and its hold are four waits each.
-const ATTEMPTS_AFTER_THE_LOOP: u32 = 3;
-
 /// The pause between two rounds of [`FanController::stop`]'s retry.
 const RELEASE_RETRY_PAUSE: Duration = Duration::from_millis(50);
 
 /// What the bounded release retry reads and waits on, so a test runs it
 /// without sleeping. The controller starts no timer of its own: this is only
-/// used inside a stop, which already blocks while it writes.
+/// used inside a stop and a drop, which already block while they write.
 trait ReleaseClock: Send {
     /// The current time.
     fn now(&self) -> Instant;
@@ -1233,6 +1219,14 @@ pub struct FanController {
     mode: Mode,
     panic: Arc<PanicRelease>,
     clock: Box<dyn ReleaseClock>,
+    /// The time by which the tail of a final stop (its hold at full duty and
+    /// the drop's restore) ends at worst, a bus wait per pending channel for
+    /// each, as [`FanController::release_all_with_retry`] worked it out when
+    /// its loop ended. The drop holds a channel only with the time of these two
+    /// attempts that they didn't use, so the stop and the drop never end later
+    /// than that worst case (decision 47). A tick clears it: the stop is over
+    /// by then, and the drop works out a deadline of its own.
+    drop_deadline: Option<Instant>,
 }
 
 impl FanController {
@@ -1287,6 +1281,7 @@ impl FanController {
             mode: Mode::Running,
             panic,
             clock: Box::new(SystemReleaseClock),
+            drop_deadline: None,
         })
     }
 
@@ -1330,6 +1325,11 @@ impl FanController {
     /// it writes the mode.
     pub fn tick(&mut self, readings: &Readings, elapsed_seconds: f64) -> Vec<Event> {
         let mut events = Vec::new();
+        // A tick means the final stop ended some time ago: the drop that
+        // comes after it has no stop's time to spend.
+        // A tick means the final stop ended some time ago: the drop that
+        // comes after it has no stop's time to spend.
+        self.drop_deadline = None;
         if self.mode != Mode::Running {
             for channel in &mut self.channels {
                 if channel.phase == Phase::ReleasePending {
@@ -1357,8 +1357,7 @@ impl FanController {
     /// [`FanController::release_all`] for a release that no retry loop follows
     /// and that no hold of its own comes after: a channel it leaves pending in
     /// manual mode is held at full duty at once, so a sleep doesn't start with
-    /// the fan at the duty a half-failed restore left, nor does a process end
-    /// with it (the drop).
+    /// the fan at the duty a half-failed restore left.
     fn release_all_and_hold(&mut self, reason: ReleaseReason) -> Vec<Event> {
         let mut events = Vec::new();
         for channel in &mut self.channels {
@@ -1382,6 +1381,14 @@ impl FanController {
 
     fn pending_releases(&self) -> usize {
         self.channels.iter().filter(|channel| channel.phase == Phase::ReleasePending).count()
+    }
+
+    /// The most the stop's hold at full duty and the drop's restore can take
+    /// together for the channels that are pending: one bus wait per channel
+    /// for each of the two.
+    fn tail_of_a_final_stop(&self) -> Duration {
+        let pending = u32::try_from(self.pending_releases()).unwrap_or(u32::MAX);
+        BUS_WAIT.saturating_mul(pending).saturating_mul(2)
     }
 
     /// Tries to hold each channel that is still pending at full duty, so it
@@ -1414,11 +1421,16 @@ impl FanController {
     ///
     /// The retry has a budget, because the service kills the process
     /// [`SERVICE_EXIT_GRACE`] after it asks it to leave, and this runs before
-    /// the drop, which tries once more and holds a channel it leaves pending.
-    /// Every attempt can wait [`BUS_WAIT`] for each channel still pending, so
-    /// a round starts only when its own worst case, the hold at full duty and
-    /// the drop's restore and hold ([`ATTEMPTS_AFTER_THE_LOOP`]) all still end
-    /// before the grace less [`RELEASE_MARGIN`].
+    /// the drop, which tries once more. Every attempt can wait [`BUS_WAIT`] for
+    /// each channel still pending, so a round starts only when its own worst
+    /// case, the hold at full duty and the drop's attempt all still end before
+    /// the grace less [`RELEASE_MARGIN`].
+    ///
+    /// The drop also holds a channel it leaves pending in manual mode, but not
+    /// out of that budget: it may use only the time that the hold at full duty
+    /// below and the drop's restore leave unspent of their worst case
+    /// ([`FanController::drop_deadline`], set here), so the stop and the drop
+    /// never end later than they did without that hold.
     fn release_all_with_retry(&mut self, reason: ReleaseReason) -> Vec<Event> {
         let start = self.clock.now();
         let mut events = self.release_all(reason);
@@ -1429,30 +1441,44 @@ impl FanController {
                 break;
             }
             let attempt = BUS_WAIT.saturating_mul(pending);
-            // This round, then the attempts after the loop.
-            let worst_end = self.clock.now()
-                + RELEASE_RETRY_PAUSE
-                + attempt.saturating_mul(1 + ATTEMPTS_AFTER_THE_LOOP);
+            // This round, then the hold at full duty and the drop's attempt.
+            let worst_end = self.clock.now() + RELEASE_RETRY_PAUSE + attempt.saturating_mul(3);
             if worst_end > end {
                 break;
             }
             self.clock.pause(RELEASE_RETRY_PAUSE);
             self.retry_pending_releases(&mut events);
         }
+        self.drop_deadline = Some(self.clock.now() + self.tail_of_a_final_stop());
         self.hold_pending_at_full_duty(&mut events);
+        events
+    }
+
+    /// Holds each channel that is still pending in manual mode at full duty
+    /// ([`ManagedChannel::hold_if_pending_in_manual_mode`]), one only if its
+    /// write, which can wait [`BUS_WAIT`], still ends by `deadline`. No
+    /// deadline holds them all.
+    fn hold_pending_in_manual_mode_by(&mut self, deadline: Option<Instant>) -> Vec<Event> {
+        let mut events = Vec::new();
+        for channel in &mut self.channels {
+            if deadline.is_none_or(|deadline| self.clock.now() + BUS_WAIT <= deadline) {
+                channel.hold_if_pending_in_manual_mode(&mut events);
+            }
+        }
         events
     }
 
     /// Hands every channel back to the BIOS and stops controlling. A release
     /// that fails is retried within a budget taken from the service's two
     /// seconds, a round starting only if the hold at full duty and the drop's
-    /// restore and hold still end before them, then the fan is held at full
+    /// attempt still end before them, then the fan is held at full
     /// duty: the caller must check [`FanController::phase`] for
     /// [`Phase::ReleasePending`] and keep calling [`FanController::tick`] while
     /// it lasts. This is the last release of a process: it can take most of
     /// the time the service gives it to leave, so a caller with an answer to
     /// give uses [`FanController::stop_without_waiting`]. The drop that ends
-    /// the process restores once more and holds a channel it can't hand back.
+    /// the process restores once more and holds a channel it can't hand back,
+    /// if the time of the hold and that restore allows (decision 47).
     pub fn stop(&mut self) -> Vec<Event> {
         self.mode = Mode::Stopped;
         self.release_all_with_retry(ReleaseReason::Stop)
@@ -1510,12 +1536,16 @@ impl Drop for FanController {
     fn drop(&mut self) {
         // After a stop that left a channel pending this is one more attempt;
         // after a clean stop no channel `needs_release`, so it writes nothing.
+        let deadline = self.drop_deadline.take();
+        self.release_all(ReleaseReason::Dropped);
         // It ends the process, so nothing retries after it: a channel it
         // leaves pending in manual mode is held at full duty, because its
-        // restore writes the saved duty over the hold the stop made. The
-        // retry loop of a final stop leaves room for that second wait
-        // (`ATTEMPTS_AFTER_THE_LOOP`).
-        self.release_all_and_hold(ReleaseReason::Dropped);
+        // restore writes the saved duty over the hold the stop made. After a
+        // final stop that wait is not in the stop's budget, so the hold only
+        // goes ahead with the time the stop's hold and this restore left
+        // unspent; with no stop before it (a controller dropped while it ran),
+        // nothing else spends the time and it holds without a limit.
+        self.hold_pending_in_manual_mode_by(deadline);
     }
 }
 
@@ -2793,9 +2823,8 @@ may-stop = true
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
         assert_eq!(rig.controller.phase("pwm2"), Some(Phase::Bios), "other channels are released");
         // One channel pending: the retry uses what is left of the grace after
-        // the hold at full duty and the drop's restore and hold, and after the
-        // bus wait of the round that is under way (each one bus wait).
-        let budget = SERVICE_EXIT_GRACE - RELEASE_MARGIN - BUS_WAIT * 4;
+        // the hold at full duty and the drop's attempt (each one bus wait).
+        let budget = SERVICE_EXIT_GRACE - RELEASE_MARGIN - BUS_WAIT * 3;
         let waited = rig.clock.waited();
         assert!(
             waited <= budget && waited + RELEASE_RETRY_PAUSE > budget,
@@ -3047,21 +3076,25 @@ may-stop = true
     }
 
     /// A rig of `count` outputs that all follow `cpu`, under manual control.
+    /// A chip with a validated write path has 5 outputs at most (NCT6779D);
+    /// the 6th and 7th of the larger chips reuse the limits of the first five
+    /// under the ids `pwm6` and `pwm7`, which is all a test of time needs.
     fn controlled_outputs(count: u8) -> Rig {
         let log = EventLog::default();
         let store = FakeOriginalStore::new(&log);
         let channels: Vec<FakeFanChannel> =
             (1..=count).map(|number| FakeFanChannel::new(&format!("pwm{number}"), &log)).collect();
         let clock = ManualReleaseClock::default();
-        let catalog = BoardCatalog::parse("test", &board_with_outputs(count)).unwrap();
+        let catalog = BoardCatalog::parse("test", &board_with_outputs(count.min(5))).unwrap();
         let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let planned = channels
             .iter()
             .zip(1..)
             .map(|(channel, number)| {
-                let board_channel = grant.channel(number).unwrap();
+                let board_channel = grant.channel((number - 1) % 5 + 1).unwrap();
                 let source = TemperatureSource::single("cpu");
-                let plan = ChannelPlan::new(board_channel, curve(), source, NO_RAMP).unwrap();
+                let mut plan = ChannelPlan::new(board_channel, curve(), source, NO_RAMP).unwrap();
+                plan.id = format!("pwm{number}");
                 (plan, channel.duplicate())
             })
             .collect();
@@ -3075,15 +3108,15 @@ may-stop = true
         rig
     }
 
-    /// How long a final release of `count` channels and the drop after it
-    /// take on a bus another tool holds: every attempt on any channel waits
-    /// the whole bus wait and fails, the write to 100 % included, so every
-    /// channel stays pending through both and the drop restores, then holds,
-    /// each one.
-    fn time_of_a_final_release_and_its_drop_on_a_held_bus(
+    /// A final release of `count` channels and the drop after it on a bus
+    /// another tool holds: every attempt on any channel waits the whole bus
+    /// wait and fails, the write to 100 % included, so every channel stays
+    /// pending through both. Returns how long both took and what the drop
+    /// wrote.
+    fn a_final_release_and_its_drop_on_a_held_bus(
         count: u8,
         release: fn(&mut FanController) -> Vec<Event>,
-    ) -> Duration {
+    ) -> (Duration, Vec<String>) {
         let mut rig = controlled_outputs(count);
         for channel in &rig.channels {
             channel.make_fail(FanOperation::Restore);
@@ -3096,39 +3129,105 @@ may-stop = true
             usize::from(count),
             "({count} channels on a held bus): expected every record kept for the next start"
         );
-        let Rig { controller, clock, .. } = rig;
+        rig.log.clear();
+        let Rig { controller, log, clock, .. } = rig;
         drop(controller);
-        clock.elapsed()
+        (clock.elapsed(), log.entries())
     }
 
+    /// When a final stop and its drop ended with every attempt waiting, for
+    /// 1 to 7 channels, at the commit before the drop held anything
+    /// (`138ed4e`): the time of the retry loop plus the stop's hold and the
+    /// drop's restore, a bus wait per channel each. Seven channels are the
+    /// most a chip has.
+    const ENDS_OF_A_FINAL_STOP_AND_ITS_DROP_ON_A_HELD_BUS_BEFORE_THE_DROP_HELD: [Duration; 7] = [
+        Duration::from_millis(1650),
+        Duration::from_millis(1600),
+        Duration::from_millis(1600),
+        Duration::from_millis(1650),
+        Duration::from_millis(1500),
+        Duration::from_millis(1800),
+        Duration::from_millis(2100),
+    ];
+
     #[test]
-    fn a_final_stop_and_the_drop_after_it_end_before_the_service_kills_the_worker() {
+    fn a_final_stop_and_the_drop_after_it_never_end_later_than_before_the_drop_held() {
         type Release = fn(&mut FanController) -> Vec<Event>;
         let releases: [(&str, Release); 2] =
             [("stop", FanController::stop), ("prepare_shutdown", FanController::prepare_shutdown)];
-        // The retry loop keeps room for what follows it: the hold that ends
-        // it, then the drop's restore and the drop's hold. With four channels
-        // those three and the first release are 4 × 4 × 100 ms = 1.6 s, inside
-        // the budget, and the loop fills what is left.
-        let budget = SERVICE_EXIT_GRACE - RELEASE_MARGIN;
+        let before = ENDS_OF_A_FINAL_STOP_AND_ITS_DROP_ON_A_HELD_BUS_BEFORE_THE_DROP_HELD;
         for (name, release) in releases {
-            for count in 1..=4u8 {
-                let total = time_of_a_final_release_and_its_drop_on_a_held_bus(count, release);
+            for (count, before) in (1..=7u8).zip(before) {
+                let (total, drop_writes) =
+                    a_final_release_and_its_drop_on_a_held_bus(count, release);
                 assert!(
-                    total <= budget,
-                    "({name} and its drop, {count} channels on a held bus): expected both to end within \
-                     {budget:?}, the grace less the margin | received: {total:?}"
+                    total <= before,
+                    "({name} and its drop, {count} channels on a held bus): expected both to end by \
+                     {before:?}, as they did before the drop held | received: {total:?}"
+                );
+                // Every attempt waited, so the restores used the whole time
+                // the stop set aside and the drop had none left to hold.
+                assert!(
+                    !drop_writes.iter().any(|entry| entry.ends_with("set_duty(100)")),
+                    "({name} and its drop, {count} channels on a held bus): expected no hold at the \
+                     end of the time | received: {drop_writes:?}"
                 );
             }
-            // Five channels: the first release, the hold, the drop's restore
-            // and the drop's hold alone are 4 × 5 × 100 ms, the grace itself.
-            let total = time_of_a_final_release_and_its_drop_on_a_held_bus(5, release);
-            assert!(
-                total <= SERVICE_EXIT_GRACE,
-                "({name} and its drop, 5 channels on a held bus): expected both to end within \
-                 {SERVICE_EXIT_GRACE:?} | received: {total:?}"
-            );
         }
+    }
+
+    #[test]
+    fn a_drop_with_time_left_holds_each_channel_that_half_fails_its_restore() {
+        // The restore of every channel writes the saved duty and fails on the
+        // mode write, which takes no bus wait: the stop leaves most of its
+        // time unspent, for any number of channels a chip has.
+        type Release = fn(&mut FanController) -> Vec<Event>;
+        let releases: [(&str, Release); 2] =
+            [("stop", FanController::stop), ("prepare_shutdown", FanController::prepare_shutdown)];
+        for (name, release) in releases {
+            for count in 1..=7u8 {
+                let mut rig = controlled_outputs(count);
+                for channel in &rig.channels {
+                    channel.make_fail(FanOperation::RestoreModeWrite);
+                }
+                release(&mut rig.controller);
+                let Rig { controller, channels, .. } = rig;
+                drop(controller);
+                let duties: Vec<u8> =
+                    channels.iter().map(|channel| channel.registers().1).collect();
+                assert_eq!(
+                    duties,
+                    vec![255; usize::from(count)],
+                    "({name} and its drop, {count} channels whose restore half-fails): expected every channel held at 100 %, not at the saved {BIOS_DUTY:#04x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_drop_with_no_time_left_restores_and_leaves_the_hold() {
+        // Two channels on a held bus: the stop's hold and the drop's restore
+        // spend what the stop set aside for them (4 × 100 ms), so a hold of
+        // the drop would end later than they were allowed to.
+        let (total, drop_writes) =
+            a_final_release_and_its_drop_on_a_held_bus(2, FanController::stop);
+        assert_eq!(
+            drop_writes,
+            ["pwm1: restore", "pwm2: restore"],
+            "(drop of two pending channels on a held bus): expected the restores and no hold"
+        );
+        assert_eq!(total, Duration::from_millis(1600), "(stop and drop of two channels)");
+    }
+
+    #[test]
+    fn a_drop_after_a_tick_works_out_a_deadline_of_its_own() {
+        // The stop's time is long gone once a tick ran: a drop that kept its
+        // deadline would find no time to hold.
+        let mut rig = controlled_rig_whose_pwm1_restore_half_fails();
+        rig.controller.stop();
+        rig.controller.tick(&good(), 1.0);
+        rig.clock.spend(Duration::from_secs(10));
+        assert_the_drop_leaves_pwm1_held_at_full_duty(rig, "after stop and a late tick");
     }
 
     #[test]
