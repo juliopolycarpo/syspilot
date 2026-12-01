@@ -1922,7 +1922,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     /// Words the glossary lists under "Not", with the word to use, as they
     /// would show in the text of a page. The pages and the demo are read as
     /// source: a page's text is built inside its view, out of a test's reach.
-    const OFF_GLOSSARY: [(&str, &str); 3] = [
+    const OFF_GLOSSARY: [(&str, &str); 4] = [
+        ("\"Open the log folder\"", "\"Open the sensor log folder\" (\"log\" alone is History)"),
         ("What to enforce", "What to keep in place"),
         ("the firmware", "the BIOS"),
         ("\"Firmware\"", "\"BIOS\" or \"BIOS mode\""),

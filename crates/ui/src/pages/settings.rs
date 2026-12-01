@@ -101,7 +101,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
         Button::new()
             .on_click(context.message(Message::OpenLogs))
             .horizontal_alignment(HorizontalAlignment::Left)
-            .content("Open the log folder"),
+            .content("Open the sensor log folder"),
     ))
 }
 
