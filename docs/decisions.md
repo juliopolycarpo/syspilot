@@ -531,8 +531,9 @@ version 7 adds the `region` category, `Profile.region`,
 ## 26. The service is built with `opt-level = "z"`
 
 **Decision.** `syspilot-svc`, `proto` and `engine` are built with
-`opt-level = "z"` in release, instead of `"s"`. The dependencies they share
-with the other executables keep the default.
+`opt-level = "z"` in release, instead of `"s"`. So are `toml`, `toml_parser`
+and `winnow`, the TOML parser (see "The parser" below). The other
+dependencies they share with the other executables keep the default.
 
 **Why.** The time and language keeper (decision 25) adds about 120 KB to the
 service: the profile's `region` section and its TOML parsing (about 26 KB),
@@ -548,6 +549,29 @@ service is on a hot path: it waits on handles almost all the time, and the
 work it does on an event takes microseconds. 44 KB of headroom was left
 then; `docs/architecture/overhead.md` has the size since. The next feature in
 the service has to pay for itself or move work into a worker.
+
+**The parser.** By 2026-12-01 the headroom was down to 1,536 bytes (CI,
+`main` at `6987945`). The map of the link shows `toml` and `toml_parser` as
+283 KB of the service's code, more than any other dependency, with `winnow`
+inlined into them. Building those three for `"z"` takes
+`cargo build --release -p syspilot-svc` from 1,575,424 to 1,500,672 bytes
+(74,752 less): `toml` and `toml_parser` give 69,632 and `winnow` another
+5,120. CI builds it at 1,502,720 bytes instead of 1,571,328, which leaves
+70,144 under the budget. The rest of what the service links (`serde`,
+`serde_core`, `postcard`, `cobs`, `serde_spanned`, `toml_datetime`,
+`toml_writer`) gave 512 bytes more together, so they stay at the default.
+`syspilot-hw` is not on the list: the service links about 1 KB of it, and the
+sensor worker samples through it.
+
+A package override applies to every executable that links the crate, so the
+app gets it as well. The cost is parse time: the built-in catalog (119
+entries, 126 KB) takes 3.9 ms instead of 2.2 ms (median of 300 parses), and a
+small profile parses and writes in 58 µs instead of 39 µs. The service
+parses the catalog once, at start, and reads or writes the profile and its
+state files only when they change; the app parses TOML for `--demo` and a
+few lines of preferences; the sensor worker parses the 1.3 KB board catalog
+once as it starts, and with `fan-control` again each time it opens a fan
+session. Nothing parses on a timer.
 
 ## 27. The power plans are listed until two walks agree
 
