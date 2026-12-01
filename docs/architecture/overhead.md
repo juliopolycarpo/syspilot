@@ -220,8 +220,10 @@ changed one thing:
   | Session locked (5 runs) | 0.03% (0 to 0.08) |
   | Remote session disconnected (3 runs) | 0.03% (0.03 to 0.44) |
 
-  Both match the minimised figure (under 0.03% in the table above, within the
-  clock's 15.6 ms step). After the unlock or the connect the page draws at
+  The medians are within one clock step (15.6 ms, 0.026% over 60 s) of the
+  minimised figure ("0%", under 0.03%, in the table above). One disconnected
+  run, the first, used 0.44% (about 260 ms in the minute); the other two
+  used 0.03%, and the five locked runs 0% to 0.08%. After the unlock or the connect the page draws at
   once and the next 20 s used 4.1% (3.9 to 8.2, eight runs): the catch-up
   draw and the chart's first seconds are in that window, so it is higher than
   the steady 2.9%. The real lock screen was not exercised, only the message
