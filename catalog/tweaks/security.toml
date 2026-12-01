@@ -11,7 +11,7 @@ detail = '''Sets HKLM\SYSTEM\CurrentControlSet\Control\Lsa\RunAsPPL (REG_DWORD) 
 level = "advanced"
 category = "security"
 direction = "hardens"
-side-effects = "LSA plug-ins and drivers that are not correctly signed fail to load. A debugger can't attach to LSASS while it runs as a protected process."
+side-effects = "LSA plug-ins and drivers that aren't correctly signed fail to load. A debugger can't attach to LSASS while it runs as a protected process."
 reboot = "restart"
 source = "https://learn.microsoft.com/windows-server/security/credentials-protection-and-management/configuring-additional-lsa-protection"
 min-build = 22621
@@ -27,7 +27,7 @@ detail = '''Microsoft's recommended registry settings for memory integrity witho
 level = "advanced"
 category = "security"
 direction = "hardens"
-side-effects = "Drivers that are not compatible are blocked. Microsoft warns that the system may fail if incompatible drivers load, so test on one PC first."
+side-effects = "Drivers that aren't compatible are blocked. Microsoft warns that the system may fail if incompatible drivers load, so test on one PC first."
 reboot = "restart"
 source = "https://learn.microsoft.com/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity"
 
@@ -64,12 +64,12 @@ registry = { scope = "machine", key = 'System\CurrentControlSet\Control\Lsa', na
 [[tweak]]
 id = "security.smb-client-signing"
 title = "Require SMB signing for outgoing connections"
-summary = "This PC refuses to use SMB file shares on servers that do not sign their messages."
+summary = "This PC refuses to use SMB file shares on servers that don't sign their messages."
 detail = '''Policy: Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options > Microsoft network client: Digitally sign communications (always). Sets HKLM\System\CurrentControlSet\Services\LanManWorkstation\Parameters\RequireSecuritySignature (REG_DWORD) to 1. For SMB 2 and later, signing is controlled solely by whether it is required.'''
 level = "advanced"
 category = "security"
 direction = "hardens"
-side-effects = "Servers and devices that do not support SMB signing can no longer be reached."
+side-effects = "Servers and devices that don't support SMB signing can no longer be reached."
 reboot = "restart"
 source = "https://learn.microsoft.com/windows-server/storage/file-server/smb-signing-overview"
 
@@ -79,12 +79,12 @@ registry = { scope = "machine", key = 'System\CurrentControlSet\Services\LanManW
 [[tweak]]
 id = "security.smb-server-signing"
 title = "Require SMB signing for incoming connections"
-summary = "This PC refuses SMB connections from clients that do not sign their messages."
+summary = "This PC refuses SMB connections from clients that don't sign their messages."
 detail = '''Policy: Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options > Microsoft network server: Digitally sign communications (always). Sets HKLM\System\CurrentControlSet\Services\LanManServer\Parameters\RequireSecuritySignature (REG_DWORD) to 1. For SMB 2 and later, signing is controlled solely by whether it is required.'''
 level = "advanced"
 category = "security"
 direction = "hardens"
-side-effects = "Clients and devices that do not support SMB signing can no longer use shares on this PC."
+side-effects = "Clients and devices that don't support SMB signing can no longer use shares on this PC."
 reboot = "restart"
 source = "https://learn.microsoft.com/windows-server/storage/file-server/smb-signing-overview"
 
@@ -123,7 +123,7 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows NT\DN
 [[tweak]]
 id = "security.wdigest"
 title = "Turn off WDigest credential caching"
-summary = "Windows does not keep WDigest sign-in credentials in memory, where malware could read them."
+summary = "Windows doesn't keep WDigest sign-in credentials in memory, where malware could read them."
 detail = '''Sets HKLM\System\CurrentControlSet\Control\SecurityProviders\WDigest\UseLogonCredential (REG_DWORD) to 0, so WDigest does not store credentials in memory. A value of 1 stores them. Windows 8.1, Windows Server 2012 R2 and later already default to 0 when the value is absent, so this entry makes the default explicit.'''
 level = "advanced"
 category = "security"
@@ -256,7 +256,7 @@ detail = '''Policy: Computer Configuration > Administrative Templates > Windows 
 level = "advanced"
 category = "security"
 direction = "hardens"
-side-effects = "Remote Desktop clients that do not support Network Level Authentication can no longer connect."
+side-effects = "Remote Desktop clients that don't support Network Level Authentication can no longer connect."
 source = "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-terminalserver#ts_user_authentication_policy"
 
 [[tweak.action]]
@@ -270,7 +270,7 @@ detail = '''Sets two REG_DWORD values under HKLM\SYSTEM\CurrentControlSet\Contro
 level = "advanced"
 category = "security"
 direction = "weakens"
-risk = "Programs running on this PC, including malicious ones, can read memory they should not be able to see, such as passwords and keys from other programs or from the kernel, through CPU side-channel attacks."
+risk = "Programs running on this PC, including malicious ones, can read memory they shouldn't be able to see, such as passwords and keys from other programs or from the kernel, through CPU side-channel attacks."
 reboot = "restart"
 source = "https://support.microsoft.com/topic/kb4073119-windows-client-guidance-for-it-pros-to-protect-against-silicon-based-microarchitectural-and-speculative-execution-side-channel-vulnerabilities-35820a8a-ae13-1299-88cc-357f104f5b11"
 
@@ -283,7 +283,7 @@ registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\Session 
 [[tweak]]
 id = "security.audit-secure-boot"
 title = "Check that Secure Boot is on"
-summary = "Reports whether Secure Boot is enabled. Windows can't turn it on, so it is only checked; change it in the firmware settings."
+summary = "Reports whether Secure Boot is on. Windows can't turn it on, so it is only checked; change it in the BIOS settings."
 detail = '''Reads HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled (REG_DWORD), where 1 means enabled. Microsoft's Secure Boot inventory script uses this value as the registry fallback when the Confirm-SecureBootUEFI cmdlet is unavailable. The value is absent on a PC without UEFI Secure Boot.'''
 level = "advanced"
 category = "security"
