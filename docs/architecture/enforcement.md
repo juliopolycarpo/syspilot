@@ -211,6 +211,13 @@ during probation goes straight back to contested with a longer back-off.
 
 An entry's state is the worst of its actions' states.
 
+A read of the states looks at the registry, the services and the power
+settings, but starts no program. The state of a command is what its last
+evaluation left (decision 51): Contested while it backs off, else Failed or
+Not enforceable if that was the result, else Compliant once it is applied and
+Different before. Its check runs at the first apply and at its triggers, and
+"Apply again" is one.
+
 ## What the engine will not do
 
 - Take ownership of a registry key, change an ACL, or use backup/restore

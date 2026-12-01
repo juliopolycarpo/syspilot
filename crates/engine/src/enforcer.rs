@@ -605,7 +605,9 @@ impl Enforcer {
         changed
     }
 
-    /// Current state of every entry, in definition order. Reads the system.
+    /// Current state of every entry, in definition order. Reads the system,
+    /// but runs no command: a command's state is what its last evaluation
+    /// left (see decision 51).
     pub fn status(&self) -> Vec<EntryStatus> {
         let users = self.signed_in_users();
         let plans = PlanTargets::new();
@@ -1521,7 +1523,23 @@ impl Enforcer {
         let runtime = self.runtime.get(key);
         let enforced = self.enabled.contains(&key.0);
         let problem = runtime.and_then(|runtime| runtime.problem.as_ref()).filter(|_| enforced);
-        let (state, current) = match ops::detect(&self.os, action, &key.2) {
+        let contested_until =
+            runtime.and_then(|runtime| runtime.contested_until).filter(|_| enforced);
+        // A command's check starts a program, as SYSTEM or in a signed-in
+        // user's session, and anyone signed in may ask for the states: running
+        // it here would hold the event loop for up to the command's timeout,
+        // as often as it is asked. The check runs at the command's triggers,
+        // and a read reports what that left: the check found it different
+        // when the command is contested, and the command's problem or its
+        // being applied says the rest, as for a command with no check.
+        let detected = match action {
+            Action::Command(_) if contested_until.is_some() => {
+                Ok(Detection::Different { current: String::new() })
+            }
+            Action::Command(_) => Ok(Detection::Unverifiable),
+            _ => ops::detect(&self.os, action, &key.2),
+        };
+        let (state, current) = match detected {
             Err(error) => (Problem::from_error(&error).state(), String::new()),
             Ok(Detection::NotApplicable { reason }) => {
                 (ActionState::NotApplicable { reason }, String::new())
@@ -1538,10 +1556,8 @@ impl Enforcer {
             }
             Ok(Detection::Different { current }) => {
                 let now = self.os.clock.monotonic();
-                let contested = runtime
-                    .and_then(|runtime| runtime.contested_until)
-                    .filter(|_| enforced)
-                    .map(|until| until.saturating_sub(now).as_secs() as u32);
+                let contested =
+                    contested_until.map(|until| until.saturating_sub(now).as_secs() as u32);
                 let state = match (contested, problem) {
                     (Some(retry_in_secs), _) => ActionState::Contested { retry_in_secs },
                     (None, Some(problem)) => problem.state(),
@@ -1586,7 +1602,8 @@ mod tests {
     };
     use crate::store::MemoryStateStore;
     use syspilot_proto::action::{
-        CommandAction, CommandLine, PowerAction, RegData, RegistryAction, RunAs, Scope,
+        CommandAction, CommandCheck, CommandLine, PowerAction, RegData, RegistryAction, RunAs,
+        Scope,
     };
 
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Enforcer";
@@ -2079,15 +2096,10 @@ mod tests {
     #[test]
     fn a_contested_retry_that_cannot_look_at_the_unit_ends_the_back_off() {
         let fake = FakeOs::default();
-        let mut entry = command_entry(vec![Trigger::Resume]);
-        let check = CommandLine { program: r"C:\check.exe".into(), args: vec![] };
-        if let Action::Command(action) = &mut entry.actions[0] {
-            action.check =
-                Some(syspilot_proto::action::CommandCheck { command: check, expect_exit: 0 });
-        }
+        let entry = command_entry_with_check(vec![Trigger::Resume]);
         // The check never finds the command's effect in place.
         for _ in 0..5 {
-            fake.launcher.script(r"C:\check.exe", Ok(1));
+            fake.launcher.script(CHECK_PROGRAM, Ok(1));
         }
         let mut enforcer = fresh_enforcer(&fake);
         enforcer.configure(vec![entry], ["custom.command".to_owned()]);
@@ -2095,8 +2107,6 @@ mod tests {
         for _ in 0..4 {
             enforcer.trigger(&TriggerEvent::Resume);
         }
-        // Not through `status()`, which runs the check and would use up
-        // what is scripted for it.
         assert_eq!(
             enforcer.history(1)[0].kind,
             HistoryKind::Contested,
@@ -2106,7 +2116,7 @@ mod tests {
 
         fake.clock.advance(Duration::from_secs(60));
         let refused = OsError::new(OsErrorKind::Other, "run the check", 1460);
-        fake.launcher.script(r"C:\check.exe", Err(refused));
+        fake.launcher.script(CHECK_PROGRAM, Err(refused));
         assert!(
             enforcer.trigger(&TriggerEvent::Timer),
             "(retry that could not run the check): expected a change of state"
@@ -3278,6 +3288,147 @@ dc = 5
             audit: false,
             not_applicable: None,
         }
+    }
+
+    /// The program the check of [`command_entry_with_check`] runs.
+    const CHECK_PROGRAM: &str = r"C:\check.exe";
+
+    /// [`command_entry`] with a check that expects exit code 0.
+    fn command_entry_with_check(triggers: Vec<Trigger>) -> Entry {
+        let mut entry = command_entry(triggers);
+        if let Action::Command(action) = &mut entry.actions[0] {
+            let command = CommandLine { program: CHECK_PROGRAM.into(), args: vec![] };
+            action.check = Some(CommandCheck { command, expect_exit: 0 });
+        }
+        entry
+    }
+
+    /// Anyone signed in may ask for the states, and each one that ran a
+    /// check made the service start the program, in session 0 or in the
+    /// session of every signed-in user, on the thread of the event loop.
+    #[test]
+    fn reading_the_states_does_not_run_the_check_of_a_command() {
+        for (name, entry) in [
+            ("as the system", command_entry_with_check(vec![Trigger::Boot])),
+            ("as the user", {
+                let mut entry = command_entry_with_check(vec![Trigger::Boot]);
+                if let Action::Command(action) = &mut entry.actions[0] {
+                    action.run_as = RunAs::User;
+                }
+                entry
+            }),
+        ] {
+            let fake = FakeOs::default();
+            fake.sessions.open(1, ALICE);
+            // The check finds nothing in place once, so the first apply runs
+            // the command, and a later check would find it.
+            fake.launcher.script(CHECK_PROGRAM, Ok(1));
+            let mut enforcer = fresh_enforcer(&fake);
+            enforcer.configure(vec![entry], ["custom.command".to_owned()]);
+            enforcer.reconcile();
+            let started = launched_programs(&fake);
+            assert_eq!(
+                started,
+                [CHECK_PROGRAM, APPLY_PROGRAM],
+                "(first apply, command {name}): expected the check, then the command"
+            );
+
+            let states: Vec<ActionState> =
+                (0..3).map(|_| enforcer.status()[0].state.clone()).collect();
+
+            assert_eq!(
+                launched_programs(&fake),
+                started,
+                "(three reads of the states, command {name}): expected no program started"
+            );
+            assert_eq!(
+                states,
+                vec![ActionState::Compliant; 3],
+                "(states after the command was applied, command {name}): expected Compliant"
+            );
+        }
+    }
+
+    /// The state of a contested command comes from the contest, as the state
+    /// of a value does, and not from a run of its check.
+    #[test]
+    fn a_contested_command_reports_the_contest_without_running_its_check() {
+        let fake = FakeOs::default();
+        for _ in 0..5 {
+            fake.launcher.script(CHECK_PROGRAM, Ok(1));
+        }
+        let mut enforcer = fresh_enforcer(&fake);
+        enforcer.configure(
+            vec![command_entry_with_check(vec![Trigger::Resume])],
+            ["custom.command".to_owned()],
+        );
+        enforcer.reconcile();
+        for _ in 0..4 {
+            enforcer.trigger(&TriggerEvent::Resume);
+        }
+        let started = launched_programs(&fake).len();
+
+        assert_eq!(
+            enforcer.status()[0].state,
+            ActionState::Contested { retry_in_secs: 60 },
+            "(command restored three times in a minute): expected Contested"
+        );
+        assert_eq!(
+            launched_programs(&fake).len(),
+            started,
+            "(read of a contested command): expected no program started"
+        );
+    }
+
+    /// A failure of the command is the state until an evaluation finds it
+    /// gone, whatever a check would say now.
+    #[test]
+    fn a_command_that_failed_reports_the_failure_without_running_its_check() {
+        let fake = FakeOs::default();
+        fake.launcher.script(CHECK_PROGRAM, Ok(1));
+        fake.launcher.script(APPLY_PROGRAM, Ok(5));
+        let mut enforcer = fresh_enforcer(&fake);
+        enforcer.configure(
+            vec![command_entry_with_check(vec![Trigger::Boot])],
+            ["custom.command".to_owned()],
+        );
+        enforcer.reconcile();
+        let started = launched_programs(&fake);
+
+        let state = enforcer.status()[0].state.clone();
+
+        assert!(
+            matches!(&state, ActionState::Failed { error } if error.contains("received: 5")),
+            "(command that exited 5): expected Failed naming the exit code | received: {state:?}"
+        );
+        assert_eq!(
+            launched_programs(&fake),
+            started,
+            "(read of a failed command): expected no program started"
+        );
+    }
+
+    /// Nothing has evaluated a command that isn't enabled, so the read has
+    /// no result to report and doesn't make one by running the check: it says
+    /// the command isn't in place, as for a command with no check.
+    #[test]
+    fn a_command_never_evaluated_reports_different_without_running_its_check() {
+        let fake = FakeOs::default();
+        let mut enforcer = fresh_enforcer(&fake);
+        enforcer
+            .configure(vec![command_entry_with_check(vec![Trigger::Boot])], Vec::<String>::new());
+        enforcer.reconcile();
+
+        assert_eq!(
+            enforcer.status()[0].state,
+            ActionState::Different,
+            "(command that isn't enabled): expected Different"
+        );
+        assert_eq!(
+            launched_programs(&fake),
+            Vec::<String>::new(),
+            "(read of a command that isn't enabled): expected no program started"
+        );
     }
 
     #[test]

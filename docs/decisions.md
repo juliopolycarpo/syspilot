@@ -1726,3 +1726,35 @@ doesn't (`start_detached` clears the inherit flag first). Reading the pipes on
 threads with a grace period, as the tuner does, was measured at 512 bytes more
 of the service's size budget and wasn't taken. The change as it is adds 512 to
 1,024 bytes to `syspilot-svc.exe` (the file grows in steps of 512).
+
+## 51. A read of the states runs no command
+
+**Decision.** `Request::States` reads the registry, the service start types and
+the power settings as before, and starts no program. The state of a command, with
+a check or without, is what its last evaluation left: Contested while it backs
+off, else its problem (Failed or Not enforceable), else Compliant once it is
+applied and Different before. The check runs where it always did: at the first
+apply, and at each trigger of the command, which "Apply again" includes.
+
+**Why.** Anyone signed in may send `States`, and the service answers it on its
+event loop. For a command with a check the answer ran the check program, as
+SYSTEM or in the session of every signed-in user, and waited up to the command's
+`timeout_secs` for it. A standard user asking in a loop kept the loop busy, so
+nothing was enforced meanwhile, and kept the service starting processes in other
+users' sessions.
+
+**Alternatives.** Run the checks on another thread and answer from the last
+result: a second place that starts processes, with its own bound, for a value
+that no trigger asked for. Keep the result of a check for some time: the first
+read after it ran out still stalls the loop, and the period is a timer the idle
+rule has no place for. Allow it to an elevated caller only: the app shows these
+states to a user who isn't elevated. Report Unknown for a command nothing has
+evaluated: `combine` ranks Unknown below every other state, so an entry with a
+compliant value and a command that was never applied would read Compliant, and
+"Already set" with it.
+
+**Cost.** A drift that only the check would see reads Compliant until the next
+evaluation. A command run as SYSTEM has only `boot` by default, so that is the
+next start. A command that isn't enabled reads Different, never "Already set"
+for a check that would pass. The advanced view of a command no longer shows its
+check's exit code.
