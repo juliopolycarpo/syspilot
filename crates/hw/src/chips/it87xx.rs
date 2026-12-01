@@ -61,6 +61,9 @@ const DUTY_EXTENDED: [u8; 6] = [0x63, 0x6B, 0x73, 0x7B, 0xA3, 0xAB];
 const FAN_COUNTS_PER_MINUTE: f64 = 1.35e6;
 /// A voltage register at full scale is clipped.
 const VOLTAGE_CLIPPED: u8 = 0xFF;
+/// Voltage inputs fed by the chip's internal 2:1 divider: input 7 is the standby
+/// rail and input 8 the battery. Linux `it87` doubles both (`in_scaled`).
+const INTERNAL_RAIL_INPUTS: [usize; 2] = [7, 8];
 
 /// The chips this module knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -112,6 +115,9 @@ struct Spec {
     /// [`SHARED_INPUT_SELECT`] says. Chips with temperatures 4 to 6 and without
     /// this read all three as temperatures (IT8655E and IT8665E).
     shared_inputs: bool,
+    /// Voltage inputs 7 and 8 (VSB and the battery) sit behind a divider inside
+    /// the chip, so a count is half the rail: [`INTERNAL_RAIL_INPUTS`] read double.
+    internal_rails: bool,
 }
 
 impl Spec {
@@ -140,6 +146,7 @@ const fn spec(
         gain,
         alternate_sixth: false,
         shared_inputs: false,
+        internal_rails: false,
     }
 }
 
@@ -210,6 +217,38 @@ impl Chip {
     }
 
     fn spec(self) -> Spec {
+        Spec { internal_rails: self.has_internal_rails(), ..self.base_spec() }
+    }
+
+    /// Whether inputs 7 and 8 read half their rail. The Linux `it87` driver
+    /// doubles them for every chip with a 12, 10.9 or 11 mV converter. Mainline
+    /// has no IT8625E, IT8655E, IT8665E, IT8686E, IT8688E or IT8696E, so for those
+    /// the out-of-tree driver alone backs it. The older 16 mV chips stay
+    /// unscaled, and so do the IT8631E and IT8638E (in neither driver) and the
+    /// IT8790E, whose own gain the drivers dispute.
+    fn has_internal_rails(self) -> bool {
+        matches!(
+            self,
+            Self::It8613E
+                | Self::It8620E
+                | Self::It8625E
+                | Self::It8628E
+                | Self::It8655E
+                | Self::It8665E
+                | Self::It8686E
+                | Self::It8688E
+                | Self::It8689E
+                | Self::It8696E
+                | Self::It8721F
+                | Self::It8728F
+                | Self::It8771E
+                | Self::It8772E
+                | Self::It8792E
+                | Self::It87952E
+        )
+    }
+
+    fn base_spec(self) -> Spec {
         match self {
             // Both Linux drivers know three temperatures of the IT8613E; the
             // fourth that LibreHardwareMonitor reads is not confirmed.
@@ -519,6 +558,16 @@ impl It87xx {
         Ok(())
     }
 
+    /// Volts for the count read from voltage input `index`.
+    fn volts(&self, index: usize, raw: u8) -> f64 {
+        let divider = if self.spec.internal_rails && INTERNAL_RAIL_INPUTS.contains(&index) {
+            2.0
+        } else {
+            1.0
+        };
+        f64::from(raw) * self.spec.gain * divider
+    }
+
     fn read_voltages(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
         let mut values = Vec::with_capacity(self.spec.voltage_slots());
         for (index, &register) in VOLTAGE_REGISTERS[..self.spec.voltage_slots()].iter().enumerate()
@@ -530,7 +579,7 @@ impl It87xx {
             values.push(
                 self.read_register(io, register)?
                     .filter(|&raw| raw != 0 && raw != VOLTAGE_CLIPPED)
-                    .map(|raw| f64::from(raw) * self.spec.gain),
+                    .map(|raw| self.volts(index, raw)),
             );
         }
         Ok(values)
@@ -900,12 +949,109 @@ mod tests {
     #[test]
     fn the_voltage_gain_follows_the_chip_generation() {
         assert_eq!(Chip::It8686E.spec().gain, 0.012);
-        // Mainline it87.c L525 and out-of-tree it87.c L831 give the IT8613E
-        // FEAT_11MV_ADC; only LibreHardwareMonitor says 12 mV.
-        assert_eq!(Chip::It8613E.spec().gain, 0.011, "(IT8613E volts per count)");
         assert_eq!(Chip::It8625E.spec().gain, 0.011);
         assert_eq!(Chip::It8665E.spec().gain, 0.0109);
         assert_eq!(Chip::It8712F.spec().gain, 0.016);
+    }
+
+    /// Volts per count for each chip, from the `FEAT_12MV_ADC`,
+    /// `FEAT_10_9MV_ADC` and `FEAT_11MV_ADC` bits of the Linux `it87` drivers
+    /// (`adc_lsb`), and whether inputs 7 and 8 are doubled (`in_scaled`).
+    /// Mainline has no IT8625E, IT8655E, IT8665E, IT8686E, IT8688E or IT8696E:
+    /// for those the out-of-tree driver alone backs the row. Chips the drivers
+    /// dispute or lack are noted on their rows.
+    const GAIN_AND_DIVIDER: [(Chip, f64, bool); 25] = [
+        // Mainline L525 and out-of-tree L831: FEAT_11MV_ADC. LibreHardwareMonitor
+        // says 12 mV, which is what this chip had before.
+        (Chip::It8613E, 0.011, true),
+        (Chip::It8620E, 0.012, true),
+        (Chip::It8625E, 0.011, true),
+        (Chip::It8628E, 0.012, true),
+        // In neither Linux driver: LibreHardwareMonitor's 12 mV, nothing doubled.
+        (Chip::It8631E, 0.012, false),
+        (Chip::It8638E, 0.012, false),
+        (Chip::It8655E, 0.0109, true),
+        (Chip::It8665E, 0.0109, true),
+        (Chip::It8686E, 0.012, true),
+        (Chip::It8688E, 0.012, true),
+        (Chip::It8689E, 0.012, true),
+        (Chip::It8696E, 0.012, true),
+        // No scaling feature: 16 mV, nothing doubled. The IT8726F is an IT8716F.
+        (Chip::It8705F, 0.016, false),
+        (Chip::It8712F, 0.016, false),
+        (Chip::It8716F, 0.016, false),
+        (Chip::It8718F, 0.016, false),
+        (Chip::It8720F, 0.016, false),
+        (Chip::It8726F, 0.016, false),
+        (Chip::It8721F, 0.012, true),
+        (Chip::It8728F, 0.012, true),
+        (Chip::It8771E, 0.012, true),
+        (Chip::It8772E, 0.012, true),
+        // The drivers disagree (mainline 12 mV, out-of-tree 10.9 mV) and neither
+        // says 16 mV; left as it was, with nothing doubled, until one is measured.
+        (Chip::It8790E, 0.016, false),
+        // Mainline 10.9 mV, out-of-tree 11 mV; the code follows the second.
+        (Chip::It8792E, 0.011, true),
+        (Chip::It87952E, 0.011, true),
+    ];
+
+    #[test]
+    fn the_table_of_gains_names_every_chip_once() {
+        let named: Vec<Chip> = GAIN_AND_DIVIDER.iter().map(|&(chip, ..)| chip).collect();
+        for chip in Chip::ALL {
+            assert_eq!(
+                named.iter().filter(|&&listed| listed == chip).count(),
+                1,
+                "(gain table): expected {} once | received: {named:?}",
+                chip.name()
+            );
+        }
+    }
+
+    /// Regression: the IT8613E read 12 mV a count where both Linux drivers
+    /// give it 11 mV, so every voltage on it was 9% high.
+    #[test]
+    fn each_chip_scales_a_count_by_its_converter_step() {
+        for (chip, gain, _) in GAIN_AND_DIVIDER {
+            assert_eq!(chip.spec().gain, gain, "(gain of {}): expected {gain}", chip.name());
+        }
+    }
+
+    /// Regression: inputs 7 (standby rail) and 8 (battery) read half their
+    /// rail, because the chip's converter tops out near 3 V and the 3.3 V rails
+    /// reach it through an internal 2:1 divider. The Linux driver doubles
+    /// them (`in_scaled`); this code published 1.6 V for a 3.3 V battery. A
+    /// fixed count of 137 on each of inputs 3, 7, 8 and 9 gives the expected
+    /// volts per chip: inputs 3 and 9 depend on a configuration bit the code
+    /// does not read, so they stay as the converter reports them.
+    #[test]
+    fn the_standby_rail_and_the_battery_read_twice_the_converter_count() {
+        for (chip_kind, gain, doubled) in GAIN_AND_DIVIDER {
+            let chip = It87xx::new(chip_kind, 0, BASE);
+            let mut io = replay(&registers(&[(0x23, 137), (0x27, 137), (0x28, 137), (0x2F, 137)]));
+            let volts = chip.read_voltages(&mut io).unwrap();
+            let rail = if doubled { 2.0 * gain } else { gain } * 137.0;
+            let expected = |index: usize, volts_here: f64| -> Option<f64> {
+                (index < chip.spec.voltages).then_some(volts_here)
+            };
+            for (index, want) in [
+                (3, expected(3, gain * 137.0)),
+                (7, expected(7, rail)),
+                (8, expected(8, rail)),
+                (9, expected(9, gain * 137.0)),
+            ] {
+                let got = volts.get(index).copied().flatten();
+                assert!(
+                    match (got, want) {
+                        (Some(got), Some(want)) => (got - want).abs() < 1e-9,
+                        (None, None) => true,
+                        _ => false,
+                    },
+                    "({} input {index}): expected {want:?} V | received: {got:?} V",
+                    chip_kind.name()
+                );
+            }
+        }
     }
 
     #[test]
