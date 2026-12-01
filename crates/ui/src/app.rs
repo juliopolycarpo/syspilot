@@ -2251,10 +2251,15 @@ mod tests {
             lock(&self.names).clone()
         }
 
+        /// Takes what was started and has not been run yet, in order.
+        fn take_waiting(&self) -> Vec<(&'static str, Task)> {
+            std::mem::take(&mut *lock(&self.waiting))
+        }
+
         /// Runs what is waiting, each task on a thread of its own as the
         /// toolkit's pool would.
         fn run_waiting(&self) -> Vec<(&'static str, std::thread::JoinHandle<Message>)> {
-            let waiting = std::mem::take(&mut *lock(&self.waiting));
+            let waiting = self.take_waiting();
             waiting.into_iter().map(|(name, task)| (name, std::thread::spawn(task))).collect()
         }
     }
@@ -2348,11 +2353,17 @@ mod tests {
     }
 
     fn launched_on(backend: Arc<dyn Backend>, page: Page) -> App {
+        launched_at(backend, page, None)
+    }
+
+    /// The app opened on `page` at `level`; `None` is the default level, at
+    /// which the pages of the Advanced level don't exist.
+    fn launched_at(backend: Arc<dyn Backend>, page: Page, level: Option<ViewLevel>) -> App {
         let launch = Launch {
             backend: BackendHandle(backend),
             preferences_file: None,
             page,
-            level: None,
+            level,
             theme: None,
             arguments: Vec::new(),
             install_arguments: Vec::new(),
@@ -2493,6 +2504,168 @@ mod tests {
             ["listen", "load", "listen", "load"],
             "(load ended): expected exactly one more load and no second listener"
         );
+    }
+
+    /// What a [`QuietListener`] fails with when nothing more was announced.
+    const NOTHING_MORE: &str = "(demo listener): nothing more announced";
+
+    /// A listener of the demo that doesn't wait for a sample: it reports what
+    /// was announced to it and, when that is all, fails with [`NOTHING_MORE`].
+    /// That is the point where the app's listener would wait.
+    struct QuietListener(Box<dyn Listener>);
+
+    impl Listener for QuietListener {
+        fn next_change(&mut self) -> Result<Change, Failure> {
+            match self.0.next_change()? {
+                Change::Sample { .. } => Err(Failure::Other(NOTHING_MORE.to_owned())),
+                announced => Ok(announced),
+            }
+        }
+    }
+
+    /// The demo with [`QuietListener`]s over listeners that report a sample at
+    /// once when nothing is announced, so no test waits a second for one.
+    struct QuietDemo(crate::demo::DemoBackend);
+
+    impl QuietDemo {
+        fn playing(scenario: crate::demo::Scenario) -> Arc<Self> {
+            Arc::new(Self(crate::demo::DemoBackend::new(scenario).sampling_every(Duration::ZERO)))
+        }
+    }
+
+    impl Backend for QuietDemo {
+        fn load(&self) -> Result<Snapshot, Failure> {
+            self.0.load()
+        }
+
+        fn send(&self, request: &Request) -> Result<(), Failure> {
+            self.0.send(request)
+        }
+
+        fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
+            Ok(Box::new(QuietListener(self.0.listen()?)))
+        }
+
+        fn region_choices(&self) -> Result<RegionChoices, Failure> {
+            self.0.region_choices()
+        }
+    }
+
+    /// The most loads [`Cycle::settle`] lets a page start: a page that asks
+    /// for this many is taken to load without end.
+    const LOAD_LIMIT: usize = 4;
+
+    /// The app on a page of the demo, with the work it starts carried out here,
+    /// one task after the other and in a fixed order, in place of the
+    /// toolkit's thread pool.
+    struct Cycle {
+        app: App,
+        background: RecordingBackground,
+        backend: Arc<QuietDemo>,
+    }
+
+    impl Cycle {
+        /// The app opened on `page` of `backend` at the Advanced level (every
+        /// page exists there) with its first load started, as `--demo
+        /// <scenario> --page <page>` starts it.
+        ///
+        /// The listener is subscribed first and waits while the load runs,
+        /// which is the order the app asks for (decision 42): what the load
+        /// asks of the service reaches it. It is subscribed here, and not by
+        /// the first task, so that it is the load that finds it there.
+        fn start(page: Page, backend: &Arc<QuietDemo>) -> Self {
+            let mut app = launched_at(backend.clone(), page, Some(ViewLevel::Advanced));
+            let listener = backend.listen().unwrap_or_else(|failure| {
+                panic!("(demo listener): expected a subscription | received: {failure:?}")
+            });
+            *lock(&app.listener) = Some(listener);
+            let background = RecordingBackground::default();
+            app.load(&background);
+            Self { app, background, backend: backend.clone() }
+        }
+
+        /// How many loads the app started.
+        fn loads(&self) -> usize {
+            self.background.names().iter().filter(|name| **name == "load").count()
+        }
+
+        /// Carries out the work the app started, and the work that starts,
+        /// until the listener has nothing more to report or [`LOAD_LIMIT`]
+        /// loads were started. The loads of a round go first: the listener,
+        /// which waits, sees what they asked of the service.
+        fn settle(&mut self) {
+            while self.loads() < LOAD_LIMIT {
+                let work = self.background.take_waiting();
+                if work.is_empty() {
+                    return;
+                }
+                let (listens, others): (Vec<_>, Vec<_>) =
+                    work.into_iter().partition(|(name, _)| *name == "listen");
+                for (name, task) in others.into_iter().chain(listens) {
+                    assert!(
+                        matches!(name, "load" | "listen"),
+                        "(work the app started): expected loads and listens only | received: {name}"
+                    );
+                    match task() {
+                        // Nothing was announced: the listener waits here, so
+                        // the app is told nothing.
+                        Message::Signal(Err(Failure::Other(text))) if text == NOTHING_MORE => {}
+                        message => deliver(&mut self.app, message, &self.background),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_opened_on_the_demo_loads_once_and_then_waits_for_a_change() {
+        use crate::demo::Scenario;
+        for scenario in Scenario::ALL {
+            // The service that isn't running fails the first load and waits
+            // to try again, with no listener to loop with.
+            if scenario == Scenario::Stopped {
+                continue;
+            }
+            // One demo for all the pages: they only read it, and each app's
+            // listener is gone with the app.
+            let backend = QuietDemo::playing(scenario);
+            for page in Page::ALL {
+                let mut cycle = Cycle::start(page, &backend);
+                cycle.settle();
+                let loads = cycle.loads();
+                let runaway = if loads >= LOAD_LIMIT { " (the most a run allows)" } else { "" };
+                assert_eq!(
+                    loads,
+                    1,
+                    "({page:?}, --demo {scenario:?}): expected one load, then a wait for a change | received: {loads} loads{runaway}, as {:?}",
+                    cycle.background.names()
+                );
+                assert_eq!(
+                    cycle.app.link,
+                    Link::Ready,
+                    "({page:?}, --demo {scenario:?}): expected the data shown after the load"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_announced_during_the_first_load_makes_exactly_one_more_load_on_the_demo() {
+        use crate::demo::Scenario;
+        for page in [Page::Home, Page::Tuning] {
+            let mut cycle = Cycle::start(page, &QuietDemo::playing(Scenario::Healthy));
+            // The history is cleared meanwhile, which the demo announces as it
+            // announces what changes the data.
+            cycle.backend.send(&Request::ClearHistory).unwrap();
+            cycle.settle();
+            let loads = cycle.loads();
+            assert_eq!(
+                loads,
+                2,
+                "({page:?}, --demo healthy, a change during the first load): expected the first load and one more | received: {loads} loads, as {:?}",
+                cycle.background.names()
+            );
+        }
     }
 
     #[test]

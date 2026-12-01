@@ -94,7 +94,7 @@ impl Scenario {
     /// Every scenario. [`Self::parse`] reads names from here and
     /// [`Self::name`] is an exhaustive match, so a scenario has one name and
     /// the parser and the capture scripts see the same list.
-    const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Healthy,
         Self::NoDriver,
         Self::StandardUser,
@@ -251,11 +251,17 @@ struct DemoState {
     listeners: Vec<mpsc::Sender<()>>,
 }
 
+/// How long a listener of the demo waits for a change before it reports the
+/// next sample: the service samples once a second.
+const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+
 /// A backend that plays a [`Scenario`] from memory.
 pub struct DemoBackend {
     scenario: Scenario,
     /// Built on first use; see [`DemoBackend::new`].
     state: OnceLock<Mutex<DemoState>>,
+    /// What a listener waits for a change before it reports a sample.
+    sample_every: Duration,
 }
 
 fn unix_now() -> u64 {
@@ -1251,7 +1257,14 @@ impl DemoBackend {
     /// A demo playing `scenario`. Nothing is built yet: parsing the catalog
     /// takes a while, and this runs before the window exists.
     pub fn new(scenario: Scenario) -> Self {
-        Self { scenario, state: OnceLock::new() }
+        Self { scenario, state: OnceLock::new(), sample_every: SAMPLE_EVERY }
+    }
+
+    /// The demo with listeners that wait `every` for a change before they
+    /// report a sample, for tests that would otherwise wait a second for each.
+    #[cfg(test)]
+    pub(crate) fn sampling_every(self, every: Duration) -> Self {
+        Self { sample_every: every, ..self }
     }
 
     /// The state, built on first use, which is the first load, off the
@@ -1448,7 +1461,12 @@ impl Backend for DemoBackend {
         }
         let (sender, changes) = mpsc::channel();
         self.state().listeners.push(sender);
-        Ok(Box::new(DemoListener { changes, scenario: self.scenario, tick: 0 }))
+        Ok(Box::new(DemoListener {
+            changes,
+            scenario: self.scenario,
+            tick: 0,
+            sample_every: self.sample_every,
+        }))
     }
 }
 
@@ -1457,11 +1475,12 @@ struct DemoListener {
     changes: mpsc::Receiver<()>,
     scenario: Scenario,
     tick: u64,
+    sample_every: Duration,
 }
 
 impl Listener for DemoListener {
     fn next_change(&mut self) -> Result<Change, Failure> {
-        match self.changes.recv_timeout(Duration::from_secs(1)) {
+        match self.changes.recv_timeout(self.sample_every) {
             Ok(()) => Ok(Change::Data),
             Err(RecvTimeoutError::Timeout) => {
                 self.tick += 1;
@@ -2122,6 +2141,34 @@ mod tests {
         assert!(
             matches!(next, Change::Data),
             "(--demo tuning-held after applying again): expected a data change | received: {next:?}"
+        );
+    }
+
+    #[test]
+    fn a_listener_reports_a_sample_after_the_wait_it_was_given_and_a_change_before_it() {
+        let demo = DemoBackend::new(Scenario::Healthy).sampling_every(Duration::ZERO);
+        let mut listener = demo.listen().unwrap();
+
+        // Nothing announced: the sample comes at once, not after a second.
+        let started = std::time::Instant::now();
+        let next = listener.next_change().unwrap();
+        assert!(
+            matches!(next, Change::Sample { .. }) && started.elapsed() < Duration::from_millis(500),
+            "(--demo healthy, no wait): expected a sample at once | received: {next:?} after {:?}",
+            started.elapsed()
+        );
+
+        // A change that was announced is reported ahead of the next sample.
+        demo.send(&Request::ClearHistory).unwrap();
+        let next = listener.next_change().unwrap();
+        assert!(
+            matches!(next, Change::Data),
+            "(--demo healthy, after a change): expected a data change | received: {next:?}"
+        );
+        let next = listener.next_change().unwrap();
+        assert!(
+            matches!(next, Change::Sample { .. }),
+            "(--demo healthy, change reported): expected the next sample | received: {next:?}"
         );
     }
 
