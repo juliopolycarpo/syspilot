@@ -20,8 +20,9 @@ levels are a presentation choice and are not part of this boundary.
 "Elevated administrator" is tested with `CheckTokenMembership` against the
 Administrators group on the caller's impersonated token. For an administrator
 who has not elevated, that group is deny-only and the test is false. The check
-happens in the service, once per connection, after the first message (Windows
-does not allow impersonating a pipe client that has sent nothing).
+happens in the service, once per connection, after the first message (a client
+that asks for dynamic context tracking can't be impersonated before the service
+has read from the pipe, and any local user can ask for it).
 
 ## What protects the boundary
 
@@ -34,11 +35,16 @@ does not allow impersonating a pipe client that has sent nothing).
 - The ACL gives authenticated users read and write data only, without
   `FILE_CREATE_PIPE_INSTANCE`: they can connect but cannot add instances.
 - The service serves 32 connections at once. One that has not sent a complete
-  `Hello` within 5 seconds is closed, so a signed-in user who connects and
-  stays silent can't hold slots (decision 30). One that completes the
-  handshake keeps its slot for as long as it likes, but one account holds
-  at most 16 of the 32, so a single user can't keep the others out. Slots
-  kept back for administrators are not implemented.
+  `Hello` within 5 seconds is closed (decision 30). One that completes the
+  handshake keeps its slot for as long as it likes. One account holds at most
+  16 of the 32, silent connections included, so a single user can't keep the
+  others out: the service names the account from the client's process token the
+  moment the pipe connects, before anything is read, and refuses a 17th
+  connection at once, freeing its slot (decision 52). A client whose process
+  can't be read shares one allowance of 16; a program that connects, passes the
+  connection to another process and exits before the service looks can use it
+  (decision 52, "Left open"). Slots kept back for administrators are not
+  implemented.
 - Clients connect with `SECURITY_IDENTIFICATION`, so the service can identify
   them but cannot act as them. The service reverts to itself immediately after
   the check and distrusts the result if reverting fails.

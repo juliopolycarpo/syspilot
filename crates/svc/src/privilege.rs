@@ -8,12 +8,15 @@
 
 use std::ptr;
 
-use syspilot_proto::win::PipeStream;
+use syspilot_proto::win::{OwnedHandle, PipeStream, token_user_sid};
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, RevertToSelf, SECURITY_MAX_SID_SIZE,
+    CheckTokenMembership, CreateWellKnownSid, RevertToSelf, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
     WinBuiltinAdministratorsSid,
 };
-use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 /// Whether the calling thread's effective token has the Administrators
 /// group enabled. Any failure reads as "no".
@@ -52,7 +55,9 @@ pub fn is_process_elevated() -> bool {
 /// administrator. Any failure reads as "no".
 ///
 /// At least one message must have been read from the pipe before this is
-/// called; Windows refuses to impersonate a client that has sent nothing.
+/// called: Windows refuses to impersonate a client that asked for dynamic
+/// context tracking until the server has read from the pipe, and any local
+/// user can ask for it.
 pub fn pipe_client_is_elevated(pipe: &PipeStream) -> bool {
     // SAFETY: the handle is the server end of a connected pipe, owned by
     // `pipe` for the duration of the call.
@@ -83,17 +88,52 @@ pub fn pipe_client_sid(pipe: &PipeStream) -> Option<String> {
     sid.filter(|_| reverted)
 }
 
+/// The SID of the account that owns the client process on the other end of
+/// `pipe`, from that process's token. `None` on any failure, as for a client
+/// whose process is gone or one this process may not look at.
+///
+/// Unlike [`pipe_client_sid`] it needs no message from the client and no
+/// choice the client made, so it names the account the moment the pipe
+/// connects. It is the process's account, not an identity a thread of the
+/// client impersonates, which is enough to count connections; requests
+/// still carry [`pipe_client_sid`]. The process id is the one the pipe
+/// recorded at connect, so a client that exited and whose id another process
+/// has taken since is read as that process.
+pub fn pipe_client_process_sid(pipe: &PipeStream) -> Option<String> {
+    let mut process_id = 0u32;
+    // SAFETY: the handle is the server end of a connected pipe, owned by
+    // `pipe` for the duration of the call; `process_id` is a valid
+    // out-pointer.
+    if unsafe { GetNamedPipeClientProcessId(pipe.handle().raw(), &mut process_id) } == 0 {
+        return None;
+    }
+    process_owner_sid(process_id)
+}
+
+/// The SID of the account process `process_id` runs as, from its token.
+/// `None` when there is no such process or this process may not look at it.
+fn process_owner_sid(process_id: u32) -> Option<String> {
+    // SAFETY: no pointers are passed; a failed open returns null, which
+    // `OwnedHandle::new` rejects.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+    let process = OwnedHandle::new(process).ok()?;
+    let mut token = ptr::null_mut();
+    // SAFETY: `process` was opened with the right this call needs; `token`
+    // is a valid out-pointer.
+    if unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    token_user_sid(&OwnedHandle::new(token).ok()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_proto::win::{OwnedHandle, token_is_elevated};
-    use windows_sys::Win32::Security::TOKEN_QUERY;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use syspilot_proto::win::token_is_elevated;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    /// What the process token itself says: `TokenIsElevated`, which is set
-    /// for an elevated administrator and for LocalSystem, and clear for a
-    /// standard user and for an administrator who has not elevated.
-    fn token_says_elevated() -> bool {
+    /// A handle to this process's token.
+    fn own_token() -> OwnedHandle {
         let mut token = ptr::null_mut();
         // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
         // pseudo-handle that is always valid.
@@ -102,8 +142,46 @@ mod tests {
         // out-pointer.
         let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
         assert_ne!(opened, 0, "(OpenProcessToken): {}", std::io::Error::last_os_error());
-        let token = OwnedHandle::new(token).expect("(process token): expected a handle");
-        token_is_elevated(&token).expect("(process token): expected its elevation to be read")
+        OwnedHandle::new(token).expect("(process token): expected a handle")
+    }
+
+    /// What the process token itself says: `TokenIsElevated`, which is set
+    /// for an elevated administrator and for LocalSystem, and clear for a
+    /// standard user and for an administrator who has not elevated.
+    fn token_says_elevated() -> bool {
+        token_is_elevated(&own_token()).expect("(process token): expected its elevation to be read")
+    }
+
+    #[test]
+    fn a_process_is_named_by_the_account_its_token_belongs_to() {
+        assert_eq!(
+            process_owner_sid(std::process::id()),
+            syspilot_engine::win::process_user_sid(),
+            "(account of this process): expected the SID of its own token"
+        );
+    }
+
+    /// Not a process that has ended: its token stays readable for as long as
+    /// anything holds a handle to it, which CI's runner does and a quiet
+    /// machine doesn't.
+    #[test]
+    fn a_process_id_no_process_has_names_no_account() {
+        assert_eq!(
+            process_owner_sid(u32::MAX),
+            None,
+            "(account of process id {}): expected none, no process has it",
+            u32::MAX
+        );
+    }
+
+    #[test]
+    fn a_handle_that_is_not_a_pipe_has_no_client_process_to_name() {
+        let not_a_pipe = PipeStream::from_handle(own_token());
+        assert_eq!(
+            pipe_client_process_sid(&not_a_pipe),
+            None,
+            "(client account of a token handle): expected none, it is not a pipe"
+        );
     }
 
     #[test]

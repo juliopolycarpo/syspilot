@@ -680,17 +680,17 @@ against the 1,572,864 byte budget.
 **After the handshake.** A client that completed `Hello` on every slot and
 then stayed silent would hold them all, and nothing times that out: a
 subscriber is silent for hours by design. One account therefore holds at
-most 16 connections, half of the slots; the next is refused with a reason
-before its welcome. The account is the client's SID, which the service reads
-at the handshake; clients whose account can't be read share one allowance.
-An app window holds one connection for its events and opens one more per
-load and per change, so 16 is far above real use. This adds 1,024 bytes
-(1,569,792 in all).
+most 16 connections, half of the slots; the next is refused with a reason.
+The account is the client's SID; clients whose account can't be read share
+one allowance. An app window holds one connection for its events and opens
+one more per load and per change, so 16 is far above real use. This adds
+1,024 bytes (1,569,792 in all). The first version counted the seats after
+`Hello`, which left the silent connections uncounted; decision 52 counts them
+from the moment they connect.
 
-**Left open.** Two accounts working together can still fill the slots, and a
-program that keeps opening silent connections holds each for 5 seconds.
-Slots kept back for elevated administrators would close the first; that
-choice is not made here.
+**Left open.** Two accounts working together can still fill the slots.
+Slots kept back for elevated administrators would close that; that choice is
+not made here.
 
 ## 31. The app checks the companion's folders through handles it holds
 
@@ -1782,3 +1782,51 @@ evaluation. A command run as SYSTEM has only `boot` by default, so that is the
 next start. A command that isn't enabled reads Different, never "Already set"
 for a check that would pass. The advanced view of a command no longer shows its
 check's exit code.
+
+## 52. A connection counts against its account when the pipe connects
+
+**Decision.** The listener names the account of each connection as soon as the
+pipe connects and takes its seat (decision 30) then, before the client has sent
+a byte. A connection past the account's 16 is refused where it stands: the
+listener writes `Error(Failed)` with the usual reason, gives the slot back and
+closes the instance, so the connection holds nothing and starts no thread. The
+account is the owner of the client process's token, read with
+`GetNamedPipeClientProcessId`, `OpenProcess` (`PROCESS_QUERY_LIMITED_INFORMATION`)
+and `OpenProcessToken`. A client whose process can't be read shares one
+allowance of 16, as before. Requests still carry the SID the service reads by
+impersonation after `Hello`.
+
+**Why.** Decision 30 took the seat after `Hello`, so a silent connection counted
+against nothing until the 5-second cut. One standard user could hold 16 seated
+connections, fill the other 16 slots with silent ones and open each again as it
+was cut, which won it most races for the one listening instance (#281). Counted
+at connect, the silent ones use up the account's 16 and no more.
+
+Impersonating the client, as the handshake does, was tried first and is not
+enough. Before any read it names a client that connects the way
+`PipeStream::connect` does (static context tracking), but a client that adds
+`SECURITY_CONTEXT_TRACKING` to its `CreateFile` can't be impersonated until the
+service has read from the pipe. Any local user can do that, so such a client
+would have no account and would share the allowance of the unreadable ones. The
+process token doesn't depend on what the client asks for. A test connects that
+way and compares the two.
+
+**Cost.** A refused client that writes its `Hello` after the listener closed the
+connection gets a broken pipe and not the reason; one whose `Hello` is already in
+the pipe reads it. All of 300 refused clients in a row read the reason here.
+Waiting for the `Hello` to give the reason would hold the slot again, which is
+what this removes. The listener makes three more calls per connection; its write
+of the refusal can't block, because the outbound buffer of a new connection is
+empty. The release build of `syspilot-svc.exe` grew by 512 bytes (1,575,424 to
+1,575,936 with `cargo build --release -p syspilot-svc`, which is larger than
+CI's build of the same commit).
+
+**Left open.** The process id is the one the pipe recorded at connect. A program
+that connects, passes the connection to another process and exits before the
+listener looks can read as unreadable and take the shared allowance of 16, on
+top of its own 16. Whether it does depends on whether anything still holds a
+handle to the exited process: with none, the lookup fails on a developer
+machine; on CI's runner it still named the account. The program has to win that
+race for each connection, and again at each 5-second cut. Two accounts working
+together can still fill the slots. Slots kept back for elevated administrators
+would close both; that choice is not made here.
