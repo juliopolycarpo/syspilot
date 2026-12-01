@@ -63,8 +63,8 @@ Windows.
 | `summary`      | yes              | What the user will notice, in plain words, ending with a period. Shown at both levels.       |
 | `detail`       | Advanced entries | The mechanism: policy name, key, value, what each value means, which editions honor it.      |
 | `level`        | yes              | `simple` or `advanced`.                                                                      |
-| `category`     | yes              | `performance`, `power`, `privacy`, `security`, `reliability`, `other` or `edge`. Must match the file. |
-| `section`      | Edge entries     | Heading the entry is listed under on its page, in sentence case. The entries of a section follow each other in the file. |
+| `category`     | yes              | `performance`, `power`, `privacy`, `security`, `reliability`, `other`, `edge` or `region`. Must match the file. |
+| `section`      | Edge entries     | Heading the entry is listed under on its page, in sentence case. Required for Edge entries; the `region` entries use it too, and other categories can. The entries of a section follow each other in the file. |
 | `direction`    | security entries | `hardens` or `weakens`. Allowed on other categories when it is meaningful.                   |
 | `risk`         | weakening        | The danger in plain words, ending with a period.                                             |
 | `side-effects` | optional         | What else changes or stops working. Leave it out when there is nothing to say.               |
@@ -159,10 +159,12 @@ what turning it off doesn't bring back.
 ### Wording
 
 - Titles and summaries use "Turn on" and "Turn off", "Require", "Block" and
-  "Limit". Do not start a title with "Disable", "Enable" or "Do not": next to
-  a switch that is on, "Do not restart automatically" reads as a double negative.
-- One term per concept across the catalog, US English, no marketing words
-  ("boost", "turbo"), no exclamation marks. Titles, summaries, risks and
+  "Limit". Do not start a title with "Disable", "Enable", "Activate",
+  "Deactivate" or "Do not": next to a switch that is on, "Do not restart
+  automatically" reads as a double negative. Titles are unique.
+- One term per concept across the catalog, US English (the test rejects
+  "colour", "grey", "licence", "organisation", "behaviour" and "customis…"), no
+  marketing words ("boost", "turbo"), no exclamation marks. Titles, summaries, risks and
   side effects use contractions ("can't", not "cannot"), as the app does; the
   technical `detail` may do either.
 - One concept per entry. Several values are fine when they are one switch
@@ -203,7 +205,7 @@ A weakening entry adds `direction = "weakens"` and a `risk`:
 
 ```toml
 direction = "weakens"
-risk = "Programs running on this PC can read memory they should not be able to see."
+risk = "Programs running on this PC can read memory they shouldn't be able to see."
 ```
 
 ## Validate
@@ -214,7 +216,8 @@ cargo nextest run -p syspilot-proto --test builtin_catalog
 
 The test parses every `*.toml` file under `catalog/tweaks/` with
 `Catalog::parse_all` and then checks the rules above: one file per category,
-IDs, titles, summaries, wording, sources, levels, directions, risks, audit
+IDs, titles (including that each is unique), summaries, wording (spelling
+included), sources, levels, directions, risks, audit
 entries, `min-build`, no `command` actions, one owner per target, Edge entries
 setting Edge policies only, and sections in one run each. Each rule is
 a separate test and lists every offending entry:
