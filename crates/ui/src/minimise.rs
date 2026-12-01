@@ -242,11 +242,19 @@ mod tests {
 
     #[test]
     fn size_types_that_change_the_state_say_which() {
-        assert_eq!(minimised_by_size_type(SIZE_MINIMIZED as usize), Some(true));
-        assert_eq!(minimised_by_size_type(SIZE_RESTORED as usize), Some(false));
-        assert_eq!(minimised_by_size_type(SIZE_MAXIMIZED as usize), Some(false));
-        assert_eq!(minimised_by_size_type(SIZE_MAXHIDE as usize), None);
-        assert_eq!(minimised_by_size_type(usize::MAX), None);
+        for (name, size_type, expected) in [
+            ("SIZE_MINIMIZED", SIZE_MINIMIZED as usize, Some(true)),
+            ("SIZE_RESTORED", SIZE_RESTORED as usize, Some(false)),
+            ("SIZE_MAXIMIZED", SIZE_MAXIMIZED as usize, Some(false)),
+            ("SIZE_MAXHIDE", SIZE_MAXHIDE as usize, None),
+            ("a value wider than 32 bits", usize::MAX, None),
+        ] {
+            let received = minimised_by_size_type(size_type);
+            assert_eq!(
+                received, expected,
+                "(WM_SIZE {name}): expected minimised: {expected:?} | received: {received:?}"
+            );
+        }
     }
 
     #[test]

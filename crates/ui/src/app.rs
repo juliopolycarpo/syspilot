@@ -1010,6 +1010,67 @@ impl App {
         }
     }
 
+    /// The app as a launch leaves it before anything is loaded or shown.
+    fn opened(launch: &Launch) -> Self {
+        let mut preferences =
+            launch.preferences_file.as_deref().map(preferences::load).unwrap_or_default();
+        if let Some(level) = launch.level {
+            preferences.level = level;
+        }
+        if let Some(theme) = launch.theme {
+            preferences.theme = theme;
+        }
+        Self {
+            backend: Arc::clone(&launch.backend.0),
+            preferences_file: launch.preferences_file.clone(),
+            arguments: launch.arguments.clone(),
+            install_arguments: launch.install_arguments.clone(),
+            companion_instance: launch.companion_instance.clone(),
+            listener: ListenerSlot::default(),
+            wants_readings: Arc::new(AtomicBool::new(false)),
+            minimised: false,
+            trends: Arc::default(),
+            presses: Presses::default(),
+            loading: false,
+            reload_wanted: false,
+            listening: false,
+            retrying: false,
+            settling: Settling::default(),
+            link: Link::Connecting,
+            snapshot: Snapshot::default(),
+            home: HomeSummary::default(),
+            palette: Palette::new(ColorScheme::Dark, contrast::high_contrast_on()),
+            page: Page::Home,
+            preferences,
+            filter: String::new(),
+            pending: HashMap::new(),
+            dialog: None,
+            notice: None,
+            form: CustomForm::default(),
+            unfolded: HashSet::new(),
+            details_open: HashSet::new(),
+            tuning_drafts: TuningDrafts::new(),
+            logging_interval_draft: None,
+            logging_interval_changed: None,
+            power_plan: None,
+            power_form: model::power::PowerForm::default(),
+            rename_box: ElementRef::new(),
+            region_choices: None,
+            region_choices_loading: false,
+            pane_open: None,
+            narrow: false,
+            window_width: model::OPENING_WIDTH,
+        }
+    }
+
+    /// Takes in that the window was minimised or came back. On a restore the
+    /// message that leads here is also what draws the page again: the
+    /// readings of the time away are in the trends already.
+    fn set_minimised(&mut self, minimised: bool) {
+        self.minimised = minimised;
+        self.sync_wants_readings();
+    }
+
     /// Tells the listener whether a reading should ask for a redraw. A
     /// message always draws the page again, so a minimised window is kept
     /// from getting one: its readings go into the trends and wait there.
@@ -1306,55 +1367,7 @@ impl Component for App {
     type Message = Message;
 
     fn create(launch: &Launch, context: &ComponentContext<Self>) -> Self {
-        let mut preferences =
-            launch.preferences_file.as_deref().map(preferences::load).unwrap_or_default();
-        if let Some(level) = launch.level {
-            preferences.level = level;
-        }
-        if let Some(theme) = launch.theme {
-            preferences.theme = theme;
-        }
-        let mut app = Self {
-            backend: Arc::clone(&launch.backend.0),
-            preferences_file: launch.preferences_file.clone(),
-            arguments: launch.arguments.clone(),
-            install_arguments: launch.install_arguments.clone(),
-            companion_instance: launch.companion_instance.clone(),
-            listener: ListenerSlot::default(),
-            wants_readings: Arc::new(AtomicBool::new(false)),
-            minimised: false,
-            trends: Arc::default(),
-            presses: Presses::default(),
-            loading: false,
-            reload_wanted: false,
-            listening: false,
-            retrying: false,
-            settling: Settling::default(),
-            link: Link::Connecting,
-            snapshot: Snapshot::default(),
-            home: HomeSummary::default(),
-            palette: Palette::new(ColorScheme::Dark, contrast::high_contrast_on()),
-            page: Page::Home,
-            preferences,
-            filter: String::new(),
-            pending: HashMap::new(),
-            dialog: None,
-            notice: None,
-            form: CustomForm::default(),
-            unfolded: HashSet::new(),
-            details_open: HashSet::new(),
-            tuning_drafts: TuningDrafts::new(),
-            logging_interval_draft: None,
-            logging_interval_changed: None,
-            power_plan: None,
-            power_form: model::power::PowerForm::default(),
-            rename_box: ElementRef::new(),
-            region_choices: None,
-            region_choices_loading: false,
-            pane_open: None,
-            narrow: false,
-            window_width: model::OPENING_WIDTH,
-        };
+        let mut app = Self::opened(launch);
         app.go(Page::Home);
         app.go(launch.page);
         app.load(context);
@@ -1397,12 +1410,7 @@ impl Component for App {
                 self.narrow = model::is_narrow(size.width);
                 self.window_width = size.width;
             }
-            // On a restore this message is also what draws the page again:
-            // the readings of the time away are in the trends already.
-            Message::Minimised(minimised) => {
-                self.minimised = minimised;
-                self.sync_wants_readings();
-            }
+            Message::Minimised(minimised) => self.set_minimised(minimised),
             Message::Filter(text) => self.filter = text,
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
@@ -2042,21 +2050,70 @@ mod tests {
 
     #[test]
     fn readings_of_a_minimised_window_wait_in_the_trends_for_the_restore() {
-        let script = vec![reading(1.0), reading(2.0), Change::Data, reading(3.0), reading(4.0)];
-        let backend = ScriptedBackend(Mutex::new(Some(script)));
-        let (slot, trends) = (ListenerSlot::default(), Mutex::new(Trends::default()));
-        // The Sensors page, minimised.
-        let wants_readings = AtomicBool::new(model::redraw_on_reading(true, true));
-        let next = || listen(&backend, &slot, &trends, &wants_readings);
+        // A `Data` after each stretch of readings, which is where `listen`
+        // returns when it has no redraw to ask for.
+        let script = vec![
+            reading(1.0),
+            reading(2.0),
+            Change::Data,
+            reading(3.0),
+            Change::Data,
+            reading(4.0),
+        ];
+        let backend = Arc::new(ScriptedBackend(Mutex::new(Some(script))));
+        let launch = Launch {
+            backend: BackendHandle(backend),
+            preferences_file: None,
+            page: Page::Sensors,
+            level: None,
+            theme: None,
+            arguments: Vec::new(),
+            install_arguments: Vec::new(),
+            companion_instance: None,
+        };
+        let mut app = App::opened(&launch);
+        let wants = |app: &App, state: &str, expected: bool| {
+            let received = app.wants_readings.load(Ordering::Relaxed);
+            assert_eq!(
+                received, expected,
+                "({state}): expected readings wanted: {expected} | received: {received}"
+            );
+        };
+        let next = |app: &App, state: &str, expected: Signal| {
+            let received = listen(&*app.backend, &app.listener, &app.trends, &app.wants_readings);
+            assert_eq!(
+                received,
+                Ok(expected),
+                "({state}): expected the signal {expected:?} for the next change | received: {received:?}"
+            );
+        };
+        let stored = |app: &App| lock(&app.trends).series(0);
 
-        assert_eq!(next(), Ok(Signal::Reload), "(minimised): expected no redraw for a reading");
-        assert_eq!(lock(&trends).series(0), [Some(1.0), Some(2.0)]);
+        app.go(Page::Sensors);
+        wants(&app, "Sensors, visible", true);
 
-        // The window is restored: the message that says so draws the page,
-        // and the next reading asks for a redraw again.
-        wants_readings.store(model::redraw_on_reading(true, false), Ordering::Relaxed);
-        assert_eq!(next(), Ok(Signal::Redraw));
-        assert_eq!(lock(&trends).series(0), [Some(1.0), Some(2.0), Some(3.0)]);
+        // Minimised: two readings arrive and wait in the trends, with no
+        // redraw asked for.
+        app.set_minimised(true);
+        wants(&app, "Sensors, minimised", false);
+        next(&app, "Sensors, minimised, two readings", Signal::Reload);
+        assert_eq!(stored(&app), [Some(1.0), Some(2.0)]);
+
+        // Leaving the page and coming back doesn't wake it under a minimised window.
+        app.go(Page::Settings);
+        app.go(Page::Sensors);
+        wants(&app, "Sensors again, minimised", false);
+        next(&app, "Sensors again, minimised, a reading", Signal::Reload);
+        assert_eq!(stored(&app), [Some(1.0), Some(2.0), Some(3.0)]);
+
+        // Restored: wanted on a page that shows readings, not on one that doesn't.
+        app.set_minimised(false);
+        wants(&app, "Sensors, restored", true);
+        app.go(Page::Settings);
+        wants(&app, "Settings, restored", false);
+        app.go(Page::Sensors);
+        next(&app, "Sensors, restored, a reading", Signal::Redraw);
+        assert_eq!(stored(&app), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
     }
 
     #[test]
