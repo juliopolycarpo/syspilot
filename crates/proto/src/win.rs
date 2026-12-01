@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicU64;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, GENERIC_READ,
-    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -49,6 +49,17 @@ pub fn wide(text: &str) -> Vec<u16> {
 pub fn from_wide(buffer: &[u16]) -> String {
     let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
     String::from_utf16_lossy(&buffer[..length])
+}
+
+/// The calling thread's last Win32 error (`GetLastError`).
+///
+/// Call it right after the API call that failed: any other Win32 call in
+/// between, including the `Drop` of a handle guard, can replace the code.
+/// The standard library reads it the same way, so this needs no `unsafe`
+/// block of its own.
+pub fn last_error_code() -> u32 {
+    // `last_os_error` always carries a code; 0 is the "no error" value.
+    io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32
 }
 
 /// The Windows directory, from the kernel (`GetSystemWindowsDirectoryW`),
@@ -238,8 +249,7 @@ impl PipeStream {
             if handle != INVALID_HANDLE_VALUE {
                 return Ok(Self { handle: OwnedHandle::new(handle)? });
             }
-            // SAFETY: trivially safe; reads the calling thread's last error.
-            if unsafe { GetLastError() } != ERROR_PIPE_BUSY {
+            if last_error_code() != ERROR_PIPE_BUSY {
                 return Err(io::Error::last_os_error());
             }
             // SAFETY: `name` is NUL-terminated and outlives the call.
@@ -325,8 +335,9 @@ impl MappedSection {
                 name.as_ptr(),
             )
         };
-        // SAFETY: trivially safe; must be read before any other API call.
-        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        // Read before any other API call: it reports an existing section
+        // even when the call succeeded.
+        let already_exists = last_error_code() == ERROR_ALREADY_EXISTS;
         let handle = OwnedHandle::new(handle)?;
         if already_exists {
             return Err(io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS as i32));
@@ -636,6 +647,32 @@ mod tests {
                 "({what}): expected the text before the first NUL | buffer: {buffer:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_last_error_is_the_code_the_thread_set() {
+        for code in [ERROR_INVALID_HANDLE, ERROR_PIPE_BUSY, 0] {
+            // SAFETY: trivially safe; sets the calling thread's last error.
+            unsafe { SetLastError(code) };
+            let received = last_error_code();
+            assert_eq!(
+                received, code,
+                "(last_error_code after SetLastError({code})): expected {code} | received: {received}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_error_is_the_code_of_the_call_that_failed() {
+        let name = wide(&unique_name("no-such-section"));
+        // SAFETY: `name` is NUL-terminated and outlives the call.
+        let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
+        assert!(handle.is_null(), "(OpenFileMappingW of a missing section): expected null");
+        let received = last_error_code();
+        assert_eq!(
+            received, ERROR_FILE_NOT_FOUND,
+            "(last_error_code after a failed open): expected ERROR_FILE_NOT_FOUND | received: {received}"
+        );
     }
 
     #[test]

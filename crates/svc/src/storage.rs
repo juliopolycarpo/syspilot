@@ -18,9 +18,9 @@ use std::time::Duration;
 use syspilot_engine::enforcer::StateStore;
 use syspilot_proto::Instance;
 use syspilot_proto::win::{
-    OwnedHandle, SecurityDescriptor, is_owned_by_system_or_administrators, wide,
+    OwnedHandle, SecurityDescriptor, is_owned_by_system_or_administrators, last_error_code, wide,
 };
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
@@ -123,8 +123,7 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
     if unsafe { CreateDirectoryW(path_w.as_ptr(), &attributes) } != 0 {
         return Ok(());
     }
-    // SAFETY: trivially safe; reads thread-local state.
-    let code = unsafe { GetLastError() };
+    let code = last_error_code();
     if code != ERROR_ALREADY_EXISTS {
         return Err(os_failure("create", path, code));
     }
@@ -170,8 +169,7 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
         GetSecurityDescriptorDacl(descriptor.raw(), &mut present, &mut dacl, &mut defaulted)
     };
     if ok == 0 || present == 0 {
-        // SAFETY: trivially safe; reads thread-local state.
-        return Err(os_failure("read the ACL for", path, unsafe { GetLastError() }));
+        return Err(os_failure("read the ACL for", path, last_error_code()));
     }
     // SAFETY: `directory` is an open handle; `dacl` points into `descriptor`,
     // which outlives the call; owner, group and SACL are not being set.
@@ -205,8 +203,7 @@ pub(crate) fn open_itself(path_w: &[u16], access: u32) -> Result<OwnedHandle, u3
             ptr::null_mut(),
         )
     };
-    // SAFETY: trivially safe; reads thread-local state.
-    let code = unsafe { GetLastError() };
+    let code = last_error_code();
     OwnedHandle::new(raw).map_err(|_| code)
 }
 
@@ -216,8 +213,7 @@ pub(crate) fn attributes_of(file: &OwnedHandle) -> Result<u32, u32> {
     let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: `file` is an open handle; `information` is a valid out-pointer.
     if unsafe { GetFileInformationByHandle(file.raw(), &mut information) } == 0 {
-        // SAFETY: trivially safe; reads thread-local state.
-        return Err(unsafe { GetLastError() });
+        return Err(last_error_code());
     }
     Ok(information.dwFileAttributes)
 }

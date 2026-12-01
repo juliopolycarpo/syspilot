@@ -2,10 +2,9 @@
 
 use std::ptr;
 
-use syspilot_proto::win::wide;
+use syspilot_proto::win::{last_error_code, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE,
-    GetLastError,
 };
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
@@ -67,8 +66,7 @@ fn open_service(service: &str, access: u32) -> Result<Option<ScHandle>, OsError>
     if let Some(handle) = ScHandle::new(handle) {
         return Ok(Some(handle));
     }
-    // SAFETY: trivially safe; reads thread-local state.
-    match unsafe { GetLastError() } {
+    match last_error_code() {
         ERROR_SERVICE_DOES_NOT_EXIST => Ok(None),
         code => Err(os_error(format!("open service {service}"), code)),
     }
@@ -172,8 +170,7 @@ pub fn start_service(service: &str, timeout: std::time::Duration) -> Result<(), 
         .ok_or_else(|| os_error(context(), ERROR_SERVICE_DOES_NOT_EXIST))?;
     // SAFETY: `handle` is open with start access; no arguments are passed.
     if unsafe { StartServiceW(handle.0, 0, ptr::null()) } == 0 {
-        // SAFETY: trivially safe; reads thread-local state.
-        let code = unsafe { GetLastError() };
+        let code = last_error_code();
         if code != ERROR_SERVICE_ALREADY_RUNNING {
             return Err(os_error(context(), code));
         }
@@ -208,8 +205,7 @@ pub(super) fn notify_parameters_changed(service: &str) -> Result<(), OsError> {
     // SAFETY: `handle` is open with the access this control needs; `status`
     // is writable.
     if unsafe { ControlService(handle.0, SERVICE_CONTROL_PARAMCHANGE, &mut status) } == 0 {
-        // SAFETY: trivially safe; reads thread-local state.
-        let code = unsafe { GetLastError() };
+        let code = last_error_code();
         if code != ERROR_SERVICE_NOT_ACTIVE {
             return Err(os_error(format!("tell service {service} its parameters changed"), code));
         }
@@ -277,8 +273,7 @@ mod tests {
         // SAFETY: `manager` is open; `name` is NUL-terminated.
         let service = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), SERVICE_QUERY_STATUS) };
         assert!(ScHandle::new(service).is_none(), "(missing service): expected no handle");
-        // SAFETY: trivially safe; reads thread-local state.
-        let code = unsafe { GetLastError() };
+        let code = last_error_code();
         assert_eq!(
             code, ERROR_SERVICE_DOES_NOT_EXIST,
             "(last error after refusing the handle): expected ERROR_SERVICE_DOES_NOT_EXIST | received: {code}"

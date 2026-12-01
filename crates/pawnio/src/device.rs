@@ -7,7 +7,7 @@ use std::ptr;
 use windows_sys::Wdk::System::IO::NtDeviceIoControlFile;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
-    GetLastError, INVALID_HANDLE_VALUE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -70,9 +70,11 @@ impl PawnIo {
             )
         };
         if handle == INVALID_HANDLE_VALUE {
-            // SAFETY: trivially safe; reads the thread's last error, which
-            // nothing has overwritten since `CreateFileW` failed.
-            let win32 = unsafe { GetLastError() };
+            // Nothing has overwritten the thread's last error since
+            // `CreateFileW` failed; std reads it with `GetLastError`. This
+            // crate has no `syspilot-proto` dependency to share a helper.
+            let win32 =
+                std::io::Error::last_os_error().raw_os_error().map_or(0, i32::cast_unsigned);
             return Err(match win32 {
                 ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Error::DriverAbsent { win32 },
                 ERROR_ACCESS_DENIED => Error::NotElevated,

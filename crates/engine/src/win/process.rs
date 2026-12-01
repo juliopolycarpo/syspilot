@@ -5,10 +5,9 @@ use std::ptr;
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
-use syspilot_proto::win::{OwnedHandle, text_at, wide};
+use syspilot_proto::win::{OwnedHandle, last_error_code, text_at, wide};
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
@@ -139,8 +138,7 @@ fn user_token(sid: Option<&str>) -> Result<Option<OwnedHandle>, OsError> {
             }
             continue;
         }
-        // SAFETY: trivially safe; reads thread-local state.
-        if unsafe { GetLastError() } == ERROR_PRIVILEGE_NOT_HELD {
+        if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
             let stands_in = sid.is_none_or(|sid| {
                 process_user_sid().is_some_and(|own| own.eq_ignore_ascii_case(sid))
             });
@@ -272,8 +270,7 @@ pub fn session_user_sid(session: u32) -> Option<String> {
     if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
         return token_user_sid(&OwnedHandle::new(token).ok()?);
     }
-    // SAFETY: trivially safe; reads thread-local state.
-    if unsafe { GetLastError() } == ERROR_PRIVILEGE_NOT_HELD {
+    if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
         return process_user_sid();
     }
     None

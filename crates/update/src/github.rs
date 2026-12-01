@@ -17,8 +17,7 @@ use std::ffi::c_void;
 use std::io::Write;
 use std::ptr;
 
-use syspilot_proto::win::wide;
-use windows_sys::Win32::Foundation::GetLastError;
+use syspilot_proto::win::{last_error_code, wide};
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
     WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
@@ -51,8 +50,7 @@ impl Drop for Handle {
 /// Why the last WinHTTP call failed, in words. WinHTTP's own error numbers
 /// have no text in the system's table.
 fn last_failure() -> String {
-    // SAFETY: trivially safe; reads thread-local state.
-    match unsafe { GetLastError() } {
+    match last_error_code() {
         12002 => "the server took too long to answer".to_owned(),
         12007 => "the server's name couldn't be found; is this PC online?".to_owned(),
         12029 | 12030 => "the connection couldn't be made or was cut".to_owned(),
