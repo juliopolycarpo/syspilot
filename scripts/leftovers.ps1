@@ -27,12 +27,16 @@ function Get-InstallerFolderFinding([Parameter(Mandatory)] [string] $Log) {
     if (-not (Test-Path -LiteralPath $Log)) {
         return @("no installer log at $Log")
     }
-    $found = foreach ($line in Get-Content -LiteralPath $Log -Encoding Unicode) {
+    # Counted by hand, in the order first seen: Group-Object orders its groups
+    # differently in PowerShell 7 and in Windows PowerShell 5.1.
+    $counts = [ordered]@{}
+    foreach ($line in Get-Content -LiteralPath $Log -Encoding Unicode) {
         if ($line -match '1: 2327 2: (\d+) 3: (.+?)\s*$') {
-            "Windows error $($Matches[1]) removing $($Matches[2])"
+            $key = "Windows error $($Matches[1]) removing $($Matches[2])"
+            $counts[$key] = 1 + [int] $counts[$key]
         }
     }
-    @($found | Group-Object | ForEach-Object { "$($_.Count) x $($_.Name)" })
+    @($counts.Keys | ForEach-Object { "$($counts[$_]) x $_" })
 }
 
 # The names of everything under $Folder, hidden items included; none when
