@@ -173,5 +173,17 @@ changed one thing:
   where it was, so the Rust side is not what to optimise. Only fewer
   property sets or fewer elements lower the figure, and the sparklines
   already change one slot and the strip's width per step.
+- The 90 clears come from the one chart element that is idle each step: the
+  element that goes idle drops its four coordinates and the one that wakes
+  drops its opacity, and the toolkit clears a property that was set and is
+  now absent. Giving every element the same properties each step took the
+  clears to none and left the processor time where it was (2.6% against
+  2.6% on Sensors, inside the range of the runs), so it was dropped too. The
+  sets and the drawing are the cost, not the clears.
 - Pages that show no readings stop asking for a redraw: Tweaks stays under
-  0.1%. Minimised windows were not measured.
+  0.1%.
+- A minimised window on the Sensors page still uses 2.2% (2.2 to 2.3)
+  against 2.6% visible. The toolkit reports a change of the window's size
+  once, at start, and nothing on minimise or restore, so the app can't tell
+  it is minimised without Win32 code of its own, and with no restore event
+  the first redraw afterwards would wait for the next reading.
