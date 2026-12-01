@@ -142,3 +142,36 @@ is its cost at rest; its private memory rises by about 3 MB in the first
 minute and then stays level over four minutes. The Advanced level adds 9 to
 10 MB on that page. No trace was taken, so the time before the window shows
 is not attributed to a phase.
+
+#### Where the processor time at rest goes
+
+Measured at `42bc69c` (release, demo mode, 60 s starting 10 s after launch,
+`TotalProcessorTime` delta, of one core). The baseline is the median of five
+runs; each experiment is three runs of a temporary build, not committed, that
+changed one thing:
+
+| Sensors page, Simple level | Median (range) | What it tells |
+| --- | --- | --- |
+| Unchanged | 2.9% (2.7 to 3.1) | Advanced: 3.0% (2.5 to 3.1); Home: 1.2% (1.2 to 1.3) |
+| Values and trends held constant | 0.2% (0.2 to 0.6) | The view is still built and compared every second, but nothing is set |
+| Sparkline replaced by an empty grid | 1.3% (1.2 to 2.9) | The charts are about 1.5 points |
+| Each sparkline as a component, skipped when its input is equal | 2.9% (2.3 to 3.1) | No change |
+
+- Building the view in Rust takes 0.7 ms a second on Sensors (0.07% of a
+  core) and 0.35 ms on Home, measured around `App::view`. The comparison
+  against the previous view is the rest of the held-constant figure, about
+  0.15%. Together they are under a tenth of the cost.
+- The other nine tenths is the toolkit setting properties on XAML elements
+  and WinUI laying out and drawing them. Holding the values constant makes
+  Home 0.2% instead of 1.2% for the same reason.
+- A debug build with `WINDOWS_REACTOR_TRACE=1` (13 sensors, steady state)
+  logs about 30 property sets on a second where only the texts change, and
+  about 210 commands (120 sets, 90 clears) on the next, when a chart moves
+  one step. Charts move every second reading (`CHART_BUCKET`).
+- Skipping the sparklines' comparison when nothing changed cut the time
+  spent building views from 0.7 to 0.3 ms and left the processor time
+  where it was, so the Rust side is not what to optimise. Only fewer
+  property sets or fewer elements lower the figure, and the sparklines
+  already change one slot and the strip's width per step.
+- Pages that show no readings stop asking for a redraw: Tweaks stays under
+  0.1%. Minimised windows were not measured.
