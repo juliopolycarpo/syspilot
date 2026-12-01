@@ -194,7 +194,8 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     }
     if rows.is_empty() {
         let nothing = if app.filter.trim().is_empty() {
-            "There is nothing here at this level.".to_owned()
+            let advanced = model::tweak_count(&app.snapshot, category, ViewLevel::Advanced);
+            model::empty_listing_text(level, advanced).to_owned()
         } else {
             format!("Nothing here matches \"{}\".", app.filter.trim())
         };
