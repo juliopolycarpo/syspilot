@@ -46,6 +46,20 @@ fn record(fixture: &SharedFixture, key: String, value: u64) {
     }
 }
 
+/// A recorded `value` as the narrower `T` the real bus returns, refused when
+/// it doesn't fit: the real bus refuses a wide value, and a replay that cut it
+/// short would pass a recording the hardware layer rejects.
+fn narrow_recorded<T: TryFrom<u64>>(
+    operation: &str,
+    expected: &str,
+    key: &str,
+    value: u64,
+) -> Result<T, BusError> {
+    T::try_from(value).map_err(|_| {
+        BusError::rejected(operation, expected, format!("{value:#x} recorded for `{key}`"))
+    })
+}
+
 fn slot_name(slot: SuperIoSlot) -> &'static str {
     match slot {
         SuperIoSlot::Primary => "primary",
@@ -439,13 +453,14 @@ impl ReplaySuperIo {
     }
 
     fn recorded(&self, key: String) -> Result<u8, BusError> {
-        self.fixture.get(&key).map(|value| value as u8).ok_or_else(|| {
+        let value = self.fixture.get(&key).ok_or_else(|| {
             BusError::rejected(
                 "replay superio read",
                 format!("a recorded value for `{key}`"),
                 "no recording",
             )
-        })
+        })?;
+        narrow_recorded("replay superio read", "a value that fits one byte", &key, value)
     }
 }
 
@@ -618,8 +633,11 @@ impl SuperIo for ReplaySuperIo {
             ));
         }
         self.fixture.set(key, u64::from(value));
-        // The real write leaves bank 0 selected.
+        // The real write ends by selecting the bank register (index 0x4E) and
+        // writing bank 0 to it, so bank 0 is selected and the index port reads
+        // back 0x4E.
         self.hwm_bank = 0;
+        self.hwm_index = 0x4E;
         self.log(SuperIoWrite::HwmFanRegister { base, address, value });
         Ok(())
     }
@@ -843,11 +861,14 @@ impl ReplaySmbus {
 impl Smbus for ReplaySmbus {
     fn read_byte_data(&mut self, address: u8, command: u8) -> Result<u8, BusError> {
         let key = smbus_byte_key(address, self.page, command);
-        Ok(self.recorded(address, key)? as u8)
+        let value = self.recorded(address, key.clone())?;
+        narrow_recorded("replay smbus read", "a value that fits one byte", &key, value)
     }
 
     fn read_word_data(&mut self, address: u8, command: u8) -> Result<u16, BusError> {
-        Ok(self.recorded(address, smbus_word_key(address, command))? as u16)
+        let key = smbus_word_key(address, command);
+        let value = self.recorded(address, key.clone())?;
+        narrow_recorded("replay smbus read", "a value that fits one word", &key, value)
     }
 
     #[cfg(feature = "spd-paging")]
@@ -1376,6 +1397,21 @@ mod tests {
             );
         }
 
+        /// The real write ends with the bank register selected on the index
+        /// port and bank 0 written, so the port reads back 0x4E. The replay
+        /// kept whatever index came before.
+        #[test]
+        fn a_write_leaves_the_bank_register_on_the_index_port() {
+            let mut io = monitor();
+            io.hwm_set_index(BASE, 0x20).unwrap();
+            io.hwm_write_fan_register(BASE, 0x0109, 0x80).unwrap();
+            assert_eq!(
+                io.hwm_read_index(BASE),
+                Ok(0x4E),
+                "(index port after a fan register write): expected the bank-select index"
+            );
+        }
+
         #[test]
         fn a_write_to_a_register_outside_the_allow_list_is_refused_and_changes_nothing() {
             let mut io = monitor();
@@ -1436,6 +1472,57 @@ mod tests {
         fixture.set(smbus_byte_key(0x50, 1, 0), 0x99);
         fixture.set(smbus_word_key(0x18, 5), 0x0161);
         fixture
+    }
+
+    /// Regression: the replay cut a recorded value to the width of the read
+    /// (`as u8`, `as u16`) where the real bus refuses it.
+    #[test]
+    fn a_recorded_smbus_value_wider_than_its_read_is_rejected() {
+        let mut fixture = Fixture::new();
+        fixture.set(smbus_byte_key(0x50, 0, 1), 0x1FF);
+        fixture.set(smbus_byte_key(0x50, 0, 2), 0xFF);
+        fixture.set(smbus_word_key(0x18, 5), 0x1_0161);
+        fixture.set(smbus_word_key(0x18, 6), 0xFFFF);
+        let mut bus = ReplaySmbus::new(fixture);
+        assert_eq!(
+            bus.read_byte_data(0x50, 1).unwrap_err().to_string(),
+            "(replay smbus read): expected a value that fits one byte | received: 0x1ff \
+             recorded for `smbus.byte.0x50.0.0x1`"
+        );
+        assert_eq!(bus.read_byte_data(0x50, 2), Ok(0xFF));
+        assert_eq!(
+            bus.read_word_data(0x18, 5).unwrap_err().to_string(),
+            "(replay smbus read): expected a value that fits one word | received: 0x10161 \
+             recorded for `smbus.word.0x18.0x5`"
+        );
+        assert_eq!(bus.read_word_data(0x18, 6), Ok(0xFFFF));
+    }
+
+    /// Regression: `ReplaySuperIo::recorded` cut a recorded value to a byte.
+    #[test]
+    fn a_recorded_super_io_value_wider_than_a_byte_is_rejected() {
+        let slot = SuperIoSlot::Primary;
+        let mut fixture = Fixture::new();
+        fixture.set(superio_config_key(slot, 0, 0x20), 0x186);
+        fixture.set(superio_config_key(slot, 0, 0x21), 0xFF);
+        fixture.set(superio_hwm_key(slot, 0, 0x29), 0x100);
+        let mut io = ReplaySuperIo::new(fixture);
+        io.select_slot(slot).unwrap();
+        io.enter_config_mode(Unlock::Ite).unwrap();
+        assert_eq!(
+            io.config_read(0x20).unwrap_err().to_string(),
+            "(replay superio read): expected a value that fits one byte | received: 0x186 \
+             recorded for `superio.primary.cfg.g.0x20`"
+        );
+        assert_eq!(io.config_read(0x21), Ok(0xFF));
+        io.discover_io_ranges().unwrap();
+        io.exit_config_mode(Unlock::Ite).unwrap();
+        io.hwm_set_index(0x0290, 0x29).unwrap();
+        let error = io.hwm_read_data(0x0290).unwrap_err();
+        assert!(
+            error.to_string().contains("received: 0x100 recorded for"),
+            "(hwm read of 0x100): expected the wide value refused | received: {error}"
+        );
     }
 
     #[test]

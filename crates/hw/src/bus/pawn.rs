@@ -203,8 +203,20 @@ impl PawnSuperIo {
 
     fn read_port(&self, port: u16) -> Result<u8, BusError> {
         let value = self.module.execute_scalar("ioctl_pio_inb", &[u64::from(port)])?;
-        Ok(value as u8)
+        one_byte("ioctl_pio_inb", value, format_args!("port {port:#x}"))
     }
+}
+
+/// `value` as a byte, refused when the module returned more than one: a
+/// truncated value would be indistinguishable from a real reading.
+fn one_byte(operation: &str, value: u64, source: std::fmt::Arguments<'_>) -> Result<u8, BusError> {
+    u8::try_from(value).map_err(|_| {
+        BusError::rejected(
+            operation,
+            "a value that fits one byte",
+            format!("{value:#x} from {source}"),
+        )
+    })
 }
 
 impl SuperIo for PawnSuperIo {
@@ -268,7 +280,7 @@ impl SuperIo for PawnSuperIo {
         self.bank_select_armed = None;
         self.selected_slot("config_read")?;
         let value = self.module.execute_scalar("ioctl_superio_inb", &[u64::from(register)])?;
-        Ok(value as u8)
+        one_byte("ioctl_superio_inb", value, format_args!("configuration register {register:#x}"))
     }
 
     fn discover_io_ranges(&mut self) -> Result<(), BusError> {
@@ -674,6 +686,37 @@ mod tests {
              address 0x59800"
         );
         assert_eq!(scripted.calls()[0], call("ioctl_read_smn", &[0x0005_9800], 1));
+    }
+
+    /// Regression: `read_port` and `config_read` cast the module's value with
+    /// `as u8`, so `0x1FF` read as `0xFF` and `0x100` as a plausible `0x00`,
+    /// where the SMN, SMBus and PCH reads refuse a value that doesn't fit.
+    #[test]
+    fn a_port_or_configuration_read_wider_than_a_byte_is_rejected() {
+        let (scripted, module) = scripted();
+        let mut chip = PawnSuperIo::new(module);
+        chip.select_slot(SuperIoSlot::Primary).unwrap();
+        scripted
+            .reply_ok(&[0xAB])
+            .reply_ok(&[0x100])
+            .reply_ok(&[0xFF])
+            .reply_ok(&[0x1FF])
+            .reply_ok(&[0x1_0000_0000]);
+        assert_eq!(chip.hwm_read_data(0x0290), Ok(0xAB));
+        let error = chip.hwm_read_data(0x0290).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(ioctl_pio_inb): expected a value that fits one byte | received: 0x100 from port \
+             0x296"
+        );
+        assert_eq!(chip.config_read(0x20), Ok(0xFF), "(a full byte): expected it kept");
+        let error = chip.config_read(0x21).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(ioctl_superio_inb): expected a value that fits one byte | received: 0x1ff from \
+             configuration register 0x21"
+        );
+        assert_rejected(chip.hwm_read_index(0x0290), "index read of 0x100000000");
     }
 
     #[test]
