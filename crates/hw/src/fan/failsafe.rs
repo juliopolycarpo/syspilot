@@ -1430,7 +1430,7 @@ impl FanController {
     /// out of that budget: it may use only the time that the hold at full duty
     /// below and the drop's restore leave unspent of their worst case
     /// ([`FanController::drop_deadline`], set here), so the stop and the drop
-    /// never end later than they did without that hold.
+    /// never end later than the worst case they had without that hold.
     fn release_all_with_retry(&mut self, reason: ReleaseReason) -> Vec<Event> {
         let start = self.clock.now();
         let mut events = self.release_all(reason);
