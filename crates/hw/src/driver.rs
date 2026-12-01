@@ -177,7 +177,7 @@ pub trait Platform {
     /// The shared bus mutexes.
     fn locks(&self) -> Arc<dyn BusLocks>;
     /// Model-specific registers through `IntelMsr`.
-    fn msr(&self, module: Module) -> Result<Box<dyn Msr>, ModuleError>;
+    fn msr(&self) -> Result<Box<dyn Msr>, ModuleError>;
     /// Model-specific registers and the SMN of an AMD processor. Both come
     /// from `AmdFamily17`, which is loaded once and shared by the two.
     fn amd_buses(&self) -> Result<AmdBuses, ModuleError>;
@@ -334,7 +334,7 @@ fn probe_cpu(platform: &dyn Platform) -> Outcome {
     };
     match identity.vendor {
         Vendor::Intel => {
-            let msr = match platform.msr(Module::IntelMsr) {
+            let msr = match platform.msr() {
                 Ok(msr) => msr,
                 Err(error) => return Outcome::unavailable(&error.plain()),
             };
@@ -544,8 +544,8 @@ impl Platform for SystemPlatform {
         self.locks.clone()
     }
 
-    fn msr(&self, module: Module) -> Result<Box<dyn Msr>, ModuleError> {
-        Ok(Box::new(PawnMsr::new(self.load(module)?)))
+    fn msr(&self) -> Result<Box<dyn Msr>, ModuleError> {
+        Ok(Box::new(PawnMsr::new(self.load(Module::IntelMsr)?)))
     }
 
     fn amd_buses(&self) -> Result<AmdBuses, ModuleError> {
@@ -694,8 +694,8 @@ mod tests {
         fn locks(&self) -> Arc<dyn BusLocks> {
             self.locks.clone()
         }
-        fn msr(&self, module: Module) -> Result<Box<dyn Msr>, ModuleError> {
-            self.gate(module)?;
+        fn msr(&self) -> Result<Box<dyn Msr>, ModuleError> {
+            self.gate(Module::IntelMsr)?;
             Ok(Box::new(ReplayMsr::from_fixture(&self.msr)))
         }
         fn amd_buses(&self) -> Result<AmdBuses, ModuleError> {

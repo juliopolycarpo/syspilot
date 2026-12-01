@@ -155,11 +155,14 @@ impl SystemBusLocks {
         // SAFETY: `attributes` points at `descriptor`, which outlives the
         // call; `name` is NUL-terminated.
         let created = unsafe { CreateMutexW(&attributes, 0, name.as_ptr()) };
-        if let Ok(handle) = OwnedHandle::new(created) {
-            return Ok(handle);
-        }
-        // SAFETY: reads the calling thread's last error.
-        let win32 = unsafe { GetLastError() };
+        // On failure `OwnedHandle::new` reads the last error right after the
+        // call above, with no system call in between, so its error is the
+        // one `CreateMutexW` set.
+        let create_error = match OwnedHandle::new(created) {
+            Ok(handle) => return Ok(handle),
+            Err(error) => error,
+        };
+        let win32 = create_error.raw_os_error().unwrap_or(0) as u32;
         if win32 != ERROR_ACCESS_DENIED {
             return Err(lock_error(win32));
         }
@@ -316,6 +319,22 @@ mod tests {
         });
         drop(first);
         assert!(locks.acquire(BusKind::Isa).is_ok(), "the guard must release on drop");
+    }
+
+    /// A name `CreateMutexW` refuses (a backslash after the namespace prefix)
+    /// fails with the Win32 error it set, which `acquire` reports.
+    #[test]
+    fn a_mutex_the_system_refuses_to_create_reports_its_win32_error() {
+        let locks = SystemBusLocks::with_names(
+            ["a", "b", "c"].map(|bus| format!(r"Local\syspilot-hw-test\invalid\{bus}")),
+            Duration::from_millis(40),
+        );
+        let error = locks.acquire(BusKind::Isa).map(|_| ()).unwrap_err();
+        assert!(
+            matches!(error, BusError::Lock { bus: BusKind::Isa, win32 } if win32 != 0 && win32 != ERROR_ACCESS_DENIED),
+            "(refused mutex name): expected BusError::Lock with the Win32 error of CreateMutexW | \
+             received: {error:?}"
+        );
     }
 
     #[test]

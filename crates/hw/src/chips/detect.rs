@@ -203,9 +203,10 @@ fn scan_slot(io: &mut dyn SuperIo, slot: SuperIoSlot) -> Result<Option<Detected>
 
 /// Why `base` cannot be a hardware-monitor base address, if it cannot.
 ///
-/// The base must read the same twice (a floating bus does not) and, being a
-/// 16-byte aligned I/O range above the legacy ports, have bits 15:12 and
-/// 2:0 clear.
+/// The base must read the same twice (a floating bus does not) and, being an
+/// 8-byte aligned I/O range above the legacy ports, have bits 15:12 and 2:0
+/// clear. The index and data ports sit at offsets 5 and 6 of the range, and
+/// the Linux `it87` and `nct6775` drivers mask the base with `~7` too.
 fn base_problem(base: u16, verify: u16) -> Option<String> {
     if base != verify {
         return Some(format!(
@@ -609,7 +610,10 @@ mod tests {
     fn base_addresses_below_0x100_or_with_stray_bits_are_rejected() {
         assert_eq!(base_problem(0x0A20, 0x0A20), None);
         assert_eq!(base_problem(0x0290, 0x0290), None);
-        for bad in [0x0000u16, 0x00FF, 0x0A21, 0x0A25, 0x1A20, 0xFFFF] {
+        // 8-byte aligned, not 16-byte aligned: accepted, as the Linux drivers do.
+        assert_eq!(base_problem(0x0A28, 0x0A28), None);
+        assert_eq!(base_problem(0x0108, 0x0108), None);
+        for bad in [0x0000u16, 0x00FF, 0x0A21, 0x0A25, 0x0A27, 0x1A20, 0xFFFF] {
             let reason = base_problem(bad, bad).unwrap_or_else(|| panic!("{bad:#x} was accepted"));
             assert!(reason.contains(&format!("received: {bad:#06x}")), "{reason}");
         }

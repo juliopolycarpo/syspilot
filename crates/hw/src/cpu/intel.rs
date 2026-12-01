@@ -128,7 +128,9 @@ pub enum IntelProbeError {
     /// No thermal register could be read.
     NoThermalRegisters {
         /// The error of the package register read.
-        first_error: BusError,
+        package_error: Box<BusError>,
+        /// The error of the per-core register read, the fallback.
+        core_error: Box<BusError>,
     },
 }
 
@@ -144,9 +146,10 @@ impl std::fmt::Display for IntelProbeError {
                     "(intel cpu): expected at least one core in the topology | received: none"
                 )
             }
-            Self::NoThermalRegisters { first_error } => write!(
+            Self::NoThermalRegisters { package_error, core_error } => write!(
                 f,
-                "(intel cpu): expected a readable thermal status register | received: {first_error}"
+                "(intel cpu): expected a readable thermal status register | received: package \
+                 register: {package_error}; core register: {core_error}"
             ),
         }
     }
@@ -248,16 +251,15 @@ impl IntelCpuProvider {
         let package_cpu = package.cores[0];
         let has_package_temperature = match msr.read(package_cpu, MSR_PACKAGE_THERM_STATUS) {
             Ok(_) => true,
-            Err(first_error) => {
+            Err(package_error) => {
                 // A part without the package register still has per-core
-                // status; only give up when neither can be read.
+                // status; only give up when neither can be read, and then
+                // report both: the package error alone says nothing about
+                // the fallback.
                 if let Err(core_error) = msr.read(package_cpu, MSR_THERM_STATUS) {
                     return Err(IntelProbeError::NoThermalRegisters {
-                        first_error: if first_error == core_error {
-                            first_error
-                        } else {
-                            core_error
-                        },
+                        package_error: Box::new(package_error),
+                        core_error: Box::new(core_error),
                     });
                 }
                 false
@@ -511,7 +513,7 @@ impl Provider for IntelCpuProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bus::replay::ReplayMsr;
+    use crate::bus::replay::{ReplayMsr, msr_key};
     use crate::cpu::rapl::ManualClock;
     use crate::cpu::topology::Package;
     use std::time::Duration;
@@ -981,6 +983,43 @@ mod tests {
         )
         .err();
         assert!(matches!(error, Some(IntelProbeError::NoThermalRegisters { .. })), "{error:?}");
+    }
+
+    /// Regression: the error was `if first_error == core_error { first_error }
+    /// else { core_error }`, which is always the core error, while the field
+    /// was documented as the package register's. A package failure and a
+    /// core failure that differ now both reach the message.
+    #[test]
+    fn unreadable_thermal_registers_report_the_package_and_the_core_error() {
+        let missing = |register: u32| {
+            BusError::rejected(
+                "replay msr",
+                format!("a recorded value for `{}`", msr_key(cpu(0), register)),
+                "no recording",
+            )
+        };
+        let error = IntelCpuProvider::probe(
+            &identity(0x4F),
+            &topology(1),
+            Box::new(ReplayMsr::new()),
+            Box::new(ManualClock::new()),
+        )
+        .err();
+        let expected = IntelProbeError::NoThermalRegisters {
+            package_error: Box::new(missing(MSR_PACKAGE_THERM_STATUS)),
+            core_error: Box::new(missing(MSR_THERM_STATUS)),
+        };
+        assert_ne!(
+            missing(MSR_PACKAGE_THERM_STATUS),
+            missing(MSR_THERM_STATUS),
+            "(test setup): expected two different errors"
+        );
+        assert_eq!(error.as_ref(), Some(&expected), "(probe error)");
+        let text = expected.to_string();
+        assert!(
+            text.contains("0x1b1") && text.contains("0x19c"),
+            "(probe error text): expected both register keys | received: {text}"
+        );
     }
 
     #[test]
