@@ -29,6 +29,7 @@ does; the exact values are detail for the Advanced level.
 | Target | The duty SysPilot last asked for. Shown as a dash while the BIOS controls the fan. | Setpoint, demand |
 | Curve | The line from temperature to duty that a fan follows: the hotter, the higher the duty. Set in the profile file, not in the app. | Fan profile, fan table, ramp |
 | BIOS | The motherboard's built-in software and its setup screen, also on a PC that has UEFI. The one word for it in every text a user reads, in the app, the command line and the catalog. | Firmware |
+| BIOS mode | How the PC starts, UEFI or the older BIOS mode, as Windows' System Information labels it. A row of the System page. | Firmware, boot mode |
 | BIOS control | The BIOS decides the duty, as it does when SysPilot hasn't taken the fan over. | Auto mode, default mode |
 | Fail-safe | A fan held at full speed because a temperature that drives its curve can't be read. SysPilot prefers a loud fan to a hot PC. Shown as the badge Full speed. | Safe mode, emergency |
 | Tuning | Setting a device's power limit, clocks, voltages or fan bounds through its own driver, and keeping them set. Per device, with a switch. | Overclocking, undervolting, tweaking |

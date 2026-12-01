@@ -212,7 +212,7 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
         content.push(KeyedView::new(
             "checks-note",
             widgets::dim(
-                "SysPilot only reports these. Windows or the firmware decides them, so there is nothing to switch.",
+                "SysPilot only reports these. Windows or the BIOS decides them, so there is nothing to switch.",
             ),
         ));
         content.extend(checks.into_iter().map(|check| row(app, check, context)));

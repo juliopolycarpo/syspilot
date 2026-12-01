@@ -1922,7 +1922,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     /// Words the glossary lists under "Not", with the word to use, as they
     /// would show in the text of a page. The pages and the demo are read as
     /// source: a page's text is built inside its view, out of a test's reach.
-    const OFF_GLOSSARY: [(&str, &str); 1] = [("What to enforce", "What to keep in place")];
+    const OFF_GLOSSARY: [(&str, &str); 3] = [
+        ("What to enforce", "What to keep in place"),
+        ("the firmware", "the BIOS"),
+        ("\"Firmware\"", "\"BIOS\" or \"BIOS mode\""),
+    ];
 
     #[test]
     fn no_page_writes_a_phrase_the_glossary_rules_out() {
