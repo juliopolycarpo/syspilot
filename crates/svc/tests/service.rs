@@ -5,9 +5,12 @@
 //! change nothing but scratch registry keys named `SysPilot-Test`, and
 //! remove the test service, its data and the scratch keys when they finish.
 
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::ptr;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use syspilot_engine::os::{Hive, RegValue, Registry, Sessions};
@@ -44,6 +47,9 @@ fn require_elevation() {
 /// with while Windows App Control has not yet cleared it.
 const APP_CONTROL_BLOCK: i32 = 4551;
 
+/// What to do about a file Windows App Control blocked: link it again.
+const APP_CONTROL_REMEDY: &str = "relink it (touch crates/svc/src/main.rs) and run again";
+
 /// What a test says when `syspilot-svc.exe` does not start. Windows App
 /// Control blocks a freshly linked executable now and then; the same file
 /// runs once it is linked again, so that cause is named with its remedy
@@ -52,21 +58,48 @@ fn start_failure(error: &std::io::Error) -> String {
     if error.raw_os_error() == Some(APP_CONTROL_BLOCK) {
         format!(
             "(syspilot-svc.exe): expected it to start | received: Windows App Control blocked \
-             the freshly linked file ({error}); relink it (touch crates/svc/src/main.rs) and \
-             run again"
+             the freshly linked file ({error}); {APP_CONTROL_REMEDY}"
         )
     } else {
         format!("(syspilot-svc.exe): expected it to start | received: {error}")
     }
 }
 
+/// Whether what a command printed on its error output is what a blocked
+/// executable leaves. The test starts a file that runs, but the service
+/// control manager starts the same file again for `install`: when Windows
+/// blocks it there, `install` reports the OS error itself (4551) or that the
+/// service stopped right after starting (the words are the ones in
+/// `crates/svc/src/install.rs`).
+fn looks_like_an_app_control_block(stderr: &str) -> bool {
+    stderr.contains(&format!("os error {APP_CONTROL_BLOCK}"))
+        || stderr.contains("stopped right after starting")
+}
+
+/// What a test says when a command that had to succeed did not. The cause
+/// of a start the service control manager could not make is named with its
+/// remedy, as [`start_failure`] does for the test's own start.
+fn command_failure(arguments: &[&str], status: &str, stdout: &str, stderr: &str) -> String {
+    let mut message = format!(
+        "(`{}`): expected success | received: {status} with output {stdout:?} and error {stderr:?}",
+        arguments.join(" ")
+    );
+    if looks_like_an_app_control_block(stderr) {
+        message = format!(
+            "{message}. Windows App Control may have blocked the freshly linked file; {APP_CONTROL_REMEDY}"
+        );
+    }
+    message
+}
+
+/// Runs the executable against `instance`; an error is that it did not start.
+fn try_run(instance: &Instance, arguments: &[&str]) -> std::io::Result<Output> {
+    Command::new(EXECUTABLE).args(["--instance", instance.name()]).args(arguments).output()
+}
+
 /// Runs the executable against `instance` and returns its output.
 fn run(instance: &Instance, arguments: &[&str]) -> Output {
-    Command::new(EXECUTABLE)
-        .args(["--instance", instance.name()])
-        .args(arguments)
-        .output()
-        .unwrap_or_else(|error| panic!("{}", start_failure(&error)))
+    try_run(instance, arguments).unwrap_or_else(|error| panic!("{}", start_failure(&error)))
 }
 
 /// Runs a command that must succeed and returns what it printed.
@@ -76,20 +109,33 @@ fn succeed(instance: &Instance, arguments: &[&str]) -> String {
         (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),
-        "expected `{}` to succeed | received: {} with output {stdout:?} and error {stderr:?}",
-        arguments.join(" "),
-        output.status
+        "{}",
+        command_failure(arguments, &output.status.to_string(), &stdout, &stderr)
     );
     stdout.into_owned()
 }
 
 /// Polls until `condition` holds. Fails with `what` after [`PATIENCE`].
-fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+fn wait_until(what: &str, condition: impl FnMut() -> bool) {
+    wait_until_or(what, || None, condition);
+}
+
+/// Polls until `condition` holds. Fails with `what` after [`PATIENCE`], or
+/// at once with the text `abort` returns: what is waited for may never come
+/// once the program that would bring it has exited.
+fn wait_until_or(
+    what: &str,
+    mut abort: impl FnMut() -> Option<String>,
+    mut condition: impl FnMut() -> bool,
+) {
     let deadline = Instant::now() + PATIENCE;
     while !condition() {
+        if let Some(reason) = abort() {
+            panic!("(waiting for {what}): expected it to happen | received: {reason}");
+        }
         assert!(
             Instant::now() < deadline,
-            "expected {what} within {} seconds | received: still not the case",
+            "(waiting for {what}): expected it within {} seconds | received: still not the case",
             PATIENCE.as_secs()
         );
         std::thread::sleep(Duration::from_millis(50));
@@ -214,13 +260,90 @@ impl Drop for StandardUser {
     }
 }
 
-/// Stops a console run if the test fails before it does so itself.
-struct ConsoleRun(Child);
+/// A program the test started, ended if the test fails before it does so
+/// itself. When the child's error output is a pipe, a thread drains it into
+/// memory, so that a child that fills the pipe never blocks and a test that
+/// finds the child gone can say what it printed.
+struct ConsoleRun {
+    child: Child,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl ConsoleRun {
+    fn new(mut child: Child) -> Self {
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let reader = child.stderr.take().map(|mut pipe| {
+            let sink = Arc::clone(&stderr);
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 4096];
+                while let Ok(read @ 1..) = pipe.read(&mut chunk) {
+                    let mut kept = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                    kept.extend_from_slice(&chunk[..read]);
+                }
+            })
+        });
+        Self { child, stderr, reader }
+    }
+
+    /// What the child has printed on its error output so far.
+    fn printed(&self) -> String {
+        let kept = self.stderr.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&kept).into_owned()
+    }
+
+    /// `Some(what happened)` once the child has exited, `None` while it runs.
+    fn exited(&mut self) -> Option<String> {
+        let status = match self.child.try_wait() {
+            Ok(None) => return None,
+            Ok(Some(status)) => status,
+            Err(error) => {
+                return Some(format!("(console run): expected its status | received: {error}"));
+            }
+        };
+        // The pipe closes with the child, and the reader still has the last
+        // bytes to copy. A grandchild that inherited the pipe keeps it open,
+        // so the wait is bounded.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while self.reader.as_ref().is_some_and(|reader| !reader.is_finished())
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(format!(
+            "(console run): expected it running | received: it exited with {status}; error output: {:?}",
+            self.printed()
+        ))
+    }
+
+    /// Waits up to `patience` for the child to exit and returns how. A child
+    /// still running then is killed, so that nothing outlives the test (a
+    /// test nextest kills runs no `Drop`), and the test fails.
+    fn wait_for_exit(&mut self, patience: Duration) -> ExitStatus {
+        let deadline = Instant::now() + patience;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return status,
+                Ok(None) => {}
+                Err(error) => panic!("(console run): expected its exit status | received: {error}"),
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "(console run): expected it to exit within {patience:?} | received: still running, killed; error output: {:?}",
+                    self.printed()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
 
 impl Drop for ConsoleRun {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -235,8 +358,29 @@ impl Drop for ConsoleRun {
 struct Uninstalled<'a>(&'a Instance);
 
 impl Drop for Uninstalled<'_> {
+    /// Never panics: this also runs while a failed test unwinds, where a
+    /// second panic aborts the process and hides the first message. A
+    /// cleanup that did not work is printed instead.
     fn drop(&mut self) {
-        let _ = run(self.0, &["uninstall"]);
+        if let Some(problem) = cleanup_problem(self.0, &try_run(self.0, &["uninstall"])) {
+            eprintln!("{problem}");
+        }
+    }
+}
+
+/// What to say about the `uninstall` that cleans up after a test, or `None`
+/// when it worked.
+fn cleanup_problem(instance: &Instance, result: &std::io::Result<Output>) -> Option<String> {
+    let name = instance.name();
+    match result {
+        Err(error) => Some(format!("(cleanup of {name}): {}", start_failure(error))),
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(format!(
+            "(cleanup of {name}): expected `uninstall` to succeed | received: {} with error {:?}; \
+             look for a leftover service or data directory of that name",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )),
     }
 }
 
@@ -280,7 +424,7 @@ impl InstalledFolder {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .expect("the stand-in for the app starts");
-        ConsoleRun(child)
+        ConsoleRun::new(child)
     }
 
     /// Runs `uninstall` from the copy of the executable in this folder.
@@ -324,10 +468,12 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
     let child = Command::new(EXECUTABLE)
         .args(["--instance", instance.name(), "run"])
         .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap_or_else(|error| panic!("{}", start_failure(&error)));
-    let mut console = ConsoleRun(child);
-    wait_until("the console run to accept connections", || Client::connect(&instance).is_ok());
+    let mut console = ConsoleRun::new(child);
+    let connectable = || Client::connect(&instance).is_ok();
+    wait_until_or("the console run to accept connections", || console.exited(), connectable);
 
     let status = succeed(&instance, &["status"]);
     assert!(status.starts_with("SysPilot-Test.console"), "{status}");
@@ -343,13 +489,19 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
     let profile = ProfileFile::write("console", &profile_text);
     let applied = succeed(&instance, &["apply", profile.path()]);
     assert!(applied.contains("1 custom action(s)"), "{applied}");
-    assert_eq!(scratch.read("Kept"), Some(RegValue::from_dword(1)));
+    assert_eq!(
+        scratch.read("Kept"),
+        Some(RegValue::from_dword(1)),
+        "(scratch value `Kept` after apply): expected the profile's 1"
+    );
 
     // Something else changes the value: it is put back.
     scratch.write("Kept", 0);
-    wait_until("the changed value to be restored", || {
-        scratch.read("Kept") == Some(RegValue::from_dword(1))
-    });
+    wait_until_or(
+        "the changed value to be restored",
+        || console.exited(),
+        || scratch.read("Kept") == Some(RegValue::from_dword(1)),
+    );
     let history = succeed(&instance, &["history"]);
     assert!(history.contains("restored") && history.contains("custom.keep-machine"), "{history}");
     let list = succeed(&instance, &["list", "--enabled"]);
@@ -359,12 +511,21 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
     // The same user without elevation may look but not touch.
     {
         let _standard_user = StandardUser::impersonate();
-        let mut client = Client::connect(&instance).unwrap();
-        assert!(!client.welcome().elevated, "a filtered token was treated as elevated");
-        client.status().expect("status is open to everyone");
+        let mut client = Client::connect(&instance).unwrap_or_else(|error| {
+            panic!("(pipe as a standard user): expected a connection | received: {error:?}")
+        });
+        assert!(
+            !client.welcome().elevated,
+            "(filtered token): expected it not treated as elevated | received: elevated"
+        );
+        client.status().expect("(status as a standard user): expected it open to everyone");
         for request in [Request::SetProfile(Profile::default()), Request::Profile] {
             match client.request(&request) {
-                Err(ClientError::Service(error)) => assert_eq!(error.code, ErrorCode::AccessDenied),
+                Err(ClientError::Service(error)) => assert_eq!(
+                    error.code,
+                    ErrorCode::AccessDenied,
+                    "(error code for {request:?}): expected AccessDenied"
+                ),
                 other => panic!("expected AccessDenied for {request:?} | received: {other:?}"),
             }
         }
@@ -378,11 +539,24 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
     // Turning it off restores the value from before.
     let empty = ProfileFile::write("console-empty", "schema = 1\n");
     succeed(&instance, &["apply", empty.path()]);
-    assert_eq!(scratch.read("Kept"), Some(RegValue::from_dword(7)));
+    assert_eq!(
+        scratch.read("Kept"),
+        Some(RegValue::from_dword(7)),
+        "(scratch value `Kept` after an empty profile): expected the 7 from before"
+    );
 
-    Client::connect(&instance).unwrap().command(&Request::Shutdown).unwrap();
-    let exit = console.0.wait().expect("the console run exits");
-    assert!(exit.success(), "{exit}");
+    let mut client = Client::connect(&instance).unwrap_or_else(|error| {
+        panic!("(pipe before shutdown): expected a connection | received: {error:?}")
+    });
+    if let Err(error) = client.command(&Request::Shutdown) {
+        panic!("(shutdown request): expected it accepted | received: {error:?}");
+    }
+    let exit = console.wait_for_exit(PATIENCE);
+    assert!(
+        exit.success(),
+        "(console run after shutdown): expected exit success | received: {exit}; error output: {:?}",
+        console.printed()
+    );
 
     let removed = succeed(&instance, &["uninstall"]);
     assert!(removed.contains("was not installed as a service"), "{removed}");
@@ -404,7 +578,11 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     assert!(!machine.exists() && !user.exists(), "scratch keys from an earlier run remain");
 
     let installed = succeed(&instance, &["install"]);
-    assert_eq!(installed.trim(), "SysPilot-Test service installed and running.");
+    assert_eq!(
+        installed.trim(),
+        "SysPilot-Test service installed and running.",
+        "(first `install`): expected the service installed and running"
+    );
     let status = succeed(&instance, &["status"]);
     assert!(status.contains("(service, up "), "{status}");
 
@@ -423,7 +601,11 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     );
     let profile = ProfileFile::write("service", &profile_text);
     succeed(&instance, &["apply", profile.path()]);
-    assert_eq!(machine.read("Kept"), Some(RegValue::from_dword(1)));
+    assert_eq!(
+        machine.read("Kept"),
+        Some(RegValue::from_dword(1)),
+        "(machine scratch value `Kept` after apply): expected the profile's 1"
+    );
     // Per-user settings reach users with an interactive session. A test run
     // from a service session (continuous integration) has none; the
     // setting then waits for a logon and is reported as not verifiable.
@@ -445,7 +627,11 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
 
     // Installing again updates the registration and keeps it running.
     let updated = succeed(&instance, &["install"]);
-    assert_eq!(updated.trim(), "SysPilot-Test service updated and running.");
+    assert_eq!(
+        updated.trim(),
+        "SysPilot-Test service updated and running.",
+        "(second `install`): expected the registration updated and the service running"
+    );
 
     // Something keeps changing the value. It is restored a few times, then
     // the service stops fighting and reports the conflict.
@@ -530,7 +716,7 @@ fn uninstall_waits_for_the_programs_of_its_folder_only_when_asked() {
     let stderr = String::from_utf8_lossy(&plain.stderr);
     assert!(plain.status.success(), "(uninstall): expected success | received: {plain:?}");
     assert_eq!(stderr, "", "(uninstall): expected nothing on stderr | received: {stderr:?}");
-    let state = app.0.try_wait().expect("the stand-in can be asked");
+    let state = app.child.try_wait().expect("the stand-in can be asked");
     assert_eq!(state, None, "(uninstall): expected the app still running | received: {state:?}");
     drop(app);
 
@@ -546,7 +732,7 @@ fn uninstall_waits_for_the_programs_of_its_folder_only_when_asked() {
         stderr.is_empty() || stderr.starts_with("Waited "),
         "(uninstall --wait-for-processes): expected nothing or `Waited ...` on stderr | received: {stderr:?}"
     );
-    let state = app.0.try_wait().expect("the stand-in can be asked");
+    let state = app.child.try_wait().expect("the stand-in can be asked");
     assert!(
         state.is_some(),
         "(uninstall --wait-for-processes): expected the app ended when it returned | received: still running"
@@ -561,6 +747,160 @@ fn a_start_blocked_by_app_control_names_the_cause_and_the_remedy() {
         assert!(
             message.contains(part),
             "(start failure 4551): expected the message to contain {part:?} | received: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_command_blocked_by_app_control_names_the_cause_and_the_remedy() {
+    // What `install` prints when the service control manager's start is
+    // blocked, and when the service stopped again without a reason of its own.
+    let blocked = "install the service: Uma politica bloqueou este arquivo. (os error 4551)";
+    let stopped = "The service stopped right after starting. Windows reported: x (os error 1067).";
+    for stderr in [blocked, stopped] {
+        let message = command_failure(&["install"], "exit code: 1", "", stderr);
+        for part in ["Windows App Control may have blocked", "touch crates/svc/src/main.rs", stderr]
+        {
+            assert!(
+                message.contains(part),
+                "(command failure with {stderr:?}): expected {part:?} | received: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_command_that_fails_otherwise_does_not_blame_app_control() {
+    let message = command_failure(&["list"], "exit code: 1", "", "the profile is invalid");
+    assert!(
+        message.starts_with("(`list`): expected success | received: exit code: 1")
+            && message.contains("the profile is invalid")
+            && !message.contains("App Control"),
+        "(command failure): expected the plain failure without a mention of App Control | received: {message}"
+    );
+}
+
+/// A console child that prints `text` on its error output and exits with `code`.
+fn child_that_prints_and_exits(text: &str, code: u32) -> ConsoleRun {
+    let child = Command::new("cmd.exe")
+        .args(["/c", &format!("echo {text}>&2 & exit {code}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("cmd.exe starts");
+    ConsoleRun::new(child)
+}
+
+/// A console child that does nothing for about a minute.
+fn child_that_keeps_running() -> ConsoleRun {
+    let child = Command::new(std::env::var_os("SystemRoot").map_or_else(
+        || PathBuf::from("ping.exe"),
+        |root| PathBuf::from(root).join(r"System32\PING.EXE"),
+    ))
+    .args(["-n", "60", "127.0.0.1"])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("ping.exe starts");
+    ConsoleRun::new(child)
+}
+
+#[test]
+fn a_console_child_that_exited_reports_its_status_and_what_it_printed() {
+    let mut child = child_that_prints_and_exits("refused to start", 3);
+    let mut reported = None;
+    wait_until("the child to exit", || {
+        reported = child.exited();
+        reported.is_some()
+    });
+    let reported = reported.expect("the child exited");
+    for part in ["expected it running", "exit code: 3", "refused to start"] {
+        assert!(
+            reported.contains(part),
+            "(exited console child): expected {part:?} | received: {reported}"
+        );
+    }
+}
+
+#[test]
+fn a_console_child_that_runs_reports_nothing_and_is_ended_on_drop() {
+    let mut child = child_that_keeps_running();
+    assert_eq!(child.exited(), None, "(running console child): expected nothing to report");
+    let id = child.child.id();
+    drop(child);
+    let probe = Command::new("tasklist.exe")
+        .args(["/FI", &format!("PID eq {id}"), "/NH"])
+        .output()
+        .expect("tasklist.exe starts");
+    let listing = String::from_utf8_lossy(&probe.stdout);
+    assert!(
+        !listing.contains("PING.EXE"),
+        "(console child after drop): expected process {id} ended | received: {listing}"
+    );
+}
+
+#[test]
+fn waiting_for_a_child_that_exits_returns_how_it_exited() {
+    let mut child = child_that_prints_and_exits("done", 0);
+    let status = child.wait_for_exit(Duration::from_secs(20));
+    assert!(status.success(), "(console child): expected exit success | received: {status}");
+}
+
+#[test]
+#[should_panic(expected = "expected it to exit within 200ms | received: still running, killed")]
+fn waiting_for_a_child_that_does_not_exit_kills_it_and_fails() {
+    let mut child = child_that_keeps_running();
+    child.wait_for_exit(Duration::from_millis(200));
+}
+
+#[test]
+#[should_panic(expected = "(waiting for the thing): expected it to happen | received: it is gone")]
+fn a_wait_ends_at_once_when_what_is_waited_for_cannot_come_any_more() {
+    // Ignoring the abort would end in the timeout's message instead.
+    wait_until_or("the thing", || Some("it is gone".into()), || false);
+}
+
+#[test]
+fn a_wait_ends_when_the_condition_holds_before_anything_aborts() {
+    let mut asked = 0;
+    wait_until_or(
+        "the third look",
+        || None,
+        || {
+            asked += 1;
+            asked == 3
+        },
+    );
+    assert_eq!(asked, 3, "(condition looks): expected the wait to stop as it held");
+}
+
+#[test]
+fn a_cleanup_that_cannot_start_or_fails_is_described_and_one_that_worked_is_not() {
+    use std::os::windows::process::ExitStatusExt;
+    let instance = Instance::named("SysPilot-Test.cleanup").unwrap();
+    let output = |code: u32, stderr: &str| Output {
+        status: ExitStatus::from_raw(code),
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+    };
+    assert_eq!(cleanup_problem(&instance, &Ok(output(0, ""))), None);
+
+    let failed = cleanup_problem(&instance, &Ok(output(1, "access denied"))).expect("a failure");
+    for part in ["SysPilot-Test.cleanup", "expected `uninstall` to succeed", "access denied"] {
+        assert!(
+            failed.contains(part),
+            "(cleanup that failed): expected {part:?} | received: {failed}"
+        );
+    }
+
+    let blocked = std::io::Error::from_raw_os_error(APP_CONTROL_BLOCK);
+    let unstarted = cleanup_problem(&instance, &Err(blocked)).expect("a spawn failure");
+    for part in ["SysPilot-Test.cleanup", "Windows App Control", "os error 4551"] {
+        assert!(
+            unstarted.contains(part),
+            "(cleanup that could not start): expected {part:?} | received: {unstarted}"
         );
     }
 }
