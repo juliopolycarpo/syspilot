@@ -36,7 +36,9 @@ If the save fails (the disk is full, the state directory can't be written), the
 engine writes nothing: it drops the unit again and the entry reports Failed with
 the store's reason. Writing anyway would let a crash before a later save works
 lose the original, and the next start would record the tweaked value as the
-original. The next reconcile tries the unit again.
+original. The next reconcile tries the unit again, and so does the retry
+deadline the engine keeps while a unit's snapshot, the units or the history
+are not saved (30 seconds, doubling up to an hour; none once they are).
 
 ## Saved originals that can't be read
 
@@ -55,8 +57,11 @@ the content (decision 49):
   denied. Its content is unknown, so the engine never replaces it: nothing is
   applied, nothing is written to `applied.toml`, the entries report Failed
   with the reason, and the history and the status problems say why. Each
-  reconcile (service start, sign-in, a change to the profile) reads the file
-  again. Once it can be read, its units are in use again, and so are their
+  reconcile (service start, sign-in, a change to the profile), a wake and
+  "Apply again" read the file again, and so does a retry deadline: with no
+  unit there is no watch and no deadline of a unit, so the engine keeps its
+  own, 30 seconds after the failure and then twice as long each time, up to an
+  hour. Once it can be read, its units are in use again, and so are their
   originals. The reconcile that reads them also does what the start does for
   units: it drops the failures recorded meanwhile, schedules their intervals
   and evaluates the ones with a `boot` or `change` trigger, so a value that

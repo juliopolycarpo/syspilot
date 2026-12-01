@@ -67,7 +67,8 @@ else only puts events on a queue:
 The loop waits on the queue's event handle with a timeout equal to the nearest
 thing that is due: a contested retry, a paused watch, an `interval` trigger,
 a tuning look, the limit of a sensor worker's probe, a clock sync tried again
-after it failed, the next sensor sample, or the daily update check. With
+after it failed, a retry of saved state that couldn't be read or written, the
+next sensor sample, or the daily update check. With
 updates off and none of those, the timeout is infinite and the process does
 not wake up at all.
 

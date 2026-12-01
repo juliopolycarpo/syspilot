@@ -33,6 +33,10 @@ pub const APPLIED_STATE_NAME: &str = "applied.toml";
 pub const REJECTED_APPLIED_STATE_NAME: &str = "applied.rejected.toml";
 /// Most damaged saved states kept aside.
 const KEPT_APPLIED_STATES: u32 = 9;
+/// Wait before the first retry of state that couldn't be read or saved.
+const FIRST_STATE_RETRY: Duration = Duration::from_secs(30);
+/// The longest wait between two such retries.
+const LONGEST_STATE_RETRY: Duration = Duration::from_secs(3600);
 /// Name under which the history is stored.
 pub const HISTORY_STATE_NAME: &str = "history.toml";
 
@@ -291,6 +295,14 @@ pub struct Enforcer {
     /// asked while `applied_unread` was set, in order, for the units a later
     /// read finds.
     pending_changes: Vec<PendingChange>,
+    /// Set when a unit was left unapplied because its original couldn't be
+    /// saved. [`Enforcer::reconcile`] tries it again and clears the flag.
+    snapshot_unsaved: bool,
+    /// Monotonic time of the next retry of state that couldn't be read or
+    /// saved, while there is any. See [`Enforcer::next_deadline`].
+    state_retry_at: Option<Duration>,
+    /// The wait before the retry after the one at `state_retry_at`.
+    state_retry_wait: Duration,
 }
 
 /// A change to the applied units that was asked for before they were read.
@@ -321,6 +333,9 @@ impl Enforcer {
             store_error: None,
             applied_unread: None,
             pending_changes: Vec::new(),
+            snapshot_unsaved: false,
+            state_retry_at: None,
+            state_retry_wait: FIRST_STATE_RETRY,
         };
         if let Some(text) = enforcer.store.load(HISTORY_STATE_NAME) {
             // A damaged history is only a loss of past log lines.
@@ -416,6 +431,8 @@ impl Enforcer {
         // are known nothing is applied: no unit's original can be saved.
         let retried = self.applied_unread.is_some();
         let mut changed = retried && self.load_applied();
+        // Whatever couldn't be saved is tried again by the passes below.
+        self.snapshot_unsaved = false;
         // Units a late read found were not there at the start, so nothing
         // has looked at them yet.
         let late: Vec<UnitKey> = if retried && self.applied_unread.is_none() {
@@ -467,9 +484,23 @@ impl Enforcer {
             // Before anything reads who is signed in.
             self.signed_out.retain(|gone| !gone.eq_ignore_ascii_case(sid));
         }
+        let mut changed = false;
+        // State that couldn't be read or saved is tried again at a wake, at
+        // "Apply again" and when its own deadline comes. Boot and sign-in
+        // reconcile anyway, and a change of a registry value says nothing
+        // of the disk. With nothing owed this is no work at all.
+        let retry_due = matches!(event, TriggerEvent::Timer) && self.state_retry_is_due();
+        if retry_due {
+            self.state_retry_at = None;
+            self.state_retry_wait = longer_state_retry(self.state_retry_wait);
+        }
+        let retried_by_event = matches!(event, TriggerEvent::Resume | TriggerEvent::Reapply { .. });
+        if (retry_due || retried_by_event) && self.state_retry_owed() {
+            changed |= self.reconcile();
+        }
         // A power plan can be deleted at any time, and its units would only
         // fail from then on.
-        let mut changed = self.forget_deleted_plans();
+        changed |= self.forget_deleted_plans();
         // A plan made outside SysPilot, in Control Panel or with powercfg,
         // has no unit until one is applied. A change under the plans key,
         // a wake and "Apply again" each give it one, so that it gets the
@@ -570,9 +601,15 @@ impl Enforcer {
     /// A unit of a user who is signed out has no deadline: it is not run
     /// until they sign in again, so waking for it would do nothing. The
     /// deadline it kept is then in the past and the unit runs at once.
+    ///
+    /// Also the retry of state that couldn't be read or saved (see
+    /// [`Enforcer::reconcile`]): 30 seconds after the failure, then twice as
+    /// long each time up to an hour, and only while something is owed. A
+    /// store that works has no such deadline.
     pub fn next_deadline(&self) -> Option<Duration> {
         let users = OnceCell::new();
-        self.applied
+        let units = self
+            .applied
             .iter()
             .filter(|unit| !unit.revert_pending)
             .filter_map(|unit| {
@@ -581,7 +618,34 @@ impl Enforcer {
                     [runtime.contested_until, runtime.next_interval].into_iter().flatten().min()?;
                 self.is_reachable(unit, &users).then_some(deadline)
             })
-            .min()
+            .min();
+        [units, self.state_retry_at].into_iter().flatten().min()
+    }
+
+    /// Whether the saved originals are unread, or something the engine
+    /// decided is not saved: the snapshot of a unit it left unapplied, the
+    /// units or the history. Nothing else brings it back to those.
+    fn state_retry_owed(&self) -> bool {
+        self.applied_unread.is_some()
+            || self.snapshot_unsaved
+            || self.applied_dirty
+            || self.history_dirty
+    }
+
+    fn state_retry_is_due(&self) -> bool {
+        self.state_retry_at.is_some_and(|at| at <= self.os.clock.monotonic())
+    }
+
+    /// Arms the retry when state is owed and none is, and drops it when
+    /// nothing is. A retry that is armed keeps its time, so a busy engine
+    /// that flushes often doesn't push it back.
+    fn arm_state_retry(&mut self) {
+        if !self.state_retry_owed() {
+            self.state_retry_at = None;
+            self.state_retry_wait = FIRST_STATE_RETRY;
+        } else if self.state_retry_at.is_none() {
+            self.state_retry_at = Some(self.os.clock.monotonic() + self.state_retry_wait);
+        }
     }
 
     /// [`AppliedUnit::reachable`] for the sessions as they are now, read at
@@ -1011,6 +1075,7 @@ impl Enforcer {
             // tries again. A save that was already owed stays owed.
             self.applied.retain(|unit| !unit.is(&key));
             self.applied_dirty = owed;
+            self.snapshot_unsaved = true;
             let error = self.store_error.clone().unwrap_or_default();
             let problem =
                 format!("the original value couldn't be saved, so nothing was changed: {error}");
@@ -1329,6 +1394,7 @@ impl Enforcer {
             result = result.and(saved);
         }
         self.store_error = result.err();
+        self.arm_state_retry();
     }
 
     fn entry_status(&self, entry: &Entry, users: &[String], plans: &PlanTargets) -> EntryStatus {
@@ -1420,6 +1486,12 @@ impl Enforcer {
         };
         ActionStatus { state, current }
     }
+}
+
+/// The wait after `wait` before the next retry of state that couldn't be read
+/// or saved: twice as long, up to [`LONGEST_STATE_RETRY`].
+fn longer_state_retry(wait: Duration) -> Duration {
+    wait.saturating_mul(2).min(LONGEST_STATE_RETRY)
 }
 
 /// Combines the states of an entry's parts into one: the most severe
@@ -3825,8 +3897,9 @@ dc = 5
         );
     }
 
-    /// A service that started while `applied.toml` was held: the unit was
-    /// applied and tweaked, then `Value` drifted to 3 while it was down.
+    /// A service that started while `applied.toml` was held, and still is:
+    /// the unit was applied and tweaked, then `Value` drifted to 3 while it
+    /// was down.
     fn restarted_with_the_originals_held(fixture: &mut Fixture, entries: Vec<Entry>) -> Enforcer {
         fixture.enforcer.configure(entries.clone(), ["test.value".to_owned()]);
         fixture.enforcer.reconcile();
@@ -3840,8 +3913,12 @@ dc = 5
             Some(RegValue::from_dword(3)),
             "(value while the originals are held): expected nothing written"
         );
-        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
         restarted
+    }
+
+    /// The seconds from `from` to the deadline `enforcer` keeps, if it keeps one.
+    fn deadline_in_secs(enforcer: &Enforcer, from: Duration) -> Option<u64> {
+        enforcer.next_deadline().map(|deadline| deadline.saturating_sub(from).as_secs())
     }
 
     /// Units a late read found got no pass of the start, so a drift stayed,
@@ -3854,6 +3931,7 @@ dc = 5
             matches!(restarted.status()[0].state, ActionState::Failed { .. }),
             "(entry state while the originals are held): expected Failed"
         );
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
 
         // A change of the profile, as `Core` commits it.
         restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
@@ -3884,7 +3962,7 @@ dc = 5
             not_applicable: None,
         };
         let mut restarted = restarted_with_the_originals_held(&mut fixture, vec![timed]);
-        assert_eq!(restarted.next_deadline(), None, "(deadline while the originals are held)");
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
 
         restarted.reconcile();
         let now = fixture.fake.clock.monotonic();
@@ -3893,6 +3971,209 @@ dc = 5
             Some(now + Duration::from_secs(60)),
             "(deadline after the originals were read): expected the interval scheduled"
         );
+    }
+
+    #[test]
+    fn the_state_retry_wait_doubles_up_to_an_hour_and_stays_there() {
+        let mut wait = FIRST_STATE_RETRY;
+        let mut waits = vec![wait.as_secs()];
+        for _ in 0..9 {
+            wait = longer_state_retry(wait);
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(
+            waits,
+            [30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600],
+            "(seconds between retries): expected 30 doubling to 3600"
+        );
+    }
+
+    #[test]
+    fn a_store_that_works_leaves_no_retry_deadline() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.enforcer.note("test.value", HistoryKind::Applied, "a line that is saved");
+        fixture.enforcer.trigger(&TriggerEvent::Resume);
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.enforcer.next_deadline(),
+            None,
+            "(deadline with nothing unread or unsaved): expected none"
+        );
+        assert_eq!(fixture.enforcer.store_error(), None);
+    }
+
+    /// Nothing sent a trigger that reads the file: the service was idle, as
+    /// `applied` had no units and so no watch and no deadline.
+    #[test]
+    fn originals_held_at_start_are_read_again_at_the_retry_deadline_with_no_trigger() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        let start = fixture.fake.clock.monotonic();
+        assert_eq!(
+            deadline_in_secs(&restarted, start),
+            Some(30),
+            "(retry deadline while the originals are held): expected 30 seconds out"
+        );
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        fixture.fake.clock.advance(Duration::from_secs(29));
+        assert_eq!(
+            restarted.time_until_deadline(),
+            Some(Duration::from_secs(1)),
+            "(time to the retry, 29 seconds in): expected one second left"
+        );
+        restarted.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(3)),
+            "(value at a timer before the retry is due): expected no read yet"
+        );
+
+        fixture.fake.clock.advance(Duration::from_secs(1));
+        assert_eq!(
+            restarted.time_until_deadline(),
+            Some(Duration::ZERO),
+            "(time to the retry, 30 seconds in): expected it due"
+        );
+        restarted.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the retry read the originals): expected enforcement to resume"
+        );
+        assert_eq!(
+            restarted.status()[0].state,
+            ActionState::Compliant,
+            "(entry state after the retry read the originals): expected the old failure gone"
+        );
+        assert_eq!(
+            restarted.next_deadline(),
+            None,
+            "(deadline once the originals are read): expected none"
+        );
+        assert_eq!(restarted.store_error(), None);
+    }
+
+    #[test]
+    fn a_retry_that_finds_the_originals_still_held_waits_twice_as_long_and_says_nothing_new() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        let lines = restarted.history(100).len();
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            let now = fixture.fake.clock.monotonic();
+            let wait = deadline_in_secs(&restarted, now).expect("a retry deadline while held");
+            waits.push(wait);
+            fixture.fake.clock.advance(Duration::from_secs(wait));
+            restarted.trigger(&TriggerEvent::Timer);
+        }
+        assert_eq!(
+            waits,
+            [30, 60, 120, 240, 480, 960, 1920, 3600, 3600],
+            "(seconds to each retry while held): expected 30 doubling to 3600"
+        );
+        assert_eq!(
+            restarted.history(100).len(),
+            lines,
+            "(history lines after nine failed retries): expected no new line"
+        );
+
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        fixture.fake.clock.advance(Duration::from_secs(3600));
+        restarted.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the hour's retry read the originals): expected enforcement to resume"
+        );
+        assert_eq!(restarted.next_deadline(), None, "(deadline once read): expected none");
+    }
+
+    /// A save that fails leaves the unit unapplied; nothing else brings it back.
+    #[test]
+    fn a_unit_left_unapplied_for_want_of_a_save_is_tried_again_at_the_retry_deadline() {
+        let mut fixture = Fixture::new();
+        fixture.store.fail_saves(true);
+        fixture.enforcer.reconcile();
+        let start = fixture.fake.clock.monotonic();
+        assert_eq!(
+            deadline_in_secs(&fixture.enforcer, start),
+            Some(30),
+            "(retry deadline after a failed save): expected 30 seconds out"
+        );
+
+        fixture.store.fail_saves(false);
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the retry saved the original): expected it written"
+        );
+        assert_eq!(fixture.state(), ActionState::Compliant);
+        assert_eq!(fixture.enforcer.next_deadline(), None, "(deadline once saved): expected none");
+        assert_eq!(fixture.enforcer.store_error(), None);
+    }
+
+    #[test]
+    fn a_history_that_could_not_be_saved_is_saved_at_the_retry_deadline() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.store.fail_saves(true);
+        fixture.enforcer.note("test.value", HistoryKind::Applied, "a line saved late");
+        let start = fixture.fake.clock.monotonic();
+        assert_eq!(
+            deadline_in_secs(&fixture.enforcer, start),
+            Some(30),
+            "(retry deadline after a failed history save): expected 30 seconds out"
+        );
+
+        fixture.store.fail_saves(false);
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+
+        let stored = fixture.store.load(HISTORY_STATE_NAME).unwrap_or_default();
+        assert!(
+            stored.contains("a line saved late"),
+            "(stored history after the retry): expected the line | received: {stored}"
+        );
+        assert_eq!(fixture.enforcer.next_deadline(), None, "(deadline once saved): expected none");
+    }
+
+    /// A wake and "Apply again" read the file again, as the sign-in does:
+    /// the user has no reason to wait for the next deadline after either.
+    #[test]
+    fn a_wake_reads_the_originals_again() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        restarted.trigger(&TriggerEvent::Resume);
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after a wake): expected the originals read and the drift put back"
+        );
+        assert_eq!(restarted.next_deadline(), None, "(deadline once read): expected none");
+    }
+
+    #[test]
+    fn apply_again_reads_the_originals_again() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        restarted.trigger(&TriggerEvent::Reapply { id: "test.value".into() });
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after Apply again): expected the originals read and the drift put back"
+        );
+        assert_eq!(restarted.next_deadline(), None, "(deadline once read): expected none");
     }
 
     /// The service control said Alice's session ends while `applied.toml` was
