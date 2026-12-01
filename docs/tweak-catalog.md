@@ -164,9 +164,10 @@ what turning it off doesn't bring back.
   automatically" reads as a double negative. Titles are unique.
 - One term per concept across the catalog, US English (the test rejects
   "colour", "grey", "licence", "organisation", "behaviour" and "customis…"), no
-  marketing words ("boost", "turbo"), no exclamation marks. Titles, summaries, risks and
-  side effects use contractions ("can't", not "cannot"), as the app does; the
-  technical `detail` may do either.
+  marketing words ("boost", "turbo"), no exclamation marks. Titles, summaries,
+  risks and side effects use contractions ("can't", not "cannot"; "doesn't",
+  not "does not"), as the app does, and the test rejects the other forms; the
+  technical `detail` may use either.
 - One concept per entry. Several values are fine when they are one switch
   (the three activity history policies); two switches are two entries.
 - Capitalize only the first word of a title and proper nouns. Add a product name
