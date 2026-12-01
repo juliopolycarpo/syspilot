@@ -20,7 +20,7 @@ use syspilot_proto::tuning::{
     TuningUnit,
 };
 
-use crate::widgets::{CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
+use crate::widgets::{CARD_BORDER, CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
 
 pub mod power;
 pub mod region;
@@ -143,12 +143,26 @@ pub fn page_content_width(window: f64) -> f64 {
     (window - pane - 2.0 * PAGE_PADDING).clamp(0.0, PAGE_MAX_WIDTH)
 }
 
+/// The width a card leaves for what is in it, in a page column `content` wide:
+/// the column less the padding and the border at both sides.
+///
+/// Content that takes a width of its own (a box of the custom action form, a
+/// row in a folded group) has to take this and not the padding alone: it ended
+/// 2 px past the padding edge of the card, at the border's thickness twice.
+pub fn card_inner_width(content: f64) -> f64 {
+    (content - 2.0 * (CARD_PADDING + CARD_BORDER)).max(0.0)
+}
+
 /// The least width a reading tile on the Home page gets, with its sparkline.
 pub const READING_TILE_MIN: f64 = 224.0;
 
-/// How the "Right now" tiles share a row.
+/// The least width a category tile on the Home page gets: the width the tiles
+/// had when they were all 310 px wide, which leaves their description 254 px.
+pub const CATEGORY_TILE_MIN: f64 = 310.0;
+
+/// How tiles share a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ReadingTiles {
+pub struct TileLayout {
     /// Tiles in a row, as many as fit up to the number of tiles.
     pub columns: usize,
     /// The width of one tile.
@@ -156,13 +170,27 @@ pub struct ReadingTiles {
 }
 
 /// Lays `count` tiles out in a row `content` wide with `gap` between them:
-/// as many to a row as keep each at [`READING_TILE_MIN`] or more, and the row
-/// shared out evenly, so the tiles reach the cards above them.
-pub fn reading_tiles(content: f64, count: usize, gap: f64) -> ReadingTiles {
-    let fit = ((content + gap) / (READING_TILE_MIN + gap)).floor().max(1.0) as usize;
+/// as many to a row as keep each at `least` or more, and the row shared out
+/// evenly, so the tiles reach the cards above them.
+fn tile_layout(content: f64, count: usize, gap: f64, least: f64) -> TileLayout {
+    let fit = ((content + gap) / (least + gap)).floor().max(1.0) as usize;
     let columns = fit.min(count.max(1));
     let tile_width = (content - gap * (columns - 1) as f64) / columns as f64;
-    ReadingTiles { columns, tile_width }
+    TileLayout { columns, tile_width }
+}
+
+/// The layout of the "Right now" tiles: see [`READING_TILE_MIN`].
+pub fn reading_tiles(content: f64, count: usize, gap: f64) -> TileLayout {
+    tile_layout(content, count, gap, READING_TILE_MIN)
+}
+
+/// The layout of the category tiles under "Tweaks": see [`CATEGORY_TILE_MIN`].
+///
+/// A tile is as tall as its text needs and the tiles of a row are as tall as
+/// the tallest, which fixed sizes can't give: the count under the description
+/// was cut off, as a description of two lines and the count don't fit 100 px.
+pub fn category_tiles(content: f64, count: usize, gap: f64) -> TileLayout {
+    tile_layout(content, count, gap, CATEGORY_TILE_MIN)
 }
 
 /// Width and height of the chart in a row of the Sensors page. It is drawn in
@@ -204,15 +232,13 @@ pub const SENSOR_NAME_MIN: f64 = 160.0;
 /// takes 320 px of the window, so a window that is not narrow can have a
 /// column of 616 px.
 pub fn sensor_row_stacks(content: f64, advanced: bool) -> bool {
-    // The card's padding and its border, at both sides.
-    let card = 2.0 * (CARD_PADDING + 1.0);
     // Five columns, so four gaps, at both levels: the range's column is empty
     // at the Simple level, not gone.
     let gaps = 4.0 * GAP_MEDIUM;
     let others = SENSOR_CHART.0
         + SENSOR_VALUE_COLUMN
         + if advanced { SENSOR_RANGE_COLUMN + SENSOR_HIDE_COLUMN } else { 0.0 };
-    content - card < SENSOR_NAME_MIN + others + gaps
+    card_inner_width(content) < SENSOR_NAME_MIN + others + gaps
 }
 
 /// Colour meaning of a badge or figure.
@@ -1925,6 +1951,24 @@ mod tests {
     }
 
     #[test]
+    fn a_card_leaves_its_column_less_the_padding_and_the_border_at_both_sides() {
+        for (content, expected) in [
+            // The opening size: the cards are 788 px wide and hold 754.
+            (788.0, 754.0),
+            (568.0, 534.0),
+            (428.0, 394.0),
+            (34.0, 0.0),
+            (10.0, 0.0),
+        ] {
+            let received = card_inner_width(content);
+            assert_eq!(
+                received, expected,
+                "(page column {content}): expected {expected} inside the card | received: {received}"
+            );
+        }
+    }
+
+    #[test]
     fn reading_tiles_share_the_row_and_wrap_when_they_would_be_too_narrow() {
         let gap = 12.0;
         for (content, count, columns, case) in [
@@ -1951,6 +1995,42 @@ mod tests {
             received >= READING_TILE_MIN,
             "(788 px, three tiles): expected at least {READING_TILE_MIN} px each | received: {received}"
         );
+    }
+
+    #[test]
+    fn category_tiles_share_the_row_and_keep_the_width_their_text_had() {
+        let gap = 12.0;
+        // Eight categories, as the app has.
+        for (content, columns, case) in [
+            (788.0, 2, "the window as it opens"),
+            (887.0, 2, "a window of 1007 px, the widest with the narrow pane"),
+            (616.0, 1, "a window of 1008 px, where the open pane leaves 616 px"),
+            (428.0, 1, "the least window, 500 px"),
+            (631.0, 1, "just under two of the least width and a gap"),
+            (632.0, 2, "two of the least width and a gap"),
+            (1000.0, 3, "the widest column"),
+        ] {
+            let received = category_tiles(content, 8, gap);
+            assert_eq!(
+                received.columns, columns,
+                "({case}, page column {content}): expected {columns} columns | received: {received:?}"
+            );
+            let row =
+                received.tile_width * received.columns as f64 + gap * (received.columns - 1) as f64;
+            assert!(
+                (row - content).abs() < 1e-9,
+                "({case}): expected the tiles to fill the {content} px row | received: {row}"
+            );
+            assert!(
+                received.tile_width >= CATEGORY_TILE_MIN,
+                "({case}): expected at least {CATEGORY_TILE_MIN} px each, the width the description was laid out in | received: {}",
+                received.tile_width
+            );
+        }
+        let received = category_tiles(788.0, 0, gap).columns;
+        assert_eq!(received, 1, "(no tiles): expected one column | received: {received}");
+        let received = category_tiles(1000.0, 2, gap).columns;
+        assert_eq!(received, 2, "(two tiles): expected no empty column | received: {received}");
     }
 
     #[test]
@@ -1996,8 +2076,7 @@ mod tests {
                 // The card's inside, less the column of the reading and the
                 // button's, and the two gaps between the three columns (the
                 // button's column is empty at the Simple level, not gone).
-                let name_column = content
-                    - 2.0 * (CARD_PADDING + 1.0)
+                let name_column = card_inner_width(content)
                     - SENSOR_STACKED_COLUMN
                     - if advanced { SENSOR_HIDE_COLUMN } else { 0.0 }
                     - 2.0 * GAP_MEDIUM;

@@ -17,6 +17,8 @@ pub const GAP_MEDIUM: f64 = 12.0;
 pub const GAP_LARGE: f64 = 24.0;
 /// Padding inside a card.
 pub const CARD_PADDING: f64 = 16.0;
+/// Thickness of a card's border, at each side.
+pub const CARD_BORDER: f64 = 1.0;
 /// Corner radius of cards.
 pub const CARD_RADIUS: f64 = 8.0;
 /// Widest a page's content gets; beyond this, lines become hard to read.
@@ -224,7 +226,7 @@ pub fn card() -> Border {
     Border::new()
         .padding(CARD_PADDING)
         .corner_radius(CARD_RADIUS)
-        .border_thickness(1.0)
+        .border_thickness(CARD_BORDER)
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)
 }
