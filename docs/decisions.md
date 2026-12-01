@@ -1221,9 +1221,11 @@ starts and exits between two looks, 100 ms apart, is never seen; one whose
 image can't be read and that is not exiting is not identified and is left
 alone. A process found with its image unreadable and its exit status set is
 held without being identified, as a program being torn down looks like that
-and holds its files. If an id had been reused by an unrelated process that is
-itself exiting, it would be waited for needlessly: it can't be ended, so the
-worst case is 12 s.
+and holds its files. Its folder can't be told either, so any process with an
+installed program's name that is exiting anywhere on the system while the
+wait looks is held too, as is an unrelated exiting process that reused an id.
+It is waited for needlessly, for as long as its exit takes (110 ms when a
+test ended a copy elsewhere); it can't be ended, so the worst case is 12 s.
 
 ## 41. The package test fails where the app shows no window, and says what it was doing
 
