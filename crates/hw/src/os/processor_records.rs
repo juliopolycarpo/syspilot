@@ -77,4 +77,16 @@ mod tests {
             "(processor records from an 8 byte buffer): expected the reply of a 4096 byte buffer"
         );
     }
+
+    #[test]
+    fn a_buffer_of_exactly_the_size_needed_is_not_grown() {
+        let normal = read_processor_records().unwrap();
+        let exact = read_with_initial_buffer(normal.len());
+        assert_eq!(
+            exact.as_ref().ok(),
+            Some(&normal),
+            "(processor records from a {} byte buffer, the size the reply needs): expected the same reply | received: {exact:?}",
+            normal.len()
+        );
+    }
 }
