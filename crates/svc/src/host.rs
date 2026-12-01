@@ -298,21 +298,21 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             }
             Event::SessionLogon(session) => {
                 if let Some(sid) = syspilot_engine::win::session_user_sid(session) {
-                    self.trigger(&TriggerEvent::Logon { sid: sid.clone() });
-                    self.region_trigger(&RegionTrigger::Logon(sid));
-                    self.sync_watches();
+                    self.user_logged_on(sid);
                 }
                 // The vendor's own tool starts with the session and may write
                 // its values over a setting.
                 self.tuning_step(|tuning| tuning.logged_on(Instant::now()));
             }
             // An open handle into the hive of the user who left keeps Windows
-            // from unloading it, so the watches go with the session. Nobody
-            // is looked up: the enforcer judges its units against the
-            // sessions that are left, and the time and language keeper reads
-            // each of its users again.
-            Event::SessionLogoff => {
-                self.core.region_signed_out();
+            // from unloading it, so the watches go with the session. Windows
+            // sends this while the session is still ending, so the session
+            // list may still name it and its hive may still be loaded:
+            // nothing is read here. The enforcer takes the user of that
+            // session as signed out unless another session names them, and
+            // the watches are listed again without them.
+            Event::SessionLogoff(session) => {
+                self.core.enforcer().session_ended(session);
                 self.sync_watches();
             }
             // Buffered log rows should not be lost if the machine does not
@@ -378,6 +378,14 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if !self.look_pending {
             self.parts.hardware.release();
         }
+    }
+
+    /// Lets the settings kept per user reach the user `sid`, who signed in,
+    /// and watches their keys.
+    fn user_logged_on(&mut self, sid: String) {
+        self.trigger(&TriggerEvent::Logon { sid: sid.clone() });
+        self.region_trigger(&RegionTrigger::Logon(sid));
+        self.sync_watches();
     }
 
     /// Runs an enforcement trigger and reports what it changed. What it
@@ -1999,14 +2007,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         }
     }
 
-    /// Regression: nothing followed a sign-out, so the watch on a signed-out
-    /// user's key stayed open and Windows could not unload their hive.
-    #[test]
-    fn a_sign_out_drops_the_watch_on_the_users_key_and_the_next_sign_in_opens_it_again() {
-        let sid = syspilot_engine::win::process_user_sid()
-            .expect("(test environment): expected this process to have a user SID");
-        let scratch = HiveKey::new("signout", &sid);
-        let catalog = format!(
+    /// A tweak that sets `key` for each user, as a catalog.
+    fn per_user_tweak_catalog(key: &str) -> String {
+        format!(
             r#"
 [[tweak]]
 id = "other.signout"
@@ -2016,37 +2019,48 @@ level = "simple"
 category = "other"
 source = "https://learn.microsoft.com/windows/"
 [[tweak.action]]
-registry = {{ scope = "user", key = '{}', name = "Value", data = {{ dword = 1 }} }}
-"#,
-            scratch.key
-        );
-        let fake = FakeOs::default();
-        fake.sessions.set(&[sid.as_str()]);
-        let mut stepped = SteppedHost::new(&fake, &catalog);
+registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1 }} }}
+"#
+        )
+    }
 
+    /// Turns the tweak of [`per_user_tweak_catalog`] on.
+    fn turn_the_per_user_tweak_on(stepped: &mut SteppedHost) {
         let set = Request::SetTweak { id: "other.signout".into(), enabled: true };
         let answer = stepped.ask(set, None);
         assert!(
             matches!(answer, Response::Ok),
             "(turn the tweak on): expected Ok | received: {answer:?}"
         );
+    }
+
+    /// Regression: nothing followed a sign-out, so the watch on a signed-out
+    /// user's key stayed open and Windows could not unload their hive. The
+    /// session is still listed when Windows says it logs off, so the host
+    /// can't wait for the list to say the user is gone.
+    #[test]
+    fn a_logoff_drops_the_watch_on_the_users_key_though_the_session_is_still_listed() {
+        let sid = syspilot_engine::win::process_user_sid()
+            .expect("(test environment): expected this process to have a user SID");
+        let scratch = HiveKey::new("signout", &sid);
+        let fake = FakeOs::default();
+        fake.sessions.open(3, &sid);
+        let mut stepped = SteppedHost::new(&fake, &per_user_tweak_catalog(&scratch.key));
+        turn_the_per_user_tweak_on(&mut stepped);
         assert_eq!(
             stepped.watched_in_hive_of(&sid),
             [scratch.key.as_str()],
             "(user signed in): expected their key watched"
         );
 
-        fake.sessions.set(&[]);
-        stepped.host.handle(Event::SessionLogoff);
+        stepped.host.handle(Event::SessionLogoff(3));
         let watched = stepped.watched_in_hive_of(&sid);
         assert!(
             watched.is_empty(),
-            "(after the sign-out): expected no watch in their hive | received: {watched:?}"
+            "(session 3 logs off, still listed): expected no watch in their hive | received: {watched:?}"
         );
 
-        // What the logon handler ends with.
-        fake.sessions.set(&[sid.as_str()]);
-        stepped.host.sync_watches();
+        stepped.host.user_logged_on(sid.clone());
         assert_eq!(
             stepped.watched_in_hive_of(&sid),
             [scratch.key.as_str()],
@@ -2054,14 +2068,44 @@ registry = {{ scope = "user", key = '{}', name = "Value", data = {{ dword = 1 }}
         );
     }
 
-    /// The time and language settings watch the user's International key
-    /// as well; it is a real key that every user's hive has, opened for
-    /// change notifications only.
     #[test]
-    fn a_sign_out_drops_the_watch_on_the_users_language_key_too() {
+    fn a_logoff_of_one_of_two_sessions_of_a_user_keeps_their_watch() {
         let sid = syspilot_engine::win::process_user_sid()
             .expect("(test environment): expected this process to have a user SID");
-        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        let scratch = HiveKey::new("twosessions", &sid);
+        let fake = FakeOs::default();
+        fake.sessions.open(3, &sid);
+        fake.sessions.open(4, &sid);
+        let mut stepped = SteppedHost::new(&fake, &per_user_tweak_catalog(&scratch.key));
+        turn_the_per_user_tweak_on(&mut stepped);
+
+        stepped.host.handle(Event::SessionLogoff(4));
+        assert_eq!(
+            stepped.watched_in_hive_of(&sid),
+            [scratch.key.as_str()],
+            "(session 4 of 2 logs off, still listed): expected their key still watched"
+        );
+
+        fake.sessions.close(4);
+        stepped.host.handle(Event::SessionLogoff(3));
+        let watched = stepped.watched_in_hive_of(&sid);
+        assert!(
+            watched.is_empty(),
+            "(the last session logs off): expected no watch in their hive | received: {watched:?}"
+        );
+    }
+
+    /// The time and language settings watch the user's International key
+    /// as well; it is a real key that every user's hive has, opened for
+    /// change notifications only. The keeper still names the user when the
+    /// session logs off, as it reads who is signed in only when asked.
+    #[test]
+    fn a_logoff_drops_the_watch_on_the_users_language_key_too() {
+        let sid = syspilot_engine::win::process_user_sid()
+            .expect("(test environment): expected this process to have a user SID");
+        let fake = FakeOs::default();
+        fake.sessions.open(5, &sid);
+        let mut stepped = SteppedHost::new(&fake, CATALOG);
         let settings = UserLanguageSettings { format: Some("pt-BR".into()), ..Default::default() };
         stepped.region.set_user_externally(&sid, settings);
         let keep = Request::ChangeRegion(RegionChange::Enforce(true));
@@ -2076,19 +2120,14 @@ registry = {{ scope = "user", key = '{}', name = "Value", data = {{ dword = 1 }}
             "(user signed in): expected their language key watched"
         );
 
-        stepped.region.sign_out(&sid);
-        stepped.host.handle(Event::SessionLogoff);
+        stepped.host.handle(Event::SessionLogoff(5));
         let watched = stepped.watched_in_hive_of(&sid);
         assert!(
             watched.is_empty(),
-            "(after the sign-out): expected no watch in their hive | received: {watched:?}"
+            "(session 5 logs off, still listed): expected no watch in their hive | received: {watched:?}"
         );
 
-        // What the logon handler does.
-        let settings = UserLanguageSettings { format: Some("pt-BR".into()), ..Default::default() };
-        stepped.region.set_user_externally(&sid, settings);
-        stepped.host.region_trigger(&RegionTrigger::Logon(sid.clone()));
-        stepped.host.sync_watches();
+        stepped.host.user_logged_on(sid.clone());
         assert_eq!(
             stepped.watched_in_hive_of(&sid),
             [syspilot_engine::os::USER_INTERNATIONAL_KEY],

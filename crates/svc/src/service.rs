@@ -68,7 +68,7 @@ fn event_for_control(control: u32, event_type: u32, session: Option<u32>) -> Opt
     match (control, event_type) {
         (SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN, _) => Some(Event::Stop),
         (SERVICE_CONTROL_SESSIONCHANGE, WTS_SESSION_LOGON) => session.map(Event::SessionLogon),
-        (SERVICE_CONTROL_SESSIONCHANGE, WTS_SESSION_LOGOFF) => Some(Event::SessionLogoff),
+        (SERVICE_CONTROL_SESSIONCHANGE, WTS_SESSION_LOGOFF) => session.map(Event::SessionLogoff),
         (SERVICE_CONTROL_POWEREVENT, PBT_APMSUSPEND) => Some(Event::Suspend),
         // Sent on every wake-up, with or without a user present.
         (SERVICE_CONTROL_POWEREVENT, PBT_APMRESUMEAUTOMATIC) => Some(Event::Resume),
@@ -267,17 +267,19 @@ mod tests {
     }
 
     /// Regression: a logoff was dropped, so nothing told the loop to let go
-    /// of the watches into the hive of the user who left.
+    /// of the watches into the hive of the user who left. It carries the
+    /// session, since the user can't be told from the session list then.
     #[test]
-    fn a_logoff_becomes_a_logoff_event_whether_or_not_it_names_a_session() {
-        for session in [Some(3), None] {
-            let logoff =
-                event_for_control(SERVICE_CONTROL_SESSIONCHANGE, WTS_SESSION_LOGOFF, session);
-            assert!(
-                matches!(logoff, Some(Event::SessionLogoff)),
-                "(logoff of session {session:?}): expected a SessionLogoff event"
-            );
-        }
+    fn only_a_logoff_with_a_session_becomes_a_logoff_event() {
+        let logoff = event_for_control(SERVICE_CONTROL_SESSIONCHANGE, WTS_SESSION_LOGOFF, Some(3));
+        assert!(
+            matches!(logoff, Some(Event::SessionLogoff(3))),
+            "(logoff of session 3): expected SessionLogoff(3)"
+        );
+        assert!(
+            event_for_control(SERVICE_CONTROL_SESSIONCHANGE, WTS_SESSION_LOGOFF, None).is_none(),
+            "(logoff naming no session): expected no event"
+        );
     }
 
     #[test]
