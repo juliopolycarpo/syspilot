@@ -28,10 +28,23 @@ const VENDOR_IDS: [u8; 2] = [0x90, 0x7F];
 const CONFIGURATION_REGISTER: u8 = 0x00;
 /// Bit that is always set in the configuration register of a live monitor.
 const CONFIGURATION_ALIVE: u8 = 0x10;
-const TEMPERATURE_BASE: u8 = 0x29;
+/// Temperatures 1 to 6. The last three are `0x2C` to `0x2E`, which are also
+/// voltage inputs 10 to 12: see [`SHARED_INPUT_SELECT`]. There is no seventh
+/// temperature, `0x2F` is voltage input 9.
+const TEMPERATURE_REGISTERS: [u8; 6] = [0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E];
 /// Inputs 0..8 are `0x20..=0x28`; the rest are scattered.
 const VOLTAGE_REGISTERS: [u8; 13] =
     [0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2F, 0x2C, 0x2D, 0x2E];
+/// On chips with [`Spec::shared_inputs`], two bits of this register for each
+/// of the registers `0x2C`, `0x2D` and `0x2E` (the low pair for `0x2C`) say
+/// what the register holds: 0 nothing, 1 a voltage (inputs 10 to 12), 2 or 3 a
+/// temperature (4 to 6). The BIOS sets it, so it is read once at discovery.
+const SHARED_INPUT_SELECT: u8 = 0x77;
+/// Index of the first temperature and of the first voltage whose register is
+/// shared: the temperature 4 and the voltage input 10 both live at `0x2C`.
+const FIRST_SHARED_TEMPERATURE: usize = 3;
+const FIRST_SHARED_VOLTAGE: usize = 10;
+const SHARED_INPUTS: usize = 3;
 const TACHOMETER: [u8; 6] = [0x0D, 0x0E, 0x0F, 0x80, 0x82, 0x4C];
 const TACHOMETER_EXTENDED: [u8; 6] = [0x18, 0x19, 0x1A, 0x81, 0x83, 0x4D];
 /// IT8625E and IT8665E keep the sixth tachometer elsewhere.
@@ -83,6 +96,7 @@ pub enum Chip {
 /// duty registers work.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Spec {
+    /// Voltage inputs that are always there: inputs 0 to `voltages - 1`.
     voltages: usize,
     temperatures: usize,
     fans: usize,
@@ -94,6 +108,19 @@ struct Spec {
     gain: f64,
     /// IT8625E and IT8665E move the sixth duty and tachometer registers.
     alternate_sixth: bool,
+    /// Registers `0x2C` to `0x2E` hold a temperature or a voltage as
+    /// [`SHARED_INPUT_SELECT`] says. Chips with temperatures 4 to 6 and without
+    /// this read all three as temperatures (IT8655E and IT8665E).
+    shared_inputs: bool,
+}
+
+impl Spec {
+    /// How many voltage inputs the chip can show: the fixed ones, which
+    /// `voltages` counts, and on a chip with shared inputs also inputs 10 to
+    /// 12, which [`SHARED_INPUT_SELECT`] adds when the firmware configures them.
+    const fn voltage_slots(&self) -> usize {
+        if self.shared_inputs { FIRST_SHARED_VOLTAGE + SHARED_INPUTS } else { self.voltages }
+    }
 }
 
 const fn spec(
@@ -104,7 +131,16 @@ const fn spec(
     extended_duty: bool,
     gain: f64,
 ) -> Spec {
-    Spec { voltages, temperatures, fans, controls, extended_duty, gain, alternate_sixth: false }
+    Spec {
+        voltages,
+        temperatures,
+        fans,
+        controls,
+        extended_duty,
+        gain,
+        alternate_sixth: false,
+        shared_inputs: false,
+    }
 }
 
 impl Chip {
@@ -175,16 +211,22 @@ impl Chip {
 
     fn spec(self) -> Spec {
         match self {
-            Self::It8613E => spec(10, 4, 5, 4, true, 0.012),
-            Self::It8620E => spec(9, 3, 5, 5, true, 0.012),
+            // Both Linux drivers know three temperatures of the IT8613E; the
+            // fourth that LibreHardwareMonitor reads is not confirmed.
+            Self::It8613E => spec(10, 3, 5, 4, true, 0.012),
+            Self::It8620E => Spec { shared_inputs: true, ..spec(9, 6, 5, 5, true, 0.012) },
             Self::It8625E => Spec { alternate_sixth: true, ..spec(7, 3, 6, 6, true, 0.011) },
-            Self::It8628E => spec(10, 6, 6, 6, true, 0.012),
+            Self::It8628E => Spec { shared_inputs: true, ..spec(10, 6, 6, 6, true, 0.012) },
             Self::It8631E | Self::It8638E => spec(9, 2, 2, 2, true, 0.012),
             Self::It8655E => spec(9, 6, 3, 3, true, 0.0109),
             Self::It8665E => Spec { alternate_sixth: true, ..spec(9, 6, 6, 6, true, 0.0109) },
-            Self::It8686E => spec(10, 7, 6, 5, true, 0.012),
-            Self::It8688E => spec(11, 6, 6, 5, true, 0.012),
-            Self::It8689E | Self::It8696E => spec(10, 6, 6, 6, true, 0.012),
+            // Neither Linux driver has a seventh temperature: the "7" of the
+            // IT8686E is its number of selectable temperature sources.
+            Self::It8686E => Spec { shared_inputs: true, ..spec(10, 6, 6, 5, true, 0.012) },
+            Self::It8688E => Spec { shared_inputs: true, ..spec(10, 6, 6, 5, true, 0.012) },
+            Self::It8689E | Self::It8696E => {
+                Spec { shared_inputs: true, ..spec(10, 6, 6, 6, true, 0.012) }
+            }
             Self::It8705F => spec(9, 3, 3, 3, false, 0.016),
             Self::It8721F | Self::It8728F | Self::It8772E => spec(9, 3, 5, 3, true, 0.012),
             Self::It8771E => spec(9, 3, 5, 3, false, 0.012),
@@ -334,7 +376,7 @@ impl Wanted {
     fn none(spec: &Spec) -> Self {
         Self {
             temperatures: vec![false; spec.temperatures],
-            voltages: vec![false; spec.voltages],
+            voltages: vec![false; spec.voltage_slots()],
             fans: vec![false; spec.fans],
             duty: vec![false; spec.controls],
         }
@@ -343,7 +385,7 @@ impl Wanted {
     fn everything(spec: &Spec) -> Self {
         Self {
             temperatures: vec![true; spec.temperatures],
-            voltages: vec![true; spec.voltages],
+            voltages: (0..spec.voltage_slots()).map(|index| index < spec.voltages).collect(),
             fans: vec![true; spec.fans],
             duty: vec![true; spec.controls],
         }
@@ -377,8 +419,19 @@ pub struct It87xx {
     sixteen_bit_fans: bool,
     /// Fan inputs that are not enabled for 16-bit counting.
     fans_disabled: Vec<bool>,
+    /// [`SHARED_INPUT_SELECT`] as discovery read it; `None` until then, and
+    /// when the read did not take, which leaves the shared registers unread.
+    shared_select: Option<u8>,
     declared: Vec<Source>,
     wanted: Wanted,
+}
+
+/// What a register shared by a temperature and a voltage holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SharedInput {
+    Nothing,
+    Voltage,
+    Temperature,
 }
 
 impl It87xx {
@@ -388,19 +441,57 @@ impl It87xx {
         let spec = chip.spec();
         let sixteen_bit_fans =
             (chip != Chip::It8705F || version >= 3) && (chip != Chip::It8712F || version >= 8);
-        Self {
+        let mut reader = Self {
             chip,
             base,
             spec,
             sixteen_bit_fans,
             fans_disabled: vec![false; spec.fans],
+            shared_select: None,
             declared: Vec::new(),
-            wanted: Wanted::everything(&spec),
-        }
+            wanted: Wanted::none(&spec),
+        };
+        reader.wanted = reader.everything_present();
+        reader
     }
 
     fn read_register(&self, io: &mut dyn SuperIo, register: u8) -> Result<Option<u8>, BusError> {
         read_checked(io, self.base, self.chip, register)
+    }
+
+    /// Reads [`SHARED_INPUT_SELECT`] on a chip that has it.
+    fn read_shared_select(&mut self, io: &mut dyn SuperIo) -> Result<(), BusError> {
+        if self.spec.shared_inputs {
+            self.shared_select = self.read_register(io, SHARED_INPUT_SELECT)?;
+        }
+        Ok(())
+    }
+
+    /// What the `slot`th of the registers `0x2C` to `0x2E` holds.
+    fn shared_input(&self, slot: usize) -> SharedInput {
+        match self.shared_select.map(|select| (select >> (2 * slot)) & 0b11) {
+            Some(1) => SharedInput::Voltage,
+            Some(2 | 3) => SharedInput::Temperature,
+            _ => SharedInput::Nothing,
+        }
+    }
+
+    /// Every channel the chip has: all of them, except that a shared register
+    /// counts only for what the BIOS configured it to hold.
+    fn everything_present(&self) -> Wanted {
+        let mut present = Wanted::everything(&self.spec);
+        if self.spec.shared_inputs {
+            for slot in 0..SHARED_INPUTS {
+                let input = self.shared_input(slot);
+                if let Some(flag) = present.temperatures.get_mut(FIRST_SHARED_TEMPERATURE + slot) {
+                    *flag = input == SharedInput::Temperature;
+                }
+                if let Some(flag) = present.voltages.get_mut(FIRST_SHARED_VOLTAGE + slot) {
+                    *flag = input == SharedInput::Voltage;
+                }
+            }
+        }
+        present
     }
 
     /// Which fan inputs count with 16 bits: inputs 4 and 5 and (on bigger
@@ -429,8 +520,9 @@ impl It87xx {
     }
 
     fn read_voltages(&self, io: &mut dyn SuperIo) -> Result<Vec<Option<f64>>, BusError> {
-        let mut values = Vec::with_capacity(self.spec.voltages);
-        for (index, &register) in VOLTAGE_REGISTERS[..self.spec.voltages].iter().enumerate() {
+        let mut values = Vec::with_capacity(self.spec.voltage_slots());
+        for (index, &register) in VOLTAGE_REGISTERS[..self.spec.voltage_slots()].iter().enumerate()
+        {
             if !self.wanted.voltages[index] {
                 values.push(None);
                 continue;
@@ -451,7 +543,7 @@ impl It87xx {
                 values.push(None);
                 continue;
             }
-            let register = TEMPERATURE_BASE + index as u8;
+            let register = TEMPERATURE_REGISTERS[index];
             // 0 and 127 and above are "no sensor"; negative values do not occur.
             values.push(
                 self.read_register(io, register)?
@@ -582,9 +674,10 @@ impl MonitorChip for It87xx {
 
     fn discover(&mut self, io: &mut dyn SuperIo) -> Result<Vec<Channel>, BusError> {
         self.read_fan_enables(io)?;
+        self.read_shared_select(io)?;
         // Discovery reads every channel the chip has; only later passes are
         // narrowed to what it declared.
-        self.wanted = Wanted::everything(&self.spec);
+        self.wanted = self.everything_present();
         let snapshot = self.snapshot(io)?;
         let mut declared = Vec::new();
         let mut channels = Vec::new();
@@ -790,9 +883,10 @@ mod tests {
             let spec = chip.spec();
             (spec.voltages, spec.temperatures, spec.fans, spec.controls)
         };
-        assert_eq!(counts(Chip::It8613E), (10, 4, 5, 4));
-        assert_eq!(counts(Chip::It8686E), (10, 7, 6, 5));
-        assert_eq!(counts(Chip::It8688E), (11, 6, 6, 5));
+        assert_eq!(counts(Chip::It8613E), (10, 3, 5, 4));
+        assert_eq!(counts(Chip::It8620E), (9, 6, 5, 5));
+        assert_eq!(counts(Chip::It8686E), (10, 6, 6, 5));
+        assert_eq!(counts(Chip::It8688E), (10, 6, 6, 5));
         assert_eq!(counts(Chip::It8792E), (9, 3, 3, 3));
         assert_eq!(counts(Chip::It8712F), (9, 3, 5, 3));
         for chip in Chip::ALL {
@@ -859,22 +953,339 @@ mod tests {
 
     #[test]
     fn temperatures_need_a_value_between_1_and_126() {
-        let chip = It87xx::new(Chip::It8686E, 0, BASE);
+        let mut chip = It87xx::new(Chip::It8686E, 0, BASE);
         let mut io = replay(&registers(&[
+            // Registers 0x2C to 0x2E all configured as temperatures.
+            (SHARED_INPUT_SELECT, 0b10_10_10),
             (0x29, 40),
             (0x2A, 0),
             (0x2B, 127),
             (0x2C, 0x80),
             (0x2D, 126),
             (0x2E, 1),
-            (0x2F, 0xFF),
+            // Voltage input 9, not a seventh temperature.
+            (0x2F, 50),
         ]));
+        chip.read_shared_select(&mut io).unwrap();
+        chip.wanted = chip.everything_present();
         let temperatures = chip.read_temperatures(&mut io).unwrap();
         assert_eq!(
             temperatures,
-            [Some(40.0), None, None, None, Some(126.0), Some(1.0), None],
+            [Some(40.0), None, None, None, Some(126.0), Some(1.0)],
             "0, 127 and negative values are not readings"
         );
+    }
+
+    /// The readings of every temperature and of voltage inputs 9 to 12 a
+    /// discovered `chip` reports, by key, from a discovery and a later pass.
+    fn temperature_and_shared_voltage_readings(
+        chip: &mut It87xx,
+        io: &mut ReplaySuperIo,
+    ) -> Vec<(String, Option<f64>)> {
+        let channels = chip.discover(io).unwrap();
+        let values = chip.read(io).unwrap();
+        assert_eq!(channels.len(), values.len(), "(channels and values of one pass)");
+        channels
+            .into_iter()
+            .zip(values)
+            .filter(|(channel, _)| {
+                channel.key.starts_with("board.temp.")
+                    || ["board.vin9", "board.vin10", "board.vin11", "board.vin12"]
+                        .contains(&channel.key.as_str())
+            })
+            .map(|(channel, value)| (channel.key, value))
+            .collect()
+    }
+
+    /// Regression: registers `0x2C` to `0x2E` were published as temperatures 4
+    /// to 6 whatever they held, so a voltage byte of 100 on an IT8688E showed
+    /// as 100 degrees. Every register here holds a different byte, so a
+    /// reader that takes the wrong register or the wrong kind shows.
+    #[test]
+    fn registers_2c_to_2e_hold_what_the_shared_input_select_says() {
+        // Field of 0x2C varies; 0x2D is a voltage (no temperature 5) and 0x2E
+        // a temperature (temperature 6).
+        let with_slot_zero = |slot_zero: u8| {
+            registers(&[
+                (SHARED_INPUT_SELECT, (0b10 << 4) | (0b01 << 2) | slot_zero),
+                (0x29, 41),
+                (0x2A, 42),
+                (0x2B, 43),
+                (0x2C, 61),
+                (0x2D, 62),
+                (0x2E, 63),
+                (0x2F, 64),
+            ])
+        };
+        let twelve_millivolts = |counts: f64| counts * 0.012;
+        let temperatures = |keys: &[(&str, f64)]| -> Vec<(String, Option<f64>)> {
+            keys.iter().map(|&(key, value)| (key.to_owned(), Some(value))).collect()
+        };
+        for (slot_zero, expected) in [
+            (
+                0b00,
+                temperatures(&[
+                    ("board.temp.temp1", 41.0),
+                    ("board.temp.temp2", 42.0),
+                    ("board.temp.temp3", 43.0),
+                    ("board.temp.temp6", 63.0),
+                    ("board.vin9", twelve_millivolts(64.0)),
+                    ("board.vin11", twelve_millivolts(62.0)),
+                ]),
+            ),
+            (
+                0b01,
+                temperatures(&[
+                    ("board.temp.temp1", 41.0),
+                    ("board.temp.temp2", 42.0),
+                    ("board.temp.temp3", 43.0),
+                    ("board.temp.temp6", 63.0),
+                    ("board.vin9", twelve_millivolts(64.0)),
+                    ("board.vin10", twelve_millivolts(61.0)),
+                    ("board.vin11", twelve_millivolts(62.0)),
+                ]),
+            ),
+            (
+                0b10,
+                temperatures(&[
+                    ("board.temp.temp1", 41.0),
+                    ("board.temp.temp2", 42.0),
+                    ("board.temp.temp3", 43.0),
+                    ("board.temp.temp4", 61.0),
+                    ("board.temp.temp6", 63.0),
+                    ("board.vin9", twelve_millivolts(64.0)),
+                    ("board.vin11", twelve_millivolts(62.0)),
+                ]),
+            ),
+        ] {
+            let mut chip = It87xx::new(Chip::It8688E, 0, BASE);
+            let mut io = replay(&with_slot_zero(slot_zero));
+            // Temperatures come before voltages in the declared order.
+            let got = temperature_and_shared_voltage_readings(&mut chip, &mut io);
+            assert_eq!(
+                got, expected,
+                "(IT8688E, select field of register 0x2C = {slot_zero:#04b}): expected the \
+                 registers the select register names | received: {got:?}"
+            );
+        }
+    }
+
+    /// Regression: the IT8686E declared a seventh temperature at `0x2F`,
+    /// which is voltage input 9, and read `0x2C` to `0x2E` as temperatures
+    /// while the BIOS had them off.
+    #[test]
+    fn a_voltage_byte_is_not_published_as_a_temperature() {
+        let mut chip = It87xx::new(Chip::It8686E, 0, BASE);
+        // Nothing selected for 0x2C to 0x2E; each of 0x2C to 0x2F holds 100.
+        let mut io = replay(&registers(&[
+            (SHARED_INPUT_SELECT, 0),
+            (0x2C, 100),
+            (0x2D, 100),
+            (0x2E, 100),
+            (0x2F, 100),
+        ]));
+        let got = temperature_and_shared_voltage_readings(&mut chip, &mut io);
+        assert_eq!(
+            got,
+            [("board.vin9".to_owned(), Some(100.0 * 0.012))],
+            "(IT8686E with registers 0x2C to 0x2F at 100): expected only voltage input 9 | \
+             received: {got:?}"
+        );
+        // Even with all three registers configured as temperatures, 0x2F is
+        // not one of them.
+        let mut chip = It87xx::new(Chip::It8686E, 0, BASE);
+        let mut io = replay(&registers(&[(SHARED_INPUT_SELECT, 0b10_10_10), (0x2F, 100)]));
+        let keys: Vec<String> = temperature_and_shared_voltage_readings(&mut chip, &mut io)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(keys, ["board.vin9"], "(IT8686E, 0x2F at 100): expected no seventh temperature");
+    }
+
+    /// A chip the Linux drivers give three temperatures has no fourth, and
+    /// the register of a would-be fourth is not read as one.
+    #[test]
+    fn a_chip_with_three_temperatures_reads_nothing_at_0x2c() {
+        let mut chip = It87xx::new(Chip::It8613E, 0, BASE);
+        let mut io = replay(&registers(&[(0x29, 41), (0x2C, 50)]));
+        let got = temperature_and_shared_voltage_readings(&mut chip, &mut io);
+        assert_eq!(
+            got,
+            [("board.temp.temp1".to_owned(), Some(41.0))],
+            "(IT8613E with 0x2C at 50): expected temperature 1 only"
+        );
+    }
+
+    /// The chips whose registers `0x2C` to `0x2E` follow [`SHARED_INPUT_SELECT`]
+    /// (`FEAT_SIX_TEMP` in both Linux drivers).
+    const SHARED_INPUT_CHIPS: [Chip; 6] =
+        [Chip::It8620E, Chip::It8628E, Chip::It8686E, Chip::It8688E, Chip::It8689E, Chip::It8696E];
+
+    /// Regression: voltage inputs 10 to 12 were published only when the
+    /// chip's voltage count reached them (10 or 11), so a register the
+    /// firmware set to voltage (field 1) showed as neither a voltage nor a
+    /// temperature. Every value of the two-bit field on each of the three
+    /// registers, on each chip with a select register, including one that
+    /// declared 10 voltages (IT8686E) and one that declared 11 (IT8688E).
+    #[test]
+    fn each_value_of_each_select_field_publishes_one_kind_or_none() {
+        for chip_kind in SHARED_INPUT_CHIPS {
+            let gain = chip_kind.spec().gain;
+            for slot in 0..SHARED_INPUTS {
+                for field in 0..=3u8 {
+                    let raw = 61 + slot as u8;
+                    let mut chip = It87xx::new(chip_kind, 0, BASE);
+                    let mut io = replay(&registers(&[
+                        (SHARED_INPUT_SELECT, field << (2 * slot)),
+                        (TEMPERATURE_REGISTERS[FIRST_SHARED_TEMPERATURE + slot], raw),
+                    ]));
+                    let got = temperature_and_shared_voltage_readings(&mut chip, &mut io);
+                    let expected: Vec<(String, Option<f64>)> = match field {
+                        0 => vec![],
+                        1 => vec![(format!("board.vin{}", 10 + slot), Some(f64::from(raw) * gain))],
+                        _ => vec![(format!("board.temp.temp{}", 4 + slot), Some(f64::from(raw)))],
+                    };
+                    assert_eq!(
+                        got,
+                        expected,
+                        "({} register {:#04x}, select field {field:#04b}): expected {} | \
+                         received: {got:?}",
+                        chip_kind.name(),
+                        TEMPERATURE_REGISTERS[FIRST_SHARED_TEMPERATURE + slot],
+                        ["nothing", "a voltage", "a temperature", "a temperature"]
+                            [usize::from(field)],
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn voltage_inputs_10_to_12_have_a_key_and_a_label() {
+        let mut chip = It87xx::new(Chip::It8688E, 0, BASE);
+        let mut io = replay(&registers(&[
+            (SHARED_INPUT_SELECT, 0b01_01_01),
+            (0x2C, 61),
+            (0x2D, 62),
+            (0x2E, 63),
+        ]));
+        let channels = chip.discover(&mut io).unwrap();
+        let named: Vec<(&str, &str)> = channels
+            .iter()
+            .filter(|channel| channel.kind == SensorKind::Voltage)
+            .map(|channel| (channel.key.as_str(), channel.label.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [("board.vin10", "VIN10"), ("board.vin11", "VIN11"), ("board.vin12", "VIN12")]
+        );
+    }
+
+    /// The inputs the select register doesn't govern are as they were: a
+    /// chip declares exactly its own fixed voltages and temperatures when the
+    /// select register says nothing.
+    #[test]
+    fn inputs_outside_the_select_register_keep_their_keys() {
+        let keys = |chip_kind: Chip| {
+            let mut chip = It87xx::new(chip_kind, 0, BASE);
+            let mut all = vec![(SHARED_INPUT_SELECT, 0)];
+            all.extend((0x20..=0x2F).map(|register| (register, 50)));
+            let mut io = replay(&registers(&all));
+            let channels = chip.discover(&mut io).unwrap();
+            channels
+                .into_iter()
+                .map(|channel| channel.key)
+                .filter(|key| key.starts_with("board.temp.") || key.starts_with("board.vin"))
+                .collect::<Vec<_>>()
+        };
+        let vins = |count: usize| (0..count).map(|n| format!("board.vin{n}")).collect::<Vec<_>>();
+        let temps = |count: usize| (1..=count).map(|n| format!("board.temp.temp{n}"));
+        let expect = |temperatures: usize, voltages: Vec<String>| -> Vec<String> {
+            temps(temperatures).chain(voltages).collect()
+        };
+        assert_eq!(keys(Chip::It8686E), expect(3, vins(10)));
+        assert_eq!(keys(Chip::It8688E), expect(3, vins(10)));
+        assert_eq!(keys(Chip::It8628E), expect(3, vins(10)));
+        assert_eq!(keys(Chip::It8620E), expect(3, vins(9)), "(IT8620E has no input 9)");
+    }
+
+    /// A read of the select register that did not take leaves the three
+    /// registers unread: neither a voltage nor a temperature is published.
+    #[test]
+    fn a_select_register_read_that_did_not_take_publishes_neither_kind() {
+        let mut chip = It87xx::new(Chip::It8686E, 0, BASE);
+        let mut io = StaleOnceSuperIo {
+            io: replay(&registers(&[
+                (SHARED_INPUT_SELECT, 0b10_01_10),
+                (0x29, 41),
+                (0x2C, 61),
+                (0x2D, 62),
+                (0x2E, 63),
+            ])),
+            register: SHARED_INPUT_SELECT,
+            selected: 0,
+            was_stale: false,
+        };
+        let channels = chip.discover(&mut io).unwrap();
+        let keys: Vec<&str> = channels.iter().map(|channel| channel.key.as_str()).collect();
+        assert!(
+            keys.contains(&"board.temp.temp1")
+                && !keys.iter().any(|key| {
+                    ["board.temp.temp4", "board.temp.temp5", "board.temp.temp6"].contains(key)
+                        || ["board.vin10", "board.vin11", "board.vin12"].contains(key)
+                }),
+            "(IT8686E, select register read stale): expected temperature 1 and none of 4 to 6 or \
+             voltages 10 to 12 | received: {keys:?}"
+        );
+    }
+
+    /// The out-of-tree driver gives the IT8655E and IT8665E temperatures 4 to
+    /// 6 without reading `0x77` (`it87.c` at the `has_six_temp` probe), and
+    /// they have no voltage inputs 10 to 12.
+    #[test]
+    fn the_it8655e_and_it8665e_read_registers_2c_to_2e_as_temperatures_without_the_select() {
+        for chip_kind in [Chip::It8655E, Chip::It8665E] {
+            let mut chip = It87xx::new(chip_kind, 0, BASE);
+            let mut io = replay(&registers(&[(0x2C, 61), (0x2D, 62), (0x2E, 63)]));
+            let log = io.write_log();
+            log.lock().unwrap().clear();
+            let got = temperature_and_shared_voltage_readings(&mut chip, &mut io);
+            assert_eq!(
+                got,
+                [
+                    ("board.temp.temp4".to_owned(), Some(61.0)),
+                    ("board.temp.temp5".to_owned(), Some(62.0)),
+                    ("board.temp.temp6".to_owned(), Some(63.0)),
+                ],
+                "({}, select register 0): expected temperatures 4 to 6",
+                chip_kind.name()
+            );
+            let selected = log.lock().unwrap().iter().any(|write| {
+                matches!(write, SuperIoWrite::HwmIndex { index, .. } if *index == SHARED_INPUT_SELECT)
+            });
+            assert!(!selected, "({}): expected register 0x77 never to be read", chip_kind.name());
+        }
+    }
+
+    #[test]
+    fn a_temperature_register_is_a_voltage_register_only_where_the_chip_shares_inputs() {
+        for chip in Chip::ALL {
+            let spec = chip.spec();
+            assert!(spec.temperatures <= TEMPERATURE_REGISTERS.len(), "{}", chip.name());
+            let temperature_registers = &TEMPERATURE_REGISTERS[..spec.temperatures];
+            let voltage_registers = &VOLTAGE_REGISTERS[..spec.voltage_slots()];
+            let overlap: Vec<u8> = temperature_registers
+                .iter()
+                .copied()
+                .filter(|register| voltage_registers.contains(register))
+                .collect();
+            assert!(
+                overlap.is_empty() || spec.shared_inputs,
+                "({}): expected no register read as a temperature and a voltage without a \
+                 select register | received: {overlap:02x?}",
+                chip.name()
+            );
+        }
     }
 
     #[test]
@@ -882,7 +1293,8 @@ mod tests {
         let chip = It87xx::new(Chip::It8686E, 0, BASE);
         let mut io = replay(&registers(&[(0x20, 100), (0x21, 0), (0x22, 0xFF), (0x2F, 255 - 1)]));
         let volts = chip.read_voltages(&mut io).unwrap();
-        assert_eq!(volts.len(), 10);
+        assert_eq!(volts.len(), 13, "(voltage slots): inputs 10 to 12 exist on this chip");
+        assert!(volts[10..].iter().all(Option::is_none), "(inputs 10 to 12 not selected)");
         assert!((volts[0].unwrap() - 1.2).abs() < 1e-9);
         assert_eq!(volts[1], None);
         assert_eq!(volts[2], None);
@@ -1048,7 +1460,7 @@ mod tests {
         ]));
         let channels = chip.discover(&mut io).unwrap();
         let keys: Vec<&str> = channels.iter().map(|c| c.key.as_str()).collect();
-        // Temperatures 2 and 4 read 0 (no sensor); fans 2 to 5 have a count
+        // Temperature 2 reads 0 (no sensor); fans 2 to 5 have a count
         // of 0 (no tachometer); all four duty controls are in manual mode, so
         // they read, three of them as 0 %.
         assert_eq!(

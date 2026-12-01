@@ -342,10 +342,26 @@ NCT6779D and later:
 4. Exit: write `0x02` to register `0x02`.
 5. Access: address register at base + 5, data at base + 6. Vendor register
    `0x58` reads `0x90`.
-6. Temperatures at `0x29 + i`; voltages at `0x20`–`0x28`; fan tachometers
-   16-bit, low bytes `0x0D`, `0x0E`, `0x0F`, `0x80`, `0x82`, `0x4C`, high
-   bytes `0x18`, `0x19`, `0x1A`, `0x81`, `0x83`, `0x4D`;
-   RPM = 1,350,000 / (count × 2).
+6. Temperatures 1 to 3 at `0x29`–`0x2B`; voltages at `0x20`–`0x28` and
+   input 9 at `0x2F`; fan tachometers 16-bit, low bytes `0x0D`, `0x0E`,
+   `0x0F`, `0x80`, `0x82`, `0x4C`, high bytes `0x18`, `0x19`, `0x1A`, `0x81`,
+   `0x83`, `0x4D`; RPM = 1,350,000 / (count × 2).
+7. Registers `0x2C`–`0x2E` are temperatures 4 to 6 or voltage inputs 10 to 12.
+   Register `0x77` says which, in two bits for each (low pair for `0x2C`): 0
+   nothing, 1 a voltage, 2 or 3 a temperature. Only IT8620E, IT8628E, IT8686E,
+   IT8688E, IT8689E and IT8696E are read this way (`FEAT_SIX_TEMP` in both
+   Linux drivers; a register set to 0 shows nothing). The IT8655E and IT8665E
+   read all three as temperatures without `0x77` and have no inputs 10 to 12,
+   and SysPilot refuses them for their bank select anyway. There is no seventh
+   temperature (`0x2F` is voltage input 9). The out-of-tree driver also has the
+   IT8698E, which SysPilot does not detect. The Linux `it87` driver (mainline
+   `drivers/hwmon/it87.c`, and Frank Crawford's out-of-tree `it87` for the
+   IT8686E, IT8688E, IT8689E, IT8696E and IT8698E) reads `0x29 + i` for `i` below 6
+   and sets the temperature and voltage masks from `0x77`.
+   LibreHardwareMonitor reads `0x29 + i` for every temperature it declares,
+   without `0x77`, and declares seven for the IT8686E, so it can show a
+   voltage byte as a temperature. The IT8613E has three temperatures: both
+   Linux drivers say so, LibreHardwareMonitor declares four.
 
 ### Memory modules over SMBus
 
