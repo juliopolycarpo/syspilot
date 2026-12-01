@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Runs Windows PowerShell as the program: once ending at once with a
-    known code, once sleeping past a three-second limit with a child of
+    known code, once sleeping past a five-second limit with a child of
     its own; and whoami with no arguments. Both processes of the sleeping
     one are stopped again if the call did not stop them. Needs nothing
     else, so CI runs it, in PowerShell 7 and in Windows PowerShell 5.1.
@@ -36,14 +36,19 @@ $slow = "Start-Process '$powershell' -NoNewWindow -ArgumentList '-NoProfile', '-
     "while (-not (Test-Path '$childPidFile')) { Start-Sleep -Milliseconds 50 }; Set-Content '$pidFile' `$PID; Start-Sleep 60"
 $started = Get-Date
 $message = ''
+# Long enough for the program and its child to start and write their IDs
+# (about 1 s on a development machine, in either shell), short enough not to
+# be most of the test's time. A limit that is too short is not missed: the
+# assertions on the two IDs below fail.
+$limit = 5
 try {
     try {
-        Invoke-BoundedProcess -What 'slow program' -FilePath $powershell -Arguments '-NoProfile', '-Command', "`"$slow`"" -Seconds 10 | Out-Null
+        Invoke-BoundedProcess -What 'slow program' -FilePath $powershell -Arguments '-NoProfile', '-Command', "`"$slow`"" -Seconds $limit | Out-Null
     } catch {
         $message = $_.Exception.Message
     }
     $waited = ((Get-Date) - $started).TotalSeconds
-    Assert-Equal 'failure of a program past its limit' $true ($message -like '(slow program): expected powershell.exe to end within 10 s | received: still running*')
+    Assert-Equal 'failure of a program past its limit' $true ($message -like "(slow program): expected powershell.exe to end within $limit s | received: still running*")
     Assert-Equal 'returned well before the program would have ended' $true ($waited -lt 30)
     $childId = if (Test-Path -LiteralPath $pidFile) { [int] (Get-Content -LiteralPath $pidFile) } else { 0 }
     Assert-Equal 'program past its limit wrote its process ID' $true ($childId -gt 0)
