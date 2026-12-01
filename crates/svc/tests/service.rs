@@ -735,6 +735,9 @@ fn uninstall_waits_for_the_programs_of_its_folder_only_when_asked() {
         stderr.is_empty() || stderr.starts_with("Waited "),
         "(uninstall --wait-for-processes): expected nothing or `Waited ...` on stderr | received: {stderr:?}"
     );
+    // No polling: the command waits on the app's process object, the one
+    // `try_wait` asks. The process list and the image path can't be the
+    // witness, since both change before the object is signaled (#269).
     let state = app.child.try_wait().expect("the stand-in can be asked");
     assert!(
         state.is_some(),

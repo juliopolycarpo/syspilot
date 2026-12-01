@@ -1150,14 +1150,16 @@ trends need the readings, and the app is still a subscriber.
 
 **Decision.** `uninstall --wait-for-processes`, which the installer runs just
 before it deletes the files, waits up to 10 s for SysPilot's programs in its
-own folder to exit, as before. Whatever still runs then is ended with
-`TerminateProcess` and given 2 s, all together, to exit: a program counts as
-ended when the handle that ended it is signaled. Before ending,
-the image path of the opened handle is checked: it must be an installed
-program in that folder, because Windows reuses a process id soon after its
-process exits and the service runs as LocalSystem. What was ended, and
-anything that wouldn't end, is written to the error output, and the removal
-goes on either way.
+own folder to exit, as before. Each program is held by a handle that is opened
+at the first look that finds it, and from then on it has exited when that
+handle is signaled, not when it leaves the process list or its image can't be
+read. The image path of the opened handle is checked then: it must be an
+installed program in that folder, because Windows reuses a process id soon
+after its process exits and the service runs as LocalSystem. Whatever still
+runs after the 10 s is ended through the same handle with `TerminateProcess`
+and given 2 s, all together, to exit. What was ended, and anything that
+wouldn't end, is written to the error output, and the removal goes on either
+way.
 
 **Why.** The installer's own close action for the app (`CloseApplication` in
 `installer/syspilot.wxs`) asks it to close in the first phase and ends it in a
@@ -1182,31 +1184,46 @@ failed run was not seen directly: the timings fit an app that stayed alive,
 and `scripts/test-package.ps1` now reports what the installer log says about
 the folder if it recurs.
 
-**Ended means exited.** `TerminateProcess` is asynchronous: Microsoft's page
+**Exited means signaled.** `TerminateProcess` is asynchronous: Microsoft's page
 says to call `WaitForSingleObject` on the process handle to be sure the process
 has terminated. The first version looked at the process list instead, which
 counts a program whose image path can't be read as gone. While a process is
-torn down that read fails before its object is signaled (issue #269): in
-runs of a test program ended with `TerminateProcess`, the read failed with the
-object unsignaled in 15 of 600 runs on an idle machine and 145 of 1,000 with
-the CPU loaded, and deleting the executable then failed with "Access is
-denied" in 91 of those 145. The Toolhelp list itself kept the process until it
-was signaled in every run. `a_real_program_that_does_not_leave_is_ended`
-failed once on CI for this reason (#268); the full sequence passed 1,100 of
-1,100 times here, because the list snapshot takes several milliseconds after
-the end and covers most of the window, so that failure itself was not
-reproduced. The handle that ends the process is opened with
-`PROCESS_SYNCHRONIZE` as well, every program is ended first, and the 2 s are
-then spent waiting on those handles, so one stuck program does not use up the
-time of the others. A handle still unsignaled after the 2 s is a program that
-stays, named in the error output. The wait on a handle also covers a program
-that refuses to end because it is already exiting.
+torn down that read fails before its object is signaled: in runs of a test
+program ended with `TerminateProcess`, the read failed with the object
+unsignaled in 15 of 600 runs on an idle machine and 145 of 1,000 with the CPU
+loaded, and deleting the executable then failed with "Access is denied" in 91
+of those 145. The Toolhelp list itself kept the process until it was signaled
+in every run. `a_real_program_that_does_not_leave_is_ended` failed once on CI
+for this reason (#268), and ending was fixed first: the handle that ends the
+process is opened with `PROCESS_SYNCHRONIZE` as well, every program is ended
+before any is waited for, and the 2 s are spent waiting on those handles, so
+one stuck program does not use up the time of the others.
 
-**Not covered.** A program that exits by itself during the 10 s wait is still
-judged by the list and its image path, and so is the identification before
-ending (#269). A program that refused `TerminateProcess` while still running
-and then exits on its own within the grace is named as a survivor and not
-waited for, because no handle is kept for it.
+The 10 s wait and the identification before ending judged exit the same way
+and failed the same way (#269): a program that exits by itself counted as gone
+for a moment before its object was signaled. With a test program killed while
+the wait polled, the wait returned with the object unsignaled in 16 of 600
+runs on an idle machine and 2 of 400 with 24 busy threads; with the program
+killed as the 10 s bound passed, in 25 of 600 and 0 of 400. Held from the
+first look, both tests gave 0 of 600 idle and 0 of 400 loaded. The list now
+only finds programs: a held one is running until its handle is signaled,
+whether or not it is still listed and whatever its image says, and ending it
+needs no second identification, since the open handle keeps its id from
+passing to another program.
+
+A handle still unsignaled after the 2 s is a program that stays, named in the
+error output. A program that refuses to end is waited for as well, because it
+may exit by itself, and is named only if it does not; one that was already
+exiting is waited for and not told as ended.
+
+**Not covered.** A program is held at the first look that finds it. One that
+starts and exits between two looks, 100 ms apart, is never seen; one whose
+image can't be read and that is not exiting is not identified and is left
+alone. A process found with its image unreadable and its exit status set is
+held without being identified, as a program being torn down looks like that
+and holds its files. If an id had been reused by an unrelated process that is
+itself exiting, it would be waited for needlessly: it can't be ended, so the
+worst case is 12 s.
 
 ## 41. The package test fails where the app shows no window, and says what it was doing
 
