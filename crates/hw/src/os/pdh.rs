@@ -151,7 +151,10 @@ impl Query {
     fn visit_items(&mut self, count: usize, bytes: usize, visit: &mut dyn FnMut(&str, f64)) {
         let buffer_units = self.buffer.len() * 4;
         // SAFETY: `self.buffer` is a live allocation of `buffer_units`
-        // 16-bit units; `u64` alignment satisfies `u16`.
+        // 16-bit units; `u64` alignment satisfies `u16`. Every unit is
+        // initialised: `resize(…, 0)` zero-fills what PDH has not written, so
+        // the slice also covers bytes PDH never touched without reading
+        // uninitialised memory.
         let units: &[u16] =
             unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().cast::<u16>(), buffer_units) };
         let base = self.buffer.as_ptr() as usize;
@@ -280,6 +283,41 @@ mod tests {
             names.iter().any(|name| name == "_Total"),
             "processor instances: expected \"_Total\" among them | received: {names:?}"
         );
+    }
+
+    #[test]
+    fn an_empty_buffer_is_grown_once_and_then_reused() {
+        let mut query = Query::open().unwrap();
+        let counter = query.add_counter(r"\Processor Information(*)\Processor Frequency").unwrap();
+        assert!(query.collect());
+        assert!(query.buffer.is_empty(), "(buffer before the first read): expected empty");
+        // A null pointer and size zero make PDH answer PDH_MORE_DATA with the
+        // size it needs, so the first read must grow the buffer and retry.
+        let mut first = 0;
+        assert!(query.for_each_instance(counter, &mut |_, _| first += 1));
+        let grown = query.buffer.len();
+        assert!(grown > 0, "(buffer after the first read): expected it grown | received: empty");
+        assert!(first > 0, "(instances after the regrow): expected > 0 | received: {first}");
+        // The quarter of slack makes the same instance set fit as it is.
+        assert!(query.collect());
+        let mut second = 0;
+        assert!(query.for_each_instance(counter, &mut |_, _| second += 1));
+        assert_eq!(
+            (query.buffer.len(), second),
+            (grown, first),
+            "(second read): expected the buffer kept at {grown} words and {first} instances"
+        );
+    }
+
+    #[test]
+    fn a_result_with_no_items_visits_nothing() {
+        let mut query = Query::open().unwrap();
+        let mut visited = 0;
+        // Zero items from PDH, then a count that claims more than the empty
+        // buffer can hold: neither reads past the buffer.
+        query.visit_items(0, 0, &mut |_, _| visited += 1);
+        query.visit_items(5, 1000, &mut |_, _| visited += 1);
+        assert_eq!(visited, 0, "(items visited from an empty buffer): expected 0");
     }
 
     #[test]

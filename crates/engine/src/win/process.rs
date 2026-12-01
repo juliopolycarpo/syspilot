@@ -5,13 +5,11 @@ use std::ptr;
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
-use syspilot_proto::win::{OwnedHandle, text_at, wide};
+use syspilot_proto::win::{OwnedHandle, last_error_code, token_user_sid, wide};
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::System::Environment::{
     CreateEnvironmentBlock, DestroyEnvironmentBlock, ExpandEnvironmentStringsW,
 };
@@ -139,8 +137,7 @@ fn user_token(sid: Option<&str>) -> Result<Option<OwnedHandle>, OsError> {
             }
             continue;
         }
-        // SAFETY: trivially safe; reads thread-local state.
-        if unsafe { GetLastError() } == ERROR_PRIVILEGE_NOT_HELD {
+        if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
             let stands_in = sid.is_none_or(|sid| {
                 process_user_sid().is_some_and(|own| own.eq_ignore_ascii_case(sid))
             });
@@ -194,44 +191,6 @@ fn session_ids() -> Vec<(u32, bool)> {
     sessions
 }
 
-/// The string SID of the user a token belongs to.
-fn token_user_sid(token: &OwnedHandle) -> Option<String> {
-    // TOKEN_USER is followed by the SID it points to; 256 bytes hold any
-    // SID. `u64` elements give the buffer the alignment the structure needs.
-    let mut buffer = [0u64; 32];
-    let mut returned = 0u32;
-    // SAFETY: `buffer` is writable for the size passed and suitably
-    // aligned; `returned` is a valid out-pointer.
-    let ok = unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            size_of_val(&buffer) as u32,
-            &mut returned,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    // SAFETY: the call succeeded, so the buffer starts with an initialised
-    // `TOKEN_USER` whose SID pointer refers into the same buffer.
-    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    let mut text: *mut u16 = ptr::null_mut();
-    // SAFETY: `sid` is a valid SID (see above); `text` is a valid
-    // out-pointer.
-    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
-        return None;
-    }
-    // SAFETY: on success `text` is a NUL-terminated string, alive until
-    // it is freed below.
-    let sid_string = unsafe { text_at(text) };
-    // SAFETY: `text` was allocated with `LocalAlloc` by the conversion and
-    // is freed exactly once, after its last use.
-    unsafe { LocalFree(text.cast()) };
-    Some(sid_string)
-}
-
 /// The SID of the user this process runs as.
 pub fn process_user_sid() -> Option<String> {
     let mut token: HANDLE = ptr::null_mut();
@@ -272,8 +231,7 @@ pub fn session_user_sid(session: u32) -> Option<String> {
     if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
         return token_user_sid(&OwnedHandle::new(token).ok()?);
     }
-    // SAFETY: trivially safe; reads thread-local state.
-    if unsafe { GetLastError() } == ERROR_PRIVILEGE_NOT_HELD {
+    if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
         return process_user_sid();
     }
     None

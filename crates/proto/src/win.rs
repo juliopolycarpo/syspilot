@@ -7,23 +7,25 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::AtomicU64;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, GENERIC_READ,
-    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_USER, TokenElevation, TokenUser,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    CreateDirectoryW, CreateFileW, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
@@ -35,7 +37,7 @@ use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegOpenKeyExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
-use windows_sys::core::{BOOL, PCWSTR};
+use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::sensor::{SECTION_BYTES, SECTION_WORDS};
 
@@ -49,6 +51,17 @@ pub fn wide(text: &str) -> Vec<u16> {
 pub fn from_wide(buffer: &[u16]) -> String {
     let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
     String::from_utf16_lossy(&buffer[..length])
+}
+
+/// The calling thread's last Win32 error (`GetLastError`).
+///
+/// Call it right after the API call that failed: any other Win32 call in
+/// between, including the `Drop` of a handle guard, can replace the code.
+/// The standard library reads it the same way, so this needs no `unsafe`
+/// block of its own.
+pub fn last_error_code() -> u32 {
+    // `last_os_error` always carries a code; 0 is the "no error" value.
+    io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32
 }
 
 /// The Windows directory, from the kernel (`GetSystemWindowsDirectoryW`),
@@ -123,8 +136,63 @@ impl OwnedHandle {
     }
 }
 
+/// A block the system allocated with `LocalAlloc` and left to the caller to
+/// free (security descriptors, SID strings, power scheme GUIDs), freed with
+/// `LocalFree` when this drops, whichever way the caller returns.
+///
+/// `T` is what the block holds. `T = u16` means a NUL-terminated UTF-16
+/// string, which [`LocalMemory::text`] reads; `c_void` stands for a block
+/// the caller never reads through this type, such as a descriptor.
+pub struct LocalMemory<T>(NonNull<T>);
+
+impl<T> LocalMemory<T> {
+    /// Takes ownership of `pointer`; `None` when it is null.
+    ///
+    /// # Safety
+    ///
+    /// A non-null `pointer` must be the start of a block allocated with
+    /// `LocalAlloc` that nothing else frees, and it must hold an initialised
+    /// `T` for as long as the result lives (for `u16`, a NUL-terminated
+    /// string; for `c_void`, nothing is ever read).
+    pub unsafe fn from_raw(pointer: *mut T) -> Option<Self> {
+        NonNull::new(pointer).map(Self)
+    }
+
+    /// The block, valid for as long as `self` lives.
+    pub fn as_ptr(&self) -> *mut T {
+        self.0.as_ptr()
+    }
+}
+
+impl<T: Copy> LocalMemory<T> {
+    /// A copy of the value in the block.
+    pub fn read(&self) -> T {
+        // SAFETY: `from_raw` requires the block to hold an initialised `T`
+        // that stays valid while `self` lives.
+        unsafe { *self.0.as_ptr() }
+    }
+}
+
+impl LocalMemory<u16> {
+    /// The string in the block, without its terminator. Unpaired surrogates
+    /// become U+FFFD.
+    pub fn text(&self) -> String {
+        // SAFETY: `from_raw` requires a `u16` block to hold a NUL-terminated
+        // string, which stays unchanged while `self` lives.
+        unsafe { text_at(self.0.as_ptr()) }
+    }
+}
+
+impl<T> Drop for LocalMemory<T> {
+    fn drop(&mut self) {
+        // SAFETY: `from_raw` requires a `LocalAlloc` block that nothing else
+        // frees; this is the only owner, and it frees the block once.
+        unsafe { LocalFree(self.0.as_ptr().cast()) };
+    }
+}
+
 /// A security descriptor built from an SDDL string.
-pub struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
+pub struct SecurityDescriptor(LocalMemory<c_void>);
 
 // SAFETY: the descriptor is a private heap allocation that is only read
 // after construction; nothing about it is tied to the creating thread.
@@ -145,7 +213,16 @@ impl SecurityDescriptor {
                 ptr::null_mut(),
             )
         };
-        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(Self(descriptor)) }
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: on success `descriptor` was allocated with `LocalAlloc` by
+        // the conversion, and nothing else owns it.
+        // A null descriptor after success can't happen; `InvalidData` keeps
+        // the path free of a message the service would carry for nothing.
+        unsafe { LocalMemory::from_raw(descriptor) }
+            .map(Self)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
     /// `SECURITY_ATTRIBUTES` referring to this descriptor, for `Create…`
@@ -153,23 +230,32 @@ impl SecurityDescriptor {
     pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0,
+            lpSecurityDescriptor: self.raw(),
             bInheritHandle: 0,
         }
     }
 
     /// The raw descriptor, valid for as long as `self` lives.
     pub fn raw(&self) -> PSECURITY_DESCRIPTOR {
-        self.0
+        self.0.as_ptr()
     }
 }
 
-impl Drop for SecurityDescriptor {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor was allocated by the SDDL conversion with
-        // `LocalAlloc` and is freed exactly once.
-        unsafe { LocalFree(self.0) };
+/// Makes the directory `path` with `descriptor` as its security descriptor
+/// (`CreateDirectoryW`).
+///
+/// Anything already at `path`, a directory or not, fails with
+/// `ERROR_ALREADY_EXISTS`: the caller made it a moment ago or means to be
+/// its maker, and what it finds there isn't what it asked for. A caller that
+/// takes an existing directory and inspects it reads the code itself.
+pub fn create_dir_with(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<()> {
+    let path_w = wide(&path.to_string_lossy());
+    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`,
+    // which outlives the call.
+    if unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(())
 }
 
 /// Whether the kernel object behind `handle` is owned by LocalSystem or the
@@ -195,15 +281,93 @@ pub fn is_owned_by_system_or_administrators(handle: &OwnedHandle) -> io::Result<
     if status != 0 {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
+    // SAFETY: on success `descriptor` was allocated with `LocalAlloc` by
+    // `GetSecurityInfo`, and nothing else owns it. Owning it frees it on
+    // every path out of here.
+    let Some(descriptor) = (unsafe { LocalMemory::from_raw(descriptor) }) else {
+        // Null after success can't happen; see `SecurityDescriptor::from_sddl`.
+        return Err(io::ErrorKind::InvalidData.into());
+    };
     // SAFETY: on success `owner` points to a valid SID inside `descriptor`,
-    // which is alive until the `LocalFree` below; the call only reads it.
+    // which is alive until the end of this function; the call only reads it.
     let is_system = unsafe { IsWellKnownSid(owner, WinLocalSystemSid) } != 0;
     // SAFETY: `owner` still points into the live `descriptor` and the call
     // only reads the SID; the `||` skips it when LocalSystem already matched.
     let trusted = is_system || unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) } != 0;
-    // SAFETY: `descriptor` was allocated by `GetSecurityInfo` and is freed once.
-    unsafe { LocalFree(descriptor) };
+    drop(descriptor);
     Ok(trusted)
+}
+
+/// The string SID (`S-1-5-21-...`) of the user a token belongs to; `None`
+/// when the token can't be queried (it wasn't opened with `TOKEN_QUERY`, or
+/// it isn't a token).
+pub fn token_user_sid(token: &OwnedHandle) -> Option<String> {
+    // TOKEN_USER is followed by the SID it points to; 256 bytes hold any
+    // SID. `u64` elements give the buffer the alignment the structure needs.
+    let mut buffer = [0u64; 32];
+    let mut returned = 0u32;
+    // SAFETY: `buffer` is writable for the size passed and suitably
+    // aligned; `returned` is a valid out-pointer.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+            &mut returned,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded, so the buffer starts with an initialised
+    // `TOKEN_USER` whose SID pointer refers into the same buffer.
+    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    // SAFETY: `sid` is a valid SID (see above) inside `buffer`, which is
+    // alive for the call.
+    unsafe { sid_to_string(sid) }
+}
+
+/// Whether a token is elevated (`TokenIsElevated`): set for an elevated
+/// administrator and for LocalSystem, clear for a standard user and for an
+/// administrator who hasn't elevated. The error is why the token couldn't be
+/// queried.
+pub fn token_is_elevated(token: &OwnedHandle) -> io::Result<bool> {
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned = 0u32;
+    // SAFETY: `elevation` is writable for the size passed, which is what the
+    // `TokenElevation` class fills; `returned` is a valid out-pointer.
+    let queried = unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    if queried == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(elevation.TokenIsElevated != 0)
+}
+
+/// The string form of the SID at `sid` (`S-1-5-18`), or `None` when the
+/// system refuses it.
+///
+/// # Safety
+///
+/// `sid` must point at a valid SID that stays alive during the call.
+unsafe fn sid_to_string(sid: PSID) -> Option<String> {
+    let mut text: PWSTR = ptr::null_mut();
+    // SAFETY: the caller vouches for `sid`; `text` is a valid out-pointer.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return None;
+    }
+    // SAFETY: on success `text` is a NUL-terminated string the system
+    // allocated with `LocalAlloc`; nothing else owns it.
+    let text = unsafe { LocalMemory::from_raw(text) }?;
+    Some(text.text())
 }
 
 /// A connected byte-mode named pipe, client or server end.
@@ -238,8 +402,7 @@ impl PipeStream {
             if handle != INVALID_HANDLE_VALUE {
                 return Ok(Self { handle: OwnedHandle::new(handle)? });
             }
-            // SAFETY: trivially safe; reads the calling thread's last error.
-            if unsafe { GetLastError() } != ERROR_PIPE_BUSY {
+            if last_error_code() != ERROR_PIPE_BUSY {
                 return Err(io::Error::last_os_error());
             }
             // SAFETY: `name` is NUL-terminated and outlives the call.
@@ -325,8 +488,9 @@ impl MappedSection {
                 name.as_ptr(),
             )
         };
-        // SAFETY: trivially safe; must be read before any other API call.
-        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        // Read before any other API call: it reports an existing section
+        // even when the call succeeded.
+        let already_exists = last_error_code() == ERROR_ALREADY_EXISTS;
         let handle = OwnedHandle::new(handle)?;
         if already_exists {
             return Err(io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS as i32));
@@ -550,8 +714,12 @@ mod tests {
     use crate::sensor::{Sample, SectionReader, SectionWriter};
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_KEY_DELETED,
-        ERROR_NO_MORE_ITEMS, SetLastError,
+        ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, SetLastError,
     };
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Memory::{LMEM_FIXED, LocalAlloc};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     /// World-readable, so the test also passes for a non-elevated user.
     const TEST_SDDL: &str = "D:(A;;GA;;;WD)";
@@ -639,6 +807,32 @@ mod tests {
     }
 
     #[test]
+    fn the_last_error_is_the_code_the_thread_set() {
+        for code in [ERROR_INVALID_HANDLE, ERROR_PIPE_BUSY, 0] {
+            // SAFETY: trivially safe; sets the calling thread's last error.
+            unsafe { SetLastError(code) };
+            let received = last_error_code();
+            assert_eq!(
+                received, code,
+                "(last_error_code after SetLastError({code})): expected {code} | received: {received}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_error_is_the_code_of_the_call_that_failed() {
+        let name = wide(&unique_name("no-such-section"));
+        // SAFETY: `name` is NUL-terminated and outlives the call.
+        let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
+        assert!(handle.is_null(), "(OpenFileMappingW of a missing section): expected null");
+        let received = last_error_code();
+        assert_eq!(
+            received, ERROR_FILE_NOT_FOUND,
+            "(last_error_code after a failed open): expected ERROR_FILE_NOT_FOUND | received: {received}"
+        );
+    }
+
+    #[test]
     fn handle_wrapper_rejects_null_and_invalid_handles_with_the_last_error() {
         for (label, handle) in
             [("null", ptr::null_mut()), ("INVALID_HANDLE_VALUE", INVALID_HANDLE_VALUE)]
@@ -690,6 +884,209 @@ mod tests {
     fn handle_wrapper_can_cross_threads() {
         fn assert_send_and_sync<T: Send + Sync>() {}
         assert_send_and_sync::<OwnedHandle>();
+    }
+
+    /// A `LocalAlloc` block holding `text` in UTF-16 and a NUL.
+    fn local_string(text: &str) -> LocalMemory<u16> {
+        let units: Vec<u16> = wide(text);
+        // SAFETY: a fixed block of the size asked for; the result is checked.
+        let block = unsafe { LocalAlloc(LMEM_FIXED, units.len() * 2) }.cast::<u16>();
+        assert!(!block.is_null(), "(LocalAlloc of {} bytes): expected a block", units.len() * 2);
+        // SAFETY: `block` holds room for `units.len()` units and doesn't
+        // overlap the vector.
+        unsafe { ptr::copy_nonoverlapping(units.as_ptr(), block, units.len()) };
+        // SAFETY: `block` is a `LocalAlloc` block that nothing else owns,
+        // holding a NUL-terminated string.
+        unsafe { LocalMemory::from_raw(block) }.expect("(LocalAlloc block): expected non-null")
+    }
+
+    #[test]
+    fn a_null_pointer_owns_nothing() {
+        // SAFETY: a null pointer is the case `from_raw` answers with `None`.
+        let owned = unsafe { LocalMemory::<u32>::from_raw(ptr::null_mut()) };
+        assert!(owned.is_none(), "(LocalMemory::from_raw(null)): expected None");
+    }
+
+    #[test]
+    fn local_memory_reads_what_the_block_holds() {
+        // SAFETY: a fixed block of the size asked for; the result is checked.
+        let block = unsafe { LocalAlloc(LMEM_FIXED, size_of::<u32>()) }.cast::<u32>();
+        assert!(!block.is_null(), "(LocalAlloc): expected a block");
+        // SAFETY: `block` is valid for a `u32` write.
+        unsafe { block.write(0xC0FF_EE42) };
+        // SAFETY: `block` is a `LocalAlloc` block that nothing else owns,
+        // now holding an initialised `u32`.
+        let owned = unsafe { LocalMemory::from_raw(block) }.expect("(block): expected non-null");
+        assert_eq!(owned.as_ptr(), block, "(LocalMemory::as_ptr): expected the block");
+        assert_eq!(owned.read(), 0xC0FF_EE42, "(LocalMemory::read): expected the stored value");
+    }
+
+    #[test]
+    fn local_memory_reads_a_string_up_to_its_terminator() {
+        for expected in ["", "S-1-5-18", "pt-BR \u{e9}\u{1f600}"] {
+            let received = local_string(expected).text();
+            assert_eq!(received, expected, "(LocalMemory::text): expected {expected:?}");
+        }
+    }
+
+    #[test]
+    fn a_sid_is_written_in_its_string_form() {
+        for expected in ["S-1-5-18", "S-1-5-32-544", "S-1-1-0"] {
+            let text = wide(expected);
+            let mut sid: PSID = ptr::null_mut();
+            // SAFETY: `text` is NUL-terminated and outlives the call; `sid` is
+            // a valid out-pointer.
+            let converted = unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) };
+            assert_ne!(converted, 0, "(SID {expected}): {}", io::Error::last_os_error());
+            // SAFETY: on success `sid` is a `LocalAlloc` block that nothing
+            // else owns; it is never read through the guard.
+            let owned = unsafe { LocalMemory::from_raw(sid) }.expect("(SID): expected non-null");
+            // SAFETY: `owned` holds the valid SID the conversion made.
+            let received = unsafe { sid_to_string(owned.as_ptr()) };
+            assert_eq!(
+                received.as_deref(),
+                Some(expected),
+                "(sid_to_string): expected {expected} | received: {received:?}"
+            );
+        }
+    }
+
+    /// This process's token, open for queries.
+    fn own_token() -> OwnedHandle {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
+        // pseudo-handle that needs no closing.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: `process` is that pseudo-handle; `token` is a valid
+        // out-pointer.
+        let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+        assert_ne!(opened, 0, "(OpenProcessToken): {}", io::Error::last_os_error());
+        OwnedHandle::new(token).expect("(process token): expected a handle")
+    }
+
+    /// A handle that is not a token: an open file.
+    fn file_handle() -> OwnedHandle {
+        use std::os::windows::io::IntoRawHandle;
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        OwnedHandle::new(file.into_raw_handle()).unwrap()
+    }
+
+    /// What `whoami` prints for `arguments`, which no code of ours produced.
+    fn whoami(arguments: &[&str]) -> String {
+        let program = windows_directory().unwrap().join(r"System32\whoami.exe");
+        let output = std::process::Command::new(program).args(arguments).output().unwrap();
+        assert!(
+            output.status.success(),
+            "(whoami {arguments:?}): expected success | received: {output:?}"
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn the_user_of_a_token_is_the_one_whoami_reports() {
+        let sid = token_user_sid(&own_token());
+        assert!(
+            sid.as_deref().is_some_and(|sid| sid.starts_with("S-1-")),
+            "(token_user_sid): expected a string SID like S-1-5-... | received: {sid:?}"
+        );
+        // `"DOMAIN\user","S-1-5-21-..."`: the SID is the last quoted field.
+        let line = whoami(&["/user", "/fo", "csv", "/nh"]);
+        let reported = line.trim().rsplit(',').next().unwrap_or_default().trim_matches('"');
+        assert_eq!(
+            sid.as_deref(),
+            Some(reported),
+            "(token_user_sid): expected the SID whoami reports | received: {sid:?}"
+        );
+    }
+
+    #[test]
+    fn the_elevation_of_a_token_is_the_one_whoami_reports() {
+        let elevated = token_is_elevated(&own_token());
+        // An elevated administrator runs at High integrity (S-1-16-12288) and
+        // LocalSystem at System (S-1-16-16384); a standard user and an
+        // unelevated administrator at Medium. The SID is read, not the
+        // level's name, which the system's language translates.
+        let groups = whoami(&["/groups", "/fo", "csv", "/nh"]);
+        let expected = groups.contains("\"S-1-16-12288\"") || groups.contains("\"S-1-16-16384\"");
+        assert_eq!(
+            elevated.as_ref().ok(),
+            Some(&expected),
+            "(token_is_elevated): expected {expected} (integrity level in whoami /groups) | received: {elevated:?}"
+        );
+    }
+
+    #[test]
+    fn a_handle_that_is_not_a_token_has_no_user_and_no_elevation() {
+        let file = file_handle();
+        let sid = token_user_sid(&file);
+        assert_eq!(sid, None, "(token_user_sid of a file handle): expected None");
+        let error = token_is_elevated(&file).unwrap_err();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_INVALID_HANDLE as i32),
+            "(token_is_elevated of a file handle): expected ERROR_INVALID_HANDLE | received: {error}"
+        );
+    }
+
+    /// A path in the temp folder that is free now and removed when this drops.
+    struct ScratchPath(PathBuf);
+
+    impl ScratchPath {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("SysPilot-Test-create-dir-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for ScratchPath {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_directory_is_made_once_and_refused_as_existing_after() {
+        let scratch = ScratchPath::new("once");
+        let descriptor = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        let first = create_dir_with(&scratch.0, &descriptor);
+        assert!(first.is_ok(), "(create_dir_with a new path): expected Ok | received: {first:?}");
+        assert!(scratch.0.is_dir(), "(create_dir_with): expected a directory at the path");
+        let second = create_dir_with(&scratch.0, &descriptor).unwrap_err();
+        assert_eq!(
+            second.raw_os_error(),
+            Some(ERROR_ALREADY_EXISTS as i32),
+            "(create_dir_with an existing directory): expected ERROR_ALREADY_EXISTS | received: {second}"
+        );
+    }
+
+    #[test]
+    fn a_file_in_the_way_is_refused_as_existing() {
+        let scratch = ScratchPath::new("file");
+        std::fs::write(&scratch.0, "not a directory").unwrap();
+        let descriptor = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        let received = create_dir_with(&scratch.0, &descriptor);
+        // The cleanup removes a directory tree, so take the file away here.
+        std::fs::remove_file(&scratch.0).unwrap();
+        let error = received.unwrap_err();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_ALREADY_EXISTS as i32),
+            "(create_dir_with over a file): expected ERROR_ALREADY_EXISTS | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_directory_under_a_missing_parent_is_an_error_with_the_system_code() {
+        let scratch = ScratchPath::new("orphan");
+        let descriptor = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        let error = create_dir_with(&scratch.0.join("child"), &descriptor).unwrap_err();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_PATH_NOT_FOUND as i32),
+            "(create_dir_with under a missing parent): expected ERROR_PATH_NOT_FOUND | received: {error}"
+        );
     }
 
     #[test]

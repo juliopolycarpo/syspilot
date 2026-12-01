@@ -32,9 +32,9 @@ use syspilot_proto::frame::{FrameError, read_frame, write_frame};
 use syspilot_proto::message::{
     ErrorCode, Event as ClientEvent, Request, Response, ServiceError, Welcome,
 };
-use syspilot_proto::win::{OwnedHandle, PipeStream, SecurityDescriptor, wide};
+use syspilot_proto::win::{OwnedHandle, PipeStream, SecurityDescriptor, last_error_code, wide};
 use syspilot_proto::{Instance, PROTOCOL_VERSION};
-use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, HANDLE};
+use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Pipes::{
@@ -404,8 +404,7 @@ fn listen(
         // no overlapped structure is needed.
         let connected = unsafe { ConnectNamedPipe(instance.raw(), ptr::null_mut()) } != 0
             // A client that connected between creation and this call.
-            // SAFETY: trivially safe; reads thread-local state.
-            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+            || last_error_code() == ERROR_PIPE_CONNECTED;
         if !connected {
             limit.release();
             continue;

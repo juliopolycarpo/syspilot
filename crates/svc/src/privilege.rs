@@ -86,10 +86,8 @@ pub fn pipe_client_sid(pipe: &PipeStream) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_proto::win::OwnedHandle;
-    use windows_sys::Win32::Security::{
-        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
-    };
+    use syspilot_proto::win::{OwnedHandle, token_is_elevated};
+    use windows_sys::Win32::Security::TOKEN_QUERY;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     /// What the process token itself says: `TokenIsElevated`, which is set
@@ -105,21 +103,7 @@ mod tests {
         let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
         assert_ne!(opened, 0, "(OpenProcessToken): {}", std::io::Error::last_os_error());
         let token = OwnedHandle::new(token).expect("(process token): expected a handle");
-        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let mut returned = 0u32;
-        // SAFETY: `elevation` is writable for the size passed; `returned` is
-        // a valid out-pointer; `token` is open for `TOKEN_QUERY`.
-        let queried = unsafe {
-            GetTokenInformation(
-                token.raw(),
-                TokenElevation,
-                (&raw mut elevation).cast(),
-                size_of::<TOKEN_ELEVATION>() as u32,
-                &mut returned,
-            )
-        };
-        assert_ne!(queried, 0, "(GetTokenInformation): {}", std::io::Error::last_os_error());
-        elevation.TokenIsElevated != 0
+        token_is_elevated(&token).expect("(process token): expected its elevation to be read")
     }
 
     #[test]

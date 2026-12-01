@@ -17,8 +17,9 @@ use syspilot_engine::os::{Hive, RegValue, Registry, Sessions};
 use syspilot_engine::win::{WinRegistry, WinSessions, process_user_sid};
 use syspilot_proto::message::{ErrorCode, Request};
 use syspilot_proto::profile::Profile;
+use syspilot_proto::win::OwnedHandle;
 use syspilot_proto::{Client, ClientError, Instance};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, ImpersonateLoggedOnUser, LUA_TOKEN, RevertToSelf, TOKEN_ALL_ACCESS,
 };
@@ -209,7 +210,10 @@ impl Drop for ProfileFile {
 
 /// While alive, the calling thread acts as a standard user: the same token
 /// Windows gives an administrator who has not elevated.
-struct StandardUser(HANDLE);
+struct StandardUser {
+    /// Held so that it closes after the impersonation ends (see `Drop`).
+    _token: OwnedHandle,
+}
 
 impl StandardUser {
     fn impersonate() -> Self {
@@ -223,11 +227,14 @@ impl StandardUser {
         let opened =
             unsafe { OpenProcessToken(current_process, TOKEN_ALL_ACCESS, &mut process_token) };
         assert_ne!(opened, 0, "open the process token: {}", std::io::Error::last_os_error());
+        // Closed when it goes out of scope, on a failed assertion as well.
+        let process_token =
+            OwnedHandle::new(process_token).expect("(process token): expected a handle");
         // SAFETY: `process_token` is valid; no SIDs or privileges are
         // listed explicitly; the flag asks for the standard-user variant.
         let created = unsafe {
             CreateRestrictedToken(
-                process_token,
+                process_token.raw(),
                 LUA_TOKEN,
                 0,
                 ptr::null(),
@@ -239,24 +246,20 @@ impl StandardUser {
             )
         };
         assert_ne!(created, 0, "create the filtered token: {}", std::io::Error::last_os_error());
-        // SAFETY: `process_token` was opened above, is no longer needed and is
-        // closed exactly once.
-        unsafe { CloseHandle(process_token) };
+        let filtered = OwnedHandle::new(filtered).expect("(filtered token): expected a handle");
         // SAFETY: `filtered` is a valid token, created by the call above.
-        let impersonating = unsafe { ImpersonateLoggedOnUser(filtered) };
+        let impersonating = unsafe { ImpersonateLoggedOnUser(filtered.raw()) };
         assert_ne!(impersonating, 0, "impersonate: {}", std::io::Error::last_os_error());
-        Self(filtered)
+        Self { _token: filtered }
     }
 }
 
 impl Drop for StandardUser {
     fn drop(&mut self) {
         // SAFETY: takes no arguments; ends the impersonation started in
-        // `impersonate` on this thread.
+        // `impersonate` on this thread. The token in `_token` closes after
+        // this body returns, so never while it is still being impersonated.
         unsafe { RevertToSelf() };
-        // SAFETY: `self.0` is the token `impersonate` created and owns; it is
-        // closed exactly once, after the impersonation has ended.
-        unsafe { CloseHandle(self.0) };
     }
 }
 

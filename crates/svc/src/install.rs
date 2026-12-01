@@ -13,11 +13,11 @@ use syspilot_engine::win::{self, ScHandle};
 use syspilot_proto::message::{Request, Response};
 use syspilot_proto::profile::Profile;
 use syspilot_proto::tuning::TuneJob;
-use syspilot_proto::win::{OwnedHandle, wide};
+use syspilot_proto::win::{OwnedHandle, last_error_code, wide};
 use syspilot_proto::{APP_PREFERENCES_FILE, Client, Instance};
 use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
-    ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_SPECIFIC_ERROR, GetLastError, NO_ERROR,
+    ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
@@ -47,11 +47,6 @@ const DESCRIPTION: &str = "Keeps the settings you chose in SysPilot applied and 
 /// How long to wait for the service to start or stop.
 const STATE_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn last_error() -> u32 {
-    // SAFETY: trivially safe; reads thread-local state.
-    unsafe { GetLastError() }
-}
-
 fn failure(action: &str, code: u32) -> String {
     format!("{action}: {}", io::Error::from_raw_os_error(code as i32))
 }
@@ -61,7 +56,8 @@ fn open_manager() -> Result<ScHandle, String> {
     let manager = unsafe {
         OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)
     };
-    ScHandle::new(manager).ok_or_else(|| failure("open the service control manager", last_error()))
+    ScHandle::new(manager)
+        .ok_or_else(|| failure("open the service control manager", last_error_code()))
 }
 
 /// Opens the service of `instance`, or `None` when it is not installed.
@@ -72,7 +68,7 @@ fn open_service(manager: &ScHandle, instance: &Instance) -> Result<Option<ScHand
     if let Some(service) = ScHandle::new(service) {
         return Ok(Some(service));
     }
-    match last_error() {
+    match last_error_code() {
         ERROR_SERVICE_DOES_NOT_EXIST => Ok(None),
         code => Err(failure("open the service", code)),
     }
@@ -83,7 +79,7 @@ fn current_status(service: &ScHandle) -> Result<SERVICE_STATUS, String> {
     let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
     // SAFETY: `service` is valid and `status` a valid out-pointer.
     if unsafe { QueryServiceStatus(service.raw(), &mut status) } == 0 {
-        return Err(failure("query the service", last_error()));
+        return Err(failure("query the service", last_error_code()));
     }
     Ok(status)
 }
@@ -185,7 +181,7 @@ fn configure(service: &ScHandle) -> Result<(), String> {
         )
     } == 0
     {
-        return Err(failure("set the service description", last_error()));
+        return Err(failure("set the service description", last_error_code()));
     }
     // Restart twice after a crash, then stay down: a service that keeps
     // crashing should not keep re-applying settings. The count resets after
@@ -212,7 +208,7 @@ fn configure(service: &ScHandle) -> Result<(), String> {
         )
     } == 0
     {
-        return Err(failure("set the service recovery actions", last_error()));
+        return Err(failure("set the service recovery actions", last_error_code()));
     }
     Ok(())
 }
@@ -253,7 +249,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
     let (service, verb) = if let Some(created) = ScHandle::new(created) {
         (created, "installed")
     } else {
-        match last_error() {
+        match last_error_code() {
             ERROR_SERVICE_EXISTS => {}
             code => return Err(failure("create the service", code)),
         }
@@ -278,7 +274,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
             )
         };
         if changed == 0 {
-            return Err(failure("update the service", last_error()));
+            return Err(failure("update the service", last_error_code()));
         }
         (service, "updated")
     };
@@ -289,7 +285,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
     }
     // SAFETY: `service` is valid; no arguments are passed.
     if unsafe { StartServiceW(service.raw(), 0, ptr::null()) } == 0 {
-        match last_error() {
+        match last_error_code() {
             ERROR_SERVICE_ALREADY_RUNNING => {}
             code => return Err(failure("start the service", code)),
         }
@@ -304,7 +300,7 @@ fn stop(service: &ScHandle) -> Result<(), String> {
     let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
     // SAFETY: `service` is valid and `status` a valid out-pointer.
     if unsafe { ControlService(service.raw(), SERVICE_CONTROL_STOP, &mut status) } == 0 {
-        match last_error() {
+        match last_error_code() {
             ERROR_SERVICE_NOT_ACTIVE => return Ok(()),
             code => return Err(failure("stop the service", code)),
         }
@@ -516,7 +512,7 @@ pub fn uninstall(
     if let Some(service) = &service {
         // SAFETY: `service` is valid.
         if unsafe { DeleteService(service.raw()) } == 0 {
-            return Err(failure("remove the service", last_error()));
+            return Err(failure("remove the service", last_error_code()));
         }
     }
     // After the revert, which may have run the tuner from this folder, and

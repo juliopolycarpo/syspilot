@@ -11,10 +11,10 @@ mod services;
 use std::ptr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use syspilot_proto::win::OwnedHandle;
+use syspilot_proto::win::{OwnedHandle, last_error_code};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NOT_ALL_ASSIGNED, ERROR_PATH_NOT_FOUND,
-    ERROR_PRIVILEGE_NOT_HELD, ERROR_SERVICE_DOES_NOT_EXIST, GetLastError, HANDLE, LUID,
+    ERROR_PRIVILEGE_NOT_HELD, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, LUID,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
@@ -45,8 +45,7 @@ fn os_error(context: impl Into<String>, code: u32) -> OsError {
 
 /// Builds an [`OsError`] from the calling thread's last error.
 fn last_error(context: impl Into<String>) -> OsError {
-    // SAFETY: trivially safe; reads thread-local state.
-    os_error(context, unsafe { GetLastError() })
+    os_error(context, last_error_code())
 }
 
 /// Runs `action` with the privilege `name` turned on in this process's
@@ -85,8 +84,7 @@ fn with_privilege<T>(
         let adjusted = unsafe {
             AdjustTokenPrivileges(token.raw(), 0, &privileges, 0, ptr::null_mut(), ptr::null_mut())
         };
-        // SAFETY: trivially safe; reads thread-local state.
-        let code = unsafe { GetLastError() };
+        let code = last_error_code();
         // A token without the privilege "succeeds" with this code.
         if adjusted == 0 || code == ERROR_NOT_ALL_ASSIGNED {
             let code = if adjusted == 0 { code } else { ERROR_ACCESS_DENIED };

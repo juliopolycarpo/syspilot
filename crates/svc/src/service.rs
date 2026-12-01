@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use syspilot_proto::Instance;
-use syspilot_proto::win::wide;
+use syspilot_proto::win::{last_error_code, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
-    ERROR_SERVICE_SPECIFIC_ERROR, GetLastError, NO_ERROR,
+    ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
 };
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::System::EventLog::{
@@ -209,8 +209,7 @@ pub fn run_as_service(instance: &Instance) -> Result<(), String> {
     if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } != 0 {
         return Ok(());
     }
-    // SAFETY: trivially safe; reads thread-local state.
-    match unsafe { GetLastError() } {
+    match last_error_code() {
         ERROR_FAILED_SERVICE_CONTROLLER_CONNECT => {
             Err("This command is for Windows to start the service. To run it yourself, use `run`."
                 .into())

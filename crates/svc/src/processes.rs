@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 
 use syspilot_proto::tuning::TUNER_EXECUTABLE;
 use syspilot_proto::update::UPDATER_EXECUTABLE;
-use syspilot_proto::win::{OwnedHandle, from_wide};
+use syspilot_proto::win::{OwnedHandle, from_wide, last_error_code};
 use syspilot_proto::worker::WORKER_EXECUTABLE;
-use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError};
+use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -99,8 +99,7 @@ impl ProcessTable for SystemProcesses {
             found.push((entry.th32ProcessID, from_wide(&entry.szExeFile)));
             // SAFETY: as for `Process32FirstW`.
             if unsafe { Process32NextW(snapshot.raw(), &mut entry) } == 0 {
-                // SAFETY: trivially safe; reads the calling thread's last error.
-                let reason = unsafe { GetLastError() };
+                let reason = last_error_code();
                 return walk_ended(reason).map(|()| found);
             }
         }

@@ -13,8 +13,8 @@
 use std::ptr;
 
 use syspilot_proto::region::{validate_tag, validate_tip};
-use syspilot_proto::win::{collect_name, from_wide, wide};
-use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, GetLastError};
+use syspilot_proto::win::{collect_name, from_wide, last_error_code, wide};
+use windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS;
 use windows_sys::Win32::Globalization::{EnumUILanguagesW, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Security::SE_TIME_ZONE_NAME;
 use windows_sys::Win32::System::EventLog::{
@@ -111,8 +111,7 @@ fn refused_within(limit: u32) -> Result<bool, OsError> {
     // handle asked for. A query's results may not be ready at once, and an
     // expired timeout fails with ERROR_TIMEOUT, so the call waits for them.
     if unsafe { EvtNext(results.0, 1, &mut event, EVENT_READ_TIMEOUT_MS, 0, &mut returned) } == 0 {
-        // SAFETY: trivially safe; reads thread-local state.
-        return match unsafe { GetLastError() } {
+        return match last_error_code() {
             ERROR_NO_MORE_ITEMS => Ok(false),
             code => Err(os_error(context, code)),
         };

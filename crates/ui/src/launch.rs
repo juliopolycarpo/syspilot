@@ -12,20 +12,19 @@ use syspilot_proto::Instance;
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
 use syspilot_proto::win::{
-    OwnedHandle, SecurityDescriptor, is_owned_by_system_or_administrators, program_data_directory,
-    wide, windows_directory,
+    OwnedHandle, SecurityDescriptor, create_dir_with, is_owned_by_system_or_administrators,
+    program_data_directory, token_is_elevated, wide, windows_directory,
 };
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-    PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationByHandleW,
-    READ_CONTROL, WRITE_DAC,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -127,20 +126,7 @@ pub fn is_elevated() -> bool {
     }
     // Closed when it goes out of scope, whichever way this returns.
     let Ok(token) = OwnedHandle::new(token) else { return false };
-    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
-    let mut returned = 0u32;
-    // SAFETY: `elevation` is writable for the size passed; `returned` is a
-    // valid out-pointer; `token` is the open token from above.
-    let queried = unsafe {
-        GetTokenInformation(
-            token.raw(),
-            TokenElevation,
-            (&raw mut elevation).cast(),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut returned,
-        )
-    };
-    queried != 0 && elevation.TokenIsElevated != 0
+    token_is_elevated(&token).unwrap_or(false)
 }
 
 /// The arguments for the elevated copy: the given ones plus
@@ -519,13 +505,9 @@ fn replace_companion_folder(path: &Path) -> io::Result<()> {
 /// access list. The access list itself is inherited from the parent.
 fn create_administrators_directory(path: &Path) -> io::Result<()> {
     let descriptor = SecurityDescriptor::from_sddl("O:BA")?;
-    let path_w = wide(&path.to_string_lossy());
-    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`,
-    // which outlives the call.
-    if unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    // Something already there is refused (`ERROR_ALREADY_EXISTS`): whatever it
+    // is, it isn't the folder this made, and its owner is unknown.
+    create_dir_with(path, &descriptor)
 }
 
 /// The companion's copy, with the folders it sits in held open.
@@ -617,8 +599,7 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::scratch::ScratchDirectory;
-    use syspilot_proto::win::text_at;
-    use windows_sys::Win32::Foundation::LocalFree;
+    use syspilot_proto::win::LocalMemory;
     use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -819,11 +800,11 @@ mod tests {
     /// Makes `path` with the owner and access list `sddl` names.
     fn make_directory_with(path: &Path, sddl: &str) {
         let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
-        let path_w = wide(&path.to_string_lossy());
-        // SAFETY: `path_w` is NUL-terminated; the attributes borrow
-        // `descriptor`, which outlives the call.
-        let created = unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) };
-        assert_ne!(created, 0, "(directory with {sddl}): {}", io::Error::last_os_error());
+        let created = create_dir_with(path, &descriptor);
+        assert!(
+            created.is_ok(),
+            "(directory with {sddl}): expected it made | received: {created:?}"
+        );
     }
 
     /// The access list of the directory at `path`, as SDDL.
@@ -857,12 +838,18 @@ mod tests {
             )
         };
         assert_eq!(status, 0, "(GetSecurityInfo {}): expected success", path.display());
+        // SAFETY: on success `descriptor` is a `LocalAlloc` block that
+        // nothing else owns. Owning it frees it when the assertions below
+        // fail as well.
+        let descriptor = unsafe { LocalMemory::from_raw(descriptor) }.unwrap_or_else(|| {
+            panic!("(GetSecurityInfo {}): expected a descriptor", path.display())
+        });
         let mut text: PWSTR = null_mut();
-        // SAFETY: `descriptor` was returned by the call above; `text` is a
-        // valid out-pointer.
+        // SAFETY: `descriptor` was returned by the call above and is alive;
+        // `text` is a valid out-pointer.
         let converted = unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor,
+                descriptor.as_ptr(),
                 SDDL_REVISION_1,
                 DACL_SECURITY_INFORMATION,
                 &mut text,
@@ -870,15 +857,11 @@ mod tests {
             )
         };
         assert_ne!(converted, 0, "(SDDL of {}): {}", path.display(), io::Error::last_os_error());
-        // SAFETY: on success `text` is a NUL-terminated string, alive until
-        // the `LocalFree` below.
-        let sddl = unsafe { text_at(text) };
-        // SAFETY: both buffers were allocated by the calls above with
-        // `LocalAlloc` and are freed once, after the last use.
-        unsafe { LocalFree(text.cast()) };
-        // SAFETY: as above, for the descriptor.
-        unsafe { LocalFree(descriptor) };
-        sddl
+        // SAFETY: on success `text` is a NUL-terminated string allocated with
+        // `LocalAlloc`; nothing else owns it.
+        let text = unsafe { LocalMemory::from_raw(text) }
+            .unwrap_or_else(|| panic!("(SDDL of {}): expected a string", path.display()));
+        text.text()
     }
 
     /// Whether this test run can make directories that Administrators own

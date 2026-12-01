@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use syspilot_proto::win::{OwnedHandle, SecurityDescriptor, wide};
+use syspilot_proto::win::{OwnedHandle, SecurityDescriptor, last_error_code, wide};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, MUTEX_MODIFY_STATE, OpenMutexW, ReleaseMutex, WaitForSingleObject,
@@ -209,8 +209,7 @@ impl BusLocks for SystemBusLocks {
             }
             WAIT_TIMEOUT => Err(BusError::Contended(bus)),
             _ => {
-                // SAFETY: reads the calling thread's last error.
-                let win32 = unsafe { GetLastError() };
+                let win32 = last_error_code();
                 Err(BusError::Lock { bus, win32 })
             }
         }
