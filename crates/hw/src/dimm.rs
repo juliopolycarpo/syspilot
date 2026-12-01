@@ -552,7 +552,7 @@ fn read_ddr4(
     let tck_fine = byte(125)?;
 
     let ranks = ((organisation >> 3) & 0x07) + 1;
-    let device_width = 4u32 << (organisation & 0x07).min(7);
+    let device_width = 4u32 << (organisation & 0x07);
     // Byte 6 bit 7 marks a non-monolithic package; bits 6:4 count its dies
     // minus one.
     let die_count = if package & 0x80 != 0 { ((package >> 4) & 0x07) + 1 } else { 1 };
