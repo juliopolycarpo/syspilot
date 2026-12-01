@@ -1214,7 +1214,7 @@ fn system() -> SystemInfo {
             },
             InfoSection {
                 title: "Security".into(),
-                rows: rows(&[("Secure Boot", "On"), ("TPM", "2.0"), ("Firmware", "UEFI")]),
+                rows: rows(&[("Secure Boot", "On"), ("TPM", "2.0"), ("BIOS mode", "UEFI")]),
             },
         ],
     }

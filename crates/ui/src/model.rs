@@ -435,6 +435,18 @@ pub fn tweak_count(snapshot: &Snapshot, category: Category, level: ViewLevel) ->
         .count()
 }
 
+/// What a category page says when it lists nothing and no filter is typed.
+/// `advanced_count` is how many entries the category has at the Advanced
+/// level (see [`tweak_count`]): only when the Advanced level has some is it
+/// pointed to, as the Simple level hides them.
+pub fn empty_listing_text(level: ViewLevel, advanced_count: usize) -> &'static str {
+    if level == ViewLevel::Simple && advanced_count > 0 {
+        "There is nothing here at the Simple level. The Advanced level lists the settings and checks of this page."
+    } else {
+        "There is nothing here."
+    }
+}
+
 /// The tweaks of one category that are visible at `level`, matching
 /// `filter` (case-insensitive, in title, summary or ID).
 pub fn tweak_rows(
@@ -1450,10 +1462,12 @@ pub fn tuning_kind_is_risky(kind: TuningKind) -> bool {
     )
 }
 
-/// A value with its unit, with a real minus sign and a no-break space.
+/// A value with its unit and a no-break space. A negative value starts with
+/// the hyphen-minus the user types and the page's number boxes show: a
+/// typographic minus here would read as a different sign beside them, and
+/// isn't what the boxes take when it is typed back.
 pub fn tuning_value_text(value: i32, unit: TuningUnit) -> String {
-    let sign = if value < 0 { "\u{2212}" } else { "" };
-    format!("{sign}{}\u{a0}{}", value.unsigned_abs(), unit.suffix())
+    format!("{value}\u{a0}{}", unit.suffix())
 }
 
 /// The value the page shows for a control: what the user entered, else what
@@ -1917,6 +1931,80 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 "({name}): expected the label {quoted} | received: not found"
             );
         }
+    }
+
+    /// Words the glossary lists under "Not", with the word to use, as they
+    /// would show in the text of a page. The pages and the demo are read as
+    /// source: a page's text is built inside its view, out of a test's reach.
+    const OFF_GLOSSARY: [(&str, &str); 4] = [
+        ("\"Open the log folder\"", "\"Open the sensor log folder\" (\"log\" alone is History)"),
+        ("What to enforce", "What to keep in place"),
+        ("the firmware", "the BIOS"),
+        ("\"Firmware\"", "\"BIOS\" or \"BIOS mode\""),
+    ];
+
+    #[test]
+    fn no_page_writes_a_phrase_the_glossary_rules_out() {
+        let sources = [
+            ("pages/custom.rs", include_str!("pages/custom.rs")),
+            ("pages/settings.rs", include_str!("pages/settings.rs")),
+            ("pages/tweaks.rs", include_str!("pages/tweaks.rs")),
+            ("pages/tuning.rs", include_str!("pages/tuning.rs")),
+            ("demo.rs", include_str!("demo.rs")),
+        ];
+        for (name, text) in sources {
+            for (phrase, instead) in OFF_GLOSSARY {
+                assert!(
+                    !text.contains(phrase),
+                    "({name}): expected {instead:?} | received: {phrase:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_page_points_to_the_advanced_level_only_when_it_has_something() {
+        let simple = ViewLevel::Simple;
+        let cases = [
+            (simple, 5, true, "Simple level, Advanced has entries"),
+            (simple, 0, false, "Simple level, nothing at Advanced either"),
+            (ViewLevel::Advanced, 5, false, "already at the Advanced level"),
+            (ViewLevel::Advanced, 0, false, "Advanced level, empty category"),
+        ];
+        for (level, advanced, points, case) in cases {
+            let received = empty_listing_text(level, advanced);
+            assert_eq!(
+                received.contains("The Advanced level lists"),
+                points,
+                "({case}): expected pointing to the Advanced level: {points} | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_category_page_empty_at_the_simple_level_says_what_the_advanced_level_adds() {
+        // The text is only true if the Advanced level has entries for the
+        // page, and every page that lists a category shares it.
+        use crate::backend::Backend;
+        let snapshot = crate::demo::DemoBackend::new(crate::demo::Scenario::Healthy)
+            .load()
+            .expect("the demo loads");
+        for category in Category::ALL {
+            let simple = tweak_count(&snapshot, category, ViewLevel::Simple);
+            let advanced = tweak_count(&snapshot, category, ViewLevel::Advanced);
+            if simple == 0 {
+                let received = empty_listing_text(ViewLevel::Simple, advanced);
+                assert!(
+                    advanced == 0 || received.contains("Advanced level"),
+                    "({category:?}, {advanced} entries at Advanced): expected the Advanced level pointed to | received: {received:?}"
+                );
+            }
+        }
+        let security = tweak_count(&snapshot, Category::Security, ViewLevel::Simple);
+        assert_eq!(
+            security, 0,
+            "(Security at the Simple level): expected the empty page this text is for | received: {security} entries"
+        );
     }
 
     #[test]
@@ -3093,23 +3181,41 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
-    fn tuning_values_read_with_their_unit_and_a_real_minus() {
-        assert_eq!(tuning_value_text(-20, TuningUnit::Percent), "\u{2212}20\u{a0}%");
+    fn a_negative_tuning_value_is_written_as_it_is_typed() {
+        // The number boxes show and take "-10"; the range under them must
+        // not spell the same number with U+2212.
+        for value in [-75, -10, 0, 1183] {
+            let text = tuning_value_text(value, TuningUnit::Percent);
+            let number = text.split('\u{a0}').next().unwrap_or_default();
+            assert_eq!(
+                number.parse::<i32>(),
+                Ok(value),
+                "(text of {value}): expected a number the box parses back | received: {text:?}"
+            );
+        }
+        let control = tuning_control("power-limit", TuningKind::PowerLimit, None);
+        let hint = tuning_control_hint(&control, 0);
+        assert!(
+            !hint.contains('\u{2212}'),
+            "(range hint): expected the hyphen-minus the box shows | received: {hint:?}"
+        );
+    }
+
+    #[test]
+    fn tuning_values_read_with_their_unit() {
+        assert_eq!(tuning_value_text(-20, TuningUnit::Percent), "-20\u{a0}%");
         assert_eq!(tuning_value_text(1183, TuningUnit::Megahertz), "1183\u{a0}MHz");
         let mut control = tuning_control("power-limit", TuningKind::PowerLimit, None);
-        assert_eq!(
-            tuning_control_hint(&control, 0),
-            "\u{2212}75\u{a0}% to 75\u{a0}%, default 0\u{a0}%"
-        );
+        assert_eq!(tuning_control_hint(&control, 0), "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}%");
         assert_eq!(tuning_cell_note(&control, 0), "", "default, shown and current agree");
         control.current = 5;
         assert_eq!(
             tuning_control_hint(&control, 0),
-            "\u{2212}75\u{a0}% to 75\u{a0}%, default 0\u{a0}% · now 5\u{a0}%"
+            "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}% · now 5\u{a0}%"
         );
         assert_eq!(
             tuning_control_hint(&control, 5),
-            "\u{2212}75\u{a0}% to 75\u{a0}%, default 0\u{a0}%",
+            "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}%",
             "shown and current agree"
         );
         assert_eq!(tuning_cell_note(&control, 0), "now 5\u{a0}%");

@@ -195,7 +195,8 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     }
     if rows.is_empty() {
         let nothing = if app.filter.trim().is_empty() {
-            "There is nothing here at this level.".to_owned()
+            let advanced = model::tweak_count(&app.snapshot, category, ViewLevel::Advanced);
+            model::empty_listing_text(level, advanced).to_owned()
         } else {
             format!("Nothing here matches \"{}\".", app.filter.trim())
         };
@@ -213,7 +214,7 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
         content.push(KeyedView::new(
             "checks-note",
             widgets::dim(
-                "SysPilot only reports these. Windows or the firmware decides them, so there is nothing to switch.",
+                "SysPilot only reports these. Windows or the BIOS decides them, so there is nothing to switch.",
             ),
         ));
         content.extend(checks.into_iter().map(|check| row(app, check, context)));

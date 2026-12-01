@@ -685,7 +685,7 @@ pub fn render_info(info: &SystemInfo) -> String {
         ("Graphics", &gpus),
         ("Memory", &memory),
         ("Windows", &summary.os),
-        ("Firmware", &summary.bios),
+        ("BIOS", &summary.bios),
     ] {
         if !value.is_empty() {
             let _ = writeln!(out, "{name:10} {value}");
@@ -1632,6 +1632,24 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
     #[test]
     fn info_view_of_an_empty_inventory_is_empty() {
         assert_eq!(render_info(&SystemInfo::default()), "");
+    }
+
+    #[test]
+    fn info_view_calls_the_bios_by_the_glossary_word() {
+        // The glossary: "BIOS" is the one word, not "Firmware", in every
+        // text a user reads, the command line included.
+        let info = SystemInfo {
+            summary: SystemSummary {
+                bios: "Example BIOS 1.20 (2026-03-14)".into(),
+                ..SystemSummary::default()
+            },
+            sections: Vec::new(),
+        };
+        let received = render_info(&info);
+        assert_eq!(
+            received, "BIOS       Example BIOS 1.20 (2026-03-14)\n",
+            "(info): expected the BIOS line labelled BIOS | received: {received:?}"
+        );
     }
 
     #[test]
