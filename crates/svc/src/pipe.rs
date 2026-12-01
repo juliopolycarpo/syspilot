@@ -194,9 +194,23 @@ struct Handshakes {
 }
 
 /// A connection's entry in [`Handshakes`]; dropping it takes the entry off.
+///
+/// It holds the connection's stream for as long as it lives, and reads go
+/// through it. The watchdog cancels I/O on the stream's raw handle, which is
+/// sound only while the stream is open: the borrow means the stream can't
+/// be closed (or moved, or read around the watch) until the watch has been
+/// dropped and the entry is off the list.
 struct HandshakeWatch<'a> {
     handshakes: &'a Handshakes,
+    stream: &'a mut PipeStream,
     id: u64,
+}
+
+impl HandshakeWatch<'_> {
+    /// The watched stream, for reading while the watch lasts.
+    fn stream(&mut self) -> &mut PipeStream {
+        self.stream
+    }
 }
 
 impl Drop for HandshakeWatch<'_> {
@@ -209,14 +223,15 @@ impl Drop for HandshakeWatch<'_> {
 }
 
 impl Handshakes {
-    /// Starts the clock for the connection on `handle`. The returned watch
-    /// must be dropped before the handle closes.
-    fn begin(&self, handle: &OwnedHandle, limit: Duration) -> HandshakeWatch<'_> {
+    /// Starts the clock for the connection on `stream`. The returned watch
+    /// borrows the stream, so it is dropped before the stream can close.
+    fn begin<'a>(&'a self, stream: &'a mut PipeStream, limit: Duration) -> HandshakeWatch<'a> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let entry = Watched { id, handle: handle.raw() as isize, due: Instant::now() + limit };
+        let entry =
+            Watched { id, handle: stream.handle().raw() as isize, due: Instant::now() + limit };
         self.watched.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
         self.changed.notify_one();
-        HandshakeWatch { handshakes: self, id }
+        HandshakeWatch { handshakes: self, stream, id }
     }
 
     /// The watchdog thread's body.
@@ -251,8 +266,8 @@ fn read_first_request(
     handshakes: &Handshakes,
     limit: Duration,
 ) -> Result<Request, FrameError> {
-    let _watch = handshakes.begin(stream.handle(), limit);
-    read_frame(stream)
+    let mut watch = handshakes.begin(stream, limit);
+    read_frame(watch.stream())
 }
 
 /// What the loop has handed to connections but they have not written yet:
@@ -991,6 +1006,26 @@ mod tests {
             "(closed subscription): expected settled within 5 s | received: still owed"
         );
         assert_eq!(events.next_event().unwrap(), ClientEvent::Stopping);
+    }
+
+    #[test]
+    fn a_watch_lists_its_connection_reads_through_the_stream_and_leaves_the_list_when_dropped() {
+        let name = format!(r"\\.\pipe\SysPilot-Test.pipe-watch-{}", std::process::id());
+        let security = SecurityDescriptor::from_sddl(&pipe_sddl()).unwrap();
+        let mut server =
+            PipeStream::from_handle(create_instance(&wide(&name), &security, true).unwrap());
+        let mut client = PipeStream::connect(&name, 3000).unwrap();
+        io::Write::write_all(&mut client, b"hello").unwrap();
+        let handshakes = Handshakes::default();
+        let listed = || handshakes.watched.lock().unwrap().len();
+
+        let mut watch = handshakes.begin(&mut server, Duration::from_secs(60));
+        assert_eq!(listed(), 1, "(entries while watched): expected 1");
+        let mut received = [0u8; 5];
+        io::Read::read_exact(watch.stream(), &mut received).unwrap();
+        assert_eq!(&received, b"hello", "(bytes read through the watch): expected hello");
+        drop(watch);
+        assert_eq!(listed(), 0, "(entries after the watch is dropped): expected 0");
     }
 
     #[test]
