@@ -9,7 +9,7 @@ it.
 
 | Caller                                   | May                                                        |
 | ---------------------------------------- | ---------------------------------------------------------- |
-| Any local signed-in user                 | Read status, catalog, entry states, sensors, system info.  |
+| Any local signed-in user                 | Read status, catalog, entry states, sensors, system info. Ask for the tuning devices to be looked at again (`RefreshTuning`), which changes nothing. |
 | An elevated administrator                | Everything: change settings, read and replace the profile, look for and install an update. |
 | Remote callers                           | Nothing. The pipe rejects remote clients.                  |
 
@@ -260,9 +260,11 @@ way to retry.
   the driver itself refuses any module not signed with the PawnIO key.
 - Only the sensor worker opens the driver. The service does not, and the app
   cannot.
-- Version 1 performs no hardware writes: no fan duty, no MSR, no SMBus device
-  registers. Fan control is compiled out unless the `fan-control` feature is
-  enabled, and that feature is off in release builds.
+- The default build writes no raw hardware registers: no fan duty, no MSR, no
+  SMBus device registers. Fan duty writes exist only with the `fan-control`
+  feature, and the one SMBus write (the SPD page select) only with `hw`'s
+  `spd-paging` feature. No release has either. Tuning goes through the
+  vendor's driver, not to registers (decision 21).
 
 ## What SysPilot does not defend against
 

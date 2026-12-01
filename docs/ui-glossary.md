@@ -25,10 +25,11 @@ does; the exact values are detail for the Advanced level.
 | Service | The background part that applies settings. | Daemon, agent, engine |
 | Fan channel | One fan output of the motherboard, as the board catalog names it (for example "CPU fan"), with the fan input that reports its speed. Its key is the key of its duty sensor, `board.pwm2`. | Fan header, port, PWM |
 | Speed | How fast a fan turns, in RPM, from its fan input. | Fan RPM, tach |
-| Duty | How much of its full power a fan is driven with, in percent. A fan at 40 % duty does not turn at 40 % of its top speed. | PWM, pulse width, level |
+| Duty | How much of its full power a fan is driven with, in percent. A fan at 40 % duty doesn't turn at 40 % of its top speed. | PWM, pulse width, level |
 | Target | The duty SysPilot last asked for. Shown as a dash while the BIOS controls the fan. | Setpoint, demand |
 | Curve | The line from temperature to duty that a fan follows: the hotter, the higher the duty. Set in the profile file, not in the app. | Fan profile, fan table, ramp |
-| BIOS control | The motherboard's firmware decides the duty, as it does when SysPilot has not taken the fan over. | Auto mode, default mode |
+| BIOS | The motherboard's built-in software and its setup screen, also on a PC that has UEFI. The one word for it in every text a user reads, in the app, the command line and the catalog. | Firmware |
+| BIOS control | The BIOS decides the duty, as it does when SysPilot hasn't taken the fan over. | Auto mode, default mode |
 | Fail-safe | A fan held at full speed because a temperature that drives its curve can't be read. SysPilot prefers a loud fan to a hot PC. Shown as the badge Full speed. | Safe mode, emergency |
 | Tuning | Setting a device's power limit, clocks, voltages or fan bounds through its own driver, and keeping them set. Per device, with a switch. | Overclocking, undervolting, tweaking |
 | Value | One number of a device that tuning can set, with its unit, its range and the driver's default. | Parameter, control, knob |
@@ -40,7 +41,7 @@ does; the exact values are detail for the Advanced level.
 | Fast startup | Windows keeping part of itself on the disk at shutdown, to start faster. Needs hibernation. | Fast boot, hybrid boot |
 | Couldn't be read | What the Power page says of hibernation or fast startup when Windows gave the service no answer. The page shows **Unknown** in place of the switch, with a line saying it couldn't be read, and `syspilot-svc status` prints `unknown`. Never shown as off: off is an answer. | Unavailable, error |
 | Energy saver | The Windows feature that dims the screen and limits background activity; a plan says from which charge it turns on. Windows' own current name. | Battery saver, power saving mode |
-| Read-only board | A board whose fan speeds are shown while SysPilot does not control them: its catalog entry is not validated, it is not in the catalog, or PawnIO is missing. The page says which. | Locked, unsupported |
+| Read-only board | A board whose fan speeds are shown while SysPilot doesn't control them: its catalog entry isn't validated, it isn't in the catalog, or PawnIO is missing. The page says which. | Locked, unsupported |
 
 ## States
 
@@ -53,12 +54,12 @@ Shown as a badge next to a tweak, a check or a history row.
 | Already set | Turned off in SysPilot, but the setting has the tweak's value anyway. |
 | Restored | Something changed the setting and SysPilot put it back. |
 | Contested | Something keeps changing the setting. SysPilot stopped restoring it and tries again later. |
-| Blocked by Windows | Windows does not allow the change. SysPilot does not work around it. |
-| Failed | The change was attempted and did not work; the reason is shown. |
+| Blocked by Windows | Windows doesn't allow the change. SysPilot doesn't work around it. |
+| Failed | The change was attempted and didn't work; the reason is shown. |
 | Turned off | The user turned the tweak off and the previous value was put back. |
 | Passed | A check found what it expects. |
 | Needs attention | A check found something else. |
-| Not available | The tweak does not exist on this version of Windows. |
+| Not available | The tweak doesn't exist on this version of Windows. |
 | Can't check | A check can't read the setting, or a turned-on tweak's state can't be read right now (a per-user setting, before that user signs in). |
 
 Shown as a badge next to a fan on the Fans page. A fan that has a problem also
@@ -68,9 +69,9 @@ shows a line that starts with **Problem:** and says what the service reported.
 | ----- | ----- |
 | Following curve | SysPilot holds the fan and sets its duty from its curve. |
 | Full speed | The fail-safe: a temperature that drives the curve can't be read, so the fan runs at full speed. |
-| BIOS control | The BIOS holds the fan. The page says whether that is because the fan has no curve, the curve is not followed, or SysPilot handed the fan back. |
-| Release pending | SysPilot could not hand the fan back to the BIOS and tries again. |
-| Left alone | The fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot does not touch it. |
+| BIOS control | The BIOS holds the fan. The page says whether that is because the fan has no curve, the curve isn't followed, or SysPilot handed the fan back. |
+| Release pending | SysPilot couldn't hand the fan back to the BIOS and tries again. |
+| Left alone | The fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot doesn't touch it. |
 
 Shown as a badge next to a device on the Tuning page. A device left to its
 driver has none.
@@ -80,13 +81,13 @@ driver has none.
 | Applied | Tuning is on and the device has the saved values. |
 | Not applied yet | Tuning is on, but the device has other values right now. SysPilot is setting the saved ones. |
 | Contested | Something else keeps changing the values. SysPilot stopped setting them until it is asked again or the PC restarts, wakes or is signed in to. |
-| Held back | Windows did not shut down normally after the values were last set, so SysPilot has not set them again. |
-| Failed | The values could not be set; the reason is shown. |
-| Not found | Values are saved for a device that is not in the PC now. |
-| Unsaved | Tuning values were changed in the app and have not been saved yet. |
+| Held back | Windows didn't shut down normally after the values were last set, so SysPilot hasn't set them again. |
+| Failed | The values couldn't be set; the reason is shown. |
+| Not found | Values are saved for a device that isn't in the PC now. |
+| Unsaved | Tuning values were changed in the app and haven't been saved yet. |
 
 Colors carry the same meaning everywhere: green for in place, amber for
-something to look at, red for something that did not happen, gray for
+something to look at, red for something that didn't happen, gray for
 information.
 
 ## Actions
@@ -94,7 +95,7 @@ information.
 | Verb | For | Not |
 | ---- | --- | --- |
 | Turn on, turn off | A tweak, a custom action, sensor recording, tuning of a device. | Enable, disable, activate, apply |
-| Apply again | Retrying a tweak that is not in place, tuning values that are contested, held back or failed, or power settings SysPilot stopped putting back. | Reapply, retry, force |
+| Apply again | Trying again with a tweak that isn't in place, tuning values that are contested, held back or failed, or power settings SysPilot stopped putting back. | Reapply, retry, force |
 | Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unticked, a change is made once. The Time and language page has one too, for the time zone, the clock settings and your language settings. | Enforce, lock |
 | Sync the clock | Setting the clock from a time server on the internet, as Windows' own "Sync now" does. *Sync the clock after applying* does it when Windows starts, the PC wakes up, a setting on the page is changed or put back, and the settings are applied again. | Resync, NTP update |
 | Keyboard | A keyboard layout used for a language, as Windows Settings calls it. The default keyboard is the one every app starts with. | Input method, layout, IME, input locale |
@@ -104,7 +105,7 @@ information.
 | Discard | Forgetting tuning values that were entered and not saved. | Cancel, reset, revert |
 | Use defaults | Entering the driver's default for every tuning value of a device, to be saved or discarded like any other entry. | Reset, restore, factory settings |
 | Add | Creating a custom action, or a power plan as a copy of another. | Create, new |
-| Remove | Deleting a custom action. Its previous value is put back. Also: deleting the tuning values saved for a device that is not found, and deleting a power plan, which can't be undone. | Delete |
+| Remove | Deleting a custom action. Its previous value is put back. Also: deleting the tuning values saved for a device that isn't found, and deleting a power plan, which can't be undone. | Delete |
 | Rename | Giving a power plan another name. | Edit |
 | Clear | Emptying the history. | Delete, reset |
 | Check for updates | Asking whether a new version of SysPilot exists. The noun *check* (above) is a catalog entry that only reports; the verb is this. | Look for, search for |
