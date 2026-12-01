@@ -198,9 +198,9 @@ neither.
   `fan::layout::assess`: PawnIO usable, the baseboard's name read from
   SMBIOS, the Super I/O chip the probe found, then the catalog compiled into
   the binary (`BoardCatalog::shipped`). The first thing that fails is the
-  reason shown, in words: PawnIO is not installed, the board's name could not
-  be read, the sensor chip has no fan control, the board is not in the
-  catalog, its entry has not been validated. Only a validated entry for the
+  reason shown, in words: PawnIO isn't installed, the board's name couldn't
+  be read, the sensor chip has no fan control, the board isn't in the
+  catalog, its entry hasn't been validated. Only a validated entry for the
   detected chip yields a `ControlGrant`, and the worker opens a fan bus only
   from one. The reference board's entry stays `validated = false`.
 - **The plan** is the profile's enabled curves, sent by the service to the

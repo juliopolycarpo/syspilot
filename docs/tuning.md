@@ -70,9 +70,9 @@ Changing anything needs the app to run as administrator.
 | Applied | Tuning is on and the device has your values. |
 | Not applied yet | Tuning is on and the device has other values right now. SysPilot is setting yours. |
 | Contested | Something else keeps changing the values. SysPilot set them three times and stopped. **Apply again** starts over. |
-| Held back | Windows did not shut down normally after the values were last set, so SysPilot has not set them again. Change them, or choose **Apply again** if they were not the cause. A card that has your values anyway says **Applied**. |
-| Failed | The values could not be set; the card says why. |
-| Not found | The profile has values for a device that is not in this PC now. They are kept until you choose **Remove**. |
+| Held back | Windows didn't shut down normally after the values were last set, so SysPilot hasn't set them again. Change them, or choose **Apply again** if they weren't the cause. A card that has your values anyway says **Applied**. |
+| Failed | The values couldn't be set; the card says why. |
+| Not found | The profile has values for a device that isn't in this PC now. They are kept until you choose **Remove**. |
 
 A device without a badge is left to its driver.
 
@@ -161,7 +161,7 @@ What SysPilot does to a card on its own is a line on the History page, titled
   they were last set (**Held back**). A held-back card is listed when the app
   first asks about the cards: after a start like that the service looks at
   nothing by itself.
-- **Failed**: the values could not be set; the line says why.
+- **Failed**: the values couldn't be set; the line says why.
 
 A failure or a give-up that comes back at every wake or sign-in is told once,
 and again only after the values were set or kept in between. A restart does
