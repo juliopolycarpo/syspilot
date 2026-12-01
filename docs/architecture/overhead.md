@@ -298,12 +298,48 @@ shows at 0.4 s, so against a real service the page's data arrives about
 1.4 s after the process starts, 1.0 s after the window. The demo can't show
 that part.
 
-The app subscribes to the readings only after the first load ends. By then
-the service has closed the providers, so the subscription opens them a second
-time. With the same client, in four rounds the first reading arrived at
-2.42 s (2.35 to 2.56) when the subscription followed the load, and at 1.21 s
-(1.17 to 1.26) when it was made while the load ran, which shares the one
-opening. That would bring the first readings of the Sensors page and of the
-trends 1.2 s forward. It was measured with a client, not with the app, and
-the demo has no providers to open, so no run of this section can show it:
-whoever changes it should measure the app against a test instance first.
+The app used to subscribe to the readings only after the first load ended.
+By then the service had closed the providers, so the subscription opened them
+a second time, and the first reading came another 1.2 s later. A load now
+starts the listener with it when none is open or on its way, listener first,
+so the subscription reaches the service while the list waits for the worker
+and the two share its one start (decision 42). A reconnect after a lost
+service does the same.
+
+Measured with the app, not a client (release build, `syspilot --instance
+SysPilot-Test.first --page sensors` against a console run of `syspilot-svc`
+for that instance, 10 counted runs each after one that is left out, before
+and after alternating). The window is the first visible top-level window; the
+first reading is the first text on the Sensors page that is a value and not
+the placeholder, looked for with UI Automation in a loop (each pass costs
+tens of milliseconds, so the figure is that much late); both are counted from
+just before `CreateProcess`. Workers are the distinct `syspilot-sensors.exe`
+processes of that service seen at 20 ms intervals until 4 s after the first
+reading:
+
+| | Before | After |
+| --- | --- | --- |
+| Window visible | 394 ms (360 to 437) | 362 ms (314 to 424) |
+| First reading | 2,607 ms (2,473 to 2,723) | 1,555 ms (1,503 to 1,701) |
+| Sensor workers started per app start | 2 (all 12 runs) | 1 (all 12 runs) |
+
+The window doesn't wait for any of this, so its two figures are the same
+within their spread. The first reading now arrives with the load: the
+sensors' list is 1.2 s of the 1.5 s.
+
+#### Why the sensors' list takes 1.2 s
+
+Nearly all of it is one call. In a fresh process (the worker is one every
+time), `cpu::probe` takes 1,081 to 1,176 ms in five runs, and the whole of
+it is the clock model, which opens a PDH query and its `% Processor
+Performance` counter (`PdhPerformance::open`); the other seven provider
+modules together take under 50 ms, and the driver probe and the inventory
+about 1 ms each. The same probes run again in the same process take about 26
+ms, so it is the first use of the Windows performance counters, the cost the
+worker exists to keep out of the service (decision 16). It
+can't be had sooner while the list waits for the worker to open every
+provider. Opening that counter at the first sample instead would let the list
+answer in about 0.1 s, but the first reading would still wait for it, and a
+first sample that takes over 1 s exceeds the worker's 750 ms sample timeout.
+Reading the clock without PDH (`CallNtPowerInformation`) would remove the
+wait but changes what the clock shows. Neither is part of this change.

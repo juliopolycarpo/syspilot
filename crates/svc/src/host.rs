@@ -1228,6 +1228,70 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert!(status.sampling, "the subscriber's sampling started once the look ended");
     }
 
+    /// What the app's first load relies on (decision 42): a sensor subscriber
+    /// that connects while the list is waiting for the look at the hardware
+    /// gets the providers that look opens, and the list and the readings
+    /// belong to one sensor set.
+    #[test]
+    fn a_subscriber_that_arrives_while_the_list_waits_shares_its_providers() {
+        let host = RunningHost::start();
+        host.hardware.set_looking(true);
+        let mut asking = host.client();
+        let listing = std::thread::spawn(move || asking.sensors());
+        let parked = settled(|| host.hardware.questions_asked(), |asked| *asked >= 1);
+        assert!(
+            parked >= 1,
+            "(list request): expected it parked on the look | received: {parked} questions"
+        );
+
+        let mut sensors = host.subscribe(true);
+        host.hardware.set_looking(false);
+        let list = listing.join().unwrap().unwrap();
+        wait_for(&mut sensors, ClientEvent::Sampled);
+
+        assert_eq!(
+            host.hardware.probes(),
+            1,
+            "(providers opened for a list and a subscriber that came during it): expected one"
+        );
+        let section = ReadOnlySection::open(&host.instance.sensor_section_name()).unwrap();
+        let header = section.reader().unwrap().read(&mut Vec::new()).unwrap();
+        assert_eq!(
+            header.generation, list.generation,
+            "(sensor set of the readings): expected the one the list described"
+        );
+    }
+
+    /// The cost the app avoids by subscribing with its first load: a list
+    /// answered with nobody subscribed has its providers closed again, and a
+    /// subscriber that comes after opens them a second time, as another set.
+    #[test]
+    fn a_subscriber_that_arrives_after_the_list_was_answered_opens_the_providers_again() {
+        let host = RunningHost::start();
+        let list = host.client().sensors().unwrap();
+        assert_eq!(
+            host.hardware.probes(),
+            1,
+            "(providers opened for the list alone): expected one"
+        );
+
+        let mut sensors = host.subscribe(true);
+        wait_for(&mut sensors, ClientEvent::Sampled);
+
+        assert_eq!(
+            host.hardware.probes(),
+            2,
+            "(providers opened for a list and a later subscriber): expected two"
+        );
+        let section = ReadOnlySection::open(&host.instance.sensor_section_name()).unwrap();
+        let header = section.reader().unwrap().read(&mut Vec::new()).unwrap();
+        assert_eq!(
+            header.generation,
+            list.generation + 1,
+            "(sensor set of the readings): expected a new one after the list's"
+        );
+    }
+
     /// The regression behind the poll this replaced: a parked request used
     /// to be asked again every 25 ms. A look that ends without calling the
     /// notifier must now leave it parked, with no timer wake in between, and

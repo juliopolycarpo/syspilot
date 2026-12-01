@@ -1205,3 +1205,37 @@ best effort and bounded (the event log in a job of 15 s, the dump 60 s), so a
 failure costs at most about 80 s more before the clean-up. The dump is the
 dumper's default minidump, about 0.6 MB; the all-memory form was not used
 because it ran past its limit when started from `Start-Process`.
+
+## 42. A load starts the listener with it
+
+**Decision.** Every load the app starts also starts the listener when none is
+open or on its way, and starts it first: the first load when the window opens,
+and the load after a lost service. The app doesn't wait for a load to end
+before it subscribes. The listener asks for readings on any page, as before;
+only when it starts has changed.
+
+**Why.** The service answers the list of sensors by starting the sensor worker
+and waiting for its probe, which takes 1.2 s where this was measured
+(decision 16), and lets the worker go as soon as the list is answered if no
+client is subscribed. A subscription made after the load ended found no worker
+and started a second one. A subscription that reaches the service while the
+list waits for the probe is served by the same worker (the service parks the
+list and starts sampling for the subscriber when the probe ends, in
+`host.rs`), so the first reading comes with the list and the readings belong to
+the sensor set of the list. With the app against a console service, the first
+reading went from 2.6 s to 1.6 s after the process started and the workers
+started per app start from 2 to 1 (`docs/architecture/overhead.md`).
+
+**Why not the others.** Keeping the worker for a grace period after a list
+request would need a timer in the service's loop, which is idle by rule unless
+something is due, and service bytes (the executable is close to its budget);
+the app can do it for nothing. Asking for the list and the subscription in one
+request would change the protocol.
+
+**Cost.** The listener is open while the first page still shows "Connecting",
+so readings pass to the trends before the list is known. The trends are
+indexed by sensor number and don't need the list, and a page draws them only
+once the list is there. The first `Status` of a load now reports the app as a
+subscriber and sampling as on, which only the command line reads. A service
+that took the subscription but fails the load leaves the listener open until
+the service goes away; the retry then loads without subscribing again.
