@@ -360,10 +360,16 @@ Performance` counter (`PdhPerformance::open`); the other seven provider
 modules together take under 50 ms, and the driver probe and the inventory
 about 1 ms each. The same probes run again in the same process take about 26
 ms, so it is the first use of the Windows performance counters, the cost the
-worker exists to keep out of the service (decision 16). It
-can't be had sooner while the list waits for the worker to open every
-provider. Opening that counter at the first sample instead would let the list
-answer in about 0.1 s, but the first reading would still wait for it, and a
-first sample that takes over 1 s exceeds the worker's 750 ms sample timeout.
-Reading the clock without PDH (`CallNtPowerInformation`) would remove the
-wait but changes what the clock shows. Neither is part of this change.
+worker exists to keep out of the service (decision 16).
+
+It is the first `PdhAddEnglishCounterW` in the process, not the clock's: any
+counter added first pays it, and `cpu::probe` only runs first. `gpu::probe` and
+`thermal::probe` add counters too, and the list needs what they find, so
+taking the clock's counter out of the probe moves the wait to the next of them
+and leaves the list at 1.2 s. Opening the clock's counter on a thread of its
+own gave `cpu::probe` in 0.3 ms, `gpu::probe` in 1.1 s, and the same list
+time and first clock value against a console service (decision 46 has the
+runs). Opening it at the first sample, or reading the clock without PDH
+(`CallNtPowerInformation`), would do the same. The list gets faster only when
+the GPU's counters and the thermal zones are decided without PDH or the list
+may grow after it was answered.

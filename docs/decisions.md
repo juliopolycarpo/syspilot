@@ -1345,3 +1345,65 @@ padding or the border of the control, the rows are off by the difference.
 Check it when the crate is bumped, with `Total load` and `Core 1` of the first
 device in `--demo`, which share their left and right edges now. When the
 toolkit has the alignment, set it to stretch and drop the width.
+
+## 46. The list waits for the first performance counter, whichever probe adds it
+
+**Decision.** The clock model keeps opening its PDH counter inside
+`cpu::probe`, on the probing thread. Opening it on a thread of its own, with
+the clock listed and reading nothing until the thread answered, was built and
+measured (#255), and isn't kept.
+
+**Why.** The 1.1 s in a fresh worker isn't the clock's. It is the first
+`PdhAddEnglishCounterW` of the process, whatever counter that is. In a bare
+program on this machine `PdhOpenQueryW` took 22 to 50 µs, the first counter
+added took 1.06 to 1.08 s (`PdhAddCounterW` with the same path took 1.08 s
+too), and a second counter took 0.12 ms. `cpu::probe` pays the cost only
+because it runs first: `gpu::probe` adds the `GPU Engine` and `GPU Adapter
+Memory` counters when the machine has a hardware adapter, and
+`thermal::probe` adds `Thermal Zone Information` whether or not there is a
+zone, so whichever of them runs first pays it.
+
+Measured on this machine, release build, fresh process each run (probes: three
+runs of the `sensors` example; list and clock: five runs against a console
+service, with the app's order of requests, listener first and then the list):
+
+| | Clock's counter in `cpu::probe` | Clock's counter on its own thread |
+| --- | --- | --- |
+| `cpu::probe` | 1.10 to 1.21 s | 0.3 to 0.4 ms |
+| `gpu::probe` | 6 ms | 1.07 to 1.10 s |
+| All probes | 1.15 to 1.24 s | 1.08 to 1.12 s |
+| `thermal::probe` straight after `cpu::probe` (no zone here) | not run | 1.09 to 1.13 s |
+| Sensors' list | 1,179 to 1,434 ms (first run 2,197) | 1,182 to 1,282 ms (first run 2,203) |
+| First clock value | 2,184 to 2,451 ms (first run 3,204) | 2,198 to 2,290 ms (first run 3,221) |
+
+The first run of each set follows the service's start. The clock's first value
+comes with the first load, at the second sample, in both. The wait moved to the
+next probe. The probes together were 0.05 to 0.1 s shorter in three runs,
+probably the work the other probes do before they add a counter overlapping the
+thread; the list, measured end to end, is the same within its spread.
+
+The list can't skip those probes. The GPU's load and memory sensors exist only
+if their counters could be added, a thermal sensor exists for each zone PDH
+lists, and the list can't change after it was answered (the hub fixes it for a
+generation). Only the clock's entry never depended on PDH. The other two
+options in #255, opening the counter at the first sample and reading the clock
+without PDH (`CallNtPowerInformation`), take the clock out of PDH the same way
+and move the wait the same way. Neither was built.
+
+**What would remove it.** None of these is done:
+
+- Decide the list without PDH: find the GPU's counters and the thermal zones
+  through the performance counter library's own API, and keep PDH for the
+  values, opened on another thread. `PerfEnumerateCounterSet` took 27 to 33 ms
+  in a fresh process; whether these three counter sets can be listed and read
+  through it isn't checked.
+- Let the list grow after it was answered, which changes the protocol.
+- Stop holding the app's first page for the list. That leaves the list as slow
+  as it is.
+
+**Cost.** The sensors' list, and with it the first reading, still takes about
+1.2 s after a worker starts (`docs/architecture/overhead.md`). For a later try
+at the thread: PDH's pages for `PdhOpenQuery` and `PdhCollectQueryData` say
+nothing about threads, and a counter opened on one thread and read on another
+returned a plausible percentage when tried. That is a measurement, not a
+promise.
