@@ -9,8 +9,6 @@ use crate::widgets::{
     self, CARD_PADDING, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_FIGURE, TEXT_SUBTITLE,
 };
 
-/// Width and height of a reading tile, including the gap to its neighbour.
-const TILE: (f64, f64) = (236.0, 132.0);
 /// Width and height of a category card, including the gap.
 const CATEGORY: (f64, f64) = (322.0, 112.0);
 
@@ -74,11 +72,16 @@ fn figures(overview: &Overview) -> View {
 }
 
 fn readings(app: &App) -> View {
+    // The tiles share the row out as the cards above do, so the width of the
+    // sparkline, which is drawn in pixels, comes from the layout worked out
+    // here: the window's width, less what the page and the pane take.
+    let layout = model::reading_tiles(app.content_width(), app.home.vitals.len(), GAP_MEDIUM);
     let tiles: Vec<KeyedView> = app.with_trends(|trends| {
         app.home
             .vitals
             .iter()
-            .map(|vital| {
+            .enumerate()
+            .map(|(index, vital)| {
                 let value = trends.latest(vital.sensor.id);
                 let tone = model::reading_tone(&vital.sensor, value);
                 let text = TextBlock::new()
@@ -89,12 +92,13 @@ fn readings(app: &App) -> View {
                 let chart = widgets::sparkline(
                     (first, &points),
                     CHART_POINTS,
-                    (TILE.0 - GAP_MEDIUM - 2.0 * CARD_PADDING, 36.0),
+                    (layout.tile_width - 2.0 * CARD_PADDING, 36.0),
                     model::chart_scale(vital.sensor.kind),
                     app.palette.chart(),
                 );
                 let tile = widgets::card()
-                    .margin(Thickness::new(0.0, 0.0, GAP_MEDIUM, GAP_MEDIUM))
+                    .grid_row((index / layout.columns) as i32)
+                    .grid_column((index % layout.columns) as i32)
                     .automation_name(vital.label)
                     .content(StackPanel::new().spacing(GAP_TIGHT).children((
                         widgets::caption(vital.label),
@@ -105,10 +109,12 @@ fn readings(app: &App) -> View {
             })
             .collect()
     });
-    VariableSizedWrapGrid::new()
-        .orientation(Orientation::Horizontal)
-        .item_width(TILE.0)
-        .item_height(TILE.1)
+    let rows = tiles.len().div_ceil(layout.columns);
+    Grid::new()
+        .columns(vec![GridLength::Star(1.0); layout.columns])
+        .rows(vec![GridLength::Auto; rows])
+        .column_spacing(GAP_MEDIUM)
+        .row_spacing(GAP_MEDIUM)
         .keyed_children(tiles)
 }
 

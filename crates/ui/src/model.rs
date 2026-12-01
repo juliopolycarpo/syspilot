@@ -20,6 +20,8 @@ use syspilot_proto::tuning::{
     TuningUnit,
 };
 
+use crate::widgets::{PAGE_MAX_WIDTH, PAGE_PADDING};
+
 pub mod power;
 pub mod region;
 
@@ -108,6 +110,47 @@ pub const NARROW_BELOW: f64 = 760.0;
 /// Whether a window `width` wide gets the narrow layout of rows.
 pub fn is_narrow(width: f64) -> bool {
     width < NARROW_BELOW
+}
+
+/// The width the window opens at (`client_size` in the app's view), which the
+/// app assumes until the first resize is reported.
+pub const OPENING_WIDTH: f64 = 1180.0;
+
+/// The width of a page's column of content in a window `window` wide: the
+/// window less the navigation pane (hidden below 641 px, 48 px up to
+/// 1008 px, 320 px from there), up to [`PAGE_MAX_WIDTH`], with the page's
+/// space at both sides taken off.
+pub fn page_content_width(window: f64) -> f64 {
+    let pane = if window >= 1008.0 {
+        320.0
+    } else if window >= 641.0 {
+        48.0
+    } else {
+        0.0
+    };
+    (window - pane - 2.0 * PAGE_PADDING).clamp(0.0, PAGE_MAX_WIDTH)
+}
+
+/// The least width a reading tile on the Home page gets, with its sparkline.
+pub const READING_TILE_MIN: f64 = 224.0;
+
+/// How the "Right now" tiles share a row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReadingTiles {
+    /// Tiles in a row, as many as fit up to the number of tiles.
+    pub columns: usize,
+    /// The width of one tile.
+    pub tile_width: f64,
+}
+
+/// Lays `count` tiles out in a row `content` wide with `gap` between them:
+/// as many to a row as keep each at [`READING_TILE_MIN`] or more, and the row
+/// shared out evenly, so the tiles reach the cards above them.
+pub fn reading_tiles(content: f64, count: usize, gap: f64) -> ReadingTiles {
+    let fit = ((content + gap) / (READING_TILE_MIN + gap)).floor().max(1.0) as usize;
+    let columns = fit.min(count.max(1));
+    let tile_width = (content - gap * (columns - 1) as f64) / columns as f64;
+    ReadingTiles { columns, tile_width }
 }
 
 /// Colour meaning of a badge or figure.
@@ -1788,6 +1831,56 @@ mod tests {
                 "(width {width}): expected {expected} | received: {received}"
             );
         }
+    }
+
+    #[test]
+    fn the_page_column_is_the_window_less_the_pane_and_the_page_space() {
+        for (window, expected) in [
+            (500.0, 428.0),
+            (640.0, 568.0),
+            (760.0, 640.0),
+            (1007.0, 887.0),
+            // The open pane: the screenshot's cards are 786 px wide.
+            (1008.0, 616.0),
+            (1180.0, 788.0),
+            (2560.0, PAGE_MAX_WIDTH),
+        ] {
+            let received = page_content_width(window);
+            assert_eq!(
+                received, expected,
+                "(window {window}): expected a column {expected} wide | received: {received}"
+            );
+        }
+        assert_eq!(page_content_width(10.0), 0.0, "(tiny window): expected no negative width");
+    }
+
+    #[test]
+    fn reading_tiles_share_the_row_and_wrap_when_they_would_be_too_narrow() {
+        let gap = 12.0;
+        for (content, count, columns, case) in [
+            (788.0, 3, 3, "wide window, three tiles"),
+            (788.0, 2, 2, "two tiles don't spread to three columns"),
+            (788.0, 0, 1, "no tiles"),
+            (500.0, 3, 2, "room for two"),
+            (200.0, 3, 1, "less than one tile's minimum"),
+        ] {
+            let received = reading_tiles(content, count, gap);
+            assert_eq!(
+                received.columns, columns,
+                "({case}): expected {columns} columns | received: {received:?}"
+            );
+            let row =
+                received.tile_width * received.columns as f64 + gap * (received.columns - 1) as f64;
+            assert!(
+                (row - content).abs() < 1e-9,
+                "({case}): expected the tiles to fill the {content} px row | received: {row}"
+            );
+        }
+        let received = reading_tiles(788.0, 3, gap).tile_width;
+        assert!(
+            received >= READING_TILE_MIN,
+            "(788 px, three tiles): expected at least {READING_TILE_MIN} px each | received: {received}"
+        );
     }
 
     const CATALOG: &str = r#"

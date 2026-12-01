@@ -501,6 +501,10 @@ pub struct App {
     /// Whether the window is narrow enough for [`model::is_narrow`]. The
     /// window opens wide, and a resize is reported only once it happens.
     narrow: bool,
+    /// The window's width as last reported, [`model::OPENING_WIDTH`] until
+    /// then. Pages that share a row out by it (the Home page's tiles) can't
+    /// ask the layout for it.
+    window_width: f64,
 }
 
 /// Records an expander being opened or closed. An expander must be told
@@ -718,6 +722,12 @@ impl App {
     /// its title instead of beside it.
     pub fn narrow(&self) -> bool {
         self.narrow
+    }
+
+    /// The width of the page's column of content; see
+    /// [`model::page_content_width`].
+    pub fn content_width(&self) -> f64 {
+        model::page_content_width(self.window_width)
     }
 
     /// Whether the user may change things.
@@ -1312,6 +1322,7 @@ impl Component for App {
             region_choices_loading: false,
             pane_open: None,
             narrow: false,
+            window_width: model::OPENING_WIDTH,
         };
         app.go(Page::Home);
         app.go(launch.page);
@@ -1351,7 +1362,10 @@ impl Component for App {
             Message::Scheme(scheme) => {
                 self.palette = Palette::new(scheme, contrast::high_contrast_on());
             }
-            Message::Resized(size) => self.narrow = model::is_narrow(size.width),
+            Message::Resized(size) => {
+                self.narrow = model::is_narrow(size.width);
+                self.window_width = size.width;
+            }
             Message::Filter(text) => self.filter = text,
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
