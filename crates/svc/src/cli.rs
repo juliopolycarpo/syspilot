@@ -12,9 +12,9 @@ use syspilot_proto::message::{
 use syspilot_proto::power::{PowerStatus, fast_startup_in_effect};
 use syspilot_proto::profile::{Profile, UpdateMode};
 use syspilot_proto::region::RegionStatus;
-use syspilot_proto::sensor::{Sample, SectionReader, SensorList};
+use syspilot_proto::sensor::{Sample, SensorList};
 use syspilot_proto::tuning::{TuningState, TuningStatus};
-use syspilot_proto::win::MappedSection;
+use syspilot_proto::win::ReadOnlySection;
 use syspilot_proto::{Client, ClientError, Instance, PRODUCT_NAME};
 
 use crate::logger::iso_timestamp;
@@ -723,9 +723,9 @@ fn read_sensors(instance: &Instance) -> Result<(SensorList, Vec<Sample>), String
         }
     }
     let list = connect(instance)?.sensors().map_err(client_problem)?;
-    let section = MappedSection::open(&instance.sensor_section_name())
+    let section = ReadOnlySection::open(&instance.sensor_section_name())
         .map_err(|error| format!("open the sensor section: {error}"))?;
-    let reader = SectionReader::new(section.words()).map_err(|error| error.to_string())?;
+    let reader = section.reader().map_err(|error| error.to_string())?;
     let mut samples = Vec::new();
     let header = reader.read(&mut samples).map_err(|error| error.to_string())?;
     if header.generation != list.generation {

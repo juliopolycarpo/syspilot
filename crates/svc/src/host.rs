@@ -835,11 +835,11 @@ mod tests {
     use syspilot_proto::profile::UpdateMode;
     use syspilot_proto::profile::{LoggingConfig, Profile};
     use syspilot_proto::region::RegionChange;
-    use syspilot_proto::sensor::SectionReader;
     use syspilot_proto::tuning::{
         TunedDevice, TuningControl, TuningKind, TuningSetting, TuningState, TuningUnit,
     };
     use syspilot_proto::update::UpdaterReport;
+    use syspilot_proto::win::ReadOnlySection;
     use syspilot_proto::{Client, EventStream};
 
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Host";
@@ -1158,8 +1158,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert_eq!(list.sensors.len(), 1);
         assert_eq!(list.sensors[0].key, "cpu.temp");
 
-        let section = MappedSection::open(&host.instance.sensor_section_name()).unwrap();
-        let reader = SectionReader::new(section.words()).unwrap();
+        let section = ReadOnlySection::open(&host.instance.sensor_section_name()).unwrap();
+        let reader = section.reader().unwrap();
         let mut samples = Vec::new();
         let header = reader.read(&mut samples).unwrap();
         assert_eq!(header.generation, list.generation);

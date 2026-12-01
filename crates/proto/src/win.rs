@@ -39,7 +39,7 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 
-use crate::sensor::{SECTION_BYTES, SECTION_WORDS};
+use crate::sensor::{SECTION_BYTES, SECTION_WORDS, SectionError, SectionReader};
 
 /// Converts a string to a NUL-terminated UTF-16 buffer for `…W` APIs.
 pub fn wide(text: &str) -> Vec<u16> {
@@ -455,8 +455,10 @@ impl Write for PipeStream {
     }
 }
 
-/// The sensor section mapped into this process.
-pub struct MappedSection {
+/// A section's view in this process, unmapped when dropped. Private: what
+/// a holder may do with the words is decided by its public wrapper,
+/// [`MappedSection`] (loads and stores) or [`ReadOnlySection`] (loads).
+struct SectionView {
     view: *const AtomicU64,
     // Declared after `view` only for clarity: the view is unmapped in
     // `Drop` before the handle field is dropped.
@@ -465,9 +467,43 @@ pub struct MappedSection {
 
 // SAFETY: the mapping is plain shared memory accessed only through
 // `AtomicU64`, which is safe to share and send across threads.
-unsafe impl Send for MappedSection {}
+unsafe impl Send for SectionView {}
 // SAFETY: as above.
-unsafe impl Sync for MappedSection {}
+unsafe impl Sync for SectionView {}
+
+impl SectionView {
+    fn map(handle: OwnedHandle, access: u32) -> io::Result<Self> {
+        // SAFETY: `handle` is a valid section handle; mapping
+        // `SECTION_BYTES` from offset zero is within the section, or the
+        // call fails and returns null.
+        let view = unsafe { MapViewOfFile(handle.raw(), access, 0, 0, SECTION_BYTES) };
+        if view.Value.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { view: view.Value.cast::<AtomicU64>(), _handle: handle })
+    }
+
+    fn words(&self) -> &[AtomicU64] {
+        // SAFETY: the view is `SECTION_BYTES` long, page-aligned (so aligned
+        // for `AtomicU64`), zero-initialised by the kernel, and stays mapped
+        // until `self` is dropped. `AtomicU64` permits shared mutation.
+        unsafe { std::slice::from_raw_parts(self.view, SECTION_WORDS) }
+    }
+}
+
+impl Drop for SectionView {
+    fn drop(&mut self) {
+        let address = MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view as *mut c_void };
+        // SAFETY: `address` is the base of a view mapped in `map` and not
+        // yet unmapped; no reference into it outlives `self`.
+        unsafe { UnmapViewOfFile(address) };
+    }
+}
+
+/// The sensor section, created and mapped writable by its one writer.
+pub struct MappedSection {
+    view: SectionView,
+}
 
 impl MappedSection {
     /// Creates the section `name` with the given security descriptor and
@@ -495,45 +531,36 @@ impl MappedSection {
         if already_exists {
             return Err(io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS as i32));
         }
-        Self::map(handle, FILE_MAP_READ | FILE_MAP_WRITE)
+        Ok(Self { view: SectionView::map(handle, FILE_MAP_READ | FILE_MAP_WRITE)? })
     }
 
+    /// The section as atomic words, for [`crate::sensor::SectionWriter`].
+    /// Only a mapping made by [`MappedSection::create`] has this:
+    /// [`ReadOnlySection`] hands out no words, so safe code can't store
+    /// through a read-only view, which would fault.
+    pub fn words(&self) -> &[AtomicU64] {
+        self.view.words()
+    }
+}
+
+/// The sensor section as a reader sees it: opened and mapped read-only. It
+/// gives a [`SectionReader`] and nothing that could store.
+pub struct ReadOnlySection {
+    view: SectionView,
+}
+
+impl ReadOnlySection {
     /// Opens the existing section `name` read-only.
     pub fn open(name: &str) -> io::Result<Self> {
         let name = wide(name);
         // SAFETY: `name` is NUL-terminated and outlives the call.
         let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
-        Self::map(OwnedHandle::new(handle)?, FILE_MAP_READ)
+        Ok(Self { view: SectionView::map(OwnedHandle::new(handle)?, FILE_MAP_READ)? })
     }
 
-    fn map(handle: OwnedHandle, access: u32) -> io::Result<Self> {
-        // SAFETY: `handle` is a valid section handle; mapping
-        // `SECTION_BYTES` from offset zero is within the section, or the
-        // call fails and returns null.
-        let view = unsafe { MapViewOfFile(handle.raw(), access, 0, 0, SECTION_BYTES) };
-        if view.Value.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { view: view.Value.cast::<AtomicU64>(), _handle: handle })
-    }
-
-    /// The section as atomic words, for [`crate::sensor::SectionReader`]
-    /// and [`crate::sensor::SectionWriter`]. Storing through a mapping made
-    /// by [`MappedSection::open`] faults; readers only load.
-    pub fn words(&self) -> &[AtomicU64] {
-        // SAFETY: the view is `SECTION_BYTES` long, page-aligned (so aligned
-        // for `AtomicU64`), zero-initialised by the kernel, and stays mapped
-        // until `self` is dropped. `AtomicU64` permits shared mutation.
-        unsafe { std::slice::from_raw_parts(self.view, SECTION_WORDS) }
-    }
-}
-
-impl Drop for MappedSection {
-    fn drop(&mut self) {
-        let address = MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view as *mut c_void };
-        // SAFETY: `address` is the base of a view mapped in `map` and not
-        // yet unmapped; no reference into it outlives `self`.
-        unsafe { UnmapViewOfFile(address) };
+    /// A reader of the section, or why it is not one this build can read.
+    pub fn reader(&self) -> Result<SectionReader<'_>, SectionError> {
+        SectionReader::new(self.view.words())
     }
 }
 
@@ -711,7 +738,7 @@ fn after_enumeration(status: u32) -> EnumerationStep {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sensor::{Sample, SectionReader, SectionWriter};
+    use crate::sensor::{Sample, SectionWriter};
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_KEY_DELETED,
         ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, SetLastError,
@@ -1107,11 +1134,26 @@ mod tests {
         let mut writer = SectionWriter::new(writable.words()).unwrap();
         writer.publish(42, 1, [Sample { id: 5, value: Some(36.6) }]);
 
-        let read_only = MappedSection::open(&name).unwrap();
+        let read_only = ReadOnlySection::open(&name).unwrap();
         let mut samples = Vec::new();
-        let header = SectionReader::new(read_only.words()).unwrap().read(&mut samples).unwrap();
+        let header = read_only.reader().unwrap().read(&mut samples).unwrap();
         assert_eq!(header.timestamp_ms, 42);
         assert_eq!(samples, [Sample { id: 5, value: Some(36.6) }]);
+    }
+
+    #[test]
+    fn a_read_only_section_without_a_header_is_no_section_to_read() {
+        let name = unique_name("headerless");
+        let security = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        // Created but never given a header by a writer.
+        let _blank = MappedSection::create(&name, &security).unwrap();
+        let read_only = ReadOnlySection::open(&name).unwrap();
+        let error = read_only.reader().err();
+        assert_eq!(
+            error,
+            Some(crate::sensor::SectionError::BadMagic { received: 0 }),
+            "(reader of a blank section): expected BadMagic with 0 | received: {error:?}"
+        );
     }
 
     #[test]
@@ -1125,7 +1167,7 @@ mod tests {
 
     #[test]
     fn opening_a_missing_section_fails() {
-        let error = MappedSection::open(&unique_name("missing")).err().unwrap();
+        let error = ReadOnlySection::open(&unique_name("missing")).err().unwrap();
         assert_eq!(
             error.raw_os_error(),
             Some(ERROR_FILE_NOT_FOUND as i32),
