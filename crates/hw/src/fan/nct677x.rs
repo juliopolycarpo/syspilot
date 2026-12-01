@@ -36,7 +36,9 @@ use crate::chips::nct67xx::Chip;
 use crate::cpu::{Clock, SystemClock};
 
 use super::board::{BoardChannel, ControlGrant, FAN_CONTROL_CHIPS};
-use super::failsafe::{ChannelState, ControlSnapshot, FanChannel, halted_bus_error};
+use super::failsafe::{
+    ChannelState, ControlSnapshot, FanChannel, halted_bus_error, panic_path_has_run,
+};
 
 /// Index of the bank-select register of the hardware monitor.
 const BANK_SELECT_INDEX: u8 = 0x4E;
@@ -120,8 +122,10 @@ pub struct Nct677xFanBus {
     /// Set by the panic path, under this bus's lock, once it hands a channel
     /// back (decision 38): from then on every write but a restore and a write
     /// of full duty is refused, on every handle, so a control thread that was
-    /// about to take the channel cannot write after the restore. A bus is made
-    /// per session ([`Self::open`]), so a later session starts without it.
+    /// about to take the channel cannot write after the restore. Per bus, and
+    /// a bus is made per session ([`Self::open`]): a session opened after the
+    /// panic hook ran starts halted too, from the process-wide flag the hook
+    /// sets.
     halted: bool,
     /// The duty registers of the channels a restore has completed on this
     /// bus since it was halted. A write of full duty to one of them is
@@ -256,7 +260,9 @@ impl Nct677xFanBus {
             clock: Box::new(SystemClock),
             contention: None,
             acquisitions: 0,
-            halted: false,
+            // A process whose panic hook has handed the fans back takes none
+            // again, so a session opened after it starts halted too.
+            halted: panic_path_has_run(),
             handed_back: BTreeSet::new(),
         })))
     }
@@ -615,6 +621,7 @@ impl FanChannel for Nct677xChannel {
 #[cfg(test)]
 mod tests {
     use std::mem::ManuallyDrop;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{MutexGuard, PoisonError};
 
     use super::*;
@@ -626,7 +633,8 @@ mod tests {
     use crate::fan::curve::{Curve, CurvePoint, Readings, TemperatureSource};
     use crate::fan::failsafe::{
         ChannelEvent, ChannelPlan, FailSafePolicy, FanController, OriginalStore, PanicRelease,
-        Phase, StoreError, Tuning,
+        Phase, StoreError, Tuning, install_panic_release, remove_panic_release,
+        serialize_panic_hook_tests,
     };
 
     const BASE: u16 = 0x0A20;
@@ -701,14 +709,18 @@ may-stop = false
     }
 
     fn rig() -> Rig {
-        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
         let io = ReplaySuperIo::new(chip_fixture());
         let writes = io.write_log();
+        rig_over(Box::new(io), writes)
+    }
+
+    /// A rig on `io`, whose fan writes `writes` logs.
+    fn rig_over(io: Box<dyn SuperIo>, writes: Arc<Mutex<Vec<SuperIoWrite>>>) -> Rig {
+        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
         let locks = Arc::new(FakeBusLocks::free());
         let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let bus =
-            Nct677xFanBus::open(&detected(Chip::Nct6779D), &grant, Box::new(io), locks.clone())
-                .unwrap();
+            Nct677xFanBus::open(&detected(Chip::Nct6779D), &grant, io, locks.clone()).unwrap();
         let clock = ManualClock::new();
         bus.lock().unwrap().clock = Box::new(clock.clone());
         Rig { bus, locks, writes, grant_board: catalog, clock }
@@ -1030,12 +1042,13 @@ may-stop = false
         assert_eq!(rig.locks.live_guards(), 0);
     }
 
-    /// What a halted bus says to a write that is no restore.
+    /// What a halted bus says to a write that is neither a restore nor 100 %.
     const HALTED_REFUSAL: &str =
         "(nct677x write): expected a fan bus the panic path has not halted | received: a write of ";
 
     #[test]
-    fn a_halted_bus_refuses_every_write_but_a_restore_on_every_handle_and_still_reads() {
+    fn a_halted_bus_refuses_a_takeover_and_any_duty_below_100_percent_on_every_handle_and_still_reads()
+     {
         let rig = rig();
         let mut channel = rig.channel(1);
         let original = channel.read_original().unwrap();
@@ -1061,7 +1074,8 @@ may-stop = false
         assert!(channel.read_state().unwrap().manual, "a halted bus still reads");
         assert_eq!(rig.locks.live_guards(), 0);
 
-        // The restore the panic path makes is the one write it still takes.
+        // Besides 100 % (the tests below), the restore is the write a halted
+        // bus still takes: the panic path makes it on its own handle.
         panic_handle.restore(&original).unwrap();
         assert_eq!(rig.register(0x102), BIOS_MODE);
         assert_eq!(rig.register(0x109), BIOS_DUTY);
@@ -1167,9 +1181,10 @@ may-stop = false
     }
 
     #[test]
-    fn a_bus_opened_after_a_halt_is_not_halted() {
-        // Each session opens a bus of its own, so a halt ends with the session
-        // it was made for (an unwinding build, or a test, goes on).
+    fn halting_one_bus_leaves_another_bus_alone_while_the_panic_hook_has_not_run() {
+        // The halt is per bus: only the hook's run makes the process take no
+        // fan again, which the next test covers.
+        let _serial = serialize_panic_hook_tests();
         let first = rig();
         first.channel(1).halt_bus();
         let second = rig();
@@ -1177,6 +1192,249 @@ may-stop = false
         channel.take_manual(50.0).unwrap();
         channel.set_duty(60.0).unwrap();
         assert_eq!(second.register(0x109), 153);
+    }
+
+    #[test]
+    fn a_session_opened_after_the_panic_hook_ran_takes_no_channel_and_says_why() {
+        let _serial = serialize_panic_hook_tests();
+        let first = rig();
+        let first_store = MemoryOriginalStore::default();
+        let mut first_controller = controller_over(&first, &first_store);
+        for _ in 0..3 {
+            first_controller.tick(&readings(Some(45.0)), 1.0);
+        }
+        assert_eq!(first.register(0x102), 0x05, "setup: the first session holds pwm1");
+
+        // A panic on another thread, which the process survives (an unwinding
+        // build): the hook hands the first session's fans back.
+        let release = first_controller.panic_release();
+        install_panic_release(release.clone());
+        let panicked =
+            std::thread::spawn(|| panic!("injected panic on a thread of the worker")).join();
+        remove_panic_release(&release);
+        assert!(panicked.is_err(), "setup: the thread panicked");
+        assert_eq!(first.register(0x102), BIOS_MODE, "setup: the hook handed pwm1 back");
+
+        // A plan change then opens a new session on a new bus.
+        let second = rig();
+        assert!(
+            second.bus.lock().unwrap().halted,
+            "(bus opened after the panic hook ran): expected it halted from the start"
+        );
+        let second_store = MemoryOriginalStore::default();
+        let mut second_controller = controller_over(&second, &second_store);
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.extend(second_controller.tick(&readings(Some(45.0)), 1.0));
+        }
+        assert!(
+            events.iter().any(|event| matches!(&event.event, ChannelEvent::Problem { detail }
+                if detail == "pwm1: fan control stopped after an internal error and stays off until the service restarts")),
+            "(status of the new session): expected the stop of control reported | received: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(event.event, ChannelEvent::TookControl { .. })),
+            "(new session): expected no takeover | received: {events:?}"
+        );
+        assert_eq!(second_controller.phase("pwm1"), Some(Phase::Bios));
+        assert_eq!(
+            second.fan_writes(),
+            [(0x109, BIOS_DUTY), (0x102, BIOS_MODE)],
+            "(writes of the new session): expected only the restore of the BIOS registers"
+        );
+        assert_eq!(second.register(0x102), BIOS_MODE);
+        assert!(second_store.records().is_empty(), "the record is cleared");
+
+        let writes = second.fan_writes().len();
+        let mut later = Vec::new();
+        for _ in 0..20 {
+            later.extend(second_controller.tick(&readings(Some(45.0)), 1.0));
+        }
+        assert_eq!(later, [], "(twenty ticks later): expected no events");
+        assert_eq!(second.fan_writes().len(), writes, "(twenty ticks later): expected no write");
+    }
+
+    /// A replayed chip whose write of the fan-mode register of pwm 1 fails
+    /// while `failing` is set, as a bus error part way through a restore.
+    struct FailingModeWriteSuperIo {
+        inner: ReplaySuperIo,
+        failing: Arc<AtomicBool>,
+    }
+
+    impl SuperIo for FailingModeWriteSuperIo {
+        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
+            self.inner.select_slot(slot)
+        }
+
+        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.inner.enter_config_mode(unlock)
+        }
+
+        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.inner.exit_config_mode(unlock)
+        }
+
+        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
+            self.inner.select_logical_device(device)
+        }
+
+        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
+            self.inner.config_read(register)
+        }
+
+        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
+            self.inner.discover_io_ranges()
+        }
+
+        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
+            self.inner.hwm_set_index(base, index)
+        }
+
+        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
+            self.inner.hwm_write_bank(base, bank)
+        }
+
+        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
+            self.inner.hwm_read_index(base)
+        }
+
+        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
+            self.inner.hwm_read_data(base)
+        }
+
+        fn hwm_write_fan_register(
+            &mut self,
+            base: u16,
+            address: u16,
+            value: u8,
+        ) -> Result<(), BusError> {
+            if address == 0x102 && self.failing.load(Ordering::SeqCst) {
+                return Err(BusError::rejected(
+                    "failing mode write",
+                    "the fan-mode register to take the write",
+                    format!("a bus error writing {value:#04x} to register {address:#06x}"),
+                ));
+            }
+            self.inner.hwm_write_fan_register(base, address, value)
+        }
+    }
+
+    /// A rig whose write of pwm 1's fan-mode register fails while the returned
+    /// flag is set.
+    fn rig_with_a_failing_mode_write() -> (Rig, Arc<AtomicBool>) {
+        let inner = ReplaySuperIo::new(chip_fixture());
+        let writes = inner.write_log();
+        let failing = Arc::new(AtomicBool::new(false));
+        let io = FailingModeWriteSuperIo { inner, failing: failing.clone() };
+        (rig_over(Box::new(io), writes), failing)
+    }
+
+    #[test]
+    fn a_restore_that_fails_on_the_mode_write_is_not_recorded_as_handed_back() {
+        let (rig, failing) = rig_with_a_failing_mode_write();
+        let mut channel = rig.channel(1);
+        let original = channel.read_original().unwrap();
+        channel.take_manual(40.0).unwrap();
+        channel.halt_bus();
+        let before = rig.fan_writes().len();
+
+        // The duty goes back, the mode write fails: the channel is still in
+        // manual mode and the BIOS does not have it.
+        failing.store(true, Ordering::SeqCst);
+        let error = channel.restore(&original).unwrap_err().to_string();
+        assert!(
+            error.contains("a bus error writing 0x45 to register 0x0102"),
+            "(restore with a failing mode write): expected the bus error | received: {error}"
+        );
+        failing.store(false, Ordering::SeqCst);
+        assert_eq!(rig.fan_writes()[before..], [(0x109, BIOS_DUTY)], "(writes of the restore)");
+        assert!(rig.register(0x102) & MODE_FIELD == 0, "setup: the channel is still manual");
+
+        // So the fan can still be held at 100 %, which is what the controller
+        // does when a restore fails.
+        channel.set_duty(100.0).unwrap();
+        assert_eq!(
+            rig.fan_writes()[before..],
+            [(0x109, BIOS_DUTY), (0x109, 255)],
+            "(100 % after the failed restore): expected the one write"
+        );
+
+        // A restore that goes through is the one that hands the channel back.
+        channel.restore(&original).unwrap();
+        assert_eq!(
+            channel.set_duty(100.0).unwrap_err().to_string(),
+            handed_back_refusal("0x0109"),
+            "(100 % after the restore that went through)"
+        );
+    }
+
+    #[test]
+    fn a_channel_restored_before_the_halt_takes_no_100_percent_when_another_channel_halts_the_bus()
+    {
+        let rig = rig();
+        let mut pwm1 = rig.channel(1);
+        let mut pwm3 = rig.channel(3);
+        let original = pwm1.read_original().unwrap();
+        pwm1.take_manual(40.0).unwrap();
+        pwm1.restore(&original).unwrap();
+        // The panic path halts the bus for pwm3, which it holds.
+        pwm3.take_manual(40.0).unwrap();
+        pwm3.halt_bus();
+        let before = rig.fan_writes().len();
+
+        // pwm1 is the BIOS's and no restore handed it back since the halt, so
+        // only the mode read stops the write: it must, since the duty register
+        // is not the output in a BIOS mode.
+        assert_eq!(
+            pwm1.set_duty(100.0).unwrap_err().to_string(),
+            "(nct677x set_duty): expected the channel in manual mode | received: fan-mode register 0x0102 = 0x45",
+            "(100 % on a channel restored before the halt)"
+        );
+
+        // With the bus held long enough to go around the mutex, the normal
+        // path still reports contention and writes nothing: the write without
+        // the mutex is the controller's to ask for, and it asks only for a
+        // channel it knows to be manual.
+        rig.hold_for(&mut pwm1, 3, Duration::from_secs(2));
+        let error = pwm1.set_duty(100.0).unwrap_err();
+        assert!(error.is_contended(), "(100 % with the bus held): expected contention | {error}");
+        assert_eq!(rig.fan_writes().len(), before, "(writes since the halt): expected none");
+    }
+
+    #[test]
+    fn a_refused_takeover_whose_restore_fails_holds_no_channel_at_100_percent() {
+        let (rig, failing) = rig_with_a_failing_mode_write();
+        let store = MemoryOriginalStore::default();
+        let mut controller = controller_over(&rig, &store);
+        // The panic path halted the bus before the controller took pwm1.
+        rig.channel(1).halt_bus();
+        failing.store(true, Ordering::SeqCst);
+
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.extend(controller.tick(&readings(Some(45.0)), 1.0));
+        }
+
+        assert_eq!(
+            controller.phase("pwm1"),
+            Some(Phase::ReleasePending),
+            "(pwm1 after a refused takeover and a failed restore): expected the restore pending"
+        );
+        assert_eq!(
+            rig.fan_writes(),
+            [(0x109, BIOS_DUTY)],
+            "(writes): expected the restore's duty only; the mode write failed, the takeover was refused and the hold at 100 % found the BIOS mode"
+        );
+        assert_eq!(rig.register(0x102), BIOS_MODE, "(pwm1 mode): expected the BIOS's");
+        assert!(
+            !events.iter().any(|event| matches!(event.event, ChannelEvent::FailSafe { .. })),
+            "(events): expected no hold at 100 % for a channel the controller never held | received: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(event.event, ChannelEvent::TookControl { .. })),
+            "(events): expected no takeover | received: {events:?}"
+        );
+        assert_eq!(store.records().len(), 1, "(store): expected the record kept for the restore");
     }
 
     /// A channel that, when the controller asks for manual control, first lets

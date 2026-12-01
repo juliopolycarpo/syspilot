@@ -63,6 +63,9 @@
 //!    finds its original gone, never takes the channel again in the session:
 //!    it hands the channel back if it still can, says once that fan control
 //!    stopped, and reads, saves and writes nothing for it from the next tick.
+//!    The hook also marks the process, and a bus opened afterwards starts
+//!    halted, so a session opened later (an unwinding build survives a panic
+//!    on another thread) takes no channel either.
 //!
 //! The release profile builds with `panic = "abort"`, so `Drop` does not run
 //! on a panic there. The process has to install [`install_panic_release`];
@@ -70,6 +73,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -549,7 +553,9 @@ impl OriginalStore for SharedStore {
 const RESTORED_WITHOUT_BUS_NOTE: &str = "another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it";
 
 /// What the status says of a channel the panic path handed back: control of
-/// it is over until the service restarts. Follows the channel id.
+/// it is over until the service restarts. True of every session, not only the
+/// one that was running: the hook marks the process (`panic_path_has_run`) and
+/// a bus opened after it starts halted. Follows the channel id.
 const FAN_CONTROL_HALTED: &str =
     "fan control stopped after an internal error and stays off until the service restarts";
 
@@ -624,7 +630,9 @@ struct ManagedChannel {
     /// The panic path halted this channel's bus (a write came back as a
     /// [`halted_bus_error`]): the controller never takes the channel again in
     /// this session, and reads, saves and writes nothing for it once it has
-    /// handed it back (rule 7). Never cleared: a new session opens a new bus.
+    /// handed it back (rule 7). Never cleared. A session opened later in the
+    /// same process opens a bus that starts halted ([`panic_path_has_run`]),
+    /// so it meets the same refusal.
     halted: bool,
 }
 
@@ -716,6 +724,22 @@ impl ManagedChannel {
             }
         }
         self.forget_progress();
+    }
+
+    /// [`Self::release`] for a channel that may have been halted. `Released`
+    /// clears a channel's problem, so a halted channel that comes back with
+    /// the BIOS here (a restore that kept failing, then went through on a
+    /// retry, a stop or a suspend) says again that fan control stopped.
+    fn release_keeping_halt(
+        &mut self,
+        store: &mut dyn OriginalStore,
+        reason: ReleaseReason,
+        out: &mut Vec<Event>,
+    ) {
+        self.release(store, reason, out);
+        if self.halted && self.phase == Phase::Bios {
+            self.say_halted(out);
+        }
     }
 
     /// Sends the fan to 100 %. When even that write fails the BIOS gets the
@@ -930,11 +954,7 @@ impl ManagedChannel {
             Phase::Blocked => return,
             Phase::ReleasePending => {
                 // Nothing else until the BIOS has the channel back.
-                self.release(store, ReleaseReason::Retry, out);
-                if self.halted && self.phase == Phase::Bios {
-                    // After `Released`, which clears a channel's problem.
-                    self.say_halted(out);
-                }
+                self.release_keeping_halt(store, ReleaseReason::Retry, out);
                 return;
             }
             // The panic path handed it back: no read, no record, no write.
@@ -1213,7 +1233,7 @@ impl FanController {
         let mut events = Vec::new();
         for channel in &mut self.channels {
             if channel.needs_release() {
-                channel.release(&mut self.store, reason, &mut events);
+                channel.release_keeping_halt(&mut self.store, reason, &mut events);
             }
         }
         events
@@ -1222,7 +1242,7 @@ impl FanController {
     fn retry_pending_releases(&mut self, events: &mut Vec<Event>) {
         for channel in &mut self.channels {
             if channel.phase == Phase::ReleasePending {
-                channel.release(&mut self.store, ReleaseReason::Retry, events);
+                channel.release_keeping_halt(&mut self.store, ReleaseReason::Retry, events);
             }
         }
     }
@@ -1418,14 +1438,19 @@ impl PanicRelease {
         let deadline = Instant::now() + wait;
         let mut every_channel_restored = true;
         for channel in &self.channels {
-            // Nothing saved means nothing taken, or already handed back.
-            let Some(original) = channel.original.get() else { continue };
-            let restored = locked_before(&channel.io, deadline).is_some_and(|mut io| {
-                // Before the restore, so no write of a controller thread can
-                // follow it (rule 7). The restore itself is still allowed.
+            let original = channel.original.get();
+            // Every channel's bus is halted, also one with nothing saved: a
+            // controller that has not taken it yet must not do so after this
+            // (rule 7). Before the restore, so no write of a controller thread
+            // can follow it. The restore itself is still allowed.
+            let halted = locked_before(&channel.io, deadline).map(|mut io| {
                 io.halt_bus();
-                restore_even_if_bus_held(io.as_mut(), &original).is_ok()
+                io
             });
+            // Nothing saved means nothing taken, or already handed back.
+            let Some(original) = original else { continue };
+            let restored = halted
+                .is_some_and(|mut io| restore_even_if_bus_held(io.as_mut(), &original).is_ok());
             if restored {
                 channel.original.set(None);
                 // Best effort: a record left behind restores the same
@@ -1475,13 +1500,45 @@ fn set_panic_slot(release: Option<Arc<PanicRelease>>) {
     drop(replaced);
 }
 
+/// Set by the panic hook once it has run a session's release, and never
+/// cleared: the process takes no fan again after that (decision 38). A session
+/// opened later builds its bus already halted ([`panic_path_has_run`]), so a
+/// plan change in a worker that survived the panic cannot take a channel back
+/// from the BIOS. Only an unwinding build reaches that; with
+/// `panic = "abort"` (the release profile) the process ends right after the
+/// hook.
+static PANIC_PATH_RAN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the panic hook has handed this process's fans back. Read when a
+/// fan bus is opened.
+pub(crate) fn panic_path_has_run() -> bool {
+    PANIC_PATH_RAN.load(Ordering::SeqCst)
+}
+
+/// What a test that runs the hook holds: the lock that keeps one test's hook
+/// from restoring another test's fans, and, when it ends, the clearing of the
+/// process-wide flag the hook sets, which no code outside a test clears.
+#[cfg(test)]
+pub(crate) struct PanicHookTestGuard {
+    _serial: MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for PanicHookTestGuard {
+    fn drop(&mut self) {
+        PANIC_PATH_RAN.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Tests that touch the process-wide slot or deliberately panic on a thread
 /// (which runs the process-wide hook) hold this, so that one test's hook
 /// never restores another test's fans.
 #[cfg(test)]
-pub(crate) fn serialize_panic_hook_tests() -> MutexGuard<'static, ()> {
+pub(crate) fn serialize_panic_hook_tests() -> PanicHookTestGuard {
     static SERIAL: Mutex<()> = Mutex::new(());
-    locked(&SERIAL)
+    let guard = locked(&SERIAL);
+    PANIC_PATH_RAN.store(false, Ordering::SeqCst);
+    PanicHookTestGuard { _serial: guard }
 }
 
 /// Wraps the current panic hook with one that runs the slot's release first.
@@ -1493,6 +1550,9 @@ fn install_panic_hook() {
         let installed = locked_before(&PANIC_SLOT, Instant::now() + PANIC_LOCK_WAIT)
             .and_then(|slot| slot.clone());
         if let Some(release) = installed {
+            // Before the release, so a session opened from now on is halted
+            // however the release goes.
+            PANIC_PATH_RAN.store(true, Ordering::SeqCst);
             release.release();
         }
         previous(info);
@@ -4017,7 +4077,7 @@ may-stop = true
     }
 
     #[test]
-    fn the_panic_path_with_nothing_taken_writes_nothing() {
+    fn the_panic_path_with_nothing_taken_writes_nothing_and_only_halts_the_buses() {
         let rig = rig();
         assert!(
             rig.controller.panic_release().release(),
@@ -4025,9 +4085,89 @@ may-stop = true
         );
         assert_eq!(
             rig.log.entries(),
-            Vec::<String>::new(),
-            "(panic path with no channel taken): expected no register I/O"
+            ["pwm1: halt_bus", "pwm2: halt_bus", "pwm3: halt_bus"],
+            "(panic path with no channel taken): expected the halts and no register or store I/O"
         );
+    }
+
+    #[test]
+    fn a_channel_nothing_was_taken_on_when_the_panic_path_ran_is_never_taken_after_it() {
+        // The controller has not taken anything yet, so the hook has nothing
+        // to restore, but a takeover that comes after it is as unwelcome as
+        // one that races it: the process is going down, or is no longer to
+        // be trusted with a fan.
+        let mut rig = rig();
+        assert!(rig.controller.panic_release().release());
+        rig.log.clear();
+
+        let events = tick(&mut rig, &good(), 3);
+
+        assert_eq!(
+            problems(&events),
+            ["pwm1", "pwm2", "pwm3"].map(halted_problem_text),
+            "(takeover after the panic path): expected the stop of control as the one problem of each channel"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e.event, ChannelEvent::TookControl { .. })),
+            "(takeover after the panic path): expected no report of control taken | received: {events:?}"
+        );
+        assert!(all_bios(&rig), "the BIOS registers are never overwritten with manual ones");
+        assert_eq!(rig.store.record("pwm1"), None, "the record is gone once handed back");
+    }
+
+    #[test]
+    fn a_restore_retried_by_a_stop_says_again_that_control_stopped() {
+        // `Released` clears the channel's problem in the status, and the retry
+        // that a stopped controller makes on each tick is no tick of a running
+        // one: it has to say it too.
+        let mut rig = controlled();
+        rig.channels[0].make_fail(FanOperation::Restore);
+        assert!(!rig.controller.panic_release().release(), "setup: pwm1's restore fails");
+        rig.controller.tick(&good(), 1.0);
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup: latched");
+        rig.controller.stop_without_waiting();
+        assert_eq!(
+            rig.controller.phase("pwm1"),
+            Some(Phase::ReleasePending),
+            "setup: the stop's attempt failed too"
+        );
+
+        rig.channels[0].make_work(FanOperation::Restore);
+        let events = rig.controller.tick(&good(), 1.0);
+
+        let pwm1: Vec<_> = events.iter().filter(|e| e.channel == "pwm1").cloned().collect();
+        assert_eq!(
+            pwm1,
+            [
+                event("pwm1", ChannelEvent::Released { reason: ReleaseReason::Retry }),
+                halted_problem("pwm1")
+            ],
+            "(retry after a stop): expected the release, then the stop of control said again"
+        );
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+    }
+
+    #[test]
+    fn a_suspend_that_hands_a_halted_channel_back_says_again_that_control_stopped() {
+        let mut rig = controlled();
+        rig.channels[0].make_fail(FanOperation::Restore);
+        assert!(!rig.controller.panic_release().release(), "setup: pwm1's restore fails");
+        rig.controller.tick(&good(), 1.0);
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup: latched");
+
+        rig.channels[0].make_work(FanOperation::Restore);
+        let events = rig.controller.suspend();
+
+        let pwm1: Vec<_> = events.iter().filter(|e| e.channel == "pwm1").cloned().collect();
+        assert_eq!(
+            pwm1,
+            [
+                event("pwm1", ChannelEvent::Released { reason: ReleaseReason::Suspend }),
+                halted_problem("pwm1")
+            ],
+            "(suspend after the restore works): expected the release, then the stop of control said again"
+        );
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
     }
 
     #[test]
@@ -4122,10 +4262,12 @@ may-stop = true
             !events.iter().any(|e| e.channel == "pwm1" && matches!(e.event, ChannelEvent::TookControl { .. })),
             "(pwm1): expected no report of control taken | received: {events:?}"
         );
+        // The others are taken right after pwm1 in the same tick, behind the
+        // hook that halted their buses too.
         assert_eq!(
             problems(&events),
-            [halted_problem_text("pwm1")],
-            "(takeover the panic path got ahead of): expected the stop of control as the one problem"
+            ["pwm1", "pwm2", "pwm3"].map(halted_problem_text),
+            "(takeover the panic path got ahead of): expected the stop of control as the one problem of each channel"
         );
 
         // The channel stays with the BIOS for the session, and a stop after it
@@ -4158,10 +4300,12 @@ may-stop = true
         );
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios));
         assert_eq!(rig.store.record("pwm1"), None);
+        // pwm2 and pwm3 are taken right after pwm1 in the same tick, behind
+        // the hook that halted their buses too.
         assert_eq!(
             problems(&events),
-            [halted_problem_text("pwm1")],
-            "(refused takeover): expected the stop of control as the one problem of pwm1"
+            ["pwm1", "pwm2", "pwm3"].map(halted_problem_text),
+            "(refused takeover): expected the stop of control as the one problem of each channel"
         );
         assert!(
             !rig.controller.channels[0].known_manual,
@@ -4459,6 +4603,10 @@ may-stop = true
         );
         assert_eq!(store.record("pwm1"), None, "the record is cleared");
         assert!(*chained.lock().unwrap(), "the previous hook still ran");
+        assert!(
+            panic_path_has_run(),
+            "(process flag): expected the hook that ran a release to mark the process, so a later session opens halted"
+        );
     }
 
     #[test]
@@ -4521,5 +4669,9 @@ may-stop = true
         std::panic::set_hook(original_hook);
         assert!(result.is_err());
         assert!(*chained.lock().unwrap(), "the previous hook ran");
+        assert!(
+            !panic_path_has_run(),
+            "(process flag): expected a panic with no session to leave the process free to open one"
+        );
     }
 }

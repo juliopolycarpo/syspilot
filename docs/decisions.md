@@ -1018,29 +1018,45 @@ updates and removes a package built from these executables.
 
 ## 38. A fan the panic hook handed back is not taken again
 
-**Decision.** When the panic hook restores a channel it first calls
-`FanChannel::halt_bus` on its own handle. On the NCT677x that sets a `halted`
-flag on the fan bus while holding the bus lock, and from then on the bus
-refuses every write that is neither a restore nor a write of 100 % (a takeover
-and a curve duty are refused), on every handle of that bus. Reads and
-restores still go through, so the hook's own restore, a later release and the
-next start's recovery work as before. A write of 100 %, through the mutex or
-around it (decision 36), is taken only for a channel that no restore has handed back: the bus records
-each completed restore of a halted bus, under the bus lock, and refuses 100 %
-to that channel from then on. Every refusal of the halt is a distinct error,
-and a controller that meets it stops controlling that channel for the rest of
-the session: it hands the channel back from its saved registers if it has some
-(holding it at 100 % while that fails), says once, after the release, that fan
-control stopped after an internal error and stays off until the service
-restarts, and from the next tick reads, saves and writes nothing for it. The
+**Decision.** When the panic hook runs a session's release it first calls
+`FanChannel::halt_bus` on its own handle of every channel, also one it holds
+nothing on. On the NCT677x that sets a `halted` flag on the fan bus while
+holding the bus lock, and from then on the bus refuses every write that is
+neither a restore nor a write of 100 % (a takeover and a curve duty are
+refused), on every handle of that bus. Reads and restores still go through, so
+the hook's own restore, a later release and the next start's recovery work as
+before. A write of 100 %, through the mutex or around it (decision 36), is
+taken only for a channel that no restore has handed back: the bus records each
+completed restore of a halted bus, under the bus lock, and refuses 100 % to
+that channel from then on (a restore that fails on its mode write isn't
+recorded). Every refusal of the halt is a distinct error, and a controller
+that meets it stops controlling that channel for the rest of the session: it
+hands the channel back from its saved registers if it has some (holding it at
+100 % while that fails), says once, after the release, that fan control
+stopped after an internal error and stays off until the service restarts, and
+from the next tick reads, saves and writes nothing for it. A restore that
+fails and goes through later, on a tick of a stopped controller, a stop or a
+suspend, says it again, since `Released` clears a channel's problem. The
 refusal doesn't set the controller's belief that the channel is in manual
 mode, since nothing was written. The takeover has a second guard: after
 `take_manual` returns, `take_control` checks that the channel's saved original
 is still there, and if the hook cleared it meanwhile it hands the channel back
-from its own copy and stops controlling the channel the same way. A hook that
-finds no saved original for a channel does not halt anything. The flag
-belongs to the bus; each session opens its own bus, so a session started
-after a panic is not halted.
+from its own copy and stops controlling the channel the same way.
+
+The halt is per bus, and a session opens a bus of its own, so the hook also
+sets a process-wide flag (before it releases) that every bus opened later
+reads: a session started after the hook ran, by a plan change in a worker that
+survived the panic, begins halted and takes no channel, and reports the same
+text. "Until the service restarts" is then true of the process, not of one
+session. The flag is set only when the hook ran a session's release, so a
+panic with no session open leaves the process free to open one, and nothing
+clears it. Which builds reach this: the release profile has `panic = "abort"`,
+and the process ends right after the hook, so no session is ever opened after
+it; the workspace sets no other profile, so only an unwinding build (the
+tests, or a build with `panic = "unwind"`) survives a panic on another thread
+and gets here. Nothing in the fan or worker code catches a panic, so the
+survivor is a process whose panic was on a thread other than the one
+that owns the session.
 
 **Why.** The controller saves a channel's original in the record the hook
 shares, and only then writes the takeover. The hook runs on whichever thread
@@ -1078,17 +1094,18 @@ restore only from a refusal). Which guard stops that write: the bus's record
 of the completed restore, checked under the bus lock; for a write through the
 mutex the mode read would stop it too.
 
-**Cost.** A bus the hook halted writes nothing but restores and 100 % for the
-rest of its session, so an unwinding build (a test, say) whose thread panicked
-while a channel was held does not take that channel again until the service
-restarts; the release build aborts, so it never sees this. The first refusal
+**Cost.** After the hook has run, an unwinding build (a test, say) takes no
+fan again until the process restarts: the bus it halted writes nothing but
+restores and 100 %, and so does every bus opened later; the release build
+aborts, so it never sees this. The first refusal
 costs one extra pass: a takeover that is refused has already read the channel
 and saved its original, and the release then restores and clears it (the same
 registers, written again). After that the controller does no I/O for the
 channel. The hook's wait for a bus lock held by its own thread,
 which cannot be got (the panic was inside a transaction), is now 250 ms for the
-halt and 250 ms for the restore, per channel with a record. In that case
-nothing is halted and the record stays for the next start, as before. Verified
+halt and 250 ms for the restore, per channel (the restore only for one with a
+record). In that case nothing is halted and the record stays for the next
+start, as before. Verified
 only on the replay bus and with fakes that run the hook at the moment the
 control thread asks for the bus; no second thread and no real hardware was
 involved.
