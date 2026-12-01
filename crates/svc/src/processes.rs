@@ -12,10 +12,18 @@
 //! it, and ends what still runs at the bound. A program that never closes,
 //! such as an app that has not reached its message loop, is otherwise only
 //! ended by the installer's own close action, which runs after the files and
-//! the folder have been removed (decision 40). What can be seen of the system
-//! goes through [`ProcessTable`], so the waiting is tested against
-//! `FakeProcessTable`, which plays a script, and only a few tests start real
-//! processes.
+//! the folder have been removed (decision 40).
+//!
+//! Ending a process only starts its end: `TerminateProcess` returns at once,
+//! and the process holds its files until its object is signaled. A program is
+//! therefore reported as ended only after the handle that ended it has been
+//! waited on. The process list can't say: while a process is being torn down,
+//! its image path stops being readable before the object is signaled, and a
+//! program whose image can't be read is not counted as running.
+//!
+//! What can be seen of the system goes through [`ProcessTable`], so the
+//! waiting is tested against `FakeProcessTable`, which plays a script, and
+//! only a few tests start real processes.
 
 use std::fmt;
 use std::io;
@@ -27,13 +35,16 @@ use syspilot_proto::tuning::TUNER_EXECUTABLE;
 use syspilot_proto::update::UPDATER_EXECUTABLE;
 use syspilot_proto::win::{OwnedHandle, from_wide, last_error_code};
 use syspilot_proto::worker::WORKER_EXECUTABLE;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 /// The image file names of every program the package installs that can run
@@ -51,8 +62,9 @@ const INSTALLED_PROGRAMS: [&str; 5] =
 /// reported and the removal goes on.
 pub const EXIT_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a program that was just ended gets to leave the process list.
-/// Ending is immediate; the rest is the system closing the process's handles.
+/// How long the programs that were just ended get, all together, to exit.
+/// Ending is immediate; the rest is the system tearing the process down and
+/// closing its handles, which is done when its object is signaled.
 pub const END_WAIT: Duration = Duration::from_secs(2);
 
 /// How often the processes are looked at while waiting.
@@ -66,8 +78,27 @@ const STILL_ACTIVE: u32 = 259;
 /// `QueryFullProcessImageNameW` is given.
 const LONGEST_PATH: usize = 32_768;
 
+/// What came of asking a process to end. `E` is what stands for the process
+/// until it has been seen to exit ([`ProcessTable::Ending`]).
+#[derive(Debug)]
+pub enum Terminated<E> {
+    /// The process is gone, or its id now names another program, which is left
+    /// alone. There is nothing to wait for.
+    Gone,
+    /// The process refused to end because it was already on its way out. It
+    /// was not ended by this call, but it may not have exited yet.
+    Leaving(E),
+    /// This call ended the process, which may not have exited yet.
+    Ended(E),
+}
+
 /// What the system can say about its running processes.
 pub trait ProcessTable {
+    /// What stands for a process that is on its way out, until it has been
+    /// seen to exit. For the system it is a handle to the process, which also
+    /// keeps its id from passing to another program.
+    type Ending;
+
     /// The id and image file name (`syspilot.exe`, no directory) of every
     /// running process.
     fn processes(&self) -> Result<Vec<(u32, String)>, String>;
@@ -76,13 +107,26 @@ pub trait ProcessTable {
     /// process has ended or may not be queried.
     fn image_path(&self, pid: u32) -> Option<PathBuf>;
 
-    /// Ends process `pid` at once if it is still a SysPilot program that runs
-    /// from `directory`: `Ok(true)` when it was ended, `Ok(false)` when it is
-    /// gone or is now something else, which is left alone. Windows reuses a
+    /// Ends process `pid` if it is still a SysPilot program that runs from
+    /// `directory`. Ending only starts the end of the process: wait for it
+    /// with [`ProcessTable::has_exited`]. A process that is gone or is now
+    /// something else is left alone ([`Terminated::Gone`]). Windows reuses a
     /// process id soon after its process exits, so the id from an earlier
     /// look may name an unrelated program by now, and this runs as
     /// LocalSystem.
-    fn terminate(&self, pid: u32, directory: &Path) -> Result<bool, String>;
+    fn terminate(&self, pid: u32, directory: &Path) -> Result<Terminated<Self::Ending>, String>;
+
+    /// Waits up to `within` for the process behind `ending` to have exited,
+    /// which is when it no longer holds its files: `Ok(true)` when it has,
+    /// `Ok(false)` when it was still running after `within`.
+    fn has_exited(&self, ending: &Self::Ending, within: Duration) -> Result<bool, String>;
+}
+
+/// A process that was asked to end, held by the handle that asked.
+#[derive(Debug)]
+pub struct SystemEnding {
+    pid: u32,
+    process: OwnedHandle,
 }
 
 /// Whether the executable at `image` is one of the installed programs and in
@@ -132,6 +176,8 @@ fn walk_ended(last_error: u32) -> Result<(), String> {
 pub struct SystemProcesses;
 
 impl ProcessTable for SystemProcesses {
+    type Ending = SystemEnding;
+
     fn processes(&self) -> Result<Vec<(u32, String)>, String> {
         let failed = |error: io::Error| {
             format!("(process list): expected the running processes | received: {error}")
@@ -167,18 +213,21 @@ impl ProcessTable for SystemProcesses {
         image_of(&process)
     }
 
-    fn terminate(&self, pid: u32, directory: &Path) -> Result<bool, String> {
+    fn terminate(&self, pid: u32, directory: &Path) -> Result<Terminated<SystemEnding>, String> {
         let failed = |error: io::Error| {
             format!("(end process {pid}): expected the process ended | received: {error}")
         };
-        let rights = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+        // `PROCESS_SYNCHRONIZE` so that the handle that ends the process can
+        // also be waited on: the same handle is the one whose process is
+        // known to be SysPilot's, and it keeps the id from being reused.
+        let rights = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
         // SAFETY: no pointers are passed; a failed open returns null, which
         // `OwnedHandle::new` rejects.
         let process = match OwnedHandle::new(unsafe { OpenProcess(rights, 0, pid) }) {
             Ok(process) => process,
             // No process has this id any more: it ended by itself.
             Err(error) if error.raw_os_error() == i32::try_from(ERROR_INVALID_PARAMETER).ok() => {
-                return Ok(false);
+                return Ok(Terminated::Gone);
             }
             Err(error) => return Err(failed(error)),
         };
@@ -186,21 +235,47 @@ impl ProcessTable for SystemProcesses {
         // can't change hands in between. A process that can't be identified
         // is not ended: what is ended must be known to be SysPilot's.
         if !image_of(&process).is_some_and(|image| belongs_to(&image, directory)) {
-            return Ok(false);
+            return Ok(Terminated::Gone);
         }
         // SAFETY: `process` is a valid handle opened with the right this
         // call needs.
         if unsafe { TerminateProcess(process.raw(), 1) } != 0 {
-            return Ok(true);
+            return Ok(Terminated::Ended(SystemEnding { pid, process }));
         }
         let refusal = io::Error::last_os_error();
         // A process that ended since the last look refuses with "access is
-        // denied" for as long as something holds a handle to it. It is gone.
+        // denied" for as long as something holds a handle to it. It was not
+        // ended here, but its exit may still be going on: the exit code is
+        // set when the process starts to end, the object is signaled when it
+        // is done.
         let mut exit_code = 0u32;
         // SAFETY: `process` is valid and was opened with the right this call
         // needs; `exit_code` is a valid out-pointer.
         let known = unsafe { GetExitCodeProcess(process.raw(), &mut exit_code) } != 0;
-        if known && exit_code != STILL_ACTIVE { Ok(false) } else { Err(failed(refusal)) }
+        if known && exit_code != STILL_ACTIVE {
+            Ok(Terminated::Leaving(SystemEnding { pid, process }))
+        } else {
+            Err(failed(refusal))
+        }
+    }
+
+    fn has_exited(&self, ending: &SystemEnding, within: Duration) -> Result<bool, String> {
+        // Whole milliseconds, rounded up so that a rest of the bound shorter
+        // than one is still waited for. `u32::MAX` is `INFINITE`, which a
+        // bound must never turn into.
+        let millis = u32::try_from(within.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX - 1);
+        // SAFETY: `ending.process` is a valid process handle opened with
+        // `PROCESS_SYNCHRONIZE`, as the call requires.
+        match unsafe { WaitForSingleObject(ending.process.raw(), millis) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            other => Err(format!(
+                "(wait for process {}): expected the process exited or still running | received: \
+                 wait result {other:#x} ({})",
+                ending.pid,
+                io::Error::last_os_error()
+            )),
+        }
     }
 }
 
@@ -300,19 +375,23 @@ fn list(running: &[Running]) -> String {
 pub struct Outcome {
     /// How long it waited: `None` when nothing was running at the first look.
     pub waited: Option<Duration>,
-    /// The programs still running when the bound passed, and so ended.
+    /// The programs still running when the bound passed, which were ended
+    /// and have exited.
     pub ended: Vec<Running>,
     /// Why a program is still there after it was ended, one entry for each.
     pub survivors: Vec<String>,
 }
 
 /// Waits as [`wait_for_exit`] does, for at most `bound`. What still runs then
-/// is ended, and given `grace` to leave the process list.
+/// is ended, and given `grace`, all together, to exit.
 ///
 /// Ending is what the removal needs: a program that does not close holds its
 /// files and, with them, the folder, which the installer tries to remove right
-/// after this returns and does not try again. Fails only when the processes
-/// cannot be listed.
+/// after this returns and does not try again. A program counts as ended when
+/// the handle that ended it is signaled, not when it has left the process
+/// list (see the module documentation). Every program is asked to end before
+/// any is waited for, so one that is slow to exit does not take the time of
+/// the others. Fails only when the processes cannot be listed.
 pub fn wait_then_end(
     table: &impl ProcessTable,
     directory: &Path,
@@ -327,37 +406,36 @@ pub fn wait_then_end(
         }
         Wait::TimedOut(running) => running,
     };
-    let mut refused = Vec::new();
-    // Gone by themselves since the last look, or no longer SysPilot's: not
-    // ended here, and not told as ended.
-    let mut not_ended = Vec::new();
+    let mut survivors = Vec::new();
+    // What is on its way out, with whether this call ended it.
+    let mut ending = Vec::new();
     for program in &running {
         match table.terminate(program.pid, directory) {
-            Ok(true) => {}
-            Ok(false) => not_ended.push(program.pid),
-            Err(why) => refused.push((program.pid, why)),
+            Ok(Terminated::Ended(handle)) => ending.push((program, true, handle)),
+            // Already exiting by itself: waited for, but not told as ended.
+            Ok(Terminated::Leaving(handle)) => ending.push((program, false, handle)),
+            // Gone by themselves since the last look, or no longer
+            // SysPilot's: not ended here, and not told as ended.
+            Ok(Terminated::Gone) => {}
+            Err(why) => survivors.push(why),
         }
     }
-    let left = match wait_for_exit(table, directory, own_pid, grace, poll)? {
-        Wait::Done(_) => Vec::new(),
-        Wait::TimedOut(left) => left,
-    };
-    let survivors = left
-        .iter()
-        .map(|program| {
-            let why = refused.iter().find(|(pid, _)| *pid == program.pid).map(|(_, why)| why);
-            why.cloned().unwrap_or_else(|| {
-                format!(
-                    "(end {program}): expected it gone within {} s | received: still running",
-                    grace.as_secs_f64()
-                )
-            })
-        })
-        .collect();
-    let ended = running
-        .into_iter()
-        .filter(|program| !left.contains(program) && !not_ended.contains(&program.pid))
-        .collect();
+    // One bound for all of them, so that the last one waited for gets what is
+    // left of it, which is all it needs if it has exited in the meantime.
+    let deadline = Instant::now() + grace;
+    let mut ended = Vec::new();
+    for (program, by_this_call, handle) in ending {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match table.has_exited(&handle, left) {
+            Ok(true) if by_this_call => ended.push(program.clone()),
+            Ok(true) => {}
+            Ok(false) => survivors.push(format!(
+                "(end {program}): expected it exited within {} s | received: still running",
+                grace.as_secs_f64()
+            )),
+            Err(why) => survivors.push(why),
+        }
+    }
     Ok(Outcome { waited: Some(bound), ended, survivors })
 }
 
@@ -428,12 +506,25 @@ mod fake {
     /// What ending a scripted process does.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum OnEnd {
-        /// The process leaves the list.
+        /// The process leaves the list and its end begins.
         Leaves,
-        /// The call succeeds and the process stays listed.
-        Stays,
         /// The call fails with "access is denied".
         Refused,
+        /// The call fails because the process is already ending by itself.
+        AlreadyLeaving,
+    }
+
+    /// When the object of a scripted process that is ending is signaled, as
+    /// `TerminateProcess` returns before it is.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Signals {
+        /// This long after it was asked to end: a wait of at least that long
+        /// sees it.
+        After(Duration),
+        /// Never: the process is stuck.
+        Never,
+        /// The wait itself fails.
+        Fails,
     }
 
     /// One scripted process.
@@ -444,9 +535,27 @@ mod fake {
         /// For how many looks at the process list it is there.
         looks: usize,
         on_end: OnEnd,
+        signals: Signals,
         /// What its id runs by the time it is asked to end, when another
         /// program has taken the id over.
         image_at_end: Option<PathBuf>,
+    }
+
+    /// A process of the script that is on its way out.
+    #[derive(Debug)]
+    pub struct FakeEnding {
+        pid: u32,
+        signals: Signals,
+    }
+
+    /// One wait for a process to exit, as the table saw it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct FakeWait {
+        pub pid: u32,
+        /// How many processes had been asked to end by then.
+        pub asked_so_far: usize,
+        /// The longest the wait could take.
+        pub within: Duration,
     }
 
     /// A process table that plays a script: each process is listed for a
@@ -464,10 +573,13 @@ mod fake {
         gone: RefCell<Vec<u32>>,
         /// Every id that was asked to end, in order, whatever came of it.
         asked: RefCell<Vec<u32>>,
+        /// Every wait for a process to exit, in order.
+        waited: RefCell<Vec<FakeWait>>,
     }
 
     impl FakeProcessTable {
-        /// A process that runs `image`, listed for `looks` looks.
+        /// A process that runs `image`, listed for `looks` looks. Asked to
+        /// end, it exits at once.
         pub fn running(mut self, pid: u32, image: &str, looks: usize) -> Self {
             let image = PathBuf::from(image);
             let name = image.file_name().map(|name| name.to_string_lossy().into_owned());
@@ -477,15 +589,29 @@ mod fake {
                 image: Some(image),
                 looks,
                 on_end: OnEnd::Leaves,
+                signals: Signals::After(Duration::ZERO),
                 image_at_end: None,
             });
             self
         }
 
-        /// A process that runs `image` for good and stays listed when it is
-        /// asked to end.
+        /// A process that runs `image` for good and, asked to end, never
+        /// exits.
         pub fn staying(self, pid: u32, image: &str) -> Self {
-            self.running(pid, image, usize::MAX).on_end_of_last(OnEnd::Stays)
+            self.running(pid, image, usize::MAX).signaling(Signals::Never)
+        }
+
+        /// A process that runs `image` for good and, asked to end, exits only
+        /// `after` that: `TerminateProcess` has returned and the process is
+        /// still being torn down.
+        pub fn slow_to_exit(self, pid: u32, image: &str, after: Duration) -> Self {
+            self.running(pid, image, usize::MAX).signaling(Signals::After(after))
+        }
+
+        /// A process that runs `image` for good and, asked to end, can't be
+        /// waited for: the wait fails.
+        pub fn unwaitable(self, pid: u32, image: &str) -> Self {
+            self.running(pid, image, usize::MAX).signaling(Signals::Fails)
         }
 
         /// A process that runs `image` for good and can't be ended: the
@@ -494,10 +620,26 @@ mod fake {
             self.running(pid, image, usize::MAX).on_end_of_last(OnEnd::Refused)
         }
 
+        /// A process that runs `image` for good and is already ending by
+        /// itself when it is asked to end: it exits `after` that.
+        pub fn already_leaving(self, pid: u32, image: &str, after: Duration) -> Self {
+            self.running(pid, image, usize::MAX)
+                .on_end_of_last(OnEnd::AlreadyLeaving)
+                .signaling(Signals::After(after))
+        }
+
         /// Sets what ending the process added last does.
         fn on_end_of_last(mut self, on_end: OnEnd) -> Self {
             if let Some(process) = self.scripted.last_mut() {
                 process.on_end = on_end;
+            }
+            self
+        }
+
+        /// Sets when the object of the process added last is signaled.
+        fn signaling(mut self, signals: Signals) -> Self {
+            if let Some(process) = self.scripted.last_mut() {
+                process.signals = signals;
             }
             self
         }
@@ -510,6 +652,7 @@ mod fake {
                 image: None,
                 looks,
                 on_end: OnEnd::Leaves,
+                signals: Signals::After(Duration::ZERO),
                 image_at_end: None,
             });
             self
@@ -518,6 +661,11 @@ mod fake {
         /// The ids that were asked to end, in order.
         pub fn asked_to_end(&self) -> Vec<u32> {
             self.asked.borrow().clone()
+        }
+
+        /// Every wait for a process to exit, in order.
+        pub fn waits(&self) -> Vec<FakeWait> {
+            self.waited.borrow().clone()
         }
 
         /// The ids that were really ended, in order.
@@ -548,6 +696,8 @@ mod fake {
     }
 
     impl ProcessTable for FakeProcessTable {
+        type Ending = FakeEnding;
+
         fn processes(&self) -> Result<Vec<(u32, String)>, String> {
             self.looked.set(self.looked.get() + 1);
             if let Some(reason) = &self.listing_fails {
@@ -569,27 +719,49 @@ mod fake {
             self.scripted.iter().find(|process| process.pid == pid)?.image.clone()
         }
 
-        fn terminate(&self, pid: u32, directory: &Path) -> Result<bool, String> {
+        fn terminate(&self, pid: u32, directory: &Path) -> Result<Terminated<FakeEnding>, String> {
             self.asked.borrow_mut().push(pid);
             let process = self.scripted.iter().find(|process| process.pid == pid);
             // What the id names now, as the real call asks the handle it
             // is about to end the process with.
             let image = process
                 .and_then(|process| process.image_at_end.as_ref().or(process.image.as_ref()));
-            if !image.is_some_and(|image| belongs_to(image, directory)) {
+            let Some(process) =
+                process.filter(|_| image.is_some_and(|image| belongs_to(image, directory)))
+            else {
                 // Gone from the list: the program that was there has exited.
                 self.gone.borrow_mut().push(pid);
-                return Ok(false);
-            }
-            match process.map(|process| process.on_end) {
-                Some(OnEnd::Refused) => Err(format!(
+                return Ok(Terminated::Gone);
+            };
+            let ending = FakeEnding { pid, signals: process.signals };
+            match process.on_end {
+                OnEnd::Refused => Err(format!(
                     "(end process {pid}): expected the process ended | received: Access is denied. (os error 5)"
                 )),
-                Some(OnEnd::Stays) => Ok(true),
-                Some(OnEnd::Leaves) | None => {
-                    self.ended.borrow_mut().push(pid);
-                    Ok(true)
+                OnEnd::AlreadyLeaving => {
+                    self.gone.borrow_mut().push(pid);
+                    Ok(Terminated::Leaving(ending))
                 }
+                OnEnd::Leaves => {
+                    self.ended.borrow_mut().push(pid);
+                    Ok(Terminated::Ended(ending))
+                }
+            }
+        }
+
+        fn has_exited(&self, ending: &FakeEnding, within: Duration) -> Result<bool, String> {
+            self.waited.borrow_mut().push(FakeWait {
+                pid: ending.pid,
+                asked_so_far: self.asked.borrow().len(),
+                within,
+            });
+            match ending.signals {
+                Signals::After(after) => Ok(after <= within),
+                Signals::Never => Ok(false),
+                Signals::Fails => Err(format!(
+                    "(wait for process {}): expected the process exited or still running | received: wait result 0xffffffff (The handle is invalid. (os error 6))",
+                    ending.pid
+                )),
             }
         }
     }
@@ -826,7 +998,98 @@ mod tests {
         assert_eq!(
             outcome.survivors,
             vec![
-                "(end syspilot.exe (4120)): expected it gone within 0.02 s | received: still running"
+                "(end syspilot.exe (4120)): expected it exited within 0.02 s | received: still running"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_program_is_not_told_as_ended_until_its_process_has_exited() {
+        // `TerminateProcess` has returned and the process is still being torn
+        // down: it holds its files, and the installer would meet them in use.
+        let slow = || {
+            FakeProcessTable::default().slow_to_exit(
+                4120,
+                &image("syspilot.exe"),
+                Duration::from_secs(1),
+            )
+        };
+        // The grace is over before the process has exited.
+        let outcome = end_after(&slow()).unwrap();
+        assert!(
+            outcome.ended.is_empty(),
+            "(ended programs): expected none while the process runs | received: {:?}",
+            outcome.ended
+        );
+        assert_eq!(
+            outcome.survivors,
+            vec![
+                "(end syspilot.exe (4120)): expected it exited within 0.02 s | received: still running"
+                    .to_string()
+            ]
+        );
+        // With the time it needs, the same program is ended.
+        let outcome = wait_then_end(&slow(), folder(), OWN_PID, SHORT, FAR, QUICK).unwrap();
+        assert_eq!(outcome.ended, vec![program(4120, "syspilot.exe")]);
+        assert_eq!(outcome.survivors, Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_program_is_asked_to_end_before_any_is_waited_for_within_one_grace() {
+        // The first never exits: it must not use up the time of the second.
+        let table = FakeProcessTable::default().staying(4120, &image("syspilot.exe")).slow_to_exit(
+            4188,
+            &image("syspilot-sensors.exe"),
+            Duration::from_millis(5),
+        );
+        let grace = Duration::from_secs(30);
+        let outcome = wait_then_end(&table, folder(), OWN_PID, SHORT, grace, QUICK).unwrap();
+        let waits = table.waits();
+        assert_eq!(
+            waits.iter().map(|wait| (wait.pid, wait.asked_so_far)).collect::<Vec<_>>(),
+            vec![(4120, 2), (4188, 2)],
+            "(waits for an exit): expected both programs asked to end before the first wait"
+        );
+        assert!(
+            waits[0].within <= grace && waits[1].within <= waits[0].within,
+            "(time given to each wait): expected one grace shared, never more | received: {waits:?}"
+        );
+        assert_eq!(outcome.ended, vec![program(4188, "syspilot-sensors.exe")]);
+        assert_eq!(outcome.survivors.len(), 1, "(survivors): expected only 4120 | {outcome:?}");
+    }
+
+    #[test]
+    fn a_program_already_leaving_is_waited_for_and_not_told_as_ended() {
+        let image = image("syspilot.exe");
+        // It exits in time: waited for, and nothing is said of it.
+        let table = FakeProcessTable::default().already_leaving(4120, &image, QUICK);
+        let outcome = wait_then_end(&table, folder(), OWN_PID, SHORT, FAR, QUICK).unwrap();
+        assert_eq!((outcome.ended, outcome.survivors), (vec![], vec![]));
+        assert_eq!(table.waits().len(), 1, "(waits for an exit): expected one for 4120");
+        assert_eq!(table.ended_ids(), Vec::<u32>::new(), "(programs ended): expected none");
+        // It does not: it is named, as one that was ended would be.
+        let table = FakeProcessTable::default().already_leaving(4120, &image, FAR);
+        let outcome = end_after(&table).unwrap();
+        assert_eq!(outcome.ended, vec![]);
+        assert_eq!(
+            outcome.survivors,
+            vec![
+                "(end syspilot.exe (4120)): expected it exited within 0.02 s | received: still running"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wait_that_fails_is_named() {
+        let table = FakeProcessTable::default().unwaitable(4120, &image("syspilot.exe"));
+        let outcome = end_after(&table).unwrap();
+        assert_eq!(outcome.ended, vec![]);
+        assert_eq!(
+            outcome.survivors,
+            vec![
+                "(wait for process 4120): expected the process exited or still running | received: wait result 0xffffffff (The handle is invalid. (os error 6))"
                     .to_string()
             ]
         );
@@ -1082,12 +1345,60 @@ mod tests {
         assert_eq!(
             (outcome.ended, outcome.survivors),
             (vec![program(app.child.id(), "syspilot.exe")], Vec::<String>::new()),
-            "(program that outlived the bound): expected it ended and gone from the list"
+            "(program that outlived the bound): expected it ended"
         );
+        // No polling: the outcome is only given once the handle that ended
+        // the process is signaled, and `try_wait` asks the same object.
+        // `TerminateProcess` returns before that, and the process list is no
+        // witness: it stopped counting a process whose image can't be read
+        // while its object was still unsignaled (#268).
         let state = app.child.try_wait().unwrap();
         assert!(
             state.is_some(),
             "(program that outlived the bound): expected the process exited | received: still running"
+        );
+    }
+
+    #[test]
+    fn a_real_process_is_ended_for_good_when_the_wait_for_it_returns() {
+        let mut app = RealProgram::start("exited", "syspilot.exe");
+        let folder = app.folder_as_reported();
+        let ended = SystemProcesses.terminate(app.child.id(), &folder);
+        let Ok(Terminated::Ended(ending)) = ended else {
+            panic!("(end of a program of the folder): expected Ended | received: {ended:?}");
+        };
+        assert_eq!(
+            SystemProcesses.has_exited(&ending, FAR),
+            Ok(true),
+            "(wait for the process to exit): expected it exited"
+        );
+        let state = app.child.try_wait().unwrap();
+        assert!(
+            state.is_some(),
+            "(process the wait returned for): expected it exited | received: still running"
+        );
+    }
+
+    #[test]
+    fn a_real_process_is_waited_for_until_it_exits_and_not_before() {
+        let mut app = RealProgram::start("waited", "syspilot.exe");
+        let pid = app.child.id();
+        // SAFETY: no pointers are passed; a failed open returns null, which
+        // `OwnedHandle::new` rejects.
+        let process = OwnedHandle::new(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) });
+        let ending = SystemEnding { pid, process: process.unwrap() };
+        // It runs for two minutes: the wait ends at its bound, with no answer
+        // but "not yet".
+        assert_eq!(
+            SystemProcesses.has_exited(&ending, Duration::from_millis(100)),
+            Ok(false),
+            "(wait for a process that runs): expected it still running at the bound"
+        );
+        app.child.kill().unwrap();
+        assert_eq!(
+            SystemProcesses.has_exited(&ending, FAR),
+            Ok(true),
+            "(wait for a process that was killed): expected it exited"
         );
     }
 
@@ -1098,9 +1409,21 @@ mod tests {
         let folder = app.folder_as_reported();
         app.child.kill().unwrap();
         app.child.wait().unwrap();
-        // The id may be listed for a moment more, and is then free: either
-        // way there is nothing left to end.
-        assert_eq!(SystemProcesses.terminate(pid, &folder), Ok(false));
+        // The id may be listed for a moment more, and is then free. Either
+        // way nothing is ended here: it is gone, or, when it still names the
+        // process whose handle the child holds, one that has exited.
+        let result = SystemProcesses.terminate(pid, &folder);
+        match result {
+            Ok(Terminated::Gone) => {}
+            Ok(Terminated::Leaving(ending)) => assert_eq!(
+                SystemProcesses.has_exited(&ending, FAR),
+                Ok(true),
+                "(process that exited before it was asked to end): expected it exited"
+            ),
+            other => panic!(
+                "(end of a process that is gone): expected Gone or Leaving | received: {other:?}"
+            ),
+        }
     }
 
     #[test]
@@ -1110,7 +1433,11 @@ mod tests {
         let mut app = RealProgram::start("elsewhere", "syspilot.exe");
         let other = RealProgram::start("asked", "syspilot.exe");
         let asked = other.folder_as_reported();
-        assert_eq!(SystemProcesses.terminate(app.child.id(), &asked), Ok(false));
+        let result = SystemProcesses.terminate(app.child.id(), &asked);
+        assert!(
+            matches!(result, Ok(Terminated::Gone)),
+            "(end of a program of another folder): expected Gone | received: {result:?}"
+        );
         let state = app.child.try_wait().unwrap();
         assert!(
             state.is_none(),
@@ -1122,7 +1449,11 @@ mod tests {
     fn a_process_of_another_name_is_not_ended() {
         let mut other = RealProgram::start("renamed", "notepad.exe");
         let folder = other.folder_as_reported();
-        assert_eq!(SystemProcesses.terminate(other.child.id(), &folder), Ok(false));
+        let result = SystemProcesses.terminate(other.child.id(), &folder);
+        assert!(
+            matches!(result, Ok(Terminated::Gone)),
+            "(end of a program of another name): expected Gone | received: {result:?}"
+        );
         let state = other.child.try_wait().unwrap();
         assert!(
             state.is_none(),
