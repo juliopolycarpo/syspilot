@@ -291,16 +291,76 @@ fn summary_problems(id: &str, summary: &str) -> Vec<String> {
     found
 }
 
-/// The app says "can't", so the sentences it shows from the catalog do too.
-/// `detail` is technical text for the Advanced level and is left out.
-fn contraction_problems(id: &str, field: &str, text: &str) -> Vec<String> {
-    let has_cannot =
-        text.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case("cannot"));
-    if has_cannot {
-        vec![problem(id, format!("{field} with \"can't\", not \"cannot\""), format!("{text:?}"))]
-    } else {
-        Vec::new()
+/// The verbs that `docs/ui-glossary.md` has users read with "n't", each with
+/// its contraction. `cannot` is handled apart: it is one word.
+const NEGATED_VERBS: [(&str, &str); 13] = [
+    ("do", "don't"),
+    ("does", "doesn't"),
+    ("did", "didn't"),
+    ("is", "isn't"),
+    ("are", "aren't"),
+    ("was", "wasn't"),
+    ("were", "weren't"),
+    ("has", "hasn't"),
+    ("have", "haven't"),
+    ("had", "hadn't"),
+    ("should", "shouldn't"),
+    ("could", "couldn't"),
+    ("would", "wouldn't"),
+];
+
+/// Names that hold an uncontracted negation and are written as Microsoft
+/// writes them, lower-cased. The text may name them so that a user finds the
+/// feature in the product's own settings.
+const NEGATION_NAMES: [&str; 1] = ["do not track"];
+
+/// The uncontracted negations in `text` as (what was written, what to write).
+fn uncontracted_negations(text: &str) -> Vec<(String, &'static str)> {
+    let mut lowered = text.to_lowercase();
+    for name in NEGATION_NAMES {
+        lowered = lowered.replace(name, "");
     }
+    // The apostrophe stays in a word, so "isn't" is one word and never "is".
+    let words: Vec<&str> = lowered
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut found = Vec::new();
+    for pair in words.windows(2) {
+        let [first, second] = pair else { continue };
+        if *second != "not" {
+            continue;
+        }
+        let contraction = match *first {
+            // "will not" is "won't", and "can not" is "can't".
+            "will" => Some("won't"),
+            "can" => Some("can't"),
+            verb => NEGATED_VERBS.iter().find(|(name, _)| *name == verb).map(|(_, short)| *short),
+        };
+        if let Some(contraction) = contraction {
+            found.push((format!("{first} not"), contraction));
+        }
+    }
+    found.extend(
+        words.iter().filter(|word| **word == "cannot").map(|_| ("cannot".to_owned(), "can't")),
+    );
+    found
+}
+
+/// The app says "can't", so the sentences it shows from the catalog do too,
+/// with every verb that `docs/ui-glossary.md` writes with "n't". `detail` is
+/// technical text for the Advanced level and is left out.
+fn contraction_problems(id: &str, field: &str, text: &str) -> Vec<String> {
+    uncontracted_negations(text)
+        .into_iter()
+        .map(|(written, contraction)| {
+            problem(
+                id,
+                format!("{field} with \"{contraction}\", not \"{written}\""),
+                format!("{text:?}"),
+            )
+        })
+        .collect()
 }
 
 /// Wording rules that apply to every text field a user reads.
@@ -811,6 +871,67 @@ power = { subgroup = "0012ee47-9041-4b5d-9b77-535fba8b1442", setting = "6738e2c4
             let found = contraction_problems("privacy.x", "summary", clean);
             assert!(found.is_empty(), "({clean:?}): expected no problems | received: {found:?}");
         }
+    }
+
+    #[test]
+    fn plain_language_text_rejects_every_uncontracted_negation() {
+        // (text, the phrases it is expected to be flagged for, with the
+        // contraction each should be)
+        let cases: [(&str, &[(&str, &str)]); 12] = [
+            ("Windows does not collect logs.", &[("does not", "doesn't")]),
+            ("Servers that do not sign messages.", &[("do not", "don't")]),
+            (
+                "Drivers that are not signed. It was not asked.",
+                &[("are not", "aren't"), ("was not", "wasn't")],
+            ),
+            (
+                "Windows will not ask, and you can not undo it.",
+                &[("will not", "won't"), ("can not", "can't")],
+            ),
+            (
+                "It should not, could not and would not.",
+                &[
+                    ("should not", "shouldn't"),
+                    ("could not", "couldn't"),
+                    ("would not", "wouldn't"),
+                ],
+            ),
+            // Case and line breaks don't hide a phrase.
+            ("IS\nNOT shown.", &[("is not", "isn't")]),
+            // The contracted forms are what the rule asks for.
+            ("Windows doesn't collect logs and isn't asked.", &[]),
+            // "not" that doesn't follow one of the verbs, or only starts a word.
+            ("Not every PC has it. That is notable, and not new.", &[]),
+            // A name Microsoft writes with "Do Not" keeps it.
+            ("Edge sends a Do Not Track request.", &[]),
+            // The name is exempt, the text around it is not.
+            ("Edge does not send a Do Not Track request.", &[("does not", "doesn't")]),
+            // "not" as the last word has nothing before it to pair with.
+            ("not", &[]),
+            ("Windows cannot undo it.", &[("cannot", "can't")]),
+        ];
+        for (text, expected) in cases {
+            let found = uncontracted_negations(text);
+            let found: Vec<(&str, &str)> =
+                found.iter().map(|(written, short)| (written.as_str(), *short)).collect();
+            assert_eq!(
+                found, expected,
+                "({text:?}): expected the flagged phrases {expected:?} | received: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_uncontracted_negation_is_reported_with_its_entry_field_and_phrase() {
+        let found =
+            contraction_problems("security.x", "side-effects", "Clients that do not sign fail.");
+        assert_eq!(
+            found,
+            [
+                "(catalog entry \"security.x\"): expected side-effects with \"don't\", not \"do not\" | received: \"Clients that do not sign fail.\""
+            ],
+            "(\"do not\" in a side effect): expected one problem in the house shape"
+        );
     }
 
     #[test]

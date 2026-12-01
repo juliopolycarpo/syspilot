@@ -32,7 +32,7 @@ registry = { scope = "machine", key = 'SYSTEM\CurrentControlSet\Control\FileSyst
 [[tweak]]
 id = "reliability.update-no-auto-restart"
 title = "Turn off automatic restart while someone is signed in"
-summary = "Windows Update does not restart the PC by itself while a user is signed in."
+summary = "Windows Update doesn't restart the PC by itself while a user is signed in."
 detail = '''Sets HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU\NoAutoRebootWithLoggedOnUsers (REG_DWORD) to 1. With the value at 1, Automatic Updates does not automatically restart a computer while users are logged on. Microsoft's restart guide (learn.microsoft.com/windows/deployment/update/waas-restart) adds that the policy was never created as a CSP, does not work exactly as described in Group Policy and can result in no quality update restarts at all, given many users never sign out. The same guide says legacy policies for update deadlines and automatic restarts don't apply to Windows 11, and this policy is not among the four restart policies it lists for Windows 11, so on Windows 11 this entry may have no effect.'''
 level = "advanced"
 category = "reliability"
