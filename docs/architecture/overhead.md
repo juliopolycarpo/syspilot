@@ -143,6 +143,20 @@ minute and then stays level over four minutes. The Advanced level adds 9 to
 10 MB on that page. [Where the start-up time goes](#where-the-start-up-time-goes)
 attributes the time before the window shows and before the page is complete.
 
+Over time, at `f2c43e5` (release, demo mode, Advanced level, one run each,
+sampled every 10 s): ten minutes on Sensors kept private memory within 3 MB
+of its first minute, and handles, threads and GDI and USER objects level or
+falling. Visiting all 16 pages, one every 5 s for ten minutes, took private
+memory from 52 MB to 80 MB in the first round and to 92 MB by the end, with
+the rise slowing (86 and 92 MB back on Home after the first and second
+rounds, 92 MB at the end, under 1 MB in the last two minutes) and no growth
+in handles or GDI and USER objects. After a three-minute round, three
+minutes on Home stayed at 86 MB. The pages' memory is kept after
+a visit rather than lost: no structure of the app grows with time (the trends
+hold one minute per sensor, the sparklines a fixed set of slots, the press
+cache one entry per thing pressed), so what stays is the toolkit's and
+WinUI's, which wasn't broken down further.
+
 #### Where the processor time at rest goes
 
 Measured at `42bc69c` (release, demo mode, 60 s starting 10 s after launch,
