@@ -607,6 +607,37 @@ fn rejection(work: Work) -> Message {
     }
 }
 
+/// Where the app's background work runs: on the toolkit's thread pool in the
+/// app, and on a recording fake in the tests, which have no toolkit to start
+/// one.
+trait Background {
+    /// Starts `task` for `work`. Its message is delivered to the app; if the
+    /// toolkit won't start it, the one [`rejection`] gives for `work` is.
+    fn run(&self, work: Work, task: impl FnOnce() -> Message + Send + 'static);
+}
+
+impl Background for ComponentContext<App> {
+    fn run(&self, work: Work, task: impl FnOnce() -> Message + Send + 'static) {
+        _ = self.spawn_background_with_rejection(move |_| task(), rejection(work));
+    }
+}
+
+/// What a request for a load has the app start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LoadStart {
+    /// Ask the service to look at the tuning devices again first.
+    refresh: bool,
+    /// Subscribe as well, because no listener is open or on its way.
+    ///
+    /// The service lists its sensors by opening the hardware providers, which
+    /// took 1.2 s where this was measured, and closes them as soon as nobody
+    /// is subscribed. A subscription that waits for the load to end finds
+    /// them closed and opens them a second time, so the first readings come
+    /// another 1.2 s later. One made together with the load shares the single
+    /// opening (decision 42).
+    listen: bool,
+}
+
 /// Whether arriving at `page` from `before` loads the data again: when the
 /// page shows what changes outside SysPilot (see [`Page::loads_on_arrival`]),
 /// and also whenever there is no data and nothing is on its way to get it
@@ -802,27 +833,40 @@ impl App {
         self.logging_interval_draft.unwrap_or(saved)
     }
 
-    fn load(&mut self, context: &ComponentContext<Self>) {
+    /// Records that a load starts and what goes with it, or, when one is
+    /// already running, that another is wanted when it ends.
+    fn begin_load(&mut self) -> Option<LoadStart> {
         if self.loading {
             self.reload_wanted = true;
-            return;
+            return None;
         }
         self.loading = true;
         self.settling.load_started();
+        // A listener that is open, or on its way, is kept; one that ended
+        // (the service went away, or the toolkit refused it) is replaced
+        // here, so a reconnect has the same order as the first start.
+        let listen = !std::mem::replace(&mut self.listening, true);
+        Some(LoadStart { refresh: self.page.refreshes_tuning(), listen })
+    }
+
+    fn load(&mut self, background: &impl Background) {
+        let Some(start) = self.begin_load() else { return };
+        // The listener goes first: the load's list of sensors is what has the
+        // service open its providers, and the subscription has to be there
+        // before it ends. See [`LoadStart::listen`].
+        if start.listen {
+            self.listen(background);
+        }
         let backend = Arc::clone(&self.backend);
-        let refresh = self.page.refreshes_tuning();
-        _ = context.spawn_background_with_rejection(
-            move |_| {
-                if refresh {
-                    // The service looks at the devices again unless it did
-                    // moments ago; what it finds arrives as a status change. A
-                    // refused refresh only leaves the last look on the page.
-                    let _ = backend.send(&Request::RefreshTuning);
-                }
-                Message::Loaded(backend.load().map(Box::new))
-            },
-            rejection(Work::Load),
-        );
+        background.run(Work::Load, move || {
+            if start.refresh {
+                // The service looks at the devices again unless it did
+                // moments ago; what it finds arrives as a status change. A
+                // refused refresh only leaves the last look on the page.
+                let _ = backend.send(&Request::RefreshTuning);
+            }
+            Message::Loaded(backend.load().map(Box::new))
+        });
     }
 
     /// Goes to `page`, and loads again on arriving at one that shows what
@@ -839,32 +883,50 @@ impl App {
         }
     }
 
-    fn listen(&mut self, context: &ComponentContext<Self>) {
+    fn listen(&mut self, background: &impl Background) {
         self.listening = true;
         let backend = Arc::clone(&self.backend);
         let slot = Arc::clone(&self.listener);
         let trends = Arc::clone(&self.trends);
         let wants_readings = Arc::clone(&self.wants_readings);
-        _ = context.spawn_background_with_rejection(
-            move |_| Message::Signal(listen(&*backend, &slot, &trends, &wants_readings)),
-            rejection(Work::Listen),
-        );
+        background.run(Work::Listen, move || {
+            Message::Signal(listen(&*backend, &slot, &trends, &wants_readings))
+        });
     }
 
-    fn retry_later(&mut self, context: &ComponentContext<Self>) {
+    /// Takes in what the listener reported. A change of data loads again (once
+    /// the load that may be running ends); either way the listener goes on.
+    fn signalled(&mut self, signal: Signal, background: &impl Background) {
+        if signal == Signal::Reload {
+            self.load(background);
+        }
+        self.listen(background);
+    }
+
+    /// Takes in that the listener ended: the service went away or broke the
+    /// stream. The next load opens another.
+    fn listener_ended(&mut self, failure: Failure, background: &impl Background) {
+        self.listening = false;
+        self.disconnected(failure, background);
+    }
+
+    /// The wait before trying the service again is over.
+    fn retried(&mut self, background: &impl Background) {
+        self.retrying = false;
+        self.load(background);
+    }
+
+    fn retry_later(&mut self, background: &impl Background) {
         if !self.retrying {
             self.retrying = true;
-            _ = context.spawn_background_with_rejection(
-                |_| {
-                    std::thread::sleep(RETRY_DELAY);
-                    Message::Retry
-                },
-                rejection(Work::Retry),
-            );
+            background.run(Work::Retry, || {
+                std::thread::sleep(RETRY_DELAY);
+                Message::Retry
+            });
         }
     }
 
-    fn disconnected(&mut self, failure: Failure, context: &ComponentContext<Self>) {
+    fn disconnected(&mut self, failure: Failure, background: &impl Background) {
         self.link = match failure {
             Failure::NotRunning => Link::NotRunning,
             Failure::Other(message) => Link::Failed(message),
@@ -872,7 +934,7 @@ impl App {
         self.pending.clear();
         self.logging_interval_draft = None;
         self.dialog = None;
-        self.retry_later(context);
+        self.retry_later(background);
     }
 
     /// Flips a switch or a check box of the Power or the Time and language
@@ -1327,7 +1389,7 @@ impl App {
         );
     }
 
-    fn loaded(&mut self, result: Result<Box<Snapshot>, Failure>, context: &ComponentContext<Self>) {
+    fn loaded(&mut self, result: Result<Box<Snapshot>, Failure>, background: &impl Background) {
         self.loading = false;
         match result {
             Ok(snapshot) => {
@@ -1347,16 +1409,18 @@ impl App {
                 {
                     self.logging_interval_draft = None;
                 }
+                // A load starts the listener with it, so it is missing here
+                // only when it ended while the load ran.
                 if !self.listening {
-                    self.listen(context);
+                    self.listen(background);
                 }
                 if std::mem::take(&mut self.reload_wanted) {
-                    self.load(context);
+                    self.load(background);
                 }
             }
             Err(failure) => {
                 self.reload_wanted = false;
-                self.disconnected(failure, context);
+                self.disconnected(failure, background);
             }
         }
     }
@@ -1380,20 +1444,9 @@ impl Component for App {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
             Message::Loaded(result) => self.loaded(result, context),
-            Message::Signal(Ok(signal)) => {
-                if signal == Signal::Reload {
-                    self.load(context);
-                }
-                self.listen(context);
-            }
-            Message::Signal(Err(failure)) => {
-                self.listening = false;
-                self.disconnected(failure, context);
-            }
-            Message::Retry => {
-                self.retrying = false;
-                self.load(context);
-            }
+            Message::Signal(Ok(signal)) => self.signalled(signal, context),
+            Message::Signal(Err(failure)) => self.listener_ended(failure, context),
+            Message::Retry => self.retried(context),
             Message::RetryRefused => self.retrying = false,
             Message::Navigate(tag) => {
                 if let Some(page) = tag.as_deref().and_then(Page::from_tag) {
@@ -2127,6 +2180,282 @@ mod tests {
         // The scripted backend has no second listener: reconnecting fails
         // at `listen`, which proves a new one was asked for.
         assert_eq!(listen(&backend, &slot, &trends, &wants_readings), Err(Failure::NotRunning));
+    }
+
+    /// Work a [`RecordingBackground`] was given.
+    type Task = Box<dyn FnOnce() -> Message + Send>;
+
+    /// A [`Background`] that keeps what it is given, in the order given, and
+    /// runs nothing until a test says so.
+    #[derive(Default)]
+    struct RecordingBackground {
+        /// What was started and has not been run yet, by work name.
+        waiting: Mutex<Vec<(&'static str, Task)>>,
+        /// The names of everything ever started, in order.
+        names: Mutex<Vec<&'static str>>,
+    }
+
+    impl Background for RecordingBackground {
+        fn run(&self, work: Work, task: impl FnOnce() -> Message + Send + 'static) {
+            let name = match work {
+                Work::Load => "load",
+                Work::Listen => "listen",
+                Work::Retry => "retry",
+                _ => "other work",
+            };
+            lock(&self.names).push(name);
+            lock(&self.waiting).push((name, Box::new(task)));
+        }
+    }
+
+    impl RecordingBackground {
+        /// What was started, in order.
+        fn names(&self) -> Vec<&'static str> {
+            lock(&self.names).clone()
+        }
+
+        /// Runs what is waiting, each task on a thread of its own as the
+        /// toolkit's pool would.
+        fn run_waiting(&self) -> Vec<(&'static str, std::thread::JoinHandle<Message>)> {
+            let waiting = std::mem::take(&mut *lock(&self.waiting));
+            waiting.into_iter().map(|(name, task)| (name, std::thread::spawn(task))).collect()
+        }
+    }
+
+    /// Hands the app a message the way `update` does, for the ones that
+    /// keep it connected.
+    fn deliver(app: &mut App, message: Message, background: &RecordingBackground) {
+        match message {
+            Message::Signal(Ok(signal)) => app.signalled(signal, background),
+            Message::Signal(Err(failure)) => app.listener_ended(failure, background),
+            Message::Loaded(result) => app.loaded(result, background),
+            other => panic!(
+                "(message to deliver): expected Loaded or Signal | received: {}",
+                describe(&other)
+            ),
+        }
+    }
+
+    /// A listener fed by the test: it returns what is sent, and ends the way a
+    /// lost service does once the sender is dropped.
+    struct FedListener(std::sync::mpsc::Receiver<Change>);
+
+    impl Listener for FedListener {
+        fn next_change(&mut self) -> Result<Change, Failure> {
+            self.0.recv().map_err(|_| Failure::NotRunning)
+        }
+    }
+
+    /// A service that records what the app asks of it and holds back the
+    /// answer to the load until the test lets it go, as the real one does
+    /// while it opens its sensor providers.
+    struct HeldBackend {
+        calls: Mutex<Vec<&'static str>>,
+        release_load: Mutex<std::sync::mpsc::Receiver<()>>,
+        changes: Mutex<Option<std::sync::mpsc::Receiver<Change>>>,
+        snapshot: Snapshot,
+    }
+
+    impl HeldBackend {
+        /// The backend, the sender that lets the load go and the one that
+        /// feeds the listener.
+        fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Sender<Change>) {
+            use crate::demo::{DemoBackend, Scenario};
+            let (release, release_load) = std::sync::mpsc::channel();
+            let (feed, changes) = std::sync::mpsc::channel();
+            let backend = Arc::new(Self {
+                calls: Mutex::default(),
+                release_load: Mutex::new(release_load),
+                changes: Mutex::new(Some(changes)),
+                snapshot: DemoBackend::new(Scenario::Healthy).load().unwrap(),
+            });
+            (backend, release, feed)
+        }
+
+        fn calls(&self) -> Vec<&'static str> {
+            lock(&self.calls).clone()
+        }
+
+        /// Waits (up to 5 s) until the service was asked `call`.
+        fn wait_for(&self, call: &'static str) -> Vec<&'static str> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !self.calls().contains(&call) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.calls()
+        }
+    }
+
+    impl Backend for HeldBackend {
+        fn load(&self) -> Result<Snapshot, Failure> {
+            lock(&self.calls).push("list asked");
+            // A dropped sender (the test ended or failed) lets the load go.
+            let _ = lock(&self.release_load).recv();
+            lock(&self.calls).push("list answered");
+            Ok(self.snapshot.clone())
+        }
+
+        fn send(&self, _request: &Request) -> Result<(), Failure> {
+            Ok(())
+        }
+
+        fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
+            lock(&self.calls).push("subscribed");
+            let changes = lock(&self.changes).take().ok_or(Failure::NotRunning)?;
+            Ok(Box::new(FedListener(changes)))
+        }
+
+        fn region_choices(&self) -> Result<RegionChoices, Failure> {
+            Ok(RegionChoices::default())
+        }
+    }
+
+    fn launched_on(backend: Arc<dyn Backend>, page: Page) -> App {
+        let launch = Launch {
+            backend: BackendHandle(backend),
+            preferences_file: None,
+            page,
+            level: None,
+            theme: None,
+            arguments: Vec::new(),
+            install_arguments: Vec::new(),
+            companion_instance: None,
+        };
+        let mut app = App::opened(&launch);
+        app.go(page);
+        app
+    }
+
+    #[test]
+    fn the_first_load_subscribes_before_the_service_has_listed_its_sensors() {
+        let (backend, release_load, feed) = HeldBackend::new();
+        let generation = backend.snapshot.sensors.generation;
+        let mut app = launched_on(backend.clone(), Page::Sensors);
+        let background = RecordingBackground::default();
+
+        app.load(&background);
+        assert_eq!(
+            background.names(),
+            ["listen", "load"],
+            "(first load): expected the listener started with it, ahead of it"
+        );
+
+        // Both run, and the list is not answered until the test says so, as
+        // while the service opens its providers.
+        let mut running = background.run_waiting();
+        let calls = backend.wait_for("subscribed");
+        assert!(
+            calls.contains(&"subscribed") && !calls.contains(&"list answered"),
+            "(subscription while the list is asked for): expected it before the list answered | received: {calls:?}"
+        );
+
+        // A reading arrives before the list does, and the Sensors page asks
+        // for a redraw. It is in the trends already.
+        feed.send(Change::Sample {
+            generation,
+            samples: vec![syspilot_proto::sensor::Sample { id: 0, value: Some(41.0) }],
+        })
+        .unwrap();
+        let (_, listening) = running.remove(0);
+        let signal = listening.join().unwrap();
+        assert!(
+            matches!(signal, Message::Signal(Ok(Signal::Redraw))),
+            "(reading before the list): expected a redraw | received: {}",
+            describe(&signal)
+        );
+        assert_eq!(
+            app.with_trends(|trends| trends.latest(0)),
+            Some(41.0),
+            "(reading before the list): expected it kept in the trends"
+        );
+        deliver(&mut app, signal, &background);
+
+        // The list answers; the page that shows it has the reading already,
+        // and no second listener is started.
+        release_load.send(()).unwrap();
+        let (_, loading) = running.remove(0);
+        deliver(&mut app, loading.join().unwrap(), &background);
+        assert_eq!(app.link, Link::Ready, "(after the list): expected the data shown");
+        assert!(
+            !app.snapshot.sensors.sensors.is_empty(),
+            "(after the list): expected the sensors of the load"
+        );
+        assert_eq!(
+            app.with_trends(|trends| trends.latest(0)),
+            Some(41.0),
+            "(after the list): expected the reading from before it kept"
+        );
+        assert_eq!(
+            background.names(),
+            ["listen", "load", "listen"],
+            "(after the list): expected only the listener's next wait started"
+        );
+    }
+
+    #[test]
+    fn a_reconnect_starts_the_listener_with_its_load_as_the_first_start_does() {
+        let (backend, _release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend, Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+
+        // The service goes away: the load fails, and so does the listener.
+        app.loaded(Err(Failure::NotRunning), &background);
+        app.listener_ended(Failure::NotRunning, &background);
+        assert_eq!(app.link, Link::NotRunning, "(service gone): expected the offline page");
+        assert_eq!(
+            background.names(),
+            ["listen", "load", "retry"],
+            "(service gone): expected one wait to try again, not one per failure"
+        );
+
+        app.retried(&background);
+        assert_eq!(
+            background.names(),
+            ["listen", "load", "retry", "listen", "load"],
+            "(retry): expected the listener started with the load, as the first time"
+        );
+    }
+
+    #[test]
+    fn a_retry_keeps_a_listener_that_is_still_open() {
+        let (backend, _release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend, Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+
+        // Only the load failed (the service answered the subscription).
+        app.loaded(Err(Failure::Other("The service is busy.".to_owned())), &background);
+        app.retried(&background);
+        assert_eq!(
+            background.names(),
+            ["listen", "load", "retry", "load"],
+            "(retry with a listener open): expected no second subscription"
+        );
+    }
+
+    #[test]
+    fn a_change_during_the_first_load_loads_again_once_after_it() {
+        let (backend, _release, _feed) = HeldBackend::new();
+        let snapshot = backend.snapshot.clone();
+        let mut app = launched_on(backend, Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+
+        // The sensors changed while the list was still being asked for.
+        app.signalled(Signal::Reload, &background);
+        assert_eq!(
+            background.names(),
+            ["listen", "load", "listen"],
+            "(change during the load): expected the wait for the next change, and no second load yet"
+        );
+
+        app.loaded(Ok(Box::new(snapshot)), &background);
+        assert_eq!(
+            background.names(),
+            ["listen", "load", "listen", "load"],
+            "(load ended): expected exactly one more load and no second listener"
+        );
     }
 
     #[test]
