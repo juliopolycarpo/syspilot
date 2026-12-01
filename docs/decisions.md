@@ -861,12 +861,13 @@ not the content, and one of a UTF-16 file holds its lossy text.
 
 **Decision.** A release that fails leaves the channel "release pending" with
 its saved record, and a stopped or suspended controller retries it on every
-tick; its drop tries once more. There are two kinds of stop. The worker's last
-stop (`FanController::stop`, `prepare_shutdown`) retries within a budget taken
-from the two seconds the service gives a leaving worker: a round starts only
-if its own worst case (the 50 ms pause plus 100 ms of bus wait per pending
-channel), the try at full duty and the drop's attempt would all end 250 ms
-before those two seconds. A stop for a plan change
+tick; its drop tries once more, and holds a channel that is still pending when
+the stop left time for it (decision 47). There are two kinds of stop. The
+worker's last stop (`FanController::stop`, `prepare_shutdown`) retries within a
+budget taken from the two seconds the service gives a leaving worker: a round
+starts only if its own worst case (the 50 ms pause plus 100 ms of bus wait per
+pending channel), the try at full duty and the drop's attempt would all end
+250 ms before those two seconds. A stop for a plan change
 (`FanController::stop_without_waiting`) makes one attempt per channel, tries
 once to hold a channel that didn't come back at full duty, and returns. When
 the old session still has such a channel, the worker keeps it, steps it with
@@ -1469,9 +1470,10 @@ the mutex stays limited to a channel known to be manual. A channel that is
 neither is left alone, since the write would only meet the mode check and wait
 for the bus. The releases that hold are the ones after a failed write in a tick
 (the curve's duty, the sensor fail-safe's 100 %, a takeover), after a recovery
-and after a suspend, plus the retry of every tick. The final stop and the stop
-for a plan change keep their single hold at the end of their own retry
-(decision 35).
+and after a suspend, plus the retry of every tick and the drop that ends a
+process, which holds only with the time a final stop leaves it (see Cost). The
+final stop and the stop for a plan change keep their single hold at the end of
+their own retry (decision 35).
 
 **Why.** The saved duty is what the BIOS's automatic mode left in the
 manual-duty register. That mode doesn't use the register as the output, so
@@ -1501,9 +1503,39 @@ hold changes only what happens after a failure.
 **Cost.** A tick that retries a restore that keeps failing makes a second bus
 attempt for the hold, so on a held bus it takes up to one bus wait more, and it
 reports the hold again each time. The fan runs at full speed until a restore
-goes through. The drop that follows a final stop still tries once more and
-doesn't hold after it, so a restore that writes the saved duty and fails there
-can leave the fan at it as the process ends.
+goes through.
+
+The drop is the last retry, so it holds too (#275). Its restore writes the
+saved duty over the hold the final stop made, and with no hold after it a mode
+write that failed there ended the process with the fan at that duty. The hold
+is a wait the stop's budget doesn't have. The loop reserves three waits per
+pending channel (100 ms each): its round, the hold that ends it and the drop's
+restore, all before 1.75 s, the service's two seconds less 250 ms. A fourth
+reserved wait would take five channels from 1.5 s to 2.0 s, the grace itself,
+and six and seven from 1.8 s and 2.1 s to 2.4 s and 2.8 s, past the kill, which
+would then come in the middle of the drop. So the budget stays as it was and
+the drop holds with time that the stop's own worst case leaves unspent.
+
+When the loop ends, the stop notes the worst-case end of what is left, the hold
+and the drop's restore: two waits per pending channel from now. After its
+restore, the drop holds a channel that is still pending in manual mode only if
+that write, which can wait one bus wait, ends by then. On a bus held throughout
+every attempt spends its whole wait, the restore ends on that time and no hold
+follows, so the end times are those of before the drop held, for any number of
+channels: 1.65, 1.60, 1.60, 1.65 and 1.50 s for one to five, and 1.80 and
+2.10 s for six and seven. A restore that fails on the mode write waits for
+nothing, and the three reserved waits go unspent, so the hold goes ahead for
+every channel. A tick clears the time, since the stop is over by then, and a
+drop that no stop came before (a controller dropped while it ran) holds without
+a limit, because nothing else spends its time. The chips with a validated write
+path are the NCT6776F and the NCT6779D, with three and five outputs; six and
+seven are the larger chips' counts.
+
+**Alternatives for the drop's hold.** Reserve the fourth wait in the loop: the
+hold is then certain, but the stop takes the whole two seconds from five
+channels on. Skip the hold after a restore that waited: the drop stays at one
+wait per channel, but the saved duty stays in place when the restore went around
+the mutex and then failed on the mode write. Neither was taken.
 
 ## 48. A saved original belongs to the boot it was saved in
 

@@ -91,6 +91,8 @@ leaves bank 0 selected, also when a step fails.
   record says SysPilot may have taken it, and the write reads the mode first.
   A channel that is neither is not held. The write order stays as it is.
 - Stop, pre-shutdown, suspend, drop and a panic path restore the originals.
+  The drop that ends a process also holds a channel whose last restore
+  half-fails, with the time a final stop leaves it (decision 47).
   The release profile has `panic = "abort"`, so `Drop` does not run on a
   panic: `install_panic_release` wraps the panic hook and `PanicRelease`
   restores from it.
