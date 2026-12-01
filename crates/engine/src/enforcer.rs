@@ -460,7 +460,28 @@ impl Enforcer {
         changed |= self.forget_deleted_plans();
         changed |= self.revert_unwanted();
         changed |= self.apply_missing(false);
+        self.schedule_missing_intervals();
         (changed, late)
+    }
+
+    /// Gives a unit with an interval trigger and no deadline its first one,
+    /// `interval` after now, without evaluating it. A restart loses every
+    /// deadline and only [`Enforcer::enforce`] and a first apply set one, but
+    /// a start evaluates the units with a `boot` or `change` trigger and a
+    /// sign-in those with `logon` or `change`: a unit with none of them, an
+    /// `interval` alone, would never be looked at again. A unit of a user who
+    /// is signed out gets its deadline when they sign in.
+    fn schedule_missing_intervals(&mut self) {
+        let users = OnceCell::new();
+        for position in 0..self.applied.len() {
+            let unit = &self.applied[position];
+            let key = unit.key();
+            let scheduled =
+                self.runtime.get(&key).is_some_and(|runtime| runtime.next_interval.is_some());
+            if !scheduled && !unit.revert_pending && self.is_reachable(unit, &users) {
+                self.schedule_interval(&key);
+            }
+        }
     }
 
     /// What a start does for a unit that was applied before it, for one found
@@ -4052,6 +4073,110 @@ dc = 5
             restarted.next_deadline(),
             Some(now + Duration::from_secs(60)),
             "(deadline after the originals were read): expected the interval scheduled"
+        );
+    }
+
+    /// A unit read late is given its interval whatever its triggers are.
+    #[test]
+    fn a_unit_read_late_with_only_an_interval_gets_its_deadline() {
+        let mut fixture = Fixture::new();
+        let action = registry_entry("test.value", Scope::Machine, "Value", 1).actions;
+        let timed = Entry {
+            id: "test.value".into(),
+            triggers: vec![vec![Trigger::Interval(60)]],
+            actions: action,
+            audit: false,
+            not_applicable: None,
+        };
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, vec![timed]);
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        restarted.reconcile();
+        let now = fixture.fake.clock.monotonic();
+        assert_eq!(
+            restarted.next_deadline(),
+            Some(now + Duration::from_secs(60)),
+            "(deadline after the originals were read, interval only): expected the interval scheduled"
+        );
+    }
+
+    /// The restart loses every deadline, and a start evaluates only the units
+    /// with a `boot` or `change` trigger, so a unit with an `interval` alone
+    /// had none until something else touched it.
+    #[test]
+    fn a_unit_with_only_an_interval_keeps_its_deadline_over_a_restart() {
+        let fake = FakeOs::default();
+        let store = MemoryStateStore::default();
+        let entries = vec![command_entry(vec![Trigger::Interval(600)])];
+        let enabled = ["custom.command".to_owned()];
+        let mut first = enforcer_over(&fake, &store);
+        first.configure(entries.clone(), enabled.clone());
+        first.reconcile();
+        let start = fake.clock.monotonic();
+        let due = start + Duration::from_secs(600);
+        assert_eq!(first.next_deadline(), Some(due), "(before the restart): expected the interval");
+
+        let mut restarted = enforcer_over(&fake, &store);
+        restarted.configure(entries, enabled);
+        restarted.trigger(&TriggerEvent::Boot);
+
+        assert_eq!(
+            restarted.next_deadline(),
+            Some(due),
+            "(after the restart): expected the interval scheduled by the start"
+        );
+        assert_eq!(
+            launched_programs(&fake),
+            [APPLY_PROGRAM],
+            "(start): expected the command not run before its interval is due"
+        );
+        fake.clock.advance(Duration::from_secs(600));
+        restarted.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            launched_programs(&fake),
+            [APPLY_PROGRAM, APPLY_PROGRAM],
+            "(interval due after the restart): expected the command to run"
+        );
+        assert_eq!(restarted.next_deadline(), Some(due + Duration::from_secs(600)));
+    }
+
+    /// A user who isn't signed in when the service starts has no deadline for
+    /// their unit then; the sign-in gives it, though it evaluates nothing of
+    /// a unit with an `interval` alone.
+    #[test]
+    fn a_user_unit_with_only_an_interval_is_scheduled_at_sign_in() {
+        let fake = FakeOs::default();
+        fake.sessions.open(1, ALICE);
+        let store = MemoryStateStore::default();
+        let entries = vec![user_command_entry(vec![Trigger::Interval(600)])];
+        let enabled = ["custom.command".to_owned()];
+        let mut first = enforcer_over(&fake, &store);
+        first.configure(entries.clone(), enabled.clone());
+        first.reconcile();
+        assert_eq!(launched_users(&fake), [ALICE], "(setup): expected the first run");
+        fake.sessions.close(1);
+
+        let mut restarted = enforcer_over(&fake, &store);
+        restarted.configure(entries, enabled);
+        restarted.trigger(&TriggerEvent::Boot);
+        assert_eq!(
+            restarted.next_deadline(),
+            None,
+            "(start, Alice signed out): expected no deadline for a unit that can't run"
+        );
+
+        fake.sessions.open(2, ALICE);
+        restarted.trigger(&TriggerEvent::Logon { sid: ALICE.into() });
+        let now = fake.clock.monotonic();
+        assert_eq!(
+            restarted.next_deadline(),
+            Some(now + Duration::from_secs(600)),
+            "(Alice signed in): expected her interval scheduled"
+        );
+        assert_eq!(
+            launched_users(&fake),
+            [ALICE],
+            "(sign-in): expected the command not run before its interval is due"
         );
     }
 

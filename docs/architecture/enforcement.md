@@ -146,6 +146,13 @@ An action without explicit triggers gets the defaults for its kind:
 `resume` and `interval` are opt-in. `interval` is the only trigger that makes
 the service wake on a timer.
 
+A restart loses the deadlines, so a start and a sign-in give each unit with an
+`interval` trigger and no deadline its first one, an interval from then. They
+don't evaluate it: a start evaluates the units with a `boot` or `change`
+trigger and a sign-in those with `logon` or `change`, and a unit with an
+`interval` alone is run when that deadline comes. A unit of a user who is
+signed out gets its deadline at their sign-in.
+
 ### Watching without polling
 
 Everything that can drift lives in the registry, so one mechanism covers all
