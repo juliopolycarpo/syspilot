@@ -374,8 +374,10 @@ NCT6779D and later:
    which the chip feeds through an internal divider (the converter's full
    scale, 3.06 V at 12 mV, is below a 3.3 V rail), and inputs 3 and 9 when
    configuration register `0x2C` of the GPIO device says AVCC is routed to them.
-   SysPilot doubles 7 and 8 and leaves 3 and 9 as the converter reports them,
-   because it does not read that register. LibreHardwareMonitor's board tables
+   SysPilot doubles 7 and 8 on the chips the drivers scale, except the
+   IT8790E, whose step is disputed, and the IT8631E and IT8638E, which neither
+   driver has (#226). It leaves 3 and 9 as the converter reports them, because
+   it does not read that register. LibreHardwareMonitor's board tables
    double the same two inputs (`Ri` = `Rf` = 10 on the IT8628E, IT8686E and
    IT8665E boards).
 
