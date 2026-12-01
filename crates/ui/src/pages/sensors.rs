@@ -8,9 +8,6 @@ use crate::app::{App, Message, Press};
 use crate::model::{self, CHART_POINTS, Trends, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
-/// Width and height of a row's chart.
-const CHART: (f64, f64) = (180.0, 28.0);
-
 /// Glyph of the button that hides a reading: an eye struck through.
 const HIDE_GLYPH: &str = "\u{ED1A}";
 
@@ -49,41 +46,98 @@ fn reading(
         ),
         _ => String::new(),
     };
-    let text = widgets::strong(model::reading_text(value, sensor.kind))
-        .horizontal_alignment(HorizontalAlignment::Right)
-        .vertical_alignment(VerticalAlignment::Center)
-        .grid_column(2);
-    let row = Grid::new()
-        .columns([
+    let parts = RowParts {
+        name,
+        chart: widgets::sparkline(
+            (first, &points),
+            CHART_POINTS,
+            model::SENSOR_CHART,
+            model::chart_scale(sensor.kind),
+            app.palette.chart(),
+        ),
+        value: widgets::toned(
+            widgets::strong(model::reading_text(value, sensor.kind)),
+            model::reading_tone(sensor, value),
+            app.palette,
+        ),
+        range: widgets::caption(range),
+        hide: if advanced { hide_button(app, sensor, context) } else { View::empty() },
+    };
+    let stacked = model::sensor_row_stacks(app.content_width(), advanced);
+    KeyedView::new(sensor.key.clone(), sensor_row(stacked, advanced, &sensor.label, parts))
+}
+
+/// What a row of readings is made of.
+struct RowParts {
+    /// The label, and at the Advanced level the key under it.
+    name: View,
+    chart: View,
+    value: TextBlock,
+    /// Empty at the Simple level.
+    range: TextBlock,
+    /// Empty at the Simple level.
+    hide: View,
+}
+
+/// The columns of a row's grid. In one line: name, chart, reading, range and
+/// button. Stacked: name over chart, reading over range, and the button.
+fn row_columns(stacked: bool, advanced: bool) -> Vec<GridLength> {
+    if stacked {
+        vec![
             GridLength::Star(1.0),
-            GridLength::Pixel(CHART.0),
-            GridLength::Pixel(96.0),
-            GridLength::Pixel(if advanced { 150.0 } else { 0.0 }),
+            GridLength::Pixel(model::SENSOR_STACKED_COLUMN),
             GridLength::Auto,
-        ])
+        ]
+    } else {
+        vec![
+            GridLength::Star(1.0),
+            GridLength::Pixel(model::SENSOR_CHART.0),
+            GridLength::Pixel(model::SENSOR_VALUE_COLUMN),
+            GridLength::Pixel(if advanced { model::SENSOR_RANGE_COLUMN } else { 0.0 }),
+            GridLength::Auto,
+        ]
+    }
+}
+
+/// A reading's row: its parts in one line or, when `stacked`, in two, with
+/// the chart under the name and the range under the reading.
+///
+/// One grid with the same five children either way, only placed differently.
+/// Rows are drawn again for every reading (decisions 39 and 43), and a row of
+/// another shape would be built again, chart included, each time the window
+/// crosses the width.
+fn sensor_row(stacked: bool, advanced: bool, label: &str, parts: RowParts) -> View {
+    let RowParts { name, chart, value, range, hide } = parts;
+    let value = value
+        .horizontal_alignment(HorizontalAlignment::Right)
+        .vertical_alignment(VerticalAlignment::Center);
+    let range = range
+        .horizontal_alignment(HorizontalAlignment::Right)
+        .vertical_alignment(VerticalAlignment::Center);
+    let grid = Grid::new()
+        .columns(row_columns(stacked, advanced))
         .column_spacing(GAP_MEDIUM)
-        .automation_name(sensor.label.clone())
-        .children((
+        .automation_name(label.to_owned());
+    if stacked {
+        // The button stands beside both lines.
+        return grid.rows([GridLength::Auto, GridLength::Auto]).row_spacing(GAP_TIGHT).children((
             name,
-            widgets::column(1).content(widgets::sparkline(
-                (first, &points),
-                CHART_POINTS,
-                CHART,
-                model::chart_scale(sensor.kind),
-                app.palette.chart(),
-            )),
-            widgets::toned(text, model::reading_tone(sensor, value), app.palette),
-            widgets::caption(range)
-                .horizontal_alignment(HorizontalAlignment::Right)
-                .vertical_alignment(VerticalAlignment::Center)
-                .grid_column(3),
-            widgets::column(4).content(if advanced {
-                hide_button(app, sensor, context)
-            } else {
-                View::empty()
-            }),
+            widgets::column(0)
+                .grid_row(1)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .content(chart),
+            value.grid_column(1),
+            range.grid_row(1).grid_column(1),
+            widgets::column(2).grid_row_span(2).content(hide),
         ));
-    KeyedView::new(sensor.key.clone(), row)
+    }
+    grid.children((
+        name,
+        widgets::column(1).content(chart),
+        value.grid_column(2),
+        range.grid_column(3),
+        widgets::column(4).content(hide),
+    ))
 }
 
 /// The readings the user hid, each with a button to show it again. At the
@@ -265,4 +319,88 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
         "What this PC's hardware reports, once a second, with the last minute as a line.",
         content,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The parts of a row, as plain text, since a row is only placed here.
+    fn parts() -> RowParts {
+        RowParts {
+            name: TextBlock::new().text("Package power").into(),
+            chart: TextBlock::new().text("chart").into(),
+            value: TextBlock::new().text("49.2 W"),
+            range: TextBlock::new().text("44.2 W to 49.2 W"),
+            hide: TextBlock::new().text("hide").into(),
+        }
+    }
+
+    /// A reading or a range as the row aligns it: against the right edge, at
+    /// the middle of the line.
+    fn aligned(text: TextBlock) -> TextBlock {
+        text.horizontal_alignment(HorizontalAlignment::Right)
+            .vertical_alignment(VerticalAlignment::Center)
+    }
+
+    #[test]
+    fn a_row_in_one_line_has_the_layout_it_had_before_the_stacked_one_existed() {
+        for (advanced, range_column) in [(true, 150.0), (false, 0.0)] {
+            let received = sensor_row(false, advanced, "Package power", parts());
+            let RowParts { name, chart, value, range, hide } = parts();
+            // The numbers are spelled out: changing one changes the layout at
+            // every width that is not stacked.
+            let expected = Grid::new()
+                .columns([
+                    GridLength::Star(1.0),
+                    GridLength::Pixel(180.0),
+                    GridLength::Pixel(96.0),
+                    GridLength::Pixel(range_column),
+                    GridLength::Auto,
+                ])
+                .column_spacing(GAP_MEDIUM)
+                .automation_name("Package power")
+                .children((
+                    name,
+                    widgets::column(1).content(chart),
+                    aligned(value).grid_column(2),
+                    aligned(range).grid_column(3),
+                    widgets::column(4).content(hide),
+                ));
+            assert_eq!(
+                received, expected,
+                "(one line, advanced {advanced}): expected name, chart, reading, range and button in five columns"
+            );
+        }
+    }
+
+    /// The name and the reading above the chart and the range, and the button
+    /// across both lines, in the same grid and with the same five children.
+    #[test]
+    fn a_stacked_row_puts_the_chart_under_the_name_and_the_range_under_the_reading() {
+        for advanced in [true, false] {
+            let received = sensor_row(true, advanced, "Package power", parts());
+            let RowParts { name, chart, value, range, hide } = parts();
+            let expected = Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Pixel(130.0), GridLength::Auto])
+                .rows([GridLength::Auto, GridLength::Auto])
+                .column_spacing(GAP_MEDIUM)
+                .row_spacing(GAP_TIGHT)
+                .automation_name("Package power")
+                .children((
+                    name,
+                    widgets::column(0)
+                        .grid_row(1)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .content(chart),
+                    aligned(value).grid_column(1),
+                    aligned(range).grid_row(1).grid_column(1),
+                    widgets::column(2).grid_row_span(2).content(hide),
+                ));
+            assert_eq!(
+                received, expected,
+                "(stacked, advanced {advanced}): expected the chart under the name and the range under the reading"
+            );
+        }
+    }
 }
