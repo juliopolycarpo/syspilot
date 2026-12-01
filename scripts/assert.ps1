@@ -31,12 +31,15 @@ function Add-AssertionFailure([string] $Message) {
     $script:failures += $Message
 }
 
-# Ends the script: prints "<name>: all cases passed", or every recorded
-# failure and exit code 1.
+# Ends the script: prints "<name>: all cases passed" and exits with 0, or
+# prints every recorded failure and exits with 1. The 0 is explicit: a caller
+# that reads $LASTEXITCODE after running the script in its own session would
+# otherwise see the code of the last native command the script ran.
 function Complete-Assertion([string] $Name) {
     if ($script:failures) {
         $script:failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
         exit 1
     }
     "${Name}: all cases passed"
+    exit 0
 }
