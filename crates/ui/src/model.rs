@@ -1462,10 +1462,12 @@ pub fn tuning_kind_is_risky(kind: TuningKind) -> bool {
     )
 }
 
-/// A value with its unit, with a real minus sign and a no-break space.
+/// A value with its unit and a no-break space. A negative value starts with
+/// the hyphen-minus the user types and the page's number boxes show: a
+/// typographic minus here would read as a different sign beside them, and
+/// isn't what the boxes take when it is typed back.
 pub fn tuning_value_text(value: i32, unit: TuningUnit) -> String {
-    let sign = if value < 0 { "\u{2212}" } else { "" };
-    format!("{sign}{}\u{a0}{}", value.unsigned_abs(), unit.suffix())
+    format!("{value}\u{a0}{}", unit.suffix())
 }
 
 /// The value the page shows for a control: what the user entered, else what
@@ -3179,23 +3181,41 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
-    fn tuning_values_read_with_their_unit_and_a_real_minus() {
-        assert_eq!(tuning_value_text(-20, TuningUnit::Percent), "\u{2212}20\u{a0}%");
+    fn a_negative_tuning_value_is_written_as_it_is_typed() {
+        // The number boxes show and take "-10"; the range under them must
+        // not spell the same number with U+2212.
+        for value in [-75, -10, 0, 1183] {
+            let text = tuning_value_text(value, TuningUnit::Percent);
+            let number = text.split('\u{a0}').next().unwrap_or_default();
+            assert_eq!(
+                number.parse::<i32>(),
+                Ok(value),
+                "(text of {value}): expected a number the box parses back | received: {text:?}"
+            );
+        }
+        let control = tuning_control("power-limit", TuningKind::PowerLimit, None);
+        let hint = tuning_control_hint(&control, 0);
+        assert!(
+            !hint.contains('\u{2212}'),
+            "(range hint): expected the hyphen-minus the box shows | received: {hint:?}"
+        );
+    }
+
+    #[test]
+    fn tuning_values_read_with_their_unit() {
+        assert_eq!(tuning_value_text(-20, TuningUnit::Percent), "-20\u{a0}%");
         assert_eq!(tuning_value_text(1183, TuningUnit::Megahertz), "1183\u{a0}MHz");
         let mut control = tuning_control("power-limit", TuningKind::PowerLimit, None);
-        assert_eq!(
-            tuning_control_hint(&control, 0),
-            "\u{2212}75\u{a0}% to 75\u{a0}%, default 0\u{a0}%"
-        );
+        assert_eq!(tuning_control_hint(&control, 0), "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}%");
         assert_eq!(tuning_cell_note(&control, 0), "", "default, shown and current agree");
         control.current = 5;
         assert_eq!(
             tuning_control_hint(&control, 0),
-            "\u{2212}75\u{a0}% to 75\u{a0}%, default 0\u{a0}% · now 5\u{a0}%"
+            "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}% · now 5\u{a0}%"
         );
         assert_eq!(
             tuning_control_hint(&control, 5),
-            "\u{2212}75\u{a0}% to 75\u{a0}%, default 0\u{a0}%",
+            "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}%",
             "shown and current agree"
         );
         assert_eq!(tuning_cell_note(&control, 0), "now 5\u{a0}%");
