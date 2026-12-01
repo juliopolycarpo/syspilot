@@ -8,6 +8,7 @@
 //! power plan tests change only a scratch plan they create, never activate
 //! and delete.
 
+use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -41,12 +42,14 @@ fn current_user() -> Hive {
 struct ScratchKey {
     hive: Hive,
     key: String,
+    /// The (key, value name) pairs written through [`ScratchKey::write`].
+    written: RefCell<Vec<(String, String)>>,
 }
 
 impl ScratchKey {
     fn new(hive: Hive, tag: &str) -> Self {
         let key = format!(r"{SCRATCH_ROOT}\engine-{tag}-{}", std::process::id());
-        let scratch = Self { hive, key };
+        let scratch = Self { hive, key, written: RefCell::default() };
         scratch.remove();
         scratch
     }
@@ -55,10 +58,33 @@ impl ScratchKey {
         format!(r"{}\{name}", self.key)
     }
 
-    /// Deletes the known values and keys the tests create. Kept explicit
-    /// (no recursive delete) so a bug here cannot remove anything else.
+    /// Writes a value and remembers it, so that [`ScratchKey::remove`] deletes
+    /// it whatever its name. A key that still holds a value is not empty, so
+    /// the key stays: a name missing from a fixed list left one key behind
+    /// per run.
+    fn write(&self, key: &str, name: &str, value: &RegValue) {
+        self.written.borrow_mut().push((key.to_owned(), name.to_owned()));
+        WinRegistry.write(&self.hive, key, name, value).unwrap_or_else(|error| {
+            panic!("(scratch write of {name:?} under {key}): expected success | received: {error}")
+        });
+    }
+
+    /// Deletes the values written through [`ScratchKey::write`], the known
+    /// values other writers (the enforcer, `reg.exe`) leave, and the keys the
+    /// tests create. Kept explicit (no recursive delete) so a bug here cannot
+    /// remove anything else.
     fn remove(&self) {
         let registry = WinRegistry;
+        let written = self.written.borrow();
+        for (key, name) in written.iter() {
+            let _ = registry.delete_value(&self.hive, key, name);
+        }
+        // Deepest first: a key goes only when it has nothing below it.
+        let mut keys: Vec<&String> = written.iter().map(|(key, _)| key).collect();
+        keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
+        for key in keys {
+            let _ = registry.delete_key_if_empty(&self.hive, key);
+        }
         for key in [self.child(r"a\b"), self.child("a"), self.key.clone()] {
             for name in ["Value", "Other", "dword", "qword", "sz", "expand", "multi", "binary", ""]
             {
@@ -97,11 +123,32 @@ fn registry_values_of_every_type_round_trip() {
     ];
     for (name, data) in &values {
         let value = RegValue::from_data(data).unwrap();
-        registry.write(&scratch.hive, &scratch.key, name, &value).unwrap();
+        scratch.write(&scratch.key, name, &value);
         let read_back = registry.read(&scratch.hive, &scratch.key, name).unwrap().unwrap();
         assert_eq!(read_back, value, "value {name:?}");
         assert!(read_back.matches(data), "value {name:?} reads back as {}", read_back.describe());
     }
+}
+
+/// The scratch key of the round-trip test held values whose names the guard
+/// did not know, so every run left a key `engine-types-<pid>` behind.
+#[test]
+fn a_scratch_key_leaves_nothing_whatever_the_names_of_the_values_written() {
+    let registry = WinRegistry;
+    let (hive, key) = {
+        let scratch = ScratchKey::new(current_user(), "leftover-names");
+        scratch.write(&scratch.key, "a name no list has", &RegValue::from_dword(1));
+        scratch.write(&scratch.child("deeper"), "another unlisted name", &RegValue::from_dword(2));
+        assert!(
+            registry.key_exists(&scratch.hive, &scratch.key).unwrap(),
+            "(scratch key): expected it to exist while the test holds it"
+        );
+        (scratch.hive.clone(), scratch.key.clone())
+    };
+    assert!(
+        !registry.key_exists(&hive, &key).unwrap(),
+        "(scratch key {key} after its guard dropped): expected it removed | received: still there"
+    );
 }
 
 #[test]
