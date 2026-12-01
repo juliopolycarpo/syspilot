@@ -38,6 +38,28 @@ the store's reason. Writing anyway would let a crash before a later save works
 lose the original, and the next start would record the tweaked value as the
 original. The next reconcile tries the unit again.
 
+## Saved originals that can't be read
+
+The snapshots are in `state\applied.toml`. The engine reads the file when it
+starts, and what it does about a file it can't use depends on what it knows of
+the content (decision 49):
+
+- **Read, but not valid.** The text is kept as `state\applied.rejected.toml`
+  before anything can replace the file, the history says so, and the engine
+  starts with nothing applied. This is what a profile it can't read gets. The
+  originals are gone for the engine; the copy is for a person to recover from.
+- **Can't be read.** Another program holds the file open, or access is
+  denied. Its content is unknown, so the engine never replaces it: nothing is
+  applied, nothing is written to `applied.toml`, the entries report Failed
+  with the reason, and the history and the status problems say why. Each
+  reconcile (service start, sign-in, a change to the profile) reads the file
+  again. Once it can be read, its units are in use again, and so are their
+  originals.
+- **Valid, or missing.** The units are loaded, or the engine starts empty.
+
+A damaged file that can't be set aside is treated like one that can't be read,
+until a copy can be saved.
+
 ## Reverting
 
 Disabling an entry restores each unit's snapshot: the old value and type, or

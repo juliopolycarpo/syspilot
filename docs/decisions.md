@@ -1601,3 +1601,45 @@ time, the sleep time that `QueryInterruptTime` counts and
 `QueryUnbiasedInterruptTime` leaves out) doesn't say they change on one. Issue
 277 lists them and what to measure; until then the code and the research
 notes say this isn't covered.
+
+## 49. The saved originals are replaced only when they are known
+
+**Decision.** A unit's snapshot is saved before its value is written, and when
+that save fails the unit is dropped again and nothing is written: the entry
+reports Failed with the store's reason, and the next reconcile tries again. The
+engine reads `applied.toml` with `StateStore::read`, which tells a file that
+isn't there (`Ok(None)`) from one that exists and can't be read (`Err` with the
+reason). Text that doesn't parse is kept as `applied.rejected.toml` first, as
+the profile is, and the engine starts with nothing applied. A file that can't
+be read, or can't be kept, is not replaced: nothing is applied and
+`applied.toml` isn't written until a read of it works. Every `reconcile` tries
+that read again, and a file that then parses is the state.
+
+**Why.** `first_apply` ignored the result of its save. With the disk full or
+the state directory unwritable, the value was written anyway, and a crash
+before a later save worked left the next start to read the tweaked value and
+store it as the original. At start, a file another program held open loaded as
+a sentence that doesn't parse (decision 34), so the engine started empty, the
+boot applied every entry with its tweaked value as the original, and the first
+flush replaced the file: every saved original was gone, with one history line.
+
+**Alternatives.** Refuse to write whenever the file doesn't parse, and keep no
+copy: a file damaged by hand would then stop every entry until someone deletes
+it, where the profile's way (keep the text, start over) keeps the service
+working and the text recoverable. Read the file again at every flush: a held
+file costs the event loop 0.4 s per attempt (decision 34) and a flush follows
+every trigger, while a `reconcile` runs only at start, at sign-in and when the
+profile changes. Keep a unit in memory when its save fails and nothing was
+written for it, as a compliant one needs no write: the later read would have to
+merge those units with the file's, and a unit tracked without a stored original
+is the state this removes. Change `load` to return a `Result`, which decision 34
+turned down for the size and the churn: `read` sits beside it and only the
+enforcer calls it.
+
+**Cost.** A held `applied.toml` stops every entry from being applied until it is
+released, where applying over a lost state would have gone on. A damaged file
+that can't be kept aside blocks the same way until a copy can be saved. Units
+adopted by a later read miss the renames and the retired entries that
+`Core::new` carries over at start, so a renamed entry is reverted and applied
+again under its new ID. The profile and the history still go through `load`, so
+a held file is still damaged there (#285).

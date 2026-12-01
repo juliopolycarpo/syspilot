@@ -27,14 +27,25 @@ use crate::os::{Os, OsError, OsErrorKind};
 
 /// Name under which the applied units are stored.
 pub const APPLIED_STATE_NAME: &str = "applied.toml";
+/// Name under which a saved state that could not be parsed is kept.
+pub const REJECTED_APPLIED_STATE_NAME: &str = "applied.rejected.toml";
 /// Name under which the history is stored.
 pub const HISTORY_STATE_NAME: &str = "history.toml";
 
 /// Durable storage for the enforcer's state. The service backs this with
 /// files only administrators can write.
 pub trait StateStore {
-    /// The stored document, or `None` when nothing was stored yet.
-    fn load(&self, name: &str) -> Option<String>;
+    /// The stored document, or `Ok(None)` when nothing was stored yet. A
+    /// document that exists but can't be read (another program holds it open,
+    /// access is denied) is an error saying why: what it holds is unknown, and
+    /// a caller that goes on as if it were empty may replace it.
+    fn read(&self, name: &str) -> Result<Option<String>, String>;
+    /// [`StateStore::read`] for a caller that treats a document it can't read
+    /// as a damaged one: the reason stands in for the text, and no document
+    /// parses from it.
+    fn load(&self, name: &str) -> Option<String> {
+        self.read(name).unwrap_or_else(Some)
+    }
     /// Replaces the stored document.
     fn save(&self, name: &str, content: &str) -> Result<(), String>;
 }
@@ -262,6 +273,11 @@ pub struct Enforcer {
     applied_dirty: bool,
     history_dirty: bool,
     store_error: Option<String>,
+    /// Why the saved originals are unknown: `applied.toml` exists but can't be
+    /// read, or is damaged and can't be kept aside. While set, nothing is
+    /// applied and `applied.toml` isn't written, so what it holds can't be
+    /// replaced unseen. [`Enforcer::reconcile`] reads it again.
+    applied_unread: Option<String>,
 }
 
 impl Enforcer {
@@ -281,27 +297,66 @@ impl Enforcer {
             applied_dirty: false,
             history_dirty: false,
             store_error: None,
+            applied_unread: None,
         };
         if let Some(text) = enforcer.store.load(HISTORY_STATE_NAME) {
             // A damaged history is only a loss of past log lines.
             let file: HistoryFile = toml::from_str(&text).unwrap_or_default();
             enforcer.history = file.events.into();
         }
-        if let Some(text) = enforcer.store.load(APPLIED_STATE_NAME) {
-            match toml::from_str::<AppliedFile>(&text) {
-                Ok(file) => enforcer.applied = file.units,
-                Err(error) => {
-                    // The snapshots are gone: say so rather than pretend
-                    // nothing was ever applied.
-                    enforcer.record(
-                        "",
-                        HistoryKind::Failed,
-                        format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically: {error}"),
-                    );
-                }
-            }
-        }
+        enforcer.load_applied();
         enforcer
+    }
+
+    /// Reads `applied.toml` into `applied`, which is empty when this runs:
+    /// at start, and later only while nothing could be applied. Returns
+    /// whether what is known about the file changed.
+    ///
+    /// A file that parses is the state. One that is read but doesn't parse is
+    /// kept as [`REJECTED_APPLIED_STATE_NAME`] before anything can replace it,
+    /// as the profile is, and the engine starts with nothing applied. One that
+    /// can't be read, or can't be kept, has unknown content: it is never
+    /// replaced, and `applied_unread` says why until a later read works.
+    fn load_applied(&mut self) -> bool {
+        let unread = match self.store.read(APPLIED_STATE_NAME) {
+            Ok(None) => None,
+            Ok(Some(text)) => match toml::from_str::<AppliedFile>(&text) {
+                Ok(file) => {
+                    self.applied = file.units;
+                    None
+                }
+                Err(error) => match self.store.save(REJECTED_APPLIED_STATE_NAME, &text) {
+                    Ok(()) => {
+                        // The snapshots are gone: say so rather than pretend
+                        // nothing was ever applied.
+                        self.record(
+                            "",
+                            HistoryKind::Failed,
+                            format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {REJECTED_APPLIED_STATE_NAME}: {error}"),
+                        );
+                        None
+                    }
+                    Err(saved) => Some(format!(
+                        "applied.toml is damaged ({}) and a copy couldn't be kept: {saved}",
+                        error.message()
+                    )),
+                },
+            },
+            Err(reason) => Some(reason),
+        };
+        // A read that fails the same way again is no news.
+        if unread == self.applied_unread {
+            return false;
+        }
+        if let Some(reason) = &unread {
+            self.record(
+                "",
+                HistoryKind::Failed,
+                format!("The saved original settings couldn't be read, so nothing is changed until they can be. The file is left as it is: {reason}"),
+            );
+        }
+        self.applied_unread = unread;
+        true
     }
 
     /// Replaces the entry definitions and the set of enabled entry IDs.
@@ -315,7 +370,10 @@ impl Enforcer {
     /// no longer wanted, applies what is missing. Returns whether anything
     /// changed.
     pub fn reconcile(&mut self) -> bool {
-        let mut changed = self.forget_deleted_plans();
+        // Originals that couldn't be read are tried again first. Until they
+        // are known nothing is applied: no unit's original can be saved.
+        let mut changed = self.applied_unread.is_some() && self.load_applied();
+        changed |= self.forget_deleted_plans();
         changed |= self.revert_unwanted();
         changed |= self.apply_missing(false);
         self.flush();
@@ -1132,20 +1190,32 @@ impl Enforcer {
     fn flush(&mut self) {
         // A flag is cleared only by a successful save, so a failed one is
         // retried on the next flush.
-        let mut result = Ok(());
-        if self.applied_dirty {
+        let blocked = self.applied_unread.is_some();
+        let mut result = match &self.applied_unread {
+            // Whatever is in the file was never read, so a save would replace
+            // it without knowing what. Reported at every flush, not only one
+            // that has something to save.
+            Some(reason) => Err(format!(
+                "the saved original settings aren't replaced while they can't be read: {reason}"
+            )),
+            None => Ok(()),
+        };
+        if self.applied_dirty && !blocked {
             let file = AppliedFile { units: self.applied.clone() };
             result = toml::to_string(&file)
                 .map_err(|error| error.to_string())
                 .and_then(|text| self.store.save(APPLIED_STATE_NAME, &text));
             self.applied_dirty = result.is_err();
         }
-        if self.history_dirty && result.is_ok() {
+        // Not held back by the unread originals: the line that says why
+        // nothing is applied belongs on disk too.
+        if self.history_dirty && (result.is_ok() || blocked) {
             let file = HistoryFile { events: self.history.iter().cloned().collect() };
-            result = toml::to_string(&file)
+            let saved = toml::to_string(&file)
                 .map_err(|error| error.to_string())
                 .and_then(|text| self.store.save(HISTORY_STATE_NAME, &text));
-            self.history_dirty = result.is_err();
+            self.history_dirty = saved.is_err();
+            result = result.and(saved);
         }
         self.store_error = result.err();
     }
@@ -2011,7 +2081,7 @@ mod tests {
         // What follows the prefix is the TOML parser's own message, which a
         // dependency update may reword.
         let prefix = "The saved original settings couldn't be read, so earlier changes can't be \
-                      reverted automatically: ";
+                      reverted automatically. The file was kept as applied.rejected.toml: ";
         let detail = &enforcer.history(1)[0].detail;
         assert!(
             detail.starts_with(prefix),
@@ -3549,6 +3619,161 @@ dc = 5
             Some("unit = []\n"),
             "(stored units after the revert): expected the revert saved though a later unit failed"
         );
+    }
+
+    /// The history lines of `enforcer` that are kind `kind`, newest first.
+    fn details_of_kind(enforcer: &Enforcer, kind: HistoryKind) -> Vec<String> {
+        let events = enforcer.history(100);
+        events.into_iter().filter(|event| event.kind == kind).map(|event| event.detail).collect()
+    }
+
+    /// A start while another program held `applied.toml` open found nothing
+    /// there, applied the entries again with the tweaked value as their
+    /// original, and replaced the file: every saved original was lost.
+    #[test]
+    fn saved_originals_that_cannot_be_read_are_not_replaced_and_are_used_once_they_can() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        let stored = fixture.store.load(APPLIED_STATE_NAME).unwrap_or_default();
+        assert!(!stored.is_empty(), "(applied.toml after the first apply): expected the unit");
+        // Something else changes the value while the service is down, and the
+        // file is held when it starts again.
+        fixture.set_external_value(3);
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        restarted.trigger(&TriggerEvent::Boot);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(3)),
+            "(value while the originals can't be read): expected nothing written"
+        );
+        let state = restarted.status()[0].state.clone();
+        assert!(
+            matches!(&state, ActionState::Failed { error } if error.contains("applied.toml couldn't be read")),
+            "(entry state while the originals can't be read): expected Failed with the reason | received: {state:?}"
+        );
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.starts_with(
+                "The saved original settings couldn't be read, so nothing is changed"
+            ) && line.contains("applied.toml couldn't be read")),
+            "(history while the originals can't be read): expected a line with the reason | received: {said:?}"
+        );
+        assert!(
+            restarted
+                .store_error()
+                .is_some_and(|error| error.contains("applied.toml couldn't be read")),
+            "(store error while the originals can't be read): expected the reason | received: {:?}",
+            restarted.store_error()
+        );
+        // The same failure again is no new line.
+        restarted.reconcile();
+        assert_eq!(
+            details_of_kind(&restarted, HistoryKind::Failed).len(),
+            said.len(),
+            "(history after a second failed read): expected no new line"
+        );
+
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME),
+            Some(stored),
+            "(applied.toml after a start that couldn't read it): expected it untouched"
+        );
+
+        // Released: the next boot reads it, adopts the unit and restores the drift.
+        restarted.trigger(&TriggerEvent::Boot);
+        assert_eq!(restarted.store_error(), None);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the originals can be read): expected the drift restored"
+        );
+        // The original in the file is the 7 from before the first apply.
+        restarted.configure(Fixture::entries(), []);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value after a revert): expected the original saved before the restart"
+        );
+    }
+
+    /// The service replaced a damaged `applied.toml` at the first change and
+    /// kept nothing of it, where a damaged profile is kept for the user.
+    #[test]
+    fn saved_originals_that_do_not_parse_are_kept_aside_before_they_are_replaced() {
+        let fixture = Fixture::new();
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
+
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.store.load(REJECTED_APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(damaged applied.toml): expected a copy kept as {REJECTED_APPLIED_STATE_NAME}"
+        );
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter()
+                .any(|line| line.starts_with("The saved original settings couldn't be read")
+                    && line.contains(REJECTED_APPLIED_STATE_NAME)),
+            "(history after a damaged applied.toml): expected a line naming the copy | received: {said:?}"
+        );
+        // With the file kept, the engine starts from nothing and goes on.
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(entry): expected it applied");
+        assert_eq!(restarted.store_error(), None);
+        let mut again = fixture.restarted();
+        again.configure(Fixture::entries(), []);
+        again.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(revert from the file written after the damaged one): expected the new original"
+        );
+    }
+
+    #[test]
+    fn saved_originals_that_do_not_parse_and_cannot_be_kept_are_not_replaced() {
+        let fixture = Fixture::new();
+        fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
+
+        // The copy can't be saved: the damaged file stays where it is, and
+        // nothing is applied, as when it can't be read.
+        fixture.store.fail_saves(true);
+        let mut restarted = fixture.restarted();
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value): expected nothing written"
+        );
+        fixture.store.fail_saves(false);
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(damaged applied.toml with no copy kept): expected it untouched"
+        );
+        assert_eq!(fixture.store.load(REJECTED_APPLIED_STATE_NAME), None);
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.contains("a copy couldn't be kept")),
+            "(history): expected a line saying no copy could be kept | received: {said:?}"
+        );
+
+        // The store works again: the copy is kept and the entry applied.
+        assert!(restarted.reconcile(), "(reconcile once a copy can be kept): expected a change");
+        assert_eq!(
+            fixture.store.load(REJECTED_APPLIED_STATE_NAME).as_deref(),
+            Some("unit = 7"),
+            "(damaged applied.toml, store working): expected the copy kept"
+        );
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(entry): expected it applied");
     }
 
     #[test]
