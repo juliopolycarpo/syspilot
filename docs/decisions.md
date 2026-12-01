@@ -1015,3 +1015,50 @@ the old product before it installs the new one (`MajorUpgrade` with
 `Schedule="afterInstallInitialize"`), so the version rule that keeps a file of
 equal or higher version never applies. `scripts/test-package.ps1` installs,
 updates and removes a package built from these executables.
+
+## 38. A fan the panic hook handed back is not taken again
+
+**Decision.** When the panic hook restores a channel it first calls
+`FanChannel::halt_bus` on its own handle. On the NCT677x that sets a `halted`
+flag on the fan bus while holding the bus lock, and from then on the bus
+refuses every write that is not a restore (a takeover, a curve duty, full duty
+with or without the ISA mutex), on every handle of that bus. Reads and
+restores still go through, so the hook's own restore, a later release and the
+next start's recovery work as before. The takeover has a second guard: after
+`take_manual` returns, `take_control` checks that the channel's saved original
+is still there, and if the hook cleared it meanwhile it hands the channel back
+from its own copy, reports a problem and does not enter the manual phase. A
+hook that finds no saved original for a channel does not halt anything. The
+flag belongs to the bus; each session opens its own bus, so a session started
+after a panic is not halted.
+
+**Why.** The controller saves a channel's original in the record the hook
+shares, and only then writes the takeover. The hook runs on whichever thread
+panicked, so it can restore the channel and clear the record after the control
+thread has passed its last check and before the write reaches the chip,
+which is when the thread waits for the bus lock. The write then lands behind
+the restore: manual mode at the curve's duty and no record. With the release
+profile's `panic = "abort"` the process dies there, and the next start's
+recovery finds manual mode with no stored original, which it treats as another
+tool's: it raises the channel to its minimum duty and blocks it for good, and
+the BIOS mode is lost. In an unwinding build the controller
+reaches the manual phase with no original, so every later release finds
+nothing to restore and a stop leaves the fan in manual mode with nobody
+following it. A takeover is the one write that does not check the mode before it
+writes (a duty write refuses a channel in a BIOS mode), so nothing else
+stopped it.
+Either guard alone closes one order of events: the halt covers a hook that
+finishes before the takeover takes the bus lock, the check covers one that
+finishes after the write and before the controller looks at its record. The
+halt comes before the restore so that no write can slip in between the two.
+
+**Cost.** A bus the hook halted writes nothing but restores for the rest of
+its session, so an unwinding build (a test, say) whose thread panicked while
+a channel was held does not take that channel again; the release build aborts,
+so it never sees this. The hook's wait for a bus lock held by its own thread,
+which cannot be got (the panic was inside a transaction), is now 250 ms for the
+halt and 250 ms for the restore, per channel with a record. In that case
+nothing is halted and the record stays for the next start, as before. Verified
+only on the replay bus and with fakes that run the hook at the moment the
+control thread asks for the bus; no second thread and no real hardware was
+involved.

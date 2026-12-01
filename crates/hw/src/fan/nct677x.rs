@@ -114,6 +114,12 @@ pub struct Nct677xFanBus {
     contention: Option<Contention>,
     /// Attempts at the ISA mutex that got it, whichever channel made them.
     acquisitions: u64,
+    /// Set by the panic path, under this bus's lock, once it hands a channel
+    /// back (decision 38): from then on every write but a restore is refused,
+    /// on every handle, so a control thread that was about to take the channel
+    /// cannot write after the restore. A bus is made per session
+    /// ([`Self::open`]), so a later session starts without it.
+    halted: bool,
 }
 
 /// What the bus is doing for one operation: holds the ISA mutex, so the
@@ -122,6 +128,9 @@ pub struct Nct677xFanBus {
 struct Transaction<'a> {
     io: &'a mut dyn SuperIo,
     base: u16,
+    /// The bus is halted: [`Self::write`] refuses, [`Self::restore_write`]
+    /// does not.
+    halted: bool,
 }
 
 impl Transaction<'_> {
@@ -143,7 +152,23 @@ impl Transaction<'_> {
         Ok(value)
     }
 
+    /// Writes the register at `address`, refusing on a halted bus.
     fn write(&mut self, address: u16, value: u8) -> Result<(), BusError> {
+        if self.halted {
+            return Err(refuse(
+                "write",
+                "a fan bus the panic path has not halted",
+                format!(
+                    "a write of {value:#04x} to register {address:#06x} after the panic path handed the fans back"
+                ),
+            ));
+        }
+        self.restore_write(address, value)
+    }
+
+    /// Writes one register of a restore, which a halted bus still takes: the
+    /// panic path itself restores through it.
+    fn restore_write(&mut self, address: u16, value: u8) -> Result<(), BusError> {
         self.io.hwm_write_fan_register(self.base, address, value)
     }
 }
@@ -195,7 +220,14 @@ impl Nct677xFanBus {
             clock: Box::new(SystemClock),
             contention: None,
             acquisitions: 0,
+            halted: false,
         })))
+    }
+
+    /// The operation handle on the chip, for a caller that holds the ISA
+    /// mutex or has been allowed to go without it.
+    fn transaction(&mut self) -> Transaction<'_> {
+        Transaction { io: self.io.as_mut(), base: self.base, halted: self.halted }
     }
 
     /// Runs `operation` while holding the ISA mutex. Every attempt feeds the
@@ -221,8 +253,7 @@ impl Nct677xFanBus {
                 return Err(error);
             }
         };
-        let mut transaction = Transaction { io: self.io.as_mut(), base: self.base };
-        operation(&mut transaction)
+        operation(&mut self.transaction())
     }
 
     fn note_contended(&mut self) {
@@ -268,8 +299,7 @@ impl Nct677xFanBus {
         if !self.mutex_bypass_allowed() {
             return Err(BusError::Contended(BusKind::Isa));
         }
-        let mut transaction = Transaction { io: self.io.as_mut(), base: self.base };
-        operation(&mut transaction)
+        operation(&mut self.transaction())
     }
 }
 
@@ -367,8 +397,8 @@ impl Nct677xChannel {
         duty: u8,
         mode: u8,
     ) -> Result<(), BusError> {
-        transaction.write(this.duty_register, duty)?;
-        transaction.write(this.mode_register, mode)
+        transaction.restore_write(this.duty_register, duty)?;
+        transaction.restore_write(this.mode_register, mode)
     }
 }
 
@@ -504,6 +534,17 @@ impl FanChannel for Nct677xChannel {
         // allow-listed writes), the same registers.
         Box::new(self.clone())
     }
+
+    fn halt_bus(&mut self) {
+        // Set while holding the bus lock, so a write that takes the lock
+        // after this sees it and one that already holds it has finished. A
+        // bus that can't be locked in time is held by a transaction this very
+        // thread is in, which a restore could not get past either: nothing to
+        // halt or restore then, and the record stays for the next start.
+        if let Ok(mut bus) = lock(&self.bus) {
+            bus.halted = true;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -519,8 +560,8 @@ mod tests {
     use crate::fan::board::BoardCatalog;
     use crate::fan::curve::{Curve, CurvePoint, Readings, TemperatureSource};
     use crate::fan::failsafe::{
-        ChannelEvent, ChannelPlan, FailSafePolicy, FanController, OriginalStore, Phase, StoreError,
-        Tuning,
+        ChannelEvent, ChannelPlan, FailSafePolicy, FanController, OriginalStore, PanicRelease,
+        Phase, StoreError, Tuning,
     };
 
     const BASE: u16 = 0x0A20;
@@ -924,6 +965,191 @@ may-stop = false
         assert_eq!(rig.locks.live_guards(), 0);
     }
 
+    /// What a halted bus says to a write that is no restore.
+    const HALTED_REFUSAL: &str =
+        "(nct677x write): expected a fan bus the panic path has not halted | received: a write of ";
+
+    #[test]
+    fn a_halted_bus_refuses_every_write_but_a_restore_on_every_handle_and_still_reads() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        let original = channel.read_original().unwrap();
+        channel.take_manual(50.0).unwrap();
+        let mut panic_handle = channel.duplicate();
+        panic_handle.halt_bus();
+        let before = rig.fan_writes().len();
+
+        let refused = [
+            ("take_manual", channel.take_manual(80.0)),
+            ("set_duty", channel.set_duty(80.0)),
+            ("take_manual on the duplicate", panic_handle.take_manual(80.0)),
+            ("set_duty on the duplicate", panic_handle.set_duty(80.0)),
+        ];
+        for (what, result) in refused {
+            let message = result.expect_err("a halted bus refuses the write").to_string();
+            assert!(
+                message.starts_with(HALTED_REFUSAL),
+                "({what} on a halted bus): expected the halt named | received: {message}"
+            );
+        }
+        assert_eq!(rig.fan_writes().len(), before, "no refused write reached the chip");
+        assert!(channel.read_state().unwrap().manual, "a halted bus still reads");
+        assert_eq!(rig.locks.live_guards(), 0);
+
+        // The restore the panic path makes is the one write it still takes.
+        panic_handle.restore(&original).unwrap();
+        assert_eq!(rig.register(0x102), BIOS_MODE);
+        assert_eq!(rig.register(0x109), BIOS_DUTY);
+    }
+
+    #[test]
+    fn a_halted_bus_refuses_full_duty_around_the_mutex_and_still_restores_around_it() {
+        let rig = rig();
+        let mut channel = rig.channel(1);
+        channel.take_manual(40.0).unwrap();
+        rig.hold_for(&mut channel, 3, Duration::from_secs(2));
+        channel.halt_bus();
+        let before = rig.fan_writes().len();
+
+        let error = channel.full_duty_without_bus_mutex().unwrap_err();
+        assert!(
+            !error.is_contended() && error.to_string().starts_with(HALTED_REFUSAL),
+            "(full duty around the mutex on a halted bus): expected the halt named, not contention | received: {error}"
+        );
+        assert_eq!(rig.fan_writes().len(), before, "nothing was written");
+
+        channel.restore_without_bus_mutex(&original()).unwrap();
+        assert_eq!(rig.fan_writes()[before..], [(0x109, BIOS_DUTY), (0x102, BIOS_MODE)]);
+    }
+
+    #[test]
+    fn a_bus_opened_after_a_halt_is_not_halted() {
+        // Each session opens a bus of its own, so a halt ends with the session
+        // it was made for (an unwinding build, or a test, goes on).
+        let first = rig();
+        first.channel(1).halt_bus();
+        let second = rig();
+        let mut channel = second.channel(1);
+        channel.take_manual(50.0).unwrap();
+        channel.set_duty(60.0).unwrap();
+        assert_eq!(second.register(0x109), 153);
+    }
+
+    /// A channel that, when the controller asks for manual control, first lets
+    /// the panic release run to its end: what a panic on another thread does
+    /// while the controller waits for the bus lock. Its duplicates, which the
+    /// panic release holds, are plain channels.
+    struct PanicReleaseFirst {
+        inner: Nct677xChannel,
+        release: Arc<Mutex<Option<Arc<PanicRelease>>>>,
+    }
+
+    impl FanChannel for PanicReleaseFirst {
+        fn read_original(&mut self) -> Result<ControlSnapshot, BusError> {
+            self.inner.read_original()
+        }
+
+        fn read_state(&mut self) -> Result<ChannelState, BusError> {
+            self.inner.read_state()
+        }
+
+        fn take_manual(&mut self, duty_percent: f64) -> Result<(), BusError> {
+            let release = self.release.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(release) = release {
+                assert!(release.release(), "(panic release): expected every channel restored");
+            }
+            self.inner.take_manual(duty_percent)
+        }
+
+        fn set_duty(&mut self, duty_percent: f64) -> Result<(), BusError> {
+            self.inner.set_duty(duty_percent)
+        }
+
+        fn restore(&mut self, original: &ControlSnapshot) -> Result<(), BusError> {
+            self.inner.restore(original)
+        }
+
+        fn restore_without_bus_mutex(
+            &mut self,
+            original: &ControlSnapshot,
+        ) -> Result<(), BusError> {
+            self.inner.restore_without_bus_mutex(original)
+        }
+
+        fn full_duty_without_bus_mutex(&mut self) -> Result<(), BusError> {
+            self.inner.full_duty_without_bus_mutex()
+        }
+
+        fn forget_bus_contention(&mut self) {
+            self.inner.forget_bus_contention();
+        }
+
+        fn bus_mutex_acquisitions(&self) -> u64 {
+            self.inner.bus_mutex_acquisitions()
+        }
+
+        fn duplicate(&self) -> Box<dyn FanChannel> {
+            self.inner.duplicate()
+        }
+
+        fn halt_bus(&mut self) {
+            self.inner.halt_bus();
+        }
+    }
+
+    #[test]
+    fn a_panic_release_that_runs_before_the_takeover_leaves_the_chip_with_the_bios() {
+        // The controller has saved pwm1's original and passed its last check;
+        // a panic elsewhere runs its hook to the end (the chip back to the
+        // BIOS registers, the record cleared); then the takeover asks for the
+        // bus. It must not write: the process may abort at once, and a
+        // takeover behind the restore would leave manual mode with no record.
+        let rig = rig();
+        let store = MemoryOriginalStore::default();
+        let grant = rig.grant_board.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
+        let point = |temperature, duty| CurvePoint { temperature, duty };
+        let curve =
+            Curve::new(vec![point(30.0, 20.0), point(60.0, 60.0), point(80.0, 100.0)]).unwrap();
+        let plan = ChannelPlan::new(
+            grant.channel(1).unwrap(),
+            curve,
+            TemperatureSource::single("cpu"),
+            Tuning { hysteresis: 0.0, max_rise_per_second: None, max_fall_per_second: None },
+        )
+        .unwrap();
+        let release_slot = Arc::new(Mutex::new(None));
+        let channel = PanicReleaseFirst { inner: rig.channel(1), release: release_slot.clone() };
+        let mut controller = FanController::new(
+            FailSafePolicy::default(),
+            Box::new(store.clone()),
+            vec![(plan, Box::new(channel))],
+        )
+        .unwrap();
+        *release_slot.lock().unwrap() = Some(controller.panic_release());
+
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.extend(controller.tick(&readings(Some(45.0)), 1.0));
+        }
+
+        assert_eq!(
+            rig.fan_writes(),
+            [(0x109, BIOS_DUTY), (0x102, BIOS_MODE)],
+            "(writes since the controller started): expected only the panic release's restore"
+        );
+        assert_eq!(rig.register(0x102), BIOS_MODE);
+        assert_eq!(rig.register(0x109), BIOS_DUTY);
+        assert!(store.records().is_empty(), "the record is cleared");
+        assert_eq!(controller.phase("pwm1"), Some(Phase::Bios));
+        assert!(
+            events.iter().any(|event| matches!(&event.event, ChannelEvent::Problem { detail }
+                if detail.starts_with("pwm1: taking manual control: ")
+                    && detail.contains("expected a fan bus the panic path has not halted"))),
+            "(status): expected the refused takeover reported | received: {events:?}"
+        );
+        assert_eq!(rig.locks.live_guards(), 0);
+    }
+
     #[test]
     fn an_operation_gives_up_on_a_bus_its_own_thread_holds_instead_of_waiting_forever() {
         // The panic hook runs on the thread that panicked inside an operation,
@@ -968,6 +1194,7 @@ may-stop = false
             clock: Box::new(SystemClock),
             contention: None,
             acquisitions: 0,
+            halted: false,
         }));
         let mut channel = Nct677xChannel::new(held, grant.channel(1).unwrap()).unwrap();
         let before = writes.lock().unwrap().len();
@@ -1111,9 +1338,7 @@ may-stop = false
         /// The value of a register in the replayed chip, read without the
         /// mutex so it works while a test holds the bus.
         fn register_without_the_mutex(&self, address: u16) -> u8 {
-            let mut bus = self.bus.lock().unwrap();
-            let base = bus.base;
-            Transaction { io: bus.io.as_mut(), base }.read(address).unwrap()
+            self.bus.lock().unwrap().transaction().read(address).unwrap()
         }
 
         fn hold_the_bus(&self) {

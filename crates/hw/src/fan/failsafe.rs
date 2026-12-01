@@ -46,6 +46,19 @@
 //!    the hold of rule 2). They are written without the mutex and say so in
 //!    the channel's status. A curve's duty, a takeover and every read keep
 //!    refusing on contention (decision 36).
+//! 7. **A channel the panic path handed back is not taken again.** The hook
+//!    runs on the panicking thread while a control thread may be between
+//!    saving a channel's original and writing its takeover. A takeover that
+//!    lands after the hook's restore leaves the channel in manual mode with
+//!    no record to hand it back from: the next start finds manual mode with no
+//!    original and blocks the channel for good (`panic = "abort"`), or the
+//!    controller sits in the manual phase with no original and a stop writes
+//!    nothing (unwinding). Two guards, each enough for one of the two orders
+//!    of events: the hook halts the bus ([`FanChannel::halt_bus`]) before it
+//!    restores, so the bus refuses every write but a restore from then on; and
+//!    a takeover that finds its original gone once the write returned hands
+//!    the channel back from its own copy and does not enter the manual phase
+//!    (decision 38).
 //!
 //! The release profile builds with `panic = "abort"`, so `Drop` does not run
 //! on a panic there. The process has to install [`install_panic_release`];
@@ -134,6 +147,17 @@ pub trait FanChannel: Send {
     /// ([`PanicRelease`]): it must restore without anything the controller
     /// holds across its own I/O, so it shares the bus and nothing else.
     fn duplicate(&self) -> Box<dyn FanChannel>;
+
+    /// Makes the bus under this output refuse every write except a restore
+    /// ([`FanChannel::restore`], [`FanChannel::restore_without_bus_mutex`]),
+    /// for as long as the bus lives, on every handle. Only the panic path
+    /// calls it, on its own handle and before it restores: a controller that
+    /// is still running on another thread (a step that was already past its
+    /// last check) must not take the channel back after the hook has handed it
+    /// to the BIOS, with the stored record gone. It does not read or write the
+    /// chip. Refusing a write after it must be atomic with taking the bus
+    /// lock, so no write of another handle can land after this returns.
+    fn halt_bus(&mut self);
 }
 
 /// The store could not read or write a record.
@@ -745,8 +769,24 @@ impl ManagedChannel {
         };
         // Kept before the write, so any path that fails or panics from here
         // can restore it.
-        self.original.set(Some(original));
+        self.original.set(Some(original.clone()));
         match self.io.take_manual(duty) {
+            Ok(()) if self.original.get().is_none() => {
+                // The panic path restored this channel and cleared the record
+                // while the write was under way, so the write landed on
+                // registers the BIOS has again, with nothing left to hand them
+                // back from: every later release would see no original and
+                // write nothing. Hand them back from the copy kept here, and
+                // never enter the manual phase (rule 7).
+                self.known_manual = true;
+                self.problem(
+                    out,
+                    "taking manual control",
+                    "the panic path handed the channel back during the write",
+                );
+                self.original.set(Some(original));
+                self.release(store, ReleaseReason::WriteFailed, out);
+            }
             Ok(()) => {
                 self.phase = Phase::Manual;
                 self.known_manual = true;
@@ -1277,6 +1317,10 @@ struct PanicChannel {
 /// thread itself is inside a bus transaction (the bus lock is held by the
 /// thread that is now running the hook); the saved registers stay in the
 /// store then and the next start restores them.
+///
+/// The hook also halts the bus of each channel it restores
+/// ([`FanChannel::halt_bus`]) before it writes, so a controller thread that
+/// was about to take the channel cannot write after the restore (rule 7).
 pub struct PanicRelease {
     channels: Vec<PanicChannel>,
     store: SharedStore,
@@ -1296,8 +1340,12 @@ impl PanicRelease {
         for channel in &self.channels {
             // Nothing saved means nothing taken, or already handed back.
             let Some(original) = channel.original.get() else { continue };
-            let restored = locked_before(&channel.io, deadline)
-                .is_some_and(|mut io| restore_even_if_bus_held(io.as_mut(), &original).is_ok());
+            let restored = locked_before(&channel.io, deadline).is_some_and(|mut io| {
+                // Before the restore, so no write of a controller thread can
+                // follow it (rule 7). The restore itself is still allowed.
+                io.halt_bus();
+                restore_even_if_bus_held(io.as_mut(), &original).is_ok()
+            });
             if restored {
                 channel.original.set(None);
                 // Best effort: a record left behind restores the same
@@ -1419,6 +1467,11 @@ mod tests {
         fn is_without_bus_mutex(self) -> bool {
             matches!(self, Self::RestoreWithoutBusMutex | Self::FullDutyWithoutBusMutex)
         }
+
+        /// The writes that are no restore: a halted bus refuses them.
+        fn is_refused_when_halted(self) -> bool {
+            matches!(self, Self::TakeManual | Self::SetDuty | Self::FullDutyWithoutBusMutex)
+        }
     }
 
     /// The mode and duty registers of one fake output.
@@ -1446,7 +1499,16 @@ mod tests {
         /// Operations that got the bus mutex, which is the count the real
         /// bus keeps for all its channels.
         acquisitions: u64,
+        /// The panic path halted the bus: every write but a restore is
+        /// refused from then on, as on the real bus. (Per output here; the
+        /// real bus halts all its outputs.)
+        halted: bool,
+        /// A test that checks the controller without this guard.
+        halt_ignored: bool,
     }
+
+    /// What a test runs at a chosen point of a channel's takeover, once.
+    type Interleaving = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
     const MODE_REGISTER: u16 = 0x102;
     const DUTY_REGISTER: u16 = 0x109;
@@ -1465,6 +1527,11 @@ mod tests {
         /// as an attempt that waited for a bus another tool holds. Shared by
         /// the duplicates the controller keeps.
         bus_wait: Arc<Mutex<Option<(ManualReleaseClock, Duration)>>>,
+        /// Runs once, when a takeover asks for the bus and has not written
+        /// yet: the moment another thread's panic hook can run to its end
+        /// before the control thread gets the bus lock. Shared by the
+        /// duplicates.
+        before_takeover_write: Interleaving,
     }
 
     impl FakeFanChannel {
@@ -1482,10 +1549,29 @@ mod tests {
                     manual_duties: Vec::new(),
                     contention_forgotten: 0,
                     acquisitions: 0,
+                    halted: false,
+                    halt_ignored: false,
                 })),
                 log: log.clone(),
                 bus_wait: Arc::default(),
+                before_takeover_write: Arc::default(),
             }
+        }
+
+        /// Runs `interleaved` once, in the next takeover, when it asks for the
+        /// bus and before it writes.
+        fn interleave_before_the_takeover_write(
+            &self,
+            interleaved: impl FnOnce() + Send + 'static,
+        ) {
+            *locked(&self.before_takeover_write) = Some(Box::new(interleaved));
+        }
+
+        /// A bus that lets a write through after the panic path halted it, as
+        /// a channel implementation without that guard would: what is left to
+        /// stop the takeover is the controller's own check.
+        fn let_writes_through_a_halted_bus(&self) {
+            locked(&self.registers).halt_ignored = true;
         }
 
         /// A failing operation takes `wait` of `clock`, as the real bus wait.
@@ -1599,6 +1685,17 @@ mod tests {
                     format!("an injected {operation:?} failure"),
                 ));
             }
+            let halted = {
+                let registers = locked(&self.registers);
+                registers.halted && !registers.halt_ignored
+            };
+            if operation.is_refused_when_halted() && halted {
+                return Err(BusError::rejected(
+                    format!("fake channel {}", self.id),
+                    "a bus the panic path has not halted",
+                    format!("{operation:?} after the panic path handed the fans back"),
+                ));
+            }
             Ok(())
         }
 
@@ -1655,6 +1752,12 @@ mod tests {
 
         fn take_manual(&mut self, duty_percent: f64) -> Result<(), BusError> {
             self.log.push(format!("{}: take_manual({duty_percent:.0})", self.id));
+            // The control thread has asked for the bus and not got it yet:
+            // another thread's panic hook can run to its end right here.
+            let interleaved = locked(&self.before_takeover_write).take();
+            if let Some(interleaved) = interleaved {
+                interleaved();
+            }
             self.check(FanOperation::TakeManual)?;
             // The duty first, then the mode: as the real write path does.
             let mut registers = locked(&self.registers);
@@ -1712,6 +1815,11 @@ mod tests {
 
         fn duplicate(&self) -> Box<dyn FanChannel> {
             Box::new(self.clone())
+        }
+
+        fn halt_bus(&mut self) {
+            self.log.push(format!("{}: halt_bus", self.id));
+            locked(&self.registers).halted = true;
         }
     }
 
@@ -3609,6 +3717,106 @@ may-stop = true
         rig.log.clear();
         rig.controller.stop();
         assert!(rig.log.entries().is_empty(), "{:?}", rig.log.entries());
+    }
+
+    #[test]
+    fn the_panic_path_halts_the_bus_before_it_restores_each_channel_it_restores() {
+        let rig = controlled();
+        rig.log.clear();
+        assert!(rig.controller.panic_release().release());
+
+        let entries = rig.log.entries();
+        for channel in ["pwm1", "pwm2", "pwm3"] {
+            let position = |what: &str| {
+                entries.iter().position(|entry| *entry == format!("{channel}: {what}"))
+            };
+            let (halted, restored) = (position("halt_bus"), position("restore"));
+            assert!(
+                halted.is_some() && halted < restored,
+                "({channel}, panic path): expected halt_bus before restore | received: {entries:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_takeover_the_panic_path_got_ahead_of_is_handed_back_and_never_held_as_manual() {
+        // The interleaving: the control thread has saved pwm1's original and
+        // is about to write the takeover; a panic on another thread runs its
+        // hook to the end first (restore, clear the record); then the write
+        // lands. This channel lets it land, as one without the halt would, so
+        // the controller's own check after the write is what is left.
+        let mut rig = rig();
+        rig.channels[0].let_writes_through_a_halted_bus();
+        let release = rig.controller.panic_release();
+        rig.channels[0].interleave_before_the_takeover_write(move || {
+            assert!(release.release(), "(panic path): expected every channel restored");
+        });
+
+        let events = tick(&mut rig, &good(), 3);
+
+        assert_eq!(
+            rig.channels[0].registers(),
+            (BIOS_MODE, BIOS_DUTY),
+            "(pwm1 after a takeover that landed behind the panic release): expected the BIOS registers"
+        );
+        assert_eq!(
+            rig.controller.phase("pwm1"),
+            Some(Phase::Bios),
+            "(pwm1 after a takeover that landed behind the panic release): expected the BIOS phase"
+        );
+        assert_eq!(rig.store.record("pwm1"), None, "the record is gone once handed back");
+        assert!(
+            events.contains(&event(
+                "pwm1",
+                ChannelEvent::Released { reason: ReleaseReason::WriteFailed }
+            )),
+            "(pwm1): expected the hand-back reported | received: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.channel == "pwm1" && matches!(e.event, ChannelEvent::TookControl { .. })),
+            "(pwm1): expected no report of control taken | received: {events:?}"
+        );
+        assert!(
+            problems(&events).iter().any(|detail| detail
+                == &"pwm1: taking manual control: the panic path handed the channel back during the write"),
+            "(pwm1): expected the interruption reported | received: {events:?}"
+        );
+
+        // A stop after it has nothing to hand back: no write follows.
+        rig.log.clear();
+        rig.controller.stop();
+        assert!(
+            !rig.log.entries().iter().any(|entry| entry.starts_with("pwm1:")),
+            "(stop after the hand-back): expected no pwm1 write | received: {:?}",
+            rig.log.entries()
+        );
+    }
+
+    #[test]
+    fn a_takeover_on_a_bus_the_panic_path_halted_is_refused_and_the_channel_stays_with_the_bios() {
+        // The same interleaving on a bus that honours the halt.
+        let mut rig = rig();
+        let release = rig.controller.panic_release();
+        rig.channels[0].interleave_before_the_takeover_write(move || {
+            assert!(release.release(), "(panic path): expected every channel restored");
+        });
+
+        let events = tick(&mut rig, &good(), 3);
+
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios));
+        assert_eq!(rig.store.record("pwm1"), None);
+        assert!(
+            problems(&events)
+                .iter()
+                .any(|detail| detail.starts_with("pwm1: taking manual control")
+                    && detail.contains("expected a bus the panic path has not halted")),
+            "(pwm1): expected the refused takeover reported | received: {events:?}"
+        );
+        // And the controller does not retake the channel later.
+        let later = tick(&mut rig, &good(), 6);
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY), "{later:?}");
+        assert_ne!(rig.controller.phase("pwm1"), Some(Phase::Manual));
     }
 
     #[test]
