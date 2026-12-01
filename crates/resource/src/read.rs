@@ -26,18 +26,44 @@ pub fn version_string(path: &str, name: &str) -> Option<String> {
     if read == 0 {
         return None;
     }
+    string_in_block(&data, name)
+}
+
+/// The string `name` from the US English block of the version block `data`,
+/// as `GetFileVersionInfoW` fills it.
+fn string_in_block(data: &[u8], name: &str) -> Option<String> {
     let query = wide(&format!(r"\StringFileInfo\040904B0\{name}"));
     let mut value: *mut core::ffi::c_void = std::ptr::null_mut();
     let mut length = 0_u32;
-    // SAFETY: `data` is the block just read; the out-pointers are valid.
+    // SAFETY: `data` is a version block; the out-pointers are valid.
     let found =
         unsafe { VerQueryValueW(data.as_ptr().cast(), query.as_ptr(), &mut value, &mut length) };
     if found == 0 || value.is_null() {
         return None;
     }
-    // SAFETY: the value is `length` UTF-16 units, NUL included, inside `data`.
-    let units = unsafe { std::slice::from_raw_parts(value.cast::<u16>(), length as usize) };
-    Some(String::from_utf16_lossy(units).trim_end_matches('\0').to_owned())
+    // `VerQueryValueW` is told no size: it walks the lengths recorded inside
+    // the block, so a block cut short can put the value's end past `data`.
+    // That must give `None`, not a read past the end.
+    let bytes = &data[value_range(data.as_ptr().addr(), data.len(), value.addr(), length)?];
+    // Read as bytes, not as a `[u16]` slice at `value`: the vector's start
+    // is only guaranteed one byte of alignment.
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned())
+}
+
+/// Where in a block of `block_len` bytes at address `block_start` the value
+/// of `units` UTF-16 units at address `value` lies, as byte offsets; `None`
+/// when any part of it is outside the block, or its size overflows.
+fn value_range(
+    block_start: usize,
+    block_len: usize,
+    value: usize,
+    units: u32,
+) -> Option<std::ops::Range<usize>> {
+    let start = value.checked_sub(block_start)?;
+    let end = start.checked_add((units as usize).checked_mul(2)?)?;
+    (end <= block_len).then_some(start..end)
 }
 
 /// Panics unless the executable at `path` carries the version resource that
@@ -82,6 +108,145 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), r"\Cargo.toml");
         let received = version_string(path, "FileDescription");
         assert_eq!(received, None, "(text file {path}): expected None | received: {received:?}");
+    }
+
+    /// One node of a version block: header, key, value and children, each
+    /// part on a 4-byte boundary counted from the node's start, as the
+    /// system lays them out.
+    fn node(
+        key: &str,
+        value: &[u8],
+        value_length: u16,
+        is_text: bool,
+        children: &[Vec<u8>],
+    ) -> Vec<u8> {
+        fn pad(bytes: &mut Vec<u8>) {
+            while !bytes.len().is_multiple_of(4) {
+                bytes.push(0);
+            }
+        }
+        let mut bytes = vec![0, 0];
+        bytes.extend(value_length.to_le_bytes());
+        bytes.extend(u16::from(is_text).to_le_bytes());
+        bytes.extend(wide(key).iter().flat_map(|unit| unit.to_le_bytes()));
+        pad(&mut bytes);
+        bytes.extend(value);
+        for child in children {
+            pad(&mut bytes);
+            bytes.extend(child);
+        }
+        let length = u16::try_from(bytes.len()).expect("a test block is far below 64 KiB");
+        bytes[..2].copy_from_slice(&length.to_le_bytes());
+        bytes
+    }
+
+    /// A version block with `strings` in the US English table.
+    fn block_with(strings: &[(&str, &str)]) -> Vec<u8> {
+        let entries: Vec<Vec<u8>> = strings
+            .iter()
+            .map(|(name, text)| {
+                let units = wide(text);
+                let value: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+                node(name, &value, units.len() as u16, true, &[])
+            })
+            .collect();
+        let table = node("040904B0", &[], 0, true, &entries);
+        let info = node("StringFileInfo", &[], 0, true, &[table]);
+        // `VS_FIXEDFILEINFO`: the signature, then zeros up to its 52 bytes.
+        let mut fixed = 0xFEEF_04BD_u32.to_le_bytes().to_vec();
+        fixed.resize(52, 0);
+        node("VS_VERSION_INFO", &fixed, 52, false, &[info])
+    }
+
+    #[test]
+    fn a_string_in_the_block_is_read_without_its_terminator() {
+        let block =
+            block_with(&[("FileDescription", "SysPilot test"), ("ProductName", "caf\u{e9}")]);
+        for (name, expected) in [("FileDescription", "SysPilot test"), ("ProductName", "caf\u{e9}")]
+        {
+            let received = string_in_block(&block, name);
+            assert_eq!(
+                received.as_deref(),
+                Some(expected),
+                "(string {name} of a built block): expected {expected:?} | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_string_the_block_lacks_is_none() {
+        let block = block_with(&[("FileDescription", "SysPilot test")]);
+        let received = string_in_block(&block, "ProductName");
+        assert_eq!(
+            received, None,
+            "(string ProductName missing from the block): expected None | received: {received:?}"
+        );
+    }
+
+    /// A block cut short: the lengths recorded inside it still say it is whole.
+    /// `VerQueryValueW` is told no buffer size and walks by those lengths, so it
+    /// finds the string and reports a length that runs past the end of what was
+    /// read. The reader used to build a slice of that length.
+    #[test]
+    fn a_string_that_runs_past_a_cut_short_block_is_none() {
+        let block = block_with(&[("FileDescription", "SysPilot test")]);
+        let whole = string_in_block(&block, "FileDescription");
+        assert_eq!(
+            whole.as_deref(),
+            Some("SysPilot test"),
+            "(whole block): expected the string | received: {whole:?}"
+        );
+        // Cut in the middle of the string's value: its first unit stays.
+        let value = wide("SysPilot test");
+        let value_bytes: Vec<u8> = value.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        let value_at = block
+            .windows(value_bytes.len())
+            .position(|window| window == value_bytes)
+            .expect("(built block): expected the value in it");
+        let cut = &block[..value_at + 2];
+        let received = string_in_block(cut, "FileDescription");
+        assert_eq!(
+            received,
+            None,
+            "(string of {} units in a block cut to {} of {} bytes): expected None | received: {received:?}",
+            value.len(),
+            cut.len(),
+            block.len()
+        );
+    }
+
+    #[test]
+    fn a_block_that_is_not_a_version_block_has_no_strings() {
+        let received = string_in_block(&[0; 64], "FileDescription");
+        assert_eq!(received, None, "(zeroed block): expected None | received: {received:?}");
+    }
+
+    #[test]
+    fn a_value_is_accepted_only_inside_the_block() {
+        // (block start, block length, value address, UTF-16 units, expected)
+        let cases = [
+            (1000, 100, 1000, 10, Some(0..20)),
+            (1000, 100, 1040, 5, Some(40..50)),
+            // Ends exactly at the end of the block.
+            (1000, 100, 1080, 10, Some(80..100)),
+            // One unit past the end.
+            (1000, 100, 1080, 11, None),
+            // Starts at the end: only an empty value fits.
+            (1000, 100, 1100, 0, Some(100..100)),
+            (1000, 100, 1100, 1, None),
+            // Before the block, and one byte before it.
+            (1000, 100, 400, 2, None),
+            (1000, 100, 999, 1, None),
+            // The length overflows: 2 * u32::MAX bytes from the last address.
+            (0, usize::MAX, usize::MAX - 1, u32::MAX, None),
+        ];
+        for (start, length, value, units, expected) in cases {
+            let received = value_range(start, length, value, units);
+            assert_eq!(
+                received, expected,
+                "(value at {value} of {units} units in a block at {start}, {length} bytes): expected {expected:?} | received: {received:?}"
+            );
+        }
     }
 
     #[test]
