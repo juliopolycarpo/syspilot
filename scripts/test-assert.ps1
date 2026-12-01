@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Checks the exit code and the report of Complete-Assertion, the end of
+    Checks Assert-Equal and Complete-Assertion, the assertions and the end of
     every script test.
 
 .DESCRIPTION
@@ -8,8 +8,9 @@
     shell, after a native command that failed, the way a step of CI calls a
     test and then reads $LASTEXITCODE. A script with every case passing has to
     leave 0 there, not the code of that command; one with a failed case has to
-    leave 1 and list each failure. Needs nothing else, so CI runs it, in
-    PowerShell 7 and in Windows PowerShell 5.1.
+    leave 1 and list each failure. Values that PowerShell calls equal but
+    that have two types, such as 0 and '', have to fail. Needs nothing else,
+    so CI runs it, in PowerShell 7 and in Windows PowerShell 5.1.
 
 .EXAMPLE
     ./scripts/test-assert.ps1
@@ -24,10 +25,13 @@ $assertScript = Join-Path $PSScriptRoot 'assert.ps1'
 $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-assert-$PID"
 
-# A script of the cases in `$Body` that ends with Complete-Assertion.
+# A script that dot-sources assert.ps1 and then runs `$Body`, which ends with
+# Complete-Assertion. A body that prints $script:failures first gets each
+# failure on a line of its own in the output: Write-Error output is wrapped at
+# the width of the console, which would split a message.
 function New-CaseScript([string] $Name, [string] $Body) {
     $path = Join-Path $scratch "$Name.ps1"
-    Set-Content -LiteralPath $path -Value ". '$assertScript'", $Body, "Complete-Assertion '$Name'"
+    Set-Content -LiteralPath $path -Value ". '$assertScript'", $Body
     $path
 }
 
@@ -44,28 +48,33 @@ function Invoke-CaseScript([string] $Script) {
     [pscustomobject] @{ Code = $LASTEXITCODE; Output = $lines -join "`n" }
 }
 
-# Records a failure unless `$Output` matches the wildcard `$Pattern`, naming
-# the output received, which Assert-Equal on a bool would not.
-function Assert-Output([string] $Case, [string] $Output, [string] $Pattern) {
-    if ($Output -notlike $Pattern) {
-        Add-AssertionFailure "($Case): expected output like $Pattern | received: $Output"
+# Records a failure unless `$Output` contains the text `$Expected`, naming the
+# output received, which Assert-Equal on a bool would not.
+function Assert-Output([string] $Case, [string] $Output, [string] $Expected) {
+    if (-not $Output.Contains($Expected)) {
+        Add-AssertionFailure "($Case): expected output containing $Expected | received: $Output"
     }
 }
 
 try {
     New-Item -ItemType Directory -Force $scratch | Out-Null
 
-    # 1. Every case passes: exit code 0 although the command before it failed.
-    $passing = Invoke-CaseScript (New-CaseScript 'passing' "Assert-Equal 'sum' 4 (2 + 2)")
+    # 1. Every case passes, whatever the type of the equal values: exit code 0
+    # although the command before it failed.
+    $passing = Invoke-CaseScript (New-CaseScript 'passing' "Assert-Equal 'int' 4 (2 + 2)`nAssert-Equal 'text' 'a' 'a'`nAssert-Equal 'bool' `$true `$true`nAssert-Equal 'null' `$null `$null`nComplete-Assertion 'passing'")
     Assert-Equal 'passing: exit code' 0 $passing.Code
-    Assert-Output 'passing: report' $passing.Output '*passing: all cases passed*'
+    Assert-Output 'passing: report' $passing.Output 'passing: all cases passed'
 
-    # 2. Two cases fail: exit code 1, both are listed, and no pass is claimed.
-    $failing = Invoke-CaseScript (New-CaseScript 'failing' "Assert-Equal 'sum' 5 (2 + 2)`nAssert-Equal 'product' 5 (2 * 2)")
+    # 2. Four cases fail: exit code 1, each is listed and no pass is claimed.
+    # Two differ in value. The other two are equal to -eq across two types, 0
+    # and '' and `$true and 'True', and name both types.
+    $failing = Invoke-CaseScript (New-CaseScript 'failing' ("Assert-Equal 'sum' 5 (2 + 2)", "Assert-Equal 'product' 5 (2 * 2)", "Assert-Equal 'zero and nothing' 0 ''", "Assert-Equal 'true and text' `$true 'True'", "`$script:failures", "Complete-Assertion 'failing'" -join "`n"))
     Assert-Equal 'failing: exit code' 1 $failing.Code
-    Assert-Output 'failing: first failure' $failing.Output '*(sum): expected 5 | received: 4*'
-    Assert-Output 'failing: second failure' $failing.Output '*(product): expected 5 | received: 4*'
-    Assert-Equal 'failing: no pass claimed' $false ($failing.Output -like '*all cases passed*')
+    Assert-Output 'failing: first value failure' $failing.Output '(sum): expected 5 | received: 4'
+    Assert-Output 'failing: second value failure' $failing.Output '(product): expected 5 | received: 4'
+    Assert-Output 'failing: zero and nothing' $failing.Output '(zero and nothing): expected 0 [Int32] | received: nothing [String]'
+    Assert-Output 'failing: true and text' $failing.Output '(true and text): expected True [Boolean] | received: True [String]'
+    Assert-Equal 'failing: no pass claimed' $false $failing.Output.Contains('all cases passed')
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }

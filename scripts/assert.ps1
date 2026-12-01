@@ -18,11 +18,17 @@ $script:failures = @()
 
 # Records a failure unless `$Received` is `$Expected`, as
 # "(case): expected X | received: Y". An empty string is shown as "nothing",
-# which is how a check that joins what is left says that none is.
+# which is how a check that joins what is left says that none is. The types
+# must match too: -ne converts the right operand to the type of the left one,
+# so 0 equals '' and $true equals 'True'. A pair that differs in type is shown
+# with its types, as "expected 0 [Int32] | received: nothing [String]".
 function Assert-Equal($Case, $Expected, $Received) {
-    if ($Expected -ne $Received) {
+    $types = foreach ($value in $Expected, $Received) { if ($null -eq $value) { 'null' } else { $value.GetType().Name } }
+    $sameType = $types[0] -eq $types[1]
+    if (-not $sameType -or $Expected -ne $Received) {
         $shown = foreach ($value in $Expected, $Received) { if ("$value" -eq '') { 'nothing' } else { $value } }
-        Add-AssertionFailure "($Case): expected $($shown[0]) | received: $($shown[1])"
+        $tags = if ($sameType) { '', '' } else { " [$($types[0])]", " [$($types[1])]" }
+        Add-AssertionFailure "($Case): expected $($shown[0])$($tags[0]) | received: $($shown[1])$($tags[1])"
     }
 }
 
