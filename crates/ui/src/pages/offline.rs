@@ -50,7 +50,7 @@ fn notice(app: &App) -> View {
 /// The service is not installed or not started.
 pub fn not_running(app: &App, context: &ViewContext<App>) -> View {
     centred((
-        title("The SysPilot service is not running"),
+        title("The SysPilot service isn't running"),
         widgets::body(
             "The service is the part of SysPilot that applies your settings and reads the sensors. This window only shows what it reports.",
         ),
@@ -66,7 +66,7 @@ pub fn not_running(app: &App, context: &ViewContext<App>) -> View {
                 .automation_name("Looking for the service"),
         )),
         widgets::caption(
-            "Windows asks for administrator rights. If the service is not installed yet, it is installed first. SysPilot keeps looking for the service and continues by itself once it answers. You can also run \"syspilot-svc install\" in an administrator terminal.",
+            "Windows asks for administrator rights. If the service isn't installed yet, it is installed first. SysPilot keeps looking for the service and continues by itself once it answers. You can also run \"syspilot-svc install\" in an administrator terminal.",
         ),
         notice(app),
     ))

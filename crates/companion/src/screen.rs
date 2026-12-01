@@ -7,7 +7,7 @@ use crate::watch::Step;
 
 /// The footer while an update runs.
 pub const NOTE: &str = "SysPilot opens again by itself when the update is done, unless this \
-                        window is closed first. Closing it does not stop the update.";
+                        window is closed first. Closing it doesn't stop the update.";
 
 /// What the user is told a step is about, as it runs.
 fn step_text(step: Step) -> &'static str {
@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn a_failure_marks_the_step_that_was_running_and_stops_the_bar_there() {
         let before = Screen::working(None, Step::Installing, 612);
-        let failed = Screen::failed("The update did not finish", "Because.", true, Some(&before));
+        let failed = Screen::failed("The update didn't finish", "Because.", true, Some(&before));
         assert_eq!(marks(&failed), [Mark::Done, Mark::Failed, Mark::Pending]);
         assert_eq!(failed.bar, Some(Bar { position: 612, failed: true }));
         assert_eq!(failed.badge, Badge::Error);
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn a_failure_after_the_update_keeps_it_done() {
         let failed =
-            Screen::failed("SysPilot did not open", "No file.", false, Some(&Screen::done(None)));
+            Screen::failed("SysPilot didn't open", "No file.", false, Some(&Screen::done(None)));
         assert_eq!(marks(&failed), [Mark::Done; 3]);
         assert_eq!(
             failed.bar,

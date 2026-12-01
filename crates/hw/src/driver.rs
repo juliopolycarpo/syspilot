@@ -115,24 +115,24 @@ impl ModuleError {
                 module.file_name()
             ),
             Self::Unreadable { module, reason } => {
-                format!("{} could not be read: {reason}", module.file_name())
+                format!("{} couldn't be read: {reason}", module.file_name())
             }
             // This module refuses for two reasons the user can tell apart
             // from "unsupported": no thermal function, or one that is off.
             Self::Refused { module: Module::IntelPchThermal } => format!(
-                "PawnIO's {} found no supported chipset thermal sensor, or its function is not \
+                "PawnIO's {} found no supported chipset thermal sensor, or its function isn't \
                  decoding memory",
                 Module::IntelPchThermal.file_name()
             ),
             Self::Refused { module } => {
-                format!("PawnIO's {} does not support this machine", module.file_name())
+                format!("PawnIO's {} doesn't support this machine", module.file_name())
             }
             Self::Rejected { module, reason } => format!(
                 "PawnIO refused {} ({reason}); run `cargo xtask fetch-modules` to replace it",
                 module.file_name()
             ),
             Self::Failed { module, reason } => {
-                format!("PawnIO could not load {}: {reason}", module.file_name())
+                format!("PawnIO couldn't load {}: {reason}", module.file_name())
             }
         }
     }
@@ -272,14 +272,14 @@ fn driver_state(opened: Result<Version, Error>) -> DriverState {
 fn needs_driver(state: &DriverState) -> String {
     match state {
         DriverState::Missing => {
-            format!("Needs PawnIO, which is not installed. Get it from {INSTALL_URL}")
+            format!("Needs PawnIO, which isn't installed. Get it from {INSTALL_URL}")
         }
         DriverState::TooOld { version, required } => format!(
             "Needs PawnIO {required} or newer, and {version} is installed. Update it from \
              {INSTALL_URL}"
         ),
         DriverState::Failed { error } => {
-            format!("Needs PawnIO, which could not be opened: {error}")
+            format!("Needs PawnIO, which couldn't be opened: {error}")
         }
         DriverState::Ready { .. } => String::new(),
     }
@@ -328,7 +328,7 @@ fn probe_cpu(platform: &dyn Platform) -> Outcome {
         Ok(topology) => topology,
         Err(reason) => {
             return Outcome::unavailable(&format!(
-                "The processor layout could not be read: {reason}"
+                "The processor layout couldn't be read: {reason}"
             ));
         }
     };
@@ -344,7 +344,7 @@ fn probe_cpu(platform: &dyn Platform) -> Outcome {
                     Outcome::found(provider, &detail)
                 }
                 Err(error) => Outcome::unavailable(&format!(
-                    "The processor's sensors could not be read: {error}"
+                    "The processor's sensors couldn't be read: {error}"
                 )),
             }
         }
@@ -366,7 +366,7 @@ fn probe_cpu(platform: &dyn Platform) -> Outcome {
                     Outcome::found(provider, &detail)
                 }
                 Err(error) => Outcome::unavailable(&format!(
-                    "The processor's sensors could not be read: {error}"
+                    "The processor's sensors couldn't be read: {error}"
                 )),
             }
         }
@@ -388,7 +388,7 @@ fn probe_board(platform: &dyn Platform) -> Outcome {
             Ok(guard) => guard,
             Err(error) => {
                 return Outcome::unavailable(&format!(
-                    "The motherboard's chip could not be scanned: {error}"
+                    "The motherboard's chip couldn't be scanned: {error}"
                 ));
             }
         };
@@ -419,7 +419,7 @@ fn probe_board(platform: &dyn Platform) -> Outcome {
             Outcome::found(provider, &detail).with_chip(chip)
         }
         Err(error) => Outcome::unavailable(&format!(
-            "The motherboard's sensor chip could not be read: {error}"
+            "The motherboard's sensor chip couldn't be read: {error}"
         ))
         .with_chip(chip),
     }
@@ -440,9 +440,7 @@ fn probe_memory(platform: &dyn Platform) -> Outcome {
             outcome.info = probed.info;
             outcome
         }
-        Err(error) => {
-            Outcome::unavailable(&format!("The memory bus could not be scanned: {error}"))
-        }
+        Err(error) => Outcome::unavailable(&format!("The memory bus couldn't be scanned: {error}")),
     }
 }
 
@@ -455,7 +453,7 @@ fn probe_chipset(platform: &dyn Platform) -> Outcome {
             Ok(guard) => guard,
             Err(error) => {
                 return Outcome::unavailable(&format!(
-                    "The chipset's thermal sensor could not be looked up: {error}"
+                    "The chipset's thermal sensor couldn't be looked up: {error}"
                 ));
             }
         };
@@ -470,7 +468,7 @@ fn probe_chipset(platform: &dyn Platform) -> Outcome {
             Outcome::found(provider, &detail)
         }
         Err(error) => {
-            Outcome::unavailable(&format!("The chipset temperature could not be read: {error}"))
+            Outcome::unavailable(&format!("The chipset temperature couldn't be read: {error}"))
         }
     }
 }
@@ -991,7 +989,7 @@ mod tests {
         let probe = probe_with(&platform);
         assert_eq!(
             feature(&probe, CPU_SENSORS).detail,
-            "The processor layout could not be read: the OS refused"
+            "The processor layout couldn't be read: the OS refused"
         );
     }
 
@@ -1002,7 +1000,7 @@ mod tests {
         let cpu = feature(&probe, CPU_SENSORS);
         assert!(!cpu.available);
         assert!(
-            cpu.detail.starts_with("The processor's sensors could not be read: (intel cpu)"),
+            cpu.detail.starts_with("The processor's sensors couldn't be read: (intel cpu)"),
             "(cpu-sensors): {}",
             cpu.detail
         );
@@ -1040,11 +1038,11 @@ mod tests {
         let probe = probe_with(&platform);
         assert_eq!(
             feature(&probe, MEMORY_SENSORS).detail,
-            "PawnIO's SmbusI801.bin does not support this machine"
+            "PawnIO's SmbusI801.bin doesn't support this machine"
         );
         assert_eq!(
             feature(&probe, BOARD_SENSORS).detail,
-            "PawnIO's LpcIO.bin does not support this machine"
+            "PawnIO's LpcIO.bin doesn't support this machine"
         );
         assert!(feature(&probe, CPU_SENSORS).available);
     }
@@ -1114,8 +1112,8 @@ mod tests {
         let module = Module::SmbusI801;
         let unreadable = ModuleError::Unreadable { module, reason: "access denied".into() };
         let failed = ModuleError::Failed { module, reason: "busy".into() };
-        assert_eq!(unreadable.plain(), "SmbusI801.bin could not be read: access denied");
-        assert_eq!(failed.plain(), "PawnIO could not load SmbusI801.bin: busy");
+        assert_eq!(unreadable.plain(), "SmbusI801.bin couldn't be read: access denied");
+        assert_eq!(failed.plain(), "PawnIO couldn't load SmbusI801.bin: busy");
         let files: Vec<&str> =
             [Module::IntelMsr, Module::AmdFamily17, Module::LpcIo, module, Module::IntelPchThermal]
                 .map(Module::file_name)
@@ -1222,7 +1220,7 @@ mod tests {
         let board = feature(&probe, BOARD_SENSORS);
         assert!(!board.available);
         assert!(
-            board.detail.starts_with("The motherboard's chip could not be scanned: "),
+            board.detail.starts_with("The motherboard's chip couldn't be scanned: "),
             "(board-sensors): {}",
             board.detail
         );
@@ -1309,7 +1307,7 @@ mod tests {
         let memory = feature(&probe, MEMORY_SENSORS);
         assert!(!memory.available);
         assert!(
-            memory.detail.starts_with("The memory bus could not be scanned: "),
+            memory.detail.starts_with("The memory bus couldn't be scanned: "),
             "(memory-sensors): {}",
             memory.detail
         );
@@ -1360,7 +1358,7 @@ mod tests {
         assert_eq!(
             chipset.detail,
             "PawnIO's IntelPCHThermal.bin found no supported chipset thermal sensor, or its \
-             function is not decoding memory"
+             function isn't decoding memory"
         );
         assert!(feature(&probe, CPU_SENSORS).available);
         assert!(feature(&probe, BOARD_SENSORS).available);
@@ -1392,7 +1390,7 @@ mod tests {
         assert!(!chipset.available);
         assert_eq!(
             chipset.detail,
-            "The chipset temperature could not be read: (PCH thermal): expected a register value \
+            "The chipset temperature couldn't be read: (PCH thermal): expected a register value \
              that decodes to 0..=125 °C | received: 0xffff on the PCI thermal BAR0 route"
         );
         assert_eq!(probe.providers.len(), 2);
@@ -1408,7 +1406,7 @@ mod tests {
         let chipset = feature(&probe, CHIPSET_SENSORS);
         assert!(!chipset.available);
         assert!(
-            chipset.detail.starts_with("The chipset's thermal sensor could not be looked up: "),
+            chipset.detail.starts_with("The chipset's thermal sensor couldn't be looked up: "),
             "(chipset-sensors): {}",
             chipset.detail
         );

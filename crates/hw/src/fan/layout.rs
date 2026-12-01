@@ -61,11 +61,11 @@ pub struct FanInputs<'a> {
 fn driver_reason(driver: &DriverState) -> Option<String> {
     match driver {
         DriverState::Ready { .. } => None,
-        DriverState::Missing => Some("PawnIO is not installed".to_owned()),
+        DriverState::Missing => Some("PawnIO isn't installed".to_owned()),
         DriverState::TooOld { version, required } => {
             Some(format!("PawnIO {version} is installed and {required} or newer is needed"))
         }
-        DriverState::Failed { error } => Some(format!("PawnIO could not be opened: {error}")),
+        DriverState::Failed { error } => Some(format!("PawnIO couldn't be opened: {error}")),
     }
 }
 
@@ -104,7 +104,7 @@ pub fn assess(inputs: &FanInputs<'_>) -> FanStatus {
         return read_only(reason);
     }
     let Some((manufacturer, product)) = inputs.board else {
-        return read_only("the board's name could not be read".to_owned());
+        return read_only("the board's name couldn't be read".to_owned());
     };
     let nuvoton = match inputs.chip {
         Some(Detected::Nuvoton { chip, .. }) => *chip,
@@ -151,7 +151,7 @@ pub fn assess_shipped(
 }
 
 fn catalog_failure(error: &CatalogError) -> String {
-    format!("the board catalog could not be read: {error}")
+    format!("the board catalog couldn't be read: {error}")
 }
 
 #[cfg(test)]
@@ -256,7 +256,7 @@ may-stop = false
         let chip = nuvoton(Chip::Nct6779D);
         for compiled in [true, false] {
             let status = assessed(Some(("ACME", "A320 UNTRIED")), Some(&chip), &READY, compiled);
-            assert_eq!(reason(&status), "the board's entry has not been validated");
+            assert_eq!(reason(&status), "the board's entry hasn't been validated");
             assert_eq!(status.channels.len(), 1);
             assert_eq!(status.channels[0].label, "Fan 1 (unverified)");
         }
@@ -266,7 +266,7 @@ may-stop = false
     fn an_unknown_board_is_read_only_with_no_channels_but_keeps_its_name() {
         let chip = nuvoton(Chip::Nct6779D);
         let status = assessed(Some(("OTHER", "X1")), Some(&chip), &READY, true);
-        assert_eq!(reason(&status), "the board is not in the catalog");
+        assert_eq!(reason(&status), "the board isn't in the catalog");
         assert_eq!(status.board, "OTHER X1");
         assert!(status.channels.is_empty());
     }
@@ -284,7 +284,7 @@ may-stop = false
         let known = Some(("ACME", "B550 EXAMPLE"));
         // PawnIO first, whatever else is wrong.
         let missing = assessed(None, None, &DriverState::Missing, true);
-        assert_eq!(reason(&missing), "PawnIO is not installed");
+        assert_eq!(reason(&missing), "PawnIO isn't installed");
         let too_old = DriverState::TooOld { version: "1.9.0".into(), required: "2.0.0".into() };
         assert_eq!(
             reason(&assessed(known, Some(&chip), &too_old, true)),
@@ -293,12 +293,12 @@ may-stop = false
         let failed = DriverState::Failed { error: "access denied".into() };
         assert_eq!(
             reason(&assessed(known, Some(&chip), &failed, true)),
-            "PawnIO could not be opened: access denied"
+            "PawnIO couldn't be opened: access denied"
         );
         // Then the board's name, then the chip.
         assert_eq!(
             reason(&assessed(None, Some(&chip), &READY, true)),
-            "the board's name could not be read"
+            "the board's name couldn't be read"
         );
         assert_eq!(
             reason(&assessed(known, None, &READY, true)),
@@ -351,7 +351,7 @@ may-stop = false
         let system = inventory(&[("Manufacturer", "MACHINIST"), ("Product", "E5-MR9A PRO")]);
         let chip = nuvoton(Chip::Nct6779D);
         let status = assess_shipped(&system, Some(&chip), &READY, true);
-        assert_eq!(reason(&status), "the board's entry has not been validated");
+        assert_eq!(reason(&status), "the board's entry hasn't been validated");
         assert_eq!(status.board, "MACHINIST E5-MR9A PRO");
         assert_eq!(status.channels.len(), 5);
         assert!(

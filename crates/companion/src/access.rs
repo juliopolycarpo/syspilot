@@ -681,10 +681,10 @@ mod tests {
     #[test]
     fn a_failure_is_told_with_its_reason_once() {
         let before = Screen::working(None, Step::Installing, 400);
-        let failed = Screen::failed("The update did not finish", "Because.", true, Some(&before));
+        let failed = Screen::failed("The update didn't finish", "Because.", true, Some(&before));
         assert_eq!(
             announcement(Some(&before), &failed).as_deref(),
-            Some("The update did not finish. Because.")
+            Some("The update didn't finish. Because.")
         );
         assert_eq!(announcement(Some(&failed), &failed), None, "(same failure): expected silence");
     }

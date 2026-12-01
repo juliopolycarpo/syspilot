@@ -229,7 +229,7 @@ pub const CONTESTED_TEXT: &str = "Something else keeps changing these values, of
 /// What the Tuning page and the history say of a device whose values are not
 /// set because the machine stopped abnormally after they were
 /// ([`TuningState::Held`]). The page adds what to do about it.
-pub const HELD_TEXT: &str = "Windows did not shut down normally after these values were last set, so SysPilot has not set them again.";
+pub const HELD_TEXT: &str = "Windows didn't shut down normally after these values were last set, so SysPilot hasn't set them again.";
 
 /// How a device stands relative to its profile setting.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

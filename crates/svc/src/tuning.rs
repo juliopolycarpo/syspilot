@@ -260,7 +260,7 @@ fn run_tuner(
     pipe_grace: Duration,
 ) -> Outcome {
     let (mut process, mut input, mut output) =
-        spawn().map_err(|error| format!("The tuner could not be started: {error}"))?;
+        spawn().map_err(|error| format!("The tuner couldn't be started: {error}"))?;
     // Written from a thread of its own, so that a tuner that never takes a
     // job larger than the pipe's buffer still ends at the timeout: ending it
     // fails the write. Dropping the input after the job is what tells the
@@ -911,7 +911,7 @@ impl Tuning {
             return;
         }
         self.failure_told.insert(device.to_owned(), key);
-        let detail = format!("The values could not be set: {reason}");
+        let detail = format!("The values couldn't be set: {reason}");
         self.events.push(TuningEvent::about(device, HistoryKind::Failed, detail));
     }
 
@@ -1694,12 +1694,12 @@ mod tests {
         fixture.assert_mark(true, "right after the apply");
         // The service has run a minute with the values; that the look which
         // finds out cannot read the devices does not change it.
-        fixture.tuner.state().failure = Some("The tuner could not be started: not found".into());
+        fixture.tuner.state().failure = Some("The tuner couldn't be started: not found".into());
         fixture.pass(60);
         assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look"]);
         assert_eq!(
             fixture.tuning.status().problem.as_deref(),
-            Some("The tuner could not be started: not found"),
+            Some("The tuner couldn't be started: not found"),
             "(status problem after a look that failed)"
         );
         fixture.assert_mark(false, "after a look that failed 60 s after the apply");
@@ -2402,12 +2402,12 @@ mod tests {
     #[test]
     fn a_tuner_that_fails_is_the_statuss_problem_and_a_later_look_clears_it() {
         let mut fixture = Fixture::new(Vec::new());
-        fixture.tuner.state().failure = Some("The tuner could not be started: not found".into());
+        fixture.tuner.state().failure = Some("The tuner couldn't be started: not found".into());
         fixture.tuning.first_look_pending(fixture.now);
         fixture.pass(0);
         assert!(!fixture.tuning.first_look_pending(fixture.now), "a failed look is still a look");
         let status = fixture.tuning.status();
-        assert_eq!(status.problem.as_deref(), Some("The tuner could not be started: not found"));
+        assert_eq!(status.problem.as_deref(), Some("The tuner couldn't be started: not found"));
         assert_eq!(status.devices, [], "(devices after a failed look): expected none");
 
         fixture.tuning.refresh_if_stale(fixture.now);
@@ -2711,7 +2711,7 @@ mod tests {
             fixture.told(),
             [line(
                 HistoryKind::Failed,
-                "The values could not be set: (tuning.values.power-limit): expected -75..=75 | received: 90"
+                "The values couldn't be set: (tuning.values.power-limit): expected -75..=75 | received: 90"
             )],
             "(value outside the range): expected a failure and no put-back line"
         );
@@ -2723,7 +2723,7 @@ mod tests {
         fixture.tuning.finished(Err("(tuner): hung".into()), fixture.now);
         assert_eq!(
             fixture.told(),
-            [line(HistoryKind::Failed, "The values could not be set: (tuner): hung")],
+            [line(HistoryKind::Failed, "The values couldn't be set: (tuner): hung")],
             "(tuner ended during the start's apply): expected the failure of the device"
         );
 
@@ -2737,11 +2737,11 @@ mod tests {
     #[test]
     fn a_tuner_that_fails_during_a_look_tells_nothing_about_a_device() {
         let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
-        fixture.tuner.state().failure = Some("The tuner could not be started: not found".into());
+        fixture.tuner.state().failure = Some("The tuner couldn't be started: not found".into());
         fixture.pass(0);
         assert_eq!(
             fixture.tuning.status().problem.as_deref(),
-            Some("The tuner could not be started: not found"),
+            Some("The tuner couldn't be started: not found"),
             "(status problem after a look that failed)"
         );
         assert_eq!(
@@ -3015,7 +3015,7 @@ mod tests {
     const REFUSAL: &str = "(driver): expected ADL_OK (0) | received: -1";
 
     fn failure_line(reason: &str) -> TuningEvent {
-        line(HistoryKind::Failed, &format!("The values could not be set: {reason}"))
+        line(HistoryKind::Failed, &format!("The values couldn't be set: {reason}"))
     }
 
     fn give_ups_in(lines: &[TuningEvent]) -> usize {
@@ -3449,7 +3449,7 @@ mod tests {
                 TuningEvent::about(
                     ODD,
                     HistoryKind::Failed,
-                    format!("The values could not be set: {REFUSAL}")
+                    format!("The values couldn't be set: {REFUSAL}")
                 ),
             ],
             "(both cards refused): expected a line for each"

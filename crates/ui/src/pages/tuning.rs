@@ -250,7 +250,7 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
     let saved_values = device.controls.iter().any(|control| control.wanted.is_some());
     let off_default = !model::tuning_values(device, draft).is_empty();
     let standing = if entered {
-        "The values you entered are not saved yet."
+        "The values you entered aren't saved yet."
     } else if saved_values && !device.enabled {
         "Turn tuning on to use the saved values."
     } else {
@@ -394,7 +394,7 @@ fn introduction(context: &ViewContext<App>) -> View {
 /// What the page says when the service lists no device.
 fn nothing_to_tune(tuning: &TuningStatus) -> &'static str {
     if tuning.problem.is_some() {
-        "The devices could not be looked at."
+        "The devices couldn't be looked at."
     } else {
         "No device in this PC has a driver interface SysPilot can tune. Today that is AMD Radeon cards of the RX 400 and RX 500 series, through the Radeon driver."
     }
@@ -440,7 +440,7 @@ mod tests {
             "No device in this PC has a driver interface SysPilot can tune. Today that is AMD Radeon cards of the RX 400 and RX 500 series, through the Radeon driver."
         );
         let unread = TuningStatus { devices: Vec::new(), problem: Some("no tuner".into()) };
-        assert_eq!(nothing_to_tune(&unread), "The devices could not be looked at.");
+        assert_eq!(nothing_to_tune(&unread), "The devices couldn't be looked at.");
     }
 
     #[test]

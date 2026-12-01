@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_read_only_board_keeps_its_reason_and_ignores_any_controller_report() {
-        let reason = "the board's entry has not been validated".to_owned();
+        let reason = "the board's entry hasn't been validated".to_owned();
         let read_only = FanAvailability::ReadOnly { reason };
         let status = merge(
             &layout(read_only.clone()),

@@ -559,7 +559,7 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
     );
 
     let removed = succeed(&instance, &["uninstall"]);
-    assert!(removed.contains("was not installed as a service"), "{removed}");
+    assert!(removed.contains("wasn't installed as a service"), "{removed}");
     assert!(!data_dir(&instance).exists(), "the data directory was left behind");
 }
 
@@ -662,7 +662,7 @@ fn installed_service_enforces_restores_and_uninstalls_without_a_trace() {
     assert!(!data_dir(&instance).exists(), "the data directory was left behind");
     let gone = run(&instance, &["status"]);
     assert!(!gone.status.success());
-    assert!(String::from_utf8_lossy(&gone.stderr).contains("is not running"));
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("isn't running"));
     // Removing what is not there is not an error.
     succeed(&instance, &["uninstall"]);
 }

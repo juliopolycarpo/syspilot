@@ -125,7 +125,7 @@ impl Updater for ProcessUpdater {
                     command.stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output()
                 })
                 .map_or_else(
-                    |error| Err(format!("The updater could not be started: {error}")),
+                    |error| Err(format!("The updater couldn't be started: {error}")),
                     |output| {
                         outcome_of(
                             output.status.success(),
@@ -159,7 +159,7 @@ pub struct Updates {
 
 /// What a request for an update is answered with when there is no updater.
 pub const UNAVAILABLE: &str =
-    "This copy of SysPilot does not update itself. Install a release to get updates.";
+    "This copy of SysPilot doesn't update itself. Install a release to get updates.";
 
 impl Updates {
     /// The state at service start. With updates on, the first look is due
@@ -320,7 +320,7 @@ impl Updates {
             self.install_deadline = None;
             self.state = UpdateState::Failed {
                 reason: format!(
-                    "The update was started but did not install. Windows Installer's log is {}.",
+                    "The update was started but didn't install. Windows Installer's log is {}.",
                     self.log
                 ),
             };
@@ -608,7 +608,7 @@ mod tests {
             fixture.state(),
             UpdateState::Failed {
                 reason: format!(
-                    "The update was started but did not install. Windows Installer's log is {LOG}."
+                    "The update was started but didn't install. Windows Installer's log is {LOG}."
                 )
             }
         );
@@ -618,10 +618,10 @@ mod tests {
     fn a_failed_job_says_why_and_the_daily_look_goes_on() {
         let mut fixture = Fixture::new(UpdateMode::Notify);
         fixture.updates.run_due(fixture.start + FIRST_CHECK_DELAY);
-        fixture.finish(Job::Check, Err("github.com could not be reached".into()), 0);
+        fixture.finish(Job::Check, Err("github.com couldn't be reached".into()), 0);
         assert_eq!(
             fixture.state(),
-            UpdateState::Failed { reason: "github.com could not be reached".into() }
+            UpdateState::Failed { reason: "github.com couldn't be reached".into() }
         );
         assert_eq!(fixture.updates.status().checked_unix, None, "a failed look is not a look");
         assert_eq!(fixture.updates.next_wake(fixture.start), Some(CHECK_PERIOD));
@@ -653,8 +653,8 @@ mod tests {
             "(updater): expected one line of its protocol | received: \"<html>\""
         );
         assert_eq!(
-            outcome_of(false, "available 0.2.1", "github.com could not be reached\ndetail\n"),
-            Err("github.com could not be reached".into()),
+            outcome_of(false, "available 0.2.1", "github.com couldn't be reached\ndetail\n"),
+            Err("github.com couldn't be reached".into()),
             "(updater): expected a failed run to be a failure whatever it printed"
         );
         assert_eq!(

@@ -499,18 +499,18 @@ pub fn uninstall(
                 // the machine or the driver.
                 if let Some(Err(problem)) = tuning.as_ref().map(crate::tuning::run_and_wait) {
                     notes.push(format!(
-                        "Tuning values were not put back to their defaults ({problem}). \
+                        "Tuning values weren't put back to their defaults ({problem}). \
                          They last until the machine restarts."
                     ));
                 }
                 if pending > 0 {
                     notes.push(format!(
-                        "{pending} setting(s) could not be restored now (they belong to users \
-                         who are not signed in, or Windows refused the change)."
+                        "{pending} setting(s) couldn't be restored now (they belong to users \
+                         who aren't signed in, or Windows refused the change)."
                     ));
                 }
             }
-            Err(problem) => notes.push(format!("Settings were not restored. {problem}")),
+            Err(problem) => notes.push(format!("Settings weren't restored. {problem}")),
         }
     }
     if let Some(service) = &service {
@@ -533,7 +533,7 @@ pub fn uninstall(
     let summary = match (service.is_some(), keep_tweaks) {
         (true, false) => "service removed and settings restored.",
         (true, true) => "service removed. Settings were left as they are.",
-        (false, _) => "was not installed as a service.",
+        (false, _) => "wasn't installed as a service.",
     };
     notes.insert(0, format!("{} {summary}", instance.name()));
     Ok(notes.join("\n"))

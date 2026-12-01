@@ -54,9 +54,9 @@ fn last_failure() -> String {
     // SAFETY: trivially safe; reads thread-local state.
     match unsafe { GetLastError() } {
         12002 => "the server took too long to answer".to_owned(),
-        12007 => "the server's name could not be found; is this PC online?".to_owned(),
-        12029 | 12030 => "the connection could not be made or was cut".to_owned(),
-        12175 => "the server's certificate could not be trusted".to_owned(),
+        12007 => "the server's name couldn't be found; is this PC online?".to_owned(),
+        12029 | 12030 => "the connection couldn't be made or was cut".to_owned(),
+        12175 => "the server's certificate couldn't be trusted".to_owned(),
         code => format!("network error {code}"),
     }
 }
@@ -176,7 +176,7 @@ impl GitHubReleases {
         let sent = unsafe { WinHttpSendRequest(request.0, ptr::null(), 0, ptr::null(), 0, 0, 0) };
         // SAFETY: `request` is valid; the reserved pointer is null.
         if sent == 0 || unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0 {
-            return Err(format!("{HOST} could not be reached: {}", last_failure()));
+            return Err(format!("{HOST} couldn't be reached: {}", last_failure()));
         }
         Ok(request)
     }

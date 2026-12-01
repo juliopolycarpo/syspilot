@@ -931,7 +931,7 @@ impl App {
                 // The update goes on; only the window that follows it is
                 // missing, and the user should know why the app stays.
                 Err(error) => self.fail(format!(
-                    "The update is installing, but its progress window did not open: {error}. \
+                    "The update is installing, but its progress window didn't open: {error}. \
                      SysPilot closes when the installation starts."
                 )),
             }
@@ -970,7 +970,7 @@ impl App {
     fn save_preferences(&mut self) {
         let Some(file) = &self.preferences_file else { return };
         if let Err(error) = preferences::save(file, &self.preferences) {
-            self.notice = Some((Tone::Caution, format!("Your choice could not be saved. {error}")));
+            self.notice = Some((Tone::Caution, format!("Your choice couldn't be saved. {error}")));
         }
     }
 
@@ -1370,11 +1370,11 @@ impl Component for App {
             }
             Message::Elevate => match launch::relaunch_elevated(&self.arguments) {
                 Ok(()) => _ = context.window().request_close(),
-                Err(error) => self.fail(format!("SysPilot was not restarted. {error}")),
+                Err(error) => self.fail(format!("SysPilot wasn't restarted. {error}")),
             },
             Message::StartService => {
                 if let Err(error) = launch::run_service_command_elevated(&self.install_arguments) {
-                    self.fail(format!("The service was not started. {error}"));
+                    self.fail(format!("The service wasn't started. {error}"));
                 }
             }
             Message::OpenLink(link) => {
@@ -1713,7 +1713,7 @@ impl App {
             ),
             Some(Dialog::Tuning { name, .. }) => (
                 format!("Set your own clocks and voltages on {name}?"),
-                "Values the device can't hold make it unstable: the picture can freeze or go black, and Windows can stop. A voltage that is too high makes it hotter and can shorten its life.\n\nIf Windows stops, SysPilot does not set these values again by itself after the restart. Turning tuning off puts the driver's defaults back.".to_owned(),
+                "Values the device can't hold make it unstable: the picture can freeze or go black, and Windows can stop. A voltage that is too high makes it hotter and can shorten its life.\n\nIf Windows stops, SysPilot doesn't set these values again by itself after the restart. Turning tuning off puts the driver's defaults back.".to_owned(),
                 "Set these values",
             ),
             Some(Dialog::RemovePlan { name, .. }) => (

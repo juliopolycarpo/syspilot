@@ -606,7 +606,7 @@ fn read_ddr4(
             Ok(None) => rows.push((
                 "Thermal sensor".to_owned(),
                 format!(
-                    "declared, at {:#04x}, but the reading is not plausible",
+                    "declared, at {:#04x}, but the reading isn't plausible",
                     candidate.address()
                 ),
             )),
@@ -661,7 +661,7 @@ fn read_ddr5_hub(
             }
             Ok(None) => rows.push((
                 "Thermal sensor".to_owned(),
-                "in the hub, but the reading is not plausible".to_owned(),
+                "in the hub, but the reading isn't plausible".to_owned(),
             )),
             Err(error) if error.is_no_device() => {
                 rows.push(("Thermal sensor".to_owned(), "the hub stopped answering".to_owned()))
@@ -1471,7 +1471,7 @@ mod tests {
         assert!(
             rows.contains(&(
                 "Thermal sensor".into(),
-                "declared, at 0x18, but the reading is not plausible".into()
+                "declared, at 0x18, but the reading isn't plausible".into()
             )),
             "{rows:?}"
         );

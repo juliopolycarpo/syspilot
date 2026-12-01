@@ -163,10 +163,10 @@ pub fn entry_note(status: &EntryStatus) -> Option<String> {
             duration_text(u64::from(*retry_in_secs))
         )),
         ActionState::NotEnforceable { reason } => {
-            Some(format!("Windows does not allow this change. {reason}"))
+            Some(format!("Windows doesn't allow this change. {reason}"))
         }
         ActionState::NotApplicable { reason } => Some(sentence(reason)),
-        ActionState::Failed { error } => Some(format!("This could not be applied. {error}")),
+        ActionState::Failed { error } => Some(format!("This couldn't be applied. {error}")),
         ActionState::Unknown if status.enabled => Some(
             "It is turned on, but its current state can't be read right now (for per-user settings, this is normal until that user signs in)."
                 .into(),
@@ -241,7 +241,7 @@ const UPDATE_INSTALLING: &str = "Installing the new version of SysPilot. This wi
 pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
     match &update.state {
         UpdateState::Unavailable => (
-            "This copy of SysPilot does not update itself. An installed release does.".to_owned(),
+            "This copy of SysPilot doesn't update itself. An installed release does.".to_owned(),
             Tone::Neutral,
         ),
         UpdateState::Idle => match update.checked_unix {
@@ -253,10 +253,10 @@ pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
                 (format!("SysPilot is up to date. Last checked {ago}."), Tone::Good)
             }
             None if update.mode == UpdateMode::Off => {
-                ("SysPilot is not checking for updates.".to_owned(), Tone::Neutral)
+                ("SysPilot isn't checking for updates.".to_owned(), Tone::Neutral)
             }
             None => (
-                "SysPilot has not checked for updates yet. It does a few minutes after the PC starts."
+                "SysPilot hasn't checked for updates yet. It does a few minutes after the PC starts."
                     .to_owned(),
                 Tone::Neutral,
             ),
@@ -267,7 +267,7 @@ pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
         }
         UpdateState::Installing => (UPDATE_INSTALLING.to_owned(), Tone::Neutral),
         UpdateState::Failed { reason } => {
-            (format!("The last update did not work. {reason}"), Tone::Bad)
+            (format!("The last update didn't work. {reason}"), Tone::Bad)
         }
     }
 }
@@ -683,7 +683,7 @@ fn driver_failed_text(error: &str) -> String {
 pub fn driver_text(driver: &DriverState) -> (String, Tone) {
     match driver {
         DriverState::Missing => (
-            "PawnIO is not installed. Sensors that need hardware access are unavailable.".into(),
+            "PawnIO isn't installed. Sensors that need hardware access are unavailable.".into(),
             Tone::Caution,
         ),
         DriverState::Ready { version } => (format!("PawnIO {version} is ready."), Tone::Good),
@@ -1126,7 +1126,7 @@ pub fn fan_gate(status: &ServiceStatus) -> Option<FanGate> {
         DriverState::Ready { .. } => None,
         DriverState::Missing => Some((
             Tone::Caution,
-            "PawnIO is not installed. SysPilot reads and sets fan speeds through it.".to_owned(),
+            "PawnIO isn't installed. SysPilot reads and sets fan speeds through it.".to_owned(),
         )),
         DriverState::TooOld { version, required } => {
             Some((Tone::Caution, driver_too_old_text(version, required)))
@@ -1170,7 +1170,7 @@ pub fn fan_channels_missing_text(fans: &FanStatus) -> String {
     if fans.availability == FanAvailability::NotInBuild {
         "Fan speeds are on the Sensors page.".into()
     } else if board.is_empty() {
-        "This PC's board is not in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page."
+        "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page."
             .into()
     } else {
         format!(
@@ -1208,11 +1208,11 @@ pub fn fan_state(channel: &FanChannelStatus) -> FanState {
         ),
         FanPhase::ReleasePending => (
             Badge { text: "Release pending", tone: Tone::Caution },
-            "Handing this fan back to the BIOS did not work. SysPilot is retrying.".to_owned(),
+            "Handing this fan back to the BIOS didn't work. SysPilot tries again.".to_owned(),
         ),
         FanPhase::Blocked => (
             Badge { text: "Left alone", tone: Tone::Caution },
-            "This fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot does not touch it."
+            "This fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot doesn't touch it."
                 .to_owned(),
         ),
         FanPhase::Bios if channel.curve.is_empty() => (
@@ -1389,14 +1389,14 @@ pub fn tuning_note(state: &TuningState) -> Option<(String, bool)> {
         // The service writes the first sentences to the history too.
         TuningState::Contested => Some((CONTESTED_TEXT.to_owned(), true)),
         TuningState::Held => Some((
-            format!("{HELD_TEXT} Change them, or apply them again if they were not the cause."),
+            format!("{HELD_TEXT} Change them, or apply them again if they weren't the cause."),
             true,
         )),
         TuningState::Failed { reason } => {
-            Some((format!("The values could not be set. {}", sentence(reason)), true))
+            Some((format!("The values couldn't be set. {}", sentence(reason)), true))
         }
         TuningState::Missing => Some((
-            "This device is not in this PC right now. Its values are kept until you remove them."
+            "This device isn't in this PC right now. Its values are kept until you remove them."
                 .to_owned(),
             false,
         )),
@@ -2168,7 +2168,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut snapshot = snapshot(Vec::new());
         let mut status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
         status.power.held_back = true;
-        status.power.problem = Some("the power settings could not be read".into());
+        status.power.problem = Some("the power settings couldn't be read".into());
         snapshot.status = Some(status);
 
         let items = attention(&snapshot, &tweak_index(&snapshot));
@@ -2191,7 +2191,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "(contested power item): expected the held-back text"
         );
         assert_eq!(
-            items[1].note, "The power settings could not be read.",
+            items[1].note, "The power settings couldn't be read.",
             "(failed power item): expected the unreadable text"
         );
     }
@@ -2244,7 +2244,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "(tuning attention): expected the contested, held and failed devices, opening Tuning"
         );
         assert_eq!(
-            items[2].note, "The values could not be set. Driver refused.",
+            items[2].note, "The values couldn't be set. Driver refused.",
             "(failed device): expected the reason as a sentence"
         );
     }
@@ -2898,12 +2898,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         assert_eq!(
             text(update(UpdateMode::Off, UpdateState::Idle, None)).0,
-            "SysPilot is not checking for updates."
+            "SysPilot isn't checking for updates."
         );
         let never = text(update(UpdateMode::Notify, UpdateState::Idle, None)).0;
         assert_eq!(
             never,
-            "SysPilot has not checked for updates yet. It does a few minutes after the PC starts.",
+            "SysPilot hasn't checked for updates yet. It does a few minutes after the PC starts.",
             "(never checked): expected the first-check line | received: {never:?}"
         );
         assert_eq!(
@@ -2915,19 +2915,16 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             text(update(UpdateMode::Notify, found, Some(now))),
             ("SysPilot 0.2.1 is available.".to_owned(), Tone::Caution)
         );
-        let failed = UpdateState::Failed { reason: "github.com could not be reached.".into() };
+        let failed = UpdateState::Failed { reason: "github.com couldn't be reached.".into() };
         assert_eq!(
             text(update(UpdateMode::Notify, failed, None)),
-            (
-                "The last update did not work. github.com could not be reached.".to_owned(),
-                Tone::Bad
-            )
+            ("The last update didn't work. github.com couldn't be reached.".to_owned(), Tone::Bad)
         );
         let unavailable = text(update(UpdateMode::Notify, UpdateState::Unavailable, None));
         assert_eq!(
             unavailable,
             (
-                "This copy of SysPilot does not update itself. An installed release does."
+                "This copy of SysPilot doesn't update itself. An installed release does."
                     .to_owned(),
                 Tone::Neutral
             ),
@@ -3073,7 +3070,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(badge_text(&TuningState::Missing), Some("Not found"));
         assert_eq!(
             tuning_note(&failed),
-            Some(("The values could not be set. The driver refused the voltage.".to_owned(), true))
+            Some(("The values couldn't be set. The driver refused the voltage.".to_owned(), true))
         );
         // The sentences the service writes to the history are the page's.
         assert_eq!(
@@ -3084,7 +3081,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let held = tuning_note(&TuningState::Held).map(|(text, _)| text).unwrap_or_default();
         assert_eq!(
             held,
-            format!("{HELD_TEXT} Change them, or apply them again if they were not the cause."),
+            format!("{HELD_TEXT} Change them, or apply them again if they weren't the cause."),
             "(note of a held device): expected the shared sentence, then what to do"
         );
         // "Apply again" is offered where SysPilot stopped by itself.
@@ -3574,13 +3571,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn a_missing_or_broken_driver_outranks_the_boards_own_reason() {
-        let reason = read_only("PawnIO is not installed");
+        let reason = read_only("PawnIO isn't installed");
         let missing = fan_gate(&status_with_fans(DriverState::Missing, reason.clone()));
         assert_eq!(
             missing,
             Some(FanGate {
                 tone: Tone::Caution,
-                text: "Fan control is off. PawnIO is not installed. SysPilot reads and sets fan speeds through it."
+                text: "Fan control is off. PawnIO isn't installed. SysPilot reads and sets fan speeds through it."
                     .into(),
                 needs_driver: true,
             }),
@@ -3615,15 +3612,14 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn a_read_only_board_gives_the_services_reason_as_a_sentence() {
         let status =
-            status_with_fans(ready(), read_only("the board's entry has not been validated"));
+            status_with_fans(ready(), read_only("the board's entry hasn't been validated"));
         let gate = fan_gate(&status);
         assert_eq!(
             gate,
             Some(FanGate {
                 tone: Tone::Neutral,
-                text:
-                    "Fan control is off for this board: the board's entry has not been validated."
-                        .into(),
+                text: "Fan control is off for this board: the board's entry hasn't been validated."
+                    .into(),
                 needs_driver: false,
             }),
             "(read-only board): expected the reason as a sentence | received: {gate:?}"
@@ -3665,7 +3661,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let unknown = fan_channels_missing_text(&fans(read_only("x"), ""));
         assert_eq!(
             unknown,
-            "This PC's board is not in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
+            "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
             "(board unknown): expected the catalog named | received: {unknown:?}"
         );
         let known = fan_channels_missing_text(&fans(read_only("x"), " Fake board "));
@@ -3708,7 +3704,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         let release = state(FanPhase::ReleasePending);
         assert_eq!(release.badge.text, "Release pending");
-        assert!(release.text.ends_with("SysPilot is retrying."), "{}", release.text);
+        assert!(release.text.ends_with("SysPilot tries again."), "{}", release.text);
         let blocked = state(FanPhase::Blocked);
         assert_eq!(blocked.badge.text, "Left alone");
         assert!(
