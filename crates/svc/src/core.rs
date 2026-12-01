@@ -746,28 +746,49 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         power.set_switches_externally(true, true);
     }
 
+    /// A core over `fake` and `store` that has run its boot.
+    fn booted_core(
+        fake: &FakeOs,
+        store: &MemoryStateStore,
+        console: bool,
+    ) -> Core<MemoryStateStore> {
+        let catalog = Catalog::parse(CATALOG).unwrap();
+        let options = Box::new(fake.power.clone());
+        let mut core =
+            Core::new(fake.os(), options, test_region(), store.clone(), catalog, 26100, console);
+        core.boot();
+        core
+    }
+
     impl Fixture {
         fn new() -> Self {
             Self::with_store(MemoryStateStore::default(), FakeOs::default(), true)
         }
 
         fn with_store(store: MemoryStateStore, fake: FakeOs, console: bool) -> Self {
-            let catalog = Catalog::parse(CATALOG).unwrap();
             // The enforcer's `Os` and the keeper reach the same machine.
             let power = fake.power.clone();
             balanced_only(&power);
-            let options = Box::new(power.clone());
-            let mut core = Core::new(
-                fake.os(),
-                options,
-                test_region(),
-                store.clone(),
-                catalog,
-                26100,
-                console,
-            );
-            core.boot();
+            let core = booted_core(&fake, &store, console);
             Self { fake, power, store, core }
+        }
+
+        /// A second service run over this machine and state: the same
+        /// registry, power options and stored files, nothing else carried
+        /// over. The power options stay as they are, so a change made
+        /// behind the first run's back is what the new run finds.
+        fn restarted_core(&self) -> Core<MemoryStateStore> {
+            booted_core(&self.fake, &self.store, true)
+        }
+
+        /// [`Fixture::restarted_core`] with the helpers of a fixture.
+        fn restarted(&self) -> Self {
+            Self {
+                fake: self.fake.clone(),
+                power: self.power.clone(),
+                store: self.store.clone(),
+                core: self.restarted_core(),
+            }
         }
 
         fn ok(&mut self, request: Request) -> Effects {
@@ -788,7 +809,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         }
 
         fn history(&mut self) -> Vec<HistoryEvent> {
-            match self.core.handle(Request::History { limit: 50 }, true) {
+            self.history_with_limit(50)
+        }
+
+        fn history_with_limit(&mut self, limit: u32) -> Vec<HistoryEvent> {
+            match self.core.handle(Request::History { limit }, true) {
                 (Response::History(events), _) => events,
                 (other, _) => panic!("expected History | received: {other:?}"),
             }
@@ -829,7 +854,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     fn enabling_a_tweak_applies_it_and_persists_the_profile() {
         let mut fixture = Fixture::new();
         let effects = fixture.ok(set_tweak("other.first", true));
-        assert!(effects.states && effects.profile);
+        assert_eq!(
+            effects,
+            Effects { states: true, profile: true, ..Effects::default() },
+            "(enabling other.first): expected the states and the profile told changed"
+        );
         assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)));
         assert!(fixture.status("other.first").enabled);
         let saved = Profile::parse(&fixture.store.load(PROFILE_NAME).unwrap()).unwrap();
@@ -878,9 +907,21 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Request::ApplyRegion,
         ];
         for request in privileged {
-            assert!(request.requires_elevation(), "{request:?}");
+            assert!(
+                request.requires_elevation(),
+                "(request): expected {request:?} to require elevation"
+            );
+            let asked = format!("{request:?}");
             let error = fixture.refused(request, false);
-            assert_eq!(error.code, ErrorCode::AccessDenied);
+            assert_eq!(
+                error,
+                ServiceError {
+                    code: ErrorCode::AccessDenied,
+                    message: "This needs administrator rights. Restart the app as administrator."
+                        .into(),
+                },
+                "(without elevation, {asked}): expected the administrator refusal"
+            );
         }
         assert_eq!(fixture.fake.registry.engine_writes(), 0);
         assert_eq!(fixture.power.writes(), 0, "(power options): expected nothing written");
@@ -945,8 +986,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     fn invalid_custom_action_is_rejected_with_the_field() {
         let mut fixture = Fixture::new();
         let error = fixture.refused(Request::PutCustom(custom("not-custom", true)), true);
-        assert_eq!(error.code, ErrorCode::Invalid);
-        assert!(error.message.starts_with("(profile.custom[not-custom].id)"), "{}", error.message);
+        assert_eq!(
+            error,
+            ServiceError {
+                code: ErrorCode::Invalid,
+                message: "(profile.custom[not-custom].id): expected custom.<lowercase-slug> \
+                          | received: \"not-custom\""
+                    .into(),
+            },
+            "(custom action not-custom): expected the refusal to name the ID field"
+        );
     }
 
     #[test]
@@ -963,12 +1012,25 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     #[test]
     fn profile_with_unknown_or_audit_ids_is_rejected_whole() {
         let mut fixture = Fixture::new();
-        for id in ["other.nope", "security.check"] {
+        let rejected = [
+            (
+                "other.nope",
+                "(profile.enabled): expected catalog tweak ids | received: \"other.nope\"",
+            ),
+            (
+                "security.check",
+                "(profile.enabled): security.check is a check and can't be turned on",
+            ),
+        ];
+        for (id, message) in rejected {
             let profile =
                 Profile { enabled: vec!["other.first".into(), id.into()], ..Profile::default() };
             let error = fixture.refused(Request::SetProfile(profile), true);
-            assert_eq!(error.code, ErrorCode::Invalid, "{id}");
-            assert!(error.message.contains(id), "{}", error.message);
+            assert_eq!(
+                error,
+                ServiceError { code: ErrorCode::Invalid, message: message.into() },
+                "(profile enabling {id}): expected the refusal to name it"
+            );
         }
         assert_eq!(fixture.value("First"), None, "nothing from a rejected profile is applied");
     }
@@ -983,7 +1045,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         let invalid = LoggingConfig { interval_secs: 0, ..LoggingConfig::default() };
         let error = fixture.refused(Request::SetLogging(invalid), true);
-        assert_eq!(error.code, ErrorCode::Invalid);
+        assert_eq!(
+            error,
+            ServiceError {
+                code: ErrorCode::Invalid,
+                message: "(profile.logging.interval-secs): expected 1..=3600 seconds \
+                          | received: \"0\""
+                    .into(),
+            },
+            "(logging interval 0): expected the refusal to name the field"
+        );
     }
 
     #[test]
@@ -1091,7 +1162,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Some(RegValue::from_dword(0)),
         );
 
-        let mut restarted = Fixture::with_store(fixture.store.clone(), fixture.fake.clone(), true);
+        let mut restarted = fixture.restarted();
         assert_eq!(restarted.value("First"), Some(RegValue::from_dword(1)), "restored at boot");
         assert!(restarted.status("other.first").enabled);
         assert!(restarted.core.problems().is_empty());
@@ -1103,11 +1174,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         fixture.ok(set_tweak("other.first", true));
         fixture.store.save(PROFILE_NAME, "schema = 1\nenabled = 7").unwrap();
 
-        let restarted = Fixture::with_store(fixture.store.clone(), fixture.fake.clone(), true);
+        let restarted = fixture.restarted();
         assert_eq!(restarted.value("First"), None, "nothing is enabled, so it is reverted");
         let problems = restarted.core.problems();
-        assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("The saved profile could not be read"), "{}", problems[0]);
+        assert_eq!(
+            problems,
+            ["The saved profile could not be read and was set aside; all tweaks were turned off. \
+              (profile): TOML parse error at line 2, column 11\n  |\n2 | enabled = 7\n  \
+              |           ^\ninvalid type: integer `7`, expected a sequence\n"],
+            "(unreadable profile): expected one problem naming the TOML error"
+        );
         assert_eq!(
             restarted.store.load(REJECTED_PROFILE_NAME).as_deref(),
             Some("schema = 1\nenabled = 7")
@@ -1117,20 +1193,39 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     #[test]
     fn history_limit_is_capped_and_clearable() {
         let mut fixture = Fixture::new();
-        fixture.ok(set_tweak("other.first", true));
-        let (Response::History(history), _) =
-            fixture.core.handle(Request::History { limit: u32::MAX }, true)
-        else {
-            panic!("expected History");
-        };
-        assert_eq!(history.len(), 1);
+        // One line more than the cap. The enforcer keeps at most as many
+        // lines as one response may hold, so this checks the size of what a
+        // client can get back, not which of the two limits dropped a line.
+        let cap = HISTORY_LIMIT as usize;
+        for count in 0..=cap {
+            fixture.core.enforcer().note("test.cap", HistoryKind::Applied, format!("line {count}"));
+        }
+
+        let everything = fixture.history_with_limit(u32::MAX);
+        assert_eq!(
+            everything.len(),
+            cap,
+            "(history after {} lines, limit u32::MAX): expected the cap of {cap} lines",
+            cap + 1
+        );
+        assert_eq!(everything[0].detail, format!("line {cap}"), "(newest line): expected it first");
+        assert_eq!(
+            everything[cap - 1].detail,
+            "line 1",
+            "(oldest line kept): expected line 0 dropped"
+        );
+
+        let newest: Vec<String> =
+            fixture.history_with_limit(2).into_iter().map(|event| event.detail).collect();
+        assert_eq!(
+            newest,
+            [format!("line {cap}"), format!("line {}", cap - 1)],
+            "(history, limit 2): expected the newest two, newest first"
+        );
+
         fixture.ok(Request::ClearHistory);
-        let (Response::History(history), _) =
-            fixture.core.handle(Request::History { limit: 10 }, true)
-        else {
-            panic!("expected History");
-        };
-        assert!(history.is_empty());
+        let cleared = fixture.history_with_limit(10);
+        assert!(cleared.is_empty(), "(cleared history): expected no lines | received: {cleared:?}");
     }
 
     #[test]
@@ -1154,7 +1249,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Request::RefreshTuning,
         ];
         for request in host_requests {
-            assert_eq!(fixture.refused(request, true).code, ErrorCode::Invalid);
+            let asked = format!("{request:?}");
+            let error = fixture.refused(request, true);
+            assert_eq!(
+                error,
+                ServiceError {
+                    code: ErrorCode::Invalid,
+                    message: "(request): not valid at this point of the connection".into(),
+                },
+                "(host request {asked}): expected the core to refuse it"
+            );
         }
     }
 
@@ -1175,18 +1279,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         // Something turns fast startup off; the service starts again.
         fixture.power.set_switches_externally(false, false);
-        let options = Box::new(fixture.power.clone());
-        let catalog = Catalog::parse(CATALOG).unwrap();
-        let mut core = Core::new(
-            fixture.fake.os(),
-            options,
-            test_region(),
-            fixture.store.clone(),
-            catalog,
-            26100,
-            true,
-        );
-        core.boot();
+        let core = fixture.restarted_core();
         assert_eq!(
             core.power_status().fast_startup,
             Some(true),
@@ -1256,18 +1349,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         );
 
         // The enforcer saved it: the next start of the service lists it too.
-        let options = Box::new(fixture.power.clone());
-        let catalog = Catalog::parse(CATALOG).unwrap();
-        let mut restarted = Core::new(
-            fixture.fake.os(),
-            options,
-            test_region(),
-            fixture.store.clone(),
-            catalog,
-            26100,
-            true,
-        );
-        restarted.boot();
+        let mut restarted = fixture.restarted_core();
         let (Response::History(after), _) = restarted.handle(Request::History { limit: 10 }, true)
         else {
             panic!("expected History");
