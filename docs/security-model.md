@@ -40,11 +40,11 @@ has read from the pipe, and any local user can ask for it).
   16 of the 32, silent connections included, so a single user can't keep the
   others out: the service names the account from the client's process token the
   moment the pipe connects, before anything is read, and refuses a 17th
-  connection at once, freeing its slot (decision 52). A client whose process
-  can't be read shares one allowance of 16; a program that connects, passes the
-  connection to another process and exits before the service looks can use it
-  (decision 52, "Left open"). Slots kept back for administrators are not
-  implemented.
+  connection at once, freeing its slot (decision 52). All the clients whose
+  process can't be read share a smaller allowance of 4, because a user can make
+  their own process unreadable (a token whose DACL grants the service nothing)
+  and would otherwise hold two allowances: that leaves 12 of the 32 slots free
+  for everyone else. Slots kept back for administrators are not implemented.
 - Clients connect with `SECURITY_IDENTIFICATION`, so the service can identify
   them but cannot act as them. The service reverts to itself immediately after
   the check and distrusts the result if reverting fails.

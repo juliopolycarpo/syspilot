@@ -21,7 +21,9 @@
 //! - One account holds at most [`MAX_CONNECTIONS_PER_USER`] connections,
 //!   counted from the moment the pipe connects: the connections that stay
 //!   silent count too, so it cannot take every slot and keep the others out.
-//!   One past the limit is refused at once and holds no slot.
+//!   One past the limit is refused at once and holds no slot. Clients whose
+//!   account can't be read share [`MAX_CONNECTIONS_UNREADABLE`], so hiding
+//!   from the count buys little.
 
 use std::io;
 use std::ptr;
@@ -79,7 +81,13 @@ const MAX_CONNECTIONS: usize = 32;
 /// events and opens one more per load and per change while it runs, so this
 /// is far above what a few windows and a command line use together.
 const MAX_CONNECTIONS_PER_USER: usize = 16;
-/// What a connection past [`MAX_CONNECTIONS_PER_USER`] is told.
+/// Connections all the clients whose account can't be read may hold together.
+/// Any user can make their own process unreadable to the service (a token
+/// whose DACL grants the service nothing), so this allowance is theirs to take
+/// on top of their account's: it stays small enough that the two together,
+/// [`MAX_CONNECTIONS_PER_USER`] and this, leave slots free for everyone else.
+const MAX_CONNECTIONS_UNREADABLE: usize = 4;
+/// What a connection past its account's allowance is told.
 const TOO_MANY_FROM_ACCOUNT: &str = "SysPilot has too many connections open from this account. Close other SysPilot windows and try again.";
 /// How long a connection has to send its `Hello`. Any signed-in user may
 /// connect, so a client that sends nothing would otherwise hold its slot
@@ -122,7 +130,8 @@ impl ConnectionLimit {
 
 /// The accounts of the open connections, one entry per connection, taken
 /// when the pipe connects and kept until the connection ends. `None` is a
-/// client whose account could not be read; those share one allowance.
+/// client whose account could not be read; those share one, smaller,
+/// allowance ([`MAX_CONNECTIONS_UNREADABLE`]).
 #[derive(Default)]
 struct Seats {
     taken: Mutex<Vec<Option<String>>>,
@@ -375,6 +384,7 @@ const PRODUCTION_LIMITS: PipeLimits = PipeLimits {
     handshake: HANDSHAKE_LIMIT,
     connections: MAX_CONNECTIONS,
     per_user: MAX_CONNECTIONS_PER_USER,
+    unreadable: MAX_CONNECTIONS_UNREADABLE,
 };
 
 /// The limits [`start`] passes the production values of, so tests can use
@@ -383,10 +393,21 @@ const PRODUCTION_LIMITS: PipeLimits = PipeLimits {
 struct PipeLimits {
     /// Connections one account may hold at a time.
     per_user: usize,
+    /// Connections all the clients whose account can't be read may hold
+    /// together.
+    unreadable: usize,
     /// How long a connection has to send its `Hello`.
     handshake: Duration,
     /// Connections served at once.
     connections: usize,
+}
+
+impl PipeLimits {
+    /// How many connections the clients of `account` may hold: their own
+    /// share, or the one allowance that all unreadable clients split.
+    fn allowance(&self, account: Option<&str>) -> usize {
+        if account.is_some() { self.per_user } else { self.unreadable }
+    }
 }
 
 /// What the listener gives each connection's thread a share of.
@@ -464,7 +485,8 @@ fn listen(
         // The write can't block: a fresh connection's outbound buffer is
         // empty, and the refusal is far smaller than `BUFFER_BYTES`.
         let account = shared.accounts.account_of(&stream);
-        let Some(seat) = seats.take(account.as_deref(), limits.per_user) else {
+        let Some(seat) = seats.take(account.as_deref(), limits.allowance(account.as_deref()))
+        else {
             refuse(&mut stream, ErrorCode::Failed, TOO_MANY_FROM_ACCOUNT);
             limit.release();
             continue;
@@ -617,16 +639,20 @@ mod tests {
 
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 
+    /// A client in a [`ScriptedAccounts`] script whose account can't be read.
+    const UNREADABLE: Option<&str> = None;
+
     /// Gives the connections of a test the accounts it names, in the order
-    /// they arrive, as if each came from another user. The test connects one
-    /// at a time and the listener accepts in that order. A connection past
-    /// the script reads as an account that can't be told.
+    /// they arrive, as if each came from another user, or [`UNREADABLE`] for
+    /// one the service can't read. The test connects one at a time and the
+    /// listener accepts in that order. A connection past the script reads as
+    /// unreadable too.
     struct ScriptedAccounts {
-        upcoming: Mutex<VecDeque<&'static str>>,
+        upcoming: Mutex<VecDeque<Option<&'static str>>>,
     }
 
     impl ScriptedAccounts {
-        fn arriving(accounts: &[&'static str]) -> Arc<Self> {
+        fn arriving(accounts: &[Option<&'static str>]) -> Arc<Self> {
             Arc::new(Self { upcoming: Mutex::new(accounts.iter().copied().collect()) })
         }
     }
@@ -634,7 +660,7 @@ mod tests {
     impl ClientAccounts for ScriptedAccounts {
         fn account_of(&self, _stream: &PipeStream) -> Option<String> {
             let next = self.upcoming.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
-            next.map(str::to_owned)
+            next.flatten().map(str::to_owned)
         }
     }
 
@@ -926,8 +952,12 @@ mod tests {
     /// silent client must be dropped and a second one served.
     #[test]
     fn a_client_that_sends_nothing_loses_its_slot_after_the_handshake_limit() {
-        let limits =
-            PipeLimits { handshake: Duration::from_millis(300), connections: 1, per_user: 1 };
+        let limits = PipeLimits {
+            handshake: Duration::from_millis(300),
+            connections: 1,
+            per_user: 1,
+            unreadable: 1,
+        };
         let server = TestServer::start_limited(limits);
         let started = Instant::now();
         let silent = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
@@ -948,8 +978,12 @@ mod tests {
 
     #[test]
     fn a_client_that_stalls_inside_its_first_frame_is_dropped_too() {
-        let limits =
-            PipeLimits { handshake: Duration::from_millis(300), connections: 4, per_user: 4 };
+        let limits = PipeLimits {
+            handshake: Duration::from_millis(300),
+            connections: 4,
+            per_user: 4,
+            unreadable: 1,
+        };
         let server = TestServer::start_limited(limits);
         let mut slow = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
         // Two of the four header bytes, then nothing.
@@ -959,8 +993,12 @@ mod tests {
 
     #[test]
     fn a_client_that_finished_its_handshake_may_stay_idle_past_the_limit() {
-        let limits =
-            PipeLimits { handshake: Duration::from_millis(200), connections: 4, per_user: 4 };
+        let limits = PipeLimits {
+            handshake: Duration::from_millis(200),
+            connections: 4,
+            per_user: 4,
+            unreadable: 1,
+        };
         let server = TestServer::start_limited(limits);
         let mut client = server.connect();
         // Nothing the server exposes says that the limit has passed for this
@@ -1021,7 +1059,8 @@ mod tests {
 
     #[test]
     fn one_account_cannot_hold_more_connections_than_its_share() {
-        let limits = PipeLimits { handshake: HANDSHAKE_LIMIT, connections: 4, per_user: 2 };
+        let limits =
+            PipeLimits { handshake: HANDSHAKE_LIMIT, connections: 4, per_user: 2, unreadable: 1 };
         let server = TestServer::start_limited(limits);
         let held = [server.connect(), server.connect()];
         let third = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
@@ -1045,9 +1084,14 @@ mod tests {
     /// the test: no silent connection is cut by the watchdog meanwhile.
     #[test]
     fn silent_connections_of_one_account_cannot_take_the_slots_another_account_needs() {
-        let limits = PipeLimits { handshake: Duration::from_secs(60), connections: 3, per_user: 2 };
-        let accounts =
-            ScriptedAccounts::arriving(&["S-1-5-21-1", "S-1-5-21-1", "S-1-5-21-1", "S-1-5-21-2"]);
+        let limits = PipeLimits {
+            handshake: Duration::from_secs(60),
+            connections: 3,
+            per_user: 2,
+            unreadable: 1,
+        };
+        let (first, second) = (Some("S-1-5-21-1"), Some("S-1-5-21-2"));
+        let accounts = ScriptedAccounts::arriving(&[first, first, first, second]);
         let server = TestServer::start_with_accounts(limits, accounts);
         let name = server.instance.pipe_name();
         let silent =
@@ -1064,6 +1108,77 @@ mod tests {
             "(third silent connection of an account allowed two): expected it refused with the reason"
         );
         drop(silent);
+    }
+
+    /// A user can make their own process unreadable to the service (a token
+    /// whose DACL grants it nothing), so the clients it can't name are a
+    /// second allowance that user can take on top of their account's. With
+    /// four slots, two seats an account and the same two for unreadable
+    /// clients, one user would hold all four and lock everyone else out; one
+    /// seat for them leaves a slot for the other account.
+    #[test]
+    fn unreadable_clients_cannot_add_up_to_every_slot_with_one_account() {
+        let limits = PipeLimits {
+            handshake: Duration::from_secs(60),
+            connections: 4,
+            per_user: 2,
+            unreadable: 1,
+        };
+        let (own, other) = (Some("S-1-5-21-1"), Some("S-1-5-21-2"));
+        let accounts = ScriptedAccounts::arriving(&[own, own, UNREADABLE, UNREADABLE, other]);
+        let server = TestServer::start_with_accounts(limits, accounts);
+        let name = server.instance.pipe_name();
+        let silent = [
+            PipeStream::connect(&name, 3000).unwrap(),
+            PipeStream::connect(&name, 3000).unwrap(),
+            PipeStream::connect(&name, 3000).unwrap(),
+        ];
+        let over = PipeStream::connect(&name, 3000).unwrap();
+        let served =
+            server.connect_when_served("other account while one user fills two allowances");
+        assert_eq!(served.welcome().protocol, PROTOCOL_VERSION);
+        let refusal = refusal_of(over, "second silent connection of the unreadable clients");
+        assert_eq!(
+            refusal.message, TOO_MANY_FROM_ACCOUNT,
+            "(second connection of clients allowed one): expected it refused with the reason"
+        );
+        drop(silent);
+    }
+
+    #[test]
+    fn clients_whose_account_cannot_be_read_get_the_smaller_allowance() {
+        let limits = PRODUCTION_LIMITS;
+        assert_eq!(
+            limits.allowance(Some("S-1-5-21-1")),
+            MAX_CONNECTIONS_PER_USER,
+            "(allowance of a named account)"
+        );
+        assert_eq!(
+            limits.allowance(None),
+            MAX_CONNECTIONS_UNREADABLE,
+            "(allowance of the unreadable clients)"
+        );
+        assert!(
+            limits.unreadable < limits.per_user,
+            "(unreadable allowance): expected less than an account's {} | received: {}",
+            limits.per_user,
+            limits.unreadable
+        );
+    }
+
+    /// What the review of #290 found: an account that takes its own seats and
+    /// the unreadable ones must not reach every slot. Eight is a margin, not
+    /// a measure: it is the least that keeps a few windows of other users and
+    /// an administrator's command line working.
+    #[test]
+    fn one_account_and_the_unreadable_clients_together_leave_slots_for_everyone_else() {
+        let limits = PRODUCTION_LIMITS;
+        let left = limits.connections.saturating_sub(limits.per_user + limits.unreadable);
+        assert!(
+            left >= 8,
+            "(slots left by one account plus the unreadable clients): expected at least 8 of {} | received: {left}",
+            limits.connections
+        );
     }
 
     /// Connects as a client that asks for dynamic context tracking, which

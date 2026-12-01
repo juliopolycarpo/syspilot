@@ -682,11 +682,11 @@ then stayed silent would hold them all, and nothing times that out: a
 subscriber is silent for hours by design. One account therefore holds at
 most 16 connections, half of the slots; the next is refused with a reason.
 The account is the client's SID; clients whose account can't be read share
-one allowance. An app window holds one connection for its events and opens
-one more per load and per change, so 16 is far above real use. This adds
-1,024 bytes (1,569,792 in all). The first version counted the seats after
-`Hello`, which left the silent connections uncounted; decision 52 counts them
-from the moment they connect.
+one allowance (of 16 in this version, of 4 since decision 52). An app window
+holds one connection for its events and opens one more per load and per
+change, so 16 is far above real use. This adds 1,024 bytes (1,569,792 in
+all). The first version counted the seats after `Hello`, which left the silent
+connections uncounted; decision 52 counts them from the moment they connect.
 
 **Left open.** Two accounts working together can still fill the slots.
 Slots kept back for elevated administrators would close that; that choice is
@@ -1792,9 +1792,9 @@ listener writes `Error(Failed)` with the usual reason, gives the slot back and
 closes the instance, so the connection holds nothing and starts no thread. The
 account is the owner of the client process's token, read with
 `GetNamedPipeClientProcessId`, `OpenProcess` (`PROCESS_QUERY_LIMITED_INFORMATION`)
-and `OpenProcessToken`. A client whose process can't be read shares one
-allowance of 16, as before. Requests still carry the SID the service reads by
-impersonation after `Hello`.
+and `OpenProcessToken`. All the clients whose process can't be read share one
+allowance of 4, smaller than an account's 16 (it was 16 before). Requests still
+carry the SID the service reads by impersonation after `Hello`.
 
 **Why.** Decision 30 took the seat after `Hello`, so a silent connection counted
 against nothing until the 5-second cut. One standard user could hold 16 seated
@@ -1811,6 +1811,17 @@ would have no account and would share the allowance of the unreadable ones. The
 process token doesn't depend on what the client asks for. A test connects that
 way and compares the two.
 
+The unreadable allowance is small because a user can make it theirs. The owner of
+a token may rewrite its DACL (`WRITE_DAC` comes with owning it), and a DACL that
+grants the service nothing makes `OpenProcessToken(TOKEN_QUERY)` fail.
+`SeDebugPrivilege` overrides the DACL of a process object, not of a token, so
+the service's privileges don't help (the review of #290 found this). A test
+process that set an empty DACL on its own token read as unreadable to its own
+user at once; that was not repeated as LocalSystem. That user then holds their
+account's 16 and the unreadable allowance on top. With 16 for both, that was
+every one of the 32 slots, the lockout of #281 again with no race to win; with 4
+it is 20, which leaves 12. A test pins at least 8 free.
+
 **Cost.** A refused client that writes its `Hello` after the listener closed the
 connection gets a broken pipe and not the reason; one whose `Hello` is already in
 the pipe reads it. All of 300 refused clients in a row read the reason here.
@@ -1821,12 +1832,16 @@ empty. The release build of `syspilot-svc.exe` grew by 512 bytes (1,575,424 to
 1,575,936 with `cargo build --release -p syspilot-svc`, which is larger than
 CI's build of the same commit).
 
-**Left open.** The process id is the one the pipe recorded at connect. A program
-that connects, passes the connection to another process and exits before the
-listener looks can read as unreadable and take the shared allowance of 16, on
-top of its own 16. Whether it does depends on whether anything still holds a
-handle to the exited process: with none, the lookup fails on a developer
-machine; on CI's runner it still named the account. The program has to win that
-race for each connection, and again at each 5-second cut. Two accounts working
-together can still fill the slots. Slots kept back for elevated administrators
-would close both; that choice is not made here.
+Where the service can't read any client's process, which hasn't been seen, every
+client would share the 4 seats of the unreadable ones and a second window could
+be refused. The service tests, console runs and installed services alike, read
+the account of every connection.
+
+**Left open.** The process id is the one the pipe recorded at connect, so a
+program that connects, passes the connection to another process and exits
+before the listener looks can read as unreadable too: a developer machine
+couldn't read the exited process, CI's runner still could, because a process
+object stays readable while anything holds a handle to it. That path ends in the
+same 4 seats as the locked token. Two accounts working together can still fill
+the slots. Slots kept back for elevated administrators would close that; that
+choice is not made here.
