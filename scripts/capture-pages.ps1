@@ -69,8 +69,10 @@ foreach ($theme in $Themes) {
                 # start of the process: a slow start would eat it.
                 Wait-SysPilotWindow -ProcessId $process.Id | Out-Null
                 Start-Sleep -Seconds $SettleSeconds
+                # From the repository root, not the current location: capture-window.ps1
+                # resolves a relative path against where the script was started.
                 & (Join-Path $PSScriptRoot 'capture-window.ps1') -ProcessId $process.Id `
-                    -Path "target/ui-shots/$Scenario-$theme-$level-$page.png"
+                    -Path (Join-Path $root "target\ui-shots\$Scenario-$theme-$level-$page.png")
             } finally {
                 Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
             }
