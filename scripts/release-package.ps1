@@ -38,6 +38,23 @@ function Get-TagVersion([string] $Tag) {
     throw "(tag): expected vX.Y.Z | received: $Tag"
 }
 
+# The folder a release's package is downloaded into, `dist\release-<tag>`
+# under `$Repository`, emptied first. The tag is checked before it is part of
+# a path that gets deleted: `x\..\..\..\docs` would name a folder outside
+# `dist`, and `Remove-Item -Recurse` would not ask.
+function Reset-ReleaseDownloadFolder {
+    param(
+        [Parameter(Mandatory)] [string] $Repository,
+        [Parameter(Mandatory)] [string] $Tag
+    )
+    [void](Get-TagVersion $Tag)
+    $folder = Join-Path $Repository "dist\release-$Tag"
+    if (Test-Path -LiteralPath $folder) {
+        Remove-Item -LiteralPath $folder -Recurse -Force
+    }
+    $folder
+}
+
 # One value of a package's Property table, or $null when the table has no such
 # property. `$Path` is a full path: Windows Installer resolves a relative one
 # against the process's directory, not PowerShell's location.

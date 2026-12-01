@@ -52,10 +52,8 @@ if (-not (Test-Path $keygen)) {
 }
 
 if ($Tag) {
-    $downloads = Join-Path $repository "dist\release-$Tag"
-    if (Test-Path $downloads) {
-        Remove-Item -Recurse -Force $downloads
-    }
+    # Checks the tag before it names a folder to delete.
+    $downloads = Reset-ReleaseDownloadFolder -Repository $repository -Tag $Tag
     gh release download $Tag --pattern '*.msi' --dir $downloads
     if ($LASTEXITCODE -ne 0) {
         throw "(release $Tag): expected gh to download its package | received: exit code $LASTEXITCODE"
