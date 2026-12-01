@@ -766,7 +766,7 @@ mod tests {
     /// A painter on this test's thread, which gets the COM the WIC factory
     /// needs, as `Window::open` sets it up.
     fn test_painter() -> Painter {
-        initialise_com();
+        initialise_com().expect("COM on the test thread");
         Painter::new().expect("Direct2D and DirectWrite are part of Windows")
     }
 

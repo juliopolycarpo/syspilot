@@ -17,11 +17,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{GUID, Interface, Result};
 
 /// Joins this thread to COM, as a single-threaded apartment. A second call
-/// on the thread changes nothing, and COM stays until the thread ends.
-pub fn initialise_com() {
+/// on the thread succeeds and changes nothing (`S_FALSE`), and COM stays
+/// until the thread ends: nothing calls `CoUninitialize`.
+///
+/// Fails with `RPC_E_CHANGED_MODE` when the thread is already a
+/// multithreaded apartment. The accessibility providers hold `Rc`s and are
+/// only sound in a single-threaded apartment (see `access::Element`), so a
+/// caller must not go on to make a window after a failure.
+pub fn initialise_com() -> Result<()> {
     // SAFETY: no reserved argument; a thread already in another mode only
     // makes the call report so.
-    _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()
 }
 
 /// A COM object of class `class` made in this process, as the interface `T`.
@@ -224,7 +230,9 @@ impl Drop for ScratchWindow {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
+    use windows::Win32::System::Com::COINIT_MULTITHREADED;
     use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE};
 
     use super::*;
@@ -353,10 +361,42 @@ mod tests {
 
     #[test]
     fn com_objects_are_made_once_com_is_initialised_on_the_thread() {
-        initialise_com();
+        initialise_com().expect("COM on a fresh thread");
         // Twice is as good as once.
-        initialise_com();
+        initialise_com().expect("COM a second time on the same thread");
         let factory = create_in_process::<IWICImagingFactory>(&CLSID_WICImagingFactory);
         assert!(factory.is_ok(), "(WIC factory): expected one made | received: {factory:?}");
+    }
+
+    #[test]
+    fn a_fresh_thread_joins_com_and_a_second_call_reports_success_too() {
+        let (first, second) = std::thread::spawn(|| (initialise_com(), initialise_com()))
+            .join()
+            .expect("the thread ends");
+        assert!(first.is_ok(), "(first call): expected S_OK | received: {first:?}");
+        assert!(
+            second.is_ok(),
+            "(second call): expected S_FALSE as success | received: {second:?}"
+        );
+    }
+
+    #[test]
+    fn a_multithreaded_thread_is_refused_rather_than_made_a_window_thread() {
+        let refused = std::thread::spawn(|| {
+            // SAFETY: no reserved argument; the thread is new, so this
+            // makes it a multithreaded apartment.
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                .ok()
+                .expect("a fresh thread joins as multithreaded");
+            initialise_com()
+        })
+        .join()
+        .expect("the thread ends");
+        let code = refused.as_ref().err().map(windows::core::Error::code);
+        assert_eq!(
+            code,
+            Some(RPC_E_CHANGED_MODE),
+            "(multithreaded thread): expected RPC_E_CHANGED_MODE | received: {refused:?}"
+        );
     }
 }
