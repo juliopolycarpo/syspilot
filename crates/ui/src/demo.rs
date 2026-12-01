@@ -1423,6 +1423,13 @@ impl Backend for DemoBackend {
             return Err(administrator_required());
         }
         apply(self.scenario, &mut state.snapshot, request)?;
+        // A new look at the tuning devices finds the same ones, so it is no
+        // change to announce. The Tuning page asks for it with every load,
+        // and a listener told of a change loads again: the two would loop.
+        // (The service tells of a change only when the look finds one.)
+        if matches!(request, Request::RefreshTuning) {
+            return Ok(());
+        }
         // Tell every listener that is still there.
         state.listeners.retain(|listener| listener.send(()).is_ok());
         Ok(())
@@ -2089,6 +2096,33 @@ mod tests {
         assert_eq!(refreshed, Ok(()), "(refresh): expected the demo to take it");
         assert_eq!(tuning_of(&demo), before, "(refresh): expected the same devices");
         assert_eq!(tuning_of(&DemoBackend::new(Scenario::TuningNone)), TuningStatus::default());
+    }
+
+    #[test]
+    fn a_new_look_at_the_tuning_devices_tells_no_listener_of_a_change() {
+        // The Tuning page asks for the look with every load, and a listener
+        // told of a change makes the app load again: the two would follow
+        // each other without pause and keep the window from drawing.
+        let demo = DemoBackend::new(Scenario::TuningHeld);
+        let mut listener = demo.listen().unwrap();
+        demo.send(&Request::RefreshTuning).unwrap();
+        let next = listener.next_change().unwrap();
+        assert!(
+            matches!(next, Change::Sample { .. }),
+            "(--demo tuning-held after a refresh): expected the next sample | received: {next:?}"
+        );
+    }
+
+    #[test]
+    fn a_request_that_changes_the_demo_still_tells_the_listeners() {
+        let demo = DemoBackend::new(Scenario::TuningHeld);
+        let mut listener = demo.listen().unwrap();
+        demo.send(&Request::ApplyTuning).unwrap();
+        let next = listener.next_change().unwrap();
+        assert!(
+            matches!(next, Change::Data),
+            "(--demo tuning-held after applying again): expected a data change | received: {next:?}"
+        );
     }
 
     #[test]
