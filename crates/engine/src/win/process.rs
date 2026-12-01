@@ -5,11 +5,10 @@ use std::ptr;
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
-use syspilot_proto::win::{OwnedHandle, last_error_code, text_at, wide};
+use syspilot_proto::win::{OwnedHandle, last_error_code, sid_to_string, wide};
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::System::Environment::{
     CreateEnvironmentBlock, DestroyEnvironmentBlock, ExpandEnvironmentStringsW,
@@ -215,19 +214,9 @@ fn token_user_sid(token: &OwnedHandle) -> Option<String> {
     // SAFETY: the call succeeded, so the buffer starts with an initialised
     // `TOKEN_USER` whose SID pointer refers into the same buffer.
     let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    let mut text: *mut u16 = ptr::null_mut();
-    // SAFETY: `sid` is a valid SID (see above); `text` is a valid
-    // out-pointer.
-    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
-        return None;
-    }
-    // SAFETY: on success `text` is a NUL-terminated string, alive until
-    // it is freed below.
-    let sid_string = unsafe { text_at(text) };
-    // SAFETY: `text` was allocated with `LocalAlloc` by the conversion and
-    // is freed exactly once, after its last use.
-    unsafe { LocalFree(text.cast()) };
-    Some(sid_string)
+    // SAFETY: `sid` is a valid SID (see above) inside `buffer`, which is
+    // alive for the call.
+    unsafe { sid_to_string(sid) }
 }
 
 /// The SID of the user this process runs as.

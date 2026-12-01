@@ -5,10 +5,8 @@ use std::ptr;
 
 use syspilot_proto::action::parse_guid;
 use syspilot_proto::power::PowerHardware;
-use syspilot_proto::win::{from_wide, wide};
-use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, LocalFree,
-};
+use syspilot_proto::win::{LocalMemory, from_wide, wide};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
 use windows_sys::Win32::Security::SE_CREATE_PAGEFILE_NAME;
 use windows_sys::Win32::System::Power::{
     ACCESS_SCHEME, CallNtPowerInformation, GetPwrCapabilities, GetSystemPowerStatus,
@@ -38,15 +36,13 @@ fn active_scheme() -> Result<GUID, OsError> {
     // SAFETY: a null root key selects the current user's power policy;
     // `scheme` is a valid out-pointer.
     let status = unsafe { PowerGetActiveScheme(ptr::null_mut(), &mut scheme) };
-    if status != 0 || scheme.is_null() {
+    // SAFETY: on success `scheme` points to a GUID the system allocated with
+    // `LocalAlloc`; nothing else owns it.
+    let owned = if status == 0 { unsafe { LocalMemory::from_raw(scheme) } } else { None };
+    let Some(owned) = owned else {
         return Err(os_error("read the active power scheme", status));
-    }
-    // SAFETY: on success `scheme` points to a GUID allocated by the system.
-    let copy = unsafe { *scheme };
-    // SAFETY: the system allocated `scheme` with `LocalAlloc`; it is freed
-    // exactly once and not used afterwards.
-    unsafe { LocalFree(scheme.cast()) };
-    Ok(copy)
+    };
+    Ok(owned.read())
 }
 
 /// What `PowerReadACValueIndex` and `PowerReadDCValueIndex` made of a
@@ -377,14 +373,14 @@ impl PowerOptions for WinPowerOptions {
         // SAFETY: `source` refers to a local; a null destination pointer has
         // the system allocate the new GUID and store its address.
         let status = unsafe { PowerDuplicateScheme(ptr::null_mut(), &source, &mut created) };
-        if status != 0 || created.is_null() {
+        // SAFETY: on success `created` points to a GUID the system allocated
+        // with `LocalAlloc`; nothing else owns it.
+        let owned = if status == 0 { unsafe { LocalMemory::from_raw(created) } } else { None };
+        let Some(owned) = owned else {
             return Err(os_error(format!("copy power plan {from}"), status));
-        }
-        // SAFETY: on success `created` points to a GUID the system allocated.
-        let scheme = unsafe { *created };
-        // SAFETY: the system allocated `created` with `LocalAlloc`; it is
-        // freed exactly once and not used afterwards.
-        unsafe { LocalFree(created.cast()) };
+        };
+        let scheme = owned.read();
+        drop(owned);
         if let Err(error) = write_plan_name(&scheme, name) {
             // A copy named like its original would only confuse; it goes.
             // SAFETY: `scheme` refers to a local that outlives the call.

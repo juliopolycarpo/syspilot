@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::AtomicU64;
 
 use windows_sys::Win32::Foundation::{
@@ -15,8 +15,8 @@ use windows_sys::Win32::Foundation::{
     GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
     IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
@@ -35,7 +35,7 @@ use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegOpenKeyExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
-use windows_sys::core::{BOOL, PCWSTR};
+use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::sensor::{SECTION_BYTES, SECTION_WORDS};
 
@@ -134,8 +134,63 @@ impl OwnedHandle {
     }
 }
 
+/// A block the system allocated with `LocalAlloc` and left to the caller to
+/// free (security descriptors, SID strings, power scheme GUIDs), freed with
+/// `LocalFree` when this drops, whichever way the caller returns.
+///
+/// `T` is what the block holds. `T = u16` means a NUL-terminated UTF-16
+/// string, which [`LocalMemory::text`] reads; `c_void` stands for a block
+/// the caller never reads through this type, such as a descriptor.
+pub struct LocalMemory<T>(NonNull<T>);
+
+impl<T> LocalMemory<T> {
+    /// Takes ownership of `pointer`; `None` when it is null.
+    ///
+    /// # Safety
+    ///
+    /// A non-null `pointer` must be the start of a block allocated with
+    /// `LocalAlloc` that nothing else frees, and it must hold an initialised
+    /// `T` for as long as the result lives (for `u16`, a NUL-terminated
+    /// string; for `c_void`, nothing is ever read).
+    pub unsafe fn from_raw(pointer: *mut T) -> Option<Self> {
+        NonNull::new(pointer).map(Self)
+    }
+
+    /// The block, valid for as long as `self` lives.
+    pub fn as_ptr(&self) -> *mut T {
+        self.0.as_ptr()
+    }
+}
+
+impl<T: Copy> LocalMemory<T> {
+    /// A copy of the value in the block.
+    pub fn read(&self) -> T {
+        // SAFETY: `from_raw` requires the block to hold an initialised `T`
+        // that stays valid while `self` lives.
+        unsafe { *self.0.as_ptr() }
+    }
+}
+
+impl LocalMemory<u16> {
+    /// The string in the block, without its terminator. Unpaired surrogates
+    /// become U+FFFD.
+    pub fn text(&self) -> String {
+        // SAFETY: `from_raw` requires a `u16` block to hold a NUL-terminated
+        // string, which stays unchanged while `self` lives.
+        unsafe { text_at(self.0.as_ptr()) }
+    }
+}
+
+impl<T> Drop for LocalMemory<T> {
+    fn drop(&mut self) {
+        // SAFETY: `from_raw` requires a `LocalAlloc` block that nothing else
+        // frees; this is the only owner, and it frees the block once.
+        unsafe { LocalFree(self.0.as_ptr().cast()) };
+    }
+}
+
 /// A security descriptor built from an SDDL string.
-pub struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
+pub struct SecurityDescriptor(LocalMemory<c_void>);
 
 // SAFETY: the descriptor is a private heap allocation that is only read
 // after construction; nothing about it is tied to the creating thread.
@@ -156,7 +211,16 @@ impl SecurityDescriptor {
                 ptr::null_mut(),
             )
         };
-        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(Self(descriptor)) }
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: on success `descriptor` was allocated with `LocalAlloc` by
+        // the conversion, and nothing else owns it.
+        // A null descriptor after success can't happen; `InvalidData` keeps
+        // the path free of a message the service would carry for nothing.
+        unsafe { LocalMemory::from_raw(descriptor) }
+            .map(Self)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
     /// `SECURITY_ATTRIBUTES` referring to this descriptor, for `Create…`
@@ -164,22 +228,14 @@ impl SecurityDescriptor {
     pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0,
+            lpSecurityDescriptor: self.raw(),
             bInheritHandle: 0,
         }
     }
 
     /// The raw descriptor, valid for as long as `self` lives.
     pub fn raw(&self) -> PSECURITY_DESCRIPTOR {
-        self.0
-    }
-}
-
-impl Drop for SecurityDescriptor {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor was allocated by the SDDL conversion with
-        // `LocalAlloc` and is freed exactly once.
-        unsafe { LocalFree(self.0) };
+        self.0.as_ptr()
     }
 }
 
@@ -206,15 +262,39 @@ pub fn is_owned_by_system_or_administrators(handle: &OwnedHandle) -> io::Result<
     if status != 0 {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
+    // SAFETY: on success `descriptor` was allocated with `LocalAlloc` by
+    // `GetSecurityInfo`, and nothing else owns it. Owning it frees it on
+    // every path out of here.
+    let Some(descriptor) = (unsafe { LocalMemory::from_raw(descriptor) }) else {
+        // Null after success can't happen; see `SecurityDescriptor::from_sddl`.
+        return Err(io::ErrorKind::InvalidData.into());
+    };
     // SAFETY: on success `owner` points to a valid SID inside `descriptor`,
-    // which is alive until the `LocalFree` below; the call only reads it.
+    // which is alive until the end of this function; the call only reads it.
     let is_system = unsafe { IsWellKnownSid(owner, WinLocalSystemSid) } != 0;
     // SAFETY: `owner` still points into the live `descriptor` and the call
     // only reads the SID; the `||` skips it when LocalSystem already matched.
     let trusted = is_system || unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) } != 0;
-    // SAFETY: `descriptor` was allocated by `GetSecurityInfo` and is freed once.
-    unsafe { LocalFree(descriptor) };
+    drop(descriptor);
     Ok(trusted)
+}
+
+/// The string form of the SID at `sid` (`S-1-5-18`), or `None` when the
+/// system refuses it.
+///
+/// # Safety
+///
+/// `sid` must point at a valid SID that stays alive during the call.
+pub unsafe fn sid_to_string(sid: PSID) -> Option<String> {
+    let mut text: PWSTR = ptr::null_mut();
+    // SAFETY: the caller vouches for `sid`; `text` is a valid out-pointer.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return None;
+    }
+    // SAFETY: on success `text` is a NUL-terminated string the system
+    // allocated with `LocalAlloc`; nothing else owns it.
+    let text = unsafe { LocalMemory::from_raw(text) }?;
+    Some(text.text())
 }
 
 /// A connected byte-mode named pipe, client or server end.
@@ -563,6 +643,8 @@ mod tests {
         ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_KEY_DELETED,
         ERROR_NO_MORE_ITEMS, SetLastError,
     };
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::System::Memory::{LMEM_FIXED, LocalAlloc};
 
     /// World-readable, so the test also passes for a non-elevated user.
     const TEST_SDDL: &str = "D:(A;;GA;;;WD)";
@@ -727,6 +809,71 @@ mod tests {
     fn handle_wrapper_can_cross_threads() {
         fn assert_send_and_sync<T: Send + Sync>() {}
         assert_send_and_sync::<OwnedHandle>();
+    }
+
+    /// A `LocalAlloc` block holding `text` in UTF-16 and a NUL.
+    fn local_string(text: &str) -> LocalMemory<u16> {
+        let units: Vec<u16> = wide(text);
+        // SAFETY: a fixed block of the size asked for; the result is checked.
+        let block = unsafe { LocalAlloc(LMEM_FIXED, units.len() * 2) }.cast::<u16>();
+        assert!(!block.is_null(), "(LocalAlloc of {} bytes): expected a block", units.len() * 2);
+        // SAFETY: `block` holds room for `units.len()` units and doesn't
+        // overlap the vector.
+        unsafe { ptr::copy_nonoverlapping(units.as_ptr(), block, units.len()) };
+        // SAFETY: `block` is a `LocalAlloc` block that nothing else owns,
+        // holding a NUL-terminated string.
+        unsafe { LocalMemory::from_raw(block) }.expect("(LocalAlloc block): expected non-null")
+    }
+
+    #[test]
+    fn a_null_pointer_owns_nothing() {
+        // SAFETY: a null pointer is the case `from_raw` answers with `None`.
+        let owned = unsafe { LocalMemory::<u32>::from_raw(ptr::null_mut()) };
+        assert!(owned.is_none(), "(LocalMemory::from_raw(null)): expected None");
+    }
+
+    #[test]
+    fn local_memory_reads_what_the_block_holds() {
+        // SAFETY: a fixed block of the size asked for; the result is checked.
+        let block = unsafe { LocalAlloc(LMEM_FIXED, size_of::<u32>()) }.cast::<u32>();
+        assert!(!block.is_null(), "(LocalAlloc): expected a block");
+        // SAFETY: `block` is valid for a `u32` write.
+        unsafe { block.write(0xC0FF_EE42) };
+        // SAFETY: `block` is a `LocalAlloc` block that nothing else owns,
+        // now holding an initialised `u32`.
+        let owned = unsafe { LocalMemory::from_raw(block) }.expect("(block): expected non-null");
+        assert_eq!(owned.as_ptr(), block, "(LocalMemory::as_ptr): expected the block");
+        assert_eq!(owned.read(), 0xC0FF_EE42, "(LocalMemory::read): expected the stored value");
+    }
+
+    #[test]
+    fn local_memory_reads_a_string_up_to_its_terminator() {
+        for expected in ["", "S-1-5-18", "pt-BR \u{e9}\u{1f600}"] {
+            let received = local_string(expected).text();
+            assert_eq!(received, expected, "(LocalMemory::text): expected {expected:?}");
+        }
+    }
+
+    #[test]
+    fn a_sid_is_written_in_its_string_form() {
+        for expected in ["S-1-5-18", "S-1-5-32-544", "S-1-1-0"] {
+            let text = wide(expected);
+            let mut sid: PSID = ptr::null_mut();
+            // SAFETY: `text` is NUL-terminated and outlives the call; `sid` is
+            // a valid out-pointer.
+            let converted = unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) };
+            assert_ne!(converted, 0, "(SID {expected}): {}", io::Error::last_os_error());
+            // SAFETY: on success `sid` is a `LocalAlloc` block that nothing
+            // else owns; it is never read through the guard.
+            let owned = unsafe { LocalMemory::from_raw(sid) }.expect("(SID): expected non-null");
+            // SAFETY: `owned` holds the valid SID the conversion made.
+            let received = unsafe { sid_to_string(owned.as_ptr()) };
+            assert_eq!(
+                received.as_deref(),
+                Some(expected),
+                "(sid_to_string): expected {expected} | received: {received:?}"
+            );
+        }
     }
 
     #[test]

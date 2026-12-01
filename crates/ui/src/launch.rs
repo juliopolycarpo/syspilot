@@ -617,8 +617,7 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::scratch::ScratchDirectory;
-    use syspilot_proto::win::text_at;
-    use windows_sys::Win32::Foundation::LocalFree;
+    use syspilot_proto::win::LocalMemory;
     use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -857,12 +856,18 @@ mod tests {
             )
         };
         assert_eq!(status, 0, "(GetSecurityInfo {}): expected success", path.display());
+        // SAFETY: on success `descriptor` is a `LocalAlloc` block that
+        // nothing else owns. Owning it frees it when the assertions below
+        // fail as well.
+        let descriptor = unsafe { LocalMemory::from_raw(descriptor) }.unwrap_or_else(|| {
+            panic!("(GetSecurityInfo {}): expected a descriptor", path.display())
+        });
         let mut text: PWSTR = null_mut();
-        // SAFETY: `descriptor` was returned by the call above; `text` is a
-        // valid out-pointer.
+        // SAFETY: `descriptor` was returned by the call above and is alive;
+        // `text` is a valid out-pointer.
         let converted = unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor,
+                descriptor.as_ptr(),
                 SDDL_REVISION_1,
                 DACL_SECURITY_INFORMATION,
                 &mut text,
@@ -870,15 +875,11 @@ mod tests {
             )
         };
         assert_ne!(converted, 0, "(SDDL of {}): {}", path.display(), io::Error::last_os_error());
-        // SAFETY: on success `text` is a NUL-terminated string, alive until
-        // the `LocalFree` below.
-        let sddl = unsafe { text_at(text) };
-        // SAFETY: both buffers were allocated by the calls above with
-        // `LocalAlloc` and are freed once, after the last use.
-        unsafe { LocalFree(text.cast()) };
-        // SAFETY: as above, for the descriptor.
-        unsafe { LocalFree(descriptor) };
-        sddl
+        // SAFETY: on success `text` is a NUL-terminated string allocated with
+        // `LocalAlloc`; nothing else owns it.
+        let text = unsafe { LocalMemory::from_raw(text) }
+            .unwrap_or_else(|| panic!("(SDDL of {}): expected a string", path.display()));
+        text.text()
     }
 
     /// Whether this test run can make directories that Administrators own
