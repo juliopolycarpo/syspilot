@@ -32,17 +32,30 @@ pub struct OsError {
     pub context: String,
     /// Win32 error code, or 0 when there is none.
     pub code: u32,
+    /// Whether `context` is the whole message, as [`OsError::stated`] builds.
+    stated: bool,
 }
 
 impl OsError {
     /// Builds an error from its parts.
     pub fn new(kind: OsErrorKind, context: impl Into<String>, code: u32) -> Self {
-        Self { kind, context: context.into(), code }
+        Self { kind, context: context.into(), code, stated: false }
+    }
+
+    /// Builds an [`OsErrorKind::Other`] error whose `context` already says
+    /// what went wrong, as in `run X: expected exit code 0 | received: 1`.
+    /// It prints as `context` alone: [`OsError::new`] would add `: failed`
+    /// after a sentence that is already the failure.
+    pub fn stated(context: impl Into<String>) -> Self {
+        Self { kind: OsErrorKind::Other, context: context.into(), code: 0, stated: true }
     }
 }
 
 impl fmt::Display for OsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.stated {
+            return f.write_str(&self.context);
+        }
         let kind = match self.kind {
             OsErrorKind::AccessDenied => "access denied",
             OsErrorKind::NotFound => "not found",
@@ -564,5 +577,33 @@ mod tests {
     fn error_display_names_the_operation_and_code() {
         let error = OsError::new(OsErrorKind::AccessDenied, r"write HKLM\SOFTWARE\X\Value", 5);
         assert_eq!(error.to_string(), r"write HKLM\SOFTWARE\X\Value: access denied (error 5)");
+    }
+
+    #[test]
+    fn other_errors_that_name_an_operation_keep_the_failed_suffix() {
+        let with_code = OsError::new(OsErrorKind::Other, r"open key HKLM\SOFTWARE\X", 87);
+        assert_eq!(
+            with_code.to_string(),
+            r"open key HKLM\SOFTWARE\X: failed (error 87)",
+            "(operation with a Win32 code): expected the suffix and the code"
+        );
+        let without_code = OsError::new(OsErrorKind::Other, r"open key HKLM\SOFTWARE\X", 0);
+        assert_eq!(
+            without_code.to_string(),
+            r"open key HKLM\SOFTWARE\X: failed",
+            "(operation without a code): expected the suffix alone"
+        );
+    }
+
+    #[test]
+    fn a_stated_error_prints_its_context_alone() {
+        let error = OsError::stated("run C:\\apply.exe: expected exit code 0 | received: 1");
+        assert_eq!(
+            error.to_string(),
+            r"run C:\apply.exe: expected exit code 0 | received: 1",
+            "(stated error): expected no suffix after a sentence that is the failure"
+        );
+        assert_eq!(error.kind, OsErrorKind::Other, "(stated error): expected the Other kind");
+        assert_eq!(error.code, 0, "(stated error): expected no code");
     }
 }

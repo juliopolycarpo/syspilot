@@ -29,11 +29,7 @@ fn guid(text: &str, what: &str) -> Result<GUID, OsError> {
     parse_guid(text)
         .map(|(data1, data2, data3, data4)| GUID { data1, data2, data3, data4 })
         .ok_or_else(|| {
-            OsError::new(
-                OsErrorKind::Other,
-                format!("(power {what}): expected a GUID | received: {text:?}"),
-                0,
-            )
+            OsError::stated(format!("(power {what}): expected a GUID | received: {text:?}"))
         })
 }
 
@@ -275,13 +271,9 @@ fn stable_listing<T: PartialEq>(
         }
     }
     Err(last_error.unwrap_or_else(|| {
-        OsError::new(
-            OsErrorKind::Other,
-            format!(
-                "(power plans): expected two walks in a row to list the same plans | received: no two alike in {LISTING_WALKS} walks"
-            ),
-            0,
-        )
+        OsError::stated(format!(
+            "(power plans): expected two walks in a row to list the same plans | received: no two alike in {LISTING_WALKS} walks"
+        ))
     }))
 }
 
@@ -550,9 +542,10 @@ mod tests {
         let walks = (0..LISTING_WALKS).map(|n| ok_walk(&[["a", "b"][n % 2]])).collect();
         let (walk, count) = scripted(walks);
         let plans = stable_listing(walk);
-        let message = plans.as_ref().err().map(|error| error.context.clone()).unwrap_or_default();
+        let message = plans.as_ref().err().map(ToString::to_string).unwrap_or_default();
         assert!(
-            message.starts_with("(power plans): expected two walks in a row"),
+            message.starts_with("(power plans): expected two walks in a row")
+                && message.ends_with(&format!("no two alike in {LISTING_WALKS} walks")),
             "(plans changing each walk): expected a failure saying so | received: {plans:?}"
         );
         assert_eq!(
@@ -651,9 +644,12 @@ mod tests {
     #[test]
     fn malformed_guid_is_rejected_before_any_call() {
         let error = WinPowerOptions.read_value(BALANCED, "not-a-guid", "also-not").unwrap_err();
-        assert_eq!(error.context, "(power subgroup): expected a GUID | received: \"not-a-guid\"");
+        assert_eq!(
+            error.to_string(),
+            "(power subgroup): expected a GUID | received: \"not-a-guid\""
+        );
         let error = WinPowerOptions.delete_plan("not-a-guid").unwrap_err();
-        assert_eq!(error.context, "(power plan): expected a GUID | received: \"not-a-guid\"");
+        assert_eq!(error.to_string(), "(power plan): expected a GUID | received: \"not-a-guid\"");
     }
 
     #[test]

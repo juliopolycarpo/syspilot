@@ -18,7 +18,7 @@ use windows_sys::Win32::System::Services::{
 };
 
 use super::{last_error, os_error};
-use crate::os::{OsError, OsErrorKind, ServiceStart, Services};
+use crate::os::{OsError, ServiceStart, Services};
 
 /// The Windows service control manager.
 pub struct WinServices;
@@ -105,13 +105,9 @@ impl Services for WinServices {
             SERVICE_DEMAND_START => ServiceStart::Manual,
             SERVICE_DISABLED => ServiceStart::Disabled,
             other => {
-                return Err(OsError::new(
-                    OsErrorKind::Other,
-                    format!(
-                        "query service {service}: expected start type 0..=4 | received: {other}"
-                    ),
-                    0,
-                ));
+                return Err(OsError::stated(format!(
+                    "query service {service}: expected start type 0..=4 | received: {other}"
+                )));
             }
         }))
     }
@@ -196,8 +192,7 @@ pub fn start_service(service: &str, timeout: std::time::Duration) -> Result<(), 
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             state => {
-                let detail = format!("{}: still in state {state}", context());
-                return Err(OsError::new(OsErrorKind::Other, detail, 0));
+                return Err(OsError::stated(format!("{}: still in state {state}", context())));
             }
         }
     }
@@ -244,6 +239,7 @@ fn is_delayed(handle: &ScHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os::OsErrorKind;
 
     /// A service no Windows has.
     const MISSING: &str = "SysPilot-Test-NoSuchService";

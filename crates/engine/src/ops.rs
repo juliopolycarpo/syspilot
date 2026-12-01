@@ -262,11 +262,10 @@ pub fn revert(
             Some(undo) => run_expecting_success(os, action, undo, target),
             None => Ok(()),
         },
-        _ => Err(OsError::new(
-            OsErrorKind::Other,
-            format!("revert {}: the stored snapshot is for another action kind", action.describe()),
-            0,
-        )),
+        _ => Err(OsError::stated(format!(
+            "revert {}: the stored snapshot is for another action kind",
+            action.describe()
+        ))),
     }
 }
 
@@ -411,11 +410,9 @@ fn run_expecting_success(
 ) -> Result<(), OsError> {
     match run_command(os, action, command, target)? {
         0 => Ok(()),
-        exit => Err(OsError::new(
-            OsErrorKind::Other,
-            format!("run {command}: expected exit code 0 | received: {exit}"),
-            0,
-        )),
+        exit => {
+            Err(OsError::stated(format!("run {command}: expected exit code 0 | received: {exit}")))
+        }
     }
 }
 
@@ -800,7 +797,7 @@ mod tests {
         let fake = FakeOs::default();
         fake.launcher.script(r"C:\apply.exe", Ok(2));
         let error = apply(&fake.os(), &command_action(false, false), &Target::Machine).unwrap_err();
-        assert_eq!(error.context, r"run C:\apply.exe: expected exit code 0 | received: 2");
+        assert_eq!(error.to_string(), r"run C:\apply.exe: expected exit code 0 | received: 2");
     }
 
     #[test]
@@ -879,7 +876,7 @@ mod tests {
         let error = revert(&fake.os(), &action, &Target::Machine, &Snapshot::Command).unwrap_err();
         assert_eq!(
             error.to_string(),
-            r"revert HKLM\SOFTWARE\SysPilot-Test\Ops\Value = dword:1: the stored snapshot is for another action kind: failed",
+            r"revert HKLM\SOFTWARE\SysPilot-Test\Ops\Value = dword:1: the stored snapshot is for another action kind",
             "(registry action, command snapshot): expected the refusal to name both"
         );
         assert_eq!(fake.registry.engine_writes(), 0, "(refused revert): expected no write");
