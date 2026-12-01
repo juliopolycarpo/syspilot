@@ -1204,7 +1204,9 @@ that refuses to end because it is already exiting.
 
 **Not covered.** A program that exits by itself during the 10 s wait is still
 judged by the list and its image path, and so is the identification before
-ending (#269).
+ending (#269). A program that refused `TerminateProcess` while still running
+and then exits on its own within the grace is named as a survivor and not
+waited for, because no handle is kept for it.
 
 ## 41. The package test fails where the app shows no window, and says what it was doing
 

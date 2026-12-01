@@ -120,6 +120,12 @@ pub trait ProcessTable {
     /// which is when it no longer holds its files: `Ok(true)` when it has,
     /// `Ok(false)` when it was still running after `within`.
     fn has_exited(&self, ending: &Self::Ending, within: Duration) -> Result<bool, String>;
+
+    /// The time as this table sees it, which is what bounds are counted
+    /// against: the system clock, unless a fake plays another.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 /// A process that was asked to end, held by the handle that asked.
@@ -422,10 +428,10 @@ pub fn wait_then_end(
     }
     // One bound for all of them, so that the last one waited for gets what is
     // left of it, which is all it needs if it has exited in the meantime.
-    let deadline = Instant::now() + grace;
+    let deadline = table.now() + grace;
     let mut ended = Vec::new();
     for (program, by_this_call, handle) in ending {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(table.now());
         match table.has_exited(&handle, left) {
             Ok(true) if by_this_call => ended.push(program.clone()),
             Ok(true) => {}
@@ -546,6 +552,8 @@ mod fake {
     pub struct FakeEnding {
         pid: u32,
         signals: Signals,
+        /// The table's clock when it was asked to end.
+        asked_at: Duration,
     }
 
     /// One wait for a process to exit, as the table saw it.
@@ -575,6 +583,17 @@ mod fake {
         asked: RefCell<Vec<u32>>,
         /// Every wait for a process to exit, in order.
         waited: RefCell<Vec<FakeWait>>,
+        /// How far the table's clock has moved. Only a wait moves it, by as
+        /// long as the wait took, so a test can tell how much of a bound the
+        /// waits before it used up.
+        elapsed: Cell<Duration>,
+    }
+
+    /// Where the table's clock starts: any instant will do, as only the
+    /// distance from it is played.
+    fn epoch() -> Instant {
+        static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        *EPOCH
     }
 
     impl FakeProcessTable {
@@ -733,7 +752,7 @@ mod fake {
                 self.gone.borrow_mut().push(pid);
                 return Ok(Terminated::Gone);
             };
-            let ending = FakeEnding { pid, signals: process.signals };
+            let ending = FakeEnding { pid, signals: process.signals, asked_at: self.elapsed.get() };
             match process.on_end {
                 OnEnd::Refused => Err(format!(
                     "(end process {pid}): expected the process ended | received: Access is denied. (os error 5)"
@@ -755,14 +774,31 @@ mod fake {
                 asked_so_far: self.asked.borrow().len(),
                 within,
             });
+            let now = self.elapsed.get();
             match ending.signals {
-                Signals::After(after) => Ok(after <= within),
-                Signals::Never => Ok(false),
+                Signals::After(after) => {
+                    // The processes end in parallel: it is signaled `after`
+                    // it was asked to end, whichever wait comes first.
+                    let signaled_at = ending.asked_at + after;
+                    let seen = signaled_at <= now + within;
+                    // A wait that sees the exit ends there, and not before the
+                    // wait began; one that doesn't runs out its time.
+                    self.elapsed.set(if seen { now.max(signaled_at) } else { now + within });
+                    Ok(seen)
+                }
+                Signals::Never => {
+                    self.elapsed.set(now + within);
+                    Ok(false)
+                }
                 Signals::Fails => Err(format!(
                     "(wait for process {}): expected the process exited or still running | received: wait result 0xffffffff (The handle is invalid. (os error 6))",
                     ending.pid
                 )),
             }
+        }
+
+        fn now(&self) -> Instant {
+            epoch() + self.elapsed.get()
         }
     }
 }
@@ -1051,12 +1087,41 @@ mod tests {
             vec![(4120, 2), (4188, 2)],
             "(waits for an exit): expected both programs asked to end before the first wait"
         );
-        assert!(
-            waits[0].within <= grace && waits[1].within <= waits[0].within,
-            "(time given to each wait): expected one grace shared, never more | received: {waits:?}"
+        // The table's clock only moves when a wait runs out its time: the
+        // first wait gets the whole grace and a program that never exits uses
+        // all of it, so the second gets none. It still sees that program has
+        // exited, as the two were ended together and it was signaled meanwhile.
+        assert_eq!(
+            waits.iter().map(|wait| wait.within).collect::<Vec<_>>(),
+            vec![grace, Duration::ZERO],
+            "(time given to each wait): expected one grace shared, the rest of it for the second | received: {waits:?}"
         );
         assert_eq!(outcome.ended, vec![program(4188, "syspilot-sensors.exe")]);
         assert_eq!(outcome.survivors.len(), 1, "(survivors): expected only 4120 | {outcome:?}");
+    }
+
+    #[test]
+    fn each_wait_gets_what_the_ones_before_it_left_of_the_grace() {
+        // Both are signaled meanwhile: the first wait ends at 5 ms, the second
+        // has the rest of the 100 ms and finds its program signaled at 12 ms.
+        let table = FakeProcessTable::default()
+            .slow_to_exit(4120, &image("syspilot.exe"), Duration::from_millis(5))
+            .slow_to_exit(4188, &image("syspilot-sensors.exe"), Duration::from_millis(12));
+        let grace = Duration::from_millis(100);
+        let outcome = wait_then_end(&table, folder(), OWN_PID, SHORT, grace, QUICK).unwrap();
+        let waits = table.waits();
+        assert_eq!(
+            waits.iter().map(|wait| wait.within).collect::<Vec<_>>(),
+            vec![grace, Duration::from_millis(95)],
+            "(time given to each wait): expected the grace, then what the first left of it | received: {waits:?}"
+        );
+        assert_eq!(
+            (outcome.ended, outcome.survivors),
+            (
+                vec![program(4120, "syspilot.exe"), program(4188, "syspilot-sensors.exe")],
+                Vec::<String>::new()
+            )
+        );
     }
 
     #[test]
