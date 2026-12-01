@@ -652,6 +652,7 @@ mod tests {
 
     const POWER_SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
     const HIGH: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+    const NAME_PROBLEM: &str = "A plan name needs 1 to 64 characters, without line breaks or tabs.";
 
     fn values(pairs: &[(&str, u32, u32)]) -> Vec<PowerSettingValue> {
         pairs
@@ -722,7 +723,11 @@ mod tests {
             (90, "90 seconds"),
         ];
         for (seconds, expected) in cases {
-            assert_eq!(timeout_text(seconds), expected, "(timeout {seconds} s)");
+            let received = timeout_text(seconds);
+            assert_eq!(
+                received, expected,
+                "(timeout {seconds} s): expected {expected:?} | received: {received:?}"
+            );
         }
     }
 
@@ -1244,11 +1249,25 @@ mod tests {
             battery_plan: Some(POWER_SAVER.into()),
             ..PowerConfig::default()
         };
-        assert!(removal_refusal(&power, None, HIGH).unwrap().contains("uses now"));
-        assert!(
-            removal_refusal(&power, Some(&used), POWER_SAVER).unwrap().contains("SysPilot uses")
-        );
-        assert_eq!(removal_refusal(&power, None, POWER_SAVER), None);
+        let cases = [
+            (
+                removal_refusal(&power, None, HIGH),
+                Some("Windows can't remove the plan it uses now."),
+                "the active plan",
+            ),
+            (
+                removal_refusal(&power, Some(&used), POWER_SAVER),
+                Some("SysPilot uses this plan. Choose another plan above first."),
+                "the plan chosen for on battery",
+            ),
+            (removal_refusal(&power, None, POWER_SAVER), None, "a plan nothing uses"),
+        ];
+        for (received, expected, case) in cases {
+            assert_eq!(
+                received, expected,
+                "(removing {case}): expected {expected:?} | received: {received:?}"
+            );
+        }
     }
 
     #[test]
@@ -1286,12 +1305,27 @@ mod tests {
             "(no plan chosen): expected a copy of the active plan, name trimmed"
         );
         form.from = Some(HIGH.into());
-        assert_eq!(form.copied_index(&power), Some(1));
+        let copied = form.copied_index(&power);
+        assert_eq!(
+            copied,
+            Some(1),
+            "(High performance chosen): expected its place in the list | received: {copied:?}"
+        );
         form.name = "a\tb".into();
-        assert_eq!(form.add_change(&power), Err(name_problem("a\tb").unwrap().to_owned()));
+        let received = form.add_change(&power);
+        assert_eq!(
+            received,
+            Err(NAME_PROBLEM.to_owned()),
+            "(name with a tab): expected the name refused | received: {received:?}"
+        );
         let empty = PowerStatus::default();
         form.name = "Quiet".into();
-        assert!(form.add_change(&empty).unwrap_err().contains("no plan to copy"));
+        let received = form.add_change(&empty);
+        assert_eq!(
+            received,
+            Err("There is no plan to copy. Wait for the plans to load and try again.".to_owned()),
+            "(no plans listed): expected the refusal to wait | received: {received:?}"
+        );
     }
 
     #[test]
@@ -1321,33 +1355,24 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_picker_does_not_claim_the_tweaks() {
-        for can_change in [true, false] {
-            let with = plan_settings_detail(true, can_change);
-            assert!(
-                with.contains("up to the tweaks"),
-                "(tweaks follow): expected them excluded | received: {with}"
-            );
-            let without = plan_settings_detail(false, can_change);
-            assert!(
-                !without.contains("tweaks"),
-                "(no tweaks): expected them unnamed | received: {without}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_plan_picker_speaks_of_changes_only_to_who_can_make_them() {
-        for tweaks_follow in [true, false] {
-            let admin = plan_settings_detail(tweaks_follow, true);
-            assert!(
-                admin.ends_with("A change applies to this plan only."),
-                "(administrator): expected where a change goes | received: {admin}"
-            );
-            let reader = plan_settings_detail(tweaks_follow, false);
-            assert!(
-                !reader.contains("change"),
-                "(standard user): expected no word of changes | received: {reader}"
+    fn the_plan_picker_stops_before_the_tweaks_and_speaks_of_changes_only_to_who_can_make_them() {
+        let cases = [
+            (
+                (true, true),
+                "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only.",
+            ),
+            (
+                (false, true),
+                "The settings below belong to this plan. A change applies to this plan only.",
+            ),
+            ((true, false), "The settings below, up to the tweaks, belong to this plan."),
+            ((false, false), "The settings below belong to this plan."),
+        ];
+        for ((tweaks_follow, can_change), expected) in cases {
+            let received = plan_settings_detail(tweaks_follow, can_change);
+            assert_eq!(
+                received, expected,
+                "(tweaks follow {tweaks_follow}, can change {can_change}): expected {expected:?} | received: {received:?}"
             );
         }
     }
@@ -1362,16 +1387,12 @@ mod tests {
             ("balanced", None, name_taken(&power, "balanced", None)),
             ("High Performance", Some(HIGH), None),
         ] {
+            let received = typed_name_problem(&power, typed, except);
             assert_eq!(
-                typed_name_problem(&power, typed, except),
-                expected,
-                "(typed {typed:?}, renaming {except:?}): expected {expected:?}"
+                received, expected,
+                "(typed {typed:?}, renaming {except:?}): expected {expected:?} | received: {received:?}"
             );
         }
-        assert!(
-            typed_name_problem(&power, "balanced", None).is_some(),
-            "(typed balanced): expected the taken name called out"
-        );
     }
 
     #[test]
@@ -1379,10 +1400,10 @@ mod tests {
         for (typed, expected) in
             [("Quiet", false), (" Quiet ", false), ("  ", false), ("quiet", true), ("Calm", true)]
         {
+            let received = rename_entered("Quiet", typed);
             assert_eq!(
-                rename_entered("Quiet", typed),
-                expected,
-                "(rename Quiet to {typed:?}): expected Save enabled = {expected}"
+                received, expected,
+                "(rename Quiet to {typed:?}): expected Save enabled = {expected} | received: {received}"
             );
         }
     }
@@ -1391,13 +1412,25 @@ mod tests {
     fn a_rename_needs_a_plan_and_a_valid_name() {
         let power = laptop();
         let mut form = PowerForm::default();
-        assert_eq!(form.rename_change(&power), Err("No plan is being renamed.".to_owned()));
-        form.renaming = Some((HIGH.into(), " ".into()));
-        assert!(form.rename_change(&power).is_err(), "(blank name): expected a refusal");
-        form.renaming = Some((HIGH.into(), "Fast".into()));
+        let received = form.rename_change(&power);
         assert_eq!(
-            form.rename_change(&power),
-            Ok(PowerChange::RenamePlan { plan: HIGH.into(), name: "Fast".into() })
+            received,
+            Err("No plan is being renamed.".to_owned()),
+            "(no plan chosen): expected the refusal | received: {received:?}"
+        );
+        form.renaming = Some((HIGH.into(), " ".into()));
+        let received = form.rename_change(&power);
+        assert_eq!(
+            received,
+            Err(NAME_PROBLEM.to_owned()),
+            "(blank name): expected the name refused | received: {received:?}"
+        );
+        form.renaming = Some((HIGH.into(), "Fast".into()));
+        let received = form.rename_change(&power);
+        assert_eq!(
+            received,
+            Ok(PowerChange::RenamePlan { plan: HIGH.into(), name: "Fast".into() }),
+            "(rename High performance to Fast): expected the change | received: {received:?}"
         );
     }
 
@@ -1406,28 +1439,45 @@ mod tests {
         let power = laptop();
         let taken = "There is already a plan named \"balanced\". Choose another name.";
         let form = PowerForm { name: " balanced ".into(), ..PowerForm::default() };
-        assert_eq!(form.add_change(&power), Err(taken.to_owned()), "(add \" balanced \")");
+        let received = form.add_change(&power);
+        assert_eq!(
+            received,
+            Err(taken.to_owned()),
+            "(add \" balanced \"): expected the name refused | received: {received:?}"
+        );
 
         let renaming = |name: &str| PowerForm {
             renaming: Some((HIGH.into(), name.into())),
             ..PowerForm::default()
         };
+        let received = renaming("balanced").rename_change(&power);
         assert_eq!(
-            renaming("balanced").rename_change(&power),
+            received,
             Err(taken.to_owned()),
-            "(rename High performance to balanced)"
+            "(rename High performance to balanced): expected the name refused | received: {received:?}"
         );
-        let own = renaming("HIGH PERFORMANCE").rename_change(&power);
-        assert!(
-            own.is_ok(),
-            "(rename to its own name in capitals): expected Ok | received: {own:?}"
+        let received = renaming("HIGH PERFORMANCE").rename_change(&power);
+        assert_eq!(
+            received,
+            Ok(PowerChange::RenamePlan { plan: HIGH.into(), name: "HIGH PERFORMANCE".into() }),
+            "(rename to its own name in capitals): expected the rename | received: {received:?}"
         );
     }
 
     #[test]
     fn the_keep_line_says_who_can_choose() {
-        assert!(keep_detail(None).starts_with("Administrators"));
-        assert!(keep_detail(Some(&PowerConfig::default())).contains("puts them back"));
-        assert_eq!(name_problem("Quiet"), None);
+        let received = keep_detail(None);
+        assert_eq!(
+            received, "Administrators can choose whether SysPilot keeps these settings.",
+            "(reader who can't see the profile): expected the administrators line | received: {received}"
+        );
+        let received = keep_detail(Some(&PowerConfig::default()));
+        assert_eq!(
+            received,
+            "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
+            "(administrator): expected the line on ticking | received: {received}"
+        );
+        let received = name_problem("Quiet");
+        assert_eq!(received, None, "(name Quiet): expected no problem | received: {received:?}");
     }
 }

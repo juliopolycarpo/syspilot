@@ -91,26 +91,51 @@ pub enum Scenario {
 }
 
 impl Scenario {
+    /// Every scenario. [`Self::parse`] reads names from here and
+    /// [`Self::name`] is an exhaustive match, so a scenario has one name and
+    /// the parser and the capture scripts see the same list.
+    const ALL: [Self; 15] = [
+        Self::Healthy,
+        Self::NoDriver,
+        Self::StandardUser,
+        Self::Stopped,
+        Self::FanControl,
+        Self::FanReadOnly,
+        Self::FanNoDriver,
+        Self::FanUnknownBoard,
+        Self::UpdateAvailable,
+        Self::TuningHeld,
+        Self::TuningNone,
+        Self::PowerHeld,
+        Self::PowerDesktop,
+        Self::PowerUnreadable,
+        Self::RegionHeld,
+    ];
+
+    /// The value of `--demo` that plays this scenario.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::NoDriver => "no-driver",
+            Self::StandardUser => "standard-user",
+            Self::Stopped => "stopped",
+            Self::FanControl => "fan-control",
+            Self::FanReadOnly => "fan-read-only",
+            Self::FanNoDriver => "fan-no-driver",
+            Self::FanUnknownBoard => "fan-unknown-board",
+            Self::UpdateAvailable => "update-available",
+            Self::TuningHeld => "tuning-held",
+            Self::TuningNone => "tuning-none",
+            Self::PowerHeld => "power-held",
+            Self::PowerDesktop => "power-desktop",
+            Self::PowerUnreadable => "power-unreadable",
+            Self::RegionHeld => "region-held",
+        }
+    }
+
     /// Parses the value of `--demo`.
     pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "healthy" => Some(Self::Healthy),
-            "no-driver" => Some(Self::NoDriver),
-            "standard-user" => Some(Self::StandardUser),
-            "stopped" => Some(Self::Stopped),
-            "fan-control" => Some(Self::FanControl),
-            "fan-read-only" => Some(Self::FanReadOnly),
-            "fan-no-driver" => Some(Self::FanNoDriver),
-            "fan-unknown-board" => Some(Self::FanUnknownBoard),
-            "update-available" => Some(Self::UpdateAvailable),
-            "tuning-held" => Some(Self::TuningHeld),
-            "tuning-none" => Some(Self::TuningNone),
-            "power-held" => Some(Self::PowerHeld),
-            "power-desktop" => Some(Self::PowerDesktop),
-            "power-unreadable" => Some(Self::PowerUnreadable),
-            "region-held" => Some(Self::RegionHeld),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|scenario| scenario.name() == name)
     }
 
     /// Whether PawnIO is installed in this scenario, and with it the
@@ -1573,7 +1598,13 @@ mod tests {
             "(kept format): expected the one picked"
         );
         let refused = demo.send(&Request::ChangeRegion(RegionChange::TimeZone("Mars".into())));
-        assert!(refused.is_err(), "(unknown zone): expected a refusal");
+        assert_eq!(
+            refused,
+            Err(Failure::Other(
+                "Windows didn't set the time zone. There is no time zone Mars.".into()
+            )),
+            "(unknown zone): expected a refusal | received: {refused:?}"
+        );
         demo.send(&Request::ChangeRegion(RegionChange::Enforce(false))).unwrap();
         let (_, config) = region_of(&demo);
         assert_eq!(
@@ -1644,7 +1675,11 @@ mod tests {
         assert_eq!(power_of(&demo).0.plan(&copy).unwrap().name, "Renamed");
 
         let in_use = change(&demo, PowerChange::DeletePlan { plan: DEMO_HIGH_PLAN.into() });
-        assert!(in_use.is_err(), "(active plan): expected a refusal | received: {in_use:?}");
+        assert_eq!(
+            in_use,
+            Err(Failure::Other("SysPilot can't remove a plan that is in use.".into())),
+            "(active plan): expected a refusal | received: {in_use:?}"
+        );
         change(&demo, PowerChange::DeletePlan { plan: copy.clone() }).unwrap();
         assert!(power_of(&demo).0.plan(&copy).is_none());
     }
@@ -1696,8 +1731,11 @@ mod tests {
         let unread = DemoBackend::new(Scenario::PowerUnreadable);
         change(&unread, PowerChange::Enforce(false)).unwrap();
         let refused = change(&unread, PowerChange::Enforce(true));
-        assert!(
-            refused.is_err(),
+        assert_eq!(
+            refused,
+            Err(Failure::Other(
+                "Windows did not say whether hibernation or fast startup is on.".into()
+            )),
             "(keep, switches unread): expected a refusal | received: {refused:?}"
         );
         assert!(!power_of(&unread).1.enforce, "(refused): expected nothing kept");
@@ -1917,7 +1955,12 @@ mod tests {
         assert_eq!(phases, [FanPhase::Manual, FanPhase::Manual, FanPhase::FailSafe]);
         let held = &fans.channels[2];
         assert_eq!(held.target_duty_pct, Some(100));
-        assert!(held.problem.is_some(), "(held channel): expected a problem text | received: none");
+        assert_eq!(
+            held.problem.as_deref(),
+            Some("The temperature sensor board.temp2 stopped answering"),
+            "(held channel): expected a problem text | received: {:?}",
+            held.problem
+        );
         for channel in &fans.channels {
             assert!(channel.active, "(active of {}): expected true", channel.channel);
             let temperatures: Vec<u8> = channel.curve.iter().map(|point| point.temp_c()).collect();
@@ -2050,17 +2093,42 @@ mod tests {
 
     #[test]
     fn scenario_names_parse() {
-        assert_eq!(Scenario::parse("tuning-held"), Some(Scenario::TuningHeld));
-        assert_eq!(Scenario::parse("tuning-none"), Some(Scenario::TuningNone));
-        assert_eq!(Scenario::parse("fan-control"), Some(Scenario::FanControl));
-        assert_eq!(Scenario::parse("fan-read-only"), Some(Scenario::FanReadOnly));
-        assert_eq!(Scenario::parse("fan-no-driver"), Some(Scenario::FanNoDriver));
-        assert_eq!(Scenario::parse("fan-unknown-board"), Some(Scenario::FanUnknownBoard));
-        assert_eq!(Scenario::parse("no-driver"), Some(Scenario::NoDriver));
-        assert_eq!(Scenario::parse("standard-user"), Some(Scenario::StandardUser));
-        assert_eq!(Scenario::parse("power-held"), Some(Scenario::PowerHeld));
-        assert_eq!(Scenario::parse("power-desktop"), Some(Scenario::PowerDesktop));
-        assert_eq!(Scenario::parse("power-unreadable"), Some(Scenario::PowerUnreadable));
+        for scenario in Scenario::ALL {
+            let received = Scenario::parse(scenario.name());
+            assert_eq!(
+                received,
+                Some(scenario),
+                "(--demo {}): expected {scenario:?} | received: {received:?}",
+                scenario.name()
+            );
+        }
         assert_eq!(Scenario::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn scenario_names_are_the_ones_the_capture_scripts_pass() {
+        // Fixed here so that renaming one breaks this test and not a capture.
+        let names: Vec<&str> = Scenario::ALL.iter().map(|scenario| scenario.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "healthy",
+                "no-driver",
+                "standard-user",
+                "stopped",
+                "fan-control",
+                "fan-read-only",
+                "fan-no-driver",
+                "fan-unknown-board",
+                "update-available",
+                "tuning-held",
+                "tuning-none",
+                "power-held",
+                "power-desktop",
+                "power-unreadable",
+                "region-held",
+            ],
+            "(scenario names): expected the 15 names in the order of the enum"
+        );
     }
 }
