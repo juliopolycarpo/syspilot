@@ -1512,7 +1512,23 @@ static PANIC_PATH_RAN: AtomicBool = AtomicBool::new(false);
 /// Whether the panic hook has handed this process's fans back. Read when a
 /// fan bus is opened.
 pub(crate) fn panic_path_has_run() -> bool {
+    // In a test build the flag is one test's own: a thread that does not hold
+    // the serial guard sees it clear, so a test running beside the one that
+    // set it opens its buses as in production before any panic.
+    #[cfg(test)]
+    if !HOLDS_PANIC_HOOK_SERIAL.get() {
+        return false;
+    }
     PANIC_PATH_RAN.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread holds [`PanicHookTestGuard`], and so may see the
+    /// process-wide flag.
+    static HOLDS_PANIC_HOOK_SERIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a panic on this thread is one a test means the hook to handle.
+    static PANIC_HOOK_APPLIES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What a test that runs the hook holds: the lock that keeps one test's hook
@@ -1527,6 +1543,7 @@ pub(crate) struct PanicHookTestGuard {
 impl Drop for PanicHookTestGuard {
     fn drop(&mut self) {
         PANIC_PATH_RAN.store(false, Ordering::SeqCst);
+        HOLDS_PANIC_HOOK_SERIAL.set(false);
     }
 }
 
@@ -1538,13 +1555,33 @@ pub(crate) fn serialize_panic_hook_tests() -> PanicHookTestGuard {
     static SERIAL: Mutex<()> = Mutex::new(());
     let guard = locked(&SERIAL);
     PANIC_PATH_RAN.store(false, Ordering::SeqCst);
+    HOLDS_PANIC_HOOK_SERIAL.set(true);
     PanicHookTestGuard { _serial: guard }
+}
+
+/// Spawns a thread whose panic the process-wide hook handles. In a test build
+/// the hook ignores a panic on any other thread (a `should_panic` test or a
+/// failed assertion elsewhere), so it cannot restore the fans of the test that
+/// holds the slot. The caller holds [`serialize_panic_hook_tests`].
+#[cfg(test)]
+pub(crate) fn spawn_with_panic_hook<T: Send + 'static>(
+    body: impl FnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    std::thread::spawn(move || {
+        PANIC_HOOK_APPLIES.set(true);
+        body()
+    })
 }
 
 /// Wraps the current panic hook with one that runs the slot's release first.
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        #[cfg(test)]
+        if !PANIC_HOOK_APPLIES.get() {
+            previous(info);
+            return;
+        }
         // Bounded like everything else on this path: the slot lock is only
         // held for a swap, but a hook must never be the thing that hangs.
         let installed = locked_before(&PANIC_SLOT, Instant::now() + PANIC_LOCK_WAIT)
@@ -4586,7 +4623,7 @@ may-stop = true
         set_panic_slot(Some(release));
         // The panic of issue 10: inside a step, with the controller locked.
         let step = shared.clone();
-        let result = std::thread::spawn(move || {
+        let result = spawn_with_panic_hook(move || {
             let _controller_locked = step.lock().unwrap();
             panic!("injected panic during a control step");
         })
@@ -4665,13 +4702,52 @@ may-stop = true
         let original_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |_| *witness.lock().unwrap() = true));
         install_panic_hook();
-        let result = std::thread::spawn(|| panic!("injected panic with no session")).join();
+        let result = spawn_with_panic_hook(|| panic!("injected panic with no session")).join();
         std::panic::set_hook(original_hook);
         assert!(result.is_err());
         assert!(*chained.lock().unwrap(), "the previous hook ran");
         assert!(
             !panic_path_has_run(),
             "(process flag): expected a panic with no session to leave the process free to open one"
+        );
+    }
+
+    #[test]
+    fn a_thread_without_the_serial_guard_does_not_see_the_flag_another_test_set() {
+        let _serial = serialize_panic_hook_tests();
+        PANIC_PATH_RAN.store(true, Ordering::SeqCst);
+        assert!(panic_path_has_run(), "setup: the holder of the guard sees the flag");
+        // The guard is still held while this thread reads, as it is while a
+        // neighbouring test builds a bus.
+        let seen_elsewhere = std::thread::spawn(panic_path_has_run).join().unwrap();
+        assert!(
+            !seen_elsewhere,
+            "(process flag on a thread outside the guard): expected clear | received: set"
+        );
+    }
+
+    #[test]
+    fn a_panic_on_a_thread_that_did_not_opt_in_leaves_the_slot_and_the_flag_alone() {
+        let _serial = serialize_panic_hook_tests();
+        let Rig { controller, channels, .. } = controlled();
+        let release = controller.panic_release();
+        let original_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        install_panic_hook();
+        set_panic_slot(Some(release));
+        // A failing assertion or `should_panic` test elsewhere in the crate.
+        let result = std::thread::spawn(|| panic!("injected panic from an unrelated test")).join();
+        set_panic_slot(None);
+        std::panic::set_hook(original_hook);
+
+        assert!(result.is_err(), "setup: the thread panicked");
+        assert!(
+            !PANIC_PATH_RAN.load(Ordering::SeqCst),
+            "(process flag): expected an unrelated panic not to mark the process"
+        );
+        assert!(
+            channels.iter().all(FakeFanChannel::is_manual),
+            "(slot holder's channels): expected an unrelated panic not to restore them"
         );
     }
 }

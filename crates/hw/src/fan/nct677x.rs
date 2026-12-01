@@ -634,7 +634,7 @@ mod tests {
     use crate::fan::failsafe::{
         ChannelEvent, ChannelPlan, FailSafePolicy, FanController, OriginalStore, PanicRelease,
         Phase, StoreError, Tuning, install_panic_release, remove_panic_release,
-        serialize_panic_hook_tests,
+        serialize_panic_hook_tests, spawn_with_panic_hook,
     };
 
     const BASE: u16 = 0x0A20;
@@ -1210,7 +1210,7 @@ may-stop = false
         let release = first_controller.panic_release();
         install_panic_release(release.clone());
         let panicked =
-            std::thread::spawn(|| panic!("injected panic on a thread of the worker")).join();
+            spawn_with_panic_hook(|| panic!("injected panic on a thread of the worker")).join();
         remove_panic_release(&release);
         assert!(panicked.is_err(), "setup: the thread panicked");
         assert_eq!(first.register(0x102), BIOS_MODE, "setup: the hook handed pwm1 back");
