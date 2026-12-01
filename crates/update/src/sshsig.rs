@@ -497,8 +497,14 @@ mod tests {
 
     #[test]
     fn this_build_carries_at_least_one_release_key() {
-        // `trusted_keys` refuses an empty list, so success means one key or more.
-        assert_eq!(trusted_keys(), parse_signers(SIGNERS_FILE));
+        // `trusted_keys` refuses an empty list, so success means one key or
+        // more. Compared with `Ok`: a garbled line in the signers file makes
+        // both calls the same `Err`, and every check and install would fail.
+        let keys = trusted_keys();
+        assert!(
+            keys.as_ref().is_ok_and(|keys| !keys.is_empty()),
+            "(installer/update-signers): expected at least one valid release key | received: {keys:?}"
+        );
         // Comments and lines without a key are skipped; a key that is cut
         // short is an error, not a missing key.
         assert_eq!(parse_signers("# nothing\n\nname only\n"), Ok(Vec::new()));
