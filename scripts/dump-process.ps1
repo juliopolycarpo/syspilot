@@ -33,7 +33,8 @@
     The process to dump.
 
 .PARAMETER Path
-    The file to write. It is replaced if it exists.
+    The file to write. It is replaced if it exists. A relative path is
+    relative to PowerShell's current location.
 
 .EXAMPLE
     ./scripts/dump-process.ps1 -ProcessId 1234 -Path ./target/package-test/app.dmp
@@ -45,6 +46,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# A full path for .NET, which resolves a relative one against the process's
+# directory, not PowerShell's location, while the cmdlets below use the
+# location: the dump and its reason file would end up in two folders. An
+# absolute -Path stays as it is, and the file need not exist yet.
+$Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
 
 # Guarded so that a second run in the same session does not re-add the type.
 if (-not ('SysPilot.MiniDumper' -as [type])) {
