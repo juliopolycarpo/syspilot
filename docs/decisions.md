@@ -1021,15 +1021,25 @@ updates and removes a package built from these executables.
 **Decision.** When the panic hook restores a channel it first calls
 `FanChannel::halt_bus` on its own handle. On the NCT677x that sets a `halted`
 flag on the fan bus while holding the bus lock, and from then on the bus
-refuses every write that is not a restore (a takeover, a curve duty, full duty
-with or without the ISA mutex), on every handle of that bus. Reads and
+refuses every write that is neither a restore nor a write of 100 % (a takeover
+and a curve duty are refused), on every handle of that bus. Reads and
 restores still go through, so the hook's own restore, a later release and the
-next start's recovery work as before. The takeover has a second guard: after
+next start's recovery work as before. A write of 100 %, through the mutex or
+around it (decision 36), is taken only for a channel that no restore has handed back: the bus records
+each completed restore of a halted bus, under the bus lock, and refuses 100 %
+to that channel from then on. Every refusal of the halt is a distinct error,
+and a controller that meets it stops controlling that channel for the rest of
+the session: it hands the channel back from its saved registers if it has some
+(holding it at 100 % while that fails), says once, after the release, that fan
+control stopped after an internal error and stays off until the service
+restarts, and from the next tick reads, saves and writes nothing for it. The
+refusal doesn't set the controller's belief that the channel is in manual
+mode, since nothing was written. The takeover has a second guard: after
 `take_manual` returns, `take_control` checks that the channel's saved original
 is still there, and if the hook cleared it meanwhile it hands the channel back
-from its own copy, reports a problem and does not enter the manual phase. A
-hook that finds no saved original for a channel does not halt anything. The
-flag belongs to the bus; each session opens its own bus, so a session started
+from its own copy and stops controlling the channel the same way. A hook that
+finds no saved original for a channel does not halt anything. The flag
+belongs to the bus; each session opens its own bus, so a session started
 after a panic is not halted.
 
 **Why.** The controller saves a channel's original in the record the hook
@@ -1052,10 +1062,30 @@ finishes before the takeover takes the bus lock, the check covers one that
 finishes after the write and before the controller looks at its record. The
 halt comes before the restore so that no write can slip in between the two.
 
-**Cost.** A bus the hook halted writes nothing but restores for the rest of
-its session, so an unwinding build (a test, say) whose thread panicked while
-a channel was held does not take that channel again; the release build aborts,
-so it never sees this. The hook's wait for a bus lock held by its own thread,
+A halt that only refused would leave two things wrong, which is why it has the
+100 % exception and the distinct error. A hook whose restore fails (the bus
+held by another program, the bypass of decision 36 not yet allowed) leaves the
+fan in manual mode at its last curve duty; refusing 100 % as well would stop
+the controller's hold at full duty, which a halted bus must let through
+because it can only raise the fan. And a controller that kept trying to take a
+halted channel would, after every few good readings, read the channel, rewrite
+the originals file, be refused, restore the channel with two chip writes and
+clear the file again, for as long as the process lives. The exception is
+closed again by the bus once a restore has gone through, so the write around
+the mutex, which doesn't read the mode, can't land on the duty register the BIOS
+has again, whatever the controller still believes (it learns of the hook's
+restore only from a refusal). Which guard stops that write: the bus's record
+of the completed restore, checked under the bus lock; for a write through the
+mutex the mode read would stop it too.
+
+**Cost.** A bus the hook halted writes nothing but restores and 100 % for the
+rest of its session, so an unwinding build (a test, say) whose thread panicked
+while a channel was held does not take that channel again until the service
+restarts; the release build aborts, so it never sees this. The first refusal
+costs one extra pass: a takeover that is refused has already read the channel
+and saved its original, and the release then restores and clears it (the same
+registers, written again). After that the controller does no I/O for the
+channel. The hook's wait for a bus lock held by its own thread,
 which cannot be got (the panic was inside a transaction), is now 250 ms for the
 halt and 250 ms for the restore, per channel with a record. In that case
 nothing is halted and the record stays for the next start, as before. Verified
