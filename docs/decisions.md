@@ -1148,7 +1148,10 @@ trends need the readings, and the app is still a subscriber.
 **Decision.** `uninstall --wait-for-processes`, which the installer runs just
 before it deletes the files, waits up to 10 s for SysPilot's programs in its
 own folder to exit, as before. Whatever still runs then is ended with
-`TerminateProcess` and given 2 s to leave the process list. What was ended, and
+`TerminateProcess` and given 2 s to leave the process list. Before ending,
+the image path of the opened handle is checked: it must be an installed
+program in that folder, because Windows reuses a process id soon after its
+process exits and the service runs as LocalSystem. What was ended, and
 anything that wouldn't end, is written to the error output, and the removal
 goes on either way.
 

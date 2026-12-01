@@ -76,9 +76,45 @@ pub trait ProcessTable {
     /// process has ended or may not be queried.
     fn image_path(&self, pid: u32) -> Option<PathBuf>;
 
-    /// Ends process `pid` at once. A process that is already gone counts as
-    /// ended.
-    fn terminate(&self, pid: u32) -> Result<(), String>;
+    /// Ends process `pid` at once if it is still a SysPilot program that runs
+    /// from `directory`: `Ok(true)` when it was ended, `Ok(false)` when it is
+    /// gone or is now something else, which is left alone. Windows reuses a
+    /// process id soon after its process exits, so the id from an earlier
+    /// look may name an unrelated program by now, and this runs as
+    /// LocalSystem.
+    fn terminate(&self, pid: u32, directory: &Path) -> Result<bool, String>;
+}
+
+/// Whether the executable at `image` is one of the installed programs and in
+/// `directory` itself.
+fn belongs_to(image: &Path, directory: &Path) -> bool {
+    let named = image.file_name().is_some_and(|name| {
+        INSTALLED_PROGRAMS.iter().any(|program| name.eq_ignore_ascii_case(program))
+    });
+    named && image.parent().is_some_and(|parent| same_folder(parent, directory))
+}
+
+/// The full path of the executable of the process `process` is a handle to,
+/// opened with at least `PROCESS_QUERY_LIMITED_INFORMATION`. `None` when it
+/// can't be told, as for a process that has ended.
+fn image_of(process: &OwnedHandle) -> Option<PathBuf> {
+    let mut path = vec![0u16; LONGEST_PATH];
+    let mut length = path.len() as u32;
+    // SAFETY: `process` was opened with the right the call needs; `path` has
+    // room for `length` UTF-16 units, and the call writes back how many it
+    // used.
+    let named = unsafe {
+        QueryFullProcessImageNameW(
+            process.raw(),
+            PROCESS_NAME_WIN32,
+            path.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if named == 0 {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_wide(path.get(..length as usize)?)))
 }
 
 /// Whether a process walk that stopped with `last_error` reached the end of
@@ -128,26 +164,10 @@ impl ProcessTable for SystemProcesses {
         let process =
             OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
                 .ok()?;
-        let mut path = vec![0u16; LONGEST_PATH];
-        let mut length = path.len() as u32;
-        // SAFETY: `process` was opened with the right the call needs; `path`
-        // has room for `length` UTF-16 units, and the call writes back how
-        // many it used.
-        let named = unsafe {
-            QueryFullProcessImageNameW(
-                process.raw(),
-                PROCESS_NAME_WIN32,
-                path.as_mut_ptr(),
-                &mut length,
-            )
-        };
-        if named == 0 {
-            return None;
-        }
-        Some(PathBuf::from(std::ffi::OsString::from_wide(path.get(..length as usize)?)))
+        image_of(&process)
     }
 
-    fn terminate(&self, pid: u32) -> Result<(), String> {
+    fn terminate(&self, pid: u32, directory: &Path) -> Result<bool, String> {
         let failed = |error: io::Error| {
             format!("(end process {pid}): expected the process ended | received: {error}")
         };
@@ -158,14 +178,20 @@ impl ProcessTable for SystemProcesses {
             Ok(process) => process,
             // No process has this id any more: it ended by itself.
             Err(error) if error.raw_os_error() == i32::try_from(ERROR_INVALID_PARAMETER).ok() => {
-                return Ok(());
+                return Ok(false);
             }
             Err(error) => return Err(failed(error)),
         };
+        // Asked of the handle that is about to end the process, so the id
+        // can't change hands in between. A process that can't be identified
+        // is not ended: what is ended must be known to be SysPilot's.
+        if !image_of(&process).is_some_and(|image| belongs_to(&image, directory)) {
+            return Ok(false);
+        }
         // SAFETY: `process` is a valid handle opened with the right this
         // call needs.
         if unsafe { TerminateProcess(process.raw(), 1) } != 0 {
-            return Ok(());
+            return Ok(true);
         }
         let refusal = io::Error::last_os_error();
         // A process that ended since the last look refuses with "access is
@@ -174,7 +200,7 @@ impl ProcessTable for SystemProcesses {
         // SAFETY: `process` is valid and was opened with the right this call
         // needs; `exit_code` is a valid out-pointer.
         let known = unsafe { GetExitCodeProcess(process.raw(), &mut exit_code) } != 0;
-        if known && exit_code != STILL_ACTIVE { Ok(()) } else { Err(failed(refusal)) }
+        if known && exit_code != STILL_ACTIVE { Ok(false) } else { Err(failed(refusal)) }
     }
 }
 
@@ -301,10 +327,17 @@ pub fn wait_then_end(
         }
         Wait::TimedOut(running) => running,
     };
-    let refused: Vec<(u32, String)> = running
-        .iter()
-        .filter_map(|program| table.terminate(program.pid).err().map(|why| (program.pid, why)))
-        .collect();
+    let mut refused = Vec::new();
+    // Gone by themselves since the last look, or no longer SysPilot's: not
+    // ended here, and not told as ended.
+    let mut not_ended = Vec::new();
+    for program in &running {
+        match table.terminate(program.pid, directory) {
+            Ok(true) => {}
+            Ok(false) => not_ended.push(program.pid),
+            Err(why) => refused.push((program.pid, why)),
+        }
+    }
     let left = match wait_for_exit(table, directory, own_pid, grace, poll)? {
         Wait::Done(_) => Vec::new(),
         Wait::TimedOut(left) => left,
@@ -321,7 +354,10 @@ pub fn wait_then_end(
             })
         })
         .collect();
-    let ended = running.into_iter().filter(|program| !left.contains(program)).collect();
+    let ended = running
+        .into_iter()
+        .filter(|program| !left.contains(program) && !not_ended.contains(&program.pid))
+        .collect();
     Ok(Outcome { waited: Some(bound), ended, survivors })
 }
 
@@ -408,6 +444,9 @@ mod fake {
         /// For how many looks at the process list it is there.
         looks: usize,
         on_end: OnEnd,
+        /// What its id runs by the time it is asked to end, when another
+        /// program has taken the id over.
+        image_at_end: Option<PathBuf>,
     }
 
     /// A process table that plays a script: each process is listed for a
@@ -417,8 +456,12 @@ mod fake {
         scripted: Vec<FakeProcess>,
         looked: Cell<usize>,
         listing_fails: Option<String>,
-        /// The ids that were asked to end, in order, and so are not listed.
+        /// The ids that were ended, in order, and so are not listed.
         ended: RefCell<Vec<u32>>,
+        /// The ids whose program had exited, or had been replaced by another
+        /// one under the same id, when they were asked to end: not listed
+        /// either, and nothing was ended.
+        gone: RefCell<Vec<u32>>,
         /// Every id that was asked to end, in order, whatever came of it.
         asked: RefCell<Vec<u32>>,
     }
@@ -434,6 +477,7 @@ mod fake {
                 image: Some(image),
                 looks,
                 on_end: OnEnd::Leaves,
+                image_at_end: None,
             });
             self
         }
@@ -466,6 +510,7 @@ mod fake {
                 image: None,
                 looks,
                 on_end: OnEnd::Leaves,
+                image_at_end: None,
             });
             self
         }
@@ -473,6 +518,21 @@ mod fake {
         /// The ids that were asked to end, in order.
         pub fn asked_to_end(&self) -> Vec<u32> {
             self.asked.borrow().clone()
+        }
+
+        /// The ids that were really ended, in order.
+        pub fn ended_ids(&self) -> Vec<u32> {
+            self.ended.borrow().clone()
+        }
+
+        /// A process that runs `image` for good, until its program exits and
+        /// another takes its id: from then on the id runs `later`.
+        pub fn replaced(self, pid: u32, image: &str, later: &str) -> Self {
+            let mut table = self.running(pid, image, usize::MAX);
+            if let Some(process) = table.scripted.last_mut() {
+                process.image_at_end = Some(PathBuf::from(later));
+            }
+            table
         }
 
         /// A table that cannot list its processes.
@@ -500,6 +560,7 @@ mod fake {
                 .iter()
                 .filter(|process| self.looked.get() <= process.looks)
                 .filter(|process| !self.ended.borrow().contains(&process.pid))
+                .filter(|process| !self.gone.borrow().contains(&process.pid))
                 .map(|process| (process.pid, process.name.clone()))
                 .collect())
         }
@@ -508,17 +569,26 @@ mod fake {
             self.scripted.iter().find(|process| process.pid == pid)?.image.clone()
         }
 
-        fn terminate(&self, pid: u32) -> Result<(), String> {
+        fn terminate(&self, pid: u32, directory: &Path) -> Result<bool, String> {
             self.asked.borrow_mut().push(pid);
-            let on_end = self.scripted.iter().find(|process| process.pid == pid).map(|p| p.on_end);
-            match on_end {
+            let process = self.scripted.iter().find(|process| process.pid == pid);
+            // What the id names now, as the real call asks the handle it
+            // is about to end the process with.
+            let image = process
+                .and_then(|process| process.image_at_end.as_ref().or(process.image.as_ref()));
+            if !image.is_some_and(|image| belongs_to(image, directory)) {
+                // Gone from the list: the program that was there has exited.
+                self.gone.borrow_mut().push(pid);
+                return Ok(false);
+            }
+            match process.map(|process| process.on_end) {
                 Some(OnEnd::Refused) => Err(format!(
                     "(end process {pid}): expected the process ended | received: Access is denied. (os error 5)"
                 )),
-                Some(OnEnd::Stays) => Ok(()),
+                Some(OnEnd::Stays) => Ok(true),
                 Some(OnEnd::Leaves) | None => {
                     self.ended.borrow_mut().push(pid);
-                    Ok(())
+                    Ok(true)
                 }
             }
         }
@@ -781,6 +851,48 @@ mod tests {
     }
 
     #[test]
+    fn an_id_taken_over_since_the_look_is_not_ended() {
+        // The app exited after the last look and another program, in another
+        // folder, got its id. Nothing may be ended, and nothing is told as
+        // ended.
+        let table = FakeProcessTable::default().replaced(
+            4120,
+            &image("syspilot.exe"),
+            r"C:\Windows\System32\syspilot.exe",
+        );
+        let outcome = end_after(&table).unwrap();
+        assert_eq!(table.asked_to_end(), vec![4120], "(programs asked to end): expected 4120");
+        assert_eq!(table.ended_ids(), Vec::<u32>::new(), "(programs ended): expected none");
+        assert!(
+            outcome.ended.is_empty(),
+            "(ended programs): expected none | received: {:?}",
+            outcome.ended
+        );
+        assert!(
+            outcome.survivors.is_empty(),
+            "(programs that stayed): expected none | received: {:?}",
+            outcome.survivors
+        );
+    }
+
+    #[test]
+    fn an_id_that_now_runs_another_program_of_the_folder_is_not_ended() {
+        // Same folder, a name that isn't one of the installed programs.
+        let table = FakeProcessTable::default().replaced(
+            4120,
+            &image("syspilot.exe"),
+            &image("notepad.exe"),
+        );
+        let outcome = end_after(&table).unwrap();
+        assert_eq!(table.ended_ids(), Vec::<u32>::new(), "(programs ended): expected none");
+        assert!(
+            outcome.ended.is_empty(),
+            "(ended programs): expected none | received: {:?}",
+            outcome.ended
+        );
+    }
+
+    #[test]
     fn a_list_that_cannot_be_read_ends_nothing() {
         let table = FakeProcessTable::default()
             .running(4120, &image("syspilot.exe"), usize::MAX)
@@ -980,14 +1092,42 @@ mod tests {
     }
 
     #[test]
-    fn ending_a_process_that_is_gone_succeeds() {
+    fn ending_a_process_that_is_gone_ends_nothing() {
         let mut app = RealProgram::start("gone", "syspilot.exe");
         let pid = app.child.id();
+        let folder = app.folder_as_reported();
         app.child.kill().unwrap();
         app.child.wait().unwrap();
         // The id may be listed for a moment more, and is then free: either
         // way there is nothing left to end.
-        assert_eq!(SystemProcesses.terminate(pid), Ok(()));
+        assert_eq!(SystemProcesses.terminate(pid, &folder), Ok(false));
+    }
+
+    #[test]
+    fn a_process_of_another_folder_is_not_ended() {
+        // The same program name in a folder other than the one asked about:
+        // what an id taken over by another program looks like.
+        let mut app = RealProgram::start("elsewhere", "syspilot.exe");
+        let other = RealProgram::start("asked", "syspilot.exe");
+        let asked = other.folder_as_reported();
+        assert_eq!(SystemProcesses.terminate(app.child.id(), &asked), Ok(false));
+        let state = app.child.try_wait().unwrap();
+        assert!(
+            state.is_none(),
+            "(program of another folder): expected it left running | received: {state:?}"
+        );
+    }
+
+    #[test]
+    fn a_process_of_another_name_is_not_ended() {
+        let mut other = RealProgram::start("renamed", "notepad.exe");
+        let folder = other.folder_as_reported();
+        assert_eq!(SystemProcesses.terminate(other.child.id(), &folder), Ok(false));
+        let state = other.child.try_wait().unwrap();
+        assert!(
+            state.is_none(),
+            "(program of another name): expected it left running | received: {state:?}"
+        );
     }
 
     #[test]
