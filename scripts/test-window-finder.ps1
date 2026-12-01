@@ -88,6 +88,15 @@ try {
     }
     Assert-Equal '(ended process) waited under 5 s' $true (((Get-Date) - $started).TotalSeconds -lt 5)
 
+    # 5b. DescribeWindows lists every window of the process, of any class
+    # and visible or not, which the finder above skips.
+    $described = @([SysPilot.WindowFinder]::DescribeWindows([uint32]$PID))
+    Assert-Equal 'describe: hidden SysPilot window' 1 @($described | Where-Object { $_ -like "*visible=False title='SysPilot - hidden'" }).Count
+    Assert-Equal 'describe: visible SysPilot window' 1 @($described | Where-Object { $_ -like "*visible=True title='SysPilot - Home'" }).Count
+    Assert-Equal 'describe: untitled window' 1 @($described | Where-Object { $_ -like "*visible=True title=''" -and $_ -like '0x* class=WindowsForms*' }).Count
+    Assert-Equal 'describe: every line has a handle and a class' 0 @($described | Where-Object { $_ -notmatch '^0x[0-9a-f]+ class=.+ visible=(True|False) title=' }).Count
+    Assert-Equal 'describe: a process with no windows' 0 @([SysPilot.WindowFinder]::DescribeWindows([uint32]0)).Count
+
     # 6. capture-window.ps1 saves the window to an absolute -Path and to a
     # relative one (#71: an absolute one was joined to the current folder).
     $shots = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-window-finder-$PID"
