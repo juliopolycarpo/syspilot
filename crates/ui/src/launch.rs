@@ -154,7 +154,7 @@ pub fn run_service_command_elevated(arguments: &[String]) -> io::Result<()> {
     if !executable.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("{SERVICE_EXECUTABLE} is not next to the app"),
+            format!("{SERVICE_EXECUTABLE} isn't next to the app"),
         ));
     }
     shell_execute("runas", &executable.to_string_lossy(), &join_arguments(arguments))
@@ -589,7 +589,7 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
     if !Path::new(folder).is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("The folder {folder} does not exist yet."),
+            format!("The folder {folder} doesn't exist yet."),
         ));
     }
     shell_execute("explore", folder, "")
