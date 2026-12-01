@@ -722,6 +722,26 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How the window looks and what size it has, apart from its icon: it opens at
+/// 1180 by 800 and can't be made smaller than [`model::MIN_WINDOW_WIDTH`] by
+/// [`model::MIN_WINDOW_HEIGHT`]. The toolkit applies the minimum once, with the
+/// DPI of the monitor the window opens on (decision 44).
+fn window_visuals(theme: Theme) -> WindowVisuals {
+    WindowVisuals::new()
+        .theme(match theme {
+            Theme::System => WindowTheme::System,
+            Theme::Light => WindowTheme::Light,
+            Theme::Dark => WindowTheme::Dark,
+        })
+        .backdrop(WindowBackdrop::Mica)
+        .client_size(1180.0, 800.0)
+        .constraints(WindowConstraints {
+            min_width: Some(model::MIN_WINDOW_WIDTH),
+            min_height: Some(model::MIN_WINDOW_HEIGHT),
+            ..WindowConstraints::default()
+        })
+}
+
 /// Has the window going out of sight and coming back (minimised and restored,
 /// the session locked and unlocked or disconnected and connected) queued as
 /// [`Message::Unseen`], starting with the state it is in now. The toolkit
@@ -1669,14 +1689,7 @@ impl Component for App {
 
     fn view(&self, _launch: &Launch, context: &mut ViewContext<Self>) -> View {
         context.window_title(format!("SysPilot - {}", self.page.label()));
-        let mut visuals = WindowVisuals::new()
-            .theme(match self.preferences.theme {
-                Theme::System => WindowTheme::System,
-                Theme::Light => WindowTheme::Light,
-                Theme::Dark => WindowTheme::Dark,
-            })
-            .backdrop(WindowBackdrop::Mica)
-            .client_size(1180.0, 800.0);
+        let mut visuals = window_visuals(self.preferences.theme);
         if let Some(icon) = launch::window_icon() {
             visuals = visuals.icon(icon);
         }
@@ -1896,6 +1909,26 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_opens_at_1180_by_800_and_has_a_least_size_of_500_by_400_and_no_largest() {
+        // Written out: changing a number changes the window at every start.
+        let expected = WindowVisuals::new()
+            .theme(WindowTheme::Dark)
+            .backdrop(WindowBackdrop::Mica)
+            .client_size(1180.0, 800.0)
+            .constraints(WindowConstraints {
+                min_width: Some(500.0),
+                min_height: Some(400.0),
+                max_width: None,
+                max_height: None,
+            });
+        let received = window_visuals(Theme::Dark);
+        assert_eq!(
+            received, expected,
+            "(window visuals): expected 1180 x 800 DIPs, a least of 500 x 400 and no largest | received: {received:?}"
+        );
+    }
 
     #[test]
     fn every_page_is_found_by_its_tag() {

@@ -20,7 +20,7 @@ use syspilot_proto::tuning::{
     TuningUnit,
 };
 
-use crate::widgets::{PAGE_MAX_WIDTH, PAGE_PADDING};
+use crate::widgets::{CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
 
 pub mod power;
 pub mod region;
@@ -116,6 +116,18 @@ pub fn is_narrow(width: f64) -> bool {
 /// app assumes until the first resize is reported.
 pub const OPENING_WIDTH: f64 = 1180.0;
 
+/// The least client width of the window, in device-independent pixels.
+///
+/// Pages were laid out down to this width and not below it. At 440 px every
+/// page but Sensors held; at 400 px the figures of Home clipped, and at 360 px
+/// the check box in the title bar ran under the caption buttons. 500 px leaves
+/// 60 px over the first of those.
+pub const MIN_WINDOW_WIDTH: f64 = 500.0;
+
+/// The least client height of the window, in device-independent pixels: the
+/// title bar and a few rows of a page, which scrolls.
+pub const MIN_WINDOW_HEIGHT: f64 = 400.0;
+
 /// The width of a page's column of content in a window `window` wide: the
 /// window less the navigation pane (hidden below 641 px, 48 px up to
 /// 1008 px, 320 px from there), up to [`PAGE_MAX_WIDTH`], with the page's
@@ -151,6 +163,56 @@ pub fn reading_tiles(content: f64, count: usize, gap: f64) -> ReadingTiles {
     let columns = fit.min(count.max(1));
     let tile_width = (content - gap * (columns - 1) as f64) / columns as f64;
     ReadingTiles { columns, tile_width }
+}
+
+/// Width and height of the chart in a row of the Sensors page. It is drawn in
+/// pixels, so the row has to leave it this much.
+pub const SENSOR_CHART: (f64, f64) = (180.0, 28.0);
+
+/// Width of the column of a Sensors row that holds the reading.
+pub const SENSOR_VALUE_COLUMN: f64 = 96.0;
+
+/// Width of the column of a Sensors row that holds the range, at the Advanced
+/// level: room for `4.30 GHz to 4.90 GHz` and `512 KB/s to 12.3 MB/s`.
+pub const SENSOR_RANGE_COLUMN: f64 = 150.0;
+
+/// Width of the column that holds the reading and, under it, the range, in a
+/// Sensors row of two lines. The widest range in `--demo`, `4.47 GHz to
+/// 4.86 GHz`, measures 114 px, which leaves 16 px of room.
+pub const SENSOR_STACKED_COLUMN: f64 = 130.0;
+
+/// Width of the button that hides a reading, at the Advanced level, as the
+/// toolkit lays it out (measured in `--demo` with UI Automation).
+pub const SENSOR_HIDE_COLUMN: f64 = 44.0;
+
+/// The least width the name of a reading gets in a Sensors row laid out in one
+/// line. Its key, such as `cpu0.package.power`, is one word of 111 px, which
+/// the row breaks by letter when the column is narrower; the rest is room for
+/// a longer one.
+pub const SENSOR_NAME_MIN: f64 = 160.0;
+
+/// Whether a row of the Sensors page, in a page column `content` wide, goes in
+/// two lines: the name and the reading above the chart and the range.
+///
+/// In one line the chart, the reading and, at the Advanced level, the range
+/// and the hide button keep their widths, and the name gets the rest: 16 px in
+/// a column of 568 px (a window of 640 px), where it broke by letter. The row
+/// stacks when the name would get less than [`SENSOR_NAME_MIN`]: in a column
+/// under 712 px at the Advanced level, under 518 px at the Simple one.
+///
+/// It goes by the column and not by [`is_narrow`]: the open pane (from 1008 px)
+/// takes 320 px of the window, so a window that is not narrow can have a
+/// column of 616 px.
+pub fn sensor_row_stacks(content: f64, advanced: bool) -> bool {
+    // The card's padding and its border, at both sides.
+    let card = 2.0 * (CARD_PADDING + 1.0);
+    // Five columns, so four gaps, at both levels: the range's column is empty
+    // at the Simple level, not gone.
+    let gaps = 4.0 * GAP_MEDIUM;
+    let others = SENSOR_CHART.0
+        + SENSOR_VALUE_COLUMN
+        + if advanced { SENSOR_RANGE_COLUMN + SENSOR_HIDE_COLUMN } else { 0.0 };
+    content - card < SENSOR_NAME_MIN + others + gaps
 }
 
 /// Colour meaning of a badge or figure.
@@ -1889,6 +1951,63 @@ mod tests {
             received >= READING_TILE_MIN,
             "(788 px, three tiles): expected at least {READING_TILE_MIN} px each | received: {received}"
         );
+    }
+
+    #[test]
+    fn a_sensor_row_stacks_when_one_line_would_leave_its_name_under_the_least() {
+        for (content, advanced, expected, case) in [
+            // A window of 640 px: the name got 16 px and broke by letter.
+            (568.0, true, true, "640 px window, advanced"),
+            (568.0, false, false, "640 px window, simple"),
+            (428.0, true, true, "500 px window, advanced"),
+            (428.0, false, true, "500 px window, simple"),
+            // Where the name gets exactly its least: 160 + 180 + 96 + 48 and
+            // the card's 34 px at the Simple level, and 150 + 44 more at the
+            // Advanced one.
+            (517.5, false, true, "just under the simple breakpoint"),
+            (518.0, false, false, "the simple breakpoint"),
+            (711.5, true, true, "just under the advanced breakpoint"),
+            (712.0, true, false, "the advanced breakpoint"),
+            // A window of 1008 px opens the pane, which leaves 616 px.
+            (616.0, true, true, "1008 px window with the pane open, advanced"),
+            (616.0, false, false, "1008 px window with the pane open, simple"),
+            (788.0, true, false, "opening size, advanced"),
+            (PAGE_MAX_WIDTH, true, false, "widest column, advanced"),
+        ] {
+            let received = sensor_row_stacks(content, advanced);
+            assert_eq!(
+                received, expected,
+                "({case}): expected stacked: {expected} | received: {received}"
+            );
+        }
+    }
+
+    /// The chart sits in the name's column, under the name: that column has to
+    /// be as wide as the chart at every width a stacked row has, or the chart
+    /// would run into the column of the range.
+    #[test]
+    fn a_stacked_sensor_row_leaves_its_chart_the_room_from_the_least_window_up() {
+        for window in (MIN_WINDOW_WIDTH as u32..=2560).map(f64::from) {
+            let content = page_content_width(window);
+            for advanced in [false, true] {
+                if !sensor_row_stacks(content, advanced) {
+                    continue;
+                }
+                // The card's inside, less the column of the reading and the
+                // button's, and the two gaps between the three columns (the
+                // button's column is empty at the Simple level, not gone).
+                let name_column = content
+                    - 2.0 * (CARD_PADDING + 1.0)
+                    - SENSOR_STACKED_COLUMN
+                    - if advanced { SENSOR_HIDE_COLUMN } else { 0.0 }
+                    - 2.0 * GAP_MEDIUM;
+                assert!(
+                    name_column >= SENSOR_CHART.0,
+                    "(window {window} px, advanced {advanced}): expected a column of {} px or more for the chart | received: {name_column}",
+                    SENSOR_CHART.0
+                );
+            }
+        }
     }
 
     const CATALOG: &str = r#"
