@@ -5,7 +5,6 @@
 //! `WM_SIZE` messages instead. [`watch`] subclasses the window; the callback
 //! runs on the thread that owns the window, which is the thread of the app's
 //! components, so it may queue a message for them.
-#![expect(dead_code, reason = "nothing calls the watch until the next commit")]
 
 use std::cell::Cell;
 

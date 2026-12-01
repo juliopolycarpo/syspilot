@@ -781,6 +781,13 @@ pub fn bytes_text(bytes: f64) -> String {
     }
 }
 
+/// Whether a new reading should ask for a redraw: the page shows readings
+/// and the window can be seen. A minimised window's readings still go into
+/// [`Trends`], so the first draw after a restore has them all.
+pub fn redraw_on_reading(page_shows_readings: bool, window_minimised: bool) -> bool {
+    page_shows_readings && !window_minimised
+}
+
 /// Recent values of every sensor.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Trends {
@@ -2458,6 +2465,20 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(reading_text(None, SensorKind::Load), "—");
         assert_eq!(bytes_text(512.0), "512 B");
         assert_eq!(bytes_text(34.0 * 1024.0 * 1024.0 * 1024.0), "34.0 GB");
+    }
+
+    #[test]
+    fn readings_ask_for_a_redraw_only_on_a_visible_page_that_shows_them() {
+        for (shows, minimised, expected) in
+            [(true, false, true), (true, true, false), (false, false, false), (false, true, false)]
+        {
+            assert_eq!(
+                redraw_on_reading(shows, minimised),
+                expected,
+                "(redraw on reading): expected {expected} | received: page shows readings \
+                 {shows}, window minimised {minimised}"
+            );
+        }
     }
 
     #[test]

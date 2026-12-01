@@ -23,7 +23,7 @@ use crate::model::{
 };
 use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
-use crate::{contrast, launch, pages};
+use crate::{contrast, launch, minimise, pages};
 
 mod actions;
 mod logging;
@@ -327,6 +327,9 @@ pub enum Message {
     Scheme(ColorScheme),
     /// The window was resized.
     Resized(WindowSize),
+    /// The window was minimised (`true`) or came back (`false`); see
+    /// [`crate::minimise`].
+    Minimised(bool),
     /// The tweak filter text changed.
     Filter(String),
     /// A tweak switch was flipped.
@@ -439,8 +442,12 @@ pub struct App {
     install_arguments: Vec<String>,
     companion_instance: Option<Instance>,
     listener: ListenerSlot,
-    /// Whether the listener should ask for a redraw on every reading.
+    /// Whether the listener should ask for a redraw on every reading: the
+    /// page shows them and the window isn't minimised. Set only by
+    /// [`Self::sync_wants_readings`].
     wants_readings: Arc<AtomicBool>,
+    /// Whether the window is minimised, as [`crate::minimise`] last said.
+    minimised: bool,
     trends: Arc<Mutex<Trends>>,
     /// The callbacks of the buttons on pages that draw every second.
     presses: Presses,
@@ -680,6 +687,21 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     // Everything behind these locks is plain data that stays valid if a
     // holder panicked.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Has the window's minimising and restoring queued as
+/// [`Message::Minimised`], starting with the state it is in now. The toolkit
+/// reports neither. Without the window (or if it can't be watched) the app
+/// stays as it was: it draws readings whether or not it is seen.
+fn watch_minimising(sender: &LocalSender<Message>) {
+    let Some(window) = minimise::main_window() else {
+        return;
+    };
+    let notify = sender.clone();
+    let on_change = move |minimised| _ = notify.send(Message::Minimised(minimised));
+    if minimise::watch(window, on_change) == Some(true) {
+        _ = sender.send(Message::Minimised(true));
+    }
 }
 
 /// Waits for the next thing worth telling the app. Readings are stored on
@@ -984,8 +1006,16 @@ impl App {
         if page.exists_at(self.level()) {
             self.page = page;
             self.filter.clear();
-            self.wants_readings.store(page.shows_readings(), Ordering::Relaxed);
+            self.sync_wants_readings();
         }
+    }
+
+    /// Tells the listener whether a reading should ask for a redraw. A
+    /// message always draws the page again, so a minimised window is kept
+    /// from getting one: its readings go into the trends and wait there.
+    fn sync_wants_readings(&self) {
+        let wanted = model::redraw_on_reading(self.page.shows_readings(), self.minimised);
+        self.wants_readings.store(wanted, Ordering::Relaxed);
     }
 
     fn set_level(&mut self, level: ViewLevel) {
@@ -1292,6 +1322,7 @@ impl Component for App {
             companion_instance: launch.companion_instance.clone(),
             listener: ListenerSlot::default(),
             wants_readings: Arc::new(AtomicBool::new(false)),
+            minimised: false,
             trends: Arc::default(),
             presses: Presses::default(),
             loading: false,
@@ -1365,6 +1396,12 @@ impl Component for App {
             Message::Resized(size) => {
                 self.narrow = model::is_narrow(size.width);
                 self.window_width = size.width;
+            }
+            // On a restore this message is also what draws the page again:
+            // the readings of the time away are in the trends already.
+            Message::Minimised(minimised) => {
+                self.minimised = minimised;
+                self.sync_wants_readings();
             }
             Message::Filter(text) => self.filter = text,
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
@@ -1581,6 +1618,11 @@ impl Component for App {
         context.window_visuals(visuals);
         context.on_color_scheme(context.callback(Message::Scheme));
         context.on_window_size(context.callback(Message::Resized));
+        let sender = context.sender();
+        context.use_effect("watch-minimise", (), move || {
+            watch_minimising(&sender);
+            None
+        });
         // Renaming a plan starts in its name box, not on the Save button
         // that took the Rename button's place.
         let renaming = self.power_form.renaming.as_ref().map(|(guid, _)| guid.clone());
@@ -1996,6 +2038,25 @@ mod tests {
         wants_readings.store(true, Ordering::Relaxed);
         assert_eq!(next(), Ok(Signal::Redraw));
         assert_eq!(lock(&trends).latest(0), Some(3.0));
+    }
+
+    #[test]
+    fn readings_of_a_minimised_window_wait_in_the_trends_for_the_restore() {
+        let script = vec![reading(1.0), reading(2.0), Change::Data, reading(3.0), reading(4.0)];
+        let backend = ScriptedBackend(Mutex::new(Some(script)));
+        let (slot, trends) = (ListenerSlot::default(), Mutex::new(Trends::default()));
+        // The Sensors page, minimised.
+        let wants_readings = AtomicBool::new(model::redraw_on_reading(true, true));
+        let next = || listen(&backend, &slot, &trends, &wants_readings);
+
+        assert_eq!(next(), Ok(Signal::Reload), "(minimised): expected no redraw for a reading");
+        assert_eq!(lock(&trends).series(0), [Some(1.0), Some(2.0)]);
+
+        // The window is restored: the message that says so draws the page,
+        // and the next reading asks for a redraw again.
+        wants_readings.store(model::redraw_on_reading(true, false), Ordering::Relaxed);
+        assert_eq!(next(), Ok(Signal::Redraw));
+        assert_eq!(lock(&trends).series(0), [Some(1.0), Some(2.0), Some(3.0)]);
     }
 
     #[test]
