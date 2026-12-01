@@ -11,8 +11,8 @@ use syspilot_proto::catalog::Catalog;
 use syspilot_proto::frame::FrameError;
 use syspilot_proto::message::{Event, Request};
 use syspilot_proto::region::RegionChoices;
-use syspilot_proto::sensor::{Sample, SectionReader};
-use syspilot_proto::win::{MappedSection, PipeStream};
+use syspilot_proto::sensor::Sample;
+use syspilot_proto::win::{PipeStream, ReadOnlySection};
 use syspilot_proto::{Client, ClientError, EventStream, Instance};
 
 use crate::model::Snapshot;
@@ -237,7 +237,7 @@ struct ServiceListener<S = PipeStream> {
     instance: Instance,
     /// Mapped on the first sample: the service creates it when sampling
     /// starts.
-    section: Option<MappedSection>,
+    section: Option<ReadOnlySection>,
     /// Emptied when the stream ends: the service stopped or broke, and the
     /// next one to answer may be another version.
     catalog: Arc<CatalogCache>,
@@ -249,9 +249,9 @@ impl<S> ServiceListener<S> {
     /// next sample is a second away.
     fn read_sample(&mut self) -> Option<Change> {
         if self.section.is_none() {
-            self.section = MappedSection::open(&self.instance.sensor_section_name()).ok();
+            self.section = ReadOnlySection::open(&self.instance.sensor_section_name()).ok();
         }
-        let reader = SectionReader::new(self.section.as_ref()?.words()).ok()?;
+        let reader = self.section.as_ref()?.reader().ok()?;
         let mut samples = Vec::new();
         let header = reader.read(&mut samples).ok()?;
         Some(Change::Sample { generation: header.generation, samples })
