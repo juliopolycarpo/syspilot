@@ -1192,7 +1192,7 @@ fn combine<'a>(states: impl Iterator<Item = &'a ActionState>) -> ActionState {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
-    use crate::os::{Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Registry};
+    use crate::os::{Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue};
     use crate::store::MemoryStateStore;
     use syspilot_proto::action::{
         CommandAction, CommandLine, PowerAction, RegData, RegistryAction, RunAs, Scope,
@@ -1202,10 +1202,11 @@ mod tests {
     const ALICE: &str = "S-1-5-21-1001";
     const BOB: &str = "S-1-5-21-1002";
 
-    fn registry_entry(id: &str, scope: Scope, name: &str, value: u32) -> Entry {
+    /// An entry `id` wanting `name = value` under `key`.
+    fn registry_entry_in(id: &str, scope: Scope, key: &str, name: &str, value: u32) -> Entry {
         let action = Action::Registry(RegistryAction {
             scope,
-            key: KEY.into(),
+            key: key.into(),
             name: name.into(),
             data: RegData::Dword(value),
         });
@@ -1213,13 +1214,30 @@ mod tests {
         Entry { id: id.into(), actions: vec![action], triggers, audit: false, not_applicable: None }
     }
 
-    /// A machine-wide entry `test.at` wanting `name = 1` under `key`.
-    fn registry_entry_at(key: &str, name: &str) -> Entry {
-        let mut entry = registry_entry("test.at", Scope::Machine, name, 1);
-        if let Action::Registry(action) = &mut entry.actions[0] {
-            action.key = key.into();
-        }
-        entry
+    /// An entry `id` wanting `name = value` under [`KEY`].
+    fn registry_entry(id: &str, scope: Scope, name: &str, value: u32) -> Entry {
+        registry_entry_in(id, scope, KEY, name, value)
+    }
+
+    /// An enforcer on `fake` that loads what `store` holds: the service
+    /// after a restart, or a first start when the store is empty.
+    fn enforcer_over(fake: &FakeOs, store: &MemoryStateStore) -> Enforcer {
+        Enforcer::new(fake.os(), Box::new(store.clone()), EnforcerConfig::default())
+    }
+
+    /// An enforcer on `fake` with nothing stored.
+    fn fresh_enforcer(fake: &FakeOs) -> Enforcer {
+        enforcer_over(fake, &MemoryStateStore::default())
+    }
+
+    /// The kinds of the history lines of `enforcer`, oldest first.
+    fn kinds_of(enforcer: &Enforcer) -> Vec<HistoryKind> {
+        enforcer.history(100).iter().rev().map(|event| event.kind).collect()
+    }
+
+    /// The power plan of each stored unit, in storage order.
+    fn unit_plans_of(enforcer: &Enforcer) -> Vec<Option<String>> {
+        enforcer.applied.iter().map(|unit| unit.plan.clone()).collect()
     }
 
     /// A machine-wide fixture: one entry `test.value` wanting `Value = 1`
@@ -1236,11 +1254,33 @@ mod tests {
             fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(7)));
             fake.registry.clear_notifications();
             let store = MemoryStateStore::default();
-            let enforcer =
-                Enforcer::new(fake.os(), Box::new(store.clone()), EnforcerConfig::default());
+            let enforcer = enforcer_over(&fake, &store);
             let mut fixture = Self { fake, store, enforcer };
             fixture.configure(&["test.value"]);
             fixture
+        }
+
+        /// The service after a restart: a new enforcer over the same store.
+        fn restarted(&self) -> Enforcer {
+            enforcer_over(&self.fake, &self.store)
+        }
+
+        /// Another program sets the value to `value`.
+        fn set_external_value(&self, value: u32) {
+            self.fake.registry.set_external(
+                &Hive::Machine,
+                KEY,
+                "Value",
+                Some(RegValue::from_dword(value)),
+            );
+        }
+
+        /// Another program starts forcing 9 back after every write of the
+        /// engine, and has just written it once.
+        fn contest_with_nine(&mut self) {
+            self.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
+            self.set_external_value(9);
+            self.pump_changes();
         }
 
         fn entries() -> Vec<Entry> {
@@ -1260,7 +1300,7 @@ mod tests {
         }
 
         fn kinds(&self) -> Vec<HistoryKind> {
-            self.enforcer.history(100).iter().rev().map(|event| event.kind).collect()
+            kinds_of(&self.enforcer)
         }
 
         /// Delivers pending registry notifications the way the service
@@ -1304,11 +1344,10 @@ mod tests {
             ("power in a plan", unit(power, Some(BALANCED)), false),
             ("registry without a plan", unit(registry, None), false),
         ] {
+            let received = unit.is_legacy_power();
             assert_eq!(
-                unit.is_legacy_power(),
-                expected,
-                "({name}): expected is_legacy_power to be {expected} | received: {}",
-                !expected
+                received, expected,
+                "({name}): expected is_legacy_power to be {expected} | received: {received}"
             );
         }
     }
@@ -1341,10 +1380,12 @@ mod tests {
         keys.push(("test.value".into(), 1, Target::Plan(ALICE.into())));
         for unit in &units {
             for key in &keys {
+                let expected = unit.key() == *key;
+                let received = unit.is(key);
                 assert_eq!(
-                    unit.is(key),
-                    unit.key() == *key,
-                    "(unit {:?}, key {key:?}): expected the answer of comparing keys",
+                    received,
+                    expected,
+                    "(unit {:?}, key {key:?}): expected is() to be {expected}, the answer of comparing keys | received: {received}",
                     unit.key()
                 );
             }
@@ -1363,14 +1404,12 @@ mod tests {
         assert_eq!(status.state, ActionState::Compliant);
         assert_eq!(status.actions[0].current, "dword:1");
 
-        let history = fixture.enforcer.history(10);
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].kind, HistoryKind::Applied);
+        assert_eq!(fixture.kinds(), [HistoryKind::Applied]);
         assert_eq!(
-            history[0].detail,
+            fixture.enforcer.history(10)[0].detail,
             r"HKLM\SOFTWARE\SysPilot-Test\Enforcer\Value = dword:1 (was dword:7)"
         );
-        assert!(!fixture.enforcer.reconcile(), "a second reconcile has nothing to do");
+        assert!(!fixture.enforcer.reconcile(), "(second reconcile): expected nothing to do");
     }
 
     #[test]
@@ -1391,11 +1430,7 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
         // Reloaded from the store, as the service does at its next start.
-        let mut enforcer = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fixture.restarted();
         enforcer.rename_entry("test.value", "test.renamed");
         let renamed = vec![registry_entry("test.renamed", Scope::Machine, "Value", 1)];
         enforcer.configure(renamed.clone(), ["test.renamed".to_owned()]);
@@ -1431,7 +1466,13 @@ mod tests {
                 fixture.enforcer.configure(entries, enabled);
                 fixture.enforcer.reconcile();
             }
-            assert_eq!(fixture.enforcer.applied.len(), 2, "(both IDs applied): units");
+            let applied: Vec<&str> =
+                fixture.enforcer.applied.iter().map(|unit| unit.entry.as_str()).collect();
+            assert_eq!(
+                applied,
+                [first, second],
+                "(both IDs applied): expected one unit each, in the order applied"
+            );
 
             fixture.enforcer.rename_entry("test.value", "test.renamed");
             let units: Vec<(&str, &Snapshot)> = fixture
@@ -1466,22 +1507,6 @@ mod tests {
     #[test]
     fn a_key_created_for_several_entries_is_removed_with_the_last_of_them() {
         let created = format!(r"{KEY}\Created");
-        let entry = |id: &str, key: &str| {
-            let action = Action::Registry(RegistryAction {
-                scope: Scope::Machine,
-                key: key.into(),
-                name: "Value".into(),
-                data: RegData::Dword(1),
-            });
-            let triggers = vec![action.default_triggers()];
-            Entry {
-                id: id.into(),
-                actions: vec![action],
-                triggers,
-                audit: false,
-                not_applicable: None,
-            }
-        };
         let deeper = format!(r"{created}\Deeper");
         let ids = ["test.first", "test.second", "test.deeper"];
         // Every order of turning the three off.
@@ -1490,9 +1515,9 @@ mod tests {
             let mut fixture = Fixture::new();
             let entries = || {
                 vec![
-                    entry(ids[0], &created),
-                    Entry { id: ids[1].into(), ..registry_entry_at(&created, "Other") },
-                    entry(ids[2], &deeper),
+                    registry_entry_in(ids[0], Scope::Machine, &created, "Value", 1),
+                    registry_entry_in(ids[1], Scope::Machine, &created, "Other", 1),
+                    registry_entry_in(ids[2], Scope::Machine, &deeper, "Value", 1),
                 ]
             };
             let mut enabled: Vec<String> = Vec::new();
@@ -1501,7 +1526,10 @@ mod tests {
                 fixture.enforcer.configure(entries(), enabled.clone());
                 fixture.enforcer.reconcile();
             }
-            assert!(fixture.fake.registry.has_key(&Hive::Machine, &deeper), "(applied): keys");
+            assert!(
+                fixture.fake.registry.has_key(&Hive::Machine, &deeper),
+                "(all three applied): expected the key {deeper} created | received: no such key"
+            );
             for (turned_off, index) in order.into_iter().enumerate() {
                 enabled.retain(|id| id != ids[index]);
                 fixture.enforcer.configure(entries(), enabled.clone());
@@ -1519,7 +1547,11 @@ mod tests {
                 fixture.fake.registry.has_key(&Hive::Machine, KEY),
                 "(order {order:?}): expected the key that was there before left alone"
             );
-            assert_eq!(fixture.enforcer.applied.len(), 0, "(order {order:?}): units left");
+            assert!(
+                fixture.enforcer.applied.is_empty(),
+                "(order {order:?}): expected no unit left | received: {:?}",
+                fixture.enforcer.applied
+            );
         }
     }
 
@@ -1531,35 +1563,25 @@ mod tests {
         fixture.configure(&[]);
         assert!(!fixture.enforcer.reconcile(), "(forgotten entry): expected no revert");
         assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
-        let reloaded = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
-        );
+        let reloaded = fixture.restarted();
         assert_eq!(reloaded.pending_reverts(), 0);
-        assert!(!fixture.store.load(APPLIED_STATE_NAME).unwrap_or_default().contains("test.value"));
+        assert_eq!(
+            fixture.store.load(APPLIED_STATE_NAME).unwrap_or_default(),
+            "unit = []\n",
+            "(stored units after forgetting the entry): expected none"
+        );
     }
 
     #[test]
     fn enabling_an_already_compliant_entry_writes_nothing() {
         let mut fixture = Fixture::new();
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(1)),
-        );
+        fixture.set_external_value(1);
         fixture.enforcer.reconcile();
         assert_eq!(fixture.fake.registry.engine_writes(), 0);
-        assert!(fixture.enforcer.history(10).is_empty());
+        assert_eq!(fixture.kinds(), Vec::<HistoryKind>::new(), "(history): expected no line");
 
         // It is still tracked: a later drift is restored.
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(5)),
-        );
+        fixture.set_external_value(5);
         fixture.pump_changes();
         assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
     }
@@ -1571,12 +1593,7 @@ mod tests {
         fixture.fake.registry.clear_notifications();
         fixture.fake.clock.advance(Duration::from_secs(10));
 
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(3)),
-        );
+        fixture.set_external_value(3);
         fixture.pump_changes();
 
         assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
@@ -1585,7 +1602,10 @@ mod tests {
         assert_eq!(status.drift_count, 1);
         assert_eq!(status.last_drift_unix, Some(FakeClockEpoch::at(10)));
         assert_eq!(fixture.kinds(), [HistoryKind::Applied, HistoryKind::Restored]);
-        assert!(fixture.enforcer.history(1)[0].detail.ends_with("(was dword:3)"));
+        assert_eq!(
+            fixture.enforcer.history(1)[0].detail,
+            r"HKLM\SOFTWARE\SysPilot-Test\Enforcer\Value = dword:1 (was dword:3)"
+        );
     }
 
     /// Wall-clock helper for assertions against the fake clock.
@@ -1605,24 +1625,30 @@ mod tests {
         let writes_before = fixture.fake.registry.engine_writes();
 
         // From now on another program forces 9 back after every write.
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(9)),
-        );
-        fixture.pump_changes();
+        fixture.contest_with_nine();
 
         let restores = fixture.fake.registry.engine_writes() - writes_before;
-        assert_eq!(restores, 3, "exactly the contest threshold, then it stops");
+        assert_eq!(restores, 3, "(contested writer): expected exactly the threshold of restores");
         assert_eq!(fixture.state(), ActionState::Contested { retry_in_secs: 60 });
         assert_eq!(fixture.enforcer.next_deadline(), Some(Duration::from_secs(60)));
         fixture.fake.clock.advance(Duration::from_secs(45));
         assert_eq!(fixture.enforcer.time_until_deadline(), Some(Duration::from_secs(15)));
         fixture.fake.clock.advance(Duration::from_secs(45));
-        assert_eq!(fixture.enforcer.time_until_deadline(), Some(Duration::ZERO), "overdue is zero");
-        assert_eq!(fixture.kinds().last(), Some(&HistoryKind::Contested));
+        assert_eq!(
+            fixture.enforcer.time_until_deadline(),
+            Some(Duration::ZERO),
+            "(deadline 90 s after a 60 s back-off): expected zero when overdue"
+        );
+        assert_eq!(
+            fixture.kinds(),
+            [
+                HistoryKind::Applied,
+                HistoryKind::Restored,
+                HistoryKind::Restored,
+                HistoryKind::Restored,
+                HistoryKind::Contested
+            ]
+        );
     }
 
     /// A deadline left in the past is always due: the service's loop would
@@ -1634,14 +1660,7 @@ mod tests {
         entry.triggers = vec![vec![Trigger::Change, Trigger::Interval(30)]];
         fixture.enforcer.configure(vec![entry], ["test.value".to_owned()]);
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(9)),
-        );
-        fixture.pump_changes();
+        fixture.contest_with_nine();
         assert_eq!(fixture.state(), ActionState::Contested { retry_in_secs: 60 });
         let writes_when_contested = fixture.fake.registry.engine_writes();
 
@@ -1674,11 +1693,7 @@ mod tests {
         for _ in 0..5 {
             fake.launcher.script(r"C:\check.exe", Ok(1));
         }
-        let mut enforcer = Enforcer::new(
-            fake.os(),
-            Box::new(MemoryStateStore::default()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fresh_enforcer(&fake);
         enforcer.configure(vec![entry], ["custom.command".to_owned()]);
         enforcer.reconcile();
         for _ in 0..4 {
@@ -1686,7 +1701,11 @@ mod tests {
         }
         // Not through `status()`, which runs the check and would use up
         // what is scripted for it.
-        assert_eq!(enforcer.history(1)[0].kind, HistoryKind::Contested, "(three restores)");
+        assert_eq!(
+            enforcer.history(1)[0].kind,
+            HistoryKind::Contested,
+            "(three restores): expected the last line to be Contested"
+        );
         assert_eq!(enforcer.time_until_deadline(), Some(Duration::from_secs(60)));
 
         fake.clock.advance(Duration::from_secs(60));
@@ -1702,9 +1721,13 @@ mod tests {
             "(retry that could not run the check): expected no deadline left in the past"
         );
         let last = &enforcer.history(1)[0];
-        assert!(
-            last.kind == HistoryKind::Failed && last.detail.contains("run the check"),
-            "(retry that could not run the check): expected the failure told | received: {last:?}"
+        assert_eq!(
+            (last.kind, last.detail.as_str()),
+            (
+                HistoryKind::Failed,
+                r"Run as SYSTEM: C:\apply.exe: run the check: failed (error 1460)"
+            ),
+            "(retry that could not run the check): expected the failure told"
         );
     }
 
@@ -1712,25 +1735,13 @@ mod tests {
     fn contested_unit_is_retried_once_per_doubling_back_off() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(9)),
-        );
-        fixture.pump_changes();
+        fixture.contest_with_nine();
         let writes_when_contested = fixture.fake.registry.engine_writes();
 
         // Before the deadline nothing happens, whatever arrives.
         fixture.fake.clock.advance(Duration::from_secs(59));
         fixture.enforcer.trigger(&TriggerEvent::Timer);
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(9)),
-        );
+        fixture.set_external_value(9);
         fixture.pump_changes();
         assert_eq!(fixture.fake.registry.engine_writes(), writes_when_contested);
 
@@ -1752,14 +1763,7 @@ mod tests {
     fn back_off_is_capped() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(9)),
-        );
-        fixture.pump_changes();
+        fixture.contest_with_nine();
         for _ in 0..12 {
             fixture.fake.clock.advance(Duration::from_secs(3600));
             fixture.enforcer.trigger(&TriggerEvent::Timer);
@@ -1772,14 +1776,7 @@ mod tests {
     fn contest_ends_when_the_other_writer_stops() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(9)),
-        );
-        fixture.pump_changes();
+        fixture.contest_with_nine();
 
         fixture.fake.registry.stop_contesting(&Hive::Machine, KEY, "Value");
         fixture.fake.clock.advance(Duration::from_secs(60));
@@ -1787,17 +1784,16 @@ mod tests {
         fixture.pump_changes();
         assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
         assert_eq!(fixture.state(), ActionState::Compliant);
-        assert_eq!(fixture.enforcer.next_deadline(), None, "no timer is left armed");
+        assert_eq!(
+            fixture.enforcer.next_deadline(),
+            None,
+            "(contest over): expected no timer left armed"
+        );
 
         // After a quiet window the unit is trusted again: a new drift gets
         // the normal treatment, not an immediate contest.
         fixture.fake.clock.advance(Duration::from_secs(61));
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(4)),
-        );
+        fixture.set_external_value(4);
         fixture.pump_changes();
         assert_eq!(fixture.state(), ActionState::Compliant);
     }
@@ -1806,14 +1802,7 @@ mod tests {
     fn reapply_retries_a_contested_entry_immediately() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(9)),
-        );
-        fixture.pump_changes();
+        fixture.contest_with_nine();
         fixture.fake.registry.stop_contesting(&Hive::Machine, KEY, "Value");
 
         fixture.enforcer.trigger(&TriggerEvent::Reapply { id: "test.value".into() });
@@ -1827,14 +1816,13 @@ mod tests {
         fixture.enforcer.reconcile();
         for round in 0..10 {
             fixture.fake.clock.advance(Duration::from_secs(30));
-            fixture.fake.registry.set_external(
-                &Hive::Machine,
-                KEY,
-                "Value",
-                Some(RegValue::from_dword(5)),
-            );
+            fixture.set_external_value(5);
             fixture.pump_changes();
-            assert_eq!(fixture.state(), ActionState::Compliant, "round {round}");
+            assert_eq!(
+                fixture.state(),
+                ActionState::Compliant,
+                "(round {round} of slow drift): expected Compliant, never Contested"
+            );
         }
         assert_eq!(fixture.enforcer.status()[0].drift_count, 10);
     }
@@ -1847,16 +1835,24 @@ mod tests {
         assert_eq!(
             fixture.value(),
             Some(RegValue::from_dword(7)),
-            "the protection is not worked around"
+            "(protected key): expected the protection not worked around"
         );
-        assert!(
-            matches!(fixture.state(), ActionState::NotEnforceable { ref reason } if reason.contains("access denied")),
-            "{:?}",
-            fixture.state()
+        assert_eq!(
+            fixture.state(),
+            ActionState::NotEnforceable {
+                reason:
+                    r"write HKLM\SOFTWARE\SysPilot-Test\Enforcer\Value: access denied (error 5)"
+                        .into()
+            },
+            "(protected key): expected the refusal as the state"
         );
         fixture.enforcer.trigger(&TriggerEvent::Boot);
         fixture.enforcer.trigger(&TriggerEvent::Boot);
-        assert_eq!(fixture.kinds(), [HistoryKind::Refused], "the refusal is logged once");
+        assert_eq!(
+            fixture.kinds(),
+            [HistoryKind::Refused],
+            "(protected key, three attempts): expected the refusal logged once"
+        );
     }
 
     /// A revert that kept failing rewrote the stored state and reported a
@@ -1894,23 +1890,25 @@ mod tests {
     fn state_survives_a_restart_and_still_reverts_exactly() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(3)),
-        );
+        fixture.set_external_value(3);
         fixture.pump_changes();
 
-        let mut restarted = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
-        );
+        let mut restarted = fixture.restarted();
         restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
-        assert!(!restarted.trigger(&TriggerEvent::Boot), "nothing drifted while it was down");
-        assert_eq!(restarted.status()[0].drift_count, 1, "counters are persisted");
-        assert_eq!(restarted.history(10).len(), 2, "history is persisted");
+        assert!(
+            !restarted.trigger(&TriggerEvent::Boot),
+            "(boot after a restart): expected no change, as nothing drifted while it was down"
+        );
+        assert_eq!(
+            restarted.status()[0].drift_count,
+            1,
+            "(drift count after a restart): expected the counter persisted"
+        );
+        assert_eq!(
+            kinds_of(&restarted),
+            [HistoryKind::Applied, HistoryKind::Restored],
+            "(history after a restart): expected it persisted"
+        );
 
         restarted.configure(Fixture::entries(), []);
         restarted.reconcile();
@@ -1921,18 +1919,9 @@ mod tests {
     fn drift_while_the_service_was_down_is_restored_at_boot() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(2)),
-        );
+        fixture.set_external_value(2);
 
-        let mut restarted = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
-        );
+        let mut restarted = fixture.restarted();
         restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
         assert!(restarted.trigger(&TriggerEvent::Boot));
         assert_eq!(fixture.value(), Some(RegValue::from_dword(1)));
@@ -1943,11 +1932,21 @@ mod tests {
         let fake = FakeOs::default();
         let store = MemoryStateStore::default();
         store.save(APPLIED_STATE_NAME, "this is [not toml").unwrap();
-        let enforcer = Enforcer::new(fake.os(), Box::new(store), EnforcerConfig::default());
-        let history = enforcer.history(10);
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].kind, HistoryKind::Failed);
-        assert!(history[0].detail.contains("could not be read"), "{}", history[0].detail);
+        let enforcer = enforcer_over(&fake, &store);
+        assert_eq!(
+            kinds_of(&enforcer),
+            [HistoryKind::Failed],
+            "(unreadable saved state): expected one Failed line telling it"
+        );
+        // What follows the prefix is the TOML parser's own message, which a
+        // dependency update may reword.
+        let prefix = "The saved original settings could not be read, so earlier changes can't be \
+                      reverted automatically: ";
+        let detail = &enforcer.history(1)[0].detail;
+        assert!(
+            detail.starts_with(prefix),
+            "(unreadable saved state): expected the detail to start with {prefix:?} | received: {detail}"
+        );
     }
 
     #[test]
@@ -1963,7 +1962,7 @@ mod tests {
         assert_eq!(
             fixture.value(),
             Some(RegValue::from_dword(7)),
-            "the old value is back to its original"
+            "(changed definition, old value name): expected the original back"
         );
         assert_eq!(
             fixture.fake.registry.value(&Hive::Machine, KEY, "Renamed"),
@@ -1982,10 +1981,17 @@ mod tests {
             .enforcer
             .configure(vec![audit, old_build], ["test.audit".to_owned(), "test.new".to_owned()]);
 
-        assert!(!fixture.enforcer.reconcile());
+        assert!(
+            !fixture.enforcer.reconcile(),
+            "(audit and inapplicable entries): expected nothing applied"
+        );
         assert_eq!(fixture.value(), Some(RegValue::from_dword(7)));
         let status = fixture.enforcer.status();
-        assert_eq!(status[0].state, ActionState::Different, "audit entries still report");
+        assert_eq!(
+            status[0].state,
+            ActionState::Different,
+            "(audit entry): expected it to still report its state"
+        );
         assert_eq!(
             status[1].state,
             ActionState::NotApplicable { reason: "needs Windows build 26100 or later".into() }
@@ -1996,12 +2002,16 @@ mod tests {
     fn per_user_entry_follows_logons() {
         let fake = FakeOs::default();
         let store = MemoryStateStore::default();
-        let mut enforcer = Enforcer::new(fake.os(), Box::new(store), EnforcerConfig::default());
+        let mut enforcer = enforcer_over(&fake, &store);
         let entries = || vec![registry_entry("test.user", Scope::User, "Value", 0)];
         enforcer.configure(entries(), ["test.user".to_owned()]);
 
         enforcer.trigger(&TriggerEvent::Boot);
-        assert_eq!(enforcer.status()[0].state, ActionState::Unknown, "nobody is logged on");
+        assert_eq!(
+            enforcer.status()[0].state,
+            ActionState::Unknown,
+            "(boot, nobody signed in): expected the state unknown"
+        );
 
         let alice = Hive::User(ALICE.into());
         let bob = Hive::User(BOB.into());
@@ -2024,15 +2034,26 @@ mod tests {
         assert_eq!(
             fake.registry.value(&bob, KEY, "Value"),
             Some(RegValue::from_dword(0)),
-            "hive not loaded"
+            "(Bob signed out): expected his hive left alone, as it is not loaded"
         );
-        assert_eq!(enforcer.pending_reverts(), 1, "Bob's setting is still to be restored");
+        assert_eq!(
+            enforcer.pending_reverts(),
+            1,
+            "(Bob signed out): expected his setting still to be restored"
+        );
 
         fake.sessions.set(&[ALICE, BOB]);
         enforcer.trigger(&TriggerEvent::Logon { sid: BOB.into() });
         assert_eq!(enforcer.pending_reverts(), 0);
-        assert_eq!(fake.registry.value(&bob, KEY, "Value"), None, "it did not exist before");
-        assert!(!fake.registry.has_key(&bob, KEY), "keys created for Bob are removed");
+        assert_eq!(
+            fake.registry.value(&bob, KEY, "Value"),
+            None,
+            "(Bob signed back in): expected the value gone, as it did not exist before"
+        );
+        assert!(
+            !fake.registry.has_key(&bob, KEY),
+            "(Bob signed back in): expected the key created for him removed | received: {KEY} left"
+        );
     }
 
     const SUBGROUP: &str = "54533251-82be-4824-96c1-47b60b740d00";
@@ -2102,10 +2123,14 @@ mod tests {
             // the fake keeps them elsewhere.
             fake.registry.create_key(&Hive::Machine, POWER_SCHEMES_KEY);
             let store = MemoryStateStore::default();
-            let mut enforcer =
-                Enforcer::new(fake.os(), Box::new(store.clone()), EnforcerConfig::default());
+            let mut enforcer = enforcer_over(&fake, &store);
             enforcer.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
             Self { fake, store, enforcer }
+        }
+
+        /// The service after a restart: a new enforcer over the same store.
+        fn restarted(&self) -> Enforcer {
+            enforcer_over(&self.fake, &self.store)
         }
 
         /// Asserts the AC value of `plan`, named `name` in the message.
@@ -2120,7 +2145,7 @@ mod tests {
 
         /// The plan of each stored unit, in storage order.
         fn unit_plans(&self) -> Vec<Option<String>> {
-            self.enforcer.applied.iter().map(|unit| unit.plan.clone()).collect()
+            unit_plans_of(&self.enforcer)
         }
 
         /// The watch that covers the power plans, as the service gets it.
@@ -2151,7 +2176,7 @@ mod tests {
         assert!(fixture.enforcer.reconcile());
         fixture.assert_ac(BALANCED, "balanced", 5);
         fixture.assert_ac(SAVER, "saver", 30);
-        assert!(fixture.enforcer.applied.is_empty());
+        assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left");
     }
 
     /// The reported bug: a tweak captured on the active plan was applied again
@@ -2196,10 +2221,13 @@ mod tests {
         assert_eq!(fixture.enforcer.status()[0].drift_count, 1);
         let restored = fixture.enforcer.history(1);
         assert_eq!(restored[0].kind, HistoryKind::Restored);
-        assert!(
-            restored[0].detail.contains("in plan Power saver (was AC 50, DC 20)"),
-            "(history): expected the plan named | received: {}",
-            restored[0].detail
+        assert_eq!(
+            restored[0].detail,
+            format!(
+                "Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged in plan Power saver \
+                 (was AC 50, DC 20)"
+            ),
+            "(history): expected the plan named"
         );
     }
 
@@ -2210,21 +2238,21 @@ mod tests {
         fixture.enforcer.configure(vec![power_entry()], []);
         fixture.enforcer.reconcile();
 
-        let details: Vec<String> =
-            fixture.enforcer.history(10).into_iter().rev().map(|event| event.detail).collect();
+        let lines: Vec<(HistoryKind, String)> = fixture
+            .enforcer
+            .history(10)
+            .into_iter()
+            .rev()
+            .map(|event| (event.kind, event.detail))
+            .collect();
+        let setting = format!("Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged");
         let expected = [
-            ("Applied", "in plan Balanced (was AC 5, DC 5)"),
-            ("Applied", "in plan Power saver (was AC 30, DC 20)"),
-            ("Reverted", "in plan Power saver"),
-            ("Reverted", "in plan Balanced"),
+            (HistoryKind::Applied, format!("{setting} in plan Balanced (was AC 5, DC 5)")),
+            (HistoryKind::Applied, format!("{setting} in plan Power saver (was AC 30, DC 20)")),
+            (HistoryKind::Reverted, format!("{setting} in plan Power saver")),
+            (HistoryKind::Reverted, format!("{setting} in plan Balanced")),
         ];
-        assert_eq!(details.len(), expected.len(), "(history): {details:?}");
-        for (detail, (kind, plan)) in details.iter().zip(expected) {
-            assert!(
-                detail.contains(plan),
-                "(history {kind}): expected {plan:?} | received: {detail}"
-            );
-        }
+        assert_eq!(lines, expected, "(history): expected each line to name its plan");
     }
 
     #[test]
@@ -2233,7 +2261,11 @@ mod tests {
         let custom = "00000000-0000-4000-8000-000000000001";
         fixture.fake.power.add_plan(custom, "Imported");
         fixture.enforcer.reconcile();
-        assert_eq!(fixture.unit_plans().len(), 2, "(units): expected none for the bare plan");
+        assert_eq!(
+            fixture.unit_plans(),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned())],
+            "(units): expected none for the bare plan {custom}"
+        );
         assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
     }
 
@@ -2248,7 +2280,11 @@ mod tests {
         fixture.fake.power.define(&created, SUBGROUP, SETTING, PowerValues { ac: 40, dc: 40 });
         assert!(fixture.enforcer.reconcile());
         fixture.assert_ac(&created, "quiet", 100);
-        assert_eq!(fixture.unit_plans().len(), 3);
+        assert_eq!(
+            fixture.unit_plans(),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned()), Some(created.clone())],
+            "(units): expected the new plan's unit after the others"
+        );
 
         fixture.enforcer.configure(vec![power_entry()], []);
         fixture.enforcer.reconcile();
@@ -2276,10 +2312,9 @@ mod tests {
             assert!(fixture.enforcer.trigger(&event), "({name}): expected a change reported");
             fixture.assert_ac(&made, name, 100);
             assert_eq!(
-                fixture.unit_plans().len(),
-                3,
-                "({name}): expected a unit for the new plan | received: {:?}",
-                fixture.unit_plans()
+                fixture.unit_plans(),
+                [Some(BALANCED.to_owned()), Some(SAVER.to_owned()), Some(made.clone())],
+                "({name}): expected a unit for the new plan after the others"
             );
         }
     }
@@ -2305,13 +2340,13 @@ mod tests {
         fixture.assert_ac(&copy, "quiet", 100);
         fixture.enforcer.adopt_plan_copy(SAVER, &copy);
         assert!(!fixture.enforcer.reconcile(), "(reconcile): expected the copy already compliant");
-        assert_eq!(fixture.unit_plans().len(), 3, "(units): expected one for the copy");
-        let stored = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
+        let with_copy = [Some(BALANCED.to_owned()), Some(SAVER.to_owned()), Some(copy.clone())];
+        assert_eq!(fixture.unit_plans(), with_copy, "(units): expected one for the copy");
+        assert_eq!(
+            unit_plans_of(&fixture.restarted()),
+            with_copy,
+            "(stored units): expected the copy's unit saved"
         );
-        assert_eq!(stored.applied.len(), 3, "(stored units): expected the copy's unit saved");
 
         fixture.enforcer.configure(vec![power_entry()], []);
         fixture.enforcer.reconcile();
@@ -2320,10 +2355,14 @@ mod tests {
         fixture.assert_ac(BALANCED, "balanced", 5);
     }
 
-    /// The details of the Failed lines of the history, newest first.
-    fn failures(enforcer: &Enforcer) -> Vec<String> {
-        let failed = enforcer.history(20).into_iter().filter(|e| e.kind == HistoryKind::Failed);
-        failed.map(|event| event.detail).collect()
+    /// The Failed line of reverting the power tweak in `plan_name`, a plan
+    /// whose original value was unknown.
+    fn unknown_original_failure(plan_name: &str) -> String {
+        format!(
+            "Could not revert Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged in plan \
+             {plan_name}: the plan already had this value when SysPilot first saw it, so its \
+             own value is unknown. It keeps whatever it holds now."
+        )
     }
 
     /// #114: a plan duplicated outside SysPilot from a tweaked plan holds the
@@ -2338,7 +2377,11 @@ mod tests {
         let copy = fixture.fake.power.create_plan(SAVER, "Copied in powercfg").unwrap();
         fixture.assert_ac(&copy, "copied", 100);
         fixture.enforcer.trigger(&TriggerEvent::Resume);
-        assert_eq!(fixture.unit_plans().len(), 3, "(units): expected one for the copy");
+        assert_eq!(
+            fixture.unit_plans(),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned()), Some(copy.clone())],
+            "(units): expected one for the copy"
+        );
         assert_eq!(fixture.enforcer.status()[0].state, ActionState::Compliant);
 
         fixture.enforcer.configure(vec![power_entry()], []);
@@ -2346,10 +2389,10 @@ mod tests {
         fixture.assert_ac(BALANCED, "balanced", 5);
         fixture.assert_ac(SAVER, "saver", 30);
         fixture.assert_ac(&copy, "copied", 100);
-        let failures = failures(&fixture.enforcer);
-        assert!(
-            failures.len() == 1 && failures[0].contains("in plan Copied in powercfg"),
-            "(history): expected one failure naming the copy | received: {failures:?}"
+        assert_eq!(
+            failed_lines(&fixture.enforcer),
+            [unknown_original_failure("Copied in powercfg")],
+            "(history): expected one failure naming the copy"
         );
         assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left to retry");
         assert_eq!(fixture.enforcer.pending_reverts(), 0);
@@ -2376,10 +2419,10 @@ mod tests {
             fixture.enforcer.configure(vec![power_entry()], []);
             fixture.enforcer.reconcile();
             fixture.assert_ac(BALANCED, "balanced", 100);
-            let failures = failures(&fixture.enforcer);
-            assert!(
-                failures.is_empty(),
-                "(with saver: {with_saver}): expected a plain revert | received: {failures:?}"
+            assert_eq!(
+                failed_lines(&fixture.enforcer),
+                Vec::<String>::new(),
+                "(with saver: {with_saver}): expected a plain revert"
             );
             if with_saver {
                 fixture.assert_ac(SAVER, "saver", 30);
@@ -2400,7 +2443,11 @@ mod tests {
         fixture.enforcer.configure(vec![power_entry()], []);
         fixture.enforcer.reconcile();
         fixture.assert_ac(&made, "made", 40);
-        assert!(failures(&fixture.enforcer).is_empty(), "(history): expected no failure");
+        assert_eq!(
+            failed_lines(&fixture.enforcer),
+            Vec::<String>::new(),
+            "(history): expected no failure"
+        );
     }
 
     /// The flag is stored only when set, so the file stays what an older
@@ -2410,8 +2457,9 @@ mod tests {
         let mut fixture = PowerFixture::new();
         fixture.enforcer.reconcile();
         let stored = fixture.store.load(APPLIED_STATE_NAME).unwrap_or_default();
-        assert!(
-            !stored.contains("original-unknown"),
+        assert_eq!(
+            stored.matches("original-unknown").count(),
+            0,
             "(stored units): expected no field while every original is known | received: {stored}"
         );
         let copy = fixture.fake.power.create_plan(SAVER, "Copied").unwrap();
@@ -2424,15 +2472,15 @@ mod tests {
         );
 
         // A restart keeps the doubt: the revert still says what it left.
-        let mut restarted = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
-        );
+        let mut restarted = fixture.restarted();
         restarted.configure(vec![power_entry()], []);
         restarted.reconcile();
         fixture.assert_ac(&copy, "copied", 100);
-        assert_eq!(failures(&restarted).len(), 1, "(history): {:?}", failures(&restarted));
+        assert_eq!(
+            failed_lines(&restarted),
+            [unknown_original_failure("Copied")],
+            "(history after a restart): expected the revert to say what it left"
+        );
 
         // What an older version stored has no field.
         let loaded: AppliedFile = toml::from_str(&stored_power_unit(Some(BALANCED))).unwrap();
@@ -2461,10 +2509,10 @@ mod tests {
         fixture.enforcer.reconcile();
         fixture.assert_ac(BALANCED, "balanced", 5);
         assert_eq!(fixture.enforcer.pending_reverts(), 0);
-        assert!(
-            fixture.enforcer.history(10).iter().all(|event| event.kind != HistoryKind::Failed),
-            "(history): expected no failure for a deleted plan | received: {:?}",
-            fixture.enforcer.history(10)
+        assert_eq!(
+            failed_lines(&fixture.enforcer),
+            Vec::<String>::new(),
+            "(history): expected no failure for a deleted plan"
         );
     }
 
@@ -2488,14 +2536,17 @@ mod tests {
         let mut fixture = PowerFixture::new();
         fixture.enforcer.reconcile();
 
-        let mut restarted = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
-        );
+        let mut restarted = fixture.restarted();
         restarted.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
-        assert!(!restarted.trigger(&TriggerEvent::Boot), "nothing drifted while it was down");
-        assert_eq!(restarted.applied.len(), 2);
+        assert!(
+            !restarted.trigger(&TriggerEvent::Boot),
+            "(boot after a restart): expected no change, as nothing drifted while it was down"
+        );
+        assert_eq!(
+            unit_plans_of(&restarted),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned())],
+            "(units after a restart): expected one per plan loaded"
+        );
 
         restarted.configure(vec![power_entry()], []);
         restarted.reconcile();
@@ -2533,11 +2584,7 @@ dc = 5
         let mut fixture = PowerFixture::new();
         fixture.fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 100, dc: 5 });
         fixture.store.save(APPLIED_STATE_NAME, &stored_power_unit(None)).unwrap();
-        fixture.enforcer = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
-        );
+        fixture.enforcer = fixture.restarted();
         assert_eq!(
             fixture.unit_plans(),
             [None],
@@ -2569,13 +2616,15 @@ dc = 5
         );
         fixture.assert_ac(BALANCED, "balanced", 100);
         fixture.assert_ac(SAVER, "saver", 100);
-        let history: Vec<HistoryEvent> = fixture.enforcer.history(10).into_iter().rev().collect();
-        let kinds: Vec<HistoryKind> = history.iter().map(|event| event.kind).collect();
-        assert_eq!(kinds, [HistoryKind::Reverted, HistoryKind::Applied, HistoryKind::Applied]);
-        assert!(
-            !history[0].detail.contains("in plan"),
-            "(history): expected the old unit's line to name no plan | received: {}",
-            history[0].detail
+        assert_eq!(
+            kinds_of(&fixture.enforcer),
+            [HistoryKind::Reverted, HistoryKind::Applied, HistoryKind::Applied]
+        );
+        let history = fixture.enforcer.history(10);
+        assert_eq!(
+            history[2].detail,
+            format!("Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged"),
+            "(history): expected the old unit's line to name no plan"
         );
 
         fixture.enforcer.configure(vec![power_entry()], []);
@@ -2589,13 +2638,13 @@ dc = 5
         let fake = FakeOs::default();
         let store = MemoryStateStore::default();
         store.save(APPLIED_STATE_NAME, &stored_power_unit(Some(BALANCED))).unwrap();
-        let mut enforcer = Enforcer::new(fake.os(), Box::new(store), EnforcerConfig::default());
+        let mut enforcer = enforcer_over(&fake, &store);
         enforcer.configure(vec![power_entry()], [POWER_ENTRY.to_owned()]);
 
         assert!(!enforcer.trigger(&TriggerEvent::Resume));
         assert_eq!(
-            enforcer.applied.len(),
-            1,
+            unit_plans_of(&enforcer),
+            [Some(BALANCED.to_owned())],
             "(unit of plan balanced): expected it kept while Windows lists no plan"
         );
     }
@@ -2609,15 +2658,29 @@ dc = 5
         fixture.enforcer.reconcile();
         fixture.enforcer.reconcile();
 
-        let state = fixture.enforcer.status()[0].state.clone();
-        assert!(
-            matches!(&state, ActionState::NotEnforceable { reason } if reason.contains("list the power plans")),
-            "(plans unlisted): expected the action refused, naming the listing | received: {state:?}"
+        assert_eq!(
+            fixture.enforcer.status()[0].state,
+            ActionState::NotEnforceable {
+                reason: "list the power plans: access denied (error 5)".into()
+            },
+            "(plans unlisted): expected the action refused, naming the listing"
         );
-        let history = fixture.enforcer.history(10);
-        assert!(
-            matches!(history.as_slice(), [line] if line.kind == HistoryKind::Refused && line.detail.contains("list the power plans")),
-            "(plans unlisted, two reconciles): expected one Refused line | received: {history:?}"
+        let history: Vec<(HistoryKind, String)> = fixture
+            .enforcer
+            .history(10)
+            .into_iter()
+            .map(|event| (event.kind, event.detail))
+            .collect();
+        assert_eq!(
+            history,
+            [(
+                HistoryKind::Refused,
+                format!(
+                    "Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged: list the power \
+                     plans: access denied (error 5)"
+                )
+            )],
+            "(plans unlisted, two reconciles): expected one Refused line"
         );
     }
 
@@ -2653,11 +2716,7 @@ dc = 5
     fn watch_moves_from_an_ancestor_to_the_key_once_it_exists() {
         let fake = FakeOs::default();
         fake.registry.create_key(&Hive::Machine, "SOFTWARE");
-        let mut enforcer = Enforcer::new(
-            fake.os(),
-            Box::new(MemoryStateStore::default()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fresh_enforcer(&fake);
         // Desired state: the value is absent, and its key does not exist.
         let action = Action::Registry(RegistryAction {
             scope: Scope::Machine,
@@ -2693,7 +2752,11 @@ dc = 5
         entry.triggers = vec![vec![Trigger::Boot]];
         fixture.enforcer.configure(vec![entry], ["test.value".to_owned()]);
         fixture.enforcer.reconcile();
-        assert!(fixture.enforcer.watches().is_empty());
+        assert_eq!(
+            fixture.enforcer.watches(),
+            Vec::<WatchSpec>::new(),
+            "(units without a Change trigger): expected no watch"
+        );
     }
 
     /// An entry wanting the service `SysPilotTestSvc` disabled.
@@ -2713,11 +2776,7 @@ dc = 5
     }
 
     fn service_enforcer(fake: &FakeOs) -> Enforcer {
-        let mut enforcer = Enforcer::new(
-            fake.os(),
-            Box::new(MemoryStateStore::default()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fresh_enforcer(fake);
         enforcer.configure(vec![service_entry()], ["test.service".to_owned()]);
         enforcer
     }
@@ -2761,13 +2820,19 @@ dc = 5
         assert_eq!(fake.services.engine_changes(), 0, "(protected service): expected no change");
         assert_eq!(enforcer.pending_reverts(), 0, "(nothing applied): expected nothing to revert");
         enforcer.trigger(&TriggerEvent::Boot);
-        let kinds: Vec<HistoryKind> = enforcer.history(10).iter().map(|event| event.kind).collect();
-        assert_eq!(kinds, [HistoryKind::Refused], "(protected service): expected one line");
+        assert_eq!(
+            kinds_of(&enforcer),
+            [HistoryKind::Refused],
+            "(protected service): expected one line"
+        );
     }
+
+    /// The program the apply command of [`command_entry`] runs.
+    const APPLY_PROGRAM: &str = r"C:\apply.exe";
 
     fn command_entry(triggers: Vec<Trigger>) -> Entry {
         let action = Action::Command(CommandAction {
-            apply: CommandLine { program: r"C:\apply.exe".into(), args: vec![] },
+            apply: CommandLine { program: APPLY_PROGRAM.into(), args: vec![] },
             run_as: RunAs::System,
             timeout_secs: 30,
             check: None,
@@ -2785,26 +2850,34 @@ dc = 5
     #[test]
     fn interval_trigger_runs_on_the_timer_and_reschedules() {
         let fake = FakeOs::default();
-        let mut enforcer = Enforcer::new(
-            fake.os(),
-            Box::new(MemoryStateStore::default()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fresh_enforcer(&fake);
         enforcer.configure(
             vec![command_entry(vec![Trigger::Interval(600)])],
             ["custom.command".to_owned()],
         );
         enforcer.reconcile();
-        assert_eq!(fake.launcher.launched().len(), 1, "applied when enabled");
+        assert_eq!(
+            launched_programs(&fake),
+            [APPLY_PROGRAM],
+            "(enabled): expected the command applied once"
+        );
         assert_eq!(enforcer.next_deadline(), Some(Duration::from_secs(600)));
 
         fake.clock.advance(Duration::from_secs(599));
         enforcer.trigger(&TriggerEvent::Timer);
-        assert_eq!(fake.launcher.launched().len(), 1, "not due yet");
+        assert_eq!(
+            launched_programs(&fake),
+            [APPLY_PROGRAM],
+            "(timer at 599 s of 600): expected no run, as it is not due yet"
+        );
 
         fake.clock.advance(Duration::from_secs(1));
         enforcer.trigger(&TriggerEvent::Timer);
-        assert_eq!(fake.launcher.launched().len(), 2);
+        assert_eq!(
+            launched_programs(&fake),
+            [APPLY_PROGRAM, APPLY_PROGRAM],
+            "(timer at 600 s): expected the command to run again"
+        );
         assert_eq!(enforcer.next_deadline(), Some(Duration::from_secs(1200)));
         assert_eq!(enforcer.status()[0].state, ActionState::Compliant);
     }
@@ -2824,11 +2897,7 @@ dc = 5
     fn two_users_with_an_interval_command() -> (FakeOs, Enforcer) {
         let fake = FakeOs::default();
         fake.sessions.set(&[ALICE, BOB]);
-        let mut enforcer = Enforcer::new(
-            fake.os(),
-            Box::new(MemoryStateStore::default()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fresh_enforcer(&fake);
         enforcer.configure(
             vec![user_command_entry(vec![Trigger::Interval(600)])],
             ["custom.command".to_owned()],
@@ -2841,6 +2910,12 @@ dc = 5
     /// The users the launched commands ran as, in order.
     fn launched_users(fake: &FakeOs) -> Vec<String> {
         fake.launcher.launched().into_iter().filter_map(|launched| launched.user).collect()
+    }
+
+    /// The details of the Failed lines of the history, newest first.
+    /// The programs the engine launched, in order.
+    fn launched_programs(fake: &FakeOs) -> Vec<String> {
+        fake.launcher.launched().into_iter().map(|launched| launched.command.program).collect()
     }
 
     fn failed_lines(enforcer: &Enforcer) -> Vec<String> {
@@ -2933,11 +3008,7 @@ dc = 5
     fn a_registry_unit_of_a_user_who_signed_out_is_not_restored_until_sign_in() {
         let fake = FakeOs::default();
         fake.sessions.set(&[ALICE]);
-        let mut enforcer = Enforcer::new(
-            fake.os(),
-            Box::new(MemoryStateStore::default()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fresh_enforcer(&fake);
         enforcer.configure(
             vec![registry_entry("test.user", Scope::User, "Value", 0)],
             ["test.user".to_owned()],
@@ -2967,38 +3038,44 @@ dc = 5
     fn failing_command_is_reported_as_failed() {
         let fake = FakeOs::default();
         fake.launcher.script(r"C:\apply.exe", Ok(1));
-        let mut enforcer = Enforcer::new(
-            fake.os(),
-            Box::new(MemoryStateStore::default()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fresh_enforcer(&fake);
         enforcer.configure(vec![command_entry(vec![Trigger::Boot])], ["custom.command".to_owned()]);
         enforcer.reconcile();
-        let state = enforcer.status()[0].state.clone();
-        assert!(
-            matches!(state, ActionState::Failed { ref error } if error.contains("received: 1")),
-            "{state:?}"
+        assert_eq!(
+            enforcer.status()[0].state,
+            ActionState::Failed {
+                error: r"run C:\apply.exe: expected exit code 0 | received: 1: failed".into()
+            },
+            "(command exiting 1): expected the failure as the state"
         );
-        assert_eq!(enforcer.history(1)[0].kind, HistoryKind::Failed);
+        assert_eq!(
+            kinds_of(&enforcer),
+            [HistoryKind::Failed],
+            "(command exiting 1): expected one Failed line"
+        );
     }
 
     #[test]
     fn resume_trigger_reaches_only_units_that_ask_for_it() {
         let fake = FakeOs::default();
-        let mut enforcer = Enforcer::new(
-            fake.os(),
-            Box::new(MemoryStateStore::default()),
-            EnforcerConfig::default(),
-        );
+        let mut enforcer = fresh_enforcer(&fake);
         enforcer.configure(
             vec![command_entry(vec![Trigger::Boot, Trigger::Resume])],
             ["custom.command".to_owned()],
         );
         enforcer.reconcile();
         enforcer.trigger(&TriggerEvent::Resume);
-        assert_eq!(fake.launcher.launched().len(), 2);
+        assert_eq!(
+            launched_programs(&fake),
+            [APPLY_PROGRAM, APPLY_PROGRAM],
+            "(resume): expected the command to run again"
+        );
         enforcer.trigger(&TriggerEvent::Logon { sid: ALICE.into() });
-        assert_eq!(fake.launcher.launched().len(), 2, "no logon trigger declared");
+        assert_eq!(
+            launched_programs(&fake),
+            [APPLY_PROGRAM, APPLY_PROGRAM],
+            "(logon): expected no run, as the entry declares no logon trigger"
+        );
     }
 
     #[test]
@@ -3008,17 +3085,20 @@ dc = 5
         fixture.enforcer.reconcile();
         for _ in 0..5 {
             fixture.fake.clock.advance(Duration::from_secs(120));
-            fixture.fake.registry.set_external(
-                &Hive::Machine,
-                KEY,
-                "Value",
-                Some(RegValue::from_dword(5)),
-            );
+            fixture.set_external_value(5);
             fixture.pump_changes();
         }
-        assert_eq!(fixture.enforcer.history(100).len(), 3);
+        assert_eq!(
+            fixture.kinds(),
+            [HistoryKind::Restored, HistoryKind::Restored, HistoryKind::Restored],
+            "(history capped at 3 after 6 lines): expected the newest three"
+        );
         fixture.enforcer.clear_history();
-        assert!(fixture.enforcer.history(100).is_empty());
+        assert_eq!(
+            fixture.kinds(),
+            Vec::<HistoryKind>::new(),
+            "(cleared history): expected no lines"
+        );
     }
 
     #[test]
@@ -3034,23 +3114,26 @@ dc = 5
             .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
             .collect();
         assert_eq!(
-            lines.first(),
-            Some(&("power", HistoryKind::Restored, "Put back 2 settings")),
-            "(noted line): expected it newest, with the ID, kind and detail given | received: {lines:?}"
+            lines,
+            [
+                ("power", HistoryKind::Restored, "Put back 2 settings"),
+                (
+                    "test.value",
+                    HistoryKind::Applied,
+                    r"HKLM\SOFTWARE\SysPilot-Test\Enforcer\Value = dword:1 (was dword:7)"
+                )
+            ],
+            "(history after a note): expected it newest, with the ID, kind and detail given, \
+             and the applied line kept before it"
         );
         assert_eq!(
             history[0].unix_secs,
             FakeClockEpoch::at(30),
             "(noted line): expected the clock's time"
         );
-        assert_eq!(history.len(), 2, "(history): expected the applied line kept before it");
 
         // No other call flushed after the note: a restart still finds it.
-        let restarted = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
-        );
+        let restarted = fixture.restarted();
         assert_eq!(
             restarted.history(10),
             history,
@@ -3073,7 +3156,11 @@ dc = 5
             "(history of 3 after 5 notes): expected the newest three, newest first"
         );
         fixture.enforcer.clear_history();
-        assert!(fixture.enforcer.history(10).is_empty(), "(cleared history): expected no lines");
+        assert_eq!(
+            fixture.kinds(),
+            Vec::<HistoryKind>::new(),
+            "(cleared history): expected no lines"
+        );
     }
 
     #[test]
@@ -3088,12 +3175,12 @@ dc = 5
         );
         fixture.store.fail_saves(false);
         fixture.enforcer.note("power", HistoryKind::Failed, "second");
-        assert_eq!(fixture.enforcer.store_error(), None);
-        let restarted = Enforcer::new(
-            fixture.fake.os(),
-            Box::new(fixture.store.clone()),
-            EnforcerConfig::default(),
+        assert_eq!(
+            fixture.enforcer.store_error(),
+            None,
+            "(note after the store works again): expected no error"
         );
+        let restarted = fixture.restarted();
         let details: Vec<String> =
             restarted.history(10).into_iter().map(|event| event.detail).collect();
         assert_eq!(
@@ -3139,26 +3226,20 @@ dc = 5
     fn engine_never_writes_while_contested_even_under_notification_storms() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
-        fixture.fake.registry.contest(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(9)));
-        fixture.fake.registry.set_external(
-            &Hive::Machine,
-            KEY,
-            "Value",
-            Some(RegValue::from_dword(9)),
-        );
-        fixture.pump_changes();
+        fixture.contest_with_nine();
         let writes = fixture.fake.registry.engine_writes();
         for _ in 0..200 {
-            fixture.fake.registry.set_external(
-                &Hive::Machine,
-                KEY,
-                "Value",
-                Some(RegValue::from_dword(9)),
-            );
+            fixture.set_external_value(9);
         }
-        assert_eq!(fixture.pump_changes(), 200);
-        assert_eq!(fixture.fake.registry.engine_writes(), writes);
-        // Reading is still allowed: the write count is what must not grow.
-        let _ = fixture.fake.registry.read(&Hive::Machine, KEY, "Value");
+        assert_eq!(
+            fixture.pump_changes(),
+            200,
+            "(storm of 200 writes): expected every notification delivered"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            writes,
+            "(storm while contested): expected the engine to write nothing"
+        );
     }
 }
