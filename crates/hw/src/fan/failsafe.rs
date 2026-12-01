@@ -638,6 +638,15 @@ struct ManagedChannel {
     /// channel the BIOS runs. A restore that failed, a contended attempt to
     /// take the channel and a failed read prove nothing and leave it as it was.
     known_manual: bool,
+    /// Whether the channel may be in manual mode though no read says so: a
+    /// recovery found a stored original, which says SysPilot may have taken
+    /// the channel, and could not read its mode. A restore that went through
+    /// clears it, as it clears `known_manual`. It lets a pending release be
+    /// held at full duty ([`Self::hold_if_pending_in_manual_mode`]), whose
+    /// write reads the mode first and is refused on a channel the BIOS runs,
+    /// but not the write without the bus mutex, which only `known_manual`
+    /// allows.
+    maybe_manual: bool,
     /// The problem a restore without the bus mutex reported, until the mutex is
     /// obtained again. The channel is back with the BIOS and may have no curve,
     /// so nothing else would ever replace the text.
@@ -698,6 +707,7 @@ impl ManagedChannel {
                 self.phase = Phase::Bios;
             }
             self.known_manual = false;
+            self.maybe_manual = false;
             self.forget_progress();
             return;
         };
@@ -706,6 +716,7 @@ impl ManagedChannel {
             // The registers are back with the BIOS, whatever happens to the
             // record next.
             self.known_manual = false;
+            self.maybe_manual = false;
         }
         let restored = restore.map_err(|error| (RESTORE_STEP, error.to_string())).and_then(
             |without_bus_mutex| {
@@ -804,7 +815,10 @@ impl ManagedChannel {
     }
 
     /// [`Self::hold_at_full_duty`] for a channel that a release just left
-    /// [`Phase::ReleasePending`] while it is known to be in manual mode.
+    /// [`Phase::ReleasePending`] while it is, or may be, in manual mode: one
+    /// that is known to be (`known_manual`), or whose mode a recovery could not
+    /// read while a stored original says SysPilot may have taken it
+    /// (`maybe_manual`).
     ///
     /// A restore writes the saved duty first and the mode after, so one that
     /// fails on the mode write leaves the channel in manual mode at the duty
@@ -812,14 +826,14 @@ impl ManagedChannel {
     /// checked against the channel's minimum, and 0 on a board whose fans
     /// stop. The same holds for every retry, which writes that duty again over
     /// the 100 % of the hold before it. So the hold follows every release and
-    /// every retry that ends pending; a channel not known to be manual is
-    /// left out, since the write would be refused on one the BIOS runs and
-    /// would only wait for the bus.
+    /// every retry that ends pending; a channel that is neither is left out,
+    /// since the write would be refused on one the BIOS runs and would only
+    /// wait for the bus.
     ///
     /// The stop paths hold once at the end of their own retry instead
     /// ([`FanController::stop`]): they have a time budget to keep.
     fn hold_if_pending_in_manual_mode(&mut self, out: &mut Vec<Event>) {
-        if self.phase == Phase::ReleasePending && self.known_manual {
+        if self.phase == Phase::ReleasePending && (self.known_manual || self.maybe_manual) {
             self.hold_at_full_duty(out);
         }
     }
@@ -1086,8 +1100,12 @@ impl ManagedChannel {
             self.raise_to_minimum(state, out);
         }
         match (stored, state) {
-            (Some(stored), _) => {
+            (Some(stored), state) => {
                 self.original.set(Some(stored));
+                // The record says SysPilot may have taken the channel, and a
+                // read that failed can't say the BIOS has it, so a restore
+                // that half-fails is held like one on a channel found manual.
+                self.maybe_manual = state.is_none();
                 self.release_and_hold(store, ReleaseReason::Recovery, out);
             }
             (None, Some(state)) if state.manual => self.block(state, out),
@@ -1226,6 +1244,7 @@ impl FanController {
                     good_readings: 0,
                     release_error: None,
                     known_manual: false,
+                    maybe_manual: false,
                     bus_note: None,
                     halted: false,
                 }
@@ -1277,8 +1296,9 @@ impl FanController {
     /// only retries a release that failed (see [`Phase::ReleasePending`]):
     /// a controller that let go of a channel half way must still hand it back.
     /// A retry that fails again is followed by a hold at full duty of a
-    /// channel known to be in manual mode, since a restore writes the saved
-    /// duty before it writes the mode.
+    /// channel known to be, or that may be, in manual mode (one whose mode a
+    /// recovery could not read), since a restore writes the saved duty before
+    /// it writes the mode.
     pub fn tick(&mut self, readings: &Readings, elapsed_seconds: f64) -> Vec<Event> {
         let mut events = Vec::new();
         if self.mode != Mode::Running {
@@ -1705,6 +1725,10 @@ mod tests {
         TakeManual,
         SetDuty,
         Restore,
+        /// A restore whose last write, the mode, fails after the duty before
+        /// it went through: the channel stays in manual mode at the saved
+        /// duty, as on the chip.
+        RestoreModeWrite,
         RestoreWithoutBusMutex,
         FullDutyWithoutBusMutex,
     }
@@ -1986,6 +2010,17 @@ mod tests {
             Ok(())
         }
 
+        /// The writes of a restore that come before the mode register's: what
+        /// a restore leaves behind when the mode write fails.
+        fn write_all_but_the_mode(&self, original: &ControlSnapshot) {
+            let mut registers = locked(&self.registers);
+            for &(address, value) in &original.registers {
+                if address == DUTY_REGISTER {
+                    registers.duty = value;
+                }
+            }
+        }
+
         fn write_duty(&self, percent: f64) {
             let mut registers = self.registers.lock().unwrap();
             registers.duty = (percent * 2.55).round() as u8;
@@ -2050,6 +2085,14 @@ mod tests {
         fn restore(&mut self, original: &ControlSnapshot) -> Result<(), BusError> {
             self.log.push(format!("{}: restore", self.id));
             self.check(FanOperation::Restore)?;
+            if locked(&self.registers).failing.contains(&FanOperation::RestoreModeWrite) {
+                self.write_all_but_the_mode(original);
+                return Err(BusError::rejected(
+                    format!("fake channel {}", self.id),
+                    "the mode register to be written",
+                    format!("an injected {:?} failure", FanOperation::RestoreModeWrite),
+                ));
+            }
             self.write_record(original)
         }
 
@@ -2975,6 +3018,105 @@ may-stop = true
         assert!(
             events.contains(&held_at_full_duty("pwm1")),
             "(pwm1): expected the hold at full duty reported | received: {events:?}"
+        );
+    }
+
+    /// Whether `events` report `channel` held at full duty, whatever the cause.
+    fn reports_a_hold(events: &[Event], channel: &str) -> bool {
+        events.iter().any(|event| {
+            event.channel == channel
+                && matches!(&event.event, ChannelEvent::FailSafe { reason }
+                    if reason.starts_with(&format!("{channel}: held at 100 %")))
+        })
+    }
+
+    /// A crash that left every channel in manual mode, then a restart whose
+    /// read of pwm1's mode fails and whose restore of pwm1 writes the saved
+    /// duty and fails on the mode: the chip's half-failed restore, with
+    /// nothing read to say the channel is manual.
+    fn recovery_that_cannot_read_pwm1_and_half_fails_its_restore()
+    -> (FanController, Vec<FakeFanChannel>, Vec<Event>) {
+        let (store, channels, _log) = crashed_while_controlling();
+        channels[0].make_fail(FanOperation::ReadState);
+        channels[0].make_fail(FanOperation::RestoreModeWrite);
+        let mut restarted = restarted_controller(&store, &channels);
+        let events = restarted.recover();
+        (restarted, channels, events)
+    }
+
+    #[test]
+    fn a_recovery_that_cannot_read_the_mode_holds_a_fan_whose_restore_half_fails() {
+        let (restarted, channels, events) =
+            recovery_that_cannot_read_pwm1_and_half_fails_its_restore();
+
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::ReleasePending), "setup: restore pending");
+        assert!(channels[0].is_manual(), "setup: the half-failed restore left manual mode");
+        assert_eq!(
+            channels[0].registers().1,
+            255,
+            "(pwm1 duty after a recovery that couldn't read the mode and half-failed its restore): expected 100 %, not the saved {BIOS_DUTY:#04x}"
+        );
+        assert!(
+            reports_a_hold(&events, "pwm1"),
+            "(pwm1): expected the hold at full duty reported | received: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_recovery_whose_mode_was_unreadable_keeps_holding_until_a_restore_goes_through() {
+        let (mut restarted, channels, _) =
+            recovery_that_cannot_read_pwm1_and_half_fails_its_restore();
+
+        for round in 1..=2 {
+            let events = restarted.tick(&good(), 1.0);
+            assert_eq!(
+                channels[0].registers().1,
+                255,
+                "(pwm1 duty after retry {round} that half-failed again): expected 100 %"
+            );
+            assert!(
+                reports_a_hold(&events, "pwm1"),
+                "(pwm1, retry {round}): expected the hold at full duty reported | received: {events:?}"
+            );
+        }
+
+        // The restore goes through: the BIOS has the channel and it is no
+        // longer held as one that may be manual.
+        channels[0].make_work(FanOperation::RestoreModeWrite);
+        let events = restarted.tick(&good(), 1.0);
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::Bios));
+        assert_eq!(channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+        assert!(
+            !reports_a_hold(&events, "pwm1"),
+            "(pwm1 restored): expected no hold | received: {events:?}"
+        );
+        assert!(
+            !restarted.channels[0].maybe_manual,
+            "(pwm1 after a restore that went through): expected it no longer held as possibly manual"
+        );
+    }
+
+    #[test]
+    fn a_recovery_that_reads_the_bios_mode_does_not_hold_a_channel_whose_restore_fails() {
+        // The crash came between saving the original and taking the channel:
+        // the BIOS still runs it. The read says so, and a write of 100 % would
+        // only meet the mode check.
+        let (store, channels, log) = crashed_while_controlling();
+        channels[0].bios_programs(BIOS_MODE, BIOS_DUTY);
+        channels[0].make_fail(FanOperation::Restore);
+        let mut restarted = restarted_controller(&store, &channels);
+        log.clear();
+        let events = restarted.recover();
+
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::ReleasePending), "setup: restore pending");
+        assert!(
+            !log.entries().iter().any(|entry| entry == "pwm1: set_duty(100)"),
+            "(pwm1 read as BIOS-run): expected no write of 100 % | received: {:?}",
+            log.entries()
+        );
+        assert!(
+            !reports_a_hold(&events, "pwm1"),
+            "(pwm1): expected no hold | received: {events:?}"
         );
     }
 

@@ -86,8 +86,10 @@ leaves bank 0 selected, also when a step fails.
   value. A release that fails in a tick (a curve write, the sensor fail-safe's
   write, a takeover) or in a recovery therefore holds a channel known to be in
   manual mode at 100 % in the same step, and every retry that fails again
-  does the same, because it writes the saved duty again. A channel that is not
-  known to be manual is not held. The write order stays as it is.
+  does the same, because it writes the saved duty again. So does a recovery
+  that found a stored original and couldn't read the channel's mode: the
+  record says SysPilot may have taken it, and the write reads the mode first.
+  A channel that is neither is not held. The write order stays as it is.
 - Stop, pre-shutdown, suspend, drop and a panic path restore the originals.
   The release profile has `panic = "abort"`, so `Drop` does not run on a
   panic: `install_panic_release` wraps the panic hook and `PanicRelease`

@@ -1461,12 +1461,16 @@ mode. A channel that a release leaves pending while it is known to be in manual
 mode is held at 100 % in the same step, and again after every retry that fails,
 whether the controller is running, suspended or stopped. "Known to be in manual
 mode" is what decision 36 uses for the write around the mutex: SysPilot's
-takeover reached the chip, or a read found manual mode. A channel that isn't is
-left alone, since the write would only meet the mode check and wait for the
-bus. The releases that hold are the ones after a failed write in a tick (the
-curve's duty, the sensor fail-safe's 100 %, a takeover) and after a recovery,
-plus the retry of every tick. The final stop and the stop for a plan change
-keep their single hold at the end of their own retry (decision 35).
+takeover reached the chip, or a read found manual mode. A recovery that found a
+stored original and could not read the channel's mode counts too, because the
+record says SysPilot may have taken the channel: the write of 100 % reads the
+mode first and is refused on a channel the BIOS runs, and only the write around
+the mutex stays limited to a channel known to be manual. A channel that is
+neither is left alone, since the write would only meet the mode check and wait
+for the bus. The releases that hold are the ones after a failed write in a tick
+(the curve's duty, the sensor fail-safe's 100 %, a takeover) and after a
+recovery, plus the retry of every tick. The final stop and the stop for a plan
+change keep their single hold at the end of their own retry (decision 35).
 
 **Why.** The saved duty is what the BIOS's automatic mode left in the
 manual-duty register. That mode doesn't use the register as the output, so
