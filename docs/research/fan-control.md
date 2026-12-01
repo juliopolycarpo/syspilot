@@ -79,6 +79,15 @@ leaves bank 0 selected, also when a step fails.
 - The original registers are saved to an `OriginalStore` before the first
   write and kept until a restore is confirmed. A failed restore keeps the
   record and is retried on every tick.
+- **A restore that fails holds the fan at 100 %** (decision 47). A restore
+  writes the saved duty, then the saved mode. The saved duty is what the BIOS's
+  automatic mode had left in the manual-duty register, which can be 0, so a
+  restore that fails on the mode write leaves the channel manual at that
+  value. A release that fails in a tick (a curve write, the sensor fail-safe's
+  write, a takeover) or in a recovery therefore holds a channel known to be in
+  manual mode at 100 % in the same step, and every retry that fails again
+  does the same, because it writes the saved duty again. A channel that is not
+  known to be manual is not held. The write order stays as it is.
 - Stop, pre-shutdown, suspend, drop and a panic path restore the originals.
   The release profile has `panic = "abort"`, so `Drop` does not run on a
   panic: `install_panic_release` wraps the panic hook and `PanicRelease`
@@ -240,7 +249,7 @@ neither.
   | The machine wakes | Takes control again after a run of good readings |
   | A panic in the worker | The panic hook halts the fan bus (it then refuses every write but a restore and a write of 100 % to a channel no restore has handed back) and restores from the saved registers, without the controller (the release profile aborts; an unwinding build takes no fan again, in any session, until the process restarts) |
   | The worker is killed | Nothing runs. The chip keeps the last duty written, which is never below the minimum, until the next worker that gets a plan restores the BIOS mode from the saved registers, whatever the plan holds. No worker is started only for that: with no curve and no one looking at the sensors, the channel waits for the next one |
-  | A restore fails | The record is kept and the restore is retried on every step, also after a stop; the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back. After a panic hook halted the bus and its restore failed, the write of 100 % still goes through (the halt lets it pass until a restore has completed), so the fan is held at full speed meanwhile |
+  | A restore fails | The record is kept and the restore is retried on every step, also after a stop. A channel known to be in manual mode is held at 100 % after the failed release and after each retry that fails again (decision 47); the worker's last stop retries first, within what is left of the service's two seconds, then tries to hold the fan at 100 %. That write needs the same bus, so when the bus is still held it fails too: the fan stays at its last duty with its record kept, and the next step or the next start's recovery hands it back. After a panic hook halted the bus and its restore failed, the write of 100 % still goes through (the halt lets it pass until a restore has completed), so the fan is held at full speed meanwhile |
   | Another program holds the ISA mutex for 3 seconds or more | The bus counts its own attempts at the mutex; a run of at least 3 failed attempts spanning 3 seconds ends at the first attempt that gets it. Once a run that long exists and a restore or a write of 100 % (the sensor fail-safe, the hold above) has just found the mutex held, that write is made without the mutex and the channel's status says another program is holding the hardware bus. Curve duties, taking control and every read keep refusing ([decision 36](../decisions.md)) |
 
 - **What the status says**: `ServiceStatus.fans` joins the board's channels,

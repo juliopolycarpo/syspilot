@@ -1453,3 +1453,49 @@ at the thread: PDH's pages for `PdhOpenQuery` and `PdhCollectQueryData` say
 nothing about threads, and a counter opened on one thread and read on another
 returned a plausible percentage when tried. That is a measurement, not a
 promise.
+
+## 47. A restore that fails on the mode write is followed by a hold at 100 %
+
+**Decision.** A restore keeps its order, the saved duty and then the saved
+mode. A channel that a release leaves pending while it is known to be in manual
+mode is held at 100 % in the same step, and again after every retry that fails,
+whether the controller is running, suspended or stopped. "Known to be in manual
+mode" is what decision 36 uses for the write around the mutex: SysPilot's
+takeover reached the chip, or a read found manual mode. A channel that isn't is
+left alone, since the write would only meet the mode check and wait for the
+bus. The releases that hold are the ones after a failed write in a tick (the
+curve's duty, the sensor fail-safe's 100 %, a takeover) and after a recovery,
+plus the retry of every tick. The final stop and the stop for a plan change
+keep their single hold at the end of their own retry (decision 35).
+
+**Why.** The saved duty is what the BIOS's automatic mode left in the
+manual-duty register. That mode doesn't use the register as the output, so
+nothing checked the value against the channel's minimum, and a board whose
+fans stop leaves 0. The restore writes it while the channel is still manual,
+so the output doesn't jump when the mode hands it over. When the mode write
+then fails, the channel stays manual at that value, and the controller only
+reported a pending restore: a tick that failed to write held nothing, and each
+retry wrote the saved duty again over any hold before it. Only the stop paths
+held, and a stopped controller's own retries undid that hold. The chip-level
+test drives it with a board whose duty register holds 0 and a mode write that
+fails: before, the fan sat at 0 % in manual mode, after, at 100 %.
+
+**Alternative.** Write the mode first and the duty after, so a failure of the
+second write leaves the channel with the BIOS. Not taken. The Linux nct6775
+driver, the one description of these registers available here, writes 255 to
+the manual-duty register and then the mode when it switches a channel to full
+speed (`store_pwm_enable`, mode `off`), the order the takeover here uses. It
+refuses a write to that register while an automatic mode is selected
+(`store_pwm` returns `-EBUSY`: "it will fail to set") and reads the output of
+an automatic mode from the separate read-back register instead. A duty written
+after the mode is the write the driver refuses, and nothing says what the chip
+does with it. No chip has run this code (replay only), so reordering would move
+that unknown from the failure case to every restore, the case that works. The
+hold changes only what happens after a failure.
+
+**Cost.** A tick that retries a restore that keeps failing makes a second bus
+attempt for the hold, so on a held bus it takes up to one bus wait more, and it
+reports the hold again each time. The fan runs at full speed until a restore
+goes through. The drop that follows a final stop still tries once more and
+doesn't hold after it, so a restore that writes the saved duty and fails there
+can leave the fan at it as the process ends.

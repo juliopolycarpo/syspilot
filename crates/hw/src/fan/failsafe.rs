@@ -18,7 +18,13 @@
 //!    is not back at full duty (the write needs the bus whose contention
 //!    failed the restore, so it can fail too), and drop tries once more. A
 //!    stop that must answer soon makes one attempt and does not wait
-//!    ([`FanController::stop_without_waiting`]).
+//!    ([`FanController::stop_without_waiting`]). A restore writes the saved duty
+//!    before the mode, so one that fails on the mode write leaves a manual
+//!    channel at the duty the BIOS's automatic mode had left in that register,
+//!    which is never checked against the minimum and can be 0 (decision 47).
+//!    So a release that fails in a tick or a recovery holds a channel known to
+//!    be in manual mode at 100 %, and so does every retry that fails again,
+//!    whether the controller is running, suspended or stopped.
 //! 3. **A sensor that fails drives its fans to 100 %**: a missing, `None`,
 //!    non-finite or implausible reading, or a gap between ticks so long that
 //!    the machine was probably asleep. Only the channels that use the sensor
@@ -462,7 +468,8 @@ pub enum Phase {
     Manual,
     /// SysPilot holds it at 100 % because a sensor failed.
     FailSafe,
-    /// A restore failed; it is retried on every tick.
+    /// A restore failed; it is retried on every tick, and a channel known to be
+    /// in manual mode is held at 100 % meanwhile.
     ReleasePending,
     /// Found in manual mode without a stored original; left alone.
     Blocked,
@@ -759,7 +766,7 @@ impl ManagedChannel {
             Err(error) if is_halted_bus_error(&error) => self.stop_after_halt(store, out),
             Err(error) => {
                 self.problem(out, "writing 100 % for the fail-safe", error);
-                self.release(store, ReleaseReason::WriteFailed, out);
+                self.release_and_hold(store, ReleaseReason::WriteFailed, out);
             }
         }
     }
@@ -786,6 +793,49 @@ impl ManagedChannel {
             }
             self.say(out, ChannelEvent::FailSafe { reason });
         }
+    }
+
+    /// [`Self::hold_at_full_duty`] for a channel that a release just left
+    /// [`Phase::ReleasePending`] while it is known to be in manual mode.
+    ///
+    /// A restore writes the saved duty first and the mode after, so one that
+    /// fails on the mode write leaves the channel in manual mode at the duty
+    /// the BIOS's automatic mode had left in that register: a value never
+    /// checked against the channel's minimum, and 0 on a board whose fans
+    /// stop. The same holds for every retry, which writes that duty again over
+    /// the 100 % of the hold before it. So the hold follows every release and
+    /// every retry that ends pending; a channel not known to be manual is
+    /// left out, since the write would be refused on one the BIOS runs and
+    /// would only wait for the bus.
+    ///
+    /// The stop paths hold once at the end of their own retry instead
+    /// ([`FanController::stop`]): they have a time budget to keep.
+    fn hold_if_pending_in_manual_mode(&mut self, out: &mut Vec<Event>) {
+        if self.phase == Phase::ReleasePending && self.known_manual {
+            self.hold_at_full_duty(out);
+        }
+    }
+
+    /// [`Self::release`] for a release that nothing else follows up: a write
+    /// that failed in a tick, and a recovery. The channel is held at full duty
+    /// if the release left it pending in manual mode
+    /// ([`Self::hold_if_pending_in_manual_mode`]).
+    fn release_and_hold(
+        &mut self,
+        store: &mut dyn OriginalStore,
+        reason: ReleaseReason,
+        out: &mut Vec<Event>,
+    ) {
+        self.release(store, reason, out);
+        self.hold_if_pending_in_manual_mode(out);
+    }
+
+    /// The retry of a pending release that a tick makes, on a running, a
+    /// suspended or a stopped controller: [`Self::release_keeping_halt`], then
+    /// the hold of [`Self::hold_if_pending_in_manual_mode`] again.
+    fn retry_release(&mut self, store: &mut dyn OriginalStore, out: &mut Vec<Event>) {
+        self.release_keeping_halt(store, ReleaseReason::Retry, out);
+        self.hold_if_pending_in_manual_mode(out);
     }
 
     /// A write came back as a [`halted_bus_error`]: the panic path has handed
@@ -898,7 +948,7 @@ impl ManagedChannel {
                     self.known_manual = true;
                 }
                 self.problem(out, "taking manual control", error);
-                self.release(store, ReleaseReason::WriteFailed, out);
+                self.release_and_hold(store, ReleaseReason::WriteFailed, out);
             }
         }
     }
@@ -916,7 +966,7 @@ impl ManagedChannel {
                 Err(error) if is_halted_bus_error(&error) => self.stop_after_halt(store, out),
                 Err(error) => {
                     self.problem(out, "setting the duty", error);
-                    self.release(store, ReleaseReason::WriteFailed, out);
+                    self.release_and_hold(store, ReleaseReason::WriteFailed, out);
                 }
             },
             // Elapsed time the engine refuses: no way to know what to do, so
@@ -953,8 +1003,9 @@ impl ManagedChannel {
         match self.phase {
             Phase::Blocked => return,
             Phase::ReleasePending => {
-                // Nothing else until the BIOS has the channel back.
-                self.release_keeping_halt(store, ReleaseReason::Retry, out);
+                // Nothing else until the BIOS has the channel back, and the
+                // fan held at full duty until then.
+                self.retry_release(store, out);
                 return;
             }
             // The panic path handed it back: no read, no record, no write.
@@ -1029,7 +1080,7 @@ impl ManagedChannel {
         match (stored, state) {
             (Some(stored), _) => {
                 self.original.set(Some(stored));
-                self.release(store, ReleaseReason::Recovery, out);
+                self.release_and_hold(store, ReleaseReason::Recovery, out);
             }
             (None, Some(state)) if state.manual => self.block(state, out),
             (None, _) => {}
@@ -1217,10 +1268,17 @@ impl FanController {
     /// the time since the previous tick. While suspended or after a stop it
     /// only retries a release that failed (see [`Phase::ReleasePending`]):
     /// a controller that let go of a channel half way must still hand it back.
+    /// A retry that fails again is followed by a hold at full duty of a
+    /// channel known to be in manual mode, since a restore writes the saved
+    /// duty before it writes the mode.
     pub fn tick(&mut self, readings: &Readings, elapsed_seconds: f64) -> Vec<Event> {
         let mut events = Vec::new();
         if self.mode != Mode::Running {
-            self.retry_pending_releases(&mut events);
+            for channel in &mut self.channels {
+                if channel.phase == Phase::ReleasePending {
+                    channel.retry_release(&mut self.store, &mut events);
+                }
+            }
             return events;
         }
         for channel in &mut self.channels {
@@ -1239,6 +1297,9 @@ impl FanController {
         events
     }
 
+    /// One round of [`FanController::release_all_with_retry`]. It does not hold
+    /// the channels that stay pending: the round that follows may still hand
+    /// them back, and the loop holds once at its end, inside its time budget.
     fn retry_pending_releases(&mut self, events: &mut Vec<Event>) {
         for channel in &mut self.channels {
             if channel.phase == Phase::ReleasePending {
@@ -2834,6 +2895,152 @@ may-stop = true
         assert!(all_bios(&rig), "(suspended controller): expected every channel with the BIOS");
     }
 
+    #[test]
+    fn a_failed_curve_write_whose_restore_fails_too_holds_the_fan_at_full_duty_in_the_same_tick() {
+        let mut rig = controlled();
+        // The curve's write fails once, then the restore that follows it fails
+        // for good: the fan is manual at its curve duty and nobody follows it.
+        rig.channels[0].make_fail_times(FanOperation::SetDuty, 1);
+        rig.channels[0].make_fail(FanOperation::Restore);
+        let events = rig.controller.tick(&readings(Some(70.0), Some(50.0)), 1.0);
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+        assert_eq!(
+            rig.channels[0].registers().1,
+            255,
+            "(pwm1 after a failed curve write and a failed restore): expected the fan held at 100 %"
+        );
+        assert!(
+            events.contains(&held_at_full_duty("pwm1")),
+            "(pwm1): expected the hold at full duty reported | received: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_sensor_fail_safe_write_whose_restore_fails_too_holds_the_fan_at_full_duty() {
+        let mut rig = controlled();
+        rig.channels[0].make_fail_times(FanOperation::SetDuty, 1);
+        rig.channels[0].make_fail(FanOperation::Restore);
+        let events = rig.controller.tick(&readings(None, Some(50.0)), 1.0);
+
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+        assert_eq!(rig.channels[0].registers().1, 255, "(pwm1): expected the fan held at 100 %");
+        assert!(
+            events.contains(&held_at_full_duty("pwm1")),
+            "(pwm1): expected the hold at full duty reported | received: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_recovery_whose_restore_fails_holds_a_manual_fan_at_full_duty_in_the_same_step() {
+        let (store, channels, _log) = crashed_while_controlling();
+        channels[0].make_fail(FanOperation::Restore);
+        let mut restarted = restarted_controller(&store, &channels);
+        let events = restarted.recover();
+
+        assert_eq!(restarted.phase("pwm1"), Some(Phase::ReleasePending));
+        assert_eq!(
+            channels[0].registers().1,
+            255,
+            "(pwm1 after a recovery whose restore fails): expected the manual fan held at 100 %"
+        );
+        assert!(
+            events.contains(&held_at_full_duty("pwm1")),
+            "(pwm1): expected the hold at full duty reported | received: {events:?}"
+        );
+    }
+
+    #[test]
+    fn every_tick_that_retries_a_pending_release_holds_the_fan_at_full_duty_again() {
+        // A restore writes the saved duty before the mode, so each retry that
+        // fails on the mode lowers a fan the hold before it raised. The
+        // channel is pending in each way a controller can leave it.
+        type Pend = fn(&mut Rig);
+        let ways: [(&str, Pend); 3] = [
+            ("running", |rig| {
+                rig.channels[0].make_fail_times(FanOperation::SetDuty, 1);
+                rig.controller.tick(&readings(Some(70.0), Some(50.0)), 1.0);
+            }),
+            ("suspended", |rig| {
+                rig.controller.suspend();
+            }),
+            ("stopped", |rig| {
+                rig.controller.stop_without_waiting();
+            }),
+        ];
+        for (way, make_pending) in ways {
+            let mut rig = controlled();
+            rig.channels[0].make_fail(FanOperation::Restore);
+            make_pending(&mut rig);
+            assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "{way}: setup");
+
+            for round in 1..=2 {
+                rig.log.clear();
+                let events = rig.controller.tick(&good(), 1.0);
+                let pwm1_io: Vec<String> = rig
+                    .log
+                    .entries()
+                    .into_iter()
+                    .filter(|entry| entry.starts_with("pwm1:"))
+                    .collect();
+                assert_eq!(
+                    pwm1_io,
+                    ["pwm1: restore", "pwm1: set_duty(100)"],
+                    "({way}, tick {round} with the restore failing): expected the retry, then the hold at full duty"
+                );
+                assert!(
+                    events.contains(&held_at_full_duty("pwm1")),
+                    "({way}, tick {round}): expected the hold reported | received: {events:?}"
+                );
+                assert_eq!(rig.channels[0].registers().1, 255, "({way}, tick {round})");
+            }
+
+            // Once the restore works the channel is the BIOS's and nothing
+            // holds it any more.
+            rig.channels[0].make_work(FanOperation::Restore);
+            rig.log.clear();
+            let events = rig.controller.tick(&good(), 1.0);
+            let pwm1: Vec<_> = events.iter().filter(|e| e.channel == "pwm1").cloned().collect();
+            assert_eq!(
+                pwm1,
+                [event("pwm1", ChannelEvent::Released { reason: ReleaseReason::Retry })],
+                "({way}, tick after the restore works): expected the release and no hold"
+            );
+            assert!(
+                !log_has(&rig, "pwm1: set_duty(100)"),
+                "({way}): expected no write of 100 % to a channel the BIOS has again | {:?}",
+                rig.log.entries()
+            );
+            assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY), "{way}");
+        }
+    }
+
+    #[test]
+    fn a_pending_channel_not_known_to_be_manual_is_not_held_at_full_duty() {
+        // A takeover refused for contention wrote nothing, so the BIOS runs
+        // the channel; with the restore failing too it stays pending. A write
+        // of 100 % would be refused by the mode check and only wait for a bus
+        // that is busy.
+        let mut rig = rig();
+        rig.channels[0].make_contended(FanOperation::TakeManual);
+        rig.channels[0].make_fail(FanOperation::Restore);
+        tick(&mut rig, &good(), 3);
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending), "setup");
+
+        rig.log.clear();
+        let events = tick(&mut rig, &good(), 3);
+        assert!(
+            !log_has(&rig, "pwm1: set_duty(100)"),
+            "(pwm1 pending on a channel the BIOS runs): expected no write of 100 % | received: {:?}",
+            rig.log.entries()
+        );
+        assert!(
+            !events.iter().any(|event| matches!(event.event, ChannelEvent::FailSafe { .. })),
+            "(pwm1): expected no hold reported | received: {events:?}"
+        );
+        assert_eq!(rig.channels[0].registers(), (BIOS_MODE, BIOS_DUTY));
+    }
+
     // -- Rule 3: a failing sensor drives its fans to 100 % ---------------
 
     #[test]
@@ -4423,13 +4630,18 @@ may-stop = true
         );
         assert_eq!(rig.channels[0].registers().1, 255, "held at full duty meanwhile");
 
-        // Still pending: each tick retries the restore, and only that.
+        // Still pending: each tick retries the restore and holds the fan at
+        // full duty again, since a restore writes the saved duty before it
+        // fails on the mode.
         let again = rig.controller.tick(&good(), 1.0);
         let pwm1: Vec<_> = again.iter().filter(|e| e.channel == "pwm1").cloned().collect();
         assert_eq!(
             pwm1,
-            [event("pwm1", ChannelEvent::Problem { detail: restore_failure("pwm1") })],
-            "(second tick, restore still failing): expected the failure again and nothing else"
+            [
+                event("pwm1", ChannelEvent::Problem { detail: restore_failure("pwm1") }),
+                held_at_full_duty("pwm1"),
+            ],
+            "(second tick, restore still failing): expected the failure again and the hold at full duty"
         );
 
         rig.channels[0].make_work(FanOperation::Restore);
