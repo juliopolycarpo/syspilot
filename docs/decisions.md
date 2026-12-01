@@ -1177,3 +1177,31 @@ only visible when the command runs by hand. The holder of the folder in the
 failed run was not seen directly: the timings fit an app that stayed alive,
 and `scripts/test-package.ps1` now reports what the installer log says about
 the folder if it recurs.
+
+## 41. The package test fails where the app shows no window, and says what it was doing
+
+**Decision.** `Wait-AppOpen` in `scripts/test-package.ps1` throws when the app
+it started has not shown its window in 30 s, or ended before that. The message
+is `(app window): expected a visible SysPilot window within 30 s | received: ...`
+followed by the report of `Get-AppWindowDiagnostic` (`scripts/app-diagnostics.ps1`):
+whether the process lives and its exit code, its processor time and thread
+count a second apart (hung or busy), whether `Microsoft.UI.Xaml.dll` and the
+Windows App Runtime modules are loaded and the last modules loaded, every
+top-level window it owns with class and visibility, the service's state, the
+last Application event log entries the instance wrote, and a minidump with the
+threads' stacks in `target\package-test`, which the job's artifact upload takes.
+
+**Why.** It used to warn and go on, on the thought that a runner's desktop may
+not show the window. The app opens in under a second on every runner (0.4 to
+0.8 s in the logs). In the run of issue #251 it showed none in 30 s, the test
+went on with a hung app, and failed 10 s later at the removal with
+`install folder left`, far from the cause, and with nothing recorded about the
+app. A missing window is the failure to see first, and the moment it is found
+is the only one in which the process can still be looked at.
+
+**Cost.** A runner whose desktop never shows the window now fails the job
+instead of skipping the check of closing the app. Every part of the report is
+best effort and bounded (the event log in a job of 15 s, the dump 60 s), so a
+failure costs at most about 80 s more before the clean-up. The dump is the
+dumper's default minidump, about 0.6 MB; the all-memory form was not used
+because it ran past its limit when started from `Start-Process`.

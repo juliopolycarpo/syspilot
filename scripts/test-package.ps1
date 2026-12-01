@@ -28,6 +28,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'leftovers.ps1')
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
 . (Join-Path $PSScriptRoot 'bounded-process.ps1')
+. (Join-Path $PSScriptRoot 'app-diagnostics.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $instance = 'SysPilot-Test.msi'
 $folder = Join-Path $env:ProgramFiles $instance
@@ -69,9 +70,14 @@ function Assert-Same([string] $what, $expected, $received, [scriptblock] $detail
 
 # Waits until the app started as `$process` shows its window, which is when
 # it holds its files open, and says how long that took. An app that ends
-# first or shows no window is reported, not failed: a runner's desktop may
-# not let it, and the update and removal are still tested without it.
+# first or shows no window fails the test here, not at the removal that
+# then finds it still running: it opens in under a second on every runner
+# so far, and one that doesn't is the failure to look at first (#251). The
+# message says what the app was doing, and a minidump goes to the logs.
 function Wait-AppOpen([Diagnostics.Process] $process) {
+    # Read once now: without an open handle, Windows PowerShell can report
+    # no exit code for a process that has already ended.
+    $null = $process.Handle
     $started = Get-Date
     $deadline = $started.AddSeconds(30)
     while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
@@ -80,8 +86,9 @@ function Wait-AppOpen([Diagnostics.Process] $process) {
         }
         Start-Sleep -Milliseconds 100
     }
-    $what = if ($process.HasExited) { "ended with $($process.ExitCode)" } else { 'showed no window in 30 s' }
-    Write-Warning "The app $what here, so closing it is not tested."
+    $what = if ($process.HasExited) { "it ended with exit code $($process.ExitCode)" } else { 'no window in 30 s' }
+    $diagnostic = Get-AppWindowDiagnostic -Process $process -Instance $instance -DumpFolder $logs
+    throw "(app window): expected a visible SysPilot window within 30 s | received: $what; $($diagnostic -join '; ')"
 }
 
 # Runs Windows Installer without a window and returns its exit code.
