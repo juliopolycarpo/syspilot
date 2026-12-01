@@ -1669,3 +1669,60 @@ none and keeps its infinite wait; in one, a retry of a held file costs the event
 loop 0.4 s (decision 34) and comes 30, 60, 120 seconds and so on after the last,
 never farther than an hour. The profile and the history still go through
 `load`, so a held file is still damaged there (#285).
+
+## 50. An updater job has a time limit, and only the updater is ended
+
+**Decision.** The service gives `syspilot-update.exe` 5 minutes for a look
+(`check`) and 2 hours for an installation (`install`). A job still running then
+is ended with `Child::kill`, and the event loop is told that it failed: "The
+updater didn't finish within 300 seconds, so SysPilot ended it." That clears the
+running job, so the next look or installation can start. Nothing the updater
+started is ended with it, which means Windows Installer's `msiexec` is never
+ended by the limit.
+
+**Why.** WinHTTP's timeouts (15, 15, 30 and 60 s) apply to each name lookup,
+connection, send and read, not to a job. A connection that sends a few bytes at
+a time passes every one of them, and `Updates` starts nothing while a job runs,
+so a stalled job blocked every look and installation until the service
+restarted (#280). The tuner has the same kind of limit (`JOB_TIMEOUT_MS`).
+
+A look takes seconds and an installation minutes, so each limit is set above
+the slowest honest case and not near the usual one:
+
+- A look makes two requests, the latest release and the signature file, and
+  each can use at most 120 s of WinHTTP's four timeouts, so 240 s is the longest
+  an unresponsive server can hold one. 5 minutes is that plus a minute.
+- An installation downloads at most 512 MiB (`PACKAGE_MAX`); a release is about
+  30 MiB. 2 hours is the cap at 0.6 Mbit/s (7,158 s), and a real package at
+  36 kbit/s, slower than a dial-up modem, even when the two requests before
+  the download (up to 4 minutes on a server that stalls them) took their share
+  of it. Verifying the package takes seconds.
+
+**Only the updater.** `install` ends by starting `msiexec` with no window and
+no handles of its own (`start_detached`), then exits and reports `installing`.
+That is the last thing it does, so a job that is still running at its limit is
+a download. A job object would have held `msiexec` too, since a child joins its
+parent's job, and ending the job could have cut off an installation that
+Windows Installer was running: worse than waiting for it. The tuner's limit
+ends its process only, and so does this one. The installation that follows
+has a limit of its own, `INSTALL_TIMEOUT`, which runs while the state is
+`Installing`. A partial download that the kill leaves is removed by the next
+look (`remove_installed_packages`).
+
+**Alternatives.** A deadline in the `Updates` state machine, with the job ended
+through the `Updater` trait. The thread that waits for the updater already
+holds its process, so the limit sits there. The state machine would need a way
+to end the process and a job number, so that the late report of the ended job
+doesn't clear the job started after it, and the event loop would wait on a
+timer that the thread already keeps.
+
+**Cost.** One thread waits for the length of a job, as before, and the event
+loop has no new timer. A download slower than the limits allow (under 36 kbit/s
+for a release) is ended and tried again at the next daily look, in automatic
+mode, or when the user asks. The limit covers the updater's life only: its
+one line of output is read after it has ended, so a program that kept the
+updater's pipes open would still hold the thread. The updater's `msiexec`
+doesn't (`start_detached` clears the inherit flag first). Reading the pipes on
+threads with a grace period, as the tuner does, was measured at 512 bytes more
+of the service's size budget and wasn't taken. The change as it is adds 512 to
+1,024 bytes to `syspilot-svc.exe` (the file grows in steps of 512).
