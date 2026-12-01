@@ -32,7 +32,7 @@ pub enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRunning => f.write_str("The SysPilot service is not running."),
+            Self::NotRunning => f.write_str("The SysPilot service isn't running."),
             Self::Other(message) => f.write_str(message),
         }
     }
@@ -54,7 +54,7 @@ impl From<ClientError> for Failure {
             // A frame that does not decode arrived whole: the service answered,
             // in a shape this app doesn't know, not over a broken connection.
             ClientError::UnexpectedResponse { .. } | ClientError::Frame(FrameError::Malformed(_)) => {
-                "The service answered with something the app does not understand.".to_owned()
+                "The service answered with something the app doesn't understand.".to_owned()
             }
             ClientError::Frame(FrameError::Closed) => "The service closed the connection.".to_owned(),
             ClientError::Frame(_) => "The connection to the service broke.".to_owned(),
@@ -538,7 +538,7 @@ mod tests {
         );
         assert_eq!(
             failure(ClientError::UnexpectedResponse { expected: "Hello" }),
-            "The service answered with something the app does not understand."
+            "The service answered with something the app doesn't understand."
         );
         assert_eq!(
             failure(ClientError::Frame(FrameError::Closed)),
@@ -559,7 +559,7 @@ mod tests {
         );
         assert_eq!(
             failure(ClientError::Frame(undecodable)),
-            "The service answered with something the app does not understand."
+            "The service answered with something the app doesn't understand."
         );
         assert_eq!(
             failure(ClientError::UntrustedServer),

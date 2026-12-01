@@ -563,9 +563,9 @@ fn fans(scenario: Scenario) -> FanStatus {
         Scenario::FanReadOnly | Scenario::FanNoDriver => FanStatus {
             availability: FanAvailability::ReadOnly {
                 reason: if scenario == Scenario::FanNoDriver {
-                    "PawnIO is not installed".into()
+                    "PawnIO isn't installed".into()
                 } else {
-                    "the board's entry has not been validated".into()
+                    "the board's entry hasn't been validated".into()
                 },
             },
             board: board.into(),
@@ -1021,27 +1021,27 @@ fn power_status(scenario: Scenario) -> PowerStatus {
         problem: unreadable.then(|| {
             [
                 format!(
-                    "The plan {BALANCED_PLAN} could not be switched on: read the active power plan: access denied (error 5)"
+                    "The plan {BALANCED_PLAN} couldn't be switched on: read the active power plan: access denied (error 5)"
                 ),
-                "Hibernation could not be put back: read the power capabilities: access denied (error 5)"
+                "Hibernation couldn't be put back: read the power capabilities: access denied (error 5)"
                     .to_owned(),
-                "Fast startup could not be put back: read the fast startup value: access denied (error 5)"
+                "Fast startup couldn't be put back: read the fast startup value: access denied (error 5)"
                     .to_owned(),
                 format!(
-                    "\"Turn off the screen after\" could not be put back in plan {BALANCED_PLAN}: read power setting 7516b95f-f776-4464-8c53-06167f40cc99/3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e: access denied (error 5)"
+                    "\"Turn off the screen after\" couldn't be put back in plan {BALANCED_PLAN}: read power setting 7516b95f-f776-4464-8c53-06167f40cc99/3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e: access denied (error 5)"
                 ),
                 format!(
-                    "\"Put the PC to sleep after\" could not be put back in plan {BALANCED_PLAN}: read power setting 238c9fa8-0aad-41ed-83f4-97be242c8f20/29f6c1db-86da-48c5-9fdb-f2b67b1f44da: access denied (error 5)"
+                    "\"Put the PC to sleep after\" couldn't be put back in plan {BALANCED_PLAN}: read power setting 238c9fa8-0aad-41ed-83f4-97be242c8f20/29f6c1db-86da-48c5-9fdb-f2b67b1f44da: access denied (error 5)"
                 ),
                 format!(
-                    "\"Hibernate after\" could not be put back in plan {BALANCED_PLAN}: read power setting 238c9fa8-0aad-41ed-83f4-97be242c8f20/9d7815a6-7ee4-497e-8888-515a05f02364: access denied (error 5)"
+                    "\"Hibernate after\" couldn't be put back in plan {BALANCED_PLAN}: read power setting 238c9fa8-0aad-41ed-83f4-97be242c8f20/9d7815a6-7ee4-497e-8888-515a05f02364: access denied (error 5)"
                 ),
-                "And 5 more kept power settings could not be put back".to_owned(),
-                "The power plans could not be read: list the power plans: access denied (error 5)"
+                "And 5 more kept power settings couldn't be put back".to_owned(),
+                "The power plans couldn't be read: list the power plans: access denied (error 5)"
                     .to_owned(),
-                "Hibernation could not be read: read the power capabilities: access denied (error 5)"
+                "Hibernation couldn't be read: read the power capabilities: access denied (error 5)"
                     .to_owned(),
-                "Fast startup could not be read: read the fast startup value: access denied (error 5)"
+                "Fast startup couldn't be read: read the fast startup value: access denied (error 5)"
                     .to_owned(),
             ]
             .join("\n")
@@ -1078,7 +1078,7 @@ fn apply_power(
             // it needs both switches read.
             if *on && (status.hibernation.is_none() || status.fast_startup.is_none()) {
                 return Err(refuse(
-                    "Windows did not say whether hibernation or fast startup is on.",
+                    "Windows didn't say whether hibernation or fast startup is on.",
                 ));
             }
             config.enforce = *on;
@@ -1404,7 +1404,7 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
                 status.region.held_back = false;
             }
         }
-        _ => return Err(Failure::Other("The demo does not support this.".into())),
+        _ => return Err(Failure::Other("The demo doesn't support this.".into())),
     }
     Ok(())
 }
@@ -1699,14 +1699,14 @@ mod tests {
         );
         let problem = power.problem.clone().unwrap_or_default();
         for named in [
-            "could not be switched on: ",
-            "Hibernation could not be put back: ",
-            "Fast startup could not be put back: ",
-            "could not be put back in plan ",
-            "And 5 more kept power settings could not be put back",
-            "The power plans could not be read: ",
-            "Hibernation could not be read: ",
-            "Fast startup could not be read: ",
+            "couldn't be switched on: ",
+            "Hibernation couldn't be put back: ",
+            "Fast startup couldn't be put back: ",
+            "couldn't be put back in plan ",
+            "And 5 more kept power settings couldn't be put back",
+            "The power plans couldn't be read: ",
+            "Hibernation couldn't be read: ",
+            "Fast startup couldn't be read: ",
         ] {
             assert!(
                 problem.contains(named),
@@ -1734,7 +1734,7 @@ mod tests {
         assert_eq!(
             refused,
             Err(Failure::Other(
-                "Windows did not say whether hibernation or fast startup is on.".into()
+                "Windows didn't say whether hibernation or fast startup is on.".into()
             )),
             "(keep, switches unread): expected a refusal | received: {refused:?}"
         );
@@ -1997,7 +1997,7 @@ mod tests {
         let fans = fan_status_of(Scenario::FanReadOnly);
         assert_eq!(
             fans.availability,
-            FanAvailability::ReadOnly { reason: "the board's entry has not been validated".into() }
+            FanAvailability::ReadOnly { reason: "the board's entry hasn't been validated".into() }
         );
         assert_eq!(fans.channels.len(), 3);
         assert!(fans.channels.iter().all(|channel| !channel.active

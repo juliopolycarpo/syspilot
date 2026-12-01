@@ -161,7 +161,7 @@ fn open_app(options: &Options) -> Result<(), String> {
     command
         .spawn()
         .map(drop)
-        .map_err(|error| format!("{} could not be started: {error}", options.app.display()))
+        .map_err(|error| format!("{} couldn't be started: {error}", options.app.display()))
 }
 
 /// The drawn window, or the task dialog when it cannot be made.
@@ -190,7 +190,7 @@ fn conclude(end: ProgressEnd, unseen: impl FnOnce() -> Phase, surface: &mut dyn 
         // shows the update's state.
         Phase::Failed(_) if !shown => true,
         Phase::Failed(reason) => {
-            surface.fail("The update did not finish", &reason, true) == Choice::OpenApp
+            surface.fail("The update didn't finish", &reason, true) == Choice::OpenApp
         }
         Phase::Working(_) => false,
     }
@@ -220,7 +220,7 @@ fn run(options: &Options) {
     let unseen = || {
         watcher
             .join()
-            .unwrap_or_else(|_| Phase::Failed("The update could not be followed.".to_owned()))
+            .unwrap_or_else(|_| Phase::Failed("The update couldn't be followed.".to_owned()))
     };
     if !conclude(end, unseen, surface.as_mut()) {
         return;
@@ -228,7 +228,7 @@ fn run(options: &Options) {
     // The app takes over; the window comes back only if it does not open.
     surface.hide();
     if let Err(problem) = open_app(options) {
-        surface.fail("SysPilot did not open", &problem, false);
+        surface.fail("SysPilot didn't open", &problem, false);
     }
 }
 
@@ -310,7 +310,7 @@ mod tests {
         assert!(conclude(failed(), unreachable_watch, &mut opening));
         assert_eq!(
             opening.failures,
-            [("The update did not finish".to_owned(), "Because.".to_owned(), true)]
+            [("The update didn't finish".to_owned(), "Because.".to_owned(), true)]
         );
         let mut closing = RecordingSurface::answering(Choice::Close);
         assert!(!conclude(failed(), unreachable_watch, &mut closing), "(Close): expected no app");

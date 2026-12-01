@@ -116,7 +116,7 @@ pub struct Watch {
 /// `log` named.
 pub fn timed_out(log: &str) -> Phase {
     Phase::Failed(format!(
-        "The update did not finish within {} minutes. Windows Installer's log is {log}.",
+        "The update didn't finish within {} minutes. Windows Installer's log is {log}.",
         UPDATE_TIMEOUT.as_secs() / 60
     ))
 }
@@ -189,7 +189,7 @@ impl Watch {
                 Phase::Working(Step::Installing)
             } else {
                 Phase::Failed(format!(
-                    "The update did not install, and the version that was there runs again. \
+                    "The update didn't install, and the version that was there runs again. \
                      Windows Installer's log is {}.",
                     self.log
                 ))
@@ -203,10 +203,10 @@ impl Watch {
             UpdateState::Failed { reason } => Phase::Failed(reason.clone()),
             UpdateState::Idle => Phase::AlreadyCurrent,
             UpdateState::Available { .. } => {
-                Phase::Failed("The update was not started. Try Update now again.".to_owned())
+                Phase::Failed("The update wasn't started. Try Update now again.".to_owned())
             }
             UpdateState::Unavailable => Phase::Failed(
-                "This copy of SysPilot does not update itself. Install a release to get updates."
+                "This copy of SysPilot doesn't update itself. Install a release to get updates."
                     .to_owned(),
             ),
         }
@@ -223,7 +223,7 @@ impl Watch {
             Phase::Working(Step::Restarting)
         } else {
             Phase::Failed(format!(
-                "Windows Installer is done, but the SysPilot service did not start again. \
+                "Windows Installer is done, but the SysPilot service didn't start again. \
                  Windows Installer's log is {}.",
                 self.log
             ))
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(
             phases[2],
             Phase::Failed(format!(
-                "The update did not install, and the version that was there runs again. \
+                "The update didn't install, and the version that was there runs again. \
                  Windows Installer's log is {LOG}."
             )),
             "(rollback)"
@@ -332,7 +332,7 @@ mod tests {
         assert_eq!(
             phase,
             Phase::Failed(format!(
-                "Windows Installer is done, but the SysPilot service did not start again. \
+                "Windows Installer is done, but the SysPilot service didn't start again. \
                  Windows Installer's log is {LOG}."
             )),
             "(service gone)"
@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(
             phase,
             Phase::Failed(format!(
-                "The update did not finish within 30 minutes. Windows Installer's log is {LOG}."
+                "The update didn't finish within 30 minutes. Windows Installer's log is {LOG}."
             )),
             "(timeout)"
         );
