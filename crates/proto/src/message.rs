@@ -243,7 +243,8 @@ pub enum Event {
     ProfileChanged,
     /// The set of sensors changed; metadata must be fetched again.
     SensorsChanged,
-    /// Driver or feature availability changed.
+    /// Something in [`ServiceStatus`] changed: fans, updates, tuning, power,
+    /// time and language, or sensor logging.
     StatusChanged,
     /// A new sensor sample is in the shared-memory section. Sent only to
     /// subscribers that asked for sensors.
