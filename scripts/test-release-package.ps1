@@ -98,13 +98,43 @@ try {
     $thrown = Get-ThrownMessage { Assert-ReleasePackage -Package $notPackage -Tag 'v0.4.0' }
     Assert-Equal 'a file that is not a package is not signed' $true ($thrown -ne 'nothing thrown')
 
+    # The download folder is emptied only for a real tag. A scratch repository
+    # sits beside a `docs` folder that a tag with `..` in it would reach.
+    $scratchRepository = Join-Path $root 'repository'
+    $docs = Join-Path $root 'docs'
+    $keep = Join-Path $docs 'keep.txt'
+    $oldDownload = Join-Path $scratchRepository 'dist\release-v1.2.3'
+    $otherDownload = Join-Path $scratchRepository 'dist\release-v1.2.4'
+    New-Item -ItemType Directory -Force $docs, $oldDownload, $otherDownload | Out-Null
+    Set-Content -LiteralPath $keep 'documentation'
+    Set-Content -LiteralPath (Join-Path $oldDownload 'old.msi') 'an earlier download'
+    Set-Content -LiteralPath (Join-Path $otherDownload 'other.msi') 'another release'
+
+    foreach ($tag in 'x\..\..\..\docs', 'v1.2.3\..\..\..\docs', 'v1.2.3/../../../docs', 'v1.2.3 ') {
+        $thrown = Get-ThrownMessage { Reset-ReleaseDownloadFolder -Repository $scratchRepository -Tag $tag }
+        Assert-Equal "download folder for tag '$tag' refused" "(tag): expected vX.Y.Z | received: $tag" $thrown
+    }
+    Assert-Equal 'a refused tag deleted nothing outside dist' 'documentation' ((Get-Content -LiteralPath $keep) -join '')
+    Assert-Equal 'a refused tag left the earlier download' $true (Test-Path -LiteralPath (Join-Path $oldDownload 'old.msi'))
+
+    $folder = Reset-ReleaseDownloadFolder -Repository $scratchRepository -Tag 'v1.2.3'
+    Assert-Equal 'download folder of a tag' $oldDownload $folder
+    Assert-Equal 'the tag''s earlier download is removed' $false (Test-Path -LiteralPath $oldDownload)
+    Assert-Equal 'another release''s download stays' $true (Test-Path -LiteralPath (Join-Path $otherDownload 'other.msi'))
+    Assert-Equal 'a tag with no download folder yet' $oldDownload (Reset-ReleaseDownloadFolder -Repository $scratchRepository -Tag 'v1.2.3')
+
     # sign-release.ps1 itself is not run here (it needs the agent and GitHub),
-    # so check its wiring in the source: it loads the helper and calls the
-    # check for a tag's package before it asks the agent to sign.
+    # so check its wiring in the source: it loads the helper, checks the tag
+    # before it deletes or downloads anything, and calls the check for a tag's
+    # package before it asks the agent to sign.
     $signScript = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'sign-release.ps1') -Raw
+    $resetAt = $signScript.IndexOf('Reset-ReleaseDownloadFolder -Repository $repository -Tag $Tag')
+    $downloadAt = $signScript.IndexOf('gh release download')
     $checkAt = $signScript.IndexOf('Assert-ReleasePackage -Package $Package -Tag $Tag')
     $signAt = $signScript.IndexOf('& $keygen -Y sign')
     Assert-Equal 'sign-release.ps1 loads the helper' $true $signScript.Contains("'release-package.ps1'")
+    Assert-Equal 'sign-release.ps1 checks the tag before it deletes and downloads' $true ($resetAt -ge 0 -and $downloadAt -gt $resetAt)
+    Assert-Equal 'sign-release.ps1 deletes no folder of its own' $false $signScript.Contains('Remove-Item -Recurse')
     Assert-Equal 'sign-release.ps1 checks the package before signing' $true ($checkAt -ge 0 -and $signAt -gt $checkAt)
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
