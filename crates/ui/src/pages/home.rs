@@ -4,13 +4,12 @@ use syspilot_proto::message::DriverState;
 use windows_reactor::*;
 
 use crate::app::{App, Page, Press};
-use crate::model::{self, AttentionPlace, CHART_POINTS, CategoryCount, Overview, Tone, ViewLevel};
+use crate::model::{
+    self, AttentionPlace, CHART_POINTS, CategoryCount, Overview, TileLayout, Tone, ViewLevel,
+};
 use crate::widgets::{
     self, CARD_PADDING, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_FIGURE, TEXT_SUBTITLE,
 };
-
-/// Width and height of a category card, including the gap.
-const CATEGORY: (f64, f64) = (322.0, 112.0);
 
 /// The sentence at the top and the colour of its dot.
 fn headline(overview: &Overview, attention: usize) -> (String, String, Tone) {
@@ -109,6 +108,14 @@ fn readings(app: &App) -> View {
             })
             .collect()
     });
+    tile_grid(layout, tiles)
+}
+
+/// `tiles` in rows of `layout.columns`, each tile placed by its own row and
+/// column. The columns share the width out, and a row is as tall as its
+/// tallest tile, so the tiles of a row are as tall as their text needs and
+/// equal.
+fn tile_grid(layout: TileLayout, tiles: Vec<KeyedView>) -> View {
     let rows = tiles.len().div_ceil(layout.columns);
     Grid::new()
         .columns(vec![GridLength::Star(1.0); layout.columns])
@@ -168,31 +175,37 @@ fn driver(app: &App, context: &ViewContext<App>) -> View {
     widgets::banner(tone, app.palette, text, Some(get))
 }
 
+/// The tile of one category, in the grid cell `(row, column)`: a button that
+/// fills its cell, in both directions, with the name, the description and the
+/// count in a card. It has no size of its own, so the text decides its height.
+fn category_tile(count: &CategoryCount, press: Callback<()>, (row, column): (i32, i32)) -> View {
+    let CategoryCount { category, on, all } = *count;
+    let on = if all == 0 { "Checks only".to_owned() } else { format!("{on} of {all} on") };
+    Button::new()
+        .grid_row(row)
+        .grid_column(column)
+        .style(ButtonStyle::Subtle)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .vertical_alignment(VerticalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .vertical_content_alignment(VerticalAlignment::Stretch)
+        .automation_name(model::category_name(category))
+        .on_click(press)
+        .content(widgets::card().content(StackPanel::new().spacing(GAP_TIGHT).children((
+            widgets::strong(model::category_name(category)),
+            widgets::caption(model::category_blurb(category)),
+            widgets::caption(on),
+        ))))
+}
+
 fn categories(app: &App, context: &ViewContext<App>) -> View {
-    let cards = app.home.categories.iter().map(|&CategoryCount { category, on, all }| {
-        let count = if all == 0 { "Checks only".to_owned() } else { format!("{on} of {all} on") };
-        let page = Page::for_category(category);
-        let card = Button::new()
-            .style(ButtonStyle::Subtle)
-            .width(CATEGORY.0 - GAP_MEDIUM)
-            .height(CATEGORY.1 - GAP_MEDIUM)
-            .margin(Thickness::new(0.0, 0.0, GAP_MEDIUM, GAP_MEDIUM))
-            .horizontal_content_alignment(HorizontalAlignment::Stretch)
-            .vertical_content_alignment(VerticalAlignment::Stretch)
-            .automation_name(model::category_name(category))
-            .on_click(app.press(Press::Go(page), context))
-            .content(widgets::card().content(StackPanel::new().spacing(GAP_TIGHT).children((
-                widgets::strong(model::category_name(category)),
-                widgets::caption(model::category_blurb(category)),
-                widgets::caption(count),
-            ))));
-        KeyedView::new(page.tag(), card)
+    let layout = model::category_tiles(app.content_width(), app.home.categories.len(), GAP_MEDIUM);
+    let tiles = app.home.categories.iter().enumerate().map(|(index, count)| {
+        let page = Page::for_category(count.category);
+        let cell = ((index / layout.columns) as i32, (index % layout.columns) as i32);
+        KeyedView::new(page.tag(), category_tile(count, app.press(Press::Go(page), context), cell))
     });
-    VariableSizedWrapGrid::new()
-        .orientation(Orientation::Horizontal)
-        .item_width(CATEGORY.0)
-        .item_height(CATEGORY.1)
-        .keyed_children(cards)
+    tile_grid(layout, tiles.collect())
 }
 
 /// The home page.
@@ -255,6 +268,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
 
 #[cfg(test)]
 mod tests {
+    use syspilot_proto::catalog::Category;
+
     use super::*;
 
     fn overview(enabled: usize, applied: usize) -> Overview {
@@ -284,5 +299,76 @@ mod tests {
         let lone = headline(&overview(0, 0), 1);
         assert_eq!(lone.0, "1 thing needs your attention");
         assert_eq!(lone.1, "No tweaks are turned on yet.");
+    }
+
+    /// A category tile with the parts spelled out. It has no width, height or
+    /// margin: a fixed height of 100 px cut the count off under a description
+    /// of two lines, and its text is what sizes it now.
+    fn tile_of(
+        category: Category,
+        count_line: &str,
+        press: &Callback<()>,
+        (row, column): (i32, i32),
+    ) -> View {
+        Button::new()
+            .grid_row(row)
+            .grid_column(column)
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .vertical_alignment(VerticalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .vertical_content_alignment(VerticalAlignment::Stretch)
+            .automation_name(model::category_name(category))
+            .on_click(press.clone())
+            .content(widgets::card().content(StackPanel::new().spacing(GAP_TIGHT).children((
+                widgets::strong(model::category_name(category)),
+                widgets::caption(model::category_blurb(category)),
+                widgets::caption(count_line),
+            ))))
+    }
+
+    #[test]
+    fn a_category_tile_has_no_size_of_its_own_so_its_text_sizes_it() {
+        let press = Callback::new(|()| {});
+        for (category, on, all, count_line) in [
+            (Category::Privacy, 3, 11, "3 of 11 on"),
+            (Category::Reliability, 0, 5, "0 of 5 on"),
+            (Category::Security, 0, 0, "Checks only"),
+        ] {
+            let count = CategoryCount { category, on, all };
+            let received = category_tile(&count, press.clone(), (2, 1));
+            assert_eq!(
+                received,
+                tile_of(category, count_line, &press, (2, 1)),
+                "({category:?} tile): expected the name, the description and {count_line:?} in a button with no width or height, in row 2 and column 1"
+            );
+        }
+    }
+
+    #[test]
+    fn tiles_go_in_rows_that_are_as_tall_as_their_tallest_tile() {
+        let tiles = || -> Vec<KeyedView> {
+            (0..5)
+                .map(|index| {
+                    KeyedView::new(
+                        index.to_string(),
+                        TextBlock::new().text("tile").grid_row(index / 2).grid_column(index % 2),
+                    )
+                })
+                .collect()
+        };
+        let received = tile_grid(TileLayout { columns: 2, tile_width: 388.0 }, tiles());
+        // Five tiles in two columns: three rows, each `Auto`, with the
+        // columns sharing the width and a gap of 12 px both ways.
+        let expected = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])
+            .column_spacing(12.0)
+            .row_spacing(12.0)
+            .keyed_children(tiles());
+        assert_eq!(
+            received, expected,
+            "(five tiles, two columns): expected three rows of the tallest tile's height and two equal columns"
+        );
     }
 }
