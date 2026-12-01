@@ -117,4 +117,28 @@ number.
 Measured on a console run. The second row is after a status request, a sensor
 listing and a session of the app: the service itself does not grow. The sensor
 worker, which exists only while values are wanted, uses 8.5 to 8.8 MB; its
-executable is 0.42 MB and has no size budget.
+executable is 0.83 MB (867,328 bytes at `40cb4bb`) and has no size budget.
+
+Measured again at `40cb4bb` with the app on its Sensors page against a console
+run, over 60 seconds: the service used 0.05% of one processor and 1.8 MB of
+private memory, the worker 0.4% and 8.7 MB. After the app closed, the worker
+was gone within 30 seconds and the service's processor time stopped growing.
+
+### The app
+
+The app has no budget. These are release-build figures in demo mode at
+`40cb4bb`, the median of five runs, kept to compare a later change against;
+measure before and after on the same machine.
+
+| Page | Window visible | Page's elements present | Private memory after 10 s | Processor at rest, of one core |
+| --- | --- | --- | --- | --- |
+| Home | 0.44 s | 1.0 s | 58 MB | 1.1% |
+| Sensors | 0.41 s | 0.8 s | 60 MB | 2.6% |
+| Tweaks | 0.46 s | 0.7 s | 50 MB | under 0.1% |
+
+The first start after a build took 2.9 s to show its window and is left out.
+The Sensors page redraws a row and a sparkline per sensor each second, which
+is its cost at rest; its private memory rises by about 3 MB in the first
+minute and then stays level over four minutes. The Advanced level adds 9 to
+10 MB on that page. No trace was taken, so the time before the window shows
+is not attributed to a phase.
