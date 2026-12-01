@@ -1142,3 +1142,35 @@ is the old behaviour, not a failure. Every other state a user can't see (a windo
 covered by another, a locked screen) is still drawn. A minimise and a restore
 each cost one draw. The service keeps sampling while the app is minimised: the
 trends need the readings, and the app is still a subscriber.
+
+## 40. The removal ends what outlives its wait, before the files go
+
+**Decision.** `uninstall --wait-for-processes`, which the installer runs just
+before it deletes the files, waits up to 10 s for SysPilot's programs in its
+own folder to exit, as before. Whatever still runs then is ended with
+`TerminateProcess` and given 2 s to leave the process list. What was ended, and
+anything that wouldn't end, is written to the error output, and the removal
+goes on either way.
+
+**Why.** The installer's own close action for the app (`CloseApplication` in
+`installer/syspilot.wxs`) asks it to close in the first phase and ends it in a
+deferred action that Windows Installer places in the script where the
+action was scheduled, after `RemoveFiles` and `RemoveFolders`. An app that
+never closes, one stuck before its message loop for instance, is therefore
+alive while the files and the folder are removed, and the folder is not removed
+(`Error 2911`, sharing violation 32 on the install folder, in the log of CI run
+46600879454): Windows Installer doesn't try again, so the empty folder stays.
+In that run the app had shown no window in 30 s, the close action waited its
+whole 5 s timeout, the wait here ran its whole 10 s, and the app was ended 2 ms
+after the folder removal failed. The service's own `uninstall` runs before the
+files, so it is the place that can end the app in time.
+
+**Cost.** A program of SysPilot that is slow to exit for a good reason, such as
+the sensor worker at its 2 s grace, is waited for as before; only one that is
+still there after 10 s is ended, and the installer already treats the app as
+state-free ("it is asked to close and, if it does not, ended"). Windows
+Installer's log keeps no custom action output, so which program was ended is
+only visible when the command runs by hand. The holder of the folder in the
+failed run was not seen directly: the timings fit an app that stayed alive,
+and `scripts/test-package.ps1` now reports what the installer log says about
+the folder if it recurs.
