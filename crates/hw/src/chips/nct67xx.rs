@@ -1201,14 +1201,31 @@ mod tests {
     #[test]
     fn the_battery_monitor_is_not_read_when_the_battery_input_is_undeclared() {
         let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
-        chip.wanted = Wanted::declared(&chip.layout, &[Source::Voltage(0)]);
+        chip.declared = vec![Source::Voltage(0)];
+        chip.wanted = Wanted::declared(&chip.layout, &chip.declared);
         // Without register 0x05D in the recording, a read of it would fail.
         let mut io = replay(&[(0x480, 0x40)]);
         assert_eq!(chip.read_battery_monitor(&mut io), Ok(false));
+        let log = io.write_log();
+        log.lock().unwrap().clear();
         let values = chip.read(&mut io);
-        assert!(
-            values.is_ok(),
-            "(declared voltage 0 only): expected one value | received: {values:?}"
+        assert_eq!(
+            values,
+            Ok(vec![Some(f64::from(0x40u8) * VOLTS_PER_COUNT)]),
+            "(declared voltage 0 only): expected its one value"
+        );
+        let battery_index = BATTERY_MONITOR_REGISTER.to_be_bytes()[1];
+        let battery_reads = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|write| {
+                matches!(write, SuperIoWrite::HwmIndex { index, .. } if *index == battery_index)
+            })
+            .count();
+        assert_eq!(
+            battery_reads, 0,
+            "(battery monitor register reads): expected none | received: {battery_reads}"
         );
     }
 

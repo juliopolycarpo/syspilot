@@ -653,7 +653,8 @@ mod tests {
             "(batch result 1): expected the pin error | received: {:?}",
             out[1]
         );
-        assert!(out[2].is_ok(), "(batch result 2): expected a read | received: {:?}", out[2]);
+        // The scripted module answers 0 once the queued replies are used up.
+        assert_eq!(out[2], Ok(0), "(batch result 2): expected the read to reach the driver");
         assert_eq!(
             scripted.calls().len(),
             2,
