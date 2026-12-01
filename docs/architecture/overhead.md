@@ -140,8 +140,8 @@ The first start after a build took 2.9 s to show its window and is left out.
 The Sensors page redraws a row and a sparkline per sensor each second, which
 is its cost at rest; its private memory rises by about 3 MB in the first
 minute and then stays level over four minutes. The Advanced level adds 9 to
-10 MB on that page. No trace was taken, so the time before the window shows
-is not attributed to a phase.
+10 MB on that page. [Where the start-up time goes](#where-the-start-up-time-goes)
+attributes the time before the window shows and before the page is complete.
 
 #### Where the processor time at rest goes
 
@@ -204,3 +204,106 @@ changed one thing:
   second used no processor time at all in some runs, before the change too,
   so the runs that count are those after the page is up. A minimised window
   still has the service sampling for it, and the app keeps the trends.
+
+#### Where the start-up time goes
+
+Measured at `35caa6e` (release, `--demo`, an AMD graphics driver). The
+figures a change is compared against, taken from outside the process, are the
+median of five runs (range) from just before `CreateProcess`:
+
+| Page | Window visible | Page's elements present | Processor time, first 10 s |
+| --- | --- | --- | --- |
+| Home | 392 ms (327 to 420) | 702 ms (682 to 736) | 1,219 ms (1,031 to 1,250) |
+| Sensors | 373 ms (346 to 396) | 697 ms (624 to 753) | 1,281 ms (1,188 to 1,391) |
+| Tweaks | 379 ms (360 to 401) | 670 ms (635 to 707) | 1,141 ms (1,000 to 1,188) |
+
+The window is the first visible top-level window of the process whose title
+starts with "SysPilot"; the elements are a text of the page's own content
+(not the navigation pane), looked for with UI Automation as
+`scripts/drive-app.ps1` does; the processor time is `TotalProcessorTime` at 10
+s with no UI Automation client attached. Each column was measured in its own
+set of runs, so the probe can't change the others. All three are lower than
+the table above (Home's elements took 1.0 s there, 0.70 s here): take them as
+this build's baseline on this machine.
+
+The phases come from a temporary build, not committed, with a timestamp
+(`QueryPerformanceCounter`) at each step: in `main`, in a patched copy of
+`windows-reactor` (start of the runtime, the application, the mount, the
+native apply, each message and compose), and in the app (create, view, load).
+The same build sampled the UI thread (suspend, read the instruction pointer,
+resume) and listed the modules loaded. These are Home, median of five runs.
+The trace costs a little at each step, so the window shows 9 ms later here
+than in the table above:
+
+| Phase | Starts | Takes | What runs |
+| --- | --- | --- | --- |
+| Process start to `main` | 0 | 39 ms (24 to 43) | Process creation (the `CreateProcess` call is inside it) and the loader; none of the app's code |
+| `main` to `Application::Start` | 39 | 6 ms | Arguments, the backend, the Windows App SDK bootstrap (5 ms) |
+| WinUI starts the application | 45 | 52 ms | COM activation of the WinUI runtime (`combase`, `RPCRT4`), then the application object |
+| Until `OnLaunched` | 98 | 12 ms | WinUI |
+| XAML control resources installed | 110 | 16 ms | The toolkit |
+| App: `create`, first view, plan | 126 | 1.3 ms | All of the app's code before the window, including the 6 ms background load that ends at 132 ms |
+| `Window::new` | 128 | 55 ms | The toolkit creating the window |
+| The rest of the 203 first commands | 182 | 195 ms | Visuals, title bar, content; the thread is in `dcomp`, `dxgi`, `uxtheme`, `gdi32full`, `d3d11` and the card's driver |
+| Activate | 377 | 25 ms | The window shows at 401 ms |
+| `Loaded`, `Scheme`, `PaneOpen`, one compose | 401 | 17 ms | The view takes 0.5 ms; applying its 1,861 commands takes 15 ms |
+| First layout and frame | 419 | 200 ms | `Microsoft.UI.Xaml`, `DWrite`, `d3d11`, the card's driver; ends with the last start-up message, `Resized`, at 620 ms |
+
+The page's elements are present in UI Automation at about 0.70 s in the
+untraced runs, a little after that last message. Sensors and Tweaks have the
+same shape: the window shows at 387 and 421 ms in the traced build and the
+last message comes at 599 and 597 ms.
+
+- The app's own code is about 3 ms of the first 0.7 s: 1.3 ms before the
+  window, the second view (0.5 ms) and the `Resized` view (0.2 ms, no native
+  command). The 6 ms load runs on its own thread and ends long before
+  anything can use it. Everything else is the toolkit and WinUI.
+- The first 100 ms is COM activation and the bootstrap. Between 100 and 400 ms
+  the UI thread is mostly in DirectComposition, the graphics device and the
+  theme code (`uxtheme`), not in XAML. Past 400 ms it is in
+  `Microsoft.UI.Xaml`, laying out and drawing.
+- The processor time of the first 10 s is about 1.2 s, of which the app at
+  rest accounts for 0.1 s (Home, 1.1% of a core). The rest falls in the first
+  second. The sampler read the UI thread only, so it is not split by thread.
+- A start after the files were copied (a new build or an update, with the
+  scanner looking at each file) is slower in the same places, not in new
+  ones. One run: `main` at 441 ms, `Application::Start` to the application
+  took 440 ms instead of 52, the window showed at 1.82 s and the last
+  message came at 2.2 s. It is left out of the tables, as the first start
+  after a build was.
+
+What was considered and dropped, with what it could have gained:
+
+| Candidate | Why it was dropped |
+| --- | --- |
+| Load before the first view, so the first page has data | The load ends at 132 ms, but the app handles no message until the mount ends at 401 ms. A first view with data would save at most the second compose (17 ms), where the runs spread over 54 to 93 ms |
+| Fewer renders for the start-up messages | None to save: `Loaded`, `Scheme` and `PaneOpen` arrive together and make one compose, and the later `Resized` one sends no native command |
+| A first render that builds pages nobody sees | The view builds the current page only: 203 commands for the window and the Connecting page, 1,861 once the data arrives |
+| A smaller load per page | It needs a load per page or a cache, for a load that takes 6 ms in demo mode |
+| Loading the graphics libraries ahead on another thread | The time is spent in the system and the toolkit, not in the app's code, and the toolkit chooses what loads and when; a guess with no measurement behind it |
+
+#### What applies to the real service
+
+The 6 ms load is the demo's. The real backend asks eight things one after the
+other over the pipe (`hello`, the profile, the history of 200 events, the
+catalog, the states, the sensors, the system information and the status) and
+shows no data until the last one answers. Timed with the app's client against
+a console run of the service (a `SysPilot-Test` instance, six rounds, this
+machine): the whole load took 1.26 s (1.22 to 1.54), of which the sensors'
+list took 1.20 s (1.16 to 1.49), the status 41 ms, the states 14 ms and the
+other five together under 5 ms. The sensors' list takes that long because
+the service opens the hardware providers to answer it, and closes them again
+when nobody is subscribed. The load starts at about 0.13 s and the window
+shows at 0.4 s, so against a real service the page's data arrives about
+1.4 s after the process starts, 1.0 s after the window. The demo can't show
+that part.
+
+The app subscribes to the readings only after the first load ends. By then
+the service has closed the providers, so the subscription opens them a second
+time. With the same client, in four rounds the first reading arrived at
+2.42 s (2.35 to 2.56) when the subscription followed the load, and at 1.21 s
+(1.17 to 1.26) when it was made while the load ran, which shares the one
+opening. That would bring the first readings of the Sensors page and of the
+trends 1.2 s forward. It was measured with a client, not with the app, and
+the demo has no providers to open, so no run of this section can show it:
+whoever changes it should measure the app against a test instance first.
