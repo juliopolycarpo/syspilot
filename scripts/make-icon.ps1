@@ -18,6 +18,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
+# A full path for .NET, which resolves a relative one against the process's
+# directory, not PowerShell's location, while the cmdlets below use the
+# location. An absolute -Path stays as it is, and the file need not exist yet.
+$Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+
 function New-RoundedTile([single] $size, [single] $radius) {
     $tile = New-Object System.Drawing.Drawing2D.GraphicsPath
     $diameter = 2 * $radius

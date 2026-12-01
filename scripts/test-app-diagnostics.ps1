@@ -9,10 +9,11 @@
     that every field of the report is there in the shape the failure message
     of test-package.ps1 relies on. The sleeping one is also dumped, for real:
     the file has to be a minidump with the threads and modules, under the size
-    limit, and a dump that can't be written has to say why. The package test
-    reaches that code only when the app shows no window, so this is where it
-    runs on every push. Needs nothing else, so CI runs it, in PowerShell 7 and
-    in Windows PowerShell 5.1.
+    limit, and a dump that can't be written has to say why; a relative path
+    for it is relative to PowerShell's location. The package test reaches
+    that code only when the app shows no window, so this is where it runs on
+    every push. Needs nothing else, so CI runs it, in PowerShell 7 and in
+    Windows PowerShell 5.1.
 
 .EXAMPLE
     ./scripts/test-app-diagnostics.ps1
@@ -167,6 +168,23 @@ try {
     Assert-Equal 'missing process: no dump' $false (Test-Path -LiteralPath $missingFile)
     $reason = if (Test-Path -LiteralPath "$missingFile.error") { (Get-Content -LiteralPath "$missingFile.error" -Raw).Trim() } else { 'no reason file' }
     Assert-Equal 'missing process: reason' 'OpenProcess failed with error 0x00000057' ($reason -replace '^(OpenProcess failed with error 0x[0-9a-f]{8}): .+$', '$1')
+
+    # 8. A relative -Path is relative to PowerShell's location, not to the
+    # process's directory, which Set-Location leaves alone: the dump used to go
+    # to the directory and its reason file to the location. The child sets the
+    # two apart before the call; Start-Process would start it in the location.
+    $locationFolder = Join-Path $scratch 'location'
+    $directoryFolder = Join-Path $scratch 'directory'
+    New-Item -ItemType Directory -Force $locationFolder, $directoryFolder | Out-Null
+    $relativeCommand = "[Environment]::CurrentDirectory = '$directoryFolder'; Set-Location '$locationFolder'; & '$script:DumpScript' -ProcessId $($sleeping.Id) -Path relative.dmp; exit [int] `$LASTEXITCODE"
+    $relativeCode = Invoke-BoundedProcess -What 'dump to a relative path' -FilePath $shell -Seconds 60 -Arguments '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "`"$relativeCommand`""
+    Assert-Equal 'relative path: exit code' 0 $relativeCode
+    $inLocation = Join-Path $locationFolder 'relative.dmp'
+    $found = @($inLocation, (Join-Path $directoryFolder 'relative.dmp') | Where-Object { Test-Path -LiteralPath $_ }) -join ' and '
+    Assert-Equal 'relative path: where the dump is' $inLocation $found
+    if (Test-Path -LiteralPath $inLocation) {
+        Assert-Equal 'relative path: dump file signature' 'MDMP' ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($inLocation), 0, 4))
+    }
 } finally {
     if ($sleeping -and -not $sleeping.HasExited) {
         Stop-Process -Id $sleeping.Id -Force -ErrorAction SilentlyContinue
