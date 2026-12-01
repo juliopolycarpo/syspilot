@@ -61,8 +61,8 @@ else only puts events on a queue:
   with `RegNotifyChangeKeyValue` and a thread-pool wait. The pool multiplexes
   any number of handles on its own threads, so there is no 64-handle limit and
   no thread per key.
-- **Service controls** (`service.rs`). Stop, session logon, suspend, resume
-  and power status changes (plugged in, unplugged).
+- **Service controls** (`service.rs`). Stop, session logon and logoff,
+  suspend, resume and power status changes (plugged in, unplugged).
 
 The loop waits on the queue's event handle with a timeout equal to the nearest
 thing that is due: a contested retry, a paused watch, an `interval` trigger,

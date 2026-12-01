@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use syspilot_engine::enforcer::{Enforcer, EnforcerConfig, Entry, StateStore, TriggerEvent};
 use syspilot_engine::ops::WatchSpec;
-use syspilot_engine::os::{Os, PowerOptions};
+use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
     ErrorCode, POWER_HISTORY_ID, REGION_HISTORY_ID, Request, Response, ServiceError,
@@ -185,9 +185,17 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     }
 
     /// The registry keys whose changes the time and language settings react
-    /// to.
+    /// to, except those under the hive of a user whose last session was told
+    /// to end: the keeper reads who is signed in when something asks it to,
+    /// and until then it still names such a user (see
+    /// [`Enforcer::session_ended`]).
     pub fn region_watches(&self) -> Vec<WatchSpec> {
-        self.region.watches(&self.profile.region)
+        let mut watches = self.region.watches(&self.profile.region);
+        watches.retain(|watch| match &watch.hive {
+            Hive::User(sid) => !self.enforcer.has_signed_out(sid),
+            Hive::Machine => true,
+        });
+        watches
     }
 
     /// What a time and language step changed: `region` as the keeper
@@ -1472,6 +1480,49 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Some("pt-BR"),
             "(change not saved): expected the kept format set after it | received: {started:?}"
         );
+    }
+
+    /// Regression: the keeper kept naming a user until something asked it to
+    /// read them again, so a session logging off, still listed, left the
+    /// watch on their language keys open.
+    #[test]
+    fn a_user_whose_session_ends_has_their_language_keys_unwatched_until_they_sign_in() {
+        const SID: &str = "S-1-5-21-1-2-3-1001";
+        let mut fixture = Fixture::new();
+        fixture.fake.sessions.open(4, SID);
+        let system = FakeTimeAndLanguage::default();
+        system.set_user_externally(
+            SID,
+            UserLanguageSettings {
+                format: Some("pt-BR".into()),
+                ..UserLanguageSettings::default()
+            },
+        );
+        let runner = FakeRegionRunner::default();
+        fixture.core.region = RegionKeeper::new(Box::new(system), Box::new(runner));
+        let keep = Request::ChangeRegion(RegionChange::Enforce(true));
+        let (response, _) = fixture.core.handle_as(keep, true, Some(SID));
+        assert_eq!(response, Response::Ok, "(keep): expected Ok | received: {response:?}");
+        let user_hive = Hive::User(SID.into());
+        let in_user_hive = |watches: Vec<WatchSpec>| watches.iter().any(|w| w.hive == user_hive);
+        let watched = |core: &Core<MemoryStateStore>| in_user_hive(core.region_watches());
+        assert!(watched(&fixture.core), "(signed in): expected the user's language key watched");
+
+        // The session logs off and is still listed, and the keeper still
+        // reads the user as signed in.
+        assert_eq!(fixture.core.enforcer().session_ended(4), Some(SID.to_owned()));
+        assert!(
+            in_user_hive(fixture.core.region.watches(&fixture.core.profile.region)),
+            "(test setup): expected the keeper still to name the user"
+        );
+        assert!(
+            !watched(&fixture.core),
+            "(session logging off): expected no watch under their hive"
+        );
+
+        let logon = TriggerEvent::Logon { sid: SID.into() };
+        fixture.core.enforcer().trigger(&logon);
+        assert!(watched(&fixture.core), "(signed in again): expected their language key watched");
     }
 
     /// #125: a value the next start refuses must never reach the disk, as

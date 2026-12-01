@@ -832,19 +832,35 @@ impl TimeAndLanguage for FakeTimeAndLanguage {
     }
 }
 
-/// A settable list of logged-on users.
+/// A settable list of sessions with a user logged on.
 #[derive(Clone, Default)]
-pub struct FakeSessions(Arc<Mutex<Vec<String>>>);
+pub struct FakeSessions(Arc<Mutex<Vec<(u32, String)>>>);
 
 impl FakeSessions {
-    /// Replaces the logged-on users.
+    /// Replaces the sessions with one for each of `sids`, numbered from 1 in
+    /// the order given.
     pub fn set(&self, sids: &[&str]) {
-        *lock(&self.0) = sids.iter().map(|sid| (*sid).to_owned()).collect();
+        let numbered = (1..).zip(sids).map(|(session, sid)| (session, (*sid).to_owned()));
+        *lock(&self.0) = numbered.collect();
+    }
+
+    /// Lists session `session` with `sid` logged on, replacing what it listed.
+    /// The list keeps a session until [`FakeSessions::close`], as Windows may
+    /// keep one that is logging off.
+    pub fn open(&self, session: u32, sid: &str) {
+        let mut sessions = lock(&self.0);
+        sessions.retain(|(listed, _)| *listed != session);
+        sessions.push((session, sid.to_owned()));
+    }
+
+    /// Drops session `session` from the list.
+    pub fn close(&self, session: u32) {
+        lock(&self.0).retain(|(listed, _)| *listed != session);
     }
 }
 
 impl Sessions for FakeSessions {
-    fn interactive_user_sids(&self) -> Vec<String> {
+    fn interactive_sessions(&self) -> Vec<(u32, String)> {
         lock(&self.0).clone()
     }
 }
@@ -1330,6 +1346,33 @@ mod tests {
             options.value(PLAN, "sub", "set"),
             Some(PowerValues { ac: 600, dc: 300 }),
             "(failing value read): expected the stored value untouched"
+        );
+    }
+
+    #[test]
+    fn sessions_are_numbered_opened_and_closed_and_users_are_listed_once() {
+        let sessions = FakeSessions::default();
+        sessions.set(&["S-1-5-21-2", "S-1-5-21-1"]);
+        assert_eq!(
+            sessions.interactive_sessions(),
+            [(1, "S-1-5-21-2".to_owned()), (2, "S-1-5-21-1".to_owned())],
+            "(set): expected sessions numbered from 1 in the order given"
+        );
+
+        sessions.open(7, "S-1-5-21-1");
+        sessions.open(2, "S-1-5-21-3");
+        assert_eq!(
+            sessions.interactive_user_sids(),
+            ["S-1-5-21-1", "S-1-5-21-2", "S-1-5-21-3"],
+            "(open): expected the users sorted, the one with two sessions once"
+        );
+
+        sessions.close(1);
+        sessions.close(99);
+        assert_eq!(
+            sessions.interactive_sessions(),
+            [(7, "S-1-5-21-1".to_owned()), (2, "S-1-5-21-3".to_owned())],
+            "(close): expected only session 1 gone"
         );
     }
 

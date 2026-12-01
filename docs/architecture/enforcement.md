@@ -50,8 +50,15 @@ A unit that stays wanted while its user is signed out is left alone for the
 same reason: a per-user command has no session to run in, and a registry
 value has no loaded hive. No trigger evaluates it (an interval, "Apply
 again", a change), nothing is recorded in the history, and it has no
-deadline, so it doesn't wake the service. The deadline it kept is in the
-past when the user signs in again, and the unit runs at once.
+deadline, so it doesn't wake the service, and its keys aren't watched. The
+deadline it kept is in the past when the user signs in again, and the unit
+runs at once.
+
+A user counts as signed out from the moment the service is told their last
+session logs off, not from when the session list stops naming them: Windows
+doesn't document what the list holds then, and the hive stays loaded while a
+watch holds it. Until their next sign-in, the engine leaves such a user out of
+who it takes as signed in. A user with another session left stays in.
 
 The units of a power plan that was deleted are dropped without a revert: there
 is nothing left to restore. A plan created later gets its units the next time
@@ -107,6 +114,19 @@ three declarative kinds:
 
 If the key does not exist yet, the nearest existing ancestor is watched and the
 watch moves down once the key appears.
+
+A key under a user's hive is watched only while that user is signed in. An
+open handle into a hive keeps Windows from unloading it when the user signs
+out: the User Profile Service logs event 1530 and unloads it by force, or
+leaves it loaded where a policy forbids that. The service control for a
+session logging off queues an event with the session's ID. It arrives while
+the session is still ending, so the session list may still name it and the
+hive is still loaded: the loop reads neither. The enforcer takes the user of
+that session as signed out, unless another session names the same user, and
+the loop lists the watches again without their keys. That covers the time and
+language keeper's language keys too, which the loop leaves out for a user the
+enforcer counts as signed out. The watches open again at the user's next
+sign-in.
 
 Windows does not notify for a write that leaves the data unchanged, so the
 engine restoring a value does not wake itself up again.
