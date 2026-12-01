@@ -12,7 +12,7 @@ use syspilot_proto::region::{
 };
 use windows_reactor::ComponentContext;
 
-use super::{App, Message, Work, rejection};
+use super::{Action, App, Message, Work, rejection};
 use crate::backend::Failure;
 use crate::model::region::{
     self as region_model, AUTO_TIME_SWITCH, AUTO_TIME_ZONE_SWITCH, KEEP_SWITCH, LanguageEdit,
@@ -183,9 +183,7 @@ impl App {
                 }
             }
             RegionInput::ApplyAgain => {
-                if self.can_change() {
-                    self.send(None, Request::ApplyRegion, context);
-                }
+                self.send_action(&Action::ApplyRegion, Request::ApplyRegion, context);
             }
         }
     }

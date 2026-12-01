@@ -13,7 +13,7 @@ use syspilot_proto::power::{
 };
 use windows_reactor::ComponentContext;
 
-use super::{Accepted, App, Dialog, Message, Work, rejection, send_and_mark};
+use super::{Accepted, Action, App, Dialog, Message, Work, rejection, send_and_mark};
 use crate::backend::Failure;
 use crate::model;
 use crate::model::power::{
@@ -198,9 +198,7 @@ impl App {
                 }
             }
             PowerInput::ApplyAgain => {
-                if self.can_change() {
-                    self.send(None, Request::ApplyPower, context);
-                }
+                self.send_action(&Action::ApplyPower, Request::ApplyPower, context);
             }
             PowerInput::NewName(name) => self.power_form.name = name,
             PowerInput::NewFrom(index) => {

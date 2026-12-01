@@ -9,7 +9,7 @@ use syspilot_proto::region::{
 };
 use windows_reactor::*;
 
-use crate::app::{App, Message, RegionInput};
+use crate::app::{Action, App, Message, RegionInput};
 use crate::model::region::{self as region_model, LanguageEdit};
 use crate::model::{self, Tone};
 use crate::pages::settings::{setting, setting_with_wide_control};
@@ -343,6 +343,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         // Left out for a standard user, as on the Power page.
         let again = app.can_change().then(|| {
             Button::new()
+                .is_enabled(app.can_start(&Action::ApplyRegion))
                 .on_click(context.message(input(RegionInput::ApplyAgain)))
                 .content("Apply again")
         });

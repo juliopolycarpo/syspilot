@@ -25,12 +25,14 @@ use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages};
 
+mod actions;
 mod logging;
 mod power;
 mod press;
 mod region;
 mod settling;
 
+pub use actions::Action;
 pub use power::PowerInput;
 pub use press::Press;
 use press::Presses;
@@ -723,6 +725,14 @@ impl App {
         self.link == Link::Ready && self.snapshot.elevated
     }
 
+    /// Whether the button of `action` may send its request: the user may
+    /// change things and the same action has no request out. The page
+    /// disables the button by it, and the handler checks it again, as a
+    /// second click can arrive before the page is drawn again.
+    pub fn can_start(&self, action: &Action) -> bool {
+        actions::can_start(self.can_change(), self.settling.is_out(&action.key()))
+    }
+
     /// The callback of a button on a page that draws every second. The same
     /// one comes back for the same `press` on every draw, so the toolkit
     /// finds the button unchanged and leaves it alone; see [`Press`].
@@ -855,6 +865,19 @@ impl App {
         self.send(Some(key.to_owned()), request, context);
     }
 
+    /// Sends the request of a button, unless it can't start (see
+    /// [`Self::can_start`]). The request is out until its answer.
+    pub(super) fn send_action(
+        &mut self,
+        action: &Action,
+        request: Request,
+        context: &ComponentContext<Self>,
+    ) {
+        if self.can_start(action) {
+            self.send(Some(action.key()), request, context);
+        }
+    }
+
     fn send(&mut self, entry: Option<String>, request: Request, context: &ComponentContext<Self>) {
         if let Some(key) = &entry {
             self.settling.sent(key);
@@ -920,6 +943,9 @@ impl App {
         result: Result<(), Failure>,
         context: &ComponentContext<Self>,
     ) {
+        // The answer ends the wait on every path, including the early
+        // return below, so the button never stays disabled.
+        self.settling.answered(&Action::Update.key(), result.is_ok(), &mut self.pending);
         if result.is_ok()
             && let Some(handover) = handover
         {
@@ -1127,9 +1153,8 @@ impl App {
             TuningAction::Switch { device, .. } => {
                 self.send_with_draft(tuning_switch(&device), BTreeMap::new(), request, context);
             }
-            TuningAction::Remove { .. } | TuningAction::ApplyAgain => {
-                self.send(None, request, context);
-            }
+            TuningAction::Remove { .. } => self.send(None, request, context),
+            TuningAction::ApplyAgain => self.send_action(&Action::ApplyTuning, request, context),
         }
     }
 
@@ -1330,7 +1355,9 @@ impl Component for App {
             Message::Filter(text) => self.filter = text,
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
-            Message::Reapply(id) => self.send(None, Request::Reapply { id }, context),
+            Message::Reapply(id) => {
+                self.send_action(&Action::Reapply(id.clone()), Request::Reapply { id }, context);
+            }
             Message::Sent(entry, result) => self.request_done(entry, result, context),
             Message::PlanSent(draft, result, accepted) => {
                 self.plan_sent(draft, accepted.confirm(result), context);
@@ -1464,8 +1491,15 @@ impl Component for App {
                     self.send(None, Request::SetUpdates(mode), context);
                 }
             }
-            Message::CheckForUpdate => self.send(None, Request::CheckForUpdate, context),
+            Message::CheckForUpdate => {
+                self.send_action(&Action::Update, Request::CheckForUpdate, context);
+            }
             Message::InstallUpdate => {
+                if !self.can_start(&Action::Update) {
+                    return;
+                }
+                // Out until `update_started` gets the answer.
+                self.settling.sent(&Action::Update.key());
                 // What the companion needs, as the user saw it when asking:
                 // the status changes once the service has the request.
                 let handover = self.companion_instance.as_ref().zip(self.snapshot.status.as_ref());
@@ -1506,7 +1540,11 @@ impl Component for App {
             Message::RemoveTuning(key) => {
                 self.start_tuning(TuningAction::Remove { device: key }, context);
             }
-            Message::ApplyTuning => self.start_tuning(TuningAction::ApplyAgain, context),
+            Message::ApplyTuning => {
+                if self.can_start(&Action::ApplyTuning) {
+                    self.start_tuning(TuningAction::ApplyAgain, context);
+                }
+            }
             Message::Power(input) => self.power_input(input, context),
             Message::Region(input) => self.region_input(input, context),
             Message::RegionChoicesLoaded(result) => self.region_choices_loaded(result),
@@ -1626,6 +1664,7 @@ impl App {
             // Installing needs an administrator, like every other change.
             let install = (offer && self.can_change()).then(|| {
                 Button::new()
+                    .is_enabled(self.can_start(&Action::Update))
                     .style(ButtonStyle::Accent)
                     .on_click(context.callback(|()| Message::InstallUpdate))
                     .content("Update now")
