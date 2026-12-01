@@ -1660,9 +1660,12 @@ files that takes someone moving them. `rename_entry` and `forget_entry`, which
 `Core::new` calls at start for the renamed and the retired entries, and
 `adopt_plan_copy`, which a plan copy made through SysPilot calls, are kept in a
 list while the file is unread and made to the units a later read finds, in
-order and before anything is decided from them. The retry is a timer the idle
-rule didn't list. It exists only in a failure, so a healthy service has none and
-keeps its infinite wait; in one, a retry of a held file costs the event loop
-0.4 s (decision 34) and comes 30, 60, 120 seconds and so on after the last,
+order and before anything is decided from them. That list lives in memory, so
+the forget of the retired entry doesn't wait for the profile to name it: the
+start that held the file saves the migrated profile without the ID, and a
+restart would otherwise have nothing to forget it from. The retry is a timer
+the idle rule didn't list. It exists only in a failure, so a healthy service has
+none and keeps its infinite wait; in one, a retry of a held file costs the event
+loop 0.4 s (decision 34) and comes 30, 60, 120 seconds and so on after the last,
 never farther than an hour. The profile and the history still go through
 `load`, so a held file is still damaged there (#285).
