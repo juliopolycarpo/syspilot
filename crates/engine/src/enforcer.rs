@@ -414,11 +414,49 @@ impl Enforcer {
     pub fn reconcile(&mut self) -> bool {
         // Originals that couldn't be read are tried again first. Until they
         // are known nothing is applied: no unit's original can be saved.
-        let mut changed = self.applied_unread.is_some() && self.load_applied();
+        let retried = self.applied_unread.is_some();
+        let mut changed = retried && self.load_applied();
+        // Units a late read found were not there at the start, so nothing
+        // has looked at them yet.
+        let late: Vec<UnitKey> = if retried && self.applied_unread.is_none() {
+            self.applied.iter().map(AppliedUnit::key).collect()
+        } else {
+            Vec::new()
+        };
         changed |= self.forget_deleted_plans();
         changed |= self.revert_unwanted();
         changed |= self.apply_missing(false);
+        for key in &late {
+            changed |= self.start_unit(key);
+        }
         self.flush();
+        changed
+    }
+
+    /// What a start does for a unit that was applied before it, for one found
+    /// after it: the failures recorded while it was unread are dropped, its
+    /// interval is scheduled, and a unit that boot or a change evaluates is
+    /// evaluated now. Nothing else would: a unit is looked at only when one
+    /// of its triggers fires, and the start was a while ago.
+    ///
+    /// A unit of a user who is signed out, or whose session is ending, is
+    /// left as it is: nothing can be read or run for them now, and their next
+    /// sign-in evaluates the unit.
+    fn start_unit(&mut self, key: &UnitKey) -> bool {
+        let Some(unit) = self.applied.iter().find(|unit| unit.is(key)) else { return false };
+        if unit.revert_pending || !self.is_reachable(unit, &OnceCell::new()) {
+            return false;
+        }
+        let action = unit.action.clone();
+        let at_start = self
+            .triggers_of(unit)
+            .iter()
+            .any(|trigger| matches!(trigger, Trigger::Boot | Trigger::Change));
+        let mut changed = self.set_problem(key, &action, None);
+        self.schedule_interval(key);
+        if at_start {
+            changed |= self.enforce(key, false);
+        }
         changed
     }
 
@@ -1405,7 +1443,9 @@ fn combine<'a>(states: impl Iterator<Item = &'a ActionState>) -> ActionState {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
-    use crate::os::{Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Sessions};
+    use crate::os::{
+        Clock, Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Sessions,
+    };
     use crate::store::MemoryStateStore;
     use syspilot_proto::action::{
         CommandAction, CommandLine, PowerAction, RegData, RegistryAction, RunAs, Scope,
@@ -3761,13 +3801,19 @@ dc = 5
             "(applied.toml after a start that couldn't read it): expected it untouched"
         );
 
-        // Released: the next boot reads it, adopts the unit and restores the drift.
-        restarted.trigger(&TriggerEvent::Boot);
+        // Released: the next sign-in (the service sends no second boot) reads
+        // it, adopts the unit and restores the drift.
+        restarted.trigger(&TriggerEvent::Logon { sid: ALICE.into() });
         assert_eq!(restarted.store_error(), None);
         assert_eq!(
             fixture.value(),
             Some(RegValue::from_dword(1)),
             "(value after the originals can be read): expected the drift restored"
+        );
+        assert_eq!(
+            restarted.status()[0].state,
+            ActionState::Compliant,
+            "(entry state after the originals can be read): expected the old failure gone"
         );
         // The original in the file is the 7 from before the first apply.
         restarted.configure(Fixture::entries(), []);
@@ -3776,6 +3822,136 @@ dc = 5
             fixture.value(),
             Some(RegValue::from_dword(7)),
             "(value after a revert): expected the original saved before the restart"
+        );
+    }
+
+    /// A service that started while `applied.toml` was held: the unit was
+    /// applied and tweaked, then `Value` drifted to 3 while it was down.
+    fn restarted_with_the_originals_held(fixture: &mut Fixture, entries: Vec<Entry>) -> Enforcer {
+        fixture.enforcer.configure(entries.clone(), ["test.value".to_owned()]);
+        fixture.enforcer.reconcile();
+        fixture.set_external_value(3);
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut restarted = fixture.restarted();
+        restarted.configure(entries, ["test.value".to_owned()]);
+        restarted.trigger(&TriggerEvent::Boot);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(3)),
+            "(value while the originals are held): expected nothing written"
+        );
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        restarted
+    }
+
+    /// Units a late read found got no pass of the start, so a drift stayed,
+    /// and the failure recorded while the file was held kept the entry Failed.
+    #[test]
+    fn units_read_late_at_a_reconcile_are_put_back_and_their_failures_dropped() {
+        let mut fixture = Fixture::new();
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, Fixture::entries());
+        assert!(
+            matches!(restarted.status()[0].state, ActionState::Failed { .. }),
+            "(entry state while the originals are held): expected Failed"
+        );
+
+        // A change of the profile, as `Core` commits it.
+        restarted.configure(Fixture::entries(), ["test.value".to_owned()]);
+        assert!(restarted.reconcile(), "(reconcile after the release): expected a change");
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after a reconcile that read the originals): expected the drift put back"
+        );
+        assert_eq!(
+            restarted.status()[0].state,
+            ActionState::Compliant,
+            "(entry state after the originals were read): expected the old failure gone"
+        );
+        assert_eq!(restarted.store_error(), None);
+    }
+
+    #[test]
+    fn units_read_late_get_their_interval() {
+        let mut fixture = Fixture::new();
+        let action = registry_entry("test.value", Scope::Machine, "Value", 1).actions;
+        let timed = Entry {
+            id: "test.value".into(),
+            triggers: vec![vec![Trigger::Boot, Trigger::Interval(60)]],
+            actions: action,
+            audit: false,
+            not_applicable: None,
+        };
+        let mut restarted = restarted_with_the_originals_held(&mut fixture, vec![timed]);
+        assert_eq!(restarted.next_deadline(), None, "(deadline while the originals are held)");
+
+        restarted.reconcile();
+        let now = fixture.fake.clock.monotonic();
+        assert_eq!(
+            restarted.next_deadline(),
+            Some(now + Duration::from_secs(60)),
+            "(deadline after the originals were read): expected the interval scheduled"
+        );
+    }
+
+    /// The service control said Alice's session ends while `applied.toml` was
+    /// held; the session list still names her. The pass over what a late
+    /// read found leaves her unit alone, as every other trigger does.
+    #[test]
+    fn units_read_late_of_a_user_who_is_signing_out_wait_for_their_next_sign_in() {
+        let fake = FakeOs::default();
+        fake.sessions.open(1, ALICE);
+        let store = MemoryStateStore::default();
+        let alice = Hive::User(ALICE.into());
+        let mut entry = registry_entry("test.user", Scope::User, "Value", 1);
+        entry.triggers = vec![vec![Trigger::Logon, Trigger::Change, Trigger::Interval(60)]];
+        let entries = vec![entry];
+        let mut first = enforcer_over(&fake, &store);
+        first.configure(entries.clone(), ["test.user".to_owned()]);
+        first.reconcile();
+        let value = || fake.registry.value(&alice, KEY, "Value");
+        assert_eq!(value(), Some(RegValue::from_dword(1)), "(setup): expected the unit applied");
+        fake.registry.set_external(&alice, KEY, "Value", Some(RegValue::from_dword(3)));
+        store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut restarted = enforcer_over(&fake, &store);
+        restarted.configure(entries, ["test.user".to_owned()]);
+        restarted.trigger(&TriggerEvent::Boot);
+        assert_eq!(restarted.session_ended(1), Some(ALICE.to_owned()));
+        store.make_unreadable(APPLIED_STATE_NAME, false);
+
+        restarted.reconcile();
+
+        assert_eq!(
+            value(),
+            Some(RegValue::from_dword(3)),
+            "(Alice's value after a late read, her session ending): expected it left alone"
+        );
+        assert_eq!(
+            restarted.next_deadline(),
+            None,
+            "(deadline after a late read, her session ending): expected none"
+        );
+        // The unit keeps no interval of its own either: it is scheduled when
+        // she signs in, like a unit whose user was out at the start.
+        let key: UnitKey = ("test.user".into(), 0, Target::User(ALICE.into()));
+        let scheduled = restarted.runtime.get(&key).and_then(|runtime| runtime.next_interval);
+        assert_eq!(
+            scheduled, None,
+            "(Alice's interval after a late read, her session ending): expected none scheduled"
+        );
+
+        fake.sessions.close(1);
+        fake.sessions.open(2, ALICE);
+        restarted.trigger(&TriggerEvent::Logon { sid: ALICE.into() });
+        assert_eq!(
+            value(),
+            Some(RegValue::from_dword(1)),
+            "(Alice's value after she signs in again): expected it put back"
+        );
+        assert!(
+            restarted.next_deadline().is_some(),
+            "(deadline after she signs in again): expected her interval scheduled"
         );
     }
 

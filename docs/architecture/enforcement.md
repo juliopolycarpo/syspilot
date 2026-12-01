@@ -57,7 +57,11 @@ the content (decision 49):
   with the reason, and the history and the status problems say why. Each
   reconcile (service start, sign-in, a change to the profile) reads the file
   again. Once it can be read, its units are in use again, and so are their
-  originals.
+  originals. The reconcile that reads them also does what the start does for
+  units: it drops the failures recorded meanwhile, schedules their intervals
+  and evaluates the ones with a `boot` or `change` trigger, so a value that
+  drifted meanwhile is put back at once. A unit of a user who is signed out is
+  left for their next sign-in, as everywhere else.
 - **Valid, or missing.** The units are loaded, or the engine starts empty.
 
 A damaged file that can't be set aside (the rename fails, or all nine names are
