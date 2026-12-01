@@ -12,12 +12,12 @@ mod demo;
 mod form;
 mod launch;
 mod locale;
-mod minimise;
 mod model;
 mod pages;
 mod preferences;
 #[cfg(test)]
 mod scratch;
+mod unseen;
 mod widgets;
 
 use std::path::PathBuf;

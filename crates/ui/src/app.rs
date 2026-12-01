@@ -23,7 +23,7 @@ use crate::model::{
 };
 use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
-use crate::{contrast, launch, minimise, pages};
+use crate::{contrast, launch, pages, unseen};
 
 mod actions;
 mod logging;
@@ -327,9 +327,10 @@ pub enum Message {
     Scheme(ColorScheme),
     /// The window was resized.
     Resized(WindowSize),
-    /// The window was minimised (`true`) or came back (`false`); see
-    /// [`crate::minimise`].
-    Minimised(bool),
+    /// Nothing of the window can be seen (`true`: it was minimised, or the
+    /// session was locked or disconnected) or it can be seen again (`false`);
+    /// see [`crate::unseen`].
+    Unseen(bool),
     /// The tweak filter text changed.
     Filter(String),
     /// A tweak switch was flipped.
@@ -443,11 +444,12 @@ pub struct App {
     companion_instance: Option<Instance>,
     listener: ListenerSlot,
     /// Whether the listener should ask for a redraw on every reading: the
-    /// page shows them and the window isn't minimised. Set only by
+    /// page shows them and the window can be seen. Set only by
     /// [`Self::sync_wants_readings`].
     wants_readings: Arc<AtomicBool>,
-    /// Whether the window is minimised, as [`crate::minimise`] last said.
-    minimised: bool,
+    /// Whether nothing of the window can be seen, as [`crate::unseen`] last
+    /// said.
+    unseen: bool,
     trends: Arc<Mutex<Trends>>,
     /// The callbacks of the buttons on pages that draw every second.
     presses: Presses,
@@ -720,18 +722,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Has the window's minimising and restoring queued as
-/// [`Message::Minimised`], starting with the state it is in now. The toolkit
-/// reports neither. Without the window (or if it can't be watched) the app
+/// Has the window going out of sight and coming back (minimised and restored,
+/// the session locked and unlocked or disconnected and connected) queued as
+/// [`Message::Unseen`], starting with the state it is in now. The toolkit
+/// reports none of it. Without the window (or if it can't be watched) the app
 /// stays as it was: it draws readings whether or not it is seen.
-fn watch_minimising(sender: &LocalSender<Message>) {
-    let Some(window) = minimise::main_window() else {
+fn watch_unseen(sender: &LocalSender<Message>) {
+    let Some(window) = unseen::main_window() else {
         return;
     };
     let notify = sender.clone();
-    let on_change = move |minimised| _ = notify.send(Message::Minimised(minimised));
-    if minimise::watch(window, on_change) == Some(true) {
-        _ = sender.send(Message::Minimised(true));
+    let on_change = move |unseen| _ = notify.send(Message::Unseen(unseen));
+    if unseen::watch(window, on_change) == Some(true) {
+        _ = sender.send(Message::Unseen(true));
     }
 }
 
@@ -1090,7 +1093,7 @@ impl App {
             companion_instance: launch.companion_instance.clone(),
             listener: ListenerSlot::default(),
             wants_readings: Arc::new(AtomicBool::new(false)),
-            minimised: false,
+            unseen: false,
             trends: Arc::default(),
             presses: Presses::default(),
             loading: false,
@@ -1125,19 +1128,20 @@ impl App {
         }
     }
 
-    /// Takes in that the window was minimised or came back. On a restore the
-    /// message that leads here is also what draws the page again: the
-    /// readings of the time away are in the trends already.
-    fn set_minimised(&mut self, minimised: bool) {
-        self.minimised = minimised;
+    /// Takes in that nothing of the window can be seen, or that it can be
+    /// again. On the return the message that leads here is also what draws
+    /// the page again: the readings of the time away are in the trends
+    /// already.
+    fn set_unseen(&mut self, unseen: bool) {
+        self.unseen = unseen;
         self.sync_wants_readings();
     }
 
     /// Tells the listener whether a reading should ask for a redraw. A
-    /// message always draws the page again, so a minimised window is kept
-    /// from getting one: its readings go into the trends and wait there.
+    /// message always draws the page again, so a window that can't be seen is
+    /// kept from getting one: its readings go into the trends and wait there.
     fn sync_wants_readings(&self) {
-        let wanted = model::redraw_on_reading(self.page.shows_readings(), self.minimised);
+        let wanted = model::redraw_on_reading(self.page.shows_readings(), self.unseen);
         self.wants_readings.store(wanted, Ordering::Relaxed);
     }
 
@@ -1463,7 +1467,7 @@ impl Component for App {
                 self.narrow = model::is_narrow(size.width);
                 self.window_width = size.width;
             }
-            Message::Minimised(minimised) => self.set_minimised(minimised),
+            Message::Unseen(unseen) => self.set_unseen(unseen),
             Message::Filter(text) => self.filter = text,
             Message::Toggle(id, on) => self.toggle_tweak(id, on, context),
             Message::ToggleCustom(id, on) => self.toggle_custom(id, on, context),
@@ -1680,8 +1684,8 @@ impl Component for App {
         context.on_color_scheme(context.callback(Message::Scheme));
         context.on_window_size(context.callback(Message::Resized));
         let sender = context.sender();
-        context.use_effect("watch-minimise", (), move || {
-            watch_minimising(&sender);
+        context.use_effect("watch-unseen", (), move || {
+            watch_unseen(&sender);
             None
         });
         // Renaming a plan starts in its name box, not on the Save button
@@ -2102,7 +2106,7 @@ mod tests {
     }
 
     #[test]
-    fn readings_of_a_minimised_window_wait_in_the_trends_for_the_restore() {
+    fn readings_of_an_unseen_window_wait_in_the_trends_for_its_return() {
         // A `Data` after each stretch of readings, which is where `listen`
         // returns when it has no redraw to ask for.
         let script = vec![
@@ -2147,7 +2151,7 @@ mod tests {
 
         // Minimised: two readings arrive and wait in the trends, with no
         // redraw asked for.
-        app.set_minimised(true);
+        app.set_unseen(true);
         wants(&app, "Sensors, minimised", false);
         next(&app, "Sensors, minimised, two readings", Signal::Reload);
         assert_eq!(stored(&app), [Some(1.0), Some(2.0)]);
@@ -2160,7 +2164,7 @@ mod tests {
         assert_eq!(stored(&app), [Some(1.0), Some(2.0), Some(3.0)]);
 
         // Restored: wanted on a page that shows readings, not on one that doesn't.
-        app.set_minimised(false);
+        app.set_unseen(false);
         wants(&app, "Sensors, restored", true);
         app.go(Page::Settings);
         wants(&app, "Settings, restored", false);

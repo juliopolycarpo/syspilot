@@ -1,19 +1,28 @@
-//! Learning when the app's window is minimised or restored.
+//! Learning when nothing of the app's window can be seen: it is minimised, or
+//! the Windows session is locked or disconnected.
 //!
 //! The toolkit reports the window's size once, at the start, and nothing when
 //! the window is minimised or restored, so the app listens to the window's own
-//! `WM_SIZE` messages instead. [`watch`] subclasses the window; the callback
-//! runs on the thread that owns the window, which is the thread of the app's
-//! components, so it may queue a message for them.
+//! `WM_SIZE` messages instead. The same window gets `WM_WTSSESSION_CHANGE` once
+//! it has asked for session notifications: a locked screen, a switch to another
+//! user and a disconnected remote session all show nothing of the app.
+//! [`watch`] subclasses the window; the callback runs on the thread that owns
+//! the window, which is the thread of the app's components, so it may queue a
+//! message for them.
 
 use std::cell::Cell;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GetClassNameW, IsIconic, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
-    WM_NCDESTROY, WM_SIZE,
+    WM_DESTROY, WM_NCDESTROY, WM_SIZE, WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT,
+    WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 
 /// The class of the top-level window WinUI 3 makes for a desktop app.
@@ -34,38 +43,94 @@ fn minimised_by_size_type(size_type: usize) -> Option<bool> {
     }
 }
 
-/// What the subclass keeps for a window: the last state it told of, and who
-/// to tell. Behind the subclass's reference data, so it is only reached
-/// through a shared reference: the callback may run again from inside
-/// itself.
-struct Watch {
-    minimised: Cell<bool>,
-    on_change: Box<dyn Fn(bool)>,
+/// The reasons the window may be out of sight. Each is kept apart, so that
+/// ending one (an unlock) doesn't show a window that is still minimised, and a
+/// restore doesn't show one on a locked screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Reasons {
+    minimised: bool,
+    locked: bool,
+    /// The session has no display attached: a switch to another user, or a
+    /// remote session that was disconnected.
+    disconnected: bool,
 }
 
-impl Watch {
-    /// Tells of `minimised` when it differs from what was told last: a
-    /// window that is maximised, then restored, says nothing the second time.
-    fn set(&self, minimised: bool) {
-        if self.minimised.replace(minimised) != minimised {
-            (self.on_change)(minimised);
+impl Reasons {
+    /// Whether nothing of the window can be seen.
+    fn unseen(self) -> bool {
+        self.minimised || self.locked || self.disconnected
+    }
+
+    /// What a `WM_WTSSESSION_CHANGE` event (its `wparam`) does to the reasons.
+    /// The other events (`WTS_SESSION_LOGON`, `WTS_SESSION_REMOTE_CONTROL` and
+    /// the rest) change none.
+    fn after_session_event(self, event: usize) -> Self {
+        let Ok(event) = u32::try_from(event) else {
+            return self;
+        };
+        match event {
+            WTS_SESSION_LOCK => Self { locked: true, ..self },
+            WTS_SESSION_UNLOCK => Self { locked: false, ..self },
+            WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => Self { disconnected: true, ..self },
+            WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Self { disconnected: false, ..self },
+            _ => self,
         }
     }
 }
 
-/// Calls `on_change(true)` when `window` is minimised and `on_change(false)`
-/// when it comes back (restored or maximised), and never twice in a row with
-/// the same value. Returns whether the window is minimised now, which
-/// `on_change` is not called for, or `None` when it can't be watched:
-/// `window` must belong to the calling thread, and `on_change` runs on it.
+/// What the subclass keeps for a window: the reasons it is out of sight, and
+/// who to tell when that changes. Behind the subclass's reference data, so it
+/// is only reached through a shared reference: the callback may run again from
+/// inside itself.
+struct Watch {
+    reasons: Cell<Reasons>,
+    /// Whether the window asked for session notifications, and so has to give
+    /// them up before it is destroyed.
+    session_registered: bool,
+    on_change: Box<dyn Fn(bool)>,
+}
+
+impl Watch {
+    /// Takes in `change` of the reasons, and tells of the result when whether
+    /// the window is unseen differs from what was told last: a window that is
+    /// maximised, then restored, or one that is locked while minimised, says
+    /// nothing the second time.
+    fn change(&self, change: impl FnOnce(Reasons) -> Reasons) {
+        let before = self.reasons.get();
+        let after = change(before);
+        self.reasons.set(after);
+        if before.unseen() != after.unseen() {
+            (self.on_change)(after.unseen());
+        }
+    }
+}
+
+/// Calls `on_change(true)` when `window` becomes unseen (minimised, or the
+/// session locked or disconnected) and `on_change(false)` when it is seen
+/// again (restored or maximised, and the session unlocked and connected), and
+/// never twice in a row with the same value. Returns whether the window is
+/// unseen now, which `on_change` is not called for, or `None` when it can't be
+/// watched: `window` must belong to the calling thread, and `on_change` runs
+/// on it.
+///
+/// The session is taken as unlocked and connected when the watch starts: the
+/// app is opened by someone using the session. Without session notifications
+/// (the request failed), only minimising is watched.
 ///
 /// The watch ends with the window, which drops `on_change`. Call it once per
 /// window: a second call replaces the first watch's data and leaks it.
 pub fn watch(window: HWND, on_change: impl Fn(bool) + 'static) -> Option<bool> {
     // SAFETY: `IsIconic` only reads the window's state and accepts any handle.
     let minimised = unsafe { IsIconic(window) } != 0;
+    let reasons = Reasons { minimised, ..Reasons::default() };
+    // SAFETY: registers a window handle for messages; it fails, and the watch
+    // goes without session notifications, for a window that doesn't exist or
+    // belongs to another thread.
+    let session_registered =
+        unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
     let state = Box::into_raw(Box::new(Watch {
-        minimised: Cell::new(minimised),
+        reasons: Cell::new(reasons),
+        session_registered,
         on_change: Box::new(on_change),
     }));
     // SAFETY: `watch_procedure` matches `SUBCLASSPROC`; `state` is a live
@@ -74,11 +139,15 @@ pub fn watch(window: HWND, on_change: impl Fn(bool) + 'static) -> Option<bool> {
     let installed =
         unsafe { SetWindowSubclass(window, Some(watch_procedure), SUBCLASS_ID, state as usize) };
     if installed == 0 {
+        if session_registered {
+            // SAFETY: undoes the registration made above for the same window.
+            unsafe { WTSUnRegisterSessionNotification(window) };
+        }
         // SAFETY: the subclass was not installed, so nothing else has `state`.
         drop(unsafe { Box::from_raw(state) });
         return None;
     }
-    Some(minimised)
+    Some(reasons.unseen())
 }
 
 /// The subclass's window procedure.
@@ -98,7 +167,22 @@ unsafe extern "system" fn watch_procedure(
             // references to it exist.
             let watch = unsafe { &*(state as *const Watch) };
             if let Some(minimised) = minimised_by_size_type(wparam) {
-                watch.set(minimised);
+                watch.change(|reasons| Reasons { minimised, ..reasons });
+            }
+        }
+        WM_WTSSESSION_CHANGE => {
+            // SAFETY: as for `WM_SIZE`.
+            let watch = unsafe { &*(state as *const Watch) };
+            watch.change(|reasons| reasons.after_session_event(wparam));
+        }
+        WM_DESTROY => {
+            // SAFETY: as for `WM_SIZE`.
+            let watch = unsafe { &*(state as *const Watch) };
+            if watch.session_registered {
+                // SAFETY: gives up the registration `watch` made for this
+                // window, which still exists: the call the documentation asks
+                // for when the window is destroyed.
+                unsafe { WTSUnRegisterSessionNotification(window) };
             }
         }
         WM_NCDESTROY => {
@@ -215,6 +299,15 @@ mod tests {
             // message carries no pointers.
             unsafe { SendMessageW(self.0, WM_SIZE, size_type as WPARAM, 0) };
         }
+
+        /// Sends the window the `WM_WTSSESSION_CHANGE` that the system sends
+        /// for `event`, as if the session had changed (nothing is locked).
+        fn session_event(&self, event: u32) {
+            // SAFETY: the window is alive and belongs to this thread; the
+            // message carries no pointers, and its `lparam` is a session id
+            // that the subclass doesn't read.
+            unsafe { SendMessageW(self.0, WM_WTSSESSION_CHANGE, event as WPARAM, 0) };
+        }
     }
 
     impl Drop for HiddenWindow {
@@ -255,6 +348,206 @@ mod tests {
                 "(WM_SIZE {name}): expected minimised: {expected:?} | received: {received:?}"
             );
         }
+    }
+
+    #[test]
+    fn session_events_set_and_clear_their_own_reason() {
+        let none = Reasons::default();
+        for (name, event, before, expected) in [
+            ("WTS_SESSION_LOCK", WTS_SESSION_LOCK, none, Reasons { locked: true, ..none }),
+            ("WTS_SESSION_UNLOCK", WTS_SESSION_UNLOCK, Reasons { locked: true, ..none }, none),
+            (
+                "WTS_CONSOLE_DISCONNECT",
+                WTS_CONSOLE_DISCONNECT,
+                none,
+                Reasons { disconnected: true, ..none },
+            ),
+            (
+                "WTS_REMOTE_DISCONNECT",
+                WTS_REMOTE_DISCONNECT,
+                none,
+                Reasons { disconnected: true, ..none },
+            ),
+            (
+                "WTS_CONSOLE_CONNECT",
+                WTS_CONSOLE_CONNECT,
+                Reasons { disconnected: true, ..none },
+                none,
+            ),
+            (
+                "WTS_REMOTE_CONNECT",
+                WTS_REMOTE_CONNECT,
+                Reasons { disconnected: true, ..none },
+                none,
+            ),
+            // Connecting doesn't unlock, and unlocking doesn't connect.
+            (
+                "WTS_REMOTE_CONNECT while locked",
+                WTS_REMOTE_CONNECT,
+                Reasons { locked: true, disconnected: true, ..none },
+                Reasons { locked: true, ..none },
+            ),
+            (
+                "WTS_SESSION_UNLOCK while disconnected",
+                WTS_SESSION_UNLOCK,
+                Reasons { locked: true, disconnected: true, ..none },
+                Reasons { disconnected: true, ..none },
+            ),
+            // Unlocking doesn't restore a minimised window.
+            (
+                "WTS_SESSION_UNLOCK while minimised",
+                WTS_SESSION_UNLOCK,
+                Reasons { minimised: true, locked: true, ..none },
+                Reasons { minimised: true, ..none },
+            ),
+            // `WTS_SESSION_LOGON` (5) and `WTS_SESSION_REMOTE_CONTROL` (9).
+            (
+                "WTS_SESSION_LOGON",
+                5,
+                Reasons { locked: true, ..none },
+                Reasons { locked: true, ..none },
+            ),
+            ("WTS_SESSION_REMOTE_CONTROL", 9, none, none),
+        ] {
+            let received = before.after_session_event(event as usize);
+            assert_eq!(
+                received, expected,
+                "({name}): expected reasons: {expected:?} | received: {received:?}"
+            );
+        }
+        let received = none.after_session_event(usize::MAX);
+        assert_eq!(
+            received, none,
+            "(an event wider than 32 bits): expected no change | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn a_window_is_unseen_for_any_one_of_its_reasons() {
+        let none = Reasons::default();
+        for (name, reasons, expected) in [
+            ("none", none, false),
+            ("minimised", Reasons { minimised: true, ..none }, true),
+            ("locked", Reasons { locked: true, ..none }, true),
+            ("disconnected", Reasons { disconnected: true, ..none }, true),
+            ("all three", Reasons { minimised: true, locked: true, disconnected: true }, true),
+        ] {
+            let received = reasons.unseen();
+            assert_eq!(
+                received, expected,
+                "({name}): expected unseen: {expected} | received: {received}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_locked_session_is_told_once_and_the_unlock_brings_the_window_back() {
+        let window = HiddenWindow::create(WS_OVERLAPPEDWINDOW);
+        let told = Told::default();
+        assert_eq!(watch(window.0, told.callback()), Some(false));
+
+        window.session_event(WTS_SESSION_LOCK);
+        window.session_event(WTS_SESSION_LOCK);
+        assert_eq!(told.all(), [true], "(locked twice): expected one report");
+
+        window.session_event(WTS_SESSION_UNLOCK);
+        window.session_event(WTS_SESSION_UNLOCK);
+        assert_eq!(told.all(), [true, false], "(unlocked twice): expected one more report");
+    }
+
+    #[test]
+    fn a_disconnected_session_is_unseen_until_it_connects() {
+        let window = HiddenWindow::create(WS_OVERLAPPEDWINDOW);
+        let told = Told::default();
+        watch(window.0, told.callback());
+
+        // A switch to another user, then back.
+        window.session_event(WTS_CONSOLE_DISCONNECT);
+        window.session_event(WTS_CONSOLE_CONNECT);
+        assert_eq!(
+            told.all(),
+            [true, false],
+            "(console disconnect, connect): expected a round trip"
+        );
+
+        // A remote session that drops, then is taken up again.
+        window.session_event(WTS_REMOTE_DISCONNECT);
+        window.session_event(WTS_REMOTE_CONNECT);
+        assert_eq!(
+            told.all(),
+            [true, false, true, false],
+            "(remote disconnect, connect): expected a round trip"
+        );
+    }
+
+    #[test]
+    fn a_session_that_connects_while_locked_stays_unseen_until_the_unlock() {
+        let window = HiddenWindow::create(WS_OVERLAPPEDWINDOW);
+        let told = Told::default();
+        watch(window.0, told.callback());
+
+        window.session_event(WTS_SESSION_LOCK);
+        window.session_event(WTS_REMOTE_DISCONNECT);
+        window.session_event(WTS_REMOTE_CONNECT);
+        assert_eq!(told.all(), [true], "(connected while locked): expected no report");
+        window.session_event(WTS_SESSION_UNLOCK);
+        assert_eq!(told.all(), [true, false], "(unlocked): expected the return");
+    }
+
+    #[test]
+    fn a_lock_while_minimised_stays_unseen_through_the_restore_until_the_unlock() {
+        let window = HiddenWindow::create(WS_OVERLAPPEDWINDOW);
+        let told = Told::default();
+        watch(window.0, told.callback());
+
+        window.resized(SIZE_MINIMIZED);
+        window.session_event(WTS_SESSION_LOCK);
+        assert_eq!(told.all(), [true], "(locked while minimised): expected no second report");
+
+        // Restored on the lock screen, which shows nothing of the window.
+        window.resized(SIZE_RESTORED);
+        assert_eq!(told.all(), [true], "(restored while locked): expected no report");
+
+        window.session_event(WTS_SESSION_UNLOCK);
+        assert_eq!(told.all(), [true, false], "(unlocked, restored): expected the return");
+    }
+
+    #[test]
+    fn an_unlock_while_minimised_stays_unseen_until_the_restore() {
+        let window = HiddenWindow::create(WS_OVERLAPPEDWINDOW);
+        let told = Told::default();
+        watch(window.0, told.callback());
+
+        window.session_event(WTS_SESSION_LOCK);
+        window.resized(SIZE_MINIMIZED);
+        window.session_event(WTS_SESSION_UNLOCK);
+        assert_eq!(told.all(), [true], "(unlocked while minimised): expected no report");
+
+        window.resized(SIZE_RESTORED);
+        assert_eq!(told.all(), [true, false], "(restored): expected the return");
+    }
+
+    #[test]
+    fn a_session_event_that_is_not_a_lock_or_a_connection_says_nothing() {
+        let window = HiddenWindow::create(WS_OVERLAPPEDWINDOW);
+        let told = Told::default();
+        watch(window.0, told.callback());
+
+        for event in [5, 6, 9, 10] {
+            window.session_event(event);
+        }
+        assert!(told.all().is_empty(), "(logon, logoff, remote control): expected no report");
+    }
+
+    #[test]
+    fn a_window_that_starts_minimised_stays_unseen_through_a_lock_and_unlock() {
+        let window = HiddenWindow::create(WS_OVERLAPPEDWINDOW | WS_MINIMIZE);
+        let told = Told::default();
+        assert_eq!(watch(window.0, told.callback()), Some(true));
+
+        window.session_event(WTS_SESSION_LOCK);
+        window.session_event(WTS_SESSION_UNLOCK);
+        assert!(told.all().is_empty(), "(lock, unlock while minimised): expected no report");
     }
 
     #[test]
