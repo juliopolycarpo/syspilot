@@ -782,10 +782,11 @@ pub fn bytes_text(bytes: f64) -> String {
 }
 
 /// Whether a new reading should ask for a redraw: the page shows readings
-/// and the window can be seen. A minimised window's readings still go into
-/// [`Trends`], so the first draw after a restore has them all.
-pub fn redraw_on_reading(page_shows_readings: bool, window_minimised: bool) -> bool {
-    page_shows_readings && !window_minimised
+/// and the window can be seen. The readings of a window that can't be seen
+/// (minimised, or on a locked or disconnected session) still go into
+/// [`Trends`], so the first draw after it can be seen again has them all.
+pub fn redraw_on_reading(page_shows_readings: bool, window_unseen: bool) -> bool {
+    page_shows_readings && !window_unseen
 }
 
 /// Recent values of every sensor.
@@ -2469,14 +2470,14 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn readings_ask_for_a_redraw_only_on_a_visible_page_that_shows_them() {
-        for (shows, minimised, expected) in
+        for (shows, unseen, expected) in
             [(true, false, true), (true, true, false), (false, false, false), (false, true, false)]
         {
             assert_eq!(
-                redraw_on_reading(shows, minimised),
+                redraw_on_reading(shows, unseen),
                 expected,
                 "(redraw on reading): expected {expected} | received: page shows readings \
-                 {shows}, window minimised {minimised}"
+                 {shows}, window unseen {unseen}"
             );
         }
     }

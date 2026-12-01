@@ -1112,9 +1112,11 @@ involved.
 
 ## 39. A minimised window gets no redraw for a reading
 
-**Decision.** The app subclasses its own top-level window (`minimise.rs`) and
+**Decision.** The app subclasses its own top-level window (`unseen.rs`, called
+`minimise.rs` until decision 43) and
 reads `WM_SIZE`: `SIZE_MINIMIZED` is minimised, `SIZE_RESTORED` and
-`SIZE_MAXIMIZED` are back. Each change is queued as `Message::Minimised`, and
+`SIZE_MAXIMIZED` are back. Each change is queued as `Message::Minimised`
+(`Message::Unseen` since decision 43), and
 the app then tells the listener to stop asking for a redraw per reading,
 through the flag that already stops it on pages that show no readings. The
 readings still go into the trends. The message of a restore is also what draws
@@ -1138,8 +1140,9 @@ name, and would be late.
 **Cost.** A module of Win32 code with `unsafe` in the app, and a hard-coded
 class name: if a later toolkit names the window otherwise, no watch is
 installed and the app draws readings under a minimised window as before, which
-is the old behaviour, not a failure. Every other state a user can't see (a window
-covered by another, a locked screen) is still drawn. A minimise and a restore
+is the old behaviour, not a failure. A window covered by another is still drawn;
+a locked or disconnected session is covered by
+[decision 43](#43-a-locked-or-disconnected-session-gets-no-redraw-either). A minimise and a restore
 each cost one draw. The service keeps sampling while the app is minimised: the
 trends need the readings, and the app is still a subscriber.
 
@@ -1239,3 +1242,37 @@ once the list is there. The first `Status` of a load now reports the app as a
 subscriber and sampling as on, which only the command line reads. A service
 that took the subscription but fails the load leaves the listener open until
 the service goes away; the retry then loads without subscribing again.
+
+## 43. A locked or disconnected session gets no redraw either
+
+**Decision.** The subclass of decision 39 (`unseen.rs`, renamed from
+`minimise.rs`) also calls `WTSRegisterSessionNotification` for the window
+(`NOTIFY_FOR_THIS_SESSION`) and reads `WM_WTSSESSION_CHANGE`: `WTS_SESSION_LOCK`
+and `WTS_SESSION_UNLOCK` set and clear a locked reason, `WTS_CONSOLE_DISCONNECT`
+and `WTS_REMOTE_DISCONNECT` set a disconnected reason, and the two `*_CONNECT`
+events clear it. The window is unseen while any of minimised, locked and
+disconnected holds, and the callback reports only a change of that. Each reason
+is kept apart, so an unlock while minimised stays paused, a restore on the lock
+screen stays paused, and a reconnect doesn't unlock. The app's message is now
+`Message::Unseen(bool)`, and `model::redraw_on_reading` takes whether the
+window is unseen. The registration is given up at `WM_DESTROY`. The return
+draws the page at once, as in decision 39.
+
+**Why.** With the screen locked, another user's session in front, or a remote
+session disconnected, nothing the app draws is visible, yet it drew every
+reading at the visible cost (2.9% on Sensors; 0.03% once paused, in
+`docs/architecture/overhead.md`). It was the smallest extension of decision 39:
+the same subclass, the same flag in the listener, one more input folded into
+one state. Windows sends the events to a window that asks, so no timer or
+polling is added. A power-setting notification for the display state was
+rejected: the display turns off after a timeout, not at the lock, and a locked
+screen stays on.
+
+**Cost.** `Win32_System_RemoteDesktop` is enabled in `windows-sys` and
+`wtsapi32.dll` is imported by the app. The state at the start is taken as
+unlocked and connected, because the app is started by someone using the
+session; a session locked in that gap is drawn until its next change. Any
+process of the same user and integrity level can send the window a
+`WM_WTSSESSION_CHANGE`, which can only pause or resume its redraws (the
+measurements use this). If the registration fails, only minimising is watched.
+Verified with the message sent to the window, not with a locked screen.

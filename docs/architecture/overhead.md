@@ -204,6 +204,28 @@ changed one thing:
   second used no processor time at all in some runs, before the change too,
   so the runs that count are those after the page is up. A minimised window
   still has the service sampling for it, and the app keeps the trends.
+- A locked or disconnected session showed nothing of the app, which kept
+  drawing every reading at the visible cost. The same window now also asks
+  for session notifications and treats a lock, a switch to another user or a
+  disconnected remote session like a minimise
+  ([decision 43](../decisions.md#43-a-locked-or-disconnected-session-gets-no-redraw-either)).
+  Measured on a release build with `--demo --page sensors`, each run 10 s
+  after the window showed, 60 s long, with the session event sent to the
+  app's window from outside (`WM_WTSSESSION_CHANGE` with `WTS_SESSION_LOCK`,
+  or `WTS_REMOTE_DISCONNECT`); the machine's own session was not locked:
+
+  | Sensors, median of runs, 60 s (range) | Processor time |
+  | --- | --- |
+  | Visible (5 runs) | 2.9% (2.7 to 3.1) |
+  | Session locked (5 runs) | 0.03% (0 to 0.08) |
+  | Remote session disconnected (3 runs) | 0.03% (0.03 to 0.44) |
+
+  Both match the minimised figure (under 0.03% in the table above, within the
+  clock's 15.6 ms step). After the unlock or the connect the page draws at
+  once and the next 20 s used 4.1% (3.9 to 8.2, eight runs): the catch-up
+  draw and the chart's first seconds are in that window, so it is higher than
+  the steady 2.9%. The real lock screen was not exercised, only the message
+  Windows sends for it.
 
 #### Where the start-up time goes
 
