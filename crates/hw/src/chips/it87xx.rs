@@ -213,7 +213,7 @@ impl Chip {
         match self {
             // Both Linux drivers know three temperatures of the IT8613E; the
             // fourth that LibreHardwareMonitor reads is not confirmed.
-            Self::It8613E => spec(10, 3, 5, 4, true, 0.012),
+            Self::It8613E => spec(10, 3, 5, 4, true, 0.011),
             Self::It8620E => Spec { shared_inputs: true, ..spec(9, 6, 5, 5, true, 0.012) },
             Self::It8625E => Spec { alternate_sixth: true, ..spec(7, 3, 6, 6, true, 0.011) },
             Self::It8628E => Spec { shared_inputs: true, ..spec(10, 6, 6, 6, true, 0.012) },
@@ -900,6 +900,9 @@ mod tests {
     #[test]
     fn the_voltage_gain_follows_the_chip_generation() {
         assert_eq!(Chip::It8686E.spec().gain, 0.012);
+        // Mainline it87.c L525 and out-of-tree it87.c L831 give the IT8613E
+        // FEAT_11MV_ADC; only LibreHardwareMonitor says 12 mV.
+        assert_eq!(Chip::It8613E.spec().gain, 0.011, "(IT8613E volts per count)");
         assert_eq!(Chip::It8625E.spec().gain, 0.011);
         assert_eq!(Chip::It8665E.spec().gain, 0.0109);
         assert_eq!(Chip::It8712F.spec().gain, 0.016);
@@ -1482,7 +1485,7 @@ mod tests {
             [
                 Some(33.0),
                 Some(45.0),
-                Some(1.44),
+                Some(120.0 * 0.011),
                 Some(1125.0),
                 Some(100.0),
                 Some(0.0),
