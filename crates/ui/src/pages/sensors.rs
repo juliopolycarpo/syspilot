@@ -178,6 +178,22 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
     widgets::card().content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(rows))
 }
 
+/// The rows of a folded group in a page column `content` wide, as wide as the
+/// rows of the card above them.
+///
+/// The toolkit has no content alignment for an `Expander`, and the control
+/// centers its content at the width the content asks for: the rows were 72 px
+/// narrower than the card's at each side in a window of 1180 px. A width of the
+/// card's inside has them fill the control instead, which leaves its content
+/// the same padding and border as a card (checked with UI Automation; decision
+/// 45).
+fn folded_rows(content: f64, rows: Vec<KeyedView>) -> View {
+    StackPanel::new()
+        .width(model::card_inner_width(content))
+        .spacing(GAP_MEDIUM)
+        .keyed_children(rows)
+}
+
 /// The one-per-thread and one-per-core readings of a device, folded away
 /// until asked for. While folded they are not built at all, so a processor
 /// with many threads costs nothing each second.
@@ -212,10 +228,7 @@ fn per_unit_readings(
                 ExpanderSlot::Header,
                 widgets::body(format!("More readings ({})", sensors.len())),
             ),
-            SlotView::new(
-                ExpanderSlot::Content,
-                StackPanel::new().spacing(GAP_MEDIUM).keyed_children(rows),
-            ),
+            SlotView::new(ExpanderSlot::Content, folded_rows(app.content_width(), rows)),
         ])
 }
 
@@ -370,6 +383,22 @@ mod tests {
             assert_eq!(
                 received, expected,
                 "(one line, advanced {advanced}): expected name, chart, reading, range and button in five columns"
+            );
+        }
+    }
+
+    /// The control centers what it holds at the width it asks for, so the
+    /// panel has the width of the card's inside spelled out.
+    #[test]
+    fn the_rows_of_a_folded_group_are_as_wide_as_the_inside_of_a_card() {
+        let row = || vec![KeyedView::new("cpu0.core1.load", TextBlock::new().text("Core 1"))];
+        for (content, inside) in [(788.0, 754.0), (568.0, 534.0), (428.0, 394.0)] {
+            let received = folded_rows(content, row());
+            let expected =
+                StackPanel::new().width(inside).spacing(GAP_MEDIUM).keyed_children(row());
+            assert_eq!(
+                received, expected,
+                "(page column {content}): expected the rows in a panel {inside} wide, the inside of a card"
             );
         }
     }
