@@ -44,7 +44,7 @@ function Get-FocusReport([int] $AppProcessId, $root) {
 }
 
 $cases = @(
-    @{ Dialog = 'RemovePlan (deletes)'; Page = 'power'; Level = 'advanced'; Scenario = 'healthy'; Name = 'Remove Quiet on battery'; Action = 'Invoke' },
+    @{ Dialog = 'RemovePlan (deletes)'; Page = 'power'; Level = 'advanced'; Scenario = 'healthy'; Name = 'Remove High performance'; Action = 'Invoke' },
     @{ Dialog = 'RemoveCustom (deletes)'; Page = 'custom-actions'; Level = 'advanced'; Scenario = 'healthy'; Name = 'Remove'; Action = 'Invoke' },
     @{ Dialog = 'ClearHistory (deletes)'; Page = 'history'; Level = 'advanced'; Scenario = 'healthy'; Name = 'Clear history'; Action = 'Invoke' },
     @{ Dialog = 'Weakens'; Page = 'security'; Level = 'advanced'; Scenario = 'healthy'; Name = 'Turn off Spectre variant 2 and Meltdown mitigations'; Action = 'Toggle' },
