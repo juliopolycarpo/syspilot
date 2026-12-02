@@ -1581,9 +1581,10 @@ mod tests {
             );
         }
         for status in scripted_states().iter().filter(|s| !s.id.starts_with("custom.")) {
-            assert!(
-                snapshot.catalog.get(&status.id).is_some(),
-                "(demo state): expected a catalog ID | received: {}",
+            assert_eq!(
+                snapshot.catalog.get(&status.id).map(|tweak| tweak.id.as_str()),
+                Some(status.id.as_str()),
+                "(demo state): expected a catalog entry with the ID | received: {}",
                 status.id
             );
         }
@@ -1623,8 +1624,9 @@ mod tests {
         let choices = demo.region_choices().unwrap();
         let user = status.user.unwrap();
         for language in &user.languages {
-            assert!(
-                choices.language(&language.tag).is_some(),
+            assert_eq!(
+                choices.language(&language.tag).map(|choice| choice.tag.as_str()),
+                Some(language.tag.as_str()),
                 "(demo languages): expected {} among the choices",
                 language.tag
             );
@@ -1857,7 +1859,11 @@ mod tests {
         change(&demo, PowerChange::Enforce(false)).unwrap();
         let (_, config) = power_of(&demo);
         assert_eq!((config.enforce, config.hibernation), (false, None));
-        assert!(config.plugged_in_plan.is_some(), "(not kept): expected the plans to stay");
+        assert_eq!(
+            config.plugged_in_plan.as_deref(),
+            Some(BALANCED_PLAN),
+            "(enforcement off): expected the plugged in plan to stay"
+        );
 
         assert!(power_of(&demo).0.held_back);
         demo.send(&Request::ApplyPower).unwrap();
@@ -2059,8 +2065,13 @@ mod tests {
         for channel in &fans.channels {
             let readings = model::fan_readings(channel, &snapshot.sensors, &trends);
             assert!(
-                readings.speed.is_some() && readings.duty.is_some(),
-                "(readings of {}): expected a speed and a duty | received: {readings:?}",
+                matches!(readings.speed, Some(rpm) if rpm > 0.0),
+                "(speed of {}): expected a spinning fan's RPM | received: {readings:?}",
+                channel.channel
+            );
+            assert!(
+                matches!(readings.duty, Some(percent) if (0.0..=100.0).contains(&percent)),
+                "(duty of {}): expected a percentage | received: {readings:?}",
                 channel.channel
             );
         }

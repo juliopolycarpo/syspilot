@@ -761,7 +761,11 @@ mod tests {
         let service = FakeService::of_version("1.0.0");
         let cache = CatalogCache::default();
         load(&service, &cache).unwrap();
-        assert!(cache.get("1.0.0").is_some(), "(cache after a load): expected the catalog kept");
+        assert_eq!(
+            cache.get("1.0.0").as_deref(),
+            Some(&*service.snapshot.catalog),
+            "(cache after a load): expected the service's catalog kept"
+        );
 
         service.refuse_sensors.store(true, Ordering::Relaxed);
         let failure = load_hardware(&mut service.connect(), &cache).unwrap_err();

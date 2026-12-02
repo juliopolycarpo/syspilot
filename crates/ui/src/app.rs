@@ -2643,8 +2643,12 @@ mod tests {
             waiting.remove(waiting.iter().position(|(name, _)| *name == "hardware").unwrap());
         deliver(&mut app, hardware(), &background);
         assert!(
-            !app.page_is_waiting_for_hardware() && app.snapshot.status.is_some(),
-            "(Power, hardware in): expected the page shown with the service's status"
+            !app.page_is_waiting_for_hardware(),
+            "(Power, hardware in): expected the page no longer waiting"
+        );
+        assert_eq!(
+            app.snapshot.status, backend.snapshot.status,
+            "(Power, hardware in): expected the service's status shown"
         );
     }
 
