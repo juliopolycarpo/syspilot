@@ -8,9 +8,10 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
-use syspilot_proto::frame::read_frame;
+use syspilot_proto::frame::{FrameError, read_frame};
 use syspilot_proto::worker::{SAMPLE_REQUEST, WorkerFrame};
 
 #[test]
@@ -46,16 +47,23 @@ fn worker_reports_this_machine_answers_a_sample_and_exits_when_its_input_ends() 
     assert!(values.iter().any(Option::is_some), "at least one sensor could be read");
 
     drop(requests);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = worker.try_wait().expect("the worker's state") {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = worker.kill();
-            panic!("(worker): expected it to exit when its input ended | received: still running");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    // The worker closes its output as it exits, so the end of the stream is
+    // its signal that it has: no polling for the exit. The read is on a thread
+    // so that a worker that never exits fails the test after five seconds
+    // instead of hanging it.
+    let (ended, end_of_output) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = ended.send(read_frame::<_, WorkerFrame>(&mut frames));
+    });
+    let after_input_ended = end_of_output.recv_timeout(Duration::from_secs(5));
+    if !matches!(after_input_ended, Ok(Err(FrameError::Closed))) {
+        // Ended here, so that nothing outlives a failed test.
+        let _ = worker.kill();
+        let _ = worker.wait();
+        panic!(
+            "(worker): expected its output to close when its input ended | received: {after_input_ended:?}"
+        );
+    }
+    let status = worker.wait().expect("(worker): expected its exit status");
     assert!(status.success(), "(worker): expected exit code 0 | received: {status}");
 }
