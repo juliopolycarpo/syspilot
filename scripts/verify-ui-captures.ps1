@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)] [string] $App,
     [Parameter(Mandatory)] [string] $OutDir,
     [int] $SettleSeconds = 65,
-    [int[]] $Widths = @(500, 1180)
+    [int[]] $Widths = @(500, 1180),
+    [int[]] $Resolution
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,32 @@ Add-Type -Namespace SysPilot -Name VerifyNative -MemberDefinition @'
 '@
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
 [void][SysPilot.VerifyNative]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
+
+# The hosted runner's screen is 1024x768, which caps a window at about 1044 px:
+# less than the 788 px the page column grows to. Ask for a larger one.
+if ($Resolution) {
+    Add-Type -Namespace SysPilot -Name VerifyDisplay -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+    public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+    public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public short dmLogPixels;
+    public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency, dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+}
+[DllImport("user32.dll", CharSet = CharSet.Ansi)] public static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE devMode);
+[DllImport("user32.dll", CharSet = CharSet.Ansi)] public static extern int ChangeDisplaySettings(ref DEVMODE devMode, int flags);
+'@
+    $mode = New-Object SysPilot.VerifyDisplay+DEVMODE
+    $mode.dmSize = [int16][System.Runtime.InteropServices.Marshal]::SizeOf($mode)
+    [void][SysPilot.VerifyDisplay]::EnumDisplaySettings($null, -1, [ref] $mode)
+    $mode.dmPelsWidth = $Resolution[0]; $mode.dmPelsHeight = $Resolution[1]
+    $mode.dmFields = 0x80000 -bor 0x100000
+    $result = [SysPilot.VerifyDisplay]::ChangeDisplaySettings([ref] $mode, 0)
+    Start-Sleep -Seconds 5
+}
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $App = (Resolve-Path $App).Path
 $drive = Join-Path $PSScriptRoot 'drive-app.ps1'
@@ -30,6 +57,7 @@ $everything = [System.Windows.Automation.Condition]::TrueCondition
 $report = Join-Path $OutDir 'captures-report.txt'
 function Write-Report([string] $line) { Add-Content -Path $report -Value $line; $line }
 
+if ($Resolution) { Write-Report "display change to $($Resolution -join 'x') returned $result (0 is success)" }
 Write-Report ("screen: {0}x{1}" -f [SysPilot.VerifyNative]::GetSystemMetrics(0), [SysPilot.VerifyNative]::GetSystemMetrics(1))
 
 function Get-Layout([int] $WindowProcessId) {

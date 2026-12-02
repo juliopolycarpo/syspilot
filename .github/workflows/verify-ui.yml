@@ -59,7 +59,7 @@ jobs:
 
       - name: Captures
         shell: pwsh
-        run: ./tools/scripts/verify-ui-captures.ps1 -App app/target/x86_64-pc-windows-msvc/release/syspilot.exe -OutDir "$PWD/out/captures"
+        run: ./tools/scripts/verify-ui-captures.ps1 -App app/target/x86_64-pc-windows-msvc/release/syspilot.exe -OutDir "$PWD/out/captures" -Widths 500,1200 -Resolution 1920,1080
 
       - name: Show the reports
         if: always()
