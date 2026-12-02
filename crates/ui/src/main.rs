@@ -9,6 +9,7 @@ mod app;
 mod backend;
 mod contrast;
 mod demo;
+mod folder_checks;
 mod form;
 mod keys;
 mod launch;
