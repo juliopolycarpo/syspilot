@@ -19,7 +19,9 @@
 //! start. A mark is therefore kept on disk from just before an apply until
 //! the service has run a minute with the values, or stops in an orderly way.
 //! A service that finds the mark at start holds every setting back until the
-//! user changes it or asks for it again.
+//! user changes it or asks for it again. A start whose profile can't be read
+//! knows no settings yet, and keeps the mark and the hold until the profile
+//! is read (decision 54): what it then asks for is held back too.
 //!
 //! A failure or a give-up is told once (see [`TuningEvent`]). What was told
 //! is kept on disk beside the mark ([`TOLD_FILE`]), so that a PC that
@@ -443,8 +445,11 @@ struct Running {
 pub struct Tuning {
     tuner: Box<dyn Tuner>,
     mark: Box<dyn ApplyMark>,
-    /// What the profile asks for.
+    /// What the profile asks for. Empty while `settings_unread`.
     settings: Vec<TuningSetting>,
+    /// The profile couldn't be read at start, so `settings` is not what it
+    /// asks for but nothing. [`Tuning::set_settings_read_late`] ends it.
+    settings_unread: bool,
     /// The last report and when it was made.
     report: Option<(TuneReport, Instant)>,
     /// Why the last job failed, if it did.
@@ -510,16 +515,22 @@ impl Tuning {
     /// The state at service start. With a setting in effect the devices are
     /// looked at as soon as the loop runs, unless the mark of an apply the
     /// machine did not survive is found.
+    ///
+    /// `settings` is `None` when the profile couldn't be read. Whether the
+    /// mark still holds anything back then depends on settings nobody has
+    /// seen, so it stays, and with it the hold, until
+    /// [`Tuning::set_settings_read_late`] brings them.
     pub fn new(
         tuner: Box<dyn Tuner>,
         mark: Box<dyn ApplyMark>,
-        settings: Vec<TuningSetting>,
+        settings: Option<Vec<TuningSetting>>,
         now: Instant,
     ) -> Self {
         let mut tuning = Self {
             tuner,
             mark,
-            settings,
+            settings_unread: settings.is_none(),
+            settings: settings.unwrap_or_default(),
             report: None,
             problem: None,
             running: None,
@@ -540,18 +551,54 @@ impl Tuning {
             asked_for: BTreeSet::new(),
             events: Vec::new(),
         };
-        if !tuning.anything_in_effect() {
+        tuning.begin(now);
+        tuning
+    }
+
+    /// What a start does with the settings it has: holds them back when the
+    /// mark of an apply the machine did not survive is found, or else starts
+    /// a round. Settings that are not known yet wait for
+    /// [`Tuning::set_settings_read_late`], which is a start for them.
+    fn begin(&mut self, now: Instant) {
+        if self.settings_unread {
+            // Neither the mark nor what was told is judged against settings
+            // nobody has seen: both stay as the last run left them.
+            self.held = self.mark.is_set();
+            return;
+        }
+        if !self.anything_in_effect() {
             // A mark with no setting left to hold back means nothing.
-            tuning.mark.clear();
-        } else if tuning.mark.is_set() {
-            tuning.held = true;
+            self.mark.clear();
+        } else if self.mark.is_set() {
+            self.held = true;
         } else {
-            tuning.trigger(now, Cause::Start);
+            self.trigger(now, Cause::Start);
         }
         // Also with nothing in effect: what was told for a setting that is
         // gone is dropped from the mark.
-        tuning.restore_told();
-        tuning
+        self.restore_told();
+    }
+
+    /// Whether the profile couldn't be read at start and the tuning is still
+    /// waiting for its settings.
+    pub fn settings_unread(&self) -> bool {
+        self.settings_unread
+    }
+
+    /// Takes the settings of a profile that couldn't be read at start and has
+    /// been read since. Nobody asked for them: they are handled as a start
+    /// would have, so a mark of an apply the machine did not survive holds
+    /// them back, and without one a round begins as at a start. A user's
+    /// change goes through [`Tuning::set_settings`], which lifts the hold.
+    pub fn set_settings_read_late(&mut self, settings: Vec<TuningSetting>, now: Instant) {
+        self.settings = settings;
+        self.settings_unread = false;
+        self.held = false;
+        self.begin(now);
+        if self.looked() {
+            // What clients are shown changed, and a hold is told by a look.
+            self.look_at(now);
+        }
     }
 
     /// The lines for the History page that the tuning queued since the last
@@ -648,7 +695,13 @@ impl Tuning {
     }
 
     /// "Apply again": a new round, also for what was held back or contested.
+    /// While the settings are unknown it does nothing: there is nothing to
+    /// ask for, and lifting the hold would have the settings that come later
+    /// set as the user's.
     pub fn apply_again(&mut self, now: Instant) {
+        if self.settings_unread {
+            return;
+        }
         let asked: BTreeSet<String> =
             self.settings.iter().map(|setting| setting.device.clone()).collect();
         self.forget_told_for(&asked);
@@ -1347,6 +1400,15 @@ mod tests {
         }
 
         fn with_mark(settings: Vec<TuningSetting>, mark: FakeApplyMark) -> Self {
+            Self::start_with(Some(settings), mark)
+        }
+
+        /// A start whose profile can't be read, so the settings are unknown.
+        fn unread(mark: FakeApplyMark) -> Self {
+            Self::start_with(None, mark)
+        }
+
+        fn start_with(settings: Option<Vec<TuningSetting>>, mark: FakeApplyMark) -> Self {
             let (tuner, now) = (FakeTuner::default(), Instant::now());
             tuner.state().backend.devices = vec![card()];
             let tuning =
@@ -1481,7 +1543,7 @@ mod tests {
             self.tuning.stopping();
             self.now += Duration::from_secs(30);
             let (tuner, mark) = (self.tuner.clone(), self.mark.clone());
-            self.tuning = Tuning::new(Box::new(tuner), Box::new(mark), settings, self.now);
+            self.tuning = Tuning::new(Box::new(tuner), Box::new(mark), Some(settings), self.now);
         }
 
         fn kinds_of_jobs(&self) -> Vec<&'static str> {
@@ -1643,6 +1705,177 @@ mod tests {
         let off = setting_off(&[("power-limit", -20)]);
         let switched_off = Fixture::with_mark(vec![off], FakeApplyMark::left_behind());
         switched_off.assert_mark(false, "found at a start with every setting off");
+    }
+
+    /// #295: a profile that couldn't be read gave the start the default's
+    /// empty settings, and a mark with no setting left to hold back means
+    /// nothing, so the mark of an abnormal stop was cleared.
+    #[test]
+    fn a_start_that_can_not_read_the_settings_keeps_the_mark_and_the_hold() {
+        let mut fixture = Fixture::unread(FakeApplyMark::left_behind());
+        fixture.assert_mark(true, "found at a start whose settings can't be read");
+        assert!(
+            fixture.tuning.settings_unread(),
+            "(settings of a start that can't read the profile): expected them unknown"
+        );
+
+        fixture.tuning.logged_on(fixture.now);
+        fixture.tuning.resumed(fixture.now);
+        assert_eq!(fixture.tuning.next_wake(fixture.now), None, "nothing is scheduled by itself");
+        fixture.tuning.stopping();
+        fixture.assert_mark(true, "after a stop while the settings were unknown");
+
+        let clear = Fixture::unread(FakeApplyMark::default());
+        clear.assert_mark(false, "at a start whose settings can't be read, after an orderly stop");
+    }
+
+    #[test]
+    fn settings_read_late_are_held_back_when_the_last_start_stopped_abnormally() {
+        let mut fixture = Fixture::unread(FakeApplyMark::left_behind());
+        fixture
+            .tuning
+            .set_settings_read_late(vec![setting(&[("core-p7-voltage", 800)])], fixture.now);
+        assert!(
+            !fixture.tuning.settings_unread(),
+            "(settings after the late read): expected them known"
+        );
+        assert_eq!(fixture.tuning.next_wake(fixture.now), None, "nothing is applied by itself");
+
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert_eq!(
+            fixture.kinds_of_jobs(),
+            ["look"],
+            "(jobs after settings read late over a mark): expected a look and no apply"
+        );
+        assert_eq!(fixture.current("core-p7-voltage"), 1050, "(value on the card)");
+        fixture.assert_state(&TuningState::Held, "of a device whose settings were read late");
+        fixture.assert_mark(true, "after settings read late over a mark");
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Contested, HELD_TEXT)],
+            "(first look after the late read): expected the hold told"
+        );
+
+        // A wake or a sign-in keeps the hold, as at any held start.
+        fixture.tuning.logged_on(fixture.now);
+        fixture.tuning.resumed(fixture.now);
+        assert_eq!(fixture.tuning.next_wake(fixture.now), None, "not at logon or wake either");
+
+        // The user lifting it is a change: it sets the values.
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.current("core-p7-voltage"), 800);
+        fixture.assert_state(&TuningState::Applied, "after the user asked again");
+    }
+
+    /// A status asked for before the profile was read has the devices looked
+    /// at already: the late read has them looked at again, as a saved change
+    /// does, for the clients and for the line that tells the hold.
+    #[test]
+    fn a_late_read_over_a_mark_has_the_devices_looked_at_again_to_tell_the_hold() {
+        let mut fixture = Fixture::unread(FakeApplyMark::left_behind());
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(look before the settings are known): expected no line");
+
+        fixture
+            .tuning
+            .set_settings_read_late(vec![setting(&[("core-p7-voltage", 800)])], fixture.now);
+        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO), "a look is due");
+        fixture.pass(0);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "look"], "(jobs): expected no apply");
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Contested, HELD_TEXT)],
+            "(look after the late read): expected the hold told"
+        );
+    }
+
+    #[test]
+    fn settings_read_late_are_set_as_a_start_would_when_the_last_stop_was_orderly() {
+        let mut fixture = Fixture::unread(FakeApplyMark::default());
+        assert_eq!(fixture.tuning.next_wake(fixture.now), None, "nothing is known to apply");
+
+        fixture.tuning.set_settings_read_late(vec![setting(&[("power-limit", -20)])], fixture.now);
+        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO));
+        fixture.pass(0);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply"]);
+        assert_eq!(fixture.current("power-limit"), -20);
+        fixture.assert_mark(true, "right after the apply");
+        // A start's round, not the user's: the history says why the values
+        // were set, which a saved change would not.
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Restored, "Set 1 value again after a restart")],
+            "(values set after a late read): expected the line of a start"
+        );
+        // The look a minute after the apply ends the mark, as at a start.
+        fixture.pass(45);
+        fixture.pass(15);
+        fixture.assert_mark(false, "60 s after the apply");
+    }
+
+    #[test]
+    fn settings_read_late_with_nothing_in_effect_end_the_hold_and_clear_the_mark() {
+        for (what, settings) in [
+            ("no setting", Vec::new()),
+            ("every setting off", vec![setting_off(&[("power-limit", -20)])]),
+        ] {
+            let mut fixture = Fixture::unread(FakeApplyMark::left_behind());
+            fixture.tuning.set_settings_read_late(settings, fixture.now);
+            fixture.assert_mark(false, &format!("after a late read of {what}"));
+            assert!(!fixture.tuning.settings_unread(), "(settings after a late read of {what})");
+
+            // The hold is gone with the mark: the user's next setting is set.
+            fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)])], fixture.now);
+            fixture.pass(0);
+            assert_eq!(
+                fixture.current("power-limit"),
+                -20,
+                "(value after a late read of {what} and a saved setting)"
+            );
+        }
+    }
+
+    /// "Apply again" is a request to lift a hold for settings that are known.
+    #[test]
+    fn asking_again_while_the_settings_are_unknown_leaves_the_hold() {
+        let mut fixture = Fixture::unread(FakeApplyMark::left_behind());
+        fixture.tuning.apply_again(fixture.now);
+        fixture.assert_mark(true, "after asking again while the settings are unknown");
+        assert_eq!(fixture.tuning.next_wake(fixture.now), None, "no round begins");
+
+        fixture
+            .tuning
+            .set_settings_read_late(vec![setting(&[("core-p7-voltage", 800)])], fixture.now);
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert_eq!(
+            fixture.kinds_of_jobs(),
+            ["look"],
+            "(jobs after the late read): expected a look and no apply"
+        );
+        assert_eq!(fixture.current("core-p7-voltage"), 1050, "(value on the card)");
+    }
+
+    /// What was told is judged against the settings: with none known it would
+    /// all be dropped from the file, and told again after the read.
+    #[test]
+    fn what_was_told_stays_in_the_file_until_the_settings_are_read() {
+        let kept = kept_failure_entry(REFUSAL);
+        let mut fixture = Fixture::unread(FakeApplyMark::holding_told_text(&kept));
+        assert_eq!(
+            fixture.kept_told_text(),
+            kept,
+            "(told lines while the settings can't be read): expected them left in the file"
+        );
+
+        fixture.tuning.set_settings_read_late(vec![setting(&[("power-limit", -20)])], fixture.now);
+        fixture.refuse(REFUSAL);
+        fixture.pass(0);
+        assert_eq!(fixture.told(), [], "(same refusal after the late read): expected it known");
+        assert_eq!(fixture.kept_told_text(), kept, "(told lines after the late read)");
     }
 
     #[test]

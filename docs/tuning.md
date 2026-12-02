@@ -197,6 +197,8 @@ or stop Windows. For the cases where the machine has to be restarted:
 - A service that finds the mark when it starts sets nothing. The device runs
   on the driver's defaults and its card says **Held back**.
 - Saving other values, or **Apply again**, lifts the hold.
+- A start that can't read your saved profile keeps the hold too. Whatever the
+  profile asks for once it can be read is held back as well.
 
 Values that fail only under load, minutes later, are not caught by this:
 lower them, or turn tuning off, after the restart.
