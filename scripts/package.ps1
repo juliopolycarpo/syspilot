@@ -10,8 +10,9 @@
     licence text. The PawnIO driver itself is never part of a package.
 
     The installer is built with the WiX toolset, a .NET tool. When `wix` is
-    not on the PATH, the pinned version is installed into target\wix-tool,
-    which needs the .NET SDK and, the first time, network access.
+    not on the PATH, the pinned version is installed into
+    %LOCALAPPDATA%\syspilot-wix\<version> (under RUNNER_TOOL_CACHE on a CI
+    runner), which needs the .NET SDK and, the first time, network access.
 
     The package is not signed here. A release is signed afterwards with
     scripts\sign-release.ps1, by a key that never reaches the build.
@@ -160,16 +161,23 @@ if ($SigningThumbprint) {
     }
 }
 
-# The WiX toolset: the one on the PATH, or the pinned one under target\.
+# The WiX toolset: the one on the PATH, or the pinned one in a directory of
+# its version outside the repository, so that every checkout of a machine
+# shares it and CI can cache it on its own: a cache of target\ strips the
+# top-level files of each directory in it, wix.exe among them. CI's
+# RUNNER_TOOL_CACHE is the tool root there; elsewhere it is the user's
+# local application data.
 # WiX 5 was built for .NET 6; it runs on whichever newer runtime is there.
 $env:DOTNET_ROLL_FORWARD = 'Major'
 $wix = (Get-Command wix -ErrorAction SilentlyContinue).Source
 if (-not $wix) {
-    $tools = Join-Path $repository 'target\wix-tool'
+    $toolRoot = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } else { $env:LOCALAPPDATA }
+    $tools = Join-Path $toolRoot "syspilot-wix\$wixVersion"
     $wix = Join-Path $tools 'wix.exe'
-    # The tool directory is kept only if it holds the pinned version. One
-    # with another version was installed before $wixVersion changed.
-    $installed = if (Test-Path $wix) { "$(& $wix --version)".Split('+')[0] }
+    # The directory is kept only if it holds the pinned version, which a
+    # directory named after the version does unless its install was cut
+    # short.
+    $installed = if (Test-Path -LiteralPath $wix) { "$(& $wix --version)".Split('+')[0] }
     if ($installed -ne $wixVersion) {
         $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
         if (-not $dotnet) {
@@ -178,12 +186,11 @@ if (-not $wix) {
         if (-not (Test-Path $dotnet)) {
             throw '(wix): expected the WiX toolset or the .NET SDK to install it with | received: neither'
         }
-        # A tool directory without wix.exe is a broken install: an interrupted
-        # one, or one restored from the CI cache, which strips the top-level
-        # files of every directory under target\. dotnet refuses to install
-        # over what is left, so it goes first, as does another version.
-        if (Test-Path $tools) {
-            Remove-Item -Recurse -Force $tools
+        # A tool directory without wix.exe is a broken install, such as an
+        # interrupted one. dotnet refuses to install over what is left, so
+        # it goes first.
+        if (Test-Path -LiteralPath $tools) {
+            Remove-Item -LiteralPath $tools -Recurse -Force
         }
         & $dotnet tool install wix --version $wixVersion --tool-path $tools
         if ($LASTEXITCODE -ne 0) {
