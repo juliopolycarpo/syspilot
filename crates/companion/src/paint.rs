@@ -938,10 +938,14 @@ mod tests {
         let window = ScratchWindow::new();
         painter.prepare(window.0).expect("a target on the scratch window");
         painter.resize(window.0);
-        assert!(painter.target.is_some(), "(same dpi): expected the target kept on resize");
+        let actual = dpi_of(window.0);
+        assert_eq!(
+            painter.target.as_ref().map(|target| target.dpi),
+            Some(actual),
+            "(same dpi): expected the target kept on resize at the window's dpi"
+        );
         // A real DPI change needs a monitor change: pretend the target was
         // made at another DPI.
-        let actual = dpi_of(window.0);
         if let Some(target) = painter.target.as_mut() {
             target.dpi = actual + 48;
         }
