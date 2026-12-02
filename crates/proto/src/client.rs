@@ -85,7 +85,7 @@ impl Client<PipeStream> {
             })?;
         // Requests can carry commands that will run as SYSTEM, and responses
         // drive what an elevated UI shows: only talk to the real service.
-        if !is_owned_by_system_or_administrators(stream.handle()).map_err(ClientError::Io)? {
+        if !is_owned_by_system_or_administrators(&stream).map_err(ClientError::Io)? {
             return Err(ClientError::UntrustedServer);
         }
         Self::handshake(stream)

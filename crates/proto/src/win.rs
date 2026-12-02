@@ -3,16 +3,18 @@
 //! read-only access to `HKEY_LOCAL_MACHINE` text.
 
 use std::ffi::{OsString, c_void};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::AtomicU64;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -23,10 +25,7 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_USER, TokenElevation, TokenUser,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT, WriteFile,
-};
+use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, SECURITY_IDENTIFICATION};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
     OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
@@ -133,6 +132,12 @@ impl OwnedHandle {
     /// The raw handle, valid for as long as `self` lives.
     pub fn raw(&self) -> HANDLE {
         self.0.as_raw_handle()
+    }
+}
+
+impl AsRawHandle for OwnedHandle {
+    fn as_raw_handle(&self) -> HANDLE {
+        self.raw()
     }
 }
 
@@ -260,8 +265,8 @@ pub fn create_dir_with(path: &Path, descriptor: &SecurityDescriptor) -> io::Resu
 
 /// Whether the kernel object behind `handle` is owned by LocalSystem or the
 /// Administrators group, i.e. was created by privileged code.
-pub fn is_owned_by_system_or_administrators(handle: &OwnedHandle) -> io::Result<bool> {
-    let handle = handle.raw();
+pub fn is_owned_by_system_or_administrators(handle: &impl AsRawHandle) -> io::Result<bool> {
+    let handle = handle.as_raw_handle();
     let mut owner: PSID = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: `handle` is a valid kernel object handle supplied by the
@@ -371,9 +376,13 @@ unsafe fn sid_to_string(sid: PSID) -> Option<String> {
 }
 
 /// A connected byte-mode named pipe, client or server end.
+///
+/// Reads and writes block until they finish. The standard library's `File`
+/// does the I/O, so the pipe's handle is closed by its owner and no `unsafe`
+/// code reads or writes through it.
 #[derive(Debug)]
 pub struct PipeStream {
-    handle: OwnedHandle,
+    file: File,
 }
 
 impl PipeStream {
@@ -384,72 +393,55 @@ impl PipeStream {
     /// act as it, so a process squatting on the pipe name cannot borrow an
     /// administrator's token.
     pub fn connect(name: &str, timeout_ms: u32) -> io::Result<Self> {
-        let name = wide(name);
+        let wide_name = wide(name);
         loop {
-            // SAFETY: `name` is NUL-terminated and outlives the call; all
-            // other arguments are plain values or null.
-            let handle = unsafe {
-                CreateFileW(
-                    name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    0,
-                    ptr::null(),
-                    OPEN_EXISTING,
-                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                    ptr::null_mut(),
-                )
-            };
-            if handle != INVALID_HANDLE_VALUE {
-                return Ok(Self { handle: OwnedHandle::new(handle)? });
+            let opened = OpenOptions::new()
+                .read(true)
+                .write(true)
+                // Nobody else gets this connection's handle.
+                .share_mode(0)
+                // Also sets `SECURITY_SQOS_PRESENT`, which the flag needs.
+                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .open(name);
+            match opened {
+                Ok(file) => return Ok(Self { file }),
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed()) => {}
+                Err(error) => return Err(error),
             }
-            if last_error_code() != ERROR_PIPE_BUSY {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `name` is NUL-terminated and outlives the call.
-            if unsafe { WaitNamedPipeW(name.as_ptr(), timeout_ms) } == 0 {
+            // SAFETY: `wide_name` is NUL-terminated and outlives the call.
+            if unsafe { WaitNamedPipeW(wide_name.as_ptr(), timeout_ms) } == 0 {
                 return Err(io::Error::last_os_error());
             }
         }
     }
 
-    /// Wraps the server end of a connected pipe instance.
+    /// Wraps the server end of a connected pipe instance. The instance
+    /// should be created for synchronous I/O (no `FILE_FLAG_OVERLAPPED`);
+    /// reads and writes then return when they have finished.
     pub fn from_handle(handle: OwnedHandle) -> Self {
-        Self { handle }
+        Self { file: File::from(handle.0) }
     }
+}
 
-    /// The pipe handle.
-    pub fn handle(&self) -> &OwnedHandle {
-        &self.handle
+impl AsRawHandle for PipeStream {
+    fn as_raw_handle(&self) -> HANDLE {
+        self.file.as_raw_handle()
     }
 }
 
 impl Read for PipeStream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let mut read = 0u32;
-        let len = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
-        // SAFETY: `buffer` is valid for writes of `len` bytes; `read` is a
-        // valid out-pointer; the handle is owned by `self`.
-        let ok = unsafe {
-            ReadFile(self.handle.raw(), buffer.as_mut_ptr(), len, &mut read, ptr::null_mut())
-        };
-        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(read as usize) }
+        self.file.read(buffer)
     }
 }
 
 impl Write for PipeStream {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let mut written = 0u32;
-        let len = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
-        // SAFETY: `buffer` is valid for reads of `len` bytes; `written` is a
-        // valid out-pointer; the handle is owned by `self`.
-        let ok = unsafe {
-            WriteFile(self.handle.raw(), buffer.as_ptr(), len, &mut written, ptr::null_mut())
-        };
-        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(written as usize) }
+        self.file.write(buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        // Pipe writes are complete when `WriteFile` returns. Flushing the
+        // Pipe writes are complete when the write returns. Flushing the
         // file buffers would block until the peer has read everything.
         Ok(())
     }
@@ -739,6 +731,7 @@ fn after_enumeration(status: u32) -> EnumerationStep {
 mod tests {
     use super::*;
     use crate::sensor::{Sample, SectionWriter};
+    use crate::test_pipe;
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_KEY_DELETED,
         ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, SetLastError,
@@ -1179,6 +1172,20 @@ mod tests {
     fn connecting_to_a_missing_pipe_reports_not_found() {
         let error = PipeStream::connect(r"\\.\pipe\SysPilot-Test.no-such-pipe", 10).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn what_one_end_of_a_pipe_writes_the_other_reads() {
+        let name = test_pipe::unique_name("round-trip");
+        let mut server = test_pipe::server_instance(&name, 1).unwrap();
+        let mut client = PipeStream::connect(&name, 1000).unwrap();
+        client.write_all(b"ping").unwrap();
+        let mut received = [0u8; 4];
+        server.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"ping", "(server read of the client's bytes)");
+        server.write_all(b"pong").unwrap();
+        client.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"pong", "(client read of the server's bytes)");
     }
 
     const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";

@@ -6,6 +6,7 @@
 //! group is present but deny-only), so "is in Administrators" here means
 //! "is elevated".
 
+use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
 use syspilot_proto::win::{OwnedHandle, PipeStream, token_user_sid};
@@ -61,7 +62,7 @@ pub fn is_process_elevated() -> bool {
 pub fn pipe_client_is_elevated(pipe: &PipeStream) -> bool {
     // SAFETY: the handle is the server end of a connected pipe, owned by
     // `pipe` for the duration of the call.
-    if unsafe { ImpersonateNamedPipeClient(pipe.handle().raw()) } == 0 {
+    if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
         return false;
     }
     let elevated = effective_token_is_administrator();
@@ -79,7 +80,7 @@ pub fn pipe_client_is_elevated(pipe: &PipeStream) -> bool {
 pub fn pipe_client_sid(pipe: &PipeStream) -> Option<String> {
     // SAFETY: the handle is the server end of a connected pipe, owned by
     // `pipe` for the duration of the call.
-    if unsafe { ImpersonateNamedPipeClient(pipe.handle().raw()) } == 0 {
+    if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
         return None;
     }
     let sid = syspilot_engine::win::thread_user_sid();
@@ -104,7 +105,7 @@ pub fn pipe_client_process_sid(pipe: &PipeStream) -> Option<String> {
     // SAFETY: the handle is the server end of a connected pipe, owned by
     // `pipe` for the duration of the call; `process_id` is a valid
     // out-pointer.
-    if unsafe { GetNamedPipeClientProcessId(pipe.handle().raw(), &mut process_id) } == 0 {
+    if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut process_id) } == 0 {
         return None;
     }
     process_owner_sid(process_id)

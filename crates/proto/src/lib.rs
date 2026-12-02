@@ -31,6 +31,8 @@ pub mod product;
 pub mod profile;
 pub mod region;
 pub mod sensor;
+#[cfg(test)]
+mod test_pipe;
 pub mod tuning;
 pub mod update;
 pub mod win;
