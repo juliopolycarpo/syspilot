@@ -15,17 +15,17 @@ use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, HANDLE,
-    INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_PIPE_BUSY,
+    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    GetTokenInformation, IsWellKnownSid, LookupAccountNameW, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    TokenElevation, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, SECURITY_IDENTIFICATION};
 use windows_sys::Win32::System::IO::CancelIoEx;
@@ -35,8 +35,8 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
-    RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ,
+    RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -299,7 +299,38 @@ pub fn create_dir_with(path: &Path, descriptor: &SecurityDescriptor) -> io::Resu
 /// Whether the kernel object behind `handle` is owned by LocalSystem or the
 /// Administrators group, i.e. was created by privileged code.
 pub fn is_owned_by_system_or_administrators(handle: &impl AsRawHandle) -> io::Result<bool> {
-    let handle = handle.as_raw_handle();
+    let (owner, descriptor) = owner_of(handle.as_raw_handle())?;
+    // SAFETY: on success `owner` points to a valid SID inside `descriptor`,
+    // which is alive until the end of this function; the call only reads it.
+    let is_system = unsafe { IsWellKnownSid(owner, WinLocalSystemSid) } != 0;
+    // SAFETY: `owner` still points into the live `descriptor` and the call
+    // only reads the SID; the `||` skips it when LocalSystem already matched.
+    let trusted = is_system || unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) } != 0;
+    drop(descriptor);
+    Ok(trusted)
+}
+
+/// The SID of LocalSystem, as [`object_owner_sid`] spells it.
+pub const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
+
+/// The SID of the Administrators group, as [`object_owner_sid`] spells it.
+pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+
+/// The string SID (`S-1-5-21-...`) of the owner of the kernel object behind
+/// `handle`, which must be open with `READ_CONTROL`. The error is why the
+/// owner couldn't be read.
+pub fn object_owner_sid(handle: &impl AsRawHandle) -> io::Result<String> {
+    let (owner, descriptor) = owner_of(handle.as_raw_handle())?;
+    // SAFETY: `owner` points to a valid SID inside `descriptor`, which is
+    // alive until the end of this function.
+    let text = unsafe { sid_to_string(owner) };
+    drop(descriptor);
+    text.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+/// The owner SID of the object behind `handle`, with the security descriptor
+/// that holds it: the pointer is valid while the descriptor is alive.
+fn owner_of(handle: HANDLE) -> io::Result<(PSID, LocalMemory<c_void>)> {
     let mut owner: PSID = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: `handle` is a valid kernel object handle supplied by the
@@ -326,14 +357,55 @@ pub fn is_owned_by_system_or_administrators(handle: &impl AsRawHandle) -> io::Re
         // Null after success can't happen; see `SecurityDescriptor::from_sddl`.
         return Err(io::ErrorKind::InvalidData.into());
     };
-    // SAFETY: on success `owner` points to a valid SID inside `descriptor`,
-    // which is alive until the end of this function; the call only reads it.
-    let is_system = unsafe { IsWellKnownSid(owner, WinLocalSystemSid) } != 0;
-    // SAFETY: `owner` still points into the live `descriptor` and the call
-    // only reads the SID; the `||` skips it when LocalSystem already matched.
-    let trusted = is_system || unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) } != 0;
-    drop(descriptor);
-    Ok(trusted)
+    Ok((owner, descriptor))
+}
+
+/// The string SID of the account named `account` (`DOMAIN\name`, or a bare
+/// name for the local machine), from `LookupAccountNameW`. The error is why
+/// the name didn't resolve.
+pub fn account_sid(account: &str) -> io::Result<String> {
+    let name = wide(account);
+    let (mut sid_bytes, mut domain_units) = (0u32, 0u32);
+    let mut kind = 0;
+    // SAFETY: `name` is NUL-terminated; the first call only asks for the
+    // buffer sizes, so the SID and domain buffers are null with length 0.
+    let sized = unsafe {
+        LookupAccountNameW(
+            ptr::null(),
+            name.as_ptr(),
+            ptr::null_mut(),
+            &mut sid_bytes,
+            ptr::null_mut(),
+            &mut domain_units,
+            &mut kind,
+        )
+    };
+    if sized == 0 && last_error_code() != ERROR_INSUFFICIENT_BUFFER {
+        return Err(io::Error::last_os_error());
+    }
+    // `u64` elements give the SID the alignment it needs.
+    let mut sid = vec![0u64; (sid_bytes as usize).div_ceil(8).max(1)];
+    let mut domain = vec![0u16; (domain_units as usize).max(1)];
+    // SAFETY: `name` is NUL-terminated; both buffers are writable for the
+    // sizes passed, which the first call reported.
+    let looked_up = unsafe {
+        LookupAccountNameW(
+            ptr::null(),
+            name.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut sid_bytes,
+            domain.as_mut_ptr(),
+            &mut domain_units,
+            &mut kind,
+        )
+    };
+    if looked_up == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `sid` starts with a valid SID, and it
+    // is alive for the call.
+    unsafe { sid_to_string(sid.as_mut_ptr().cast()) }
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
 }
 
 /// The string SID (`S-1-5-21-...`) of the user a token belongs to; `None`
@@ -802,6 +874,23 @@ fn read_text_growing(mut read: impl FnMut(&mut [u16], &mut u32) -> u32) -> Optio
 /// be read. `key` is relative to the hive. The value is read whole, whatever
 /// its length up to 1 MiB, also when it grows while it is read.
 pub fn machine_text(key: &str, name: &str) -> Option<String> {
+    machine_text_with(key, name, RRF_RT_REG_SZ)
+}
+
+/// Like [`machine_text`] for a `REG_SZ` or `REG_EXPAND_SZ` value, but a
+/// `REG_EXPAND_SZ` comes back as stored, `%SystemDrive%` and all.
+///
+/// [`machine_text`] expands those with the calling process's environment.
+/// An elevated process takes its environment from the signed-in user's
+/// profile, where the user can set `SystemDrive` (see [`windows_directory`]),
+/// so a caller that trusts the answer reads it unexpanded and expands what it
+/// accepts itself.
+pub fn machine_text_unexpanded(key: &str, name: &str) -> Option<String> {
+    machine_text_with(key, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND)
+}
+
+/// [`machine_text`] with the `RegGetValueW` flags `flags`.
+fn machine_text_with(key: &str, name: &str, flags: u32) -> Option<String> {
     let (key, name) = (wide(key), wide(name));
     let units = read_text_growing(|units, bytes| {
         // SAFETY: `units` is valid for writes of `*bytes` bytes (its length
@@ -812,7 +901,7 @@ pub fn machine_text(key: &str, name: &str) -> Option<String> {
                 HKEY_LOCAL_MACHINE,
                 key.as_ptr(),
                 name.as_ptr(),
-                RRF_RT_REG_SZ,
+                flags,
                 ptr::null_mut(),
                 units.as_mut_ptr().cast::<c_void>(),
                 bytes,
@@ -1731,6 +1820,90 @@ mod tests {
             None,
             "(a REG_DWORD): expected no text"
         );
+    }
+
+    /// `ProfilesDirectory` is a `REG_EXPAND_SZ` on every Windows install:
+    /// `%SystemDrive%\Users` as stored.
+    const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+
+    #[test]
+    fn an_expandable_machine_text_comes_back_as_stored_and_only_when_asked_for() {
+        assert_eq!(
+            machine_text_unexpanded(PROFILE_LIST, "ProfilesDirectory").as_deref(),
+            Some(r"%SystemDrive%\Users"),
+            "(REG_EXPAND_SZ read unexpanded): expected the stored text"
+        );
+        let expanded = machine_text(PROFILE_LIST, "ProfilesDirectory");
+        assert!(
+            expanded.as_deref().is_some_and(|text| !text.contains('%')),
+            "(REG_EXPAND_SZ read with machine_text): expected it expanded | received: {expanded:?}"
+        );
+        assert_eq!(
+            machine_text_unexpanded(CURRENT_VERSION, "CurrentBuildNumber")
+                .map(|text| { text.parse::<u32>().is_ok() }),
+            Some(true),
+            "(REG_SZ read unexpanded): expected digits"
+        );
+        assert_eq!(
+            machine_text_unexpanded(CURRENT_VERSION, "CurrentMajorVersionNumber"),
+            None,
+            "(a REG_DWORD): expected no text"
+        );
+    }
+
+    #[test]
+    fn well_known_accounts_resolve_to_their_sids() {
+        // Most well-known names are translated; SYSTEM's is the same in
+        // every language.
+        let account = r"NT AUTHORITY\SYSTEM";
+        assert_eq!(
+            account_sid(account).as_deref().ok(),
+            Some(LOCAL_SYSTEM_SID),
+            "(account_sid({account})): expected {LOCAL_SYSTEM_SID}"
+        );
+    }
+
+    #[test]
+    fn the_account_whoami_names_resolves_to_the_process_token_sid() {
+        let account = whoami(&[]);
+        let account = account.trim();
+        assert_eq!(
+            account_sid(account).ok(),
+            token_user_sid(&own_token()),
+            "(account_sid({account})): expected the SID of the process token"
+        );
+    }
+
+    #[test]
+    fn an_account_that_does_not_exist_is_an_error() {
+        let refused = account_sid(r"SysPilot-Test-Nowhere\NoSuchAccount");
+        assert!(
+            refused.is_err(),
+            "(account_sid of a missing account): expected an error | received: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn the_owner_of_a_directory_is_read_through_its_handle() {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL};
+
+        let program_data = program_data_directory().unwrap();
+        let handle = OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&program_data)
+            .unwrap_or_else(|error| {
+                panic!("(open {}): expected it opened | received: {error}", program_data.display())
+            });
+        assert_eq!(
+            object_owner_sid(&handle).ok().as_deref(),
+            Some(LOCAL_SYSTEM_SID),
+            "(owner of {}): expected SYSTEM",
+            program_data.display()
+        );
+        // The same answer the privileged-owner check gives.
+        assert!(is_owned_by_system_or_administrators(&handle).unwrap());
     }
 
     #[test]
