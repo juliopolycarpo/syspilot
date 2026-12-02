@@ -398,7 +398,11 @@ mod tests {
     #[test]
     fn fake_locks_can_be_held_and_let_go_while_in_use() {
         let locks = FakeBusLocks::free();
-        assert!(locks.acquire(BusKind::Isa).is_ok());
+        assert_eq!(
+            locks.acquire(BusKind::Isa).map(|_| ()),
+            Ok(()),
+            "(free lock): expected the isa bus to be acquired before another program takes it"
+        );
         locks.set_held_by_another_program(&[BusKind::Isa]);
         assert_eq!(
             locks.acquire(BusKind::Isa).map(|_| ()),
@@ -418,14 +422,22 @@ mod tests {
         let locks = FakeBusLocks::held_by_another_program(&[BusKind::Isa]);
         locks.wait_when_contended(Duration::from_millis(60));
         let before = std::time::Instant::now();
-        assert!(locks.acquire(BusKind::Isa).is_err());
+        assert_eq!(
+            locks.acquire(BusKind::Isa).map(|_| ()),
+            Err(BusError::Contended(BusKind::Isa)),
+            "(contended fake lock): expected BusError::Contended for the isa bus"
+        );
         assert!(
             before.elapsed() >= Duration::from_millis(60),
             "(contended fake lock): expected a wait of 60 ms | received: {:?}",
             before.elapsed()
         );
         let before = std::time::Instant::now();
-        assert!(locks.acquire(BusKind::Smbus).is_ok());
+        assert_eq!(
+            locks.acquire(BusKind::Smbus).map(|_| ()),
+            Ok(()),
+            "(free fake lock): expected the smbus to be acquired"
+        );
         assert!(
             before.elapsed() < Duration::from_millis(60),
             "(free fake lock): expected no wait | received: {:?}",

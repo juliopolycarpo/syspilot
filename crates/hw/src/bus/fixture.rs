@@ -160,9 +160,18 @@ mod tests {
 
     #[test]
     fn a_bad_number_and_an_empty_key_are_rejected() {
-        assert!(Fixture::parse("a = 0xZZ").is_err());
-        assert!(Fixture::parse("a = -1").is_err());
-        assert!(Fixture::parse("= 1").is_err());
+        const NUMBER: &str = "a decimal or 0x-prefixed hexadecimal number after `=`";
+        for (text, line, expected, received) in [
+            ("a = 0xZZ", 1, NUMBER, "a = 0xZZ"),
+            ("a = -1", 1, NUMBER, "a = -1"),
+            ("ok = 1\n= 1", 2, "a non-empty key before `=`", "= 1"),
+        ] {
+            assert_eq!(
+                Fixture::parse(text),
+                Err(FixtureError { line, expected, received: received.to_owned() }),
+                "(fixture {text:?}): expected a rejection at line {line}"
+            );
+        }
     }
 
     #[test]

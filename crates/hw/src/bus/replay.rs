@@ -975,6 +975,21 @@ mod tests {
     const CPU0: LogicalCpu = LogicalCpu { group: 0, index: 0 };
     const CPU1: LogicalCpu = LogicalCpu { group: 0, index: 2 };
 
+    /// What a replayed MSR read returns for a register nothing recorded.
+    fn unrecorded_msr(cpu: LogicalCpu, register: u32) -> BusError {
+        BusError::rejected(
+            "replay msr",
+            format!("a recorded value for `{}`", msr_key(cpu, register)),
+            "no recording",
+        )
+    }
+
+    /// What a replayed Super I/O call returns when the chip is in the wrong
+    /// configuration-mode state.
+    fn superio_rejection(operation: &str, expected: &str, received: &str) -> BusError {
+        BusError::rejected(format!("replay superio {operation}"), expected, received)
+    }
+
     // -- MSR ---------------------------------------------------------------
 
     #[test]
@@ -1009,7 +1024,7 @@ mod tests {
         let mut replay = ReplayMsr::new();
         replay.set(CPU0, 0x19C, 1).set(CPU1, 0x19C, 2);
         replay.remove(CPU0, 0x19C);
-        assert!(replay.read(CPU0, 0x19C).is_err());
+        assert_eq!(replay.read(CPU0, 0x19C), Err(unrecorded_msr(CPU0, 0x19C)));
         assert_eq!(replay.read(CPU1, 0x19C), Ok(2));
     }
 
@@ -1032,13 +1047,13 @@ mod tests {
         recorder.read(CPU0, 0x1A2).unwrap();
         recorder.read(CPU1, 0x1A2).unwrap();
         // A failed read records nothing.
-        assert!(recorder.read(CPU0, 0x10).is_err());
+        assert_eq!(recorder.read(CPU0, 0x10), Err(unrecorded_msr(CPU0, 0x10)));
 
         let recorded = fixture.lock().unwrap().clone();
         assert_eq!(recorded.len(), 2);
         let mut replay = ReplayMsr::from_fixture(&recorded);
         assert_eq!(replay.read(CPU1, 0x1A2), Ok(0x0064_0000));
-        assert!(replay.read(CPU0, 0x10).is_err());
+        assert_eq!(replay.read(CPU0, 0x10), Err(unrecorded_msr(CPU0, 0x10)));
     }
 
     #[test]
@@ -1133,7 +1148,18 @@ mod tests {
         chip.select_logical_device(0x0B).unwrap();
         assert_eq!(chip.config_read_word(0x60), Ok(0x0290));
         chip.select_logical_device(0x04).unwrap();
-        assert!(chip.config_read(0x60).is_err(), "nothing was recorded for device 4");
+        assert_eq!(
+            chip.config_read(0x60),
+            Err(BusError::rejected(
+                "replay superio read",
+                format!(
+                    "a recorded value for `{}`",
+                    superio_config_key(SuperIoSlot::Primary, 0x04, 0x60)
+                ),
+                "no recording"
+            )),
+            "(config register of device 4): expected no recording"
+        );
     }
 
     #[test]
@@ -1208,7 +1234,15 @@ mod tests {
         );
         // The rejected write disarms the index, as on the real bus: the
         // matching write right after it is refused too.
-        assert!(chip.hwm_write_bank(0x0290, 1).is_err(), "the index was consumed");
+        assert_eq!(
+            chip.hwm_write_bank(0x0290, 1),
+            Err(superio_rejection(
+                "hwm_write_bank",
+                "a write directly after selecting index 0x4e at base 0x0290",
+                "the data port written without that bank-select index (armed at no base)"
+            )),
+            "(bank write after the rejected one): expected the index to be consumed"
+        );
         assert!(
             chip.write_log()
                 .lock()
@@ -1222,11 +1256,43 @@ mod tests {
     #[test]
     fn config_mode_must_be_left_before_another_slot_and_with_the_matching_sequence() {
         let mut chip = unlocked_replay();
-        assert!(chip.select_slot(SuperIoSlot::Secondary).is_err());
-        assert!(chip.enter_config_mode(Unlock::WinbondNuvoton).is_err(), "double enter");
-        assert!(chip.exit_config_mode(Unlock::Ite).is_err(), "wrong exit sequence");
+        assert_eq!(
+            chip.select_slot(SuperIoSlot::Secondary),
+            Err(superio_rejection(
+                "select_slot",
+                "configuration mode left before another slot is selected",
+                "still in configuration mode"
+            )),
+            "(slot change inside configuration mode)"
+        );
+        assert_eq!(
+            chip.enter_config_mode(Unlock::WinbondNuvoton),
+            Err(superio_rejection(
+                "enter_config_mode",
+                "configuration mode not yet entered",
+                "already in configuration mode"
+            )),
+            "(double enter)"
+        );
+        assert_eq!(
+            chip.exit_config_mode(Unlock::Ite),
+            Err(superio_rejection(
+                "exit_config_mode",
+                "the exit sequence of WinbondNuvoton",
+                "the exit sequence of Ite"
+            )),
+            "(wrong exit sequence)"
+        );
         chip.exit_config_mode(Unlock::WinbondNuvoton).unwrap();
-        assert!(chip.exit_config_mode(Unlock::WinbondNuvoton).is_err(), "double exit");
+        assert_eq!(
+            chip.exit_config_mode(Unlock::WinbondNuvoton),
+            Err(superio_rejection(
+                "exit_config_mode",
+                "configuration mode to be active",
+                "not in configuration mode"
+            )),
+            "(double exit)"
+        );
         chip.select_slot(SuperIoSlot::Secondary).unwrap();
     }
 
@@ -1236,7 +1302,14 @@ mod tests {
         chip.discover_io_ranges().unwrap();
         chip.exit_config_mode(Unlock::WinbondNuvoton).unwrap();
         chip.select_slot(SuperIoSlot::Secondary).unwrap();
-        assert!(chip.hwm_read_data(0x0290).is_err());
+        assert_eq!(
+            chip.hwm_read_data(0x0290),
+            Err(BusError::Driver(DriverError::ArgumentDenied {
+                function: "ioctl_pio_outb".into(),
+                argument: Some(0x0296),
+            })),
+            "(monitor read after selecting another slot): expected the ranges to be forgotten"
+        );
     }
 
     #[test]
@@ -1586,7 +1659,11 @@ mod tests {
             recorder.select_spd_page(0).unwrap();
         }
         recorder.read_word_data(0x18, 5).unwrap();
-        assert!(recorder.read_byte_data(0x52, 0).is_err());
+        assert_eq!(
+            recorder.read_byte_data(0x52, 0),
+            Err(ReplaySmbus::no_device(0x52)),
+            "(read of an empty slot through the recorder): expected the replay's no-device error"
+        );
 
         let mut expected = Fixture::new();
         for (key, value) in dimm_fixture().entries() {

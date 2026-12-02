@@ -341,8 +341,18 @@ mod tests {
         let mut store = scratch.store();
         let load = store.load("pwm1").unwrap_err().to_string();
         assert!(load.contains("could not parse") && load.contains(STORE_FILE_NAME), "{load}");
-        assert!(store.save("pwm1", &snapshot(1, 2)).is_err());
-        assert!(store.clear("pwm1").is_err());
+        // Both writers read the file first, so they refuse with the parse
+        // failure `load` reported and not with some other store error.
+        assert_eq!(
+            store.save("pwm1", &snapshot(1, 2)).unwrap_err().to_string(),
+            load,
+            "(save over an unparsable file): expected the parse failure of load"
+        );
+        assert_eq!(
+            store.clear("pwm1").unwrap_err().to_string(),
+            load,
+            "(clear over an unparsable file): expected the parse failure of load"
+        );
         assert_eq!(
             fs::read_to_string(scratch.file()).unwrap(),
             "channel = 5 this is not toml",
@@ -656,7 +666,11 @@ mod tests {
         let mut store = scratch.store();
         let error = store.load("pwm1").unwrap_err().to_string();
         assert!(error.contains("could not parse"), "{error}");
-        assert!(store.save("pwm3", &snapshot(3, 4)).is_err());
+        assert_eq!(
+            store.save("pwm3", &snapshot(3, 4)).unwrap_err().to_string(),
+            error,
+            "(save over a record of the wrong shape): expected the parse failure of load"
+        );
         assert_eq!(fs::read_to_string(scratch.file()).unwrap(), text);
     }
 }

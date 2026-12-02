@@ -628,8 +628,14 @@ mod active {
             assert!(fans.needs_steps(), "the old session stays and is stepped");
             let runtime = fans.take_changes().unwrap();
             assert_eq!(
-                (runtime[0].phase, runtime[0].problem.is_some()),
-                (FanPhase::ReleasePending, true),
+                (runtime[0].phase, runtime[0].problem.as_deref()),
+                (
+                    FanPhase::ReleasePending,
+                    Some(
+                        "pwm1: restoring the BIOS registers: (isa bus): expected the shared bus \
+                         mutex within the wait limit | received: held by another program"
+                    )
+                ),
                 "(reported phase): expected ReleasePending with the reason | received: {runtime:?}"
             );
             assert_eq!(handles.stored_channels(), ["pwm1"], "the saved original is kept");

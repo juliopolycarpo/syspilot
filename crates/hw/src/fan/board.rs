@@ -621,7 +621,14 @@ may-stop = true
     #[test]
     fn smbios_strings_match_without_regard_to_case_and_padding() {
         let catalog = parse(VALIDATED).unwrap();
-        assert!(catalog.offer("  acme ", "b550 example\t", Chip::Nct6779D).is_ok());
+        let granted = catalog.offer("  acme ", "b550 example\t", Chip::Nct6779D).map(|grant| {
+            (grant.board().manufacturer().to_owned(), grant.board().product().to_owned())
+        });
+        assert_eq!(
+            granted,
+            Ok(("ACME".to_owned(), "B550 EXAMPLE".to_owned())),
+            "(offer for padded, lower-case SMBIOS strings): expected the ACME B550 EXAMPLE grant"
+        );
         assert_eq!(
             catalog.offer("ACME", "B550 EXAMPLE PLUS", Chip::Nct6779D).unwrap_err(),
             ReadOnlyReason::UnknownBoard,
@@ -796,7 +803,23 @@ may-stop = true
             .replace("validated-by = \"A. Tester\"\n", "")
             .replace("validated-on = \"2026-12-01\"\n", "")
             .replace("NCT6779D", "NCT6798D");
-        assert!(parse(&text).is_ok());
+        let catalog = parse(&text).unwrap_or_else(|error| {
+            panic!(
+                "(unvalidated entry with an NCT6798D): expected the catalog to parse | received: \
+                 {error}"
+            )
+        });
+        let [board] = catalog.boards() else {
+            panic!(
+                "(unvalidated entry with an NCT6798D): expected one board | received: {:?}",
+                catalog.boards()
+            )
+        };
+        assert_eq!(
+            (board.chip(), board.validation()),
+            (Chip::Nct6798D, &Validation::Unvalidated),
+            "(unvalidated entry with an NCT6798D): expected the chip kept and no validation"
+        );
     }
 
     #[test]

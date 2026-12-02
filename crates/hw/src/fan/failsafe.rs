@@ -5472,7 +5472,12 @@ may-stop = true
         std::panic::set_hook(original_hook);
         set_panic_slot(None);
 
-        assert!(result.is_err());
+        let payload = result.expect_err("(control step thread): expected the injected panic");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"injected panic during a control step"),
+            "(control step thread): expected the injected panic's payload"
+        );
         let registers: Vec<_> = channels.iter().map(FakeFanChannel::registers).collect();
         assert_eq!(
             registers,
@@ -5545,7 +5550,12 @@ may-stop = true
         install_panic_hook();
         let result = spawn_with_panic_hook(|| panic!("injected panic with no session")).join();
         std::panic::set_hook(original_hook);
-        assert!(result.is_err());
+        let payload = result.expect_err("(session-less thread): expected the injected panic");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"injected panic with no session"),
+            "(session-less thread): expected the injected panic's payload"
+        );
         assert!(*chained.lock().unwrap(), "the previous hook ran");
         assert!(
             !panic_path_has_run(),
@@ -5581,7 +5591,12 @@ may-stop = true
         set_panic_slot(None);
         std::panic::set_hook(original_hook);
 
-        assert!(result.is_err(), "setup: the thread panicked");
+        let payload = result.expect_err("setup: the thread panicked");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"injected panic from an unrelated test"),
+            "setup: expected the injected panic's payload"
+        );
         assert!(
             !PANIC_PATH_RAN.load(Ordering::SeqCst),
             "(process flag): expected an unrelated panic not to mark the process"
