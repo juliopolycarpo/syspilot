@@ -38,7 +38,8 @@ toolkit is replaceable without touching the service.
   upstream test or sample.
 - What 0.101 changed for the app, seen in captures and with UI Automation:
   `client_size` now counts the custom title bar (0.100 left the native caption
-  on top, 31 px at 100% scale, so the window opens that much shorter); a
+  on top, 31 px at 100% scale, so the window opened that much shorter until
+  the app added the caption back, decision 59); a
   window's first focusable element takes focus when it loads (the title bar's
   check box, where 0.100 left it on the title bar); and a navigation pane
   that isn't told whether it is open starts open and the menu button works,

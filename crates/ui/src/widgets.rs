@@ -28,6 +28,12 @@ pub const PAGE_MAX_WIDTH: f64 = 1000.0;
 /// Space at the sides and the bottom of a page, and at the sides of the
 /// banners above it, so that both line up.
 pub const PAGE_PADDING: f64 = 36.0;
+/// Height of the native caption the window has above the custom title bar,
+/// in DIPs (31 px at 100%). windows-reactor 0.101 counts it inside the
+/// client size it is asked for, and 0.100 put it on top, so the app adds it
+/// to the height it asks for to open at the same size as before (decision
+/// 59).
+pub const WINDOW_CAPTION_HEIGHT: f64 = 31.0;
 
 /// Size of captions and badges.
 pub const TEXT_CAPTION: f64 = 12.0;

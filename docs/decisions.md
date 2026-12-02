@@ -2297,3 +2297,47 @@ the base answered first covers it. A query opened on one thread and read on
 another returned a plausible percentage (a test covers it); the pages say
 nothing about threads, as with PDH.
 
+## 59. The window keeps its opening size and takes the focus windows-reactor 0.101 gives it
+
+**Decision.** `window_visuals` asks for a client height of 800 DIPs plus
+`widgets::WINDOW_CAPTION_HEIGHT` (31), so the window opens as tall as it did
+on windows-reactor 0.100. The check box in the title bar takes focus when the
+window loads, and the app keeps that.
+
+**Why.** Moving to 0.101 (#265) changed two things the toolkit decides.
+`client_size` counts the native caption: 0.100 resized the client area and
+left the caption on top of it, so a request for 800 gave a window with 800
+under a 31 px caption, and 0.101 gives 800 in all. The captures went from 1196
+by 839 to 1196 by 808 at 100%, and the content area lost 31 px. Adding the
+caption back restores the old size, and every capture is 1196 by 839 again.
+The focus is the other one: 0.101 focuses the first focusable element when a
+window loads, with no setting to turn it off. UI Automation names the "Show
+advanced settings" check box as focused (0.100 left the title bar there), and
+the capture shows its focus ring. Taking the check box out of the tab order
+would hide it from the keyboard, so the ring stays.
+
+**Alternative.** Take the 800 as the whole window and live with 31 px less
+page. That changes every page's look for a toolkit detail.
+
+**Cost.** The 31 is the caption's height at 100% scale, and it's added in DIPs
+while the toolkit measures the caption in pixels. At 100% it was checked
+(captures are 1196 by 839). At other scales it was only computed, from
+`GetSystemMetricsForDpi` (caption, size frame and padded border): 38 px at
+120% against 39 for 31 DIPs, 45 against 46 at 150%, 52 against 54 at 175%, 58
+against 62 at 200%, so the window opens up to 4 px taller than before there.
+The window's minimum height (decision 44) is not changed. A change of the
+caption in a Windows or toolkit update shifts the height by the difference.
+Check the capture size after a bump.
+
+**Work the toolkit refuses.** 0.100 could refuse background work
+(`spawn_background_with_rejection`), and the app turned that into "SysPilot is
+too busy to check on the service right now" or "couldn't confirm that the
+service got that". 0.101 has no such path. `spawn_background` runs the work on
+the system thread pool and, if the pool can't take it (an allocation failure),
+panics with "allocation failed", which the release build's `panic = "abort"`
+turns into the end of the app; there is no way to catch it and show a message.
+Its message queue has no fixed limit, so an answer is no longer replaced by a
+queue-full refusal, and a message sent after the window closed is dropped,
+which is the app ending anyway. The refusal messages, their wording and the
+retry paths they needed are gone.
+

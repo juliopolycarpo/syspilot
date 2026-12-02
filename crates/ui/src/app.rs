@@ -600,9 +600,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// How the window looks and what size it has, apart from its icon: it opens at
-/// 1180 by 800 and can't be made smaller than [`model::MIN_WINDOW_WIDTH`] by
-/// [`model::MIN_WINDOW_HEIGHT`]. The toolkit applies the minimum once, with the
-/// DPI of the monitor the window opens on (decision 44).
+/// 1180 by 800 below the title bar and can't be made smaller than
+/// [`model::MIN_WINDOW_WIDTH`] by [`model::MIN_WINDOW_HEIGHT`]. The toolkit
+/// applies the minimum once, with the DPI of the monitor the window opens on
+/// (decision 44). The toolkit counts the native caption inside the client
+/// size, so [`widgets::WINDOW_CAPTION_HEIGHT`] is added to the height to keep
+/// the opening size of before (decision 59).
 fn window_visuals(theme: Theme) -> WindowVisuals {
     WindowVisuals::new()
         .theme(match theme {
@@ -611,7 +614,7 @@ fn window_visuals(theme: Theme) -> WindowVisuals {
             Theme::Dark => WindowTheme::Dark,
         })
         .backdrop(SystemBackdrop::Mica)
-        .client_size(1180.0, 800.0)
+        .client_size(1180.0, 800.0 + widgets::WINDOW_CAPTION_HEIGHT)
         .constraints(WindowConstraints {
             min_width: Some(model::MIN_WINDOW_WIDTH),
             min_height: Some(model::MIN_WINDOW_HEIGHT),
@@ -1753,12 +1756,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_window_opens_at_1180_by_800_and_has_a_least_size_of_500_by_400_and_no_largest() {
+    fn the_window_asks_for_1180_by_831_and_has_a_least_size_of_500_by_400_and_no_largest() {
         // Written out: changing a number changes the window at every start.
+        // 831 is the 800 DIPs of page and title bar plus the native caption
+        // of 31 that the toolkit counts inside the client size.
         let expected = WindowVisuals::new()
             .theme(WindowTheme::Dark)
             .backdrop(SystemBackdrop::Mica)
-            .client_size(1180.0, 800.0)
+            .client_size(1180.0, 831.0)
             .constraints(WindowConstraints {
                 min_width: Some(500.0),
                 min_height: Some(400.0),
@@ -1768,7 +1773,7 @@ mod tests {
         let received = window_visuals(Theme::Dark);
         assert_eq!(
             received, expected,
-            "(window visuals): expected 1180 x 800 DIPs, a least of 500 x 400 and no largest | received: {received:?}"
+            "(window visuals): expected 1180 x 831 DIPs (800 and the caption), a least of 500 x 400 and no largest | received: {received:?}"
         );
     }
 
