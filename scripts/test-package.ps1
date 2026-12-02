@@ -94,8 +94,10 @@ function Wait-AppOpen([Diagnostics.Process] $process) {
     throw "(app window): expected a visible SysPilot window within 30 s | received: $what; $($diagnostic -join '; ')"
 }
 
-# Runs Windows Installer without a window and returns its exit code.
-function Invoke-Installer([string] $step, [string[]] $arguments) {
+# Runs Windows Installer without a window and fails unless it exits with
+# `$expectedCode`: 0, or the code of a refusal the test provokes. One that
+# doesn't end in time marks the run as hung, for the clean-up.
+function Invoke-Installer([string] $step, [string[]] $arguments, [int] $expectedCode = 0) {
     $log = Join-Path $logs "$step.log"
     $all = $arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")
     try {
@@ -104,8 +106,8 @@ function Invoke-Installer([string] $step, [string[]] $arguments) {
         $script:hung = $true
         throw
     }
-    if ($code -ne 0) {
-        throw "($step): expected msiexec to exit with 0 | received: $code, see $log"
+    if ($code -ne $expectedCode) {
+        throw "($step): expected msiexec to exit with $expectedCode | received: $code, see $log"
     }
     "ok  $step"
 }
@@ -229,14 +231,9 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     Assert-Same 'update mode kept' $true ($kept -match 'updates = "automatic"')
     Assert-Same 'custom action kept' $true ($kept -match 'custom\.package-test')
     Assert-Same 'setting still applied' 1 (Get-ItemProperty $scratch).Kept
-    $olderLog = Join-Path $logs 'older-package.log'
-    try {
-        $older = Invoke-BoundedProcess -What "older package, see $olderLog" -FilePath msiexec.exe -Arguments '/i', "`"$first`"", '/qn', '/norestart', '/l*v', "`"$olderLog`"" -Seconds $installerSeconds
-    } catch {
-        $hung = $true
-        throw
-    }
-    Assert-Same 'older package refused' 1603 $older
+    # 1603: a fatal error, which is how the package refuses to replace a
+    # newer one.
+    Invoke-Installer 'older-package' @('/i', "`"$first`"") 1603
 
     # 3. Removal, again with the app open.
     $app = Start-Process (Join-Path $folder 'syspilot.exe') -ArgumentList '--instance', $instance -PassThru
