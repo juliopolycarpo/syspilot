@@ -35,6 +35,7 @@ struct RegistryState {
     contested: HashMap<(KeyId, String), Option<RegValue>>,
     notifications: VecDeque<(Hive, String)>,
     writes: usize,
+    reads: usize,
 }
 
 impl RegistryState {
@@ -150,6 +151,12 @@ impl FakeRegistry {
         lock(&self.0).writes
     }
 
+    /// Number of value reads the engine performed through [`Registry::read`].
+    /// The assertion helpers ([`FakeRegistry::value`]) don't count.
+    pub fn engine_reads(&self) -> usize {
+        lock(&self.0).reads
+    }
+
     /// Current value, for assertions.
     pub fn value(&self, hive: &Hive, key: &str, name: &str) -> Option<RegValue> {
         let state = lock(&self.0);
@@ -164,6 +171,7 @@ impl FakeRegistry {
 
 impl Registry for FakeRegistry {
     fn read(&self, hive: &Hive, key: &str, name: &str) -> Result<Option<RegValue>, OsError> {
+        lock(&self.0).reads += 1;
         Ok(self.value(hive, key, name))
     }
 
@@ -1158,6 +1166,18 @@ mod tests {
             registry.has_key(&hive, r"SOFTWARE\Protected\Empty"),
             "(refused delete): expected the key kept"
         );
+    }
+
+    #[test]
+    fn engine_reads_count_registry_reads_and_not_the_assertion_helper() {
+        let registry = FakeRegistry::default();
+        let hive = Hive::Machine;
+        registry.set_external(&hive, r"SOFTWARE\Counted", "v", Some(RegValue::from_dword(1)));
+        let _ = registry.value(&hive, r"SOFTWARE\Counted", "v");
+        assert_eq!(registry.engine_reads(), 0, "(reads after an assertion read): expected none");
+        registry.read(&hive, r"SOFTWARE\Counted", "v").unwrap();
+        registry.read(&hive, r"SOFTWARE\Counted", "missing").unwrap();
+        assert_eq!(registry.engine_reads(), 2, "(reads after two engine reads): expected 2");
     }
 
     #[test]

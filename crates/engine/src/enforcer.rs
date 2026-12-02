@@ -1223,7 +1223,8 @@ impl Enforcer {
     /// original. The unit is held instead: nothing is written for it, it keeps
     /// its snapshot as a revert that failed does, and it is reverted as usual
     /// once no unit that stays overlaps it. The units that stay are written
-    /// again if the state isn't theirs.
+    /// again if the state isn't theirs, when the hold starts and not at each
+    /// reconcile after it.
     fn hand_over_to_units_that_stay(&mut self, position: usize) -> Handover {
         let unit = self.applied[position].clone();
         let stays = |this: &Self, other: usize| {
@@ -1239,8 +1240,15 @@ impl Enforcer {
             let differs = overlapping
                 .iter()
                 .any(|&other| self.applied[other].action.conflict_target(&unit.action).is_some());
-            staying.extend(overlapping);
-            self.write_staying_again(&unit, &unit.action, staying);
+            // The units that stay are looked at once, when the unit becomes
+            // held. After that it writes nothing, so there is nothing for them
+            // to find different, and their own triggers watch the state: doing
+            // it at every reconcile reads the system for each of them every
+            // time, and an `enforce` here would count as a restore.
+            if !unit.held {
+                staying.extend(overlapping);
+                self.write_staying_again(&unit, &unit.action, staying);
+            }
             return Handover::Held { differs };
         }
         if staying.is_empty() {
@@ -6634,6 +6642,60 @@ dc = 5
             );
         }
         assert_no_fight(&enforcer, "history with everything off");
+    }
+
+    /// A unit that stays was looked at again at every reconcile for as long as
+    /// a held unit waited: a read for the held unit, a read or an `enforce`
+    /// for each unit that stays, and a restore counted against its contest
+    /// threshold. The units that stay are looked at once, when the hold
+    /// starts, and their own triggers watch the state after that.
+    #[test]
+    fn a_held_unit_reads_nothing_and_records_no_restore_on_a_later_reconcile() {
+        let fake = FakeOs::default();
+        let current = r"SYSTEM\CurrentControlSet\Control\SysPilotTest";
+        let first = r"SYSTEM\ControlSet001\Control\SysPilotTest";
+        for key in [current, first] {
+            fake.registry.set_external(&Hive::Machine, key, "Value", Some(RegValue::from_dword(7)));
+        }
+        let mut enforcer = fresh_enforcer(&fake);
+        let entries = vec![
+            registry_entry_in("early", Scope::Machine, first, "Value", 1),
+            registry_entry_in("late", Scope::Machine, current, "Value", 2),
+        ];
+        let both = ["early".to_owned(), "late".to_owned()];
+        enforcer.configure(entries, both);
+        enforcer.reconcile();
+        enforcer.set_refused(refusing("early"));
+        enforcer.reconcile();
+        assert_eq!(enforcer.pending_reverts(), 1, "(pending reverts): expected the held unit");
+
+        // Something else changes the held unit's value. The first look is
+        // over; the held unit writes nothing, so the kept unit isn't asked.
+        fake.registry.set_external(&Hive::Machine, first, "Value", Some(RegValue::from_dword(9)));
+        let (reads, writes) = (fake.registry.engine_reads(), fake.registry.engine_writes());
+        enforcer.reconcile();
+
+        assert_eq!(
+            fake.registry.engine_reads(),
+            reads,
+            "(system reads of a second reconcile with a held unit): expected none"
+        );
+        assert_eq!(
+            fake.registry.engine_writes(),
+            writes,
+            "(writes of a second reconcile with a held unit): expected none"
+        );
+        let restores: Vec<usize> =
+            enforcer.runtime.values().map(|runtime| runtime.recent_restores.len()).collect();
+        assert!(
+            restores.iter().all(|&count| count == 0),
+            "(restores recorded against the units): expected none | received: {restores:?}"
+        );
+        assert_eq!(
+            enforcer.pending_reverts(),
+            1,
+            "(pending reverts): expected the unit still held"
+        );
     }
 
     /// Review of #336: the hold reused `revert_pending`, which also means "a
