@@ -106,8 +106,8 @@ pub fn open_checked_folder(
 ) -> io::Result<CheckedFolder> {
     let what = "profile folder";
     let handle = open_real_directory(profile, what, 0)?;
-    require_trusted_owner(&handle, user_sid, what, profile)?;
     require_volume(&handle, volume, what, profile)?;
+    require_trusted_owner(&handle, user_sid, what, profile)?;
     walk_below(handle, profile.to_path_buf(), below, user_sid, volume, create)
 }
 
@@ -149,8 +149,8 @@ fn walk_below(
             other => other?,
         };
         let handle = held_real_directory(opened, what, &path)?;
-        require_trusted_owner(&handle, user_sid, what, &path)?;
         require_volume(&handle, volume, what, &path)?;
+        require_trusted_owner(&handle, user_sid, what, &path)?;
         held.push(handle);
     }
     Ok(CheckedFolder { path, exists: true, held })
@@ -430,6 +430,20 @@ mod tests {
         assert!(
             refused.to_string().contains("expected the volume of the Windows directory"),
             "(other volume): expected the volume rule | received: {refused}"
+        );
+    }
+
+    #[test]
+    fn the_volume_is_checked_before_the_owner() {
+        // On a volume without security the owner can't be read at all, so a
+        // folder on another volume must be refused before its owner is asked.
+        let profile = ProfileScratch::new("volume-first");
+        let refused =
+            open_checked_folder(&profile.root, &[], STRANGER_SID, profile.volume ^ 1, false)
+                .unwrap_err();
+        assert!(
+            refused.to_string().contains("expected the volume of the Windows directory"),
+            "(other volume and another owner): expected the volume rule first | received: {refused}"
         );
     }
 
