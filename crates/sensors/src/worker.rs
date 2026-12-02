@@ -153,6 +153,8 @@ fn serve(
     incoming: &Receiver<Request>,
     step_interval: Duration,
 ) -> Result<(), FrameError> {
+    // When the hub was last read, for the seconds it is told have passed.
+    let mut last_read: Option<Instant> = None;
     loop {
         let request = if fans.needs_steps() {
             match incoming.recv_timeout(step_interval) {
@@ -162,6 +164,7 @@ fn serve(
                     // The hub counts a second per call, so this one says it
                     // comes a whole step after the last.
                     let values = hub.sample_after(STEP_SECS);
+                    last_read = Some(Instant::now());
                     fans.tick(&Sample { values, at: Instant::now() });
                     send_changes(fans, frames)?;
                     continue;
@@ -177,7 +180,13 @@ fn serve(
         match request {
             Request::Closed => return Ok(()),
             Request::Sample => {
-                let values = hub.sample();
+                // The service asks once a second while someone watches, and
+                // once per log interval while only the log reads: the hub
+                // keeps a provider that is read every few seconds in phase
+                // when told how many have passed.
+                let now = Instant::now();
+                let values = hub.sample_after(seconds_between(last_read, now));
+                last_read = Some(now);
                 // The frame owns its values, so this is the one copy; the
                 // fans then read the hub's slice. The frame goes out before
                 // the fans step, as it always has.
@@ -196,6 +205,17 @@ fn serve(
             Request::Resume => fans.resume(),
         }
     }
+}
+
+/// The whole seconds, at least one, from `last` to `now`, which is what the
+/// hub counts as passed between two reads. `None` is the first read.
+fn seconds_between(last: Option<Instant>, now: Instant) -> u32 {
+    let Some(last) = last else { return 1 };
+    let elapsed = now.saturating_duration_since(last);
+    // Rounded: a request that comes a few milliseconds early or late is on
+    // its second all the same.
+    let seconds = elapsed.as_secs() + u64::from(elapsed.subsec_millis() >= 500);
+    u32::try_from(seconds).unwrap_or(u32::MAX).max(1)
 }
 
 fn send_changes(fans: &mut Fans, frames: &mut impl Write) -> Result<(), FrameError> {
@@ -677,6 +697,76 @@ mod tests {
                  | received: {taken}"
             );
         }
+    }
+
+    #[test]
+    fn the_seconds_between_two_reads_are_whole_and_at_least_one() {
+        let start = Instant::now();
+        let cases = [
+            (None, Duration::ZERO, 1, "the first read"),
+            (Some(start), Duration::from_millis(20), 1, "a request that came at once"),
+            (Some(start), Duration::from_millis(990), 1, "a second less a little"),
+            (Some(start), Duration::from_millis(1_400), 1, "a second and a little"),
+            (Some(start), Duration::from_millis(1_500), 2, "a second and a half"),
+            (Some(start), Duration::from_millis(5_010), 5, "a log interval of 5 s"),
+            (Some(start), Duration::from_secs(3_600), 3_600, "an hour, the sleep of a machine"),
+        ];
+        for (last, after, expected, what) in cases {
+            assert_eq!(
+                seconds_between(last, start + after),
+                expected,
+                "(seconds for {what}, {after:?} after the last read): expected {expected}"
+            );
+        }
+        let earlier = start - Duration::from_secs(1);
+        assert_eq!(
+            seconds_between(Some(start), earlier),
+            1,
+            "(a clock that reads before the last read): expected the least, 1"
+        );
+    }
+
+    /// Requests from a service that asks once every `gap`, which the worker
+    /// reads as bytes: a `sample` request first, the others after the wait.
+    struct SpacedRequests {
+        left: u32,
+        gap: Duration,
+        asked: bool,
+    }
+
+    impl Read for SpacedRequests {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.left == 0 {
+                return Ok(0);
+            }
+            if self.asked {
+                std::thread::sleep(self.gap);
+            }
+            self.asked = true;
+            self.left -= 1;
+            buffer[0] = SAMPLE_REQUEST;
+            Ok(1)
+        }
+    }
+
+    /// The service samples once per log interval when only the log reads. A
+    /// worker that counted a tick per request read a 2 s provider on every
+    /// other request, which at that pace is a reading every 4 s.
+    #[test]
+    fn requests_further_apart_than_a_second_do_not_slow_the_slower_providers() {
+        let mut every_two = FakeProvider::temperatures(&[("board.temp2", Some(30.0))]);
+        every_two.period_secs = 2;
+        let taken = every_two.samples_taken.clone();
+        let machine = Machine { providers: vec![Box::new(every_two)], ..fake_machine() };
+        // 1.6 s is 2 s of the hub's ticks, and the three requests of 3.2 s
+        // are the cost of a test that has the real clock.
+        let requests = SpacedRequests { left: 3, gap: Duration::from_millis(1_600), asked: false };
+        run(move || machine, requests, Vec::new()).unwrap();
+        assert_eq!(
+            taken.load(std::sync::atomic::Ordering::Relaxed),
+            3,
+            "(reads of a 2 s provider for 3 requests 1.6 s apart): expected one per request"
+        );
     }
 
     #[test]
