@@ -1316,7 +1316,7 @@ impl HomeSummary {
 /// Whether a sensor is one of many of its kind on a device (one per
 /// processor thread or core), told by a numbered part in its key such as
 /// `cpu.thread12.load` or `cpu.core3.temp`. Those are shown folded away.
-pub fn is_per_unit_sensor(key: &str) -> bool {
+fn is_per_unit_sensor(key: &str) -> bool {
     key.split('.').any(|part| {
         ["thread", "core"].iter().any(|unit| {
             part.strip_prefix(unit).is_some_and(|number| {
@@ -1739,7 +1739,7 @@ pub fn tuning_control_detail(kind: TuningKind) -> &'static str {
 
 /// Whether a wrong value of this kind can make the device unstable. Limits
 /// only make it slower or louder.
-pub fn tuning_kind_is_risky(kind: TuningKind) -> bool {
+fn tuning_kind_is_risky(kind: TuningKind) -> bool {
     matches!(
         kind,
         TuningKind::CoreClock
