@@ -401,6 +401,52 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         power::watches(&self.profile.power)
     }
 
+    /// Lets the power settings and the time and language settings look once
+    /// at what they keep, for the `armed` watches the host just opened.
+    ///
+    /// A watch reports only what changes after it is armed, and the keepers'
+    /// watches are armed after the evaluation they guard (a start, a sign-in,
+    /// keeping turned on), so a change in between would go unseen until the
+    /// next start, sign-in or wake. Each keeper gets the trigger one of its
+    /// watches gives it when it fires, at most once per call:
+    ///
+    /// - the power settings once, however many of their watches are new;
+    /// - the time settings once, for the machine's keys;
+    /// - each user once, for their language keys. The keeper starts a job as
+    ///   a user only for a setting that differs, and none for a user who has
+    ///   one running or waiting, the sign-in's own included.
+    ///
+    /// Nothing here arms a watch or sets a timer. The restore's own change
+    /// finds everything in place and does nothing.
+    pub fn recheck_keepers(&mut self, armed: &[WatchSpec], now: Instant) -> Effects {
+        let mut effects = Effects::default();
+        // Nearly every sync arms nothing.
+        if armed.is_empty() {
+            return effects;
+        }
+        let mut note = |step: Effects| {
+            effects.power |= step.power;
+            effects.region |= step.region;
+            effects.states |= step.states;
+        };
+        let power = self.power_watches();
+        if armed.iter().any(|spec| power.contains(spec)) {
+            note(self.power_trigger(PowerTrigger::Changed, now));
+        }
+        let region = self.region_watches();
+        let mut triggers: Vec<RegionTrigger> = Vec::new();
+        for spec in armed.iter().filter(|spec| region.contains(spec)) {
+            let trigger = RegionTrigger::changed_in(&spec.hive);
+            if !triggers.contains(&trigger) {
+                triggers.push(trigger);
+            }
+        }
+        for trigger in triggers {
+            note(self.region_trigger(&trigger, now));
+        }
+        effects
+    }
+
     /// The enforcer, for triggers, watches and deadlines.
     pub fn enforcer(&mut self) -> &mut Enforcer {
         &mut self.enforcer
@@ -1786,6 +1832,70 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert_eq!(after, history, "(history after a restart): expected the power line kept");
     }
 
+    /// #293: the keeper evaluates at a start and its watches are armed after
+    /// it, so a setting another program changed in between was never seen. A
+    /// look at the watches just armed puts it back.
+    #[test]
+    fn a_power_setting_changed_before_its_watches_were_armed_is_put_back() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
+        fixture.core = fixture.restarted_core();
+        assert!(fixture.history().is_empty(), "(start, all in place): expected no line");
+        // Another program writes before the host arms the watches.
+        fixture.power.set_switches_externally(false, false);
+
+        let armed = fixture.core.power_watches();
+        let effects = fixture.core.recheck_keepers(&armed, Instant::now());
+
+        assert!(
+            effects.power && effects.states,
+            "(watches just armed): expected the status and the history told changed | received: {effects:?}"
+        );
+        let status = fixture.core.power_status();
+        assert_eq!(
+            (status.hibernation, status.fast_startup),
+            (Some(true), Some(true)),
+            "(hibernation and fast startup after the watches were armed): expected both put back"
+        );
+        let history = fixture.history();
+        let lines: Vec<(&str, HistoryKind, &str)> = history
+            .iter()
+            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [(
+                POWER_HISTORY_ID,
+                HistoryKind::Restored,
+                "Put back hibernation on and fast startup on after something else changed them"
+            )],
+            "(settings put back): expected one line under the power ID"
+        );
+    }
+
+    #[test]
+    fn a_watch_that_is_not_a_power_watch_or_not_new_leaves_the_power_settings_alone() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
+        fixture.power.set_switches_externally(false, false);
+
+        let unrelated = WatchSpec { hive: Hive::Machine, key: KEY.into(), subtree: false };
+        for armed in [Vec::new(), vec![unrelated]] {
+            let effects = fixture.core.recheck_keepers(&armed, Instant::now());
+            assert_eq!(
+                effects,
+                Effects::default(),
+                "(armed {armed:?}): expected no look at the power settings"
+            );
+        }
+        let status = fixture.core.power_status();
+        assert_eq!(
+            (status.hibernation, status.fast_startup),
+            (Some(false), Some(false)),
+            "(settings changed, no power watch armed): expected them left as they are"
+        );
+    }
+
     #[test]
     fn applying_the_power_settings_again_tells_the_history_changed() {
         let mut fixture = Fixture::new();
@@ -1944,6 +2054,222 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let logon = TriggerEvent::Logon { sid: SID.into() };
         fixture.core.enforcer().trigger(&logon);
         assert!(watched(&fixture.core), "(signed in again): expected their language key watched");
+    }
+
+    /// The user whose language settings the tests of the time and language
+    /// keeper keep.
+    const KEPT_USER: &str = "S-1-5-21-1-2-3-1001";
+
+    /// The language settings of a user who has only a regional format.
+    fn format_only(tag: &str) -> UserLanguageSettings {
+        UserLanguageSettings { format: Some(tag.into()), ..UserLanguageSettings::default() }
+    }
+
+    /// Has `fixture` keep the time settings and the language settings of
+    /// [`KEPT_USER`], who is signed in with `settings`. The runner records the
+    /// jobs and never ends one.
+    fn keep_region_of_a_signed_in_user(
+        fixture: &mut Fixture,
+        settings: UserLanguageSettings,
+    ) -> (FakeTimeAndLanguage, FakeRegionRunner) {
+        let system = FakeTimeAndLanguage::default();
+        system.set_user_externally(KEPT_USER, settings);
+        let runner = FakeRegionRunner::default();
+        fixture.core.region = RegionKeeper::new(Box::new(system.clone()), Box::new(runner.clone()));
+        let keep = Request::ChangeRegion(RegionChange::Enforce(true));
+        let (response, _) = fixture.core.handle_as(keep, true, Some(KEPT_USER));
+        assert_eq!(response, Response::Ok, "(keep): expected Ok | received: {response:?}");
+        (system, runner)
+    }
+
+    /// The regional format each language job the runner started sets.
+    fn formats_set(runner: &FakeRegionRunner) -> Vec<Option<String>> {
+        runner
+            .started()
+            .into_iter()
+            .filter_map(|job| match job {
+                RegionJob::User { settings, .. } => Some(settings.format),
+                RegionJob::SyncClock => None,
+            })
+            .collect()
+    }
+
+    /// Ends the job the runner runs, and each job that starts when one ends,
+    /// and returns the format each language job set. The keeper starts one
+    /// job at a time and a job queued behind another only starts when that
+    /// one ends, so this counts the jobs that would run, not only the one
+    /// that runs now.
+    fn run_the_jobs_to_their_end(
+        fixture: &mut Fixture,
+        runner: &FakeRegionRunner,
+    ) -> Vec<Option<String>> {
+        let mut ended = 0;
+        while let Some(job) = runner.started().get(ended).cloned() {
+            fixture.core.region_finished(RegionOutcome { job, result: Ok(()) }, Instant::now(), 0);
+            ended += 1;
+        }
+        formats_set(runner)
+    }
+
+    /// #293: the keeper evaluates when the user signs in and their watches
+    /// are armed after it, so a setting another program changed in between
+    /// was never seen. A look at the watches just armed starts the job that
+    /// puts it back.
+    #[test]
+    fn a_language_setting_changed_before_the_users_watches_were_armed_starts_one_job() {
+        let mut fixture = Fixture::new();
+        let (system, runner) = keep_region_of_a_signed_in_user(&mut fixture, format_only("pt-BR"));
+        // The sign-in evaluates and finds everything in place.
+        fixture.core.region_trigger(&RegionTrigger::Logon(KEPT_USER.into()), Instant::now());
+        assert!(
+            runner.started().is_empty(),
+            "(jobs at the sign-in, all in place): expected none | received: {:?}",
+            runner.started()
+        );
+        // Another program writes before the host arms the watches.
+        system.set_user_externally(KEPT_USER, format_only("en-US"));
+
+        let armed = fixture.core.region_watches();
+        let effects = fixture.core.recheck_keepers(&armed, Instant::now());
+
+        assert_eq!(
+            run_the_jobs_to_their_end(&mut fixture, &runner),
+            [Some("pt-BR".to_owned())],
+            "(jobs after the watches were armed): expected one that sets the kept format"
+        );
+        assert!(effects.region, "(status): expected it told changed | received: {effects:?}");
+    }
+
+    /// The sign-in's own run already sets what differs, and a second job for
+    /// the same user would run PowerShell as them again for the same thing.
+    #[test]
+    fn a_watch_armed_while_the_sign_ins_own_job_runs_starts_no_second_job() {
+        let mut fixture = Fixture::new();
+        let (system, runner) = keep_region_of_a_signed_in_user(&mut fixture, format_only("pt-BR"));
+        system.set_user_externally(KEPT_USER, format_only("en-US"));
+        fixture.core.region_trigger(&RegionTrigger::Logon(KEPT_USER.into()), Instant::now());
+        assert_eq!(formats_set(&runner).len(), 1, "(jobs at the sign-in): expected its own");
+
+        let armed = fixture.core.region_watches();
+        for _ in 0..2 {
+            fixture.core.recheck_keepers(&armed, Instant::now());
+        }
+
+        assert_eq!(
+            run_the_jobs_to_their_end(&mut fixture, &runner),
+            [Some("pt-BR".to_owned())],
+            "(jobs after two looks at the armed watches): expected only the sign-in's"
+        );
+    }
+
+    #[test]
+    fn a_watch_armed_with_every_language_setting_in_place_starts_no_job() {
+        let mut fixture = Fixture::new();
+        let (_, runner) = keep_region_of_a_signed_in_user(&mut fixture, format_only("pt-BR"));
+
+        let armed = fixture.core.region_watches();
+        let effects = fixture.core.recheck_keepers(&armed, Instant::now());
+
+        assert_eq!(effects, Effects::default(), "(nothing to put back): expected no effect");
+        assert!(
+            runner.started().is_empty(),
+            "(jobs): expected none | received: {:?}",
+            runner.started()
+        );
+        assert!(fixture.history().is_empty(), "(history): expected no line");
+    }
+
+    /// A user's language key and the key of their display language are two
+    /// watches armed together; they are one look, and at most one job.
+    #[test]
+    fn two_watches_of_one_user_armed_together_start_one_job() {
+        let mut fixture = Fixture::new();
+        let kept =
+            UserLanguageSettings { display_language: Some("en-US".into()), ..format_only("pt-BR") };
+        let (system, runner) = keep_region_of_a_signed_in_user(&mut fixture, kept);
+        let changed =
+            UserLanguageSettings { display_language: Some("pt-BR".into()), ..format_only("en-US") };
+        system.set_user_externally(KEPT_USER, changed);
+
+        let user_hive = Hive::User(KEPT_USER.into());
+        let armed: Vec<WatchSpec> = fixture
+            .core
+            .region_watches()
+            .into_iter()
+            .filter(|watch| watch.hive == user_hive)
+            .collect();
+        assert_eq!(
+            armed.len(),
+            2,
+            "(test setup): expected the user's two keys | received: {armed:?}"
+        );
+        fixture.core.recheck_keepers(&armed, Instant::now());
+
+        assert_eq!(
+            run_the_jobs_to_their_end(&mut fixture, &runner),
+            [Some("pt-BR".to_owned())],
+            "(jobs after both watches were armed): expected one"
+        );
+    }
+
+    #[test]
+    fn a_user_who_signed_out_before_their_watches_were_armed_starts_no_job() {
+        let mut fixture = Fixture::new();
+        let (system, runner) = keep_region_of_a_signed_in_user(&mut fixture, format_only("pt-BR"));
+        let armed = fixture.core.region_watches();
+        system.sign_out(KEPT_USER);
+
+        fixture.core.recheck_keepers(&armed, Instant::now());
+
+        assert!(
+            runner.started().is_empty(),
+            "(jobs for a user whose hive is gone): expected none | received: {:?}",
+            runner.started()
+        );
+    }
+
+    /// The time settings are the machine's: their three keys are armed
+    /// together, and the look is one, whichever of them are new.
+    #[test]
+    fn a_time_setting_changed_before_the_machine_watches_were_armed_is_put_back() {
+        let mut fixture = Fixture::new();
+        let (system, _) = keep_region_of_a_signed_in_user(&mut fixture, format_only("pt-BR"));
+        system.set_time_externally("W. Europe Standard Time", false, true);
+
+        let armed: Vec<WatchSpec> = fixture
+            .core
+            .region_watches()
+            .into_iter()
+            .filter(|watch| watch.hive == Hive::Machine)
+            .collect();
+        assert_eq!(
+            armed.len(),
+            3,
+            "(test setup): expected the three time keys | received: {armed:?}"
+        );
+        let effects = fixture.core.recheck_keepers(&armed, Instant::now());
+
+        // The keeper reports a time zone put back as a line in the history,
+        // not as a change of its status.
+        assert!(
+            effects.states,
+            "(watches just armed): expected the history told changed | received: {effects:?}"
+        );
+        assert_eq!(system.current_time_zone(), "UTC", "(time zone): expected it put back");
+        let history = fixture.history();
+        let lines: Vec<(&str, HistoryKind, &str)> = history
+            .iter()
+            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [(
+                REGION_HISTORY_ID,
+                HistoryKind::Restored,
+                "Put back the time zone after something else changed them"
+            )],
+            "(time zone put back): expected one line under the time and language ID"
+        );
     }
 
     /// #125: a value the next start refuses must never reach the disk, as

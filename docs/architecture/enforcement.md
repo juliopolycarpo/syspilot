@@ -215,7 +215,11 @@ the loop evaluates the units under it once more, as if it had fired (decision
 53). A value another program wrote in the gap is restored and counted as drift;
 a value that still matches costs one read. The restore's own notification finds
 the value as wanted and writes nothing, so this ends after one pass and needs no
-timer. A unit that is backing off is left to its back-off.
+timer. A unit that is backing off is left to its back-off. The power keeper and
+the time and language keeper get the same look at their own watches, once per
+sync (and once per user for the language keys): a setting that drifted is put
+back, a language job starts only for a user who has none running or waiting, and
+a look that finds everything in place starts nothing.
 
 A key under a user's hive is watched only while that user is signed in. An
 open handle into a hive keeps Windows from unloading it when the user signs
