@@ -267,10 +267,12 @@ trade it. The service refuses to turn on the second one (a tweak, a custom actio
 or a profile), naming both (decision 61). A profile stored before that rule can
 hold such a pair: the entry that was applied first keeps the value (entries that
 applied nothing yet follow, tweaks in the order they were turned on, then custom
-actions), and the other isn't enforced. Putting its change back writes the value
-of the first, the original it saved, so no original is lost. It
-is Failed with the reason, applies nothing and puts back what it applied. Same
-data on both is fine.
+actions), and the other isn't enforced. It is Failed with the reason, applies
+nothing and puts back what it applied, without writing its saved original over
+the kept entry's value: the unit that follows it in the chain takes over that
+original, and the kept units write their own data again if the value isn't
+theirs. Which entry is kept doesn't decide whether an original is lost. Same data
+on both is fine.
 
 ## States
 

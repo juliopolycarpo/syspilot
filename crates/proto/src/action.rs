@@ -268,6 +268,35 @@ impl Action {
         }
     }
 
+    /// Whether both actions write the very same state, whatever the data:
+    /// one registry value of one hive, one service's start type, or one power
+    /// setting with a source (plugged in or on battery) both manage. Where
+    /// the same user's hive or the same plan applies is up to the caller,
+    /// which knows the targets.
+    ///
+    /// Narrower than [`Action::conflict_target`] on purpose: a registry
+    /// `Start` value and a service action are one thing to Windows but
+    /// keep their originals in different shapes, so they don't share.
+    pub fn shares_state_with(&self, other: &Action) -> bool {
+        match (self, other) {
+            (Self::Registry(a), Self::Registry(b)) => {
+                a.scope == b.scope && same_name(&a.key, &b.key) && same_name(&a.name, &b.name)
+            }
+            (Self::Service(a), Self::Service(b)) => same_name(&a.service, &b.service),
+            (Self::Power(a), Self::Power(b)) => {
+                let same_setting = matches!(
+                    (parse_guid(&a.subgroup), parse_guid(&a.setting)),
+                    (Some(subgroup), Some(setting))
+                        if parse_guid(&b.subgroup) == Some(subgroup)
+                            && parse_guid(&b.setting) == Some(setting)
+                );
+                same_setting
+                    && ((a.ac.is_some() && b.ac.is_some()) || (a.dc.is_some() && b.dc.is_some()))
+            }
+            _ => false,
+        }
+    }
+
     /// One-line technical description for the Advanced level, e.g.
     /// `HKLM\SOFTWARE\Policies\…\AllowTelemetry = dword:0`.
     pub fn describe(&self) -> String {
@@ -951,6 +980,41 @@ mod tests {
         assert!(both.conflict_target(&power(setting, Some(1), Some(1))).is_none());
         let elsewhere = power("12bbebe6-58d6-4636-95bb-3217ef867c1a", Some(9), Some(9));
         assert!(both.conflict_target(&elsewhere).is_none(), "(other setting): expected none");
+    }
+
+    #[test]
+    fn actions_share_state_when_they_write_one_value_whatever_the_data() {
+        let key = registry(r"SOFTWARE\X", RegData::Dword(0));
+        assert!(key.shares_state_with(&registry(r"software\x", RegData::Dword(1))));
+        assert!(key.shares_state_with(&key), "(same action): expected shared");
+        assert!(!key.shares_state_with(&registry(r"SOFTWARE\Y", RegData::Dword(0))));
+        let user_hive = Action::Registry(RegistryAction {
+            scope: Scope::User,
+            key: r"SOFTWARE\X".into(),
+            name: "Value".into(),
+            data: RegData::Dword(0),
+        });
+        assert!(!key.shares_state_with(&user_hive), "(other hive): expected not shared");
+
+        let disabled = service("DiagTrack", StartType::Disabled);
+        assert!(disabled.shares_state_with(&service("diagtrack", StartType::Manual)));
+        assert!(!disabled.shares_state_with(&service("Other", StartType::Disabled)));
+        assert!(
+            !start_value("DiagTrack", RegData::Dword(3)).shares_state_with(&disabled),
+            "(Start value and service action): kept in different shapes, not shared"
+        );
+
+        let setting = "0cc5b647-c1df-4637-891a-dec35c318583";
+        let ac_only = power(setting, Some(1), None);
+        assert!(ac_only.shares_state_with(&power(setting, Some(2), Some(2))));
+        assert!(!ac_only.shares_state_with(&power(setting, None, Some(2))), "(AC vs DC)");
+        assert!(!ac_only.shares_state_with(&power(
+            "12bbebe6-58d6-4636-95bb-3217ef867c1a",
+            Some(1),
+            None
+        )));
+        let command_action = Action::Command(command(r"C:\x.exe"));
+        assert!(!command_action.shares_state_with(&command_action), "(commands): never shared");
     }
 
     #[test]

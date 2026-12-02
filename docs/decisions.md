@@ -2385,21 +2385,30 @@ history doesn't add it again. The entry stays turned on in the profile. An entry
 that clashes only with a refused one is enforced. Turning the earlier one off lets
 the later one apply at once.
 
-The order is the applied order, not the profile's, because of the saved originals.
-Say a custom action set a value to 9 over 7, then a tweak set it to 1 over 9. The
-tweak's saved original is 9. Keeping the tweak and refusing the custom action puts
-back the custom action's 7 over the tweak's 1, the tweak's watch writes 1 again,
-and turning the tweak off later restores 9: the 7 is gone. Refusing the one applied
-last writes its saved original, which is the value of the one applied before it, so
-the kept entry's value stays and its own original is intact.
+The order picks which entry is kept, and no saved original depends on it. A unit's
+saved original is the value the unit before it left, so putting one back out of
+turn writes a value another unit wants and leaves the units after it holding a
+value that was never the original. Say a custom action set a value to 9 over 7,
+then a tweak set it to 1 over 9. The tweak's saved original is 9. Whichever of the
+two is refused, its change is not written back while a unit that stays sets the
+same target (the same registry value, start type or power source, for the same
+user or plan). The unit after it takes over its saved original, as a link leaves a
+list, so the tweak's 9 becomes the 7; the units that stay write their own data
+again if the value isn't theirs, with no history line. Turning every entry off
+then restores the 7 whatever order the units were applied in: after a late read of
+`applied.toml` (decision 54), for an entry whose units were applied apart, per
+user, and for three entries in a chain with the one in the middle refused. The
+order still prefers the entry applied first, so that the unit most often left in
+place is the one that holds the original.
 
 **Why.** Each restore by one entry is drift to the other. After three restores one
 becomes contested, and the two then trade the value once per back-off, up to an
 hour apart, with a history that blames "another program" (#283). Neither entry is
 wrong, and the engine can't tell which the user means, so a pair can't be turned
-on. For a stored pair the order in which the entries were applied is the only one
-that can't lose an original, and refusing to start or rewriting the profile would
-be worse than showing a Failed entry.
+on. For a stored pair, refusing to start or rewriting the profile would be worse
+than showing a Failed entry. The hand-off is where the units are loaded and
+reverted, so a late read, which the profile-time ranking can't see, is covered
+too.
 
 **Alternative.** Leave units that share a value out of each other's drift
 accounting. That keeps both enabled and still has them overwrite each other on
@@ -2407,10 +2416,17 @@ every trigger, so the value depends on the order of events.
 
 **Cost.** For entries that have applied nothing yet the order between a tweak and a
 custom action is a rule, not a record: the profile doesn't say which was turned on
-first. The applied order is of an entry's first unit, so an entry whose units were
-applied apart (a per-user one, for a user who signed in later) is ranked by the
-first. Putting back the later entry writes the value of the earlier one once, as
-the original it saved. Names are compared with
+first. The applied order is of an entry's first unit, and the start ranks by the
+profile's order until `applied.toml` is read, so for an entry whose units were
+applied apart (per user, or one with several actions) or a late read the kept
+entry can be the one applied later. That only chooses the winner: the original is
+handed over as described, and the refused entry's own change is never written
+back over the kept one's. A power unit is handed over per source; the sources no
+kept unit sets are reverted as usual. The hand-off needs the same exact target. A
+registry `Start` value and a service action on that service clash, but their
+originals are a number and a start type, so a refused one of them is reverted
+with its own saved original and a kept one's original can be lost; that pair is not
+covered. Names are compared with
 both sides lower-cased, which matches Windows' case folding for the names a
 person types, not for every Unicode edge. A registry action on
 `SYSTEM\CurrentControlSet\Services\<name>\Start` and a service action on the same
