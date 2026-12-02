@@ -274,6 +274,14 @@ original, and the kept units write their own data again if the value isn't
 theirs. Which entry is kept doesn't decide whether an original is lost. Same data
 on both is fine.
 
+A service's `Start` or `DelayedAutostart` value and a service start type are one
+setting that keeps its original in two shapes, and `ControlSet001` is read as
+`CurrentControlSet` in the machine hive. A unit that isn't wanted (its entry is
+refused, agrees with the kept one, or was turned off) and overlaps a kept one in
+that way isn't reverted or handed over: it waits with its original, flagged as
+held, and is put back once the kept entry is off. The history says it waits, as
+information, not as a failure.
+
 ## States
 
 | State             | Meaning                                                                  |

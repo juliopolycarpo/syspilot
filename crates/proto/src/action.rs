@@ -237,13 +237,16 @@ impl Action {
     /// `DelayedAutostart` value (`SYSTEM\CurrentControlSet\Services\<name>`)
     /// and a service action on the same service set one thing, and are
     /// compared as one: the service action writes `DelayedAutostart` too, for
-    /// an automatic start. The service action names the target then. The same
-    /// key through `ControlSet001` is another path and isn't recognised.
+    /// an automatic start. The service action names the target then. A key
+    /// under `SYSTEM\ControlSet001` is read as the one under
+    /// `CurrentControlSet`: the current control set is 1 on a machine that
+    /// started normally, and a refusal that isn't needed is the safer error.
     pub fn conflict_target(&self, other: &Action) -> Option<String> {
         match (self, other) {
             (Self::Registry(a), Self::Registry(b)) => {
-                let same_value =
-                    a.scope == b.scope && same_name(&a.key, &b.key) && same_name(&a.name, &b.name);
+                let same_value = a.scope == b.scope
+                    && same_key(a.scope, &a.key, &b.key)
+                    && same_name(&a.name, &b.name);
                 (same_value && a.data != b.data).then(|| a.target_path())
             }
             (Self::Service(a), Self::Service(b)) => (same_name(&a.service, &b.service)
@@ -278,7 +281,8 @@ impl Action {
     ///
     /// Narrower than [`Action::conflict_target`] on purpose: a registry
     /// `Start` value and a service action are one thing to Windows but
-    /// keep their originals in different shapes, so they don't share.
+    /// keep their originals in different shapes, so they don't share. They
+    /// [overlap](Action::overlaps_state_with) instead.
     pub fn shares_state_with(&self, other: &Action) -> bool {
         match (self, other) {
             (Self::Registry(a), Self::Registry(b)) => {
@@ -295,6 +299,37 @@ impl Action {
                 same_setting
                     && ((a.ac.is_some() && b.ac.is_some()) || (a.dc.is_some() && b.dc.is_some()))
             }
+            _ => false,
+        }
+    }
+
+    /// Whether both actions write one piece of state without
+    /// [sharing](Action::shares_state_with) it as the same kind of value, so
+    /// that neither one's saved original can be handed to the other as it is:
+    ///
+    /// - a registry value of a service's own key (`Start` or
+    ///   `DelayedAutostart`) and a service action on that service, whose
+    ///   original is a start type. Reverting the service action writes
+    ///   `DelayedAutostart` when the original was automatic, whatever the
+    ///   action itself wrote, so the delay overlaps with every start type;
+    /// - one registry value through `CurrentControlSet` and through
+    ///   `ControlSet001`, which is the same value only while the current
+    ///   control set is 1, so what one saved may not be the other's.
+    ///
+    /// Whether the same user's hive or plan applies is up to the caller, as
+    /// for [`Action::shares_state_with`].
+    pub fn overlaps_state_with(&self, other: &Action) -> bool {
+        match (self, other) {
+            (Self::Registry(a), Self::Registry(b)) => {
+                a.scope == b.scope
+                    && same_key(a.scope, &a.key, &b.key)
+                    && same_name(&a.name, &b.name)
+                    && !self.shares_state_with(other)
+            }
+            (Self::Registry(registry), Self::Service(service))
+            | (Self::Service(service), Self::Registry(registry)) => registry
+                .service_start_value()
+                .is_some_and(|(name, _)| same_name(name, &service.service)),
             _ => false,
         }
     }
@@ -391,8 +426,41 @@ fn same_name(a: &str, b: &str) -> bool {
     }
 }
 
-/// Where every service's own key is, under `HKEY_LOCAL_MACHINE`.
-const SERVICES_KEY_PREFIX: &str = r"SYSTEM\CurrentControlSet\Services\";
+/// Where every service's own key is, under `HKEY_LOCAL_MACHINE`, with the
+/// current control set named as `ControlSet001` too.
+const SERVICES_KEY_PREFIXES: [&str; 2] =
+    [r"SYSTEM\CurrentControlSet\Services\", r"SYSTEM\ControlSet001\Services\"];
+
+const CURRENT_CONTROL_SET: &str = r"SYSTEM\CurrentControlSet\";
+const FIRST_CONTROL_SET: &str = r"SYSTEM\ControlSet001\";
+
+/// Whether two registry keys are the same one: `same_name` for each part, and
+/// `SYSTEM\ControlSet001` is `SYSTEM\CurrentControlSet`. The current control
+/// set is the one `HKLM\SYSTEM\Select\Current` names, 1 on a machine that
+/// started normally; one that fell back to the last known good
+/// configuration has 2. Reading that number needs the registry, which this
+/// crate doesn't touch, so the alias is assumed: it can refuse two entries
+/// that don't clash on such a machine, never admit two that do. Only the
+/// machine hive has a `SYSTEM` tree: in a user's hive `ControlSet001` is a
+/// key like any other.
+fn same_key(scope: Scope, a: &str, b: &str) -> bool {
+    let current = |key: &str| -> String {
+        match key.get(..FIRST_CONTROL_SET.len()) {
+            Some(head) if scope == Scope::Machine && same_name(head, FIRST_CONTROL_SET) => {
+                format!("{CURRENT_CONTROL_SET}{}", key.get(FIRST_CONTROL_SET.len()..).unwrap_or(""))
+            }
+            _ => key.to_owned(),
+        }
+    };
+    same_name(&current(a), &current(b))
+}
+
+/// Which value of a service's own key a registry action writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServiceValue {
+    Start,
+    DelayedAutostart,
+}
 
 impl StartType {
     /// What the service's `Start` registry value holds for this start type.
@@ -412,27 +480,40 @@ impl RegistryAction {
     /// something the service action's start type doesn't hold. The service
     /// action writes `DelayedAutostart` too, but only for an automatic start.
     fn start_clashes_with(&self, service: &ServiceAction) -> Option<String> {
-        let name = self.key.get(SERVICES_KEY_PREFIX.len()..).filter(|_| {
-            self.key
-                .get(..SERVICES_KEY_PREFIX.len())
-                .is_some_and(|prefix| same_name(prefix, SERVICES_KEY_PREFIX))
-        })?;
-        if self.scope != Scope::Machine || !same_name(name, &service.service) {
+        let (name, value) = self.service_start_value()?;
+        if !same_name(name, &service.service) {
             return None;
         }
-        let agrees = if self.name.eq_ignore_ascii_case("Start") {
-            self.data == RegData::Dword(service.start.registry_start())
-        } else if self.name.eq_ignore_ascii_case("DelayedAutostart") {
-            match service.start {
+        let agrees = match value {
+            ServiceValue::Start => self.data == RegData::Dword(service.start.registry_start()),
+            ServiceValue::DelayedAutostart => match service.start {
                 StartType::Automatic => self.data == RegData::Dword(0),
                 StartType::AutomaticDelayed => self.data == RegData::Dword(1),
                 // The service action leaves the value alone for these.
                 StartType::Manual | StartType::Disabled => true,
-            }
+            },
+        };
+        (!agrees).then(|| format!("Service {} start type", service.service))
+    }
+
+    /// The service and the value of its own key this action writes, when it
+    /// writes `Start` or `DelayedAutostart` of `Services\<name>`.
+    fn service_start_value(&self) -> Option<(&str, ServiceValue)> {
+        if self.scope != Scope::Machine {
+            return None;
+        }
+        let name = SERVICES_KEY_PREFIXES.iter().find_map(|prefix| {
+            let head = self.key.get(..prefix.len())?;
+            same_name(head, prefix).then(|| self.key.get(prefix.len()..)).flatten()
+        })?;
+        let value = if self.name.eq_ignore_ascii_case("Start") {
+            ServiceValue::Start
+        } else if self.name.eq_ignore_ascii_case("DelayedAutostart") {
+            ServiceValue::DelayedAutostart
         } else {
             return None;
         };
-        (!agrees).then(|| format!("Service {} start type", service.service))
+        Some((name, value))
     }
 
     /// The value without its data, e.g. `HKLM\SOFTWARE\Policies\…\AllowTelemetry`.
@@ -1099,6 +1180,132 @@ mod tests {
         )));
         let command_action = Action::Command(command(r"C:\x.exe"));
         assert!(!command_action.shares_state_with(&command_action), "(commands): never shared");
+    }
+
+    /// A key under `ControlSet001` is the current control set's on a machine
+    /// that started normally, so the two paths are one value.
+    #[test]
+    fn control_set_001_is_the_current_control_set() {
+        let through_control_set = |name: &str, data: RegData| {
+            Action::Registry(RegistryAction {
+                scope: Scope::Machine,
+                key: format!(r"system\ControlSet001\Services\{name}"),
+                name: "Start".into(),
+                data,
+            })
+        };
+        let disabled = service("DiagTrack", StartType::Disabled);
+        assert_eq!(
+            through_control_set("DiagTrack", RegData::Dword(3)).conflict_target(&disabled),
+            Some("Service DiagTrack start type".to_owned()),
+            "(ControlSet001 Start 3 against disabled): expected a clash"
+        );
+        assert!(
+            through_control_set("DiagTrack", RegData::Dword(4))
+                .conflict_target(&disabled)
+                .is_none(),
+            "(ControlSet001 Start 4 against disabled): expected no clash"
+        );
+        let current = start_value("DiagTrack", RegData::Dword(3));
+        let first = through_control_set("DiagTrack", RegData::Dword(4));
+        assert!(
+            current.conflict_target(&first).is_some(),
+            "(CurrentControlSet 3 against ControlSet001 4, one value): expected a clash"
+        );
+        let other_set = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: r"SYSTEM\ControlSet002\Services\DiagTrack".into(),
+            name: "Start".into(),
+            data: RegData::Dword(4),
+        });
+        assert!(
+            current.conflict_target(&other_set).is_none(),
+            "(ControlSet002): expected another path, no clash"
+        );
+    }
+
+    /// Only the machine hive has a `SYSTEM` tree; `ControlSet001` in a user's
+    /// hive is a key like any other.
+    #[test]
+    fn control_set_001_is_an_alias_in_the_machine_hive_only() {
+        let in_hive = |scope: Scope, key: &str, data: u32| {
+            Action::Registry(RegistryAction {
+                scope,
+                key: key.into(),
+                name: "Value".into(),
+                data: RegData::Dword(data),
+            })
+        };
+        for (scope, aliased) in [(Scope::Machine, true), (Scope::User, false)] {
+            let current = in_hive(scope, r"SYSTEM\CurrentControlSet\Control\X", 1);
+            let first = in_hive(scope, r"SYSTEM\ControlSet001\Control\X", 2);
+            assert_eq!(
+                current.conflict_target(&first).is_some(),
+                aliased,
+                "({scope:?}, conflict): expected the alias: {aliased}"
+            );
+            assert_eq!(
+                current.overlaps_state_with(&first),
+                aliased,
+                "({scope:?}, overlap): expected the alias: {aliased}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_start_value_and_a_service_action_overlap_without_sharing() {
+        let disabled = service("DiagTrack", StartType::Disabled);
+        let start = start_value("diagtrack", RegData::Dword(4));
+        assert!(
+            start.overlaps_state_with(&disabled) && disabled.overlaps_state_with(&start),
+            "(Start value and service action, either order): expected an overlap"
+        );
+        assert!(
+            !start_value("Other", RegData::Dword(4)).overlaps_state_with(&disabled),
+            "(another service): expected no overlap"
+        );
+        assert!(!disabled.overlaps_state_with(&disabled), "(two service actions): they share");
+        assert!(
+            !start.overlaps_state_with(&start),
+            "(one registry value): it is shared, not overlapped"
+        );
+
+        // Reverting a service action writes the delay of an automatic
+        // original, whatever the action wrote, so every start type overlaps.
+        let delay = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: r"SYSTEM\ControlSet001\Services\DiagTrack".into(),
+            name: "DelayedAutostart".into(),
+            data: RegData::Dword(1),
+        });
+        for start_type in [
+            StartType::Automatic,
+            StartType::AutomaticDelayed,
+            StartType::Manual,
+            StartType::Disabled,
+        ] {
+            assert!(
+                delay.overlaps_state_with(&service("DiagTrack", start_type)),
+                "(DelayedAutostart and {start_type}): expected an overlap"
+            );
+        }
+        let parameters = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: r"SYSTEM\CurrentControlSet\Services\DiagTrack\Parameters".into(),
+            name: "Start".into(),
+            data: RegData::Dword(4),
+        });
+        assert!(!parameters.overlaps_state_with(&disabled), "(a subkey): expected no overlap");
+
+        // The same value by two paths overlaps; by one path it is shared.
+        let through_current = registry(r"SYSTEM\CurrentControlSet\Control\X", RegData::Dword(1));
+        let through_first = registry(r"SYSTEM\ControlSet001\Control\X", RegData::Dword(2));
+        assert!(
+            through_current.overlaps_state_with(&through_first)
+                && !through_current.shares_state_with(&through_first),
+            "(CurrentControlSet and ControlSet001): expected an overlap that isn't shared"
+        );
+        assert!(!through_current.overlaps_state_with(&through_current.clone()));
     }
 
     #[test]

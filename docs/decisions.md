@@ -2425,10 +2425,35 @@ entry can be the one applied later. That only chooses the winner: the original i
 handed over as described, and the refused entry's own change is never written
 back over the kept one's. A power unit is handed over per source; the sources no
 kept unit sets are reverted as usual. The hand-off needs the same exact target. A
-registry `Start` value and a service action on that service clash, but their
-originals are a number and a start type, so a refused one of them is reverted
-with its own saved original and a kept one's original can be lost; that pair is not
-covered. Names are compared one character at a time after mapping each to
+registry `Start` or `DelayedAutostart` value and a service action on that service
+clash, and write one setting, but their originals are a number and a start type
+that don't map one to one (`Start` `2` is automatic with or without a delay, a
+value can be absent, and reverting a start type writes the delay of an automatic
+original). The snapshot isn't converted: a guess would lose the delay or the
+absent value. A unit that isn't wanted and overlaps a unit that stays is held
+instead, whether its entry is refused, agrees with the kept one (`Start` `4`
+and disabled) or was only turned off. Nothing is written for it, it stays in
+`applied.toml` with its snapshot, flagged `held` and as a revert still to do (so
+that it's left out of enforcement), and one history line says it's waiting. The
+line is information, not a failure: nothing was tried. It says "another way"
+only when the data differs. The units that stay write their own data again if
+the value is the held unit's. When no unit that stays overlaps it any more (the
+kept entry is off, or the refusal is lifted, which makes the unit wanted
+again), the flags are cleared and it's reverted as usual with its own snapshot,
+so a revert that then fails is told once like any other. Units are reverted
+newest first, so turning every entry off puts each original back in turn: the
+held unit's is the last write. The price is that an original stays held for as
+long as the entry it overlaps is on. The fake services show a `Start` value
+written in the registry at once, where the service control manager caches the
+start type until a restart; the hold writes nothing for the held unit, so it
+doesn't depend on which of the two a read sees. The same holds for one registry value reached through `CurrentControlSet`
+and through `ControlSet001` in the machine hive, which `conflict_target` reads as one key (the
+current control set is 1 on a machine that started normally; one that fell back
+to the last known good configuration is 2, where a refusal can happen that isn't
+needed, but never one that's missed), and whose snapshots may belong to two
+values, so they aren't handed over either. The current control set's own number
+(`ControlSet002`) isn't read: that needs the registry, which `proto` doesn't
+touch, and `clash` takes plain data. Names are compared one character at a time after mapping each to
 upper case when that is one character, as `RtlUpcaseUnicodeChar` does, so the
 Greek final sigma is the same name as the other and the Kelvin sign is not a `k`.
 Windows' table and Rust's may differ for a character added to Unicode recently,
@@ -2437,8 +2462,8 @@ which no name a person types has. A registry action on
 service action on the same service are one target (a delayed automatic start counts
 as `Start` `2` and `DelayedAutostart` `1`, an automatic one as `2` and `0`; the
 service action writes the second only for an automatic start, as
-`win/services.rs` does). The same key through `ControlSet001` or another control
-set is another path and isn't recognised. The line that tells a refusal is
+`win/services.rs` does). The same key through `ControlSet001` is the same path
+(above); one through another control set isn't recognised. The line that tells a refusal is
 checked against the history that was read: a start that couldn't read
 `history.toml` adds it once more, so it can show twice after that start. Two entries that set different keys that Windows ties together
 (a policy and the setting it overrides) aren't found: that needs knowledge of the

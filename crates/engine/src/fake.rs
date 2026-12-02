@@ -209,6 +209,58 @@ struct ServicesState {
     start: BTreeMap<String, ServiceStart>,
     protected: BTreeSet<String>,
     changes: usize,
+    /// The registry the services' `Start` and `DelayedAutostart` values live
+    /// in, when linked. Their start types are then those values and `start`
+    /// is unused.
+    registry: Option<FakeRegistry>,
+}
+
+/// The key of a service in the registry, as the fake links it.
+fn service_key(service: &str) -> String {
+    format!(r"SYSTEM\CurrentControlSet\Services\{service}")
+}
+
+/// Writes what Windows keeps in the service's key for `start`, as the service
+/// control manager does: `Start`, and `DelayedAutostart` for an automatic one.
+fn store_start(registry: &FakeRegistry, service: &str, start: ServiceStart) {
+    let key = service_key(service);
+    let (code, delayed) = match start {
+        ServiceStart::Boot => (0, None),
+        ServiceStart::System => (1, None),
+        ServiceStart::Automatic => (2, Some(0)),
+        ServiceStart::AutomaticDelayed => (2, Some(1)),
+        ServiceStart::Manual => (3, None),
+        ServiceStart::Disabled => (4, None),
+    };
+    let mut state = lock(&registry.0);
+    state.store(&Hive::Machine, &key, "Start", Some(RegValue::from_dword(code)));
+    if let Some(delayed) = delayed {
+        state.store(&Hive::Machine, &key, "DelayedAutostart", Some(RegValue::from_dword(delayed)));
+    }
+}
+
+/// The start type the values of the service's key say, `None` without a
+/// `Start` value.
+fn read_start(registry: &FakeRegistry, service: &str) -> Result<Option<ServiceStart>, OsError> {
+    let key = service_key(service);
+    let value = |name: &str| registry.value(&Hive::Machine, &key, name);
+    let Some(start) = value("Start") else { return Ok(None) };
+    Ok(Some(match start.dword() {
+        Some(0) => ServiceStart::Boot,
+        Some(1) => ServiceStart::System,
+        Some(2) if value("DelayedAutostart").and_then(|delay| delay.dword()) == Some(1) => {
+            ServiceStart::AutomaticDelayed
+        }
+        Some(2) => ServiceStart::Automatic,
+        Some(3) => ServiceStart::Manual,
+        Some(4) => ServiceStart::Disabled,
+        _ => {
+            return Err(OsError::stated(format!(
+                "query service {service}: expected Start 0..=4 | received: {}",
+                start.describe()
+            )));
+        }
+    }))
 }
 
 /// An in-memory service control manager.
@@ -218,7 +270,30 @@ pub struct FakeServices(Arc<Mutex<ServicesState>>);
 impl FakeServices {
     /// Installs a service, or changes its start type from outside.
     pub fn install(&self, service: &str, start: ServiceStart) {
-        lock(&self.0).start.insert(service.to_ascii_lowercase(), start);
+        let mut state = lock(&self.0);
+        match &state.registry {
+            Some(registry) => store_start(registry, service, start),
+            None => {
+                state.start.insert(service.to_ascii_lowercase(), start);
+            }
+        }
+    }
+
+    /// Keeps the services' start types in `registry`, as Windows does: a
+    /// service's start type is its key's `Start` value (and `DelayedAutostart`
+    /// for an automatic one), so that a registry action and a service action
+    /// on one service see each other's writes. Services installed before
+    /// move there.
+    ///
+    /// Not as Windows does in one respect: the service control manager
+    /// caches a service's start type, so a change made in the registry shows
+    /// in `start_type` only after a restart, where the fake shows it at once.
+    pub fn link_to(&self, registry: &FakeRegistry) {
+        let mut state = lock(&self.0);
+        for (service, start) in std::mem::take(&mut state.start) {
+            store_start(registry, &service, start);
+        }
+        state.registry = Some(registry.clone());
     }
 
     /// Makes configuration changes to `service` fail with access denied.
@@ -234,7 +309,11 @@ impl FakeServices {
 
 impl Services for FakeServices {
     fn start_type(&self, service: &str) -> Result<Option<ServiceStart>, OsError> {
-        Ok(lock(&self.0).start.get(&service.to_ascii_lowercase()).copied())
+        let state = lock(&self.0);
+        match &state.registry {
+            Some(registry) => read_start(registry, service),
+            None => Ok(state.start.get(&service.to_ascii_lowercase()).copied()),
+        }
     }
 
     fn set_start_type(&self, service: &str, start: ServiceStart) -> Result<(), OsError> {
@@ -243,6 +322,14 @@ impl Services for FakeServices {
         let context = format!("configure service {service}");
         if state.protected.contains(&name) {
             return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
+        }
+        if let Some(registry) = state.registry.clone() {
+            if read_start(&registry, service)?.is_none() {
+                return Err(OsError::new(OsErrorKind::NotFound, context, 1060));
+            }
+            store_start(&registry, service, start);
+            state.changes += 1;
+            return Ok(());
         }
         match state.start.get_mut(&name) {
             Some(current) => {
@@ -1179,6 +1266,49 @@ mod tests {
             services.set_start_type("WinDefend", ServiceStart::Disabled).unwrap_err().kind,
             OsErrorKind::AccessDenied
         );
+    }
+
+    #[test]
+    fn linked_services_keep_their_start_type_in_the_registry_as_windows_does() {
+        let registry = FakeRegistry::default();
+        let services = FakeServices::default();
+        services.install("Early", ServiceStart::Manual);
+        services.link_to(&registry);
+        services.install("Spooler", ServiceStart::AutomaticDelayed);
+        let key = r"SYSTEM\CurrentControlSet\Services\Spooler";
+        let read = |service: &str, name: &str| {
+            registry.value(
+                &Hive::Machine,
+                &format!(r"SYSTEM\CurrentControlSet\Services\{service}"),
+                name,
+            )
+        };
+        assert_eq!(read("Early", "Start"), Some(RegValue::from_dword(3)), "(moved on link)");
+        assert_eq!(read("Spooler", "Start"), Some(RegValue::from_dword(2)), "(delayed: Start)");
+        assert_eq!(read("Spooler", "DelayedAutostart"), Some(RegValue::from_dword(1)));
+
+        // A registry write is a start type change, and the other way round.
+        registry.set_external(&Hive::Machine, key, "Start", Some(RegValue::from_dword(4)));
+        assert_eq!(services.start_type("Spooler").unwrap(), Some(ServiceStart::Disabled));
+        services.set_start_type("Spooler", ServiceStart::Automatic).unwrap();
+        assert_eq!(read("Spooler", "Start"), Some(RegValue::from_dword(2)), "(Start)");
+        assert_eq!(
+            read("Spooler", "DelayedAutostart"),
+            Some(RegValue::from_dword(0)),
+            "(automatic start): expected the delay cleared"
+        );
+        services.set_start_type("Spooler", ServiceStart::Manual).unwrap();
+        assert_eq!(
+            read("Spooler", "DelayedAutostart"),
+            Some(RegValue::from_dword(0)),
+            "(manual start): expected the delay left alone"
+        );
+        assert_eq!(
+            services.set_start_type("Nope", ServiceStart::Disabled).unwrap_err().kind,
+            OsErrorKind::NotFound,
+            "(a service without a Start value): expected NotFound"
+        );
+        assert_eq!(services.start_type("Nope").unwrap(), None);
     }
 
     const PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
