@@ -146,9 +146,9 @@ pub fn page_content_width(window: f64) -> f64 {
 /// The width a card leaves for what is in it, in a page column `content` wide:
 /// the column less the padding and the border at both sides.
 ///
-/// Content that takes a width of its own (a box of the custom action form, a
-/// row in a folded group) has to take this and not the padding alone: it ended
-/// 2 px past the padding edge of the card, at the border's thickness twice.
+/// Content that takes a width of its own (a box of the custom action form) has
+/// to take this and not the padding alone: it ended 2 px past the padding edge
+/// of the card, at the border's thickness twice.
 pub fn card_inner_width(content: f64) -> f64 {
     (content - 2.0 * (CARD_PADDING + CARD_BORDER)).max(0.0)
 }

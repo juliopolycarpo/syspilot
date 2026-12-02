@@ -1409,32 +1409,32 @@ scale, the minimum stays at the old pixel count until the app restarts, so it
 is too small on a monitor of a higher scale and too large on one of a lower
 scale.
 
-## 45. A folded Sensors group takes its width from the page
+## 45. A folded Sensors group stretches its rows across the control
 
-**Decision.** The content of the "More readings" `Expander` on Sensors is a
-panel with a width of its own: `model::card_inner_width` of the page column
-(`folded_rows` in `pages/sensors.rs`), so its rows are as wide as the rows of
-the card above.
+**Decision.** The "More readings" `Expander` on Sensors sets
+`horizontal_content_alignment(Stretch)` (`folded_group` in
+`pages/sensors.rs`), so its rows are as wide as the rows of the card above.
 
 **Why.** An `Expander` centers its content at the width the content asks for,
 the way a button does for what it holds, whatever alignment the content has
-itself, and windows-reactor 0.100 had no `horizontal_content_alignment` for
-it (0.101 has one; see #325). Measured with UI Automation in `--demo` at the
-Advanced level, the rows of a folded group were 144 px narrower than the
-card's at 1180 px (609 against 753) and 156 px at 640 px (378 against 534),
-and off to the middle. The
-control leaves its content 16 px of padding and 1 px of border at each side,
-as `widgets::card` does, so the card's inside is the width to give.
+itself. Measured with UI Automation in `--demo` at the Advanced level, the
+rows of a folded group were 144 px narrower than the card's at 1180 px (609
+against 753) and 156 px at 640 px (378 against 534), and off to the middle.
+windows-reactor 0.100 had no content alignment for the control, so the first
+version of this decision gave the content a panel with a width of its own,
+`model::card_inner_width` of the page column: the control leaves its content
+16 px of padding and 1 px of border at each side, as `widgets::card` does.
+0.101 has `horizontal_content_alignment`, and the panel and its width are gone
+(#325).
 
-**Alternative.** Wait for the toolkit to expose the alignment. That leaves the
-rows narrower until it does.
+**Alternative.** Keep the width. It is worked out from the window width the
+app was told about, not by the layout, so a toolkit update or a theme that
+changes the padding or the border of the control leaves the rows off by the
+difference.
 
-**Cost.** The width is worked out from the window width the app was told
-about, and not by the layout: if a toolkit update or a theme changes the
-padding or the border of the control, the rows are off by the difference.
-Check it when the crate is bumped, with `Total load` and `Core 1` of the first
-device in `--demo`, which share their left and right edges now. When the
-toolkit has the alignment, set it to stretch and drop the width.
+**Cost.** The group relies on the control's own layout. Check it when the crate
+is bumped, with `Total load` and `Core 1` of the first device in `--demo`,
+which share their left and right edges.
 
 ## 46. The list waits for the first performance counter, whichever probe adds it
 
