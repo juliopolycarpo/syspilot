@@ -259,7 +259,7 @@ pub fn column(index: i32) -> Border {
 }
 
 /// `cell` holding `content`, or left empty when there is none. A view has no
-/// empty form, so a place that may show nothing is a [`column`] that has
+/// empty form, so a place that may show nothing is a [`column()`] that has
 /// no content.
 pub fn filled(cell: Border, content: Option<View>) -> Border {
     match content {

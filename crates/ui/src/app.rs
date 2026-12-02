@@ -370,8 +370,6 @@ pub enum Message {
     Unfold(String, bool),
     /// The details of a tweak, by id, were opened or closed.
     ShowDetails(String, bool),
-    /// The navigation pane was opened or closed.
-    PaneOpen(bool),
     /// A sensor, by key, was hidden from the Sensors page (`true`) or
     /// shown again.
     HideSensor(String, bool),
@@ -502,8 +500,6 @@ pub struct App {
     pub region_choices: Option<RegionChoices>,
     /// Whether the lists of the Time and language page are being asked for.
     region_choices_loading: bool,
-    /// Whether the navigation pane is open, once the view has said so.
-    pane_open: Option<bool>,
     /// Whether the window is narrow enough for [`model::is_narrow`]. The
     /// window opens wide, and a resize is reported only once it happens.
     narrow: bool,
@@ -1016,7 +1012,6 @@ impl App {
             rename_box: ElementRef::new(),
             region_choices: None,
             region_choices_loading: false,
-            pane_open: None,
             narrow: false,
             window_width: model::OPENING_WIDTH,
         }
@@ -1418,7 +1413,6 @@ impl Component for App {
             Message::FormText(field, text) => self.form.set_text(field, text),
             Message::Unfold(device, open) => set_open(&mut self.unfolded, device, open),
             Message::ShowDetails(id, open) => set_open(&mut self.details_open, id, open),
-            Message::PaneOpen(open) => self.pane_open = Some(open),
             Message::HideSensor(key, hide) => {
                 let hidden = &mut self.preferences.hidden_sensors;
                 let changed = if hide { hidden.insert(key) } else { hidden.remove(&key) };
@@ -1593,16 +1587,9 @@ impl Component for App {
                 .on_selected_tag_changed(context.callback(|tag: Option<Rc<str>>| {
                     Message::Navigate(tag.map(|tag| tag.to_string()))
                 }))
-                .on_is_pane_open_changed(context.callback(Message::PaneOpen))
                 .grid_row(1)
                 .keyed_menu_items(menu)
                 .content(content);
-        // Left unset until the view reports it, so that it starts the way
-        // the window's width suggests, then echoed (see `set_open`).
-        let navigation = match self.pane_open {
-            Some(open) => navigation.is_pane_open(open),
-            None => navigation,
-        };
 
         let title_bar = TitleBar::new().title("SysPilot").grid_row(0).right_header(
             CheckBox::new()
