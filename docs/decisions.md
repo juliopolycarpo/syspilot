@@ -2104,10 +2104,41 @@ handle, where a thread that is joined before the call returns can't outlive it.
 
 **Cost.** A thread is started and joined for each call: a request over a local
 pipe took 45 µs without it and 189 µs with it in a release build (3000 requests
-each), and a load of the app makes up to eight. The service is unchanged. A
+each), and a load of the app makes up to eight. The service needed one change:
+a connection whose client gave up and left lets go of its seat (decision 57). A
 request that names a custom action costs the app one more request first, for
 the profile, which an administrator reads anyway at each load. What the limit
 doesn't count: another entry's failed command that the same request retries
 when the service reconciles, and a per-user command, which runs once for each
 signed-in user. Either can still outlast the limit.
+
+## 57. A connection waiting for the loop checks that its client is still there
+
+**Decision.** A connection's thread that has queued a request waits for the
+loop's answer in steps of 20 seconds (`LIVENESS_CHECK`, the interval a quiet
+subscriber is already asked at). After a step with no answer it asks the pipe
+(`PeekNamedPipe`) whether the client is still there, and if not it returns,
+which gives back the connection's seat and slot. The request stays queued and
+the loop runs it. Its late answer goes to a receiver that is gone, which
+`Host::answer_or_park` ignores.
+
+**Why.** The thread waited with `recv()` and nothing else. Since decision 56 the
+app gives up on a request after 120 seconds and connects again, and the loop
+does one thing at a time, so a long request (a profile command may run up to an
+hour) keeps it from answering. Each retry left a thread behind in `recv()` that
+held a seat: one every 122 seconds, so one account's 16 seats were gone in about
+32 minutes, and every new connection from it, the elevated command line
+included, was refused until the loop answered (#309).
+
+**Alternatives.** Cancelling the request when its client leaves: the loop is the
+one owner of state and may be running it already, so a cancel would need its own
+path through it. Waiting on the pipe and the channel together: that takes
+overlapped I/O, which decision 56 turned down for the same reason. A timer in
+the loop: its wait is infinite while idle, and nothing there has to know about a
+client that left.
+
+**Cost.** A thread that waits for an answer wakes every 20 seconds, and only
+while its request has waited that long for the loop: an idle service has none. A
+client that left is noticed up to 20 seconds later, far below the 122 seconds
+between the app's retries.
 
