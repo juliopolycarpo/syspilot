@@ -836,7 +836,11 @@ may-stop = false
             "(nct677x channel): expected a pwm output within 1..=5 on the NCT6779D | received: pwm 6"
         );
         beyond.pwm = 0;
-        assert!(Nct677xChannel::new(rig.bus.clone(), &beyond).is_err());
+        let error = Nct677xChannel::new(rig.bus.clone(), &beyond).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "(nct677x channel): expected a pwm output within 1..=5 on the NCT6779D | received: pwm 0"
+        );
     }
 
     #[test]
@@ -926,7 +930,11 @@ may-stop = false
                 error.to_string(),
                 format!("(nct677x duty): expected a duty within 0..=100 % | received: {bad}")
             );
-            assert!(channel.set_duty(bad).is_err());
+            assert_eq!(
+                channel.set_duty(bad).unwrap_err().to_string(),
+                error.to_string(),
+                "(set_duty of {bad}): expected the same refusal as take_manual"
+            );
         }
         assert!(rig.fan_writes().is_empty());
     }
@@ -973,7 +981,10 @@ may-stop = false
         );
         // Another channel's registers are as foreign as the output type.
         let other = ControlSnapshot { registers: vec![(0x309, 1), (0x302, 1)] };
-        assert!(channel.restore(&other).is_err());
+        assert_eq!(
+            channel.restore(&other).unwrap_err().to_string(),
+            "(nct677x restore): expected only registers 0x0109 and 0x0102 of this channel | received: 0x01 for register 0x0309"
+        );
         assert!(rig.fan_writes().is_empty());
     }
 
@@ -1024,7 +1035,12 @@ may-stop = false
         channel.set_duty(60.0).unwrap();
         channel.restore(&original).unwrap();
         // Open plus five operations; a failing one releases too.
-        assert!(channel.set_duty(60.0).is_err());
+        assert_eq!(
+            channel.set_duty(60.0).unwrap_err().to_string(),
+            format!(
+                "(nct677x set_duty): expected the channel in manual mode | received: fan-mode register 0x0102 = {BIOS_MODE:#04x}"
+            )
+        );
         assert_eq!(rig.locks.acquired(), vec![BusKind::Isa; 7]);
         assert_eq!(rig.locks.live_guards(), 0);
     }
