@@ -66,11 +66,8 @@ pub fn pipe_client_is_elevated(pipe: &PipeStream) -> bool {
         return false;
     }
     let elevated = effective_token_is_administrator();
-    // SAFETY: trivially safe; drops the impersonation started above.
-    let reverted = unsafe { RevertToSelf() } != 0;
-    // If the thread could not return to its own identity, the answer
-    // obtained under the client's identity is not trusted either.
-    elevated && reverted
+    end_impersonation();
+    elevated
 }
 
 /// The SID of the client on the other end of `pipe`. `None` on any
@@ -84,9 +81,38 @@ pub fn pipe_client_sid(pipe: &PipeStream) -> Option<String> {
         return None;
     }
     let sid = syspilot_engine::win::thread_user_sid();
-    // SAFETY: trivially safe; drops the impersonation started above.
-    let reverted = unsafe { RevertToSelf() } != 0;
-    sid.filter(|_| reverted)
+    end_impersonation();
+    sid
+}
+
+/// Ends the impersonation of a pipe client that the calling thread started,
+/// or ends the process.
+///
+/// A pipe thread serves requests for as long as the service runs. If
+/// `RevertToSelf` failed and the thread went on, every later call on it would
+/// act as the last client, which may be an unprivileged user, and the files,
+/// registry keys and pipes it opens would be checked against that account.
+/// The call has no documented failure for a thread that impersonates, so a
+/// failure means the thread's state can't be trusted, and Microsoft's
+/// guidance for impersonation is to stop the process. Aborting makes the
+/// service control manager record the service as ended without a reason
+/// (1067) and lets its recovery actions start a clean process.
+///
+/// No fake can reach the failing branch: `RevertToSelf` fails only when the
+/// kernel can't replace the thread's token, which a test can't provoke, so
+/// this function has no test of that branch.
+fn end_impersonation() {
+    // SAFETY: trivially safe; drops the impersonation the caller started.
+    if unsafe { RevertToSelf() } == 0 {
+        // A console run shows this; a service has no console, and the abort
+        // is what its control manager records.
+        eprintln!(
+            "(RevertToSelf): expected the pipe thread to return to its own identity | received: {}; \
+             stopping the process rather than serve as the client",
+            std::io::Error::last_os_error()
+        );
+        std::process::abort();
+    }
 }
 
 /// The SID of the account that owns the client process on the other end of
