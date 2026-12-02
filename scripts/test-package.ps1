@@ -136,7 +136,7 @@ function New-TestPackage([string] $version) {
     }
     $output = & (Join-Path $PSScriptRoot 'package.ps1') @arguments
     $package = ($output | Where-Object { $_ -match '\.msi \(' } | Select-Object -Last 1) -replace ' \(.*$'
-    if (-not $package -or -not (Test-Path $package)) {
+    if (-not $package -or -not (Test-Path -LiteralPath $package)) {
         throw "(package): expected package.ps1 to name the package it built | received: $($output -join '; ')"
     }
     $package
