@@ -581,16 +581,23 @@ fn a_running_ping_is_counted_by_its_packet_size_until_it_is_ended() {
         0,
         "(pings with {other:?}): expected none, as the ping has another packet size"
     );
+    let patience = Duration::from_millis(100);
     let waited = Instant::now();
     assert_eq!(
-        pings::still_running_after(&marker, Duration::from_millis(100)),
+        pings::still_running_after(&marker, patience),
         1,
         "(ping that keeps running): expected it counted after the wait"
     );
+    // That the wait waits, and doesn't return at once with the ping counted.
+    // Not the whole patience: a timed wait is only as exact as the system
+    // timer, whose tick is up to 15.6 ms, and CI measured 98.1 ms for a 100 ms
+    // patience (#318). Half of it is far from a tick and far from a wait that
+    // returned at once.
+    let elapsed = waited.elapsed();
     assert!(
-        waited.elapsed() >= Duration::from_millis(100),
-        "(wait for a running ping): expected the whole patience | received: {:?}",
-        waited.elapsed()
+        elapsed >= patience / 2,
+        "(wait for a running ping): expected at least half the patience, {:?} | received: {elapsed:?}",
+        patience / 2
     );
 
     for running in pings::running_with(&marker) {
