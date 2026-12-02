@@ -1828,9 +1828,10 @@ the pipe reads it. All of 300 refused clients in a row read the reason here.
 Waiting for the `Hello` to give the reason would hold the slot again, which is
 what this removes. The listener makes three more calls per connection; its write
 of the refusal can't block, because the outbound buffer of a new connection is
-empty. The release build of `syspilot-svc.exe` grew by 512 bytes (1,575,424 to
-1,575,936 with `cargo build --release -p syspilot-svc`, which is larger than
-CI's build of the same commit).
+empty. The release build of `syspilot-svc.exe` grew by 512 bytes (1,500,672 to
+1,501,184 with `cargo build --release -p syspilot-svc`, which is larger than
+CI's build of the same commit); the smaller allowance for unreadable clients
+added nothing to that.
 
 Where the service can't read any client's process, which hasn't been seen, every
 client would share the 4 seats of the unreadable ones and a second window could
