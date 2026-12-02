@@ -31,8 +31,11 @@ pub const APPLIED_STATE_NAME: &str = "applied.toml";
 /// one is kept as `applied.rejected.2.toml`, and so on up to nine files, so
 /// that no earlier one is replaced.
 pub const REJECTED_APPLIED_STATE_NAME: &str = "applied.rejected.toml";
-/// Most damaged saved states kept aside.
-const KEPT_APPLIED_STATES: u32 = 9;
+/// Name under which a history that could not be parsed is kept, numbered as
+/// the saved states are: `history.rejected.2.toml`, and so on.
+pub const REJECTED_HISTORY_STATE_NAME: &str = "history.rejected.toml";
+/// Most damaged documents of one kind kept aside.
+const KEPT_DAMAGED_COPIES: u32 = 9;
 /// Wait before the first retry of state that couldn't be read or saved.
 const FIRST_STATE_RETRY: Duration = Duration::from_secs(30);
 /// The longest wait between two such retries.
@@ -61,6 +64,23 @@ pub trait StateStore {
     /// stored: `read` turns what isn't UTF-8 into lossy text, which is not
     /// what a person recovering from the copy needs.
     fn keep_aside(&self, from: &str, to: &str) -> Result<(), String>;
+    /// Keeps the damaged document `name` aside under the first free name of
+    /// `kept` (`applied.rejected.toml`), then `applied.rejected.2.toml` and so
+    /// on up to nine, and returns that name. A copy kept earlier is never
+    /// replaced: the document started after the first damage holds what came
+    /// since, and the first still holds what came before.
+    fn keep_damaged(&self, name: &str, kept: &str) -> Result<String, String> {
+        let stem = kept.strip_suffix(".toml").unwrap_or(kept);
+        let names = (1..=KEPT_DAMAGED_COPIES).map(|number| match number {
+            1 => kept.to_owned(),
+            _ => format!("{stem}.{number}.toml"),
+        });
+        // A name that can't be read counts as taken: it may hold a copy.
+        let free = names.into_iter().find(|candidate| matches!(self.read(candidate), Ok(None)));
+        let to = free.ok_or_else(|| format!("{KEPT_DAMAGED_COPIES} copies are kept already"))?;
+        self.keep_aside(name, &to)?;
+        Ok(to)
+    }
 }
 
 /// One enforceable entry: a catalog tweak or a custom action.
@@ -291,6 +311,18 @@ pub struct Enforcer {
     /// applied and `applied.toml` isn't written, so what it holds can't be
     /// replaced unseen. [`Enforcer::reconcile`] reads it again.
     applied_unread: Option<String>,
+    /// Why the saved history is unknown: `history.toml` exists but can't be
+    /// read, or is damaged and can't be kept aside. While set, the lines
+    /// recorded since the start are the whole of `history` and `history.toml`
+    /// isn't written, so the lines it holds can't be replaced unseen.
+    /// [`Enforcer::reconcile`] reads it again and puts the lines recorded
+    /// meanwhile after its own.
+    history_unread: Option<String>,
+    /// Why what is wanted is unknown, as set by [`Enforcer::set_wanted_unread`]:
+    /// the profile that names the enabled entries exists but can't be read.
+    /// While set, nothing is reverted and nothing new is applied: with no entry
+    /// enabled, every unit would count as unwanted.
+    wanted_unread: Option<String>,
     /// What [`Enforcer::rename_entry`], [`Enforcer::forget_entry`] and
     /// [`Enforcer::adopt_plan_copy`] were asked while `applied_unread` was
     /// set, in order, for the units a later read finds.
@@ -335,18 +367,81 @@ impl Enforcer {
             history_dirty: false,
             store_error: None,
             applied_unread: None,
+            history_unread: None,
+            wanted_unread: None,
             pending_changes: Vec::new(),
             snapshot_unsaved: false,
             state_retry_at: None,
             state_retry_wait: FIRST_STATE_RETRY,
         };
-        if let Some(text) = enforcer.store.load(HISTORY_STATE_NAME) {
-            // A damaged history is only a loss of past log lines.
-            let file: HistoryFile = toml::from_str(&text).unwrap_or_default();
-            enforcer.history = file.events.into();
-        }
+        // The history first: what the read of the originals says goes after
+        // the lines already there.
+        enforcer.load_history();
         enforcer.load_applied();
         enforcer
+    }
+
+    /// Reads `history.toml` into `history`, in front of the lines recorded so
+    /// far: none at start, those of the time the file was held later. Returns
+    /// whether what is known about the file changed.
+    ///
+    /// As for [`Enforcer::load_applied`], a file that parses is the history.
+    /// One that is read but doesn't parse is moved to
+    /// [`REJECTED_HISTORY_STATE_NAME`], bytes and all, before anything can
+    /// replace it, and the history starts empty. One that can't be read, or
+    /// can't be kept, holds lines nobody knows: it is never replaced, and
+    /// `history_unread` says why until a later read works.
+    fn load_history(&mut self) -> bool {
+        let unread = match self.store.read(HISTORY_STATE_NAME) {
+            Ok(None) => None,
+            Ok(Some(text)) => match toml::from_str::<HistoryFile>(&text) {
+                Ok(file) => {
+                    self.put_before_history(file.events);
+                    None
+                }
+                Err(error) => {
+                    match self.store.keep_damaged(HISTORY_STATE_NAME, REJECTED_HISTORY_STATE_NAME) {
+                        Ok(kept) => {
+                            self.record(
+                            "",
+                            HistoryKind::Failed,
+                            format!("The saved history couldn't be read, so it starts empty. The file was kept as {kept}: {error}"),
+                        );
+                            None
+                        }
+                        Err(saved) => Some(format!(
+                            "history.toml is damaged ({}) and a copy couldn't be kept: {saved}",
+                            error.message()
+                        )),
+                    }
+                }
+            },
+            Err(reason) => Some(reason),
+        };
+        // A read that fails the same way again is no news.
+        if unread == self.history_unread {
+            return false;
+        }
+        if let Some(reason) = &unread {
+            self.record(
+                "",
+                HistoryKind::Failed,
+                format!("The saved history couldn't be read, so new lines are kept in memory until it can be. The file is left as it is: {reason}"),
+            );
+        }
+        self.history_unread = unread;
+        true
+    }
+
+    /// Puts `events`, the lines of the stored history, before the ones
+    /// recorded since, and keeps the newest of them all up to the cap.
+    fn put_before_history(&mut self, events: Vec<HistoryEvent>) {
+        let mut merged = VecDeque::from(events);
+        merged.append(&mut self.history);
+        while merged.len() > self.config.history_cap {
+            merged.pop_front();
+        }
+        self.history = merged;
     }
 
     /// Reads `applied.toml` into `applied`, which is empty when this runs:
@@ -366,22 +461,24 @@ impl Enforcer {
                     self.applied = file.units;
                     None
                 }
-                Err(error) => match self.keep_damaged_applied() {
-                    Ok(kept) => {
-                        // The snapshots are gone: say so rather than pretend
-                        // nothing was ever applied.
-                        self.record(
+                Err(error) => {
+                    match self.store.keep_damaged(APPLIED_STATE_NAME, REJECTED_APPLIED_STATE_NAME) {
+                        Ok(kept) => {
+                            // The snapshots are gone: say so rather than pretend
+                            // nothing was ever applied.
+                            self.record(
                             "",
                             HistoryKind::Failed,
                             format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {kept}: {error}"),
                         );
-                        None
+                            None
+                        }
+                        Err(saved) => Some(format!(
+                            "applied.toml is damaged ({}) and a copy couldn't be kept: {saved}",
+                            error.message()
+                        )),
                     }
-                    Err(saved) => Some(format!(
-                        "applied.toml is damaged ({}) and a copy couldn't be kept: {saved}",
-                        error.message()
-                    )),
-                },
+                }
             },
             Err(reason) => Some(reason),
         };
@@ -403,27 +500,44 @@ impl Enforcer {
         true
     }
 
-    /// Moves the damaged `applied.toml` to the first free name of
-    /// [`REJECTED_APPLIED_STATE_NAME`], then `applied.rejected.2.toml` and so
-    /// on, and returns that name. An earlier one is never replaced: it may
-    /// hold the originals of settings that are still tweaked, which the file
-    /// started afterwards doesn't.
-    fn keep_damaged_applied(&self) -> Result<String, String> {
-        let names = (1..=KEPT_APPLIED_STATES).map(|number| match number {
-            1 => REJECTED_APPLIED_STATE_NAME.to_owned(),
-            _ => format!("applied.rejected.{number}.toml"),
-        });
-        let free = names.into_iter().find(|name| matches!(self.store.read(name), Ok(None)));
-        let name = free.ok_or_else(|| format!("{KEPT_APPLIED_STATES} copies are kept already"))?;
-        self.store.keep_aside(APPLIED_STATE_NAME, &name)?;
-        Ok(name)
-    }
-
     /// Replaces the entry definitions and the set of enabled entry IDs.
     /// Changes nothing on the system; call [`Enforcer::reconcile`] next.
     pub fn configure(&mut self, entries: Vec<Entry>, enabled: impl IntoIterator<Item = String>) {
         self.entries = entries;
         self.enabled = enabled.into_iter().collect();
+    }
+
+    /// Says whether what is wanted is unknown: `reason` is why the profile
+    /// that names the enabled entries can't be read, or `None` once it is
+    /// known. While it is unknown nothing is reverted and nothing new is
+    /// applied, since with no entry enabled every unit would count as
+    /// unwanted and the next reconcile would revert it. Units already applied
+    /// stay as they are and are still put back when they drift.
+    ///
+    /// The profile is the caller's to read. The engine keeps the retry
+    /// deadline of [`Enforcer::next_deadline`] while it is unknown, and the
+    /// caller reads again when [`Enforcer::retries_state_on`] says so; it then
+    /// calls [`Enforcer::configure`], this with `None` and
+    /// [`Enforcer::reconcile`].
+    pub fn set_wanted_unread(&mut self, reason: Option<String>) {
+        self.wanted_unread = reason;
+        self.arm_state_retry();
+    }
+
+    /// Whether [`Enforcer::trigger`] with `event` tries again what couldn't
+    /// be read or saved, and something is owed. A sign-in and a start do at
+    /// every event, a wake and "Apply again" too, a timer once the retry
+    /// deadline has come, and a change of a registry value never.
+    pub fn retries_state_on(&self, event: &TriggerEvent) -> bool {
+        let retries = match event {
+            TriggerEvent::Boot
+            | TriggerEvent::Logon { .. }
+            | TriggerEvent::Resume
+            | TriggerEvent::Reapply { .. } => true,
+            TriggerEvent::Timer => self.state_retry_is_due(),
+            TriggerEvent::Change(_) => false,
+        };
+        retries && self.state_retry_owed()
     }
 
     /// Makes the applied units match the enabled entries: reverts what is
@@ -444,10 +558,13 @@ impl Enforcer {
     /// skipped, so that a unit isn't evaluated twice (a command with no check
     /// runs at each evaluation).
     fn reconcile_units(&mut self) -> (bool, Vec<UnitKey>) {
-        // Originals that couldn't be read are tried again first. Until they
+        // A history that couldn't be read is tried again first, so that the
+        // lines the read of the originals adds go after its own.
+        let mut changed = self.history_unread.is_some() && self.load_history();
+        // Originals that couldn't be read are tried again next. Until they
         // are known nothing is applied: no unit's original can be saved.
         let retried = self.applied_unread.is_some();
-        let mut changed = retried && self.load_applied();
+        changed |= retried && self.load_applied();
         // Whatever couldn't be saved is tried again by the passes below.
         self.snapshot_unsaved = false;
         // Units a late read found were not there at the start, so nothing
@@ -700,11 +817,14 @@ impl Enforcer {
         [units, self.state_retry_at].into_iter().flatten().min()
     }
 
-    /// Whether the saved originals are unread, or something the engine
-    /// decided is not saved: the snapshot of a unit it left unapplied, the
-    /// units or the history. Nothing else brings it back to those.
+    /// Whether the saved originals, the saved history or what is wanted are
+    /// unread, or something the engine decided is not saved: the snapshot of a
+    /// unit it left unapplied, the units or the history. Nothing else brings
+    /// it back to those.
     fn state_retry_owed(&self) -> bool {
         self.applied_unread.is_some()
+            || self.history_unread.is_some()
+            || self.wanted_unread.is_some()
             || self.snapshot_unsaved
             || self.applied_dirty
             || self.history_dirty
@@ -793,11 +913,19 @@ impl Enforcer {
         self.flush();
     }
 
-    /// Deletes the history.
-    pub fn clear_history(&mut self) {
+    /// Deletes the history. Refused while the saved history can't be read:
+    /// the lines in it are unknown, and the ones in memory are only part of
+    /// it, so nothing is deleted.
+    pub fn clear_history(&mut self) -> Result<(), String> {
+        if let Some(reason) = &self.history_unread {
+            return Err(format!(
+                "The history can't be cleared while it can't be read. Try again in a minute: {reason}"
+            ));
+        }
         self.history.clear();
         self.history_dirty = true;
         self.flush();
+        Ok(())
     }
 
     /// The last failure to persist state, if the most recent save failed.
@@ -962,6 +1090,9 @@ impl Enforcer {
     }
 
     fn revert_unwanted(&mut self) -> bool {
+        if self.wanted_unread.is_some() {
+            return false;
+        }
         let users = self.signed_in_users();
         let mut changed = false;
         // Newest first, so later actions of an entry are undone before
@@ -1057,6 +1188,9 @@ impl Enforcer {
     /// `plans_only`, only the power actions, which gain a unit whenever a
     /// plan is added.
     fn apply_missing(&mut self, plans_only: bool) -> bool {
+        if self.wanted_unread.is_some() {
+            return false;
+        }
         let users = self.signed_in_users();
         let plans = PlanTargets::new();
         // Each target to apply, with whether the plans already held units of
@@ -1477,9 +1611,15 @@ impl Enforcer {
                 .and_then(|text| self.store.save(APPLIED_STATE_NAME, &text));
             self.applied_dirty = result.is_err();
         }
-        // Not held back by the unread originals: the line that says why
-        // nothing is applied belongs on disk too.
-        if self.history_dirty && (result.is_ok() || blocked) {
+        if let Some(reason) = &self.history_unread {
+            // The same for the lines in the file: `history` holds only those
+            // recorded since the start, and a save would replace the rest.
+            let held =
+                Err(format!("the saved history isn't replaced while it can't be read: {reason}"));
+            result = result.and(held);
+        } else if self.history_dirty && (result.is_ok() || blocked) {
+            // Not held back by the unread originals: the line that says why
+            // nothing is applied belongs on disk too.
             let file = HistoryFile { events: self.history.iter().cloned().collect() };
             let saved = toml::to_string(&file)
                 .map_err(|error| error.to_string())
@@ -4049,7 +4189,7 @@ dc = 5
             [HistoryKind::Restored, HistoryKind::Restored, HistoryKind::Restored],
             "(history capped at 3 after 6 lines): expected the newest three"
         );
-        fixture.enforcer.clear_history();
+        assert_eq!(fixture.enforcer.clear_history(), Ok(()), "(clear of a readable history)");
         assert_eq!(
             fixture.kinds(),
             Vec::<HistoryKind>::new(),
@@ -4111,7 +4251,7 @@ dc = 5
             ["line 4", "line 3", "line 2"],
             "(history of 3 after 5 notes): expected the newest three, newest first"
         );
-        fixture.enforcer.clear_history();
+        assert_eq!(fixture.enforcer.clear_history(), Ok(()), "(clear of a readable history)");
         assert_eq!(
             fixture.kinds(),
             Vec::<HistoryKind>::new(),
@@ -4180,7 +4320,7 @@ dc = 5
         );
         assert_eq!(fixture.kinds(), [HistoryKind::Failed], "(history): expected the failure once");
         fixture.store.fail_saves(false);
-        fixture.enforcer.clear_history();
+        assert_eq!(fixture.enforcer.clear_history(), Ok(()), "(clear of a readable history)");
         assert_eq!(fixture.enforcer.store_error(), None);
     }
 
@@ -4976,7 +5116,7 @@ dc = 5
     fn a_damaged_file_is_left_alone_when_every_name_for_a_copy_is_taken() {
         let fixture = Fixture::new();
         fixture.store.save(REJECTED_APPLIED_STATE_NAME, "kept 1").unwrap();
-        for number in 2..=KEPT_APPLIED_STATES {
+        for number in 2..=KEPT_DAMAGED_COPIES {
             fixture.store.save(&format!("applied.rejected.{number}.toml"), "kept").unwrap();
         }
         fixture.store.save(APPLIED_STATE_NAME, "unit = 7").unwrap();
@@ -5040,6 +5180,328 @@ dc = 5
             "(damaged applied.toml, store working): expected the copy kept"
         );
         assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(entry): expected it applied");
+    }
+
+    /// The detail of each line of the stored history, oldest first.
+    fn stored_history_details(store: &MemoryStateStore) -> Vec<String> {
+        let text = store.load(HISTORY_STATE_NAME).unwrap_or_default();
+        let file: HistoryFile = toml::from_str(&text).unwrap_or_else(|error| {
+            panic!("(history.toml): expected a stored history | received: {error}: {text}")
+        });
+        file.events.into_iter().map(|event| event.detail).collect()
+    }
+
+    /// The detail of each line `enforcer` shows, oldest first.
+    fn shown_history_details(enforcer: &Enforcer) -> Vec<String> {
+        enforcer.history(100).into_iter().rev().map(|event| event.detail).collect()
+    }
+
+    /// A start while another program held `history.toml` open read it as
+    /// empty, and the first line recorded replaced the file: every older line
+    /// was gone.
+    #[test]
+    fn a_history_that_cannot_be_read_is_not_replaced_and_gets_the_new_lines_after_its_own() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.note("test.old", HistoryKind::Applied, "an old line");
+        let stored = fixture.store.bytes(HISTORY_STATE_NAME);
+        assert!(stored.is_some(), "(history.toml after a line): expected it saved");
+        fixture.store.make_unreadable(HISTORY_STATE_NAME, true);
+
+        let mut restarted = fixture.restarted();
+        restarted.note("test.new", HistoryKind::Applied, "a new line");
+        let start = fixture.fake.clock.monotonic();
+
+        assert_eq!(
+            fixture.store.bytes(HISTORY_STATE_NAME),
+            stored,
+            "(history.toml while it can't be read): expected it untouched"
+        );
+        assert!(
+            restarted
+                .store_error()
+                .is_some_and(|error| error.contains("history.toml couldn't be read")),
+            "(store error while the history can't be read): expected the reason | received: {:?}",
+            restarted.store_error()
+        );
+        assert_eq!(
+            deadline_in_secs(&restarted, start),
+            Some(30),
+            "(retry deadline while the history can't be read): expected 30 seconds out"
+        );
+        let shown = shown_history_details(&restarted);
+        assert!(
+            shown.len() == 2
+                && shown[0].starts_with("The saved history couldn't be read")
+                && shown[1] == "a new line",
+            "(history shown while the file can't be read): expected why, then the new line | received: {shown:?}"
+        );
+
+        fixture.store.make_unreadable(HISTORY_STATE_NAME, false);
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        restarted.trigger(&TriggerEvent::Timer);
+
+        let saved = stored_history_details(&fixture.store);
+        assert!(
+            saved.len() == 3
+                && saved[0] == "an old line"
+                && saved[1].starts_with("The saved history couldn't be read")
+                && saved[2] == "a new line",
+            "(history.toml once it can be read): expected the old line, then the new ones | received: {saved:?}"
+        );
+        assert_eq!(restarted.store_error(), None, "(store error once the history is read)");
+        assert_eq!(restarted.next_deadline(), None, "(deadline once saved): expected none");
+    }
+
+    /// The lines the file held and the ones recorded meanwhile share one cap.
+    #[test]
+    fn the_lines_of_a_history_read_late_and_the_new_ones_are_capped_together() {
+        let fake = FakeOs::default();
+        let store = MemoryStateStore::default();
+        let capped = || {
+            let config = EnforcerConfig { history_cap: 3, ..EnforcerConfig::default() };
+            Enforcer::new(fake.os(), Box::new(store.clone()), config)
+        };
+        let mut first = capped();
+        for line in ["old 1", "old 2", "old 3"] {
+            first.note("test", HistoryKind::Applied, line);
+        }
+        store.make_unreadable(HISTORY_STATE_NAME, true);
+        let mut restarted = capped();
+        restarted.note("test", HistoryKind::Applied, "new 1");
+        store.make_unreadable(HISTORY_STATE_NAME, false);
+
+        restarted.reconcile();
+
+        let saved = stored_history_details(&store);
+        assert!(
+            saved.len() == 3
+                && saved[0] == "old 3"
+                && saved[1].starts_with("The saved history couldn't be read")
+                && saved[2] == "new 1",
+            "(history.toml after a late read, cap 3): expected the newest three of the old and the new lines | received: {saved:?}"
+        );
+    }
+
+    /// The service replaced a damaged `history.toml` at the first line and
+    /// kept nothing of it, where a damaged profile is kept for the user.
+    #[test]
+    fn a_damaged_history_is_kept_byte_for_byte_and_an_earlier_copy_is_not_replaced() {
+        let fixture = Fixture::new();
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("event = []\n".encode_utf16().flat_map(u16::to_le_bytes));
+        fixture.store.save_bytes(HISTORY_STATE_NAME, &utf16);
+
+        let mut first = fixture.restarted();
+        first.note("test.first", HistoryKind::Applied, "after the first damage");
+        assert_eq!(
+            fixture.store.bytes(REJECTED_HISTORY_STATE_NAME),
+            Some(utf16.clone()),
+            "(damaged UTF-16 history.toml): expected the copy to hold the file's bytes"
+        );
+        let said = details_of_kind(&first, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.starts_with("The saved history couldn't be read")
+                && line.contains("kept as history.rejected.toml")),
+            "(history after a damaged history.toml): expected a line naming the copy | received: {said:?}"
+        );
+        assert_eq!(
+            stored_history_details(&fixture.store).last().map(String::as_str),
+            Some("after the first damage"),
+            "(history.toml after the damaged one): expected the new file to carry on"
+        );
+
+        // The file the service wrote since is damaged in its turn.
+        fixture.store.save_bytes(HISTORY_STATE_NAME, b"event = 7");
+        let _second = fixture.restarted();
+        assert_eq!(
+            fixture.store.bytes(REJECTED_HISTORY_STATE_NAME),
+            Some(utf16),
+            "(first copy after a second damaged start): expected it kept"
+        );
+        assert_eq!(
+            fixture.store.bytes("history.rejected.2.toml"),
+            Some(b"event = 7".to_vec()),
+            "(second copy): expected the second damaged file under its own name"
+        );
+    }
+
+    #[test]
+    fn a_damaged_history_that_cannot_be_kept_is_not_replaced_until_it_can_be() {
+        let fixture = Fixture::new();
+        fixture.store.save_bytes(HISTORY_STATE_NAME, b"event = 7");
+        fixture.store.fail_keep_aside(true);
+
+        let mut restarted = fixture.restarted();
+        restarted.note("test.new", HistoryKind::Applied, "a new line");
+
+        assert_eq!(
+            fixture.store.bytes(HISTORY_STATE_NAME),
+            Some(b"event = 7".to_vec()),
+            "(damaged history.toml with no copy kept): expected it untouched"
+        );
+        assert_eq!(fixture.store.bytes(REJECTED_HISTORY_STATE_NAME), None);
+        let said = details_of_kind(&restarted, HistoryKind::Failed);
+        assert!(
+            said.iter().any(|line| line.contains("a copy couldn't be kept")),
+            "(history): expected a line saying no copy could be kept | received: {said:?}"
+        );
+
+        // The store works again: the copy is kept and the lines are saved.
+        fixture.store.fail_keep_aside(false);
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        restarted.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.store.bytes(REJECTED_HISTORY_STATE_NAME),
+            Some(b"event = 7".to_vec()),
+            "(damaged history.toml, store working): expected the copy kept"
+        );
+        let saved = stored_history_details(&fixture.store);
+        assert!(
+            saved.iter().any(|line| line == "a new line"),
+            "(history.toml once the copy is kept): expected the new line | received: {saved:?}"
+        );
+    }
+
+    /// The lines in memory are only part of the history, so a clear would
+    /// leave the rest to come back with the next read.
+    #[test]
+    fn a_history_that_cannot_be_read_is_not_cleared() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.note("test.old", HistoryKind::Applied, "an old line");
+        fixture.store.make_unreadable(HISTORY_STATE_NAME, true);
+        let mut restarted = fixture.restarted();
+
+        let refused = restarted.clear_history();
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|message| message.contains("history.toml couldn't be read")),
+            "(clear while the history can't be read): expected a refusal with the reason | received: {refused:?}"
+        );
+        assert!(
+            !shown_history_details(&restarted).is_empty(),
+            "(history after a refused clear): expected the lines kept"
+        );
+
+        fixture.store.make_unreadable(HISTORY_STATE_NAME, false);
+        restarted.reconcile();
+        assert_eq!(restarted.clear_history(), Ok(()), "(clear once the history is read)");
+        assert_eq!(
+            shown_history_details(&restarted),
+            Vec::<String>::new(),
+            "(history after a clear once it is read): expected no lines"
+        );
+    }
+
+    /// A profile that couldn't be read stood in as one with nothing enabled,
+    /// and the start reverted every applied unit.
+    #[test]
+    fn nothing_is_reverted_while_what_is_wanted_is_unread_and_drift_is_still_put_back() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.set_external_value(3);
+
+        let mut restarted = fixture.restarted();
+        restarted.set_wanted_unread(Some("profile.toml couldn't be read".into()));
+        restarted.configure(Fixture::entries(), []);
+        restarted.trigger(&TriggerEvent::Boot);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value while what is wanted is unread): expected the drift put back, not the original"
+        );
+        assert_eq!(
+            unit_entries_of(&restarted),
+            ["test.value"],
+            "(units while what is wanted is unread): expected the unit kept"
+        );
+        assert!(
+            !kinds_of(&restarted).contains(&HistoryKind::Reverted),
+            "(history while what is wanted is unread): expected nothing reverted | received: {:?}",
+            kinds_of(&restarted)
+        );
+
+        // Known to be nothing: the same configuration now reverts.
+        restarted.set_wanted_unread(None);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value once what is wanted is known to be nothing): expected the original back"
+        );
+    }
+
+    #[test]
+    fn nothing_new_is_applied_while_what_is_wanted_is_unread() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.set_wanted_unread(Some("profile.toml couldn't be read".into()));
+
+        assert!(!fixture.enforcer.reconcile(), "(reconcile while what is wanted is unread)");
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value): expected nothing written"
+        );
+        assert!(unit_entries_of(&fixture.enforcer).is_empty(), "(units): expected none");
+
+        fixture.enforcer.set_wanted_unread(None);
+        fixture.enforcer.reconcile();
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(value once it is known)");
+    }
+
+    #[test]
+    fn unread_wanted_keeps_the_retry_deadline_and_the_events_that_retry() {
+        let mut fixture = Fixture::new();
+        let start = fixture.fake.clock.monotonic();
+        let change = TriggerEvent::Change(WatchSpec {
+            hive: Hive::Machine,
+            key: KEY.into(),
+            subtree: false,
+        });
+        let events = [
+            ("start", TriggerEvent::Boot),
+            ("sign-in", TriggerEvent::Logon { sid: ALICE.into() }),
+            ("wake", TriggerEvent::Resume),
+            ("apply again", TriggerEvent::Reapply { id: "test.value".into() }),
+        ];
+        assert!(
+            !fixture.enforcer.retries_state_on(&TriggerEvent::Boot),
+            "(start with nothing owed): expected no retry"
+        );
+        assert_eq!(fixture.enforcer.next_deadline(), None, "(deadline with nothing owed)");
+
+        fixture.enforcer.set_wanted_unread(Some("profile.toml couldn't be read".into()));
+
+        assert_eq!(
+            deadline_in_secs(&fixture.enforcer, start),
+            Some(30),
+            "(retry deadline once what is wanted is unread): expected 30 seconds out"
+        );
+        for (name, event) in &events {
+            assert!(
+                fixture.enforcer.retries_state_on(event),
+                "(a {name} while what is wanted is unread): expected a retry"
+            );
+        }
+        assert!(
+            !fixture.enforcer.retries_state_on(&change),
+            "(a registry change while what is wanted is unread): expected no retry"
+        );
+        assert!(
+            !fixture.enforcer.retries_state_on(&TriggerEvent::Timer),
+            "(a timer before the deadline): expected no retry"
+        );
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        assert!(
+            fixture.enforcer.retries_state_on(&TriggerEvent::Timer),
+            "(a timer at the deadline): expected a retry"
+        );
+
+        fixture.enforcer.set_wanted_unread(None);
+        assert_eq!(fixture.enforcer.next_deadline(), None, "(deadline once it is known)");
+        assert!(!fixture.enforcer.retries_state_on(&TriggerEvent::Resume), "(wake once known)");
     }
 
     #[test]

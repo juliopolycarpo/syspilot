@@ -254,8 +254,11 @@ way to retry.
 - A stored profile that fails validation at start is set aside and reported;
   the service starts with nothing enabled and reverts what was applied. A
   stored file that isn't UTF-8 (a profile saved as UTF-16 by Windows PowerShell
-  5.1) or can't be read after a few tries is handled the same way. Only a
-  missing file counts as nothing stored.
+  5.1) is handled the same way, and the copy keeps its bytes. A file that can't
+  be read after a few tries (another program holds it open, access is denied)
+  is neither set aside nor replaced: the service reverts and applies nothing
+  new, refuses changes to the profile, and reads it again later (decision 54).
+  Only a missing file counts as nothing stored.
 
 ### The driver
 

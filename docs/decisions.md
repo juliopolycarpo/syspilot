@@ -1691,8 +1691,9 @@ restart would otherwise have nothing to forget it from. The retry is a timer
 the idle rule didn't list. It exists only in a failure, so a healthy service has
 none and keeps its infinite wait; in one, a retry of a held file costs the event
 loop 0.4 s (decision 34) and comes 30, 60, 120 seconds and so on after the last,
-never farther than an hour. The profile and the history still go through
-`load`, so a held file is still damaged there (#285).
+never farther than an hour. The profile and the history went through `load`
+when this was written, so a held file was still damaged there; decision 54 gives
+them the same rule (#285).
 
 ## 50. An updater job has a time limit, and only the updater is ended
 
@@ -1877,3 +1878,82 @@ A command isn't watched, so none runs twice. A restore in this look queues one
 notification, which finds the value as wanted. The power keeper's and the time
 and language keeper's watches are armed after their own first look in the same
 way and aren't evaluated again (#293).
+
+## 54. A profile or a history that can't be read is not replaced
+
+**Decision.** `profile.toml` and `history.toml` are read with `StateStore::read`,
+as `applied.toml` is (decision 49). A file that doesn't parse is kept aside with
+`StateStore::keep_damaged`, which `applied.toml` uses too: renamed to
+`profile.rejected.toml` or `history.rejected.toml`, or to `.2.toml` and on to
+nine when a copy is kept already, so its bytes stay and no earlier copy is
+replaced. A file that can't be read, or can't be kept, has unknown content and
+isn't written until a read of it works. The reads and the retry deadline are
+decision 49's: a reconcile, a wake, "Apply again" and the 30-second deadline that
+doubles to an hour. What the service does meanwhile differs, because what is lost
+differs.
+
+- **History.** The history starts empty, with a line that names the copy. The
+  lines recorded while the file is unread stay in memory, up to the history
+  cap, and the status says the history isn't saved. A read that works puts the
+  file's lines before the ones in memory, keeps the newest up to the cap and
+  saves the whole. "Clear history" is refused until the file has been read.
+- **Profile.** A damaged profile starts the service with nothing enabled, as
+  before, and the status names the copy. While it is unread the profile is the
+  default and nothing is enabled, but the enforcer reverts nothing and applies
+  nothing new (`Enforcer::set_wanted_unread`): units already applied stay and are
+  put back when they drift. A request that would change the profile is refused
+  with the reason, before it does anything: tweaks, custom actions, an imported
+  profile and the settings for logging, updates, fans, tuning, power and time and
+  language. A start, a sign-in, a wake and "Apply again" read the profile again,
+  and so does the retry deadline (`Core::trigger`, which the host calls in place
+  of the enforcer's). A read that works is a start for the profile: the enforcer
+  reconciles, the power and the time and language settings react as at a boot
+  (the power keeper forgets the power source it saw over the default settings,
+  so the plan for the source is switched on if the other one is), and the host
+  hands what it keeps a copy of (the logger, the update mode, the tuning) the
+  new profile, as after a change. The updates are held as Off while the profile
+  is unread. The read gives them its mode, and the first look is the one a
+  start with that mode would have made, ten minutes after the start, not one at
+  once.
+
+**Why.** Both went through `load`, which turns a file it can't read into a
+sentence, and the sentence didn't parse. A profile counted as damaged: its
+sentence was saved as `profile.rejected.toml` (the reason, not the content),
+nothing was enabled, so the boot reverted every applied tweak, and the next
+change saved a new `profile.toml` over the real one that was only held. The
+history loaded as empty, and the first line recorded replaced the file. An
+antivirus scan that holds a file for a second at boot was enough for either. A
+damaged profile was copied as lossy text over any earlier copy and left in
+place, and a damaged history was replaced with nothing kept.
+
+**Alternatives.** For the history: drop the lines recorded while it is held, which
+include the one that says why nothing is saved; write them to a second file and
+merge it at the read, a file to keep and to clean up for lines the memory holds
+just as well; show no history until it is read, when the lines that explain the
+problem exist; clear only the lines in memory when asked, so the lines in the
+file come back at the next read. For the profile: revert nothing and apply
+nothing but leave the enforcer without entries or triggers, which would also
+stop putting back what drifted and leave the app with no entries to list; start
+with the profile as the default and let the first reconcile revert, which is the
+bug; keep the profile as a default the user can change and merge it with the
+file at the read, a merge of a profile nobody has seen; have the service refuse
+to start when the profile is held, which turns a second's scan into a stopped
+service until the recovery action restarts it. Leave the update mode at the
+default's, which looks for updates: a user who turned them off would get a
+network look ten minutes after a start that held the file, and a wake the
+service wouldn't have made with updates off. A second timer for the profile: the
+enforcer's retry deadline already exists and its events are the right ones.
+
+**Cost.** Lines recorded while the history is held are lost if the service stops
+before a read works, and at most as many as the cap are kept. "Clear history"
+answers with an error until it is read. While the profile is held, `Profile`
+returns the default, so the app shows nothing turned on, with the problem saying
+why, and a change fails with the reason. The logging, the tuning and the fans
+start from their defaults and take the profile in at the read. The update mode
+starts as Off, so the app shows updates off until then, and a user who asks for
+a look still gets it. Uninstalling while the profile is held fails with the reason where it
+used to revert everything, since it goes through `SetProfile`: run it again
+once the file can be read. Left open, in #295: `Tuning::new` finds no setting in
+effect and clears the mark of an apply that Windows didn't survive, so a profile
+that reads late sets its tuning values as a user's change, without the hold that
+mark would have put on them.

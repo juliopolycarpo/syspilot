@@ -309,7 +309,7 @@ mod tests {
     use crate::privilege::is_process_elevated;
     use crate::region::RegionKeeper;
     use crate::testing::{TempDir, make_junction};
-    use syspilot_engine::enforcer::REJECTED_APPLIED_STATE_NAME;
+    use syspilot_engine::enforcer::{REJECTED_APPLIED_STATE_NAME, TriggerEvent};
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{Request, Response};
     use syspilot_proto::profile::Profile;
@@ -632,6 +632,105 @@ mod tests {
             "(held applied.toml): expected no copy, as nothing was read"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "unit = []\n", "the file is untouched");
+    }
+
+    /// A profile another program holds can't be read, so what it holds is
+    /// unknown: it stays as it is, no copy is made of what wasn't read, and a
+    /// change is refused rather than saved over it.
+    #[test]
+    fn a_held_profile_is_left_alone_and_a_change_is_refused_at_start() {
+        let temp = TempDir::new("storage", "start-held-profile");
+        let dir = DataDir::at(temp.path().to_owned());
+        fs::create_dir_all(dir.state()).unwrap();
+        let path = dir.root().join(PROFILE_NAME);
+        fs::write(&path, "schema = 1\nenabled = []\n").unwrap();
+        let held = hold_exclusively(&path);
+
+        let mut core = core_over(FileStore::new(dir.clone()));
+        let problems = core.problems();
+        let (answer, _) = core.handle(Request::SetLogging(Default::default()), true);
+        drop(held);
+
+        assert!(
+            problems.len() == 1
+                && problems[0].starts_with("The saved profile can't be read right now"),
+            "(held profile.toml): expected one problem saying so | received: {problems:?}"
+        );
+        assert!(
+            matches!(&answer, Response::Error(error) if error.message.contains("profile.toml couldn't be read")),
+            "(change while profile.toml is held): expected a refusal with the reason | received: {answer:?}"
+        );
+        assert!(
+            !dir.state().join(REJECTED_PROFILE_NAME).exists(),
+            "(held profile.toml): expected no copy, as nothing was read"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "schema = 1\nenabled = []\n",
+            "(held profile.toml): expected the file untouched"
+        );
+    }
+
+    /// The profile is moved, not copied: the damaged file doesn't stay for
+    /// the next change to replace, and its bytes are the copy's.
+    #[test]
+    fn a_damaged_profile_is_moved_to_the_state_directory_with_its_bytes() {
+        let temp = TempDir::new("storage", "moved-profile");
+        let dir = DataDir::at(temp.path().to_owned());
+        fs::create_dir_all(dir.state()).unwrap();
+        let bytes = utf16_with_byte_order_mark("schema = 1\nenabled = []\n");
+        fs::write(dir.root().join(PROFILE_NAME), &bytes).unwrap();
+
+        let _core = core_over(FileStore::new(dir.clone()));
+
+        assert_eq!(
+            fs::read(dir.state().join(REJECTED_PROFILE_NAME)).ok(),
+            Some(bytes),
+            "(UTF-16 profile): expected the copy to hold the file's bytes"
+        );
+        assert!(
+            !dir.root().join(PROFILE_NAME).exists(),
+            "(UTF-16 profile): expected the damaged file moved, not left to be replaced"
+        );
+    }
+
+    /// A held history was read as empty, and the first line recorded replaced
+    /// it. The hold is released before that line, because a save onto a file
+    /// that is still held fails whatever the service does: what the test
+    /// needs is a file that can be written and a service that mustn't.
+    #[test]
+    fn a_history_held_at_start_keeps_its_lines_when_one_is_recorded_after_the_hold() {
+        let temp = TempDir::new("storage", "start-held-history");
+        let dir = DataDir::at(temp.path().to_owned());
+        fs::create_dir_all(dir.state()).unwrap();
+        let path = dir.state().join("history.toml");
+        let text =
+            "[[event]]\nunix_secs = 1\nid = \"a\"\nkind = \"Applied\"\ndetail = \"an old line\"\n";
+        fs::write(&path, text).unwrap();
+        let held = hold_exclusively(&path);
+
+        let mut core = core_over(FileStore::new(dir.clone()));
+        drop(held);
+        core.enforcer().note("a", syspilot_proto::message::HistoryKind::Applied, "a new line");
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            text,
+            "(history.toml, released, after a line was recorded): expected it untouched"
+        );
+        assert!(
+            !dir.state().join("history.rejected.toml").exists(),
+            "(held history.toml): expected no copy, as nothing was read"
+        );
+
+        // The next read that works puts the new line after the old one.
+        core.enforcer().trigger(&TriggerEvent::Resume);
+        let saved = fs::read_to_string(&path).unwrap();
+        let positions = (saved.find("an old line"), saved.find("a new line"));
+        assert!(
+            matches!(positions, (Some(old), Some(new)) if old < new),
+            "(history.toml after a read that works): expected the old line, then the new | received: {saved:?}"
+        );
     }
 
     #[test]
