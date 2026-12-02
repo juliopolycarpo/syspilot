@@ -26,7 +26,10 @@
 //!
 //! What can be seen of the system goes through [`ProcessTable`], so the
 //! waiting is tested against `FakeProcessTable`, which plays a script, and
-//! only a few tests start real processes.
+//! only a few tests start real processes. The time goes through it too, the
+//! clock and the sleep between two looks: the fake moves its clock by what
+//! the wait sleeps, so how many looks fit in a bound does not depend on how
+//! fast the machine runs them.
 
 use std::fmt;
 use std::io;
@@ -124,6 +127,13 @@ pub trait ProcessTable {
     /// against: the system clock, unless a fake plays another.
     fn now(&self) -> Instant {
         Instant::now()
+    }
+
+    /// Lets `pause` go by on the clock of [`ProcessTable::now`], which is how
+    /// the wait between two looks passes: the thread sleeps, unless a fake
+    /// plays the time and moves its clock instead.
+    fn sleep(&self, pause: Duration) {
+        std::thread::sleep(pause);
     }
 }
 
@@ -356,7 +366,10 @@ pub fn wait_for_exit<T: ProcessTable>(
     bound: Duration,
     poll: Duration,
 ) -> Result<Wait<T::Held>, String> {
-    let start = Instant::now();
+    // Counted on the table's clock and slept on it too, so that a table that
+    // plays the time decides how many looks fit in the bound, not how fast the
+    // machine happens to run them.
+    let start = table.now();
     let mut waited = false;
     let mut running: Vec<(Running, T::Held)> = Vec::new();
     loop {
@@ -374,15 +387,15 @@ pub fn wait_for_exit<T: ProcessTable>(
         // asked again when it is ended, and named there if it still can't be.
         running.retain(|(_, process)| !table.has_exited(process, Duration::ZERO).unwrap_or(false));
         if running.is_empty() {
-            return Ok(Wait::Done(waited.then(|| start.elapsed())));
+            return Ok(Wait::Done(waited.then(|| table.now().saturating_duration_since(start))));
         }
-        let elapsed = start.elapsed();
+        let elapsed = table.now().saturating_duration_since(start);
         if elapsed >= bound {
             return Ok(Wait::TimedOut(running));
         }
         waited = true;
         // Not past the bound: the last look is at the bound itself.
-        std::thread::sleep(poll.min(bound - elapsed));
+        table.sleep(poll.min(bound - elapsed));
     }
 }
 
@@ -608,9 +621,9 @@ mod fake {
         asked: RefCell<Vec<u32>>,
         /// Every wait for a process to exit, in order.
         waited: RefCell<Vec<FakeWait>>,
-        /// How far the table's clock has moved. Only a wait moves it, by as
-        /// long as the wait took, so a test can tell how much of a bound the
-        /// waits before it used up.
+        /// How far the table's clock has moved. Only a sleep and a wait move
+        /// it, by as long as each took, so a test can tell how much of a bound
+        /// they used up. Nothing really waits.
         elapsed: Cell<Duration>,
     }
 
@@ -884,6 +897,10 @@ mod fake {
         fn now(&self) -> Instant {
             epoch() + self.elapsed.get()
         }
+
+        fn sleep(&self, pause: Duration) {
+            self.elapsed.set(self.elapsed.get() + pause);
+        }
     }
 }
 
@@ -955,12 +972,14 @@ mod tests {
             5,
         );
         let outcome = wait_seen(&table, folder(), OWN_PID, FAR, QUICK);
-        assert!(
-            matches!(outcome, Ok(Seen::Done(Some(_)))),
-            "(wait): expected Ok(Done(Some(waited))) | received: {outcome:?}"
-        );
         // The app is there for looks 1 to 3 and the worker for 1 to 5; the
-        // sixth look finds neither.
+        // sixth look finds neither. A poll follows each of the first five, and
+        // the wait is as long as those, on the table's clock.
+        assert_eq!(
+            outcome,
+            Ok(Seen::Done(Some(5 * QUICK))),
+            "(wait): expected Ok(Done(Some(5 ms))), five polls of {QUICK:?}"
+        );
         assert_eq!(table.looks(), 6, "(looks at the process list): expected 6");
     }
 
@@ -969,9 +988,14 @@ mod tests {
         let table = FakeProcessTable::default()
             .running(4120, &image("syspilot.exe"), usize::MAX)
             .running(4188, &image("syspilot-sensors.exe"), usize::MAX);
-        let started = Instant::now();
-        let outcome = wait_seen(&table, folder(), OWN_PID, Duration::from_millis(50), QUICK);
-        assert!(started.elapsed() >= Duration::from_millis(50), "(wait): expected the whole bound");
+        let started = table.now();
+        let bound = Duration::from_millis(50);
+        let outcome = wait_seen(&table, folder(), OWN_PID, bound, QUICK);
+        let waited = table.now().saturating_duration_since(started);
+        assert_eq!(
+            waited, bound,
+            "(time the wait took on the table's clock): expected the whole bound | received: {waited:?}"
+        );
         assert_eq!(
             outcome,
             Ok(Seen::TimedOut(vec![
@@ -979,10 +1003,61 @@ mod tests {
                 program(4188, "syspilot-sensors.exe")
             ]))
         );
-        assert!(
-            table.looks() > 2,
-            "(looks at the process list): expected several | received: {}",
+        // A look every millisecond from 0 to 50 ms, the last at the bound.
+        assert_eq!(
+            table.looks(),
+            51,
+            "(looks at the process list): expected 51, one a millisecond from 0 to 50 ms | received: {}",
             table.looks()
+        );
+    }
+
+    #[test]
+    fn the_last_look_is_at_the_bound_when_the_poll_does_not_divide_it() {
+        let table = FakeProcessTable::default().running(4120, &image("syspilot.exe"), usize::MAX);
+        let started = table.now();
+        let bound = Duration::from_millis(50);
+        let outcome = wait_seen(&table, folder(), OWN_PID, bound, Duration::from_millis(30));
+        assert_eq!(outcome, Ok(Seen::TimedOut(vec![program(4120, "syspilot.exe")])));
+        // Looks at 0, 30 and 50 ms: the second sleep is cut to what the bound
+        // has left, so the wait does not run on to 60 ms.
+        let waited = table.now().saturating_duration_since(started);
+        assert_eq!(
+            waited, bound,
+            "(time the wait took on the table's clock): expected the bound, 50 ms | received: {waited:?}"
+        );
+        assert_eq!(
+            table.looks(),
+            3,
+            "(looks at the process list): expected 3, at 0, 30 and 50 ms | received: {}",
+            table.looks()
+        );
+    }
+
+    #[test]
+    fn the_fake_moves_its_clock_by_what_it_sleeps() {
+        let table = FakeProcessTable::default();
+        let before = table.now();
+        table.sleep(Duration::from_secs(10));
+        table.sleep(Duration::from_millis(5));
+        let passed = table.now().saturating_duration_since(before);
+        assert_eq!(
+            passed,
+            Duration::from_millis(10_005),
+            "(clock of the fake after sleeping 10 s and 5 ms): expected 10.005 s | received: {passed:?}"
+        );
+    }
+
+    #[test]
+    fn the_system_table_sleeps_on_the_system_clock() {
+        let before = SystemProcesses.now();
+        SystemProcesses.sleep(Duration::from_millis(40));
+        let passed = SystemProcesses.now().saturating_duration_since(before);
+        // At least half: a timer can wake a little early, and a loaded
+        // machine only makes it later.
+        assert!(
+            passed >= Duration::from_millis(20),
+            "(system clock after sleeping 40 ms): expected at least 20 ms | received: {passed:?}"
         );
     }
 
@@ -1230,13 +1305,20 @@ mod tests {
 
     #[test]
     fn a_program_still_running_at_the_bound_is_ended() {
-        // The app that never closes, and a worker that left on its own.
+        // The app that never closes, and a worker that left on its own. The
+        // table plays the time, a millisecond a poll: the 20 ms bound has room
+        // for 21 looks, however slow the machine, and the worker is gone at the
+        // third (#320).
         let table = FakeProcessTable::default()
             .running(4120, &image("syspilot.exe"), usize::MAX)
             .running(4188, &image("syspilot-sensors.exe"), 2);
         let outcome = end_after(&table).unwrap();
         assert_eq!(outcome.waited, Some(SHORT), "(wait): expected the whole bound");
-        assert_eq!(outcome.ended, vec![program(4120, "syspilot.exe")]);
+        assert_eq!(
+            outcome.ended,
+            vec![program(4120, "syspilot.exe")],
+            "(programs ended at the bound): expected only the app, as the worker left on its third look"
+        );
         assert_eq!(outcome.survivors, Vec::<String>::new());
         assert_eq!(table.asked_to_end(), vec![4120], "(programs asked to end): expected only 4120");
     }
