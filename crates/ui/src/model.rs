@@ -900,6 +900,21 @@ impl Trends {
         *self = Self::default();
     }
 
+    /// The sensor set the readings are of: the generation of the last push.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// The readings as far as they belong to the sensor set whose IDs the
+    /// page has, or none. After a change of set the samples of the new one
+    /// arrive before the new list does, and a row would take another
+    /// sensor's readings for its own until the list is loaded.
+    pub fn of_set(&self, generation: u32) -> &Self {
+        // Empty and `const`: the same one every time, with nothing allocated.
+        static NONE: Trends = Trends { generation: 0, series: Vec::new(), pushes: 0 };
+        if self.generation() == generation { self } else { &NONE }
+    }
+
     /// Adds one sample. A new sensor set starts the history over, because
     /// its IDs mean other sensors.
     pub fn push(&mut self, generation: u32, samples: &[Sample]) {
@@ -2728,6 +2743,28 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
         trends.push(2, &[Sample { id: 0, value: Some(1.0) }]);
         assert_eq!(trends.series(0), [Some(1.0)], "IDs of a new set mean other sensors");
+    }
+
+    #[test]
+    fn trends_of_another_sensor_set_than_the_listed_one_read_as_empty() {
+        let mut trends = Trends::default();
+        trends.push(1, &[Sample { id: 0, value: Some(40.0) }]);
+        assert_eq!(trends.generation(), 1);
+        assert_eq!(trends.of_set(1).latest(0), Some(40.0), "(listed set 1): expected its reading");
+
+        // The set changed: samples of generation 2 arrive while the page
+        // still lists generation 1, with other sensors at those IDs.
+        trends.push(2, &[Sample { id: 0, value: Some(3000.0) }]);
+        let stale = trends.of_set(1);
+        assert_eq!(stale.latest(0), None, "(listed set 1, samples of set 2): expected no reading");
+        assert_eq!(stale.range(0), None);
+        assert_eq!(stale.numbered_chart_points(0), (0, Vec::new()));
+        assert_eq!(
+            trends.of_set(2).latest(0),
+            Some(3000.0),
+            "(listed set 2): expected its reading"
+        );
+        assert_eq!(trends.of_set(0).latest(0), None, "(no list yet): expected no reading");
     }
 
     #[test]

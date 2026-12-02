@@ -760,8 +760,11 @@ impl App {
     /// draw is most of what it would cost. The listener waits for the lock
     /// meanwhile, so `draw` builds a view and does nothing slower, and must
     /// not call this again (the lock is not reentrant).
+    ///
+    /// Only readings of the sensor set the snapshot lists are lent; see
+    /// [`Trends::of_set`].
     pub fn with_trends<R>(&self, draw: impl FnOnce(&Trends) -> R) -> R {
-        draw(&lock(&self.trends))
+        draw(lock(&self.trends).of_set(self.snapshot.sensors.generation))
     }
 
     /// The logging interval shown in Settings: the active draft while
@@ -2369,9 +2372,14 @@ mod tests {
             describe(&signal)
         );
         assert_eq!(
-            app.with_trends(|trends| trends.latest(0)),
+            lock(&app.trends).latest(0),
             Some(41.0),
             "(reading before the list): expected it kept in the trends"
+        );
+        assert_eq!(
+            app.with_trends(|trends| trends.latest(0)),
+            None,
+            "(reading before the list): expected pages not to show it for a list they don't have"
         );
         deliver(&mut app, signal, &background);
 
