@@ -4,7 +4,7 @@ use syspilot_proto::message::{DriverState, ServiceStatus};
 use syspilot_proto::sensor::{DeviceInfo, SensorInfo};
 use windows_reactor::*;
 
-use crate::app::{App, Message, Press};
+use crate::app::{App, Press};
 use crate::model::{self, CHART_POINTS, Trends, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
@@ -224,9 +224,8 @@ fn per_unit_readings(
     } else {
         Vec::new()
     };
-    let name = device.name.clone();
     folded_group(&device.name, sensors.len(), unfolded, rows)
-        .on_is_expanded_changed(context.callback(move |open| Message::Unfold(name.clone(), open)))
+        .on_is_expanded_changed(app.unfold(&device.name, context))
         .into()
 }
 

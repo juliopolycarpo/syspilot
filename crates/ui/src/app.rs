@@ -777,6 +777,15 @@ impl App {
         self.presses.callback(press, |message| context.message(message))
     }
 
+    /// The callback of the expander that folds the further readings of the
+    /// device `device`, the same one on every draw, as [`Self::press`] does
+    /// for buttons.
+    pub fn unfold(&self, device: &str, context: &ViewContext<Self>) -> Callback<bool> {
+        self.presses.unfold(device, |name| {
+            context.callback(move |open| Message::Unfold(name.clone(), open))
+        })
+    }
+
     /// Where a tweak's switch should stand: the user's choice while a request
     /// is under way, otherwise what the service reports.
     pub fn switch_position(&self, id: &str) -> bool {

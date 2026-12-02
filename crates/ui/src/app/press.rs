@@ -38,9 +38,14 @@ impl Press {
     }
 }
 
-/// The callbacks made so far, one per [`Press`].
+/// The callbacks made so far: one per [`Press`], and one per device for the
+/// expander that folds its further readings, whose callback takes whether it
+/// opened.
 #[derive(Default)]
-pub(super) struct Presses(RefCell<HashMap<Press, Callback<()>>>);
+pub(super) struct Presses {
+    presses: RefCell<HashMap<Press, Callback<()>>>,
+    unfolds: RefCell<HashMap<String, Callback<bool>>>,
+}
 
 impl Presses {
     /// The callback for `press`. `make` turns the click's message into a
@@ -50,12 +55,29 @@ impl Presses {
         press: Press,
         make: impl FnOnce(Message) -> Callback<()>,
     ) -> Callback<()> {
-        let mut made = self.0.borrow_mut();
+        let mut made = self.presses.borrow_mut();
         if let Some(callback) = made.get(&press) {
             return callback.clone();
         }
         let callback = make(press.message());
         made.insert(press, callback.clone());
+        callback
+    }
+
+    /// The callback of the expander that folds the further readings of the
+    /// device `device`. `make` builds it from the device's name the first
+    /// time, and is not asked again for the same device.
+    pub fn unfold(
+        &self,
+        device: &str,
+        make: impl FnOnce(String) -> Callback<bool>,
+    ) -> Callback<bool> {
+        let mut made = self.unfolds.borrow_mut();
+        if let Some(callback) = made.get(device) {
+            return callback.clone();
+        }
+        let callback = make(device.to_owned());
+        made.insert(device.to_owned(), callback.clone());
         callback
     }
 }
@@ -101,5 +123,30 @@ mod tests {
         assert!(first != other, "(other page): expected a different callback");
         assert!(hide != show, "(hide and show): expected different callbacks");
         assert_eq!(made, 4, "(callbacks made): expected one per distinct press");
+    }
+
+    #[test]
+    fn a_device_gets_the_same_unfold_callback_every_time_and_another_device_another() {
+        let presses = Presses::default();
+        let mut named = Vec::new();
+        let mut callback = |device: &str| {
+            presses.unfold(device, |name| {
+                named.push(name);
+                Callback::new(|_open: bool| {})
+            })
+        };
+        let first = callback("Processor");
+        let again = callback("Processor");
+        let other = callback("Graphics card");
+        assert!(
+            first == again,
+            "(same device): expected equal callbacks | received: {first:?} and {again:?}"
+        );
+        assert!(first != other, "(other device): expected a different callback");
+        assert_eq!(
+            named,
+            ["Processor", "Graphics card"],
+            "(callbacks made): expected one per device, built from its name"
+        );
     }
 }
