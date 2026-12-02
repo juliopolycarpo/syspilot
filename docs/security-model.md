@@ -255,6 +255,10 @@ with an administrator's rights must not trust the path:
 - The profile folder comes from the profile list in `HKLM`, which only
   administrators write, read unexpanded. It never comes from `%USERPROFILE%` or
   `%LOCALAPPDATA%`.
+- The file is never named by path. It is opened, made, removed and renamed by
+  name inside the instance folder's handle, so a mount point the user sets on
+  that folder after the check (they may, while it is empty) can't redirect it:
+  the system refuses to resolve a name in it, and the read or write fails.
 - The file is read without following a link. It is written to a new sibling
   that is renamed over it, after removing what stood at the sibling's name, so
   a link or hard link planted there is never written through.

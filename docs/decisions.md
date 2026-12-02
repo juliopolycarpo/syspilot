@@ -2747,9 +2747,11 @@ signed-in user's file through a walk of the folder chain
 the instance's is opened without following a link, must be on the volume of
 the Windows directory and owned by the signed-in user, SYSTEM or
 Administrators, and stays open until the read or write ends, so that none can
-be swapped meanwhile. The file is read without following a link, and written
-as a new sibling renamed over it, after removing whatever stood at the
-sibling's name. The checks that open a directory without following links, hold
+be swapped meanwhile. The file is never named by path: it is read, made,
+removed and renamed by name inside the instance folder's handle
+(`crates/ui/src/relative_file.rs`, `NtCreateFile` with a root directory). It is
+read without following a link, and written as a new sibling renamed over it,
+after removing whatever stood at the sibling's name. The checks that open a directory without following links, hold
 it and compare volumes are the ones the update companion's placement uses
 (`crates/ui/src/folder_checks.rs`). If the instance's folder is missing, the
 app makes it, owned by Administrators.
@@ -2772,8 +2774,20 @@ The user owns the folders on the way and can replace any of them with a junction
 at any moment, while the app has more rights than they do. A path-based write
 by the administrator would land wherever the junction points. That is why the
 chain is held open and checked instead of joined from a string, and why a
-failed check falls back instead of trusting a path that looks right. The
-profile folder comes from the registry list (only administrators write it), not
+failed check falls back instead of trusting a path that looks right.
+
+Holding the chain is not enough for the file in it. The share mode stops a
+rename or a delete, but the user can open the instance folder, while it is
+empty, with write access and set a mount point on it (`FSCTL_SET_REPARSE_POINT`),
+after which every path through it re-parses into the target. So the file is
+opened relative to the held handle. The system then refuses to resolve a name in
+a folder that has become a junction (error 1921), the read or write fails, and
+the preferences fall back. Win32 has no open relative to a handle, and
+`SetFileInformationByHandle` rejects a rename record with a root directory
+(error 87), so the calls are `NtCreateFile` and `NtSetInformationFile`, wrapped
+in `relative_file.rs`.
+
+The profile folder comes from the registry list (only administrators write it), not
 from `%USERPROFILE%` or `%LOCALAPPDATA%`, which the user sets and the elevated
 process takes from its own profile. `ProfileImagePath` is read unexpanded, and
 only `%SystemDrive%`, with the drive of the Windows directory, is expanded:

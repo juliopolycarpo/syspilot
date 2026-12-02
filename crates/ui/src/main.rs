@@ -17,6 +17,7 @@ mod locale;
 mod model;
 mod pages;
 mod preferences;
+mod relative_file;
 #[cfg(test)]
 mod scratch;
 mod session_user;

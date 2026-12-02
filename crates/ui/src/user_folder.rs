@@ -10,19 +10,21 @@
 //! at a time, opens each without following a link, checks its owner and its
 //! volume on the open handle, and keeps all of them open. The share mode of
 //! [`open_real_directory`] lets nobody rename or delete a folder that is held,
-//! or one that contains a held folder, so the path means what was checked for
-//! as long as the [`CheckedFolder`] lives.
+//! or one that contains a held folder.
 //!
-//! The file itself is named by path inside the held folder, as the companion's
-//! copy is (`launch.rs`): nothing along that path can change meanwhile. It is
-//! read without following a link, and written the way
-//! `preferences::save` writes, to a sibling that is created new and then
-//! renamed over it. Neither step writes through a link or a hard link that
+//! That is not enough for the files in it. The share mode lets the user open
+//! the last folder, while it is empty, with write access and turn it into a
+//! junction, and a path through it would then lead into the junction's target.
+//! So the file is never named by path: [`relative_file`](crate::relative_file)
+//! opens, makes, removes and renames it by name inside the held folder's
+//! handle, and the system looks the name up in the folder that was checked
+//! whatever became of its path. The file is read without following a link, and
+//! written the way `preferences::save` writes, to a sibling that is created new
+//! and then renamed over it. Neither step writes through a link or a hard link
 //! someone planted at the file's name.
 
-use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use syspilot_proto::win::{
@@ -30,10 +32,11 @@ use syspilot_proto::win::{
     object_owner_sid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
 };
 
 use crate::folder_checks::{open_real_directory, require_volume};
+use crate::relative_file::{create_new_in, open_existing_in, remove_in, rename_over};
 
 /// The most of a file this reads: the preferences are a few hundred bytes.
 const MAX_READ_BYTES: u64 = 1 << 20;
@@ -75,8 +78,9 @@ pub struct CheckedFolder {
     /// Whether the last folder of the chain was there. A chain that stops at a
     /// missing last folder holds the ones before it.
     exists: bool,
-    /// Every folder of the chain, from the profile folder down.
-    _held: Vec<OwnedHandle>,
+    /// Every folder of the chain, from the profile folder down. The last is
+    /// the one the files are in, when `exists`.
+    held: Vec<OwnedHandle>,
 }
 
 /// Walks `profile` and then each of the names in `below`, one inside the
@@ -121,7 +125,7 @@ pub fn open_checked_folder(
         require_volume(&handle, volume, what, &path)?;
         held.push(handle);
     }
-    Ok(CheckedFolder { path, exists, _held: held })
+    Ok(CheckedFolder { path, exists, held })
 }
 
 /// Makes the folder `path`, which Administrators own. One that appeared
@@ -149,12 +153,10 @@ impl CheckedFolder {
         if !self.exists {
             return Ok(None);
         }
-        let path = self.path.join(name);
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&path)
-        {
+        let Some(directory) = self.held.last() else {
+            return Ok(None);
+        };
+        let file = match open_existing_in(directory, name) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             other => other?,
         };
@@ -164,7 +166,7 @@ impl CheckedFolder {
                 io::ErrorKind::PermissionDenied,
                 format!(
                     "(file {}): expected a plain file | received: a link or a directory",
-                    path.display()
+                    self.path.join(name).display()
                 ),
             ));
         }
@@ -179,7 +181,7 @@ impl CheckedFolder {
     /// the sibling is then made new and not followed, so nothing but the
     /// sibling is written. The sibling is removed when the replace fails.
     pub fn replace(&self, name: &str, sibling: &str, text: &str) -> io::Result<()> {
-        if !self.exists {
+        let Some(directory) = self.held.last().filter(|_| self.exists) else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!(
@@ -187,37 +189,31 @@ impl CheckedFolder {
                     self.path.display()
                 ),
             ));
-        }
-        let (target, sibling) = (self.path.join(name), self.path.join(sibling));
-        match fs::remove_file(&sibling) {
+        };
+        match remove_in(directory, sibling) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
-        let written = write_new(&sibling, text).and_then(|()| fs::rename(&sibling, &target));
+        let written = create_new_in(directory, sibling).and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            rename_over(&file, directory, name)
+        });
         if written.is_err() {
             // Nothing to do if it can't be removed either.
-            let _ = fs::remove_file(&sibling);
+            let _ = remove_in(directory, sibling);
         }
         written
     }
 }
 
-/// Makes the file `path`, which must not exist, and writes `text` to it.
-fn write_new(path: &Path, text: &str) -> io::Result<()> {
-    let mut file: File = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    file.write_all(text.as_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
     use crate::scratch::{
         ProfileScratch, can_make_administrator_owned_folders, make_hard_link, make_junction,
-        own_sid,
+        own_sid, set_mount_point,
     };
 
     /// A SID that is neither the account running the tests nor SYSTEM or
@@ -419,6 +415,52 @@ mod tests {
             refused.kind(),
             io::ErrorKind::PermissionDenied,
             "(app.toml as a junction): expected PermissionDenied | received: {refused}"
+        );
+    }
+
+    /// The standard user may open the empty instance folder with write access
+    /// while it is held (the share mode lets them) and make it a junction. A
+    /// path through it then leads into the junction's target, which here is a
+    /// folder the elevated app may write in and the user may not.
+    #[test]
+    fn a_folder_that_becomes_a_junction_while_held_is_neither_read_nor_written_through() {
+        let profile = ProfileScratch::new("swapped");
+        fs::create_dir(profile.instance()).unwrap();
+        let folder = profile.open(&own_sid(), false).unwrap();
+
+        let target = profile.beside().join("elsewhere");
+        profile.make_owned(&target);
+        fs::write(target.join("app.toml"), "secret\n").unwrap();
+        set_mount_point(&profile.instance(), &target);
+
+        // The system won't resolve a name in a folder that is a junction now:
+        // both fail, which makes the preferences fall back to the running
+        // account's file. What matters is that neither reaches the target.
+        let read = folder.read("app.toml");
+        assert!(
+            read.is_err(),
+            "(app.toml read after the folder became a junction): expected an error | received: {read:?}"
+        );
+        let replaced = folder.replace("app.toml", "app.1.tmp", "theme = \"dark\"\n");
+        assert!(
+            replaced.is_err(),
+            "(replace after the folder became a junction): expected an error | received: {replaced:?}"
+        );
+
+        let mut outside: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        outside.sort();
+        assert_eq!(
+            outside,
+            ["app.toml"],
+            "(files in the junction's target after a replace): expected only the planted app.toml"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("app.toml")).unwrap(),
+            "secret\n",
+            "(planted app.toml in the junction's target): expected it untouched"
         );
     }
 

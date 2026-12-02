@@ -90,6 +90,71 @@ pub fn make_junction(link: &Path, target: &Path) {
     assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
 }
 
+/// Turns the empty folder `directory` into a junction to `target`, as a
+/// standard user can after another process has checked and opened it: a
+/// second handle with write access takes `FSCTL_SET_REPARSE_POINT`. `mklink`
+/// can't do it, as it makes a new folder.
+pub fn set_mount_point(directory: &Path, target: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT: u32 = 0x0200_0000 | 0x0020_0000;
+
+    let handle = std::fs::OpenOptions::new()
+        .write(true)
+        .share_mode(7)
+        .custom_flags(BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT)
+        .open(directory)
+        .unwrap_or_else(|error| {
+            panic!(
+                "(folder {}): expected a second handle with write access | received: {error}",
+                directory.display()
+            )
+        });
+    let substitute: Vec<u16> =
+        format!(r"\??\{}", target.display()).encode_utf16().chain([0]).collect();
+    let substitute_bytes = (substitute.len() - 1) * 2;
+    // The mount point buffer: the tag, the length of what follows, then the
+    // offsets and lengths of the two names (the print name is empty) and the
+    // names with their terminators.
+    let mut buffer = Vec::new();
+    buffer.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buffer.extend(((8 + substitute_bytes + 2 + 2) as u16).to_le_bytes());
+    buffer.extend(0u16.to_le_bytes());
+    buffer.extend(0u16.to_le_bytes());
+    buffer.extend((substitute_bytes as u16).to_le_bytes());
+    buffer.extend(((substitute_bytes + 2) as u16).to_le_bytes());
+    buffer.extend(0u16.to_le_bytes());
+    buffer.extend(substitute.iter().flat_map(|unit| unit.to_le_bytes()));
+    buffer.extend(0u16.to_le_bytes());
+
+    let mut returned = 0u32;
+    // SAFETY: `handle` is open with write access; `buffer` is a live buffer
+    // of the length passed; there is no output buffer, and `returned` is a
+    // live local; there is no OVERLAPPED, as the handle is synchronous.
+    let set = unsafe {
+        DeviceIoControl(
+            handle.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            buffer.as_ptr().cast(),
+            buffer.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(
+        set != 0,
+        "(FSCTL_SET_REPARSE_POINT on {}): expected a mount point | received: {}",
+        directory.display(),
+        io::Error::last_os_error()
+    );
+}
+
 /// A hard link named `link` to the file `target`: a standard user can make
 /// one to a file they can write.
 pub fn make_hard_link(link: &Path, target: &Path) {
