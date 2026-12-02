@@ -276,6 +276,24 @@ impl Dialog {
             | Self::RemovePlan { .. } => None,
         }
     }
+
+    /// The button the dialog opens with focus on, which Enter or Space then
+    /// presses.
+    ///
+    /// Cancel for what deletes something the user can't get back, so that a key
+    /// pressed as the dialog appears keeps everything as it was. The others
+    /// leave the toolkit's choice (the action button): turning something on or
+    /// showing a level can be turned off again.
+    fn default_button(&self) -> ContentDialogButton {
+        match self {
+            Self::RemoveCustom { .. } | Self::ClearHistory | Self::RemovePlan { .. } => {
+                ContentDialogButton::Close
+            }
+            Self::Weakens { .. } | Self::AdvancedLevel | Self::Tuning { .. } => {
+                ContentDialogButton::None
+            }
+        }
+    }
 }
 
 /// The name under which a device's tuning switch waits for the service, in
@@ -1745,6 +1763,9 @@ impl App {
             .title(title)
             .primary_button_text(agree)
             .close_button_text("Cancel")
+            .default_button(
+                self.dialog.as_ref().map_or(ContentDialogButton::None, Dialog::default_button),
+            )
             .is_open(self.dialog.is_some())
             .on_closed(context.callback(Message::Answered))
             .content(widgets::body(text))
@@ -1856,6 +1877,36 @@ mod tests {
             assert_eq!(
                 received, None,
                 "({dialog:?}): expected no switch held | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dialog_that_deletes_opens_on_cancel_and_the_others_keep_the_toolkits_choice() {
+        let deleting = [
+            Dialog::ClearHistory,
+            Dialog::RemoveCustom { id: "custom.a".into(), title: "A".into() },
+            Dialog::RemovePlan { guid: "g".into(), name: "n".into() },
+        ];
+        for dialog in deleting {
+            let received = dialog.default_button();
+            assert_eq!(
+                received,
+                ContentDialogButton::Close,
+                "({dialog:?}): expected the Cancel button as the default | received: {received:?}"
+            );
+        }
+        let reversible = [
+            Dialog::Weakens { id: "a".into(), title: "A".into(), risk: "x".into() },
+            Dialog::AdvancedLevel,
+            Dialog::Tuning { name: "Example GPU".into(), action: TuningAction::ApplyAgain },
+        ];
+        for dialog in reversible {
+            let received = dialog.default_button();
+            assert_eq!(
+                received,
+                ContentDialogButton::None,
+                "({dialog:?}): expected no default button | received: {received:?}"
             );
         }
     }
