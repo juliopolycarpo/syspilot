@@ -34,6 +34,7 @@ mod window;
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -48,9 +49,13 @@ use crate::watch::{Phase, UPDATE_TIMEOUT, Watch};
 
 /// Time between two looks.
 const LOOK_INTERVAL: Duration = Duration::from_millis(500);
-/// How much longer than the watch's own timeout the window waits for a
+/// How much longer than the watch's own timeout the companion waits for a
 /// watch that stopped publishing, stuck in a look that never returns.
 const STUCK_WATCH_GRACE: Duration = Duration::from_secs(60);
+/// How long after it started the companion waits for the watch to end the
+/// update. The window gives up then, and so does the wait when no window
+/// could be made.
+const GIVE_UP_AFTER: Duration = UPDATE_TIMEOUT.saturating_add(STUCK_WATCH_GRACE);
 
 /// What the command line says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +144,53 @@ fn follow(
     }
 }
 
+/// The thread that follows the update, looking every [`LOOK_INTERVAL`].
+struct Watcher {
+    /// The phase it published last, which a window shows.
+    shared: Arc<Mutex<Phase>>,
+    /// The phase it ended with. Its sender is dropped with the thread, so a
+    /// thread that panicked leaves this closed and empty.
+    ended: Receiver<Phase>,
+}
+
+impl Watcher {
+    /// Starts following an update with `watch`, taking a look with `probe`
+    /// every `interval`.
+    fn start(mut probe: impl Probe + Send + 'static, mut watch: Watch, interval: Duration) -> Self {
+        let shared = Arc::new(Mutex::new(Phase::Working(watch::Step::Preparing)));
+        let published = shared.clone();
+        let (end, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let last = follow(
+                &mut probe,
+                &mut watch,
+                || started.elapsed(),
+                || std::thread::sleep(interval),
+                |phase| *published.lock().unwrap_or_else(PoisonError::into_inner) = phase.clone(),
+            );
+            // Nobody is left to hear it when the window ended the update first.
+            _ = end.send(last);
+        });
+        Self { shared, ended }
+    }
+
+    /// The phase the update ended with, waiting for it until `deadline` at
+    /// most. A look can block on a service that accepted the connection and
+    /// never answers, and then the watch never ends by itself: at the
+    /// deadline the update ends as `stuck`, and the thread is left behind
+    /// for the process to take with it when it exits.
+    fn ended_by(&self, deadline: Instant, stuck: Phase) -> Phase {
+        match self.ended.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(last) => last,
+            Err(RecvTimeoutError::Timeout) => stuck,
+            Err(RecvTimeoutError::Disconnected) => {
+                Phase::Failed("The update couldn't be followed.".to_owned())
+            }
+        }
+    }
+}
+
 /// The arguments the app is opened with: the instance, unless it is the
 /// product. Nothing else, so that a new app that no longer knows an
 /// argument does not fall back to the product's service.
@@ -173,8 +225,8 @@ fn open_surface(theme: CompanionTheme) -> Box<dyn Surface> {
 }
 
 /// Whether the app is to be opened once following ended as `end`, after
-/// telling of a failure on `surface`. `unseen` waits for the watch when no
-/// window could show it.
+/// telling of a failure on `surface`. `unseen` gives the phase the watch
+/// ended with, waiting for it, when no window could show it.
 fn conclude(end: ProgressEnd, unseen: impl FnOnce() -> Phase, surface: &mut dyn Surface) -> bool {
     let (last, shown) = match end {
         ProgressEnd::Ended(phase) => (phase, true),
@@ -196,33 +248,36 @@ fn conclude(end: ProgressEnd, unseen: impl FnOnce() -> Phase, surface: &mut dyn 
     }
 }
 
+/// Shows the update on `surface` until it ends and says whether the app is
+/// to be opened. Without a window to show it, the watch is waited for until
+/// `deadline` and the update then ends as `stuck`, the same as the window
+/// ends it when `follower` gives up.
+fn follow_on(
+    surface: &mut dyn Surface,
+    watcher: &Watcher,
+    follower: Follower,
+    deadline: Instant,
+    stuck: Phase,
+) -> bool {
+    let end = surface.follow(&watcher.shared, follower);
+    conclude(end, || watcher.ended_by(deadline, stuck), surface)
+}
+
 fn run(options: &Options) {
-    let shared = Arc::new(Mutex::new(Phase::Working(watch::Step::Preparing)));
-    let published = shared.clone();
-    let (instance, from) = (options.instance.clone(), options.from.clone());
-    let log = install_log(&instance);
-    let give_up = GiveUp::new(UPDATE_TIMEOUT + STUCK_WATCH_GRACE, watch::timed_out(&log));
-    let watcher = std::thread::spawn(move || {
-        let started = Instant::now();
-        let mut probe = MachineProbe::new(instance, &from);
-        let mut watch = Watch::new(&from, &log);
-        follow(
-            &mut probe,
-            &mut watch,
-            || started.elapsed(),
-            || std::thread::sleep(LOOK_INTERVAL),
-            |phase| *published.lock().unwrap_or_else(PoisonError::into_inner) = phase.clone(),
-        )
-    });
+    let log = install_log(&options.instance);
+    let stuck = watch::timed_out(&log);
+    let give_up = GiveUp::new(GIVE_UP_AFTER, stuck.clone());
+    // The same moment for a window that gives up and for a wait with none.
+    let deadline = give_up.deadline();
+    let watcher = Watcher::start(
+        MachineProbe::new(options.instance.clone(), &options.from),
+        Watch::new(&options.from, &log),
+        LOOK_INTERVAL,
+    );
+    let follower = Follower::new(options.to.as_deref(), give_up);
 
     let mut surface = open_surface(options.theme);
-    let end = surface.follow(&shared, Follower::new(options.to.as_deref(), give_up));
-    let unseen = || {
-        watcher
-            .join()
-            .unwrap_or_else(|_| Phase::Failed("The update couldn't be followed.".to_owned()))
-    };
-    if !conclude(end, unseen, surface.as_mut()) {
+    if !follow_on(surface.as_mut(), &watcher, follower, deadline, stuck) {
         return;
     }
     // The app takes over; the window comes back only if it does not open.
@@ -250,7 +305,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::ScriptedProbe;
+    use crate::probe::{PanickingProbe, ScriptedProbe, StuckProbe};
     use crate::watch::{Observation, Service, Step};
     use std::path::Path;
 
@@ -258,18 +313,26 @@ mod tests {
     /// answers each with `choice`.
     struct RecordingSurface {
         choice: Choice,
+        /// How following the update ends: the user closing the window.
+        end: ProgressEnd,
         failures: Vec<(String, String, bool)>,
     }
 
     impl RecordingSurface {
         fn answering(choice: Choice) -> Self {
-            Self { choice, failures: Vec::new() }
+            Self { choice, end: ProgressEnd::Closed, failures: Vec::new() }
+        }
+
+        /// Follows the update to `end` instead of a closed window.
+        fn following_ends_as(mut self, end: ProgressEnd) -> Self {
+            self.end = end;
+            self
         }
     }
 
     impl Surface for RecordingSurface {
         fn follow(&mut self, _shared: &Arc<Mutex<Phase>>, _follower: Follower) -> ProgressEnd {
-            ProgressEnd::Closed
+            self.end.clone()
         }
 
         fn fail(&mut self, headline: &str, reason: &str, can_open: bool) -> Choice {
@@ -327,6 +390,112 @@ mod tests {
             surface.failures
         );
     }
+
+    /// The deadline the tests give a watch that is stuck: short, so that
+    /// the wait ends quickly.
+    const SHORT_BOUND: Duration = Duration::from_millis(100);
+    /// How long a test lets a wait that should have ended at its deadline
+    /// run before it fails, well past any deadline above.
+    const HANG_LIMIT: Duration = Duration::from_secs(10);
+    const LOG: &str = "install.log";
+
+    /// Runs `work` on another thread and returns what it gives, or fails
+    /// naming `what` when it has not finished after [`HANG_LIMIT`]. A wait
+    /// that never ends would otherwise be a test that nextest kills two
+    /// minutes later, with no word on what hung.
+    fn finishing_within_the_hang_limit<T: Send + 'static>(
+        what: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (done, result) = mpsc::channel();
+        std::thread::spawn(move || _ = done.send(work()));
+        match result.recv_timeout(HANG_LIMIT) {
+            Ok(value) => value,
+            Err(error) => panic!(
+                "({what}): expected it to finish within {HANG_LIMIT:?} | received: still waiting ({error})"
+            ),
+        }
+    }
+
+    fn watcher_over(probe: impl Probe + Send + 'static) -> Watcher {
+        Watcher::start(probe, Watch::new("0.3.0", LOG), Duration::from_millis(1))
+    }
+
+    fn follower_that_gives_up_late() -> Follower {
+        let give_up = GiveUp::new(Duration::from_secs(60), Phase::Failed("gave up".to_owned()));
+        Follower::new(None, give_up)
+    }
+
+    #[test]
+    fn a_watch_that_ends_is_waited_for_and_publishes_where_it_ended() {
+        let probe = ScriptedProbe(vec![Observation {
+            service: Service::OtherProtocol,
+            installer_busy: false,
+        }]);
+        let watcher = watcher_over(probe);
+        let last = watcher.ended_by(Instant::now() + HANG_LIMIT, watch::timed_out(LOG));
+        assert_eq!(last, Phase::Ready, "(watch over a new version and an idle installer)");
+        assert_eq!(
+            *watcher.shared.lock().unwrap(),
+            Phase::Ready,
+            "(published phase): expected the one the watch ended with"
+        );
+    }
+
+    #[test]
+    fn a_watch_stuck_in_a_look_is_given_up_on_at_the_deadline() {
+        let (probe, _release) = StuckProbe::new();
+        let watcher = watcher_over(probe);
+        let deadline = Instant::now() + SHORT_BOUND;
+        let stuck = watch::timed_out(LOG);
+        let last = finishing_within_the_hang_limit("a watch stuck in a look", {
+            let stuck = stuck.clone();
+            move || watcher.ended_by(deadline, stuck)
+        });
+        assert_eq!(last, stuck, "(stuck watch): expected it to end as timed out");
+        assert!(
+            Instant::now() >= deadline,
+            "(stuck watch): expected the wait to last until the deadline | received: it ended early"
+        );
+    }
+
+    #[test]
+    fn a_watch_thread_that_died_ends_the_update_as_not_followed() {
+        let watcher = watcher_over(PanickingProbe);
+        let last = watcher.ended_by(Instant::now() + HANG_LIMIT, watch::timed_out(LOG));
+        assert_eq!(last, Phase::Failed("The update couldn't be followed.".to_owned()));
+    }
+
+    /// The defect of #302: with no window, `conclude` waited for the watch
+    /// without a limit, so a look stuck on a service that never answers
+    /// kept a hidden companion alive and the app was never opened.
+    #[test]
+    fn without_a_window_a_stuck_watch_is_given_up_on_and_the_app_still_opens() {
+        let (probe, _release) = StuckProbe::new();
+        let watcher = watcher_over(probe);
+        let deadline = Instant::now() + SHORT_BOUND;
+        let (opens_app, failures) = finishing_within_the_hang_limit(
+            "following with no window over a stuck watch",
+            move || {
+                let mut surface = RecordingSurface::answering(Choice::Close)
+                    .following_ends_as(ProgressEnd::NotShown);
+                let opens_app = follow_on(
+                    &mut surface,
+                    &watcher,
+                    follower_that_gives_up_late(),
+                    deadline,
+                    watch::timed_out(LOG),
+                );
+                (opens_app, surface.failures)
+            },
+        );
+        assert!(opens_app, "(no window, stuck watch): expected the app opened | received: not");
+        assert!(
+            failures.is_empty(),
+            "(no window, stuck watch): expected no failure shown | received: {failures:?}"
+        );
+    }
+
     use syspilot_proto::message::UpdateState;
 
     fn arguments(text: &str) -> Vec<String> {

@@ -35,6 +35,11 @@ impl GiveUp {
         Self { after, phase, opened }
     }
 
+    /// When it is time, for a wait that has no window to count it in.
+    pub fn deadline(&self) -> Instant {
+        self.opened + self.after
+    }
+
     /// Whether it is time, at `now`.
     fn due(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.opened) >= self.after
@@ -146,6 +151,20 @@ mod tests {
             follower(opened).tick(&Phase::AlreadyCurrent, opened),
             Tick::End(Phase::AlreadyCurrent)
         );
+    }
+
+    #[test]
+    fn the_deadline_is_the_moment_the_window_gives_up() {
+        let opened = Instant::now();
+        let stuck = Phase::Failed("stuck".into());
+        let give_up = GiveUp::counting_from(opened, Duration::from_secs(60), stuck);
+        let deadline = give_up.deadline();
+        assert_eq!(deadline, opened + Duration::from_secs(60), "(60 s after opening)");
+        assert!(
+            !give_up.due(deadline - Duration::from_millis(1)),
+            "(1 ms before the deadline): expected not due"
+        );
+        assert!(give_up.due(deadline), "(at the deadline): expected due");
     }
 
     #[test]
