@@ -66,11 +66,8 @@ pub fn pipe_client_is_elevated(pipe: &PipeStream) -> bool {
         return false;
     }
     let elevated = effective_token_is_administrator();
-    // SAFETY: trivially safe; drops the impersonation started above.
-    let reverted = unsafe { RevertToSelf() } != 0;
-    // If the thread could not return to its own identity, the answer
-    // obtained under the client's identity is not trusted either.
-    elevated && reverted
+    end_impersonation();
+    elevated
 }
 
 /// The SID of the client on the other end of `pipe`. `None` on any
@@ -84,9 +81,38 @@ pub fn pipe_client_sid(pipe: &PipeStream) -> Option<String> {
         return None;
     }
     let sid = syspilot_engine::win::thread_user_sid();
-    // SAFETY: trivially safe; drops the impersonation started above.
-    let reverted = unsafe { RevertToSelf() } != 0;
-    sid.filter(|_| reverted)
+    end_impersonation();
+    sid
+}
+
+/// Ends the impersonation of a pipe client that the calling thread started,
+/// or ends the process.
+///
+/// A pipe thread serves requests for as long as the service runs. If
+/// `RevertToSelf` failed and the thread went on, every later call on it would
+/// act as the last client, which may be an unprivileged user, and the files,
+/// registry keys and pipes it opens would be checked against that account.
+/// The call has no documented failure for a thread that impersonates, so a
+/// failure means the thread's state can't be trusted, and Microsoft's
+/// guidance for impersonation is to stop the process. Aborting makes the
+/// service control manager record the service as ended without a reason
+/// (1067) and lets its recovery actions start a clean process.
+///
+/// No fake can reach the failing branch: `RevertToSelf` fails only when the
+/// kernel can't replace the thread's token, which a test can't provoke, so
+/// this function has no test of that branch.
+fn end_impersonation() {
+    // SAFETY: trivially safe; drops the impersonation the caller started.
+    if unsafe { RevertToSelf() } == 0 {
+        // A console run shows this; a service has no console, and the abort
+        // is what its control manager records.
+        eprintln!(
+            "(RevertToSelf): expected the pipe thread to return to its own identity | received: {}; \
+             stopping the process rather than serve as the client",
+            std::io::Error::last_os_error()
+        );
+        std::process::abort();
+    }
 }
 
 /// The SID of the account that owns the client process on the other end of
@@ -134,6 +160,7 @@ fn process_owner_sid(process_id: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::ManuallyDrop;
     use syspilot_proto::win::token_is_elevated;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -188,6 +215,62 @@ mod tests {
             pipe_client_process_sid(&not_a_pipe),
             None,
             "(client account of a token handle): expected none, it is not a pipe"
+        );
+    }
+
+    /// A stream over a handle value that no process has: handle values are
+    /// small multiples of 4, so this one was never issued. It is wrapped in
+    /// `ManuallyDrop` so it is never closed, which would be a close of a
+    /// handle this process doesn't own.
+    fn stream_over_a_handle_nothing_issued() -> ManuallyDrop<PipeStream> {
+        const NEVER_ISSUED: usize = 0x7FFF_FFFC;
+        // SAFETY: the value is never used to own anything: the `ManuallyDrop`
+        // around the stream keeps it from being closed, and the calls under
+        // test only pass it to the kernel, which refuses it.
+        let handle = unsafe { OwnedHandle::new(NEVER_ISSUED as *mut _) }
+            .expect("(handle value): expected neither null nor INVALID_HANDLE_VALUE");
+        ManuallyDrop::new(PipeStream::from_handle(handle))
+    }
+
+    #[test]
+    fn a_handle_nothing_issued_has_no_elevated_client() {
+        let stream = stream_over_a_handle_nothing_issued();
+        assert!(
+            !pipe_client_is_elevated(&stream),
+            "(pipe_client_is_elevated of handle {:#x}): expected false, no pipe is there",
+            stream.as_raw_handle() as usize
+        );
+    }
+
+    #[test]
+    fn a_handle_nothing_issued_has_no_client_sid() {
+        let stream = stream_over_a_handle_nothing_issued();
+        assert_eq!(
+            pipe_client_sid(&stream),
+            None,
+            "(pipe_client_sid of handle {:#x}): expected none, no pipe is there",
+            stream.as_raw_handle() as usize
+        );
+    }
+
+    /// The refusal comes before the thread impersonates anything, so there is
+    /// nothing to revert and the process stays up.
+    #[test]
+    fn a_handle_that_is_not_a_pipe_has_no_elevated_client() {
+        let not_a_pipe = PipeStream::from_handle(own_token());
+        assert!(
+            !pipe_client_is_elevated(&not_a_pipe),
+            "(pipe_client_is_elevated of a token handle): expected false, it is not a pipe"
+        );
+    }
+
+    #[test]
+    fn a_handle_that_is_not_a_pipe_has_no_client_sid() {
+        let not_a_pipe = PipeStream::from_handle(own_token());
+        assert_eq!(
+            pipe_client_sid(&not_a_pipe),
+            None,
+            "(pipe_client_sid of a token handle): expected none, it is not a pipe"
         );
     }
 

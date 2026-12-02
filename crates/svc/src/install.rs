@@ -75,8 +75,7 @@ fn open_service(manager: &ScHandle, instance: &Instance) -> Result<Option<ScHand
 }
 
 fn current_status(service: &ScHandle) -> Result<SERVICE_STATUS, String> {
-    // SAFETY: all-zero is a valid `SERVICE_STATUS`.
-    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    let mut status = SERVICE_STATUS::default();
     // SAFETY: `service` is valid and `status` a valid out-pointer.
     if unsafe { QueryServiceStatus(service.raw(), &mut status) } == 0 {
         return Err(failure("query the service", last_error_code()));
@@ -296,8 +295,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
 
 /// Stops the service of `instance` if it is installed and running.
 fn stop(service: &ScHandle) -> Result<(), String> {
-    // SAFETY: all-zero is a valid `SERVICE_STATUS`.
-    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    let mut status = SERVICE_STATUS::default();
     // SAFETY: `service` is valid and `status` a valid out-pointer.
     if unsafe { ControlService(service.raw(), SERVICE_CONTROL_STOP, &mut status) } == 0 {
         match last_error_code() {
@@ -782,6 +780,39 @@ mod tests {
             "(junction in the path): expected a refusal | received: {problem}"
         );
         assert!(target.join(APP_PREFERENCES_FILE).is_file(), "the link's target is untouched");
+    }
+
+    /// `final_path_of` starts with a 512-unit buffer, and the call reports the
+    /// size it needs when that is too small. A path past 512 units takes the
+    /// resize and a second call.
+    #[test]
+    fn a_final_path_longer_than_the_first_buffer_is_read_in_full() {
+        let profiles = FakeProfiles::new("long-path");
+        let mut directory = profiles.0.clone();
+        // 100-unit names: each is well under the 255-unit limit for one name.
+        while directory.to_string_lossy().encode_utf16().count() <= 600 {
+            directory.push("d".repeat(100));
+        }
+        // Without the verbatim prefix, a path past MAX_PATH is refused.
+        let verbatim = |path: &Path| format!(r"\\?\{}", path.display());
+        fs::create_dir_all(verbatim(&directory)).unwrap();
+        let file = directory.join("long.txt");
+        fs::write(verbatim(&file), "x").unwrap();
+
+        let handle = open_itself(&wide(&verbatim(&file)), FILE_READ_ATTRIBUTES)
+            .expect("(long path): expected the file to open");
+        let found = final_path_of(&handle).unwrap();
+        assert!(
+            found.encode_utf16().count() > 512,
+            "(final path): expected more than 512 UTF-16 units to need the larger buffer | received: {} units",
+            found.encode_utf16().count()
+        );
+        assert_eq!(
+            found.to_lowercase(),
+            verbatim(&file).to_lowercase(),
+            "(final path of a file {} units deep): expected the whole path",
+            found.encode_utf16().count()
+        );
     }
 
     #[test]
