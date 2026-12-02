@@ -431,6 +431,11 @@ impl AsRawHandle for PipeStream {
 
 impl Read for PipeStream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        // A read of zero bytes waits until the peer writes something, though
+        // nothing is to be read. `Read` says such a read returns 0.
+        if buffer.is_empty() {
+            return Ok(0);
+        }
         self.file.read(buffer)
     }
 }
@@ -1186,6 +1191,30 @@ mod tests {
         server.write_all(b"pong").unwrap();
         client.read_exact(&mut received).unwrap();
         assert_eq!(&received, b"pong", "(client read of the server's bytes)");
+    }
+
+    /// A read into no bytes has nothing to wait for, so it must not wait for
+    /// the peer to write some.
+    #[test]
+    fn reading_into_an_empty_buffer_returns_at_once_on_a_quiet_pipe() {
+        let name = test_pipe::unique_name("empty-read");
+        let server = test_pipe::server_instance(&name, 1).unwrap();
+        let mut client = PipeStream::connect(&name, 1000).unwrap();
+        let (done, outcome) = std::sync::mpsc::channel();
+        // On its own thread, so that a read that blocks fails this test
+        // instead of hanging it: dropping the server below ends the read.
+        let reader = std::thread::spawn(move || {
+            let read = client.read(&mut []);
+            let _ = done.send(read.map_err(|error| error.to_string()));
+        });
+        let received = outcome.recv_timeout(std::time::Duration::from_secs(5));
+        drop(server);
+        let _ = reader.join();
+        assert_eq!(
+            received,
+            Ok(Ok(0)),
+            "(read into an empty buffer on a pipe with no data): expected Ok(0) at once"
+        );
     }
 
     const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
