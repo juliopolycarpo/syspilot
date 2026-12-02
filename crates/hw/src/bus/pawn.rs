@@ -10,8 +10,11 @@
 use std::sync::Arc;
 
 use syspilot_pawnio::Executor;
+use windows_sys::Win32::System::Kernel::PROCESSOR_NUMBER;
 use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
-use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadGroupAffinity};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessorNumberEx, GetCurrentThread, SetThreadGroupAffinity, SwitchToThread,
+};
 
 #[cfg(feature = "spd-paging")]
 use super::SPD_PAGE_SELECT_ADDRESSES;
@@ -22,12 +25,18 @@ use super::{
     SuperIo, SuperIoSlot, Unlock, is_permitted_bank, is_permitted_smn_address,
 };
 
-/// The affinity calls [`ThreadPin`] makes, behind a trait so the pin's
-/// failure paths run against `FakeProcessorScheduler` in the tests.
+/// The thread and processor calls [`ThreadPin`] makes, behind a trait so the
+/// pin's failure paths run against `FakeProcessorScheduler` in the tests.
 trait ProcessorScheduler: Send {
     /// Sets the calling thread's affinity and returns the one it had, or the
     /// Win32 error code.
     fn set_affinity(&mut self, target: GROUP_AFFINITY) -> Result<GROUP_AFFINITY, u32>;
+
+    /// The processor the calling thread is running on right now.
+    fn current_processor(&mut self) -> LogicalCpu;
+
+    /// Gives up the rest of the thread's time slice.
+    fn switch_to_thread(&mut self);
 }
 
 /// The real calls, on the calling thread.
@@ -46,6 +55,19 @@ impl ProcessorScheduler for SystemProcessorScheduler {
             return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32);
         }
         Ok(previous)
+    }
+
+    fn current_processor(&mut self) -> LogicalCpu {
+        let mut number = PROCESSOR_NUMBER { Group: 0, Number: 0, Reserved: 0 };
+        // SAFETY: `number` is a live out-pointer; the call cannot fail.
+        unsafe { GetCurrentProcessorNumberEx(&mut number) };
+        LogicalCpu { group: number.Group, index: number.Number }
+    }
+
+    fn switch_to_thread(&mut self) {
+        // SAFETY: `SwitchToThread` has no preconditions. Its result only says
+        // whether another thread was ready, which does not matter here.
+        unsafe { SwitchToThread() };
     }
 }
 
@@ -66,29 +88,40 @@ const RESTORE_OPERATION: &str = "SetThreadGroupAffinity (restoring the previous 
 #[must_use = "release the pin to restore the affinity"]
 struct ThreadPin {
     previous: GROUP_AFFINITY,
-    /// The processor the thread is pinned to now.
-    current: LogicalCpu,
+    /// The processor the thread is pinned to and confirmed running on, or
+    /// `None` when the last pin call did not land it there.
+    current: Option<LogicalCpu>,
 }
 
 impl ThreadPin {
+    /// Pins the thread to `cpu` and checks it runs there. A mismatch restores
+    /// the affinity before returning the error.
     fn to(scheduler: &mut dyn ProcessorScheduler, cpu: LogicalCpu) -> Result<Self, BusError> {
         let previous = scheduler.set_affinity(Self::affinity_of(cpu)).map_err(Self::os_error)?;
-        Ok(Self { previous, current: cpu })
+        let mut pin = Self { previous, current: None };
+        match pin.confirm_running_on(scheduler, cpu) {
+            Ok(()) => Ok(pin),
+            // A failed restore is the worse news (the thread stays pinned),
+            // so it wins over the mismatch.
+            Err(mismatch) => pin.release(scheduler).and(Err(mismatch)),
+        }
     }
 
-    /// Pins the thread to `cpu` instead. On failure the thread stays on the
-    /// processor it was on, and `current` still says which.
+    /// Pins the thread to `cpu` instead and checks it runs there. When the
+    /// affinity call fails the thread stays where it was and `current` is
+    /// unchanged. When the thread doesn't land on `cpu`, `current` is `None`,
+    /// so the next request for the same processor pins and checks again.
     fn move_to(
         &mut self,
         scheduler: &mut dyn ProcessorScheduler,
         cpu: LogicalCpu,
     ) -> Result<(), BusError> {
-        if cpu == self.current {
+        if self.current == Some(cpu) {
             return Ok(());
         }
         scheduler.set_affinity(Self::affinity_of(cpu)).map_err(Self::os_error)?;
-        self.current = cpu;
-        Ok(())
+        self.current = None;
+        self.confirm_running_on(scheduler, cpu)
     }
 
     /// Restores the affinity the thread had before the pin.
@@ -97,6 +130,40 @@ impl ThreadPin {
             .set_affinity(self.previous)
             .map(|_| ())
             .map_err(|win32| BusError::Os { operation: RESTORE_OPERATION, win32 })
+    }
+
+    /// Checks that the thread runs on `cpu`, giving it one `SwitchToThread`
+    /// to get there. The reads that follow are only valid on that processor.
+    ///
+    /// `SetThreadAffinityMask` documents that a thread whose processor falls
+    /// outside the new mask "is rescheduled on one of the allowable
+    /// processors", and its page says nothing about when. The page of
+    /// `SetThreadGroupAffinity` doesn't mention rescheduling at all. So the
+    /// move is not assumed to be done when the call returns.
+    ///
+    /// <https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadaffinitymask>
+    /// <https://learn.microsoft.com/en-us/windows/win32/api/processtopologyapi/nf-processtopologyapi-setthreadgroupaffinity>
+    fn confirm_running_on(
+        &mut self,
+        scheduler: &mut dyn ProcessorScheduler,
+        cpu: LogicalCpu,
+    ) -> Result<(), BusError> {
+        if scheduler.current_processor() != cpu {
+            scheduler.switch_to_thread();
+            let after_switch = scheduler.current_processor();
+            if after_switch != cpu {
+                return Err(BusError::rejected(
+                    "SetThreadGroupAffinity",
+                    format!("the thread running on processor {}:{}", cpu.group, cpu.index),
+                    format!(
+                        "processor {}:{} after one SwitchToThread",
+                        after_switch.group, after_switch.index
+                    ),
+                ));
+            }
+        }
+        self.current = Some(cpu);
+        Ok(())
     }
 
     fn affinity_of(cpu: LogicalCpu) -> GROUP_AFFINITY {
@@ -578,6 +645,17 @@ mod tests {
         (number.Group, u32::from(number.Number))
     }
 
+    /// Where the thread lands after one affinity call of the fake scheduler.
+    #[derive(Debug, Clone, Copy)]
+    enum Landing {
+        /// On the target processor before the call returns.
+        Immediately,
+        /// On the target processor once the thread calls `SwitchToThread`.
+        AfterSwitch,
+        /// Stays on the processor it was on.
+        Never,
+    }
+
     /// What the fake scheduler saw and still holds.
     struct FakeProcessorState {
         /// `(group, mask)` of every affinity call, restores included.
@@ -586,25 +664,35 @@ mod tests {
         original: (u16, usize),
         /// The affinity the thread has now.
         affinity: (u16, usize),
+        processor: LogicalCpu,
+        /// A pin that was told to land after a switch, and hasn't yet.
+        pending: Option<LogicalCpu>,
+        /// One entry per pin call, oldest first; empty means `Immediately`.
+        landings: Vec<Landing>,
+        switches: usize,
         /// The Win32 error the restore of `original` fails with, if any.
         restore_fails_with: Option<u32>,
     }
 
-    /// A `ProcessorScheduler` with a scripted thread. Clones share the state,
-    /// so a test keeps a handle after boxing one.
+    /// A `ProcessorScheduler` with a scripted thread and processor. Clones
+    /// share the state, so a test keeps a handle after boxing one.
     #[derive(Clone)]
     struct FakeProcessorScheduler {
         state: Arc<std::sync::Mutex<FakeProcessorState>>,
     }
 
     impl FakeProcessorScheduler {
-        /// A thread allowed on processors 0 to 3 of group 0.
+        /// A thread allowed on processors 0 to 3 of group 0, running on 0.
         fn new() -> Self {
             Self {
                 state: Arc::new(std::sync::Mutex::new(FakeProcessorState {
                     affinity_calls: Vec::new(),
                     original: (0, 0b1111),
                     affinity: (0, 0b1111),
+                    processor: LogicalCpu { group: 0, index: 0 },
+                    pending: None,
+                    landings: Vec::new(),
+                    switches: 0,
                     restore_fails_with: None,
                 })),
             }
@@ -614,13 +702,22 @@ mod tests {
             self.state.lock().unwrap()
         }
 
+        fn landing(self, landings: &[Landing]) -> Self {
+            self.state.lock().unwrap().landings = landings.to_vec();
+            self
+        }
+
         fn failing_restore(self, win32: u32) -> Self {
-            self.locked().restore_fails_with = Some(win32);
+            self.state.lock().unwrap().restore_fails_with = Some(win32);
             self
         }
 
         fn affinity_calls(&self) -> Vec<(u16, usize)> {
-            self.locked().affinity_calls.clone()
+            self.state.lock().unwrap().affinity_calls.clone()
+        }
+
+        fn switches(&self) -> usize {
+            self.state.lock().unwrap().switches
         }
 
         fn boxed(&self) -> Box<dyn ProcessorScheduler> {
@@ -641,7 +738,34 @@ mod tests {
                 return Err(win32);
             }
             state.affinity = wanted;
+            if wanted == state.original {
+                // A restore: the thread may keep running where it is.
+                return Ok(previous);
+            }
+            let landing = if state.landings.is_empty() {
+                Landing::Immediately
+            } else {
+                state.landings.remove(0)
+            };
+            let target_cpu = LogicalCpu { group: wanted.0, index: wanted.1.trailing_zeros() as u8 };
+            match landing {
+                Landing::Immediately => state.processor = target_cpu,
+                Landing::AfterSwitch => state.pending = Some(target_cpu),
+                Landing::Never => {}
+            }
             Ok(previous)
+        }
+
+        fn current_processor(&mut self) -> LogicalCpu {
+            self.state.lock().unwrap().processor
+        }
+
+        fn switch_to_thread(&mut self) {
+            let mut state = self.state.lock().unwrap();
+            state.switches += 1;
+            if let Some(landed) = state.pending.take() {
+                state.processor = landed;
+            }
         }
     }
 
@@ -701,6 +825,79 @@ mod tests {
             [mask_of(CPU_1), (0, 0b1111)],
             "(affinity calls): expected the pin, then the restore"
         );
+        assert_eq!(fake.switches(), 0, "(SwitchToThread calls): expected none when already there");
+    }
+
+    #[test]
+    fn a_thread_that_lands_after_one_switch_is_read_on_the_target() {
+        let (scripted, module) = scripted();
+        scripted.reply_ok(&[4]);
+        let fake = FakeProcessorScheduler::new().landing(&[Landing::AfterSwitch]);
+        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
+        assert_eq!(msr.read(CPU_2, 0x10), Ok(4));
+        assert_eq!(fake.switches(), 1, "(SwitchToThread calls): expected exactly one");
+    }
+
+    /// Regression: the read followed `SetThreadGroupAffinity` without checking
+    /// the processor, so a thread that hadn't moved yet read the register of
+    /// another processor.
+    #[test]
+    fn a_thread_that_never_lands_is_not_read_and_gets_its_affinity_back() {
+        let (scripted, module) = scripted();
+        let fake = FakeProcessorScheduler::new().landing(&[Landing::Never]);
+        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
+        let error = msr.read(CPU_2, 0x10).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "(SetThreadGroupAffinity): expected the thread running on processor 0:2 | received: \
+             processor 0:0 after one SwitchToThread"
+        );
+        assert!(scripted.calls().is_empty(), "(driver calls): expected no read on processor 0:0");
+        assert_eq!(fake.switches(), 1, "(SwitchToThread calls): expected exactly one");
+        assert_eq!(
+            fake.affinity_calls(),
+            [mask_of(CPU_2), (0, 0b1111)],
+            "(affinity calls): expected the failed pin to be undone"
+        );
+    }
+
+    #[test]
+    fn a_failed_restore_after_a_mismatch_is_the_error_returned() {
+        let (scripted, module) = scripted();
+        let fake = FakeProcessorScheduler::new().landing(&[Landing::Never]).failing_restore(5);
+        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
+        let error = msr.read(CPU_2, 0x10).unwrap_err();
+        assert_eq!(
+            error,
+            BusError::Os { operation: RESTORE_OPERATION, win32: 5 },
+            "(restore after mismatch): expected the restore error | received: {error}"
+        );
+        assert!(scripted.calls().is_empty(), "(driver calls): expected no read");
+    }
+
+    /// A move that didn't land must not make the next request for the same
+    /// processor skip its check.
+    #[test]
+    fn a_batch_checks_again_after_a_move_that_did_not_land() {
+        let (scripted, module) = scripted();
+        scripted.reply_ok(&[1]).reply_ok(&[3]);
+        let fake = FakeProcessorScheduler::new().landing(&[
+            Landing::Immediately,
+            Landing::Never,
+            Landing::Immediately,
+        ]);
+        let mut out = Vec::new();
+        PawnMsr::with_scheduler(module, fake.boxed())
+            .read_many(&[(CPU_1, 0x10), (CPU_2, 0x11), (CPU_2, 0x12)], &mut out);
+        assert_eq!(out.len(), 3, "(batch results): expected one per request | received: {out:?}");
+        assert_eq!(out[0], Ok(1));
+        assert!(
+            matches!(out[1], Err(BusError::Rejected { .. })),
+            "(batch result 1): expected the processor mismatch | received: {:?}",
+            out[1]
+        );
+        assert_eq!(out[2], Ok(3), "(batch result 2): expected the retried pin to read");
+        assert_eq!(scripted.calls().len(), 2, "(driver calls): expected none for result 1");
     }
 
     #[test]
@@ -728,8 +925,8 @@ mod tests {
         };
         let mut scheduler = SystemProcessorScheduler;
         let pin = ThreadPin::to(&mut scheduler, cpu).unwrap();
-        // The scheduler moves the thread on its next slice, so give it a
-        // moment and sample a few times.
+        // `to` already checked the processor once; sample a few more times to
+        // see the thread stays there.
         let mut seen = Vec::new();
         for _ in 0..5 {
             std::thread::yield_now();
