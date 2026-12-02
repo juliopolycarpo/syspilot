@@ -70,29 +70,44 @@ function Assert-Same([string] $what, $expected, $received, [scriptblock] $detail
     "ok  $what"
 }
 
+# How long the app may take to show its window. The first start opens in
+# under a second on the runners; the one after the update, which rewrote
+# every library, takes up to 6 s, and once took over 40 s with its main
+# thread waiting for Windows to read a page of a just-installed Windows App
+# SDK library, with 0.08 s of processor time (#251). The wait ends as soon as
+# the window shows, so a longer limit costs nothing on a start that goes well.
+$appOpenSeconds = 120
+
+# A start slower than this is reported as a CI warning, so a slow tail stays
+# visible without failing the run.
+$appOpenWarnSeconds = 10
+
 # Waits until the app started as `$process` shows its window, which is when
 # it holds its files open, and says how long that took. An app that ends
 # first or shows no window fails the test here, not at the removal that
-# then finds it still running: it opens in under a second on every runner
-# so far, and one that doesn't is the failure to look at first (#251). The
-# message says what the app was doing, and a minidump goes to the logs.
+# then finds it still running. The message says what the app was doing, and
+# a minidump goes to the logs.
 function Wait-AppOpen([Diagnostics.Process] $process) {
     # Read once now: without an open handle, Windows PowerShell can report
     # no exit code for a process that has already ended.
     $null = $process.Handle
     $started = Get-Date
-    $deadline = $started.AddSeconds(30)
+    $deadline = $started.AddSeconds($appOpenSeconds)
     while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
         if ([SysPilot.WindowFinder]::FindMainWindow([uint32] $process.Id) -ne [IntPtr]::Zero) {
+            $took = ((Get-Date) - $started).TotalSeconds
+            if ($took -gt $appOpenWarnSeconds) {
+                Write-Host ('::warning title=Slow app start::The app showed its window after {0:N1} s (#251).' -f $took)
+            }
             # The modules of a start that went well, for a later one that
             # shows no window to be compared with (#251).
-            return 'ok  app open after {0:N1} s ({1})' -f ((Get-Date) - $started).TotalSeconds, (Get-AppModuleSummary $process.Id)
+            return 'ok  app open after {0:N1} s ({1})' -f $took, (Get-AppModuleSummary $process.Id)
         }
         Start-Sleep -Milliseconds 100
     }
-    $what = if ($process.HasExited) { "it ended with exit code $($process.ExitCode)" } else { 'no window in 30 s' }
+    $what = if ($process.HasExited) { "it ended with exit code $($process.ExitCode)" } else { "no window in $appOpenSeconds s" }
     $diagnostic = Get-AppWindowDiagnostic -Process $process -Instance $instance -DumpFolder $logs
-    throw "(app window): expected a visible SysPilot window within 30 s | received: $what; $($diagnostic -join '; ')"
+    throw "(app window): expected a visible SysPilot window within $appOpenSeconds s | received: $what; $($diagnostic -join '; ')"
 }
 
 # Runs Windows Installer without a window and fails unless it exits with
