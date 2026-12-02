@@ -4,7 +4,7 @@
 //! does not turn into a disk write per sample. Files rotate by size and old
 //! ones are pruned.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ const FLUSH_INTERVAL_SECS: u64 = 60;
 const BUFFER_BYTES: usize = 64 * 1024;
 const FILE_PREFIX: &str = "sensors-";
 const FILE_SUFFIX: &str = ".csv";
+/// Logs of one second the service keeps apart before it gives up.
+const MAX_SAME_SECOND_LOGS: u32 = 1000;
 
 /// An open log file.
 struct OpenLog {
@@ -62,9 +64,35 @@ pub fn iso_timestamp(unix_secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-fn file_name(unix_secs: u64) -> String {
+/// The name of the log started at `unix_secs`. `copy` is 0 for the plain
+/// name and counts up when a file of that name exists already.
+fn file_name(unix_secs: u64, copy: u32) -> String {
     let (year, month, day, hour, minute, second) = civil(unix_secs);
-    format!("{FILE_PREFIX}{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}{FILE_SUFFIX}")
+    let stamp = format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}");
+    match copy {
+        0 => format!("{FILE_PREFIX}{stamp}{FILE_SUFFIX}"),
+        copy => format!("{FILE_PREFIX}{stamp}-{copy}{FILE_SUFFIX}"),
+    }
+}
+
+/// Creates a new log file for `unix_secs` in `directory` and returns it with
+/// its path. A name is one second wide and the service steps the clock back
+/// when it corrects the time, so the plain name can belong to an older log:
+/// that one is never opened for writing, the next free `-<copy>` name is used.
+fn create_log(directory: &Path, unix_secs: u64) -> io::Result<(File, PathBuf)> {
+    for copy in 0..MAX_SAME_SECOND_LOGS {
+        let path = directory.join(file_name(unix_secs, copy));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            created => return created.map(|file| (file, path)),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "(sensor log name): expected a free name for second {unix_secs} | received: {MAX_SAME_SECOND_LOGS} files of that second"
+        ),
+    ))
 }
 
 /// Whether `interval` seconds have passed since `last`, both wall-clock
@@ -196,8 +224,8 @@ impl SensorLogger {
                 self.config.sensors.is_empty() || self.config.sensors.contains(&sensor.key)
             })
             .collect();
-        let path = self.directory.join(file_name(unix_secs));
-        let mut writer = BufWriter::with_capacity(BUFFER_BYTES, File::create(&path)?);
+        let (file, path) = create_log(&self.directory, unix_secs)?;
+        let mut writer = BufWriter::with_capacity(BUFFER_BYTES, file);
         let mut header = String::from("time");
         for sensor in &selected {
             header.push(',');
@@ -205,7 +233,7 @@ impl SensorLogger {
         }
         header.push('\n');
         writer.write_all(header.as_bytes())?;
-        prune(&self.directory, self.config.keep_files as usize);
+        prune(&self.directory, self.config.keep_files as usize, &path);
         Ok(OpenLog {
             writer,
             bytes: header.len() as u64,
@@ -222,13 +250,16 @@ impl Drop for SensorLogger {
     }
 }
 
-/// Deletes the oldest log files so that at most `keep` remain. File names
-/// sort chronologically.
-fn prune(directory: &Path, keep: usize) {
+/// Deletes the oldest log files so that at most `keep` remain, `newest`
+/// among them. Names sort by the wall-clock second a log was started in, so
+/// after a step back of the clock the order is only as good as the clock;
+/// the file just opened is kept whatever its name sorts as.
+fn prune(directory: &Path, keep: usize, newest: &Path) {
     let Ok(entries) = fs::read_dir(directory) else { return };
     let mut logs: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
+        .filter(|path| path != newest)
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
@@ -236,7 +267,7 @@ fn prune(directory: &Path, keep: usize) {
         })
         .collect();
     logs.sort();
-    let excess = logs.len().saturating_sub(keep);
+    let excess = (logs.len() + 1).saturating_sub(keep).min(logs.len());
     for path in &logs[..excess] {
         let _ = fs::remove_file(path);
     }
@@ -390,7 +421,63 @@ mod tests {
         assert_eq!(iso_timestamp(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso_timestamp(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(iso_timestamp(T0), "2026-11-23T14:39:05Z");
-        assert_eq!(file_name(T0), "sensors-20261123-143905.csv");
+        assert_eq!(file_name(T0, 0), "sensors-20261123-143905.csv");
+        assert_eq!(file_name(T0, 2), "sensors-20261123-143905-2.csv");
+    }
+
+    /// The service steps the clock back when it corrects the time, so a new
+    /// log can be started in a second that has a log already. That log is an
+    /// older recording and stays as it is.
+    #[test]
+    fn a_new_log_in_the_second_of_an_older_one_leaves_the_older_one_intact() {
+        let dir = LogDir::new("same-second");
+        let older = "time,cpu.temp\n2026-11-23T14:39:05Z,40\n";
+        fs::write(dir.path().join(file_name(T0, 0)), older).unwrap();
+        let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(1));
+        logger.record(at(0), T0, &sensors(1, &["cpu.temp"]), &[Some(41.0)]).unwrap();
+        logger.close();
+        assert_eq!(
+            dir.read(&file_name(T0, 0)),
+            older,
+            "(log of an earlier run in the same second): expected its content untouched"
+        );
+        assert_eq!(
+            dir.read(&file_name(T0, 1)),
+            "time,cpu.temp\n2026-11-23T14:39:05Z,41\n",
+            "(new log in the same second): expected the next free name, `-1`"
+        );
+    }
+
+    /// A clock stepped back gives the new log a name that sorts before the
+    /// older logs: pruning must still drop an old one and keep the new one.
+    #[test]
+    fn pruning_keeps_the_log_just_opened_when_its_name_sorts_first() {
+        let dir = LogDir::new("prune-newest");
+        for later in [100, 200] {
+            fs::write(dir.path().join(file_name(T0 + later, 0)), "time\n").unwrap();
+        }
+        let config = LoggingConfig { keep_files: 2, ..enabled(1) };
+        let mut logger = SensorLogger::new(dir.path().to_owned(), config);
+        logger.record(at(0), T0, &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
+        logger.close();
+        assert_eq!(
+            dir.files(),
+            [file_name(T0, 0), file_name(T0 + 200, 0)],
+            "(logs after a start with the clock behind two kept logs, keep 2): expected the new one and the later of the old"
+        );
+    }
+
+    #[test]
+    fn a_second_with_every_name_taken_is_an_error_naming_the_second() {
+        let dir = LogDir::new("names-taken");
+        for copy in 0..MAX_SAME_SECOND_LOGS {
+            fs::write(dir.path().join(file_name(T0, copy)), "time\n").unwrap();
+        }
+        let error = create_log(dir.path(), T0).unwrap_err();
+        assert!(
+            error.to_string().contains("(sensor log name): expected a free name"),
+            "(error with every name of a second taken): expected the named error | received: {error}"
+        );
     }
 
     #[test]
