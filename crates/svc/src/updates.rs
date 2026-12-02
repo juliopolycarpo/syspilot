@@ -225,6 +225,10 @@ pub struct Updates {
     checked_unix: Option<u64>,
     /// The job under way. One at a time.
     running: Option<Job>,
+    /// Whether the look under way is the daily one that nobody asked for. If
+    /// updates are turned off before it ends, what it found isn't shown,
+    /// as turning them off hides what an earlier look found.
+    look_unasked: bool,
     /// When the next look is due. `None` when updates are off.
     next_check: Option<Instant>,
     /// Until when a started installation may take to stop this service.
@@ -253,6 +257,7 @@ impl Updates {
             state: UpdateState::Idle,
             checked_unix: None,
             running: None,
+            look_unasked: false,
             next_check: scheduled.then(|| now + FIRST_CHECK_DELAY),
             install_deadline: None,
             log,
@@ -328,6 +333,8 @@ impl Updates {
         if self.updater.is_none() {
             return Err(UNAVAILABLE);
         }
+        // A daily look already under way answers the user's question too.
+        self.look_unasked = false;
         if self.running.is_none() && !self.installing() {
             self.state = UpdateState::Checking;
             self.start(Job::Check);
@@ -406,6 +413,12 @@ impl Updates {
             }
             Err(reason) => self.state = UpdateState::Failed { reason },
         }
+        let unasked = std::mem::take(&mut self.look_unasked);
+        let found =
+            matches!(self.state, UpdateState::Available { .. } | UpdateState::Failed { .. });
+        if job == Job::Check && unasked && self.mode == UpdateMode::Off && found {
+            self.state = UpdateState::Idle;
+        }
     }
 
     /// Does what has become due: the daily look, and giving up on an
@@ -428,6 +441,7 @@ impl Updates {
                 self.state = UpdateState::Checking;
             }
             self.start(Job::Check);
+            self.look_unasked = true;
         }
     }
 
@@ -703,6 +717,42 @@ mod tests {
         assert_eq!(fixture.updates.install_now(), Ok(()), "asking twice starts one job");
         assert_eq!(fixture.updater.jobs(), [Job::Check, Job::Install]);
         assert_eq!(fixture.state(), UpdateState::Installing);
+    }
+
+    #[test]
+    fn a_daily_look_that_ends_after_updates_were_turned_off_shows_nothing() {
+        for outcome in [Ok(UpdaterReport::Available("9.9.9".into())), Err("offline".into())] {
+            let mut fixture = Fixture::new(UpdateMode::Notify);
+            fixture.updates.run_due(fixture.start + FIRST_CHECK_DELAY);
+            fixture.updates.set_mode(UpdateMode::Off, 1, fixture.start);
+            fixture.finish(Job::Check, outcome.clone(), 1);
+            assert_eq!(
+                fixture.state(),
+                UpdateState::Idle,
+                "(daily look ending with {outcome:?} after updates were turned off): expected Idle"
+            );
+            assert_eq!(fixture.updates.next_wake(fixture.start), None, "(off): no further look");
+        }
+    }
+
+    #[test]
+    fn a_look_the_user_asked_for_shows_its_result_after_updates_were_turned_off() {
+        // Asked for while updates were on, ending after they were turned off.
+        let mut fixture = Fixture::new(UpdateMode::Notify);
+        fixture.updates.check_now().unwrap();
+        fixture.updates.set_mode(UpdateMode::Off, 1, fixture.start);
+        fixture.finish(Job::Check, Ok(UpdaterReport::Available("9.9.9".into())), 1);
+        assert_eq!(fixture.state(), available("9.9.9"), "(look the user started)");
+
+        // Asked for while the daily look was already under way: that look
+        // answers the user.
+        let mut fixture = Fixture::new(UpdateMode::Notify);
+        fixture.updates.run_due(fixture.start + FIRST_CHECK_DELAY);
+        fixture.updates.check_now().unwrap();
+        assert_eq!(fixture.updater.jobs(), [Job::Check], "(one look at a time)");
+        fixture.updates.set_mode(UpdateMode::Off, 1, fixture.start);
+        fixture.finish(Job::Check, Ok(UpdaterReport::Available("9.9.9".into())), 1);
+        assert_eq!(fixture.state(), available("9.9.9"), "(daily look the user also asked for)");
     }
 
     #[test]
