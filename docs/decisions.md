@@ -2718,3 +2718,84 @@ back by the toolkit's start-up for longer than that, so the first screen moved
 by 36 ms, inside the spread of the runs. The pages that need the hardware
 answers wait on their own for as long as before. The first load holds a second
 connection open until its answers are in.
+
+## 70. The app keeps the preferences of the user signed in to the session
+
+**Decision.** The app's preferences (`app.toml`: level, theme, the note about
+the Advanced level, hidden sensors) belong to the user signed in to the
+Windows session the app runs in, and are kept in that user's own
+`%LOCALAPPDATA%\<instance>`, whichever account the app runs as. The session's
+user is read with `WTSQuerySessionInformationW` (`WTSUserName` and
+`WTSDomainName` of `WTS_CURRENT_SESSION`), resolved to a SID with
+`LookupAccountNameW`, and mapped to the profile folder through the
+`ProfileImagePath` value of that SID's key under
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList`, plus
+`AppData\Local\<instance>`. Microsoft documents the two calls:
+[WTSQuerySessionInformationW](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw)
+and [LookupAccountNameW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-lookupaccountnamew).
+The `ProfileList` key and its `ProfileImagePath` value appear in
+[a Windows Server article on cleaning up profiles](https://learn.microsoft.com/en-us/troubleshoot/windows-server/support-tools/scripts-to-cleanup-profile-folder-information-and-prevent-temp-user-profiles-from-being-created),
+which is the only Microsoft page found that names them; no API takes a SID and
+returns the profile folder without that user's token, which an administrator
+can't get.
+
+When the running account is that user (a user who elevated themself, or no
+elevation), nothing changes: the file is the one in the account's own
+`%LOCALAPPDATA%`. When it is another account, the app reads and writes the
+signed-in user's file through a walk of the folder chain
+(`crates/ui/src/user_folder.rs`): each folder from the profile folder down to
+the instance's is opened without following a link, must be on the volume of
+the Windows directory and owned by the signed-in user, SYSTEM or
+Administrators, and stays open until the read or write ends, so that none can
+be swapped meanwhile. The file is read without following a link, and written
+as a new sibling renamed over it, after removing whatever stood at the
+sibling's name. The checks that open a directory without following links, hold
+it and compare volumes are the ones the update companion's placement uses
+(`crates/ui/src/folder_checks.rs`). If the instance's folder is missing, the
+app makes it, owned by Administrators.
+
+Any failure, whatever the reason (the profile isn't listed, is on another
+volume, a folder is a link or has another owner, the write is refused), sends
+the read and the write to the running account's own file. The app shows
+nothing new and logs nothing. A signed-in user who has no file yet gets the
+defaults; the running account's file is read only when the user's folder is
+refused. No protocol or service change.
+
+**Why.** Windows asks for an administrator's credentials when the user is a
+standard user (#42), so the elevated app runs as the administrator, in the
+user's session. Keyed to the process's account, every standard user who
+elevates with the same administrator shares that administrator's file, and a
+theme or level the user chose in an earlier start isn't found (#43). The
+signed-in user is who sees the window.
+
+The user owns the folders on the way and can replace any of them with a junction
+at any moment, while the app has more rights than they do. A path-based write
+by the administrator would land wherever the junction points. That is why the
+chain is held open and checked instead of joined from a string, and why a
+failed check falls back instead of trusting a path that looks right. The
+profile folder comes from the registry list (only administrators write it), not
+from `%USERPROFILE%` or `%LOCALAPPDATA%`, which the user sets and the elevated
+process takes from its own profile. `ProfileImagePath` is read unexpanded, and
+only `%SystemDrive%`, with the drive of the Windows directory, is expanded:
+`machine_text` would expand it with the process environment.
+
+**Alternatives.** One file per instance under `%ProgramData%` was dropped: it
+makes the preferences per machine, not per user, so one user's theme or hidden
+sensors would apply to the next, and every write would need the service or an
+administrator. "Preferences belong to the account that runs the app" (the other
+question in #43) is what the app did; it is only right when the user and the
+administrator are the same person. Asking the service for the preferences was
+dropped: they would cross the pipe for what is a user's own file, and the
+service has no reason to know them.
+
+**Cost.** A profile on another volume than Windows, or in a folder that isn't
+where the list says, falls back to the administrator's file, as does a folder
+whose owner is neither the user, SYSTEM nor Administrators. A redirected
+`LocalAppData` isn't followed. The lookup runs at start and costs a handful of
+Win32 calls; resolving a domain user's name may take longer while the domain
+controller is out of reach. A folder the app makes in the user's profile is
+owned by Administrators, and the user keeps full control through inheritance.
+Uninstalling already removes the file from every profile
+(`remove_user_preferences`). Not checked on a machine with a standard user and
+a separate administrator: the tests use a fake session and scratch folders.
+The manual check is on #43.

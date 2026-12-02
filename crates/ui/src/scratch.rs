@@ -2,6 +2,14 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use syspilot_proto::win::{
+    SecurityDescriptor, create_dir_with, current_process_token, token_is_elevated, token_user_sid,
+};
+
+use crate::folder_checks::{open_real_directory, volume_serial};
+use crate::user_folder::{CheckedFolder, open_checked_folder};
 
 /// A directory under the system temp directory that a test owns: made empty
 /// by [`ScratchDirectory::new`] and removed on drop, also when the test
@@ -62,6 +70,112 @@ impl Drop for ScratchDirectory {
                 self.0.display()
             );
         }
+    }
+}
+
+/// The SID of the account running the tests.
+pub fn own_sid() -> String {
+    let token = current_process_token().unwrap();
+    token_user_sid(&token).expect("(own SID): expected the token's user")
+}
+
+/// A junction named `link` to `target`: a standard user can make one.
+pub fn make_junction(link: &Path, target: &Path) {
+    let made = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap_or_else(|error| panic!("(mklink): expected it to run | received: {error}"));
+    assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
+}
+
+/// A hard link named `link` to the file `target`: a standard user can make
+/// one to a file they can write.
+pub fn make_hard_link(link: &Path, target: &Path) {
+    let made = Command::new("cmd")
+        .args(["/c", "mklink", "/H"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap_or_else(|error| panic!("(mklink): expected it to run | received: {error}"));
+    assert!(made.status.success(), "(mklink /H): expected a hard link | received: {made:?}");
+}
+
+/// Whether this run can make folders that Administrators own: an elevated
+/// process can. The tests that need it say so and stop, as
+/// `crates/engine/tests/os.rs` does.
+pub fn can_make_administrator_owned_folders() -> bool {
+    let elevated =
+        current_process_token().and_then(|token| token_is_elevated(&token)).unwrap_or(false);
+    if !elevated {
+        eprintln!("skipped: needs an elevated terminal to make Administrators-owned folders");
+    }
+    elevated
+}
+
+/// A scratch directory that stands for a user's profile folder
+/// (`C:\Users\alice`): its `AppData\Local` is made, and every folder in it is
+/// owned by the account running the tests, whatever the default owner of a
+/// new folder is on this machine.
+pub struct ProfileScratch {
+    /// The stand-in for `C:\Users\alice`.
+    pub root: PathBuf,
+    /// The serial number of the volume it is on, which stands in for the
+    /// Windows volume: `%TEMP%` need not be on it.
+    pub volume: u32,
+    _directory: ScratchDirectory,
+}
+
+impl ProfileScratch {
+    /// The instance folder name the preferences tests use.
+    pub const INSTANCE: &'static str = "SysPilot-Test.ui";
+
+    pub fn new(name: &str) -> Self {
+        let directory = ScratchDirectory::new(&format!("profile-{name}"));
+        let root = directory.path().join("alice");
+        let volume =
+            volume_serial(&open_real_directory(directory.path(), "scratch directory", 0).unwrap())
+                .unwrap();
+        let scratch = Self { root, volume, _directory: directory };
+        scratch.make_owned(&scratch.root);
+        scratch.make_owned(&scratch.root.join("AppData"));
+        scratch.make_owned(&scratch.local());
+        scratch
+    }
+
+    /// The folder the scratch directory is in, where a test can put what the
+    /// chain must not lead to.
+    pub fn beside(&self) -> &Path {
+        self.root.parent().unwrap_or(&self.root)
+    }
+
+    /// Makes `path`, owned by the account running the tests.
+    pub fn make_owned(&self, path: &Path) {
+        let descriptor = SecurityDescriptor::from_sddl(&format!("O:{}", own_sid())).unwrap();
+        let made = create_dir_with(path, &descriptor);
+        assert!(made.is_ok(), "(folder {}): expected it made | received: {made:?}", path.display());
+    }
+
+    /// `AppData\Local` of the stand-in profile.
+    pub fn local(&self) -> PathBuf {
+        self.root.join("AppData").join("Local")
+    }
+
+    /// The preferences folder of [`Self::INSTANCE`], which is not made.
+    pub fn instance(&self) -> PathBuf {
+        self.local().join(Self::INSTANCE)
+    }
+
+    /// The walk as the preferences make it, for the user `user_sid`.
+    pub fn open(&self, user_sid: &str, create: bool) -> io::Result<CheckedFolder> {
+        open_checked_folder(
+            &self.root,
+            &["AppData", "Local", Self::INSTANCE],
+            user_sid,
+            self.volume,
+            create,
+        )
     }
 }
 

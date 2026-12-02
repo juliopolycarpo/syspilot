@@ -2,7 +2,6 @@
 //! pages.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,7 +22,7 @@ use crate::model::{
     self, Hardware, HomeSummary, Link, LoadProgress, Snapshot, Tone, Trends, TuningAction,
     TuningDrafts, ViewLevel,
 };
-use crate::preferences::{self, Preferences, Theme};
+use crate::preferences::{Preferences, Store, Theme};
 use crate::widgets::{self, Palette, glyph};
 use crate::{contrast, launch, pages, unseen};
 
@@ -50,7 +49,7 @@ pub struct Launch {
     /// Where the data comes from.
     pub backend: BackendHandle,
     /// Where preferences are kept. `None` keeps them for this run only.
-    pub preferences_file: Option<PathBuf>,
+    pub preferences_store: Option<Store>,
     /// Page to open on.
     pub page: Page,
     /// Level to use for this run instead of the stored one.
@@ -474,7 +473,7 @@ type ListenerSlot = Arc<Mutex<Option<Box<dyn Listener>>>>;
 /// The app's state.
 pub struct App {
     backend: Arc<dyn Backend>,
-    preferences_file: Option<PathBuf>,
+    preferences_store: Option<Store>,
     arguments: Vec<String>,
     install_arguments: Vec<String>,
     companion_instance: Option<Instance>,
@@ -1079,7 +1078,7 @@ impl App {
     /// The app as a launch leaves it before anything is loaded or shown.
     fn opened(launch: &Launch) -> Self {
         let mut preferences =
-            launch.preferences_file.as_deref().map(preferences::load).unwrap_or_default();
+            launch.preferences_store.as_ref().map(Store::load).unwrap_or_default();
         if let Some(level) = launch.level {
             preferences.level = level;
         }
@@ -1088,7 +1087,7 @@ impl App {
         }
         Self {
             backend: Arc::clone(&launch.backend.0),
-            preferences_file: launch.preferences_file.clone(),
+            preferences_store: launch.preferences_store.clone(),
             arguments: launch.arguments.clone(),
             install_arguments: launch.install_arguments.clone(),
             companion_instance: launch.companion_instance.clone(),
@@ -1162,8 +1161,8 @@ impl App {
     }
 
     fn save_preferences(&mut self) {
-        let Some(file) = &self.preferences_file else { return };
-        if let Err(error) = preferences::save(file, &self.preferences) {
+        let Some(store) = &self.preferences_store else { return };
+        if let Err(error) = store.save(&self.preferences) {
             self.notice = Some((Tone::Caution, format!("Your choice couldn't be saved. {error}")));
         }
     }
@@ -2199,7 +2198,7 @@ mod tests {
         let backend = Arc::new(ScriptedBackend(Mutex::new(Some(script))));
         let launch = Launch {
             backend: BackendHandle(backend),
-            preferences_file: None,
+            preferences_store: None,
             page: Page::Sensors,
             level: None,
             theme: None,
@@ -2461,7 +2460,7 @@ mod tests {
     fn launched_at(backend: Arc<dyn Backend>, page: Page, level: Option<ViewLevel>) -> App {
         let launch = Launch {
             backend: BackendHandle(backend),
-            preferences_file: None,
+            preferences_store: None,
             page,
             level,
             theme: None,

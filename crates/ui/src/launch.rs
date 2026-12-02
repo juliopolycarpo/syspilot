@@ -544,7 +544,7 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::folder_checks::volume_serial;
-    use crate::scratch::ScratchDirectory;
+    use crate::scratch::{ScratchDirectory, make_junction};
     use std::os::windows::fs::OpenOptionsExt;
     use syspilot_proto::win::LocalMemory;
     use windows_sys::Win32::Foundation::HANDLE;
@@ -791,18 +791,6 @@ mod tests {
                 planted.path().display()
             );
         }
-    }
-
-    /// A junction named `link` to `target`, made the way a standard user
-    /// can: no privilege is needed to make one.
-    fn make_junction(link: &Path, target: &Path) {
-        let made = Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .unwrap_or_else(|error| panic!("(mklink): expected it to run | received: {error}"));
-        assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
     }
 
     /// Makes `path` the way a standard user does, owned by their own account.

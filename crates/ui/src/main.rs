@@ -19,10 +19,11 @@ mod pages;
 mod preferences;
 #[cfg(test)]
 mod scratch;
+mod session_user;
 mod unseen;
+mod user_folder;
 mod widgets;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use syspilot_proto::Instance;
@@ -32,7 +33,7 @@ use crate::app::{App, Launch, Page};
 use crate::backend::{Backend, BackendHandle, ServiceBackend};
 use crate::demo::{DemoBackend, Scenario};
 use crate::model::ViewLevel;
-use crate::preferences::Theme;
+use crate::preferences::{Store, Theme};
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,14 +148,13 @@ fn launch(options: &Options, arguments: Vec<String>) -> Launch {
         None => Arc::new(ServiceBackend::new(options.instance.clone())),
     };
     // A demo must not change what the real app remembers.
-    let preferences_file = match options.demo {
+    let preferences_store = match options.demo {
         Some(_) => None,
-        None => std::env::var_os("LOCALAPPDATA")
-            .map(|root| preferences::file_in(&PathBuf::from(root), options.instance.name())),
+        None => Store::for_this_session(options.instance.name()),
     };
     Launch {
         backend: BackendHandle(backend),
-        preferences_file,
+        preferences_store,
         page: options.page,
         level: options.level,
         theme: options.theme,
@@ -278,16 +278,20 @@ mod tests {
     #[test]
     fn a_demo_keeps_no_preferences_and_installs_its_own_instance() {
         let demo = launch(&parse(&arguments("--demo")).unwrap(), Vec::new());
-        assert_eq!(demo.preferences_file, None);
+        assert_eq!(demo.preferences_store, None);
         assert!(demo.companion_instance.is_none(), "(demo): expected no update companion");
         let test = launch(&parse(&arguments("--instance SysPilot-Test.ui")).unwrap(), Vec::new());
         assert_eq!(test.install_arguments, ["--instance", "SysPilot-Test.ui", "install"]);
         assert_eq!(test.companion_instance.as_ref().map(Instance::name), Some("SysPilot-Test.ui"));
         // A signed-in Windows session always sets LOCALAPPDATA; skipping the
         // check without it would let the test pass having checked nothing.
-        let Some(file) = test.preferences_file else {
-            panic!("(preferences file): expected one under LOCALAPPDATA | received: None");
+        let Some(store) = test.preferences_store else {
+            panic!("(preferences store): expected one under LOCALAPPDATA | received: None");
         };
-        assert!(file.ends_with(r"SysPilot-Test.ui\app.toml"), "{file:?}");
+        let file = store.own_file();
+        assert!(
+            file.is_some_and(|file| file.ends_with(r"SysPilot-Test.ui\app.toml")),
+            "(running account's preferences file): expected one ending SysPilot-Test.ui\\app.toml | received: {file:?}"
+        );
     }
 }

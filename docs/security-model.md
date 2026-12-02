@@ -239,6 +239,28 @@ the directory from being deleted. The removal then reports what is left and
 finishes, because failing at that point would leave the service gone with no
 way to retry.
 
+### The app's preferences
+
+The app keeps its preferences in the user's own folder, and when an
+administrator's credentials elevated the app for a standard user, it keeps
+those of the user signed in to the session, not the administrator's
+(decision 70). The standard user owns the folders on the way, so a process
+with an administrator's rights must not trust the path:
+
+- Each folder from the profile folder to the instance's is opened without
+  following a link, checked on the open handle (a real directory, on the
+  volume of the Windows directory, owned by the signed-in user, SYSTEM or
+  Administrators) and held open until the read or write ends. Nobody can
+  rename or delete a held folder, or one that contains it.
+- The profile folder comes from the profile list in `HKLM`, which only
+  administrators write, read unexpanded. It never comes from `%USERPROFILE%` or
+  `%LOCALAPPDATA%`.
+- The file is read without following a link. It is written to a new sibling
+  that is renamed over it, after removing what stood at the sibling's name, so
+  a link or hard link planted there is never written through.
+- A failed check sends the read and write to the running account's own file,
+  silently. The preferences hold no secret and change nothing in the system.
+
 ### Commands
 
 - A command's program must be an absolute path or start with a `%Variable%\`
