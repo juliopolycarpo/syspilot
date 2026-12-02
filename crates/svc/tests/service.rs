@@ -7,10 +7,10 @@
 
 use std::io::Read;
 use std::os::windows::io::AsRawHandle;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::ptr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -422,12 +422,12 @@ impl InstalledFolder {
         folder
     }
 
-    /// Starts the stand-in for the app. It ends by itself after about
-    /// `seconds` seconds.
-    fn start_app(&self, seconds: u32) -> ConsoleRun {
+    /// Starts the stand-in for the app. It pings forever, so it lives until
+    /// the test ends it (or drops the returned run, which kills it).
+    fn start_app(&self) -> ConsoleRun {
         use std::os::windows::process::CommandExt;
         let child = Command::new(self.0.join("syspilot.exe"))
-            .args(["-n", &(seconds + 1).to_string(), "127.0.0.1"])
+            .args(["-t", "127.0.0.1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -439,12 +439,37 @@ impl InstalledFolder {
 
     /// Runs `uninstall` from the copy of the executable in this folder.
     fn uninstall(&self, instance: &Instance, flags: &[&str]) -> Output {
-        Command::new(self.0.join("syspilot-svc.exe"))
-            .args(["--instance", instance.name(), "uninstall"])
-            .args(flags)
-            .output()
+        run_uninstall(&self.0, instance.name(), flags)
             .unwrap_or_else(|error| panic!("{}", start_failure(&error)))
     }
+
+    /// Starts the same `uninstall` on a thread and returns where its output
+    /// arrives, so that the test can look at a command that has not returned.
+    /// The thread outlives a test that fails first, which then ends the
+    /// stand-in for the app and so lets the command return.
+    fn start_uninstall(
+        &self,
+        instance: &Instance,
+        flags: &[&str],
+    ) -> mpsc::Receiver<std::io::Result<Output>> {
+        let folder = self.0.clone();
+        let name = instance.name().to_owned();
+        let flags: Vec<String> = flags.iter().map(|flag| (*flag).to_owned()).collect();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+            let _ = sender.send(run_uninstall(&folder, &name, &flags));
+        });
+        receiver
+    }
+}
+
+/// Runs `uninstall` from the copy of the executable in `folder`.
+fn run_uninstall(folder: &Path, instance: &str, flags: &[&str]) -> std::io::Result<Output> {
+    Command::new(folder.join("syspilot-svc.exe"))
+        .args(["--instance", instance, "uninstall"])
+        .args(flags)
+        .output()
 }
 
 impl Drop for InstalledFolder {
@@ -721,7 +746,9 @@ fn uninstall_waits_for_the_programs_of_its_folder_only_when_asked() {
     let folder = InstalledFolder::new("waits");
 
     // Not asked: it returns with the app still running, and says nothing.
-    let mut app = folder.start_app(30);
+    // This first run also gets the copy of the executable past the first-run
+    // scan, so that the second starts quickly.
+    let mut app = folder.start_app();
     let plain = folder.uninstall(&instance, &[]);
     let stderr = String::from_utf8_lossy(&plain.stderr);
     assert!(plain.status.success(), "(uninstall): expected success | received: {plain:?}");
@@ -730,25 +757,43 @@ fn uninstall_waits_for_the_programs_of_its_folder_only_when_asked() {
     assert_eq!(state, None, "(uninstall): expected the app still running | received: {state:?}");
     drop(app);
 
-    // Asked: it returns only once the app has ended by itself. The app lives
-    // for five seconds, well beyond what the command needs to get to its
-    // first look; if a slow machine gets there after the app ended, there is
-    // nothing to wait for and nothing to say.
-    let mut app = folder.start_app(5);
-    let waited = folder.uninstall(&instance, &["--wait-for-processes"]);
+    // Asked: it must not return while the app lives, and returns once the
+    // app has ended. The app lives until this test ends it, so a command that
+    // doesn't wait returns at once and fails the first check, and one that
+    // looks only after the end finds nothing to wait for and prints nothing,
+    // which fails the last. The command prints nothing before it returns, so
+    // the proof that it has reached its wait is that it has not returned after
+    // a hold that is long for a command with so little to do.
+    const HOLD: Duration = Duration::from_secs(1);
+    let mut app = folder.start_app();
+    let waiting = folder.start_uninstall(&instance, &["--wait-for-processes"]);
+    match waiting.recv_timeout(HOLD) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+        early => panic!(
+            "(uninstall --wait-for-processes): expected it to wait while the app runs, for {HOLD:?} | received: {early:?}"
+        ),
+    }
+    let state = app.child.try_wait().expect("the stand-in can be asked");
+    assert_eq!(
+        state, None,
+        "(stand-in app): expected it running while waited for | received: {state:?}"
+    );
+    drop(app);
+
+    let waited = waiting
+        .recv_timeout(PATIENCE)
+        .unwrap_or_else(|error| {
+            panic!(
+                "(uninstall --wait-for-processes): expected it to return within {PATIENCE:?} of the app ending | received: {error}"
+            )
+        })
+        .unwrap_or_else(|error| panic!("{}", start_failure(&error)));
     let stderr = String::from_utf8_lossy(&waited.stderr);
     assert!(waited.status.success(), "(uninstall): expected success | received: {waited:?}");
     assert!(
-        stderr.is_empty() || stderr.starts_with("Waited "),
-        "(uninstall --wait-for-processes): expected nothing or `Waited ...` on stderr | received: {stderr:?}"
-    );
-    // No polling: the command waits on the app's process object, the one
-    // `try_wait` asks. The process list and the image path can't be the
-    // witness, since both change before the object is signaled (#269).
-    let state = app.child.try_wait().expect("the stand-in can be asked");
-    assert!(
-        state.is_some(),
-        "(uninstall --wait-for-processes): expected the app ended when it returned | received: still running"
+        stderr.starts_with("Waited ")
+            && stderr.trim_end().ends_with(" s for the SysPilot programs in this folder to exit."),
+        "(uninstall --wait-for-processes): expected `Waited N s for the SysPilot programs in this folder to exit.` on stderr | received: {stderr:?}"
     );
 }
 
