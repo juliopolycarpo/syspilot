@@ -2537,3 +2537,43 @@ tell restarts apart, and changes the protocol.
 
 **Cost.** A stream that drops and reconnects at once also starts the charts
 empty; they fill again from the next sample.
+
+## 64. A failed restore of the thread affinity is returned, not asserted
+
+**Decision.** `ThreadPin` (`crates/hw/src/bus/pawn.rs`) has no `Drop`. Every
+path ends in `ThreadPin::release`, which returns the failure of the restore of
+the previous affinity. `PawnMsr::read` returns it in place of the value, and
+`PawnMsr::read_many` puts it in the last result of the batch, which keeps one
+result per request.
+
+**Why.** The restore was checked only by `debug_assert`, so in a release build
+a failure left the sampling thread pinned to one processor with no sign of it.
+
+**Alternative.** Logging the failure was not taken: the hub has no log to
+write to. A provider treats an error in the batch as a missing reading, so the
+sensor goes blank for that sample instead of the failure going unseen.
+
+**Cost.** A good reading is lost when its restore fails, and a panic between
+pin and release leaves the thread pinned, which ends with that thread because
+nothing in the sampling path catches a panic.
+
+## 65. An MSR read checks the processor after the pin
+
+**Decision.** After a `SetThreadGroupAffinity` that moves the thread,
+`ThreadPin` asks `GetCurrentProcessorNumberEx` which processor it runs on. If
+that isn't the target, it calls `SwitchToThread` once and asks again; if the
+thread is still elsewhere, the read is skipped with an error and the affinity
+is restored. A move that didn't land leaves the pin without a confirmed
+processor, so the next request for the same processor pins and checks again.
+
+**Why.** Only the `SetThreadAffinityMask` page says the thread "is rescheduled
+on one of the allowable processors", and no page says it happens before the
+call returns. The `SetThreadGroupAffinity` page doesn't mention it. An MSR
+read on the wrong processor gives a plausible value for the wrong core, so the
+read is never made unconfirmed.
+
+**Alternative.** Waiting or retrying more than once was not taken: a sampling
+tick would block on a thread the scheduler is not moving, and a skipped sample
+costs one reading.
+
+**Cost.** One more call per pin or move, not per register.
