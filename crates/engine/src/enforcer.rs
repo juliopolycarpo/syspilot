@@ -318,6 +318,11 @@ pub struct Enforcer {
     /// [`Enforcer::reconcile`] reads it again and puts the lines recorded
     /// meanwhile after its own.
     history_unread: Option<String>,
+    /// Why what is wanted is unknown, as set by [`Enforcer::set_wanted_unread`]:
+    /// the profile that names the enabled entries exists but can't be read.
+    /// While set, nothing is reverted and nothing new is applied: with no entry
+    /// enabled, every unit would count as unwanted.
+    wanted_unread: Option<String>,
     /// What [`Enforcer::rename_entry`], [`Enforcer::forget_entry`] and
     /// [`Enforcer::adopt_plan_copy`] were asked while `applied_unread` was
     /// set, in order, for the units a later read finds.
@@ -363,6 +368,7 @@ impl Enforcer {
             store_error: None,
             applied_unread: None,
             history_unread: None,
+            wanted_unread: None,
             pending_changes: Vec::new(),
             snapshot_unsaved: false,
             state_retry_at: None,
@@ -499,6 +505,39 @@ impl Enforcer {
     pub fn configure(&mut self, entries: Vec<Entry>, enabled: impl IntoIterator<Item = String>) {
         self.entries = entries;
         self.enabled = enabled.into_iter().collect();
+    }
+
+    /// Says whether what is wanted is unknown: `reason` is why the profile
+    /// that names the enabled entries can't be read, or `None` once it is
+    /// known. While it is unknown nothing is reverted and nothing new is
+    /// applied, since with no entry enabled every unit would count as
+    /// unwanted and the next reconcile would revert it. Units already applied
+    /// stay as they are and are still put back when they drift.
+    ///
+    /// The profile is the caller's to read. The engine keeps the retry
+    /// deadline of [`Enforcer::next_deadline`] while it is unknown, and the
+    /// caller reads again when [`Enforcer::retries_state_on`] says so; it then
+    /// calls [`Enforcer::configure`], this with `None` and
+    /// [`Enforcer::reconcile`].
+    pub fn set_wanted_unread(&mut self, reason: Option<String>) {
+        self.wanted_unread = reason;
+        self.arm_state_retry();
+    }
+
+    /// Whether [`Enforcer::trigger`] with `event` tries again what couldn't
+    /// be read or saved, and something is owed. A sign-in and a start do at
+    /// every event, a wake and "Apply again" too, a timer once the retry
+    /// deadline has come, and a change of a registry value never.
+    pub fn retries_state_on(&self, event: &TriggerEvent) -> bool {
+        let retries = match event {
+            TriggerEvent::Boot
+            | TriggerEvent::Logon { .. }
+            | TriggerEvent::Resume
+            | TriggerEvent::Reapply { .. } => true,
+            TriggerEvent::Timer => self.state_retry_is_due(),
+            TriggerEvent::Change(_) => false,
+        };
+        retries && self.state_retry_owed()
     }
 
     /// Makes the applied units match the enabled entries: reverts what is
@@ -778,13 +817,14 @@ impl Enforcer {
         [units, self.state_retry_at].into_iter().flatten().min()
     }
 
-    /// Whether the saved originals or the saved history are unread, or
-    /// something the engine decided is not saved: the snapshot of a unit it
-    /// left unapplied, the units or the history. Nothing else brings it back
-    /// to those.
+    /// Whether the saved originals, the saved history or what is wanted are
+    /// unread, or something the engine decided is not saved: the snapshot of a
+    /// unit it left unapplied, the units or the history. Nothing else brings
+    /// it back to those.
     fn state_retry_owed(&self) -> bool {
         self.applied_unread.is_some()
             || self.history_unread.is_some()
+            || self.wanted_unread.is_some()
             || self.snapshot_unsaved
             || self.applied_dirty
             || self.history_dirty
@@ -1050,6 +1090,9 @@ impl Enforcer {
     }
 
     fn revert_unwanted(&mut self) -> bool {
+        if self.wanted_unread.is_some() {
+            return false;
+        }
         let users = self.signed_in_users();
         let mut changed = false;
         // Newest first, so later actions of an entry are undone before
@@ -1145,6 +1188,9 @@ impl Enforcer {
     /// `plans_only`, only the power actions, which gain a unit whenever a
     /// plan is added.
     fn apply_missing(&mut self, plans_only: bool) -> bool {
+        if self.wanted_unread.is_some() {
+            return false;
+        }
         let users = self.signed_in_users();
         let plans = PlanTargets::new();
         // Each target to apply, with whether the plans already held units of
@@ -5345,6 +5391,117 @@ dc = 5
             Vec::<String>::new(),
             "(history after a clear once it is read): expected no lines"
         );
+    }
+
+    /// A profile that couldn't be read stood in as one with nothing enabled,
+    /// and the start reverted every applied unit.
+    #[test]
+    fn nothing_is_reverted_while_what_is_wanted_is_unread_and_drift_is_still_put_back() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.set_external_value(3);
+
+        let mut restarted = fixture.restarted();
+        restarted.set_wanted_unread(Some("profile.toml couldn't be read".into()));
+        restarted.configure(Fixture::entries(), []);
+        restarted.trigger(&TriggerEvent::Boot);
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value while what is wanted is unread): expected the drift put back, not the original"
+        );
+        assert_eq!(
+            unit_entries_of(&restarted),
+            ["test.value"],
+            "(units while what is wanted is unread): expected the unit kept"
+        );
+        assert!(
+            !kinds_of(&restarted).contains(&HistoryKind::Reverted),
+            "(history while what is wanted is unread): expected nothing reverted | received: {:?}",
+            kinds_of(&restarted)
+        );
+
+        // Known to be nothing: the same configuration now reverts.
+        restarted.set_wanted_unread(None);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value once what is wanted is known to be nothing): expected the original back"
+        );
+    }
+
+    #[test]
+    fn nothing_new_is_applied_while_what_is_wanted_is_unread() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.set_wanted_unread(Some("profile.toml couldn't be read".into()));
+
+        assert!(!fixture.enforcer.reconcile(), "(reconcile while what is wanted is unread)");
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value): expected nothing written"
+        );
+        assert!(unit_entries_of(&fixture.enforcer).is_empty(), "(units): expected none");
+
+        fixture.enforcer.set_wanted_unread(None);
+        fixture.enforcer.reconcile();
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(value once it is known)");
+    }
+
+    #[test]
+    fn unread_wanted_keeps_the_retry_deadline_and_the_events_that_retry() {
+        let mut fixture = Fixture::new();
+        let start = fixture.fake.clock.monotonic();
+        let change = TriggerEvent::Change(WatchSpec {
+            hive: Hive::Machine,
+            key: KEY.into(),
+            subtree: false,
+        });
+        let events = [
+            ("start", TriggerEvent::Boot),
+            ("sign-in", TriggerEvent::Logon { sid: ALICE.into() }),
+            ("wake", TriggerEvent::Resume),
+            ("apply again", TriggerEvent::Reapply { id: "test.value".into() }),
+        ];
+        assert!(
+            !fixture.enforcer.retries_state_on(&TriggerEvent::Boot),
+            "(start with nothing owed): expected no retry"
+        );
+        assert_eq!(fixture.enforcer.next_deadline(), None, "(deadline with nothing owed)");
+
+        fixture.enforcer.set_wanted_unread(Some("profile.toml couldn't be read".into()));
+
+        assert_eq!(
+            deadline_in_secs(&fixture.enforcer, start),
+            Some(30),
+            "(retry deadline once what is wanted is unread): expected 30 seconds out"
+        );
+        for (name, event) in &events {
+            assert!(
+                fixture.enforcer.retries_state_on(event),
+                "(a {name} while what is wanted is unread): expected a retry"
+            );
+        }
+        assert!(
+            !fixture.enforcer.retries_state_on(&change),
+            "(a registry change while what is wanted is unread): expected no retry"
+        );
+        assert!(
+            !fixture.enforcer.retries_state_on(&TriggerEvent::Timer),
+            "(a timer before the deadline): expected no retry"
+        );
+        fixture.fake.clock.advance(Duration::from_secs(30));
+        assert!(
+            fixture.enforcer.retries_state_on(&TriggerEvent::Timer),
+            "(a timer at the deadline): expected a retry"
+        );
+
+        fixture.enforcer.set_wanted_unread(None);
+        assert_eq!(fixture.enforcer.next_deadline(), None, "(deadline once it is known)");
+        assert!(!fixture.enforcer.retries_state_on(&TriggerEvent::Resume), "(wake once known)");
     }
 
     #[test]

@@ -50,10 +50,10 @@ the content (decision 49):
 - **Read, but not valid.** The file is renamed to `state\applied.rejected.toml`
   before anything can replace it, so its bytes stay as they were (a UTF-16 file
   stays UTF-16), the history says so, and the engine starts with nothing
-  applied. This is what a profile it can't read gets, except that the profile
-  is copied as text. The originals are gone for the engine; the file is for a
-  person to recover from. A file kept earlier is never replaced: the next one
-  is `applied.rejected.2.toml`, and so on up to nine.
+  applied. The profile and the history get the same (decision 54). The
+  originals are gone for the engine; the file is for a person to recover from.
+  A file kept earlier is never replaced: the next one is
+  `applied.rejected.2.toml`, and so on up to nine.
 - **Can't be read.** Another program holds the file open, or access is
   denied. Its content is unknown, so the engine never replaces it: nothing is
   applied, nothing is written to `applied.toml`, the entries report Failed
@@ -89,6 +89,28 @@ isn't saved and why. The same retries as for the originals read the file again
 puts the file's lines first and the lines recorded meanwhile after them, and
 saves the whole. Clearing the history is refused until it has been read: the
 lines in memory are only part of it.
+
+## A profile that can't be read
+
+`profile.toml` (in the data directory, not in `state\`) follows the same rule
+(decision 54). A file that is read but doesn't parse is renamed to
+`state\profile.rejected.toml` (then `profile.rejected.2.toml` and so on up to
+nine), bytes and all. The service starts with nothing enabled, which reverts
+what was applied, and the status problems name the copy. A file that can't be
+read, or can't be set aside, has unknown content and is never replaced:
+
+- The enforcer reverts nothing and applies nothing new. Units already applied
+  stay applied and are put back when they drift.
+- A request that would change the profile is refused with the reason, before
+  anything is done for it: a tweak, a custom action, an imported profile, and
+  the settings for logging, updates, fans, tuning, power and time and language.
+- The status problems say that the profile can't be read and that SysPilot
+  tries again. Until then the profile the app gets is the default.
+- The profile is read again at a sign-in, a wake and "Apply again", and when the
+  retry deadline of the originals comes (30 seconds, doubling up to an hour).
+  A read that works is a start for the profile: the enforcer reconciles, the
+  power and time and language settings react as at a boot, and the logger, the
+  update mode and the tuning are given the profile as after a change.
 
 ## Reverting
 

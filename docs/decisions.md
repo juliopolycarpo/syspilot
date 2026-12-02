@@ -1879,38 +1879,72 @@ notification, which finds the value as wanted. The power keeper's and the time
 and language keeper's watches are armed after their own first look in the same
 way and aren't evaluated again (#293).
 
-## 54. A history that can't be read is not replaced
+## 54. A profile or a history that can't be read is not replaced
 
-**Decision.** The engine reads `history.toml` with `StateStore::read`, as it
-reads `applied.toml` (decision 49). A file that doesn't parse is kept aside with
+**Decision.** `profile.toml` and `history.toml` are read with `StateStore::read`,
+as `applied.toml` is (decision 49). A file that doesn't parse is kept aside with
 `StateStore::keep_damaged`, which `applied.toml` uses too: renamed to
-`history.rejected.toml`, or `history.rejected.2.toml` and on to nine when a copy
-is kept already, so its bytes stay and no earlier copy is replaced. The history
-starts empty, with a line that names the copy. A file that can't be read, or
-can't be kept, is not replaced: its lines stay unknown and `history.toml` isn't
-written until a read of it works. The lines recorded meanwhile stay in memory, up
-to the history cap, and the status says the history isn't saved. The reads and
-the retry deadline are decision 49's: a reconcile, a wake, "Apply again" and the
-30-second deadline that doubles to an hour. A read that works puts the file's
-lines before the ones in memory, keeps the newest up to the cap and saves the
-whole. "Clear history" is refused until the file has been read.
+`profile.rejected.toml` or `history.rejected.toml`, or to `.2.toml` and on to
+nine when a copy is kept already, so its bytes stay and no earlier copy is
+replaced. A file that can't be read, or can't be kept, has unknown content and
+isn't written until a read of it works. The reads and the retry deadline are
+decision 49's: a reconcile, a wake, "Apply again" and the 30-second deadline that
+doubles to an hour. What the service does meanwhile differs, because what is lost
+differs.
 
-**Why.** `Enforcer::new` loaded the history with `load`, which turns a file it
-can't read into a sentence, and the sentence didn't parse. The error was
-dropped (`unwrap_or_default`), the history started empty, and the first line
-recorded replaced the file. An antivirus scan that holds the file for a second
-at boot was enough to lose every earlier line. A damaged file was replaced the
-same way, with nothing kept.
+- **History.** The history starts empty, with a line that names the copy. The
+  lines recorded while the file is unread stay in memory, up to the history
+  cap, and the status says the history isn't saved. A read that works puts the
+  file's lines before the ones in memory, keeps the newest up to the cap and
+  saves the whole. "Clear history" is refused until the file has been read.
+- **Profile.** A damaged profile starts the service with nothing enabled, as
+  before, and the status names the copy. While it is unread the profile is the
+  default and nothing is enabled, but the enforcer reverts nothing and applies
+  nothing new (`Enforcer::set_wanted_unread`): units already applied stay and are
+  put back when they drift. A request that would change the profile is refused
+  with the reason, before it does anything: tweaks, custom actions, an imported
+  profile and the settings for logging, updates, fans, tuning, power and time and
+  language. A start, a sign-in, a wake and "Apply again" read the profile again,
+  and so does the retry deadline (`Core::trigger`, which the host calls in place
+  of the enforcer's). A read that works is a start for the profile: the enforcer
+  reconciles, the power and the time and language settings react as at a boot,
+  and the host hands what it keeps a copy of (the logger, the update mode, the
+  tuning) the new profile, as after a change.
 
-**Alternatives.** Drop the lines recorded while the file is held: the first of
-them says why nothing is saved, and a user would see an empty history for no
-reason. Write them to a second file and merge it at the read: a second file to
-keep and to clean up, for lines that the memory holds just as well. Hold the
-history in memory until it has been read and show none: the app would show an
-empty history exactly when the lines that explain the problem exist. Clear only
-the lines in memory when asked: the lines in the file would come back at the
-next read, and the user would see them again after deleting them.
+**Why.** Both went through `load`, which turns a file it can't read into a
+sentence, and the sentence didn't parse. A profile counted as damaged: its
+sentence was saved as `profile.rejected.toml` (the reason, not the content),
+nothing was enabled, so the boot reverted every applied tweak, and the next
+change saved a new `profile.toml` over the real one that was only held. The
+history loaded as empty, and the first line recorded replaced the file. An
+antivirus scan that holds a file for a second at boot was enough for either. A
+damaged profile was copied as lossy text over any earlier copy and left in
+place, and a damaged history was replaced with nothing kept.
 
-**Cost.** Lines recorded while the file is held are lost if the service stops
-before a read works, and at most as many as the cap are kept. While the file is
-held, "Clear history" answers with an error.
+**Alternatives.** For the history: drop the lines recorded while it is held, which
+include the one that says why nothing is saved; write them to a second file and
+merge it at the read, a file to keep and to clean up for lines the memory holds
+just as well; show no history until it is read, when the lines that explain the
+problem exist; clear only the lines in memory when asked, so the lines in the
+file come back at the next read. For the profile: revert nothing and apply
+nothing but leave the enforcer without entries or triggers, which would also
+stop putting back what drifted and leave the app with no entries to list; start
+with the profile as the default and let the first reconcile revert, which is the
+bug; keep the profile as a default the user can change and merge it with the
+file at the read, a merge of a profile nobody has seen; have the service refuse
+to start when the profile is held, which turns a second's scan into a stopped
+service until the recovery action restarts it. A second timer for the profile: the
+enforcer's retry deadline already exists and its events are the right ones.
+
+**Cost.** Lines recorded while the history is held are lost if the service stops
+before a read works, and at most as many as the cap are kept. "Clear history"
+answers with an error until it is read. While the profile is held, `Profile`
+returns the default, so the app shows nothing turned on, with the problem saying
+why, and a change fails with the reason. The logging, the update mode, the
+tuning and the fans start from their defaults and take the profile in at the
+read. Uninstalling while the profile is held fails with the reason where it
+used to revert everything, since it goes through `SetProfile`: run it again
+once the file can be read. Left open, in #295: `Tuning::new` finds no setting in
+effect and clears the mark of an apply that Windows didn't survive, so a profile
+that reads late sets its tuning values as a user's change, without the hold that
+mark would have put on them.

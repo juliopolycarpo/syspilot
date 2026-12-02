@@ -392,7 +392,12 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// watches afterwards is up to the caller ([`Self::sync_watches`], once
     /// at the end of the handler): listing the keys opens each of them.
     fn trigger(&mut self, event: &TriggerEvent) {
-        if self.core.enforcer().trigger(event) {
+        let effects = self.core.trigger(event);
+        if effects.profile {
+            // A profile that couldn't be read at start was read now: the
+            // parts that keep a copy of it take it in, as after a change.
+            self.after_effects(effects);
+        } else if effects.states {
             self.broadcast(ClientEvent::StatesChanged, false);
         }
     }
@@ -1927,6 +1932,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         /// A host whose enforcer reaches the machine through `os`, which a
         /// test has changed from `fake.os()`; the rest is `fake`'s.
         fn over(os: Os, fake: &FakeOs, catalog: &str) -> Self {
+            Self::build(os, fake, catalog, MemoryStateStore::default())
+        }
+
+        /// [`SteppedHost::new`] over a store the test keeps a handle to.
+        fn with_store(fake: &FakeOs, catalog: &str, store: MemoryStateStore) -> Self {
+            Self::build(fake.os(), fake, catalog, store)
+        }
+
+        fn build(os: Os, fake: &FakeOs, catalog: &str, store: MemoryStateStore) -> Self {
             assert!(
                 is_process_elevated(),
                 "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
@@ -1937,15 +1951,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let keeper =
                 RegionKeeper::new(Box::new(region.clone()), Box::new(FakeRegionRunner::default()));
             let catalog = Catalog::parse(catalog).unwrap();
-            let core = Core::new(
-                os,
-                Box::new(fake.power.clone()),
-                keeper,
-                MemoryStateStore::default(),
-                catalog,
-                26100,
-                true,
-            );
+            let core =
+                Core::new(os, Box::new(fake.power.clone()), keeper, store, catalog, 26100, true);
             let log_dir = std::env::temp_dir().join(&name);
             std::fs::create_dir_all(&log_dir).unwrap();
             let parts = HostParts {
@@ -2278,6 +2285,33 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
             stepped.watched_in_hive_of(&sid),
             [syspilot_engine::os::USER_INTERNATIONAL_KEY],
             "(signed in again): expected their language key watched again"
+        );
+    }
+
+    /// A profile held at start leaves the logger, the update mode and the
+    /// tuning at their defaults. When a wake reads it, they take it in as they
+    /// do after a change; the host only told subscribers about the states.
+    #[test]
+    fn a_profile_read_late_reaches_the_parts_that_keep_a_copy_of_it() {
+        let profile = Profile {
+            logging: LoggingConfig { enabled: true, ..LoggingConfig::default() },
+            ..Profile::default()
+        };
+        let store = MemoryStateStore::default();
+        store.save(crate::core::PROFILE_NAME, &profile.to_toml()).unwrap();
+        store.make_unreadable(crate::core::PROFILE_NAME, true);
+        let mut stepped = SteppedHost::with_store(&FakeOs::default(), CATALOG, store.clone());
+        assert!(
+            !stepped.host.parts.logger.is_enabled(),
+            "(logging while the profile can't be read): expected the default, off"
+        );
+
+        store.make_unreadable(crate::core::PROFILE_NAME, false);
+        stepped.host.handle(Event::Resume);
+
+        assert!(
+            stepped.host.parts.logger.is_enabled(),
+            "(logging after a wake read the profile): expected the profile's setting, on"
         );
     }
 

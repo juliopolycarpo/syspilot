@@ -64,10 +64,97 @@ pub struct Core<S> {
     console: bool,
     fan_control: bool,
     profile_problem: Option<String>,
+    /// Why the stored profile's content is unknown: the file exists but can't
+    /// be read, or is damaged and can't be kept aside. `profile` is the
+    /// default then, and nothing is written over the file: a change is
+    /// refused, and the enforcer reverts and applies nothing, until a read
+    /// works ([`Core::trigger`] tries again).
+    profile_unread: Option<String>,
+}
+
+/// What reading the stored profile came to.
+struct StoredProfile {
+    profile: Profile,
+    /// What the status says about the file, when it was set aside.
+    problem: Option<String>,
+    /// Why the content of the file is unknown. `profile` is the default then.
+    unread: Option<String>,
+}
+
+/// Reads the stored profile. A file that parses is the profile. One that is
+/// read but doesn't parse is moved aside, bytes and all, and everything is
+/// turned off: everything applied earlier is then reverted, which is the one
+/// consistent state left, and the file is for the user. One that can't be
+/// read, or can't be moved aside, has unknown content: it is `unread`, and
+/// nothing may replace it.
+fn read_stored_profile(store: &impl StateStore) -> StoredProfile {
+    let unread = |reason: String| StoredProfile {
+        profile: Profile::default(),
+        problem: Some(format!(
+            "The saved profile can't be read right now, so SysPilot changes nothing and saves no change until it can. It tries again soon: {reason}"
+        )),
+        unread: Some(reason),
+    };
+    let known = |profile, problem| StoredProfile { profile, problem, unread: None };
+    let text = match store.read(PROFILE_NAME) {
+        Ok(None) => return known(Profile::default(), None),
+        Ok(Some(text)) => text,
+        Err(reason) => return unread(reason),
+    };
+    match Profile::parse(&text) {
+        Ok(profile) => known(profile, None),
+        Err(problem) => match store.keep_damaged(PROFILE_NAME, REJECTED_PROFILE_NAME) {
+            Ok(kept) => {
+                let message = format!(
+                    "The saved profile couldn't be read and was set aside as {kept}; all tweaks were turned off. {problem}"
+                );
+                known(Profile::default(), Some(message))
+            }
+            Err(saved) => unread(format!(
+                "profile.toml is damaged ({problem}) and a copy couldn't be kept: {saved}"
+            )),
+        },
+    }
+}
+
+/// Saves a profile carried over to this version, so that the next start reads
+/// the carried-over one, unless that start would refuse it, as `commit` does.
+/// If it isn't saved, the next start carries it over again. Returns what the
+/// status says when it can't be carried over.
+fn save_carried_over(store: &impl StateStore, profile: &Profile) -> Option<String> {
+    match profile.validate() {
+        Ok(()) => {
+            let _ = store.save(PROFILE_NAME, &profile.to_toml());
+            None
+        }
+        // No migration makes one today; said so if one ever does, as each
+        // later change would be refused for it.
+        Err(problem) => Some(format!(
+            "The saved profile couldn't be carried over to this version, so changes can't be saved. {problem}"
+        )),
+    }
 }
 
 fn error(code: ErrorCode, message: impl Into<String>) -> Response {
     Response::Error(ServiceError { code, message: message.into() })
+}
+
+/// Whether handling `request` ends in a change of the stored profile, and
+/// may do things before that which can't be undone by refusing the profile.
+fn writes_profile(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::SetTweak { .. }
+            | Request::PutCustom(_)
+            | Request::RemoveCustom { .. }
+            | Request::SetProfile(_)
+            | Request::SetLogging(_)
+            | Request::SetFans(_)
+            | Request::SetUpdates(_)
+            | Request::SetTuning(_)
+            | Request::ChangePower(_)
+            | Request::ChangeRegion(_)
+    )
 }
 
 /// The refusal a request that needs an elevated administrator gets from
@@ -94,39 +181,16 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         os_build: u32,
         console: bool,
     ) -> Self {
-        let (mut profile, mut profile_problem) = match store.load(PROFILE_NAME) {
-            None => (Profile::default(), None),
-            Some(text) => match Profile::parse(&text) {
-                Ok(profile) => (profile, None),
-                Err(problem) => {
-                    // Keep the unreadable file for the user and start from
-                    // nothing enabled: everything applied earlier is then
-                    // reverted, which is the one consistent state left.
-                    let _ = store.save(REJECTED_PROFILE_NAME, &text);
-                    let message = format!(
-                        "The saved profile couldn't be read and was set aside; all tweaks were turned off. {problem}"
-                    );
-                    (Profile::default(), Some(message))
-                }
-            },
-        };
+        let StoredProfile { mut profile, problem, unread } = read_stored_profile(&store);
+        let mut profile_problem = problem;
         let mut enforcer = Enforcer::new(os, Box::new(store.clone()), EnforcerConfig::default());
-        // Saved now so the carried-over profile is what the next start
-        // reads, unless that start would refuse it, as commit does. If it
-        // isn't saved, the next start carries it over again.
-        if migrate(&mut profile, &mut enforcer) {
-            match profile.validate() {
-                Ok(()) => {
-                    let _ = store.save(PROFILE_NAME, &profile.to_toml());
-                }
-                // No migration makes one today; said so if one ever does,
-                // as each later change would be refused for it.
-                Err(problem) => {
-                    profile_problem = Some(format!(
-                        "The saved profile couldn't be carried over to this version, so changes can't be saved. {problem}"
-                    ));
-                }
-            }
+        // Before anything can reconcile: with the profile unknown, nothing
+        // is wanted and every applied unit would be reverted.
+        enforcer.set_wanted_unread(unread.clone());
+        // An unread profile stands in as the default, which carries nothing
+        // over, so nothing is saved over the file here.
+        if migrate(&mut profile, &mut enforcer) && unread.is_none() {
+            profile_problem = save_carried_over(&store, &profile).or(profile_problem);
         }
         Self {
             catalog,
@@ -139,7 +203,75 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             console,
             fan_control: cfg!(feature = "fan-control"),
             profile_problem,
+            profile_unread: unread,
         }
+    }
+
+    /// Runs an enforcement trigger. A profile that couldn't be read is read
+    /// again first when `event` is one that retries what couldn't be read:
+    /// a start, a sign-in, a wake, "Apply again", and the retry deadline of
+    /// [`Enforcer::next_deadline`]. What a read that works changes in the
+    /// parts that keep a copy of the profile is in the effects.
+    pub fn trigger(&mut self, event: &TriggerEvent) -> Effects {
+        let mut effects = Effects::default();
+        if self.profile_unread.is_some() && self.enforcer.retries_state_on(event) {
+            effects = self.read_profile_again();
+        }
+        effects.states |= self.enforcer.trigger(event);
+        effects
+    }
+
+    /// Reads the profile again while it is unread, and when that works does
+    /// what a start does with it: makes it current, reconciles the enforcer,
+    /// and lets the power and time and language settings react.
+    fn read_profile_again(&mut self) -> Effects {
+        let stored = read_stored_profile(&self.store);
+        // A read that fails the same way again is no news.
+        if stored.unread == self.profile_unread {
+            return Effects::default();
+        }
+        self.profile_unread = stored.unread.clone();
+        self.profile_problem = stored.problem;
+        self.enforcer.set_wanted_unread(stored.unread.clone());
+        if stored.unread.is_some() {
+            // Unread for another reason: the status says so, nothing else
+            // changes.
+            return Effects::default();
+        }
+        let mut profile = stored.profile;
+        if migrate(&mut profile, &mut self.enforcer) {
+            self.profile_problem =
+                save_carried_over(&self.store, &profile).or(self.profile_problem.take());
+        }
+        let before = std::mem::replace(&mut self.profile, profile);
+        self.configure_enforcer();
+        let now = Instant::now();
+        let states = self.enforcer.reconcile();
+        let power = self.power_trigger(PowerTrigger::Boot, now);
+        let region = self.region_trigger(&RegionTrigger::Boot, now);
+        Effects {
+            states: states || power.states || region.states,
+            profile: true,
+            logging: self.profile.logging != before.logging,
+            updates: self.profile.updates != before.updates,
+            tuning: self.profile.tuning != before.tuning,
+            power: power.power,
+            region: region.region,
+            stop: false,
+        }
+    }
+
+    /// The refusal a change gets while the profile is unread: nothing it
+    /// would change is stored, and what is stored must not be replaced
+    /// unseen.
+    fn profile_unread_refusal(&self) -> Response {
+        let reason = self.profile_unread.as_deref().unwrap_or_default();
+        error(
+            ErrorCode::Failed,
+            format!(
+                "The saved profile can't be read right now, so the change wasn't made. SysPilot tries again soon: {reason}"
+            ),
+        )
     }
 
     /// Applies the profile at service start. Returns whether anything
@@ -320,6 +452,11 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         if let Some(refused) = refusal(&request, elevated) {
             return (refused, effects);
         }
+        // Before anything is done for it: a power or time change reaches
+        // Windows before `commit` stores it.
+        if self.profile_unread.is_some() && writes_profile(&request) {
+            return (self.profile_unread_refusal(), effects);
+        }
         let response = match request {
             Request::Catalog => Response::Catalog(self.catalog.clone()),
             Request::States => Response::States(self.enforcer.status()),
@@ -332,7 +469,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             Request::RemoveCustom { id } => self.remove_custom(&id, &mut effects),
             Request::Reapply { id } => {
                 if self.enforcer.has_entry(&id) {
-                    effects.states = self.enforcer.trigger(&TriggerEvent::Reapply { id });
+                    effects = self.trigger(&TriggerEvent::Reapply { id });
                     Response::Ok
                 } else {
                     error(ErrorCode::NotFound, format!("There is no entry with the ID {id}."))
@@ -574,6 +711,11 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// in line. The profile is saved first: if that fails nothing is
     /// changed.
     fn commit(&mut self, profile: Profile, effects: &mut Effects) -> Response {
+        // The one place that writes the profile: whatever asked, an unread
+        // file is not replaced.
+        if self.profile_unread.is_some() {
+            return self.profile_unread_refusal();
+        }
         // The next start parses the saved profile and refuses all of it on
         // one bad value, so nothing it would refuse is saved.
         if let Err(problem) = profile.validate() {
@@ -1228,7 +1370,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let problems = restarted.core.problems();
         assert_eq!(
             problems,
-            ["The saved profile couldn't be read and was set aside; all tweaks were turned off. \
+            ["The saved profile couldn't be read and was set aside as profile.rejected.toml; \
+              all tweaks were turned off. \
               (profile): TOML parse error at line 2, column 11\n  |\n2 | enabled = 7\n  \
               |           ^\ninvalid type: integer `7`, expected a sequence\n"],
             "(unreadable profile): expected one problem naming the TOML error"
@@ -1237,6 +1380,182 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             restarted.store.load(REJECTED_PROFILE_NAME).as_deref(),
             Some("schema = 1\nenabled = 7")
         );
+    }
+
+    /// The profile was copied as text over any earlier copy, and the damaged
+    /// file stayed where it was for the next change to replace.
+    #[test]
+    fn a_damaged_profile_is_kept_byte_for_byte_and_an_earlier_copy_is_not_replaced() {
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("schema = 1\n".encode_utf16().flat_map(u16::to_le_bytes));
+        let store = MemoryStateStore::default();
+        store.save_bytes(PROFILE_NAME, &utf16);
+
+        let mut first = Fixture::with_store(store.clone(), FakeOs::default(), true);
+        assert_eq!(
+            store.bytes(REJECTED_PROFILE_NAME),
+            Some(utf16.clone()),
+            "(damaged UTF-16 profile): expected the copy to hold the file's bytes"
+        );
+        assert_eq!(store.bytes(PROFILE_NAME), None, "(damaged profile): expected it moved");
+
+        // The profile the service saved since is damaged in its turn.
+        first.ok(set_tweak("other.first", true));
+        store.save_bytes(PROFILE_NAME, b"schema = 1\nenabled = 7");
+        let _second = first.restarted();
+
+        assert_eq!(
+            store.bytes(REJECTED_PROFILE_NAME),
+            Some(utf16),
+            "(first copy after a second damaged start): expected it kept"
+        );
+        assert_eq!(
+            store.bytes("profile.rejected.2.toml"),
+            Some(b"schema = 1\nenabled = 7".to_vec()),
+            "(second copy): expected the second damaged profile under its own name"
+        );
+    }
+
+    /// A profile that couldn't be read counted as damaged: nothing was
+    /// enabled, so the boot reverted every applied tweak, and the next change
+    /// saved a new profile over the one that was only held.
+    #[test]
+    fn a_profile_held_at_start_is_not_replaced_and_nothing_is_reverted_until_it_is_read() {
+        let mut first = Fixture::new();
+        first.ok(set_tweak("other.first", true));
+        let saved = first.store.bytes(PROFILE_NAME);
+        assert!(saved.is_some(), "(profile.toml after a change): expected it saved");
+        first.store.make_unreadable(PROFILE_NAME, true);
+
+        let mut held = first.restarted();
+
+        assert_eq!(
+            held.value("First"),
+            Some(RegValue::from_dword(1)),
+            "(value while the profile can't be read): expected the applied tweak left"
+        );
+        assert_eq!(
+            first.store.bytes(PROFILE_NAME),
+            saved,
+            "(profile.toml while it can't be read): expected it untouched"
+        );
+        assert_eq!(first.store.bytes(REJECTED_PROFILE_NAME), None, "(copy of an unread profile)");
+        let problems = held.core.problems();
+        assert!(
+            problems.len() == 1
+                && problems[0].contains("The saved profile can't be read right now"),
+            "(problems while the profile can't be read): expected one saying so | received: {problems:?}"
+        );
+        assert!(
+            held.core.enforcer().next_deadline().is_some(),
+            "(retry deadline while the profile can't be read): expected one"
+        );
+
+        // A change is refused before anything is done for it.
+        let requests = [
+            set_tweak("other.first", false),
+            Request::PutCustom(custom("custom.x", true)),
+            Request::SetProfile(Profile::default()),
+            Request::SetLogging(LoggingConfig::default()),
+            Request::SetUpdates(UpdateMode::Automatic),
+            Request::ChangePower(PowerChange::Hibernation(false)),
+            Request::ChangeRegion(RegionChange::Enforce(true)),
+        ];
+        for request in requests {
+            let asked = format!("{request:?}");
+            let error = held.refused(request, true);
+            assert!(
+                error.code == ErrorCode::Failed
+                    && error.message.contains("The saved profile can't be read right now"),
+                "(change {asked} while the profile can't be read): expected the refusal | received: {error:?}"
+            );
+        }
+        assert_eq!(first.store.bytes(PROFILE_NAME), saved, "(profile.toml after refused changes)");
+        assert_eq!(held.power.writes(), 0, "(power options): expected nothing written");
+
+        // Released: the retry deadline reads it, and the tweak is still enabled.
+        first.store.make_unreadable(PROFILE_NAME, false);
+        first.fake.clock.advance(Duration::from_secs(30));
+        let effects = held.core.trigger(&TriggerEvent::Timer);
+
+        assert!(effects.profile, "(effects of the read): expected the profile told changed");
+        assert_eq!(held.core.profile().enabled, ["other.first"], "(profile once read)");
+        assert_eq!(held.value("First"), Some(RegValue::from_dword(1)), "(value once read)");
+        assert_eq!(first.store.bytes(PROFILE_NAME), saved, "(profile.toml once read)");
+        assert!(held.core.problems().is_empty(), "(problems once read)");
+        assert_eq!(held.core.enforcer().next_deadline(), None, "(deadline once read)");
+        held.ok(set_tweak("other.first", false));
+        assert_eq!(held.value("First"), None, "(value after the change that was refused before)");
+    }
+
+    /// Every event that retries unread state reads the profile, not only the
+    /// deadline.
+    #[test]
+    fn a_start_a_sign_in_a_wake_and_apply_again_read_an_unread_profile() {
+        let events = [
+            ("sign-in", TriggerEvent::Logon { sid: "S-1-5-21-1001".into() }),
+            ("wake", TriggerEvent::Resume),
+            ("apply again", TriggerEvent::Reapply { id: "other.first".into() }),
+        ];
+        for (name, event) in events {
+            let mut first = Fixture::new();
+            first.ok(set_tweak("other.first", true));
+            first.store.make_unreadable(PROFILE_NAME, true);
+            let mut held = first.restarted();
+            first.store.make_unreadable(PROFILE_NAME, false);
+
+            held.core.trigger(&event);
+
+            assert_eq!(
+                held.core.profile().enabled,
+                ["other.first"],
+                "(profile after a {name}): expected it read"
+            );
+        }
+    }
+
+    /// A damaged profile that can't be kept aside is as unknown as one that
+    /// can't be read: the file stays, and nothing is changed until it can be
+    /// kept.
+    #[test]
+    fn a_damaged_profile_that_cannot_be_kept_is_not_replaced_until_it_can_be() {
+        let store = MemoryStateStore::default();
+        store.save_bytes(PROFILE_NAME, b"schema = 1\nenabled = 7");
+        store.fail_keep_aside(true);
+
+        let mut held = Fixture::with_store(store.clone(), FakeOs::default(), true);
+        let error = held.refused(set_tweak("other.first", true), true);
+
+        assert_eq!(error.code, ErrorCode::Failed, "(change while the profile can't be kept)");
+        assert_eq!(
+            store.bytes(PROFILE_NAME),
+            Some(b"schema = 1\nenabled = 7".to_vec()),
+            "(damaged profile.toml with no copy kept): expected it untouched"
+        );
+        assert_eq!(store.bytes(REJECTED_PROFILE_NAME), None, "(copy while it can't be kept)");
+        assert!(
+            error.message.contains("a copy couldn't be kept"),
+            "(refusal): expected the reason | received: {}",
+            error.message
+        );
+
+        // The store keeps copies again: the profile is set aside, and the
+        // start the damaged file would have had follows.
+        store.fail_keep_aside(false);
+        held.fake.clock.advance(Duration::from_secs(30));
+        held.core.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            store.bytes(REJECTED_PROFILE_NAME),
+            Some(b"schema = 1\nenabled = 7".to_vec()),
+            "(damaged profile.toml, store working): expected the copy kept"
+        );
+        let problems = held.core.problems();
+        assert!(
+            problems.len() == 1
+                && problems[0].starts_with("The saved profile couldn't be read and was set aside"),
+            "(problems after the copy is kept): expected the set-aside report | received: {problems:?}"
+        );
+        held.ok(set_tweak("other.first", true));
     }
 
     #[test]
