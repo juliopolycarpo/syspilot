@@ -2512,3 +2512,24 @@ way back, as Clear does for the filter. The wiring can only be checked with a
 window, so Enter and Escape were pressed in every box and dialog of `--demo`
 on a runner, on main and on the change.
 
+
+## 63. Readings belong to a sensor set, and a lost stream ends them
+
+**Decision.** The app drops every stored reading when the listener ends or
+cannot be opened, and a page is lent the stored readings only while their
+sensor-set generation equals the one of the sensor list it shows
+(`Trends::of_set`, used by `App::with_trends`). The readings stay stored, so
+they show once the list of their set has loaded.
+
+**Why.** The service numbers its sensor sets from 0 in every process, so after
+a restart with the app open the first set has the generation the old one had.
+`Trends::push` starts over only when the generation changes, and kept the old
+readings, possibly under another sensor. Separately, after a change of set the
+samples of the new one arrive up to about 1.2 s before the new list, and rows
+looked up by sensor ID showed another sensor's value.
+
+**Alternative.** Putting a process identifier in the section header would
+tell restarts apart, and changes the protocol.
+
+**Cost.** A stream that drops and reconnects at once also starts the charts
+empty; they fill again from the next sample.
