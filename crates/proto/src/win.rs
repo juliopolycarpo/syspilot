@@ -573,7 +573,12 @@ impl SectionView {
     fn words(&self) -> &[AtomicU64] {
         // SAFETY: the view is `SECTION_BYTES` long, page-aligned (so aligned
         // for `AtomicU64`), zero-initialised by the kernel, and stays mapped
-        // until `self` is dropped. `AtomicU64` permits shared mutation.
+        // until `self` is dropped. A writable view (`MappedSection`) may be
+        // loaded from and stored to, as `AtomicU64` permits shared mutation.
+        // A read-only view (`ReadOnlySection`) is only ever loaded from, and
+        // only with `Ordering::Relaxed`, the one atomic access defined on
+        // read-only memory: its words go to `SectionReader`, which loads
+        // relaxed and orders them with fences, and to nothing else.
         unsafe { std::slice::from_raw_parts(self.view, SECTION_WORDS) }
     }
 }

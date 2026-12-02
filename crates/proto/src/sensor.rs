@@ -275,6 +275,10 @@ impl<'a> SectionWriter<'a> {
 }
 
 /// A reader of a sensor section. Any number may exist.
+///
+/// It only loads, and only with `Ordering::Relaxed` (an acquire is a
+/// [`fence`] after the load): the memory it reads is a read-only mapping in a
+/// client, where any other atomic access is undefined behaviour.
 pub struct SectionReader<'a> {
     words: &'a [AtomicU64],
 }
@@ -285,7 +289,12 @@ impl<'a> SectionReader<'a> {
         if words.len() < SECTION_WORDS {
             return Err(SectionError::TooSmall { words: words.len() });
         }
-        let identity = words[0].load(Ordering::Acquire);
+        // A reader's view is mapped read-only, where only a relaxed load of
+        // 8 bytes is defined (see "Atomic accesses to read-only memory" in
+        // core::sync::atomic). The fence after it gives the load its acquire
+        // ordering against the writer's release store of this word.
+        let identity = words[0].load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
         if low(identity) != SECTION_MAGIC {
             return Err(SectionError::BadMagic { received: low(identity) });
         }
@@ -300,7 +309,9 @@ impl<'a> SectionReader<'a> {
     pub fn read(&self, out: &mut Vec<Sample>) -> Result<SampleHeader, SectionError> {
         let sequence = &self.words[2];
         for _ in 0..READ_ATTEMPTS {
-            let before = sequence.load(Ordering::Acquire);
+            // Relaxed plus a fence, not an acquire load: see `new`.
+            let before = sequence.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
             if before & 1 == 1 {
                 std::hint::spin_loop();
                 continue;
@@ -402,6 +413,23 @@ mod tests {
         SectionReader::new(&words).unwrap().read(&mut out).unwrap();
         let ids: Vec<u32> = out.iter().map(|sample| sample.id).collect();
         assert_eq!(ids, (0..ENTRIES).collect::<Vec<_>>(), "(ids read)");
+    }
+
+    #[test]
+    fn a_count_larger_than_the_section_is_clamped_to_its_capacity() {
+        // The count a racing write leaves behind can be anything, and a
+        // reader that took it as it is would read past the end.
+        let words = section();
+        let _writer = SectionWriter::new(&words).unwrap();
+        words[4].store(pack(u32::MAX, 0), Ordering::Relaxed);
+        let mut out = Vec::new();
+        let header = SectionReader::new(&words).unwrap().read(&mut out).unwrap();
+        assert_eq!(header.generation, 0, "(generation read)");
+        assert_eq!(
+            out.len(),
+            SECTION_CAPACITY,
+            "(entries read for a count of u32::MAX): expected the capacity {SECTION_CAPACITY}"
+        );
     }
 
     #[test]
