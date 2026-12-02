@@ -257,6 +257,11 @@ with an administrator's rights must not trust the path:
   volume of the Windows directory, owned by the signed-in user, SYSTEM or
   Administrators) and held open until the read or write ends. Nobody can
   rename or delete a held folder, or one that contains it.
+- Every folder below the profile folder is opened, or made, by name inside
+  the held folder above it, never by path. A held folder can still be emptied
+  and turned into a mount point; a path through it would lead to a folder
+  elsewhere whose owner passes the check, and a name looked up in the handle
+  fails instead.
 - The profile folder comes from the profile list in `HKLM`, which only
   administrators write, read unexpanded. It never comes from `%USERPROFILE%` or
   `%LOCALAPPDATA%`.

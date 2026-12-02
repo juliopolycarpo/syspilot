@@ -20,18 +20,22 @@ use std::mem::{offset_of, size_of};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
+use syspilot_proto::win::SecurityDescriptor;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
-    FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile, NtSetInformationFile,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
+    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile,
+    NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
     HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING,
 };
+use windows_sys::Win32::Security::SECURITY_DESCRIPTOR;
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_INFO, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
-    FileDispositionInfo, SYNCHRONIZE, SetFileInformationByHandle,
+    DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_INFO, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_DATA, FileDispositionInfo, READ_CONTROL, SYNCHRONIZE,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -63,7 +67,8 @@ fn error_of(status: NTSTATUS) -> io::Error {
 }
 
 /// Opens or makes `name` in `directory`, never following a link at that name.
-/// `disposition` and `options` are the native ones.
+/// `disposition` and `options` are the native ones; `security` is the
+/// descriptor a new object gets, or null for the one it inherits.
 fn open_in(
     directory: &impl AsRawHandle,
     name: &str,
@@ -71,6 +76,7 @@ fn open_in(
     share: u32,
     disposition: u32,
     options: u32,
+    security: *const SECURITY_DESCRIPTOR,
 ) -> io::Result<File> {
     let mut units = component(name)?;
     // At most 255 units, so twice that fits a `u16`.
@@ -83,15 +89,17 @@ fn open_in(
         ObjectName: &object_name,
         // Windows file names match without regard to case.
         Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: ptr::null(),
+        SecurityDescriptor: security,
         SecurityQualityOfService: ptr::null(),
     };
     let mut handle: HANDLE = ptr::null_mut();
     let mut status_block = IO_STATUS_BLOCK::default();
     // SAFETY: `handle` and `status_block` are live locals the call writes
     // through; `attributes` points at `object_name`, which points at `units`,
-    // and all three outlive the call; `directory` is an open handle; the
-    // allocation size and the extended attributes are null with length 0.
+    // and all three outlive the call, as does the descriptor `security`
+    // points at when it isn't null (the caller holds it); `directory` is an
+    // open handle; the allocation size and the extended attributes are null
+    // with length 0.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
@@ -129,6 +137,7 @@ pub fn open_existing_in(directory: &impl AsRawHandle, name: &str) -> io::Result<
         SHARE_ALL,
         FILE_OPEN,
         FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        ptr::null(),
     )
 }
 
@@ -142,6 +151,34 @@ pub fn create_new_in(directory: &impl AsRawHandle, name: &str) -> io::Result<Fil
         0,
         FILE_CREATE,
         FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        ptr::null(),
+    )
+}
+
+/// Opens the folder `name` in `directory` and holds it the way
+/// `folder_checks::open_real_directory` does: its owner, attributes and volume
+/// can be read, and it can't be renamed or deleted while the handle is open.
+/// With `make_with`, a missing folder is made with that descriptor, and one
+/// that appeared meanwhile is opened as it is, for the caller to check. A link
+/// at that name is opened as the link, not followed, so the caller's attribute
+/// check sees and refuses it.
+pub fn open_directory_in(
+    directory: &impl AsRawHandle,
+    name: &str,
+    make_with: Option<&SecurityDescriptor>,
+) -> io::Result<File> {
+    let (disposition, security) = match make_with {
+        Some(descriptor) => (FILE_OPEN_IF, descriptor.raw().cast_const().cast()),
+        None => (FILE_OPEN, ptr::null()),
+    };
+    open_in(
+        directory,
+        name,
+        READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        disposition,
+        FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        security,
     )
 }
 
@@ -156,6 +193,7 @@ pub fn remove_in(directory: &impl AsRawHandle, name: &str) -> io::Result<()> {
         SHARE_ALL,
         FILE_OPEN,
         FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        ptr::null(),
     )?;
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: `entry` is an open handle with `DELETE` access, and
@@ -227,7 +265,7 @@ pub fn rename_over(file: &File, directory: &impl AsRawHandle, name: &str) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scratch::{ScratchDirectory, make_hard_link, make_junction};
+    use crate::scratch::{ScratchDirectory, make_hard_link, make_junction, own_sid};
     use std::fs;
     use std::io::{Read, Write};
     use std::os::windows::fs::OpenOptionsExt;
@@ -349,6 +387,51 @@ mod tests {
             "(remove a full folder): expected an error | received: {refused:?}"
         );
         assert!(scratch.path().join("full").join("inside").exists(), "(its content)");
+    }
+
+    #[test]
+    fn a_folder_is_made_once_and_then_opened_as_it_is() {
+        let scratch = ScratchDirectory::new("relative-mkdir");
+        let directory = held(&scratch);
+        let inherit = SecurityDescriptor::from_sddl(&format!("O:{}", own_sid())).unwrap();
+
+        let made = open_directory_in(&directory, "made", Some(&inherit)).unwrap();
+        assert!(scratch.path().join("made").is_dir(), "(made): expected a directory");
+        fs::write(scratch.path().join("made").join("inside"), "x").unwrap();
+        drop(made);
+        let again = open_directory_in(&directory, "made", Some(&inherit)).unwrap();
+        assert!(
+            again.metadata().unwrap().is_dir()
+                && scratch.path().join("made").join("inside").exists(),
+            "(second open): expected the same folder, content kept"
+        );
+
+        fs::write(scratch.path().join("file"), "x").unwrap();
+        let refused = open_directory_in(&directory, "file", Some(&inherit)).unwrap_err();
+        assert_eq!(
+            refused.raw_os_error(),
+            Some(267),
+            "(a file at the name): expected ERROR_DIRECTORY | received: {refused}"
+        );
+    }
+
+    #[test]
+    fn a_junction_at_a_folder_name_is_opened_as_the_junction_and_not_followed() {
+        let scratch = ScratchDirectory::new("relative-mkdir-junction");
+        let directory = held(&scratch);
+        let target = scratch.path().join("target");
+        fs::create_dir(&target).unwrap();
+        make_junction(&scratch.path().join("link"), &target);
+
+        let inherit = SecurityDescriptor::from_sddl(&format!("O:{}", own_sid())).unwrap();
+        let opened = open_directory_in(&directory, "link", Some(&inherit)).unwrap();
+        let attributes =
+            std::os::windows::fs::MetadataExt::file_attributes(&opened.metadata().unwrap());
+        assert_ne!(
+            attributes & 0x400,
+            0,
+            "(attributes of the opened folder name): expected a reparse point | received: {attributes:#x}"
+        );
     }
 
     #[test]

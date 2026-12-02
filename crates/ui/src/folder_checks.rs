@@ -6,6 +6,7 @@
 //! open the directory itself without following a link, hold it so that nobody
 //! can swap it, and know which volume it is on.
 
+use std::fs::File;
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::IntoRawHandle;
@@ -81,6 +82,12 @@ pub fn open_real_directory(
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(directory)?;
+    held_real_directory(opened, what, directory)
+}
+
+/// Refuses the open `opened` unless it is a directory and not a link, and
+/// hands back its handle to hold. `what` and `path` name it in the message.
+pub fn held_real_directory(opened: File, what: &str, path: &Path) -> io::Result<OwnedHandle> {
     let attributes = opened.metadata()?.file_attributes();
     let found = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         Some("a link")
@@ -92,7 +99,7 @@ pub fn open_real_directory(
     if let Some(found) = found {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("({what} {}): expected a directory | received: {found}", directory.display()),
+            format!("({what} {}): expected a directory | received: {found}", path.display()),
         ));
     }
     // SAFETY: `into_raw_handle` gave up the file's ownership of the handle, so
