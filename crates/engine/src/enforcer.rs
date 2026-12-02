@@ -1201,6 +1201,37 @@ impl Enforcer {
             })
     }
 
+    /// The positions of the units that stay and write the state of the unit at
+    /// `position` in the same shape (`.0`), and in another shape (`.1`).
+    ///
+    /// The cheap comparison of the two actions goes first and the lookup of
+    /// the unit's entry only runs for a unit that matches: nearly every unit
+    /// of a big profile writes some other state, so asking each of them
+    /// whether it is wanted first made one pass cost units times entries,
+    /// twice.
+    fn units_that_stay_with(&self, position: usize) -> (Vec<usize>, Vec<usize>) {
+        let unit = &self.applied[position];
+        let mut sharing = Vec::new();
+        let mut overlapping = Vec::new();
+        for (other, candidate) in self.applied.iter().enumerate() {
+            if other == position {
+                continue;
+            }
+            let shares = candidate.shares_state(unit);
+            let overlaps = candidate.overlaps_state(unit);
+            if !(shares || overlaps) || !self.unit_is_wanted(candidate) {
+                continue;
+            }
+            if shares {
+                sharing.push(other);
+            }
+            if overlaps {
+                overlapping.push(other);
+            }
+        }
+        (sharing, overlapping)
+    }
+
     /// Takes a unit that isn't wanted out of the chain of units that wrote
     /// one state, when a unit that stays writes it too.
     ///
@@ -1227,15 +1258,7 @@ impl Enforcer {
     /// reconcile after it.
     fn hand_over_to_units_that_stay(&mut self, position: usize) -> Handover {
         let unit = self.applied[position].clone();
-        let stays = |this: &Self, other: usize| {
-            other != position && this.unit_is_wanted(&this.applied[other])
-        };
-        let mut staying: Vec<usize> = (0..self.applied.len())
-            .filter(|&other| stays(self, other) && self.applied[other].shares_state(&unit))
-            .collect();
-        let overlapping: Vec<usize> = (0..self.applied.len())
-            .filter(|&other| stays(self, other) && self.applied[other].overlaps_state(&unit))
-            .collect();
+        let (mut staying, overlapping) = self.units_that_stay_with(position);
         if !overlapping.is_empty() {
             let differs = overlapping
                 .iter()
@@ -6695,6 +6718,48 @@ dc = 5
             enforcer.pending_reverts(),
             1,
             "(pending reverts): expected the unit still held"
+        );
+    }
+
+    /// The units that stay are the wanted ones, split by the shape they write
+    /// the state in: the unit itself, units of other state, and units that
+    /// are turned off are in neither list.
+    #[test]
+    fn units_that_stay_are_split_by_shape_and_leave_out_the_unwanted_the_unit_itself_and_other_state()
+     {
+        use syspilot_proto::action::StartType;
+        let fake = linked_service_machine();
+        let mut enforcer = fresh_enforcer(&fake);
+        let current = "CurrentControlSet";
+        let entries = vec![
+            start_value_entry("off", current, 4),
+            start_value_entry("same-shape", current, 3),
+            start_value_entry("also-off", current, 2),
+            start_type_entry("other-shape", StartType::Manual),
+            registry_entry_in(
+                "other-state",
+                Scope::Machine,
+                &paired_service_key(current),
+                "ErrorControl",
+                1,
+            ),
+        ];
+        let all: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
+        enforcer.configure(entries.clone(), all);
+        enforcer.reconcile();
+        assert_eq!(
+            unit_entries_of(&enforcer),
+            ["off", "same-shape", "also-off", "other-shape", "other-state"],
+            "(units applied)"
+        );
+        let wanted = ["same-shape", "other-shape", "other-state"].map(str::to_owned);
+        enforcer.configure(entries, wanted);
+
+        let (sharing, overlapping) = enforcer.units_that_stay_with(0);
+        assert_eq!(
+            (sharing, overlapping),
+            (vec![1], vec![3]),
+            "(positions that stay with the unit of `off`): expected the same-shape unit sharing and the start type overlapping, and nothing else"
         );
     }
 
