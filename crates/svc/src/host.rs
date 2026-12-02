@@ -854,7 +854,12 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if let Ok(mut writer) = SectionWriter::new(self.section.words()) {
             writer.publish(unix_ms, self.generation, hub.samples());
         }
-        let recorded = self.parts.logger.record(unix_ms, hub.list(), hub.values());
+        // A row is due by the instant the sample was scheduled for, not by
+        // when the loop woke or the worker answered: those vary, and the
+        // schedule is one period apart exactly (see `SensorLogger::record`).
+        let scheduled = self.next_sample.unwrap_or(now);
+        let recorded =
+            self.parts.logger.record(scheduled, unix_ms / 1000, hub.list(), hub.values());
         let problem = recorded.err().map(|error| format!("Sensor logging failed: {error}"));
         if problem.is_some() != self.logger_problem.is_some() {
             self.logger_problem = problem;

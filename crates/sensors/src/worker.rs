@@ -119,8 +119,20 @@ pub fn run(
 pub fn run_every(
     probe: impl FnOnce() -> Machine,
     requests: impl Read + Send + 'static,
+    frames: impl Write,
+    step_interval: Duration,
+) -> Result<(), FrameError> {
+    run_clocked(probe, requests, frames, step_interval, Instant::now)
+}
+
+/// [`run_every`] with the clock the hub's seconds are counted on given, so a
+/// test can make requests come seconds apart without waiting.
+fn run_clocked(
+    probe: impl FnOnce() -> Machine,
+    requests: impl Read + Send + 'static,
     mut frames: impl Write,
     step_interval: Duration,
+    clock: impl Fn() -> Instant,
 ) -> Result<(), FrameError> {
     let machine = probe();
     let mut hub = Hub::new(machine.providers, 0);
@@ -140,7 +152,7 @@ pub fn run_every(
     // for it, because the input may stay open while a write has failed.
     std::thread::spawn(move || read_requests(requests, forward));
 
-    let outcome = serve(&mut hub, &mut fans, &mut frames, &incoming, step_interval);
+    let outcome = serve(&mut hub, &mut fans, &mut frames, &incoming, step_interval, &clock);
     // Whatever ended the loop, the fans go back first.
     fans.stop();
     outcome
@@ -152,6 +164,7 @@ fn serve(
     frames: &mut impl Write,
     incoming: &Receiver<Request>,
     step_interval: Duration,
+    clock: &impl Fn() -> Instant,
 ) -> Result<(), FrameError> {
     // When the hub was last read, for the seconds it is told have passed.
     let mut last_read: Option<Instant> = None;
@@ -164,7 +177,7 @@ fn serve(
                     // The hub counts a second per call, so this one says it
                     // comes a whole step after the last.
                     let values = hub.sample_after(STEP_SECS);
-                    last_read = Some(Instant::now());
+                    last_read = Some(clock());
                     fans.tick(&Sample { values, at: Instant::now() });
                     send_changes(fans, frames)?;
                     continue;
@@ -184,7 +197,7 @@ fn serve(
                 // once per log interval while only the log reads: the hub
                 // keeps a provider that is read every few seconds in phase
                 // when told how many have passed.
-                let now = Instant::now();
+                let now = clock();
                 let values = hub.sample_after(seconds_between(last_read, now));
                 last_read = Some(now);
                 // The frame owns its values, so this is the one copy; the
@@ -726,29 +739,6 @@ mod tests {
         );
     }
 
-    /// Requests from a service that asks once every `gap`, which the worker
-    /// reads as bytes: a `sample` request first, the others after the wait.
-    struct SpacedRequests {
-        left: u32,
-        gap: Duration,
-        asked: bool,
-    }
-
-    impl Read for SpacedRequests {
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            if self.left == 0 {
-                return Ok(0);
-            }
-            if self.asked {
-                std::thread::sleep(self.gap);
-            }
-            self.asked = true;
-            self.left -= 1;
-            buffer[0] = SAMPLE_REQUEST;
-            Ok(1)
-        }
-    }
-
     /// The service samples once per log interval when only the log reads. A
     /// worker that counted a tick per request read a 2 s provider on every
     /// other request, which at that pace is a reading every 4 s.
@@ -758,10 +748,16 @@ mod tests {
         every_two.period_secs = 2;
         let taken = every_two.samples_taken.clone();
         let machine = Machine { providers: vec![Box::new(every_two)], ..fake_machine() };
-        // 1.6 s is 2 s of the hub's ticks, and the three requests of 3.2 s
-        // are the cost of a test that has the real clock.
-        let requests = SpacedRequests { left: 3, gap: Duration::from_millis(1_600), asked: false };
-        run(move || machine, requests, Vec::new()).unwrap();
+        // Each request is read 1.6 s after the one before, which is 2 s of
+        // the hub's ticks: the clock says so without a wait.
+        let start = Instant::now();
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let clock = || {
+            let call = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            start + Duration::from_millis(1_600) * call
+        };
+        let requests = Cursor::new(vec![SAMPLE_REQUEST; 3]);
+        run_clocked(move || machine, requests, Vec::new(), STEP_INTERVAL, clock).unwrap();
         assert_eq!(
             taken.load(std::sync::atomic::Ordering::Relaxed),
             3,

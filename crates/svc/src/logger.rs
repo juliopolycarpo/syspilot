@@ -7,16 +7,13 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use syspilot_proto::profile::LoggingConfig;
 use syspilot_proto::sensor::SensorList;
 
 /// Seconds between flushes of the in-memory buffer.
 const FLUSH_INTERVAL_SECS: u64 = 60;
-/// How much sooner than its interval a sample may bring a row; see
-/// [`SensorLogger::record`].
-const ROW_SLACK_MS: u64 = 250;
 const BUFFER_BYTES: usize = 64 * 1024;
 const FILE_PREFIX: &str = "sensors-";
 const FILE_SUFFIX: &str = ".csv";
@@ -37,7 +34,8 @@ pub struct SensorLogger {
     config: LoggingConfig,
     directory: PathBuf,
     log: Option<OpenLog>,
-    last_row_unix_ms: Option<u64>,
+    /// When the last row's sample was scheduled, on the monotonic clock.
+    last_row_at: Option<Instant>,
 }
 
 /// Converts seconds since the Unix epoch to a UTC calendar date and time.
@@ -69,11 +67,11 @@ fn file_name(unix_secs: u64) -> String {
     format!("{FILE_PREFIX}{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}{FILE_SUFFIX}")
 }
 
-/// Whether `interval` has passed since `last`, all three in one unit and the
-/// first two wall-clock times. A clock set back, as the service itself does
-/// when it corrects the time, counts as passed: waiting for the clock to
-/// catch up with `last` again would leave the log without rows for as long
-/// as the correction was.
+/// Whether `interval` seconds have passed since `last`, both wall-clock
+/// times. A clock set back, as the service itself does when it corrects
+/// the time, counts as passed: waiting for the clock to catch up with
+/// `last` again would leave the buffered rows unwritten for as long as the
+/// correction was.
 fn has_passed(now: u64, last: u64, interval: u64) -> bool {
     now < last || now >= last.saturating_add(interval)
 }
@@ -106,7 +104,7 @@ fn csv_field(text: &str) -> String {
 impl SensorLogger {
     /// A logger writing to `directory`.
     pub fn new(directory: PathBuf, config: LoggingConfig) -> Self {
-        Self { config, directory, log: None, last_row_unix_ms: None }
+        Self { config, directory, log: None, last_row_at: None }
     }
 
     /// Replaces the settings. The current file is closed so that a changed
@@ -129,31 +127,31 @@ impl SensorLogger {
         self.config.enabled.then(|| Duration::from_secs(u64::from(self.config.interval_secs)))
     }
 
-    /// Offers the latest sample, read at `unix_ms` (milliseconds since the
-    /// Unix epoch). Writes a row when one is due.
+    /// Offers the latest sample. Writes a row when one is due.
     ///
-    /// A row is due a little before its interval has passed ([`ROW_SLACK_MS`]).
-    /// The service may sample once per interval, and the time a sample takes
-    /// to be read varies: with a due time kept to the millisecond, a sample
-    /// that came 20 ms sooner than the last one would wait a whole interval
-    /// more for its row.
+    /// `at` is the instant the service scheduled the sample for, on its own
+    /// monotonic clock, and decides whether a row is due; `unix_secs` is the
+    /// wall-clock time the row is stamped with and decides nothing about
+    /// rows. The service may sample once per interval, so the time a read
+    /// took, or a step of the wall clock, must not decide which sample
+    /// brings the row: it would be missed and the next row would come a whole
+    /// interval later. Samples on the grid are exactly one period apart.
     pub fn record(
         &mut self,
-        unix_ms: u64,
+        at: Instant,
+        unix_secs: u64,
         sensors: &SensorList,
         values: &[Option<f64>],
     ) -> io::Result<()> {
         if !self.config.enabled {
             return Ok(());
         }
-        let interval_ms = u64::from(self.config.interval_secs) * 1000;
-        let due = self
-            .last_row_unix_ms
-            .is_none_or(|last| has_passed(unix_ms.saturating_add(ROW_SLACK_MS), last, interval_ms));
+        let interval = Duration::from_secs(u64::from(self.config.interval_secs));
+        let due =
+            self.last_row_at.is_none_or(|last| at.saturating_duration_since(last) >= interval);
         if !due {
             return Ok(());
         }
-        let unix_secs = unix_ms / 1000;
         let limit = u64::from(self.config.max_file_kib) * 1024;
         let reusable = self
             .log
@@ -175,7 +173,7 @@ impl SensorLogger {
         row.push('\n');
         log.writer.write_all(row.as_bytes())?;
         log.bytes += row.len() as u64;
-        self.last_row_unix_ms = Some(unix_ms);
+        self.last_row_at = Some(at);
         if has_passed(unix_secs, log.last_flush_unix, FLUSH_INTERVAL_SECS) {
             log.writer.flush()?;
             log.last_flush_unix = unix_secs;
@@ -302,9 +300,12 @@ mod tests {
         LoggingConfig { enabled: true, interval_secs, ..LoggingConfig::default() }
     }
 
-    /// `unix_secs` as the milliseconds [`SensorLogger::record`] takes.
-    fn ms(unix_secs: u64) -> u64 {
-        unix_secs * 1000
+    /// The instant a test measures its samples from.
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+    /// `secs` seconds after [`START`], on the service's own clock.
+    fn at(secs: u64) -> Instant {
+        *START + Duration::from_secs(secs)
     }
 
     #[test]
@@ -320,24 +321,67 @@ mod tests {
         );
     }
 
-    /// The service may sample once per interval, and each sample's read takes
-    /// a different time: a sample 200 ms sooner than the last one missed its
-    /// row and waited another interval for the next.
-    #[test]
-    fn a_sample_a_little_before_its_interval_ends_still_writes_its_row() {
-        let dir = LogDir::new("slack");
-        let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(5));
+    /// How many rows a logger at `interval_secs` writes for samples that the
+    /// service took on its own clock `.0` ms after the first, and that the wall
+    /// clock read `.1` ms after it. The two differ by the time a read takes
+    /// and by clock steps.
+    fn rows_written(interval_secs: u32, samples: &[(u64, u64)]) -> usize {
+        let dir = LogDir::new("jitter");
+        let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(interval_secs));
         let list = sensors(1, &["cpu.temp"]);
-        logger.record(ms(T0) + 40, &list, &[Some(1.0)]).unwrap();
-        // 4.8 s later: within the slack, so a row.
-        logger.record(ms(T0) + 40 + 4_800, &list, &[Some(2.0)]).unwrap();
-        // 4.7 s after that row: too early, so none.
-        logger.record(ms(T0) + 40 + 4_800 + 4_700, &list, &[Some(3.0)]).unwrap();
+        for &(monotonic_ms, wall_ms) in samples {
+            let at = *START + Duration::from_millis(monotonic_ms);
+            logger.record(at, (T0 * 1000 + wall_ms) / 1000, &list, &[Some(1.0)]).unwrap();
+        }
         logger.close();
+        dir.read(&dir.files()[0]).lines().count() - 1
+    }
+
+    /// Logging alone at 5 s: the service samples on a grid 5 s apart, and a
+    /// read of 400 ms followed by one of 50 ms puts the wall times 4.65 s
+    /// apart. The row waited another 5 s.
+    #[test]
+    fn a_sample_whose_read_was_400_ms_faster_than_the_last_still_writes_its_row() {
+        let rows = rows_written(5, &[(0, 400), (5_000, 5_050), (10_000, 10_100)]);
         assert_eq!(
-            dir.read(&dir.files()[0]),
-            "time,cpu.temp\n2026-11-23T14:39:05Z,1\n2026-11-23T14:39:09Z,2\n",
-            "(rows for samples 4.8 s and 4.7 s apart at a 5 s interval): expected a row for the first only"
+            rows, 3,
+            "(rows for 3 samples on a 5 s grid, one read 350 ms faster): expected 3"
+        );
+    }
+
+    /// The service corrects the clock itself: a step back of 300 ms between
+    /// two samples must not cost a row.
+    #[test]
+    fn a_wall_clock_stepped_back_300_ms_between_samples_keeps_the_row() {
+        let rows = rows_written(5, &[(0, 0), (5_000, 4_700), (10_000, 9_700)]);
+        assert_eq!(
+            rows, 3,
+            "(rows for 3 samples on a 5 s grid, clock stepped back 300 ms): expected 3"
+        );
+    }
+
+    #[test]
+    fn at_a_second_of_pace_a_wall_clock_that_jitters_still_gives_a_row_per_second() {
+        let samples: Vec<(u64, u64)> =
+            (0..6).map(|n| (n * 1_000, n * 1_000 + if n % 2 == 1 { 300 } else { 0 })).collect();
+        assert_eq!(
+            rows_written(1, &samples),
+            6,
+            "(rows for 6 samples a second apart at a 1 s interval, wall times 700 and 1300 ms apart): expected 6"
+        );
+    }
+
+    /// Samples every second at a 5 s interval, whose wall clock runs 0.8 s
+    /// ahead at the fifth and the tenth: no row comes before 5 s of the
+    /// service's own time.
+    #[test]
+    fn a_wall_clock_that_runs_ahead_never_gives_two_rows_in_one_interval() {
+        let ahead = |n: u64| if n == 4 || n == 9 { 800 } else { 0 };
+        let samples: Vec<(u64, u64)> = (0..10).map(|n| (n * 1_000, n * 1_000 + ahead(n))).collect();
+        assert_eq!(
+            rows_written(5, &samples),
+            2,
+            "(rows for 10 samples a second apart at a 5 s interval, two wall times 800 ms ahead): expected rows at 0 and 5 s"
         );
     }
 
@@ -396,9 +440,9 @@ mod tests {
         let dir = LogDir::new("clock-back");
         let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(5));
         let list = sensors(1, &["cpu.temp"]);
-        logger.record(ms(T0), &list, &[Some(40.0)]).unwrap();
-        logger.record(ms(T0 - 3600), &list, &[Some(41.0)]).unwrap();
-        logger.record(ms(T0 - 3599), &list, &[Some(42.0)]).unwrap();
+        logger.record(at(0), T0, &list, &[Some(40.0)]).unwrap();
+        logger.record(at(5), T0 - 3600, &list, &[Some(41.0)]).unwrap();
+        logger.record(at(6), T0 - 3599, &list, &[Some(42.0)]).unwrap();
         // Not closed: the row after the correction was flushed with it.
         assert_eq!(
             dir.read("sensors-20261123-143905.csv"),
@@ -406,7 +450,7 @@ mod tests {
 2026-11-23T14:39:05Z,40
 2026-11-23T13:39:05Z,41
 ",
-            "(clock set back an hour): expected a row at once, then the interval again"
+            "(clock set back an hour): expected the row of the next interval, flushed, and none a second later"
         );
     }
 
@@ -414,7 +458,7 @@ mod tests {
     fn disabled_logger_writes_nothing() {
         let dir = LogDir::new("disabled");
         let mut logger = SensorLogger::new(dir.path().to_owned(), LoggingConfig::default());
-        logger.record(ms(T0), &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
+        logger.record(at(0), T0, &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
         assert!(dir.files().is_empty());
         assert!(!logger.is_enabled());
     }
@@ -426,7 +470,7 @@ mod tests {
         let list = sensors(1, &["cpu.temp", "gpu.temp"]);
         for second in 0..11 {
             let values = [Some(40.0 + second as f64), (second != 5).then_some(60.5)];
-            logger.record(ms(T0 + second), &list, &values).unwrap();
+            logger.record(at(second), T0 + second, &list, &values).unwrap();
         }
         logger.close();
         assert_eq!(dir.files(), ["sensors-20261123-143905.csv"]);
@@ -455,7 +499,7 @@ mod tests {
             Some(1200.0),
             Some(0.1234567),
         ];
-        logger.record(ms(T0), &list, &values).unwrap();
+        logger.record(at(0), T0, &list, &values).unwrap();
         logger.close();
         assert_eq!(
             dir.read(&dir.files()[0]),
@@ -470,7 +514,7 @@ mod tests {
         let config = LoggingConfig { sensors: vec!["b".into()], ..enabled(1) };
         let mut logger = SensorLogger::new(dir.path().to_owned(), config);
         logger
-            .record(ms(T0), &sensors(1, &["a", "b", "c"]), &[Some(1.0), Some(2.0), Some(3.0)])
+            .record(at(0), T0, &sensors(1, &["a", "b", "c"]), &[Some(1.0), Some(2.0), Some(3.0)])
             .unwrap();
         logger.close();
         assert_eq!(dir.read(&dir.files()[0]), "time,b\n2026-11-23T14:39:05Z,2\n");
@@ -480,8 +524,8 @@ mod tests {
     fn a_new_sensor_set_starts_a_new_file() {
         let dir = LogDir::new("generation");
         let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(1));
-        logger.record(ms(T0), &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
-        logger.record(ms(T0 + 1), &sensors(2, &["a", "b"]), &[Some(1.0), Some(2.0)]).unwrap();
+        logger.record(at(0), T0, &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
+        logger.record(at(1), T0 + 1, &sensors(2, &["a", "b"]), &[Some(1.0), Some(2.0)]).unwrap();
         logger.close();
         let files = dir.files();
         assert_eq!(files.len(), 2);
@@ -500,7 +544,7 @@ mod tests {
         let values = vec![Some(123.456); 200];
         // Each row is about 1.6 KiB, so 64 KiB fills in about 40 rows.
         for second in 0..200 {
-            logger.record(ms(T0 + second), &list, &values).unwrap();
+            logger.record(at(second), T0 + second, &list, &values).unwrap();
         }
         logger.close();
         let files = dir.files();
@@ -515,10 +559,10 @@ mod tests {
     fn reconfiguring_closes_the_file_and_applies_the_new_settings() {
         let dir = LogDir::new("reconfigure");
         let mut logger = SensorLogger::new(dir.path().to_owned(), enabled(1));
-        logger.record(ms(T0), &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
+        logger.record(at(0), T0, &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
         logger.configure(LoggingConfig::default());
         assert!(!logger.is_enabled());
-        logger.record(ms(T0 + 1), &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
+        logger.record(at(1), T0 + 1, &sensors(1, &["a"]), &[Some(1.0)]).unwrap();
         assert_eq!(dir.read(&dir.files()[0]).lines().count(), 2, "header and one row, flushed");
     }
 }

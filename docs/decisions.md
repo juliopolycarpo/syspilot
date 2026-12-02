@@ -2841,10 +2841,16 @@ The pieces that depend on the pace changed with it:
   phase. At one request per 5 s that would read a 5 s provider every 25 s.
   `syspilot-sensors` now counts the whole seconds since its last read
   (`seconds_between`), also after a stall. The protocol is unchanged.
-- The logger takes the sample's time in milliseconds and brings a row up to
-  250 ms before its interval ends. When the pace is the interval, the time a
-  sample takes to be read decides which second it falls in, and a sample 20 ms
-  sooner than the last would have waited another whole interval for its row.
+- The logger decides whether a row is due on the instant the sample was
+  scheduled for, on the monotonic clock, and uses the wall clock only for the
+  row's timestamp. When the pace is the interval, the samples sit exactly one
+  interval apart on that schedule, while the wall times of their reads differ
+  by how long the worker took to answer (400 ms for one, 50 ms for the next)
+  and by the steps of the clock the service itself makes. Deciding on those
+  lost the row: the next one came a whole interval later, up to 30 s with the
+  cap. A tolerance on the wall-clock gap (a fixed 250 ms first, then half a
+  period) was dropped: it has to be sized to the jitter and to the steps, and
+  the schedule needs no size.
 
 **Why.** `SensorLogger::record` dropped every sample before the row was due,
 so with the default interval four of five samples cost a round trip to the
