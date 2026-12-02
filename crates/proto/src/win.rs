@@ -10,6 +10,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,7 @@ use windows_sys::Win32::Security::{
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, SECURITY_IDENTIFICATION};
+use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
     OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
@@ -378,12 +380,38 @@ unsafe fn sid_to_string(sid: PSID) -> Option<String> {
 
 /// A connected byte-mode named pipe, client or server end.
 ///
-/// Reads and writes block until they finish. The standard library's `File`
+/// Reads and writes block until they finish, or until another thread
+/// cancels them through a [`PipeCanceller`]. The standard library's `File`
 /// does the I/O, so the pipe's handle is closed by its owner and no `unsafe`
 /// code reads or writes through it.
 #[derive(Debug)]
 pub struct PipeStream {
-    file: File,
+    /// Shared with the cancellers: the handle closes when the last of them
+    /// and the stream are gone, so a canceller can never use a closed one.
+    file: Arc<File>,
+}
+
+/// Ends the read or write that another thread is blocked in on a
+/// [`PipeStream`]. Made by [`PipeStream::canceller`].
+#[derive(Debug, Clone)]
+pub struct PipeCanceller {
+    file: Arc<File>,
+}
+
+impl PipeCanceller {
+    /// Fails the read or write blocked on the stream with
+    /// `ERROR_OPERATION_ABORTED`. When none is blocked it does nothing, and
+    /// an operation that starts afterwards is not cancelled: a caller that
+    /// wants the stream to stop repeats this until the blocked thread has
+    /// returned.
+    pub fn cancel(&self) {
+        // SAFETY: the handle is open for as long as `file` is alive, which
+        // this holds. A null `OVERLAPPED` cancels every pending operation on
+        // the handle, those of a synchronous call from another thread
+        // included. Cancelling when nothing is pending fails, which is
+        // ignored.
+        unsafe { CancelIoEx(self.file.as_raw_handle(), ptr::null()) };
+    }
 }
 
 impl PipeStream {
@@ -398,14 +426,20 @@ impl PipeStream {
     pub fn connect(name: &str, timeout_ms: u32) -> io::Result<Self> {
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         let file = connect_before(&NamedPipe { name, wide_name: wide(name) }, deadline)?;
-        Ok(Self { file })
+        Ok(Self { file: Arc::new(file) })
     }
 
     /// Wraps the server end of a connected pipe instance. The instance
     /// should be created for synchronous I/O (no `FILE_FLAG_OVERLAPPED`);
     /// reads and writes then return when they have finished.
     pub fn from_handle(handle: OwnedHandle) -> Self {
-        Self { file: File::from(handle.0) }
+        Self { file: Arc::new(File::from(handle.0)) }
+    }
+
+    /// A way for another thread to end a read or write blocked on this
+    /// stream.
+    pub fn canceller(&self) -> PipeCanceller {
+        PipeCanceller { file: Arc::clone(&self.file) }
     }
 }
 
@@ -491,13 +525,14 @@ impl Read for PipeStream {
         if buffer.is_empty() {
             return Ok(0);
         }
-        self.file.read(buffer)
+        // `&File` reads and writes too, which is what lets the file be shared.
+        (&*self.file).read(buffer)
     }
 }
 
 impl Write for PipeStream {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.file.write(buffer)
+        (&*self.file).write(buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {

@@ -56,6 +56,14 @@ After the handshake the client sends one request and reads one response, in
 strict alternation. The rows are in the order of the `Request` enum, which is
 the order postcard encodes them in (`Hello` is the handshake above).
 
+The client gives the handshake 10 seconds and each request 120 seconds
+(decision 56). A service that says nothing in that time fails the call with
+`ClientError::TimedOut`, and the client answers every later request with the
+same error without using the connection, as the late answer would be read as the
+next one's. The command line takes no limit for `enable`, `disable`, `reapply`
+and `apply`, which wait for the custom commands they run. An event stream has
+none either: a subscription with nothing to report is quiet.
+
 | Request                         | Response      | Needs elevation |
 | ------------------------------- | ------------- | --------------- |
 | `Status`                        | `Status`      | no              |

@@ -2049,3 +2049,48 @@ look. A setting the job can't bring to what is kept, because Windows holds it in
 a form `differences` doesn't accept, used to start one job at each start and
 sign-in. It now ends in a hold after three jobs within a minute, which lifts at
 the next start, wake or "Apply again".
+
+## 56. A client's call to the service has a time limit, and the event stream has none
+
+**Decision.** `Client::connect` gives the handshake 10 seconds and each request
+120 seconds (`REQUEST_TIMEOUT`). A watchdog thread runs beside each call and,
+when the time is up, cancels the read or write the call is blocked in
+(`CancelIoEx` on the pipe's handle). The call then fails with
+`ClientError::TimedOut`. A cancel that lands before the call's thread has
+entered its read is lost, so the watchdog repeats it every 50 ms until the call
+returns, as the service's handshake watch does (decision 30). After a timeout
+the client answers every later request with the same error and does not touch
+the pipe, since a late answer would be read as the next one's.
+`EventStream::next_event` has no limit. `Client::without_limit` lifts it, which
+the command line does for `enable`, `disable`, `reapply` and `apply`.
+
+**Why.** The pipe's reads and writes had no deadline, only the connect did. A
+service that kept the connection open and stopped answering left
+`ServiceBackend::load` blocked for ever: `loading` stayed set, later reloads only
+set `reload_wanted`, and the app kept showing its last data as connected with no
+way to retry (#304). The app now tells a timeout as "The service didn't answer in
+time.", on the same path as any other failure to reach the service, and tries
+again after its pause.
+
+**The numbers.** 120 seconds is twice the longest answer the app asks for. A
+look at the machine takes up to 20 seconds (the worker's probe timeout), and a
+custom command that the app sends runs up to 60 seconds inside its request
+(`COMMAND_TIMEOUT_SECS`). The loop does one thing at a time, so a request can
+also wait behind another's command. The connection's own thread answers `Hello`
+without the loop, and the service gives a client 5 seconds to send it, so the
+handshake gets 10.
+
+**Alternatives.** One limit that fits every request: a profile may give a
+command a timeout of up to an hour, and the request that applies it answers when
+it ends. The command line, which a person watches, takes no limit for those
+requests; the app's own commands fit in 120 seconds. A limit on each read and
+write rather than on the call: a service that sent a byte every few seconds
+would never time out. Overlapped I/O with a wait on an event: the handle would
+have to be opened that way, and the service uses the same stream type on its own
+synchronous handles. A threadpool timer: it needs a callback that holds the
+handle, where a thread that is joined before the call returns can't outlive it.
+
+**Cost.** A thread is started and joined for each call: a request over a local
+pipe took 45 µs without it and 189 µs with it in a release build (3000 requests
+each), and a load of the app makes up to eight. The service is unchanged.
+
