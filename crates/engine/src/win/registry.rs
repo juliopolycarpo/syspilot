@@ -61,38 +61,100 @@ pub fn open_key(hive: &Hive, key: &str, access: u32) -> Result<Option<RegistryKe
     }
 }
 
+/// The bytes [`read_value_growing`] first reads into: nearly every value the
+/// catalog names fits, so a read is one call.
+const VALUE_START_BYTES: usize = 256;
+
+/// The most bytes [`read_value_growing`] buffers: 1 MiB, far above any value a
+/// catalog entry names. A larger value is an error, not a bigger allocation:
+/// the service also reads values of a signed-in user's hive, which that user
+/// can fill with as much as they like.
+const VALUE_MAX_BYTES: usize = 1024 * 1024;
+
+/// How many reads [`read_value_growing`] makes before it gives up on a value
+/// that grew each time.
+const VALUE_ATTEMPTS: usize = 8;
+
+/// Why [`read_value_growing`] gave no value.
+#[derive(Debug, PartialEq, Eq)]
+enum ValueReadFailure {
+    /// The call failed with this status.
+    Status(u32),
+    /// The value needs `needed` bytes, more than [`VALUE_MAX_BYTES`].
+    TooLarge { needed: u32 },
+    /// [`VALUE_ATTEMPTS`] reads each found the value larger than the buffer.
+    KeptGrowing,
+}
+
+/// Reads a value of any size up to [`VALUE_MAX_BYTES`] by calling `read` with
+/// a buffer, and with a larger one each time it answers `ERROR_MORE_DATA` (and
+/// leaves the size it needs in the size). `read` takes the buffer, the type
+/// and the size in bytes, as `RegQueryValueExW` does, and gives its status.
+/// `Ok(None)` when the value is missing.
+fn read_value_growing(
+    mut read: impl FnMut(&mut [u8], &mut u32, &mut u32) -> u32,
+) -> Result<Option<RegValue>, ValueReadFailure> {
+    let mut data = vec![0u8; VALUE_START_BYTES];
+    for _ in 0..VALUE_ATTEMPTS {
+        let mut kind = 0u32;
+        let mut size = data.len() as u32;
+        match read(&mut data, &mut kind, &mut size) {
+            0 => {
+                data.truncate(size as usize);
+                return Ok(Some(RegValue { kind, data }));
+            }
+            // The value grew between calls, or was larger than the first
+            // guess: `size` now holds what is needed.
+            ERROR_MORE_DATA => {
+                if size as usize > VALUE_MAX_BYTES {
+                    return Err(ValueReadFailure::TooLarge { needed: size });
+                }
+                let next = (size as usize).max(data.len() * 2).min(VALUE_MAX_BYTES);
+                // A call that reports a stale size must not hold the loop at
+                // the same buffer.
+                if next <= data.len() {
+                    return Err(ValueReadFailure::KeptGrowing);
+                }
+                data = vec![0u8; next];
+            }
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            code => return Err(ValueReadFailure::Status(code)),
+        }
+    }
+    Err(ValueReadFailure::KeptGrowing)
+}
+
 impl Registry for WinRegistry {
     fn read(&self, hive: &Hive, key: &str, name: &str) -> Result<Option<RegValue>, OsError> {
         let Some(handle) = open_key(hive, key, KEY_QUERY_VALUE)? else { return Ok(None) };
         let name_w = wide(name);
-        let mut data = vec![0u8; 256];
-        loop {
-            let mut kind = 0u32;
-            let mut size = data.len() as u32;
+        let context = || format!(r"read {hive}\{key}\{name}");
+        read_value_growing(|data, kind, size| {
             // SAFETY: `name_w` is NUL-terminated; `data` is valid for writes
-            // of `size` bytes; `kind` and `size` are valid out-pointers.
-            let status = unsafe {
+            // of `*size` bytes (its length); `kind` and `size` are valid
+            // out-pointers.
+            unsafe {
                 RegQueryValueExW(
                     handle.0,
                     name_w.as_ptr(),
                     ptr::null(),
-                    &mut kind,
+                    kind,
                     data.as_mut_ptr(),
-                    &mut size,
+                    size,
                 )
-            };
-            match status {
-                0 => {
-                    data.truncate(size as usize);
-                    return Ok(Some(RegValue { kind, data }));
-                }
-                // The value grew between calls, or was larger than the
-                // first guess: `size` now holds what is needed.
-                ERROR_MORE_DATA => data.resize(size.max(data.len() as u32 * 2) as usize, 0),
-                ERROR_FILE_NOT_FOUND => return Ok(None),
-                code => return Err(os_error(format!(r"read {hive}\{key}\{name}"), code)),
             }
-        }
+        })
+        .map_err(|failure| match failure {
+            ValueReadFailure::Status(code) => os_error(context(), code),
+            ValueReadFailure::TooLarge { needed } => OsError::stated(format!(
+                "{}: expected a value of at most {VALUE_MAX_BYTES} bytes | received: {needed} bytes",
+                context()
+            )),
+            ValueReadFailure::KeptGrowing => OsError::stated(format!(
+                "{}: expected a value that holds still | received: one that grew on each of {VALUE_ATTEMPTS} reads",
+                context()
+            )),
+        })
     }
 
     fn write(&self, hive: &Hive, key: &str, name: &str, value: &RegValue) -> Result<(), OsError> {
@@ -231,6 +293,134 @@ pub(super) fn value_names(hive: &Hive, key: &str) -> Result<Vec<String>, OsError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A value whose length is `lengths[n]` on the nth call (the last one
+    /// repeats), as `RegQueryValueExW` answers: the data when the buffer
+    /// holds it, `ERROR_MORE_DATA` and the size otherwise.
+    struct GrowingValue {
+        lengths: Vec<usize>,
+        calls: usize,
+    }
+
+    impl GrowingValue {
+        fn of_lengths(lengths: &[usize]) -> Self {
+            Self { lengths: lengths.to_vec(), calls: 0 }
+        }
+
+        /// The shape `read_value_growing` takes.
+        fn read(&mut self, data: &mut [u8], kind: &mut u32, size: &mut u32) -> u32 {
+            let length = self.lengths[self.calls.min(self.lengths.len() - 1)];
+            self.calls += 1;
+            *size = length as u32;
+            if data.len() < length {
+                return ERROR_MORE_DATA;
+            }
+            data[..length].fill(7);
+            *kind = 3;
+            0
+        }
+    }
+
+    #[test]
+    fn a_value_that_always_wants_more_fails_after_a_few_reads() {
+        // 2.5 times larger on each call: more than the doubling of the
+        // buffer, so no read fits, and within the cap for all eight.
+        let lengths: Vec<usize> =
+            std::iter::successors(Some(256usize), |length| Some(length * 5 / 2))
+                .skip(1)
+                .take(VALUE_ATTEMPTS + 1)
+                .collect();
+        let mut value = GrowingValue::of_lengths(&lengths);
+        let read = read_value_growing(|data, kind, size| value.read(data, kind, size));
+        assert_eq!(
+            read,
+            Err(ValueReadFailure::KeptGrowing),
+            "(value larger on every read): expected KeptGrowing | received: {read:?}"
+        );
+        assert_eq!(
+            value.calls, VALUE_ATTEMPTS,
+            "(reads): expected {VALUE_ATTEMPTS} | received: {}",
+            value.calls
+        );
+    }
+
+    #[test]
+    fn a_buffer_at_the_cap_that_still_wants_more_ends_the_read() {
+        // The value is rewritten smaller than the cap but each read still
+        // says more data: once the buffer is at the cap, a larger one is not
+        // allowed, and the read ends without allocating it again.
+        let mut calls = 0;
+        let read = read_value_growing(|_, _, size| {
+            calls += 1;
+            *size = VALUE_MAX_BYTES as u32;
+            ERROR_MORE_DATA
+        });
+        assert_eq!(
+            read,
+            Err(ValueReadFailure::KeptGrowing),
+            "(value that wants more than the cap holds): expected KeptGrowing | received: {read:?}"
+        );
+        assert_eq!(
+            calls, 2,
+            "(reads): expected one to reach the cap and one at it | received: {calls}"
+        );
+    }
+
+    #[test]
+    fn a_value_over_the_cap_is_refused_without_buffering_it() {
+        let mut value = GrowingValue::of_lengths(&[VALUE_MAX_BYTES + 1]);
+        let read = read_value_growing(|data, kind, size| value.read(data, kind, size));
+        assert_eq!(
+            read,
+            Err(ValueReadFailure::TooLarge { needed: VALUE_MAX_BYTES as u32 + 1 }),
+            "(value one byte over {VALUE_MAX_BYTES}): expected TooLarge | received: {read:?}"
+        );
+        assert_eq!(value.calls, 1, "(reads): expected the first answer to settle it");
+    }
+
+    #[test]
+    fn a_value_of_exactly_the_cap_is_read() {
+        let mut value = GrowingValue::of_lengths(&[VALUE_MAX_BYTES]);
+        let read = read_value_growing(|data, kind, size| value.read(data, kind, size));
+        let length = read.as_ref().ok().and_then(Option::as_ref).map(|value| value.data.len());
+        assert_eq!(
+            length,
+            Some(VALUE_MAX_BYTES),
+            "(value of {VALUE_MAX_BYTES} bytes): expected it whole | received: {read:?}"
+        );
+    }
+
+    #[test]
+    fn a_value_that_grew_once_is_read_whole_in_a_second_call() {
+        let mut value = GrowingValue::of_lengths(&[5000, 5000]);
+        let read = read_value_growing(|data, kind, size| value.read(data, kind, size));
+        assert_eq!(
+            read,
+            Ok(Some(RegValue { kind: 3, data: vec![7; 5000] })),
+            "(value of 5000 bytes): expected it whole | received: {read:?}"
+        );
+        assert_eq!(value.calls, 2, "(reads): expected one that wanted more and one that fit");
+    }
+
+    #[test]
+    fn a_value_that_fits_the_first_buffer_is_read_in_one_call() {
+        let mut value = GrowingValue::of_lengths(&[10]);
+        let read = read_value_growing(|data, kind, size| value.read(data, kind, size));
+        assert_eq!(read, Ok(Some(RegValue { kind: 3, data: vec![7; 10] })), "(small value)");
+        assert_eq!(value.calls, 1, "(reads): expected one");
+    }
+
+    #[test]
+    fn a_missing_value_is_none_and_another_status_is_kept() {
+        let missing = read_value_growing(|_, _, _| ERROR_FILE_NOT_FOUND);
+        assert_eq!(missing, Ok(None), "(missing value): expected Ok(None)");
+        let refused = read_value_growing(|_, _, _| ERROR_ACCESS_DENIED);
+        assert_eq!(
+            refused,
+            Err(ValueReadFailure::Status(ERROR_ACCESS_DENIED)),
+            "(refused read): expected the status kept"
+        );
+    }
 
     #[test]
     fn the_values_of_a_key_windows_ships_are_listed_by_name() {

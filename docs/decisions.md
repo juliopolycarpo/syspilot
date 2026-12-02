@@ -2868,3 +2868,28 @@ second: the power and the network and storage rates of a row at 5 s are the
 mean over those 5 s, which is closer to what a log wants. A row can be up to one
 interval late once, when the last client leaves between two rows. With an
 interval of an hour the service wakes every 30 s for the log, 120 times a row.
+
+## 72. A registry value of more than 1 MiB reads as an error
+
+**Decision.** `WinRegistry::read` (`crates/engine/src/win/registry.rs`)
+buffers at most 1 MiB (`VALUE_MAX_BYTES`) and makes at most eight reads
+(`VALUE_ATTEMPTS`) of a value that answers `ERROR_MORE_DATA`. A value past the
+cap, or one still larger than the buffer after eight reads, fails the read with
+`OsErrorKind::Other`, not a larger allocation. The enforcer reports it as the
+action's failed state, with the size in the message (`expected a value of at
+most 1048576 bytes | received: N bytes`), like any other failed read.
+`proto::win::read_text_growing` bounds `machine_text` the same way.
+
+**Why.** The service reads `Hive::User` values as LocalSystem, and the signed-in
+user can write them. The read grew its buffer to whatever size the call
+reported, so a large `REG_BINARY` under a watched value cost tens of MB on every
+watch event, against a 5 MB budget, and a value rewritten larger between the
+calls kept the loop going. No catalog value is near 1 MiB.
+
+**Alternatives.** Skipping the value (reading it as absent) was dropped: a unit
+whose desired value is "absent" would then count as compliant on a value that is
+there. An error keeps the state honest.
+
+**Cost.** A real value of more than 1 MiB can't be a unit's target or be
+restored from a snapshot. None exists in the catalog; a recipe that needs one
+fails visibly.
