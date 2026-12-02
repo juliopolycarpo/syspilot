@@ -3,8 +3,8 @@
 //! Load comes from the per-processor kernel time counters
 //! (`NtQuerySystemInformation`, class `SystemProcessorPerformanceInformation`),
 //! the same source Task Manager uses. The clock is the nominal frequency
-//! scaled by the PDH counter `% Processor Performance`, which sees turbo and
-//! power-saving states.
+//! scaled by the performance counter `% Processor Performance`, which sees
+//! turbo and power-saving states.
 //!
 //! That class answers only for the processor group of the calling thread
 //! (Microsoft's white paper "Supporting Systems That Have More Than 64
@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
 
-use super::pdh::{CounterId, Query};
+use super::perf::{CounterId, Query};
 use super::rate::busy_percent;
 use super::registry;
 use crate::hub::{Provider, SensorSpec};
@@ -34,7 +34,8 @@ use crate::hub::{Provider, SensorSpec};
 /// Registry key of the first logical processor; every processor reports the
 /// same brand string and nominal clock.
 pub(crate) const PROCESSOR_KEY: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
-const PERFORMANCE_COUNTER: &str = r"\Processor Information(_Total)\% Processor Performance";
+pub(super) const PERFORMANCE_COUNTER: &str =
+    r"\Processor Information(_Total)\% Processor Performance";
 /// Clocks outside this range come from a broken counter, not a CPU.
 const PLAUSIBLE_MHZ: std::ops::RangeInclusive<f64> = 1.0..=20_000.0;
 
@@ -246,21 +247,21 @@ impl TimesSource for KernelTimes {
     }
 }
 
-/// [`PerformanceSource`] backed by a PDH counter.
-struct PdhPerformance {
+/// [`PerformanceSource`] backed by a performance counter.
+struct CounterPerformance {
     query: Query,
     counter: CounterId,
 }
 
-impl PdhPerformance {
+impl CounterPerformance {
     fn open() -> Option<Self> {
-        let mut query = Query::open()?;
+        let mut query = Query::new();
         let counter = query.add_counter(PERFORMANCE_COUNTER)?;
         Some(Self { query, counter })
     }
 }
 
-impl PerformanceSource for PdhPerformance {
+impl PerformanceSource for CounterPerformance {
     fn percent(&mut self) -> Option<f64> {
         if !self.query.collect() {
             return None;
@@ -272,9 +273,9 @@ impl PerformanceSource for PdhPerformance {
 /// How `cpu.clock` is produced.
 struct ClockModel {
     nominal_mhz: f64,
-    /// `None` when the PDH counter does not exist: the clock then stays at
-    /// nominal. A counter that exists but has no value yet (before its
-    /// second collection) reports no reading instead; claiming nominal
+    /// `None` when the performance counter does not exist: the clock then
+    /// stays at nominal. A counter that exists but has no value yet (before
+    /// its second collection) reports no reading instead; claiming nominal
     /// would show 2400 MHz for a second on a CPU that is boosting.
     performance: Option<Box<dyn PerformanceSource>>,
 }
@@ -396,7 +397,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
     let clock =
         registry::read_u32(PROCESSOR_KEY, "~MHz").filter(|mhz| *mhz > 0).map(|mhz| ClockModel {
             nominal_mhz: f64::from(mhz),
-            performance: PdhPerformance::open()
+            performance: CounterPerformance::open()
                 .map(|source| -> Box<dyn PerformanceSource> { Box::new(source) }),
         });
     vec![Box::new(CpuProvider::new(device, first.len(), Box::new(times), clock))]

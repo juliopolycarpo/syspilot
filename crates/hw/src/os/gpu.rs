@@ -4,9 +4,9 @@
 //! * Temperature, fan speed and power come from the kernel-mode thunk
 //!   `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA)`. Drivers that have
 //!   no such sensor report zero, and then the sensor is not declared.
-//! * Utilisation is the PDH counter `\GPU Engine(*)\Utilization Percentage`,
-//!   reduced the way Task Manager does: sum the instances of each engine
-//!   across processes, then take the busiest engine of the adapter.
+//! * Utilisation is the performance counter `\GPU Engine(*)\Utilization
+//!   Percentage`, reduced the way Task Manager does: sum the instances of each
+//!   engine across processes, then take the busiest engine of the adapter.
 //! * Dedicated memory in use is `\GPU Adapter Memory(*)\Dedicated Usage`.
 
 use std::ptr;
@@ -22,13 +22,13 @@ use windows_sys::Wdk::Graphics::Direct3D::{
 };
 use windows_sys::Win32::Foundation::{LUID, STATUS_BUFFER_TOO_SMALL};
 
-use super::pdh::{CounterId, Query};
+use super::perf::{CounterId, Query};
 use super::text::{clean_utf16, number_repeated_names};
 use crate::cpu::{Clock, SystemClock};
 use crate::hub::{Provider, SensorSpec};
 
-const ENGINE_COUNTER: &str = r"\GPU Engine(*)\Utilization Percentage";
-const MEMORY_COUNTER: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
+pub(super) const ENGINE_COUNTER: &str = r"\GPU Engine(*)\Utilization Percentage";
+pub(super) const MEMORY_COUNTER: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
 /// Bit of `D3DKMT_ADAPTERTYPE::Value` that marks a software rasteriser
 /// (`SoftwareDevice`, bit 2 in `d3dkmthk.h`), such as the Microsoft Basic
 /// Render Driver.
@@ -39,8 +39,9 @@ const BASIC_RENDER_DRIVER: &str = "Microsoft Basic Render Driver";
 /// query and the data call.
 const ENUM_ATTEMPTS: usize = 3;
 
-/// Locally unique identifier of an adapter, as it appears in PDH instance
-/// names. Changes at every boot, so it is never used as a sensor key.
+/// Locally unique identifier of an adapter, as it appears in the instance
+/// names of the performance counters. Changes at every boot, so it is never
+/// used as a sensor key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Luid {
     pub high: u32,
@@ -53,7 +54,7 @@ impl From<LUID> for Luid {
     }
 }
 
-/// A PDH `GPU Engine` instance:
+/// A `GPU Engine` instance:
 /// `pid_<pid>_luid_0x<high>_0x<low>_phys_<n>_eng_<n>_engtype_<type>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EngineInstance {
@@ -82,7 +83,7 @@ fn parse_engine_instance(name: &str) -> Option<EngineInstance> {
     })
 }
 
-/// A PDH `GPU Adapter Memory` instance: `luid_0x<high>_0x<low>_phys_<n>`.
+/// A `GPU Adapter Memory` instance: `luid_0x<high>_0x<low>_phys_<n>`.
 /// Returns the adapter; memory of every physical node is summed.
 fn parse_memory_instance(name: &str) -> Option<Luid> {
     let (luid, rest) = take_luid(name)?;
@@ -354,23 +355,23 @@ pub(crate) trait UsageSource: Send {
     fn for_each_memory(&mut self, visit: &mut dyn FnMut(&str, f64));
 }
 
-/// [`UsageSource`] backed by PDH. Either counter may be missing.
-struct PdhUsage {
+/// [`UsageSource`] backed by performance counters. Either may be missing.
+struct CounterUsage {
     query: Query,
     engine: Option<CounterId>,
     memory: Option<CounterId>,
 }
 
-impl PdhUsage {
+impl CounterUsage {
     fn open() -> Option<Self> {
-        let mut query = Query::open()?;
+        let mut query = Query::new();
         let engine = query.add_counter(ENGINE_COUNTER);
         let memory = query.add_counter(MEMORY_COUNTER);
         (engine.is_some() || memory.is_some()).then_some(Self { query, engine, memory })
     }
 }
 
-impl UsageSource for PdhUsage {
+impl UsageSource for CounterUsage {
     fn collect(&mut self) -> bool {
         self.query.collect()
     }
@@ -434,7 +435,8 @@ pub struct GpuProvider {
 }
 
 impl GpuProvider {
-    /// Reads the PDH counters once and distributes the values to adapters.
+    /// Reads the performance counters once and distributes the values to
+    /// adapters.
     /// Returns whether the engine counter had valid data for any adapter at
     /// all: before its second collection it has none, which means "unknown",
     /// not "idle".
@@ -565,7 +567,7 @@ pub fn probe() -> Vec<Box<dyn Provider>> {
     if hardware.is_empty() {
         return Vec::new();
     }
-    let usage = PdhUsage::open();
+    let usage = CounterUsage::open();
     let (has_load, has_memory) =
         usage.as_ref().map_or((false, false), |u| (u.engine.is_some(), u.memory.is_some()));
 
@@ -795,14 +797,14 @@ mod tests {
         }
     }
 
-    /// One scripted PDH collection.
+    /// One scripted collection.
     struct Frame {
         collected: bool,
         engines: Vec<(String, f64)>,
         memory: Vec<(String, f64)>,
     }
 
-    /// Replays scripted PDH collections.
+    /// Replays scripted collections.
     struct ScriptedUsage {
         frames: VecDeque<Frame>,
         current: Option<Frame>,
@@ -1047,7 +1049,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_without_pdh_still_reports_perf_sensors() {
+    fn provider_without_counters_still_reports_perf_sensors() {
         let reading = PerfReading { deci_celsius: 600, fan_rpm: 0 };
         let declared = Declared { temperature: true, ..Declared::default() };
         let mut gpu = GpuProvider {

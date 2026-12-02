@@ -48,9 +48,12 @@ the state the service is in almost all the time.
   sample once a second and lets it exit when the last subscriber leaves. With
   the app closed, logging off and no fan curve turned on, no sensor is read
   and no worker exists.
-  The reason is measured: the first use of the Windows performance counters
-  costs 6.7 MB of private memory that is never returned, and takes over a
-  second. In a worker that cost ends with the worker.
+  A hung driver or SMBus call can't stall the service, and the service
+  carries no hardware code ([decision 16](../decisions.md#16-sensors-are-read-by-a-worker-process)).
+  The first use of the Windows performance counters used to cost 6.7 MB of
+  private memory and over a second as well; the worker reads them through the
+  Performance Counter v2 API now and pays neither
+  ([decision 58](../decisions.md#58-counters-are-read-through-the-performance-counter-v2-api-not-pdh)).
 - **Bounded reaction to noise.** A key that changes constantly is paused; a
   value something else keeps rewriting becomes contested with an exponential
   back-off. Neither can turn into a busy loop.
@@ -342,7 +345,8 @@ the service opens the hardware providers to answer it, and closes them again
 when nobody is subscribed. The load starts at about 0.13 s and the window
 shows at 0.4 s, so against a real service the page's data arrives about
 1.4 s after the process starts, 1.0 s after the window. The demo can't show
-that part.
+that part. (That was with PDH: the list takes about 0.1 s since decision 58,
+measured below.)
 
 The app used to subscribe to the readings only after the first load ended.
 By then the service had closed the providers, so the subscription opened them
@@ -371,27 +375,76 @@ reading:
 
 The window doesn't wait for any of this, so its two figures are the same
 within their spread. The first reading now arrives with the load: the
-sensors' list is 1.2 s of the 1.5 s.
+sensors' list is 1.2 s of the 1.5 s (with PDH; the next section has what
+replaced it).
 
-#### Why the sensors' list takes 1.2 s
+#### Why the sensors' list took 1.2 s, and what it takes now
 
-Nearly all of it is one call. In a fresh process (the worker is one every
-time), `cpu::probe` takes 1,081 to 1,176 ms in five runs, and the whole of
-it is the clock model, which opens a PDH query and its `% Processor
-Performance` counter (`PdhPerformance::open`); the other seven provider
-modules together take under 50 ms, and the driver probe and the inventory
-about 1 ms each. The same probes run again in the same process take about 26
-ms, so it is the first use of the Windows performance counters, the cost the
-worker exists to keep out of the service (decision 16).
+Nearly all of it was one call. In a fresh process (the worker is one every
+time), `cpu::probe` took 1,081 to 1,176 ms in five runs, and the whole of it
+was the clock model, which opened a PDH query and its `% Processor
+Performance` counter; the other seven provider modules together took under 50
+ms, and the driver probe and the inventory about 1 ms each. The same probes
+run again in the same process took about 26 ms, so it was the first use of the
+Windows performance counters, the cost the worker was built to keep out of the
+service (decision 16).
 
-It is the first `PdhAddEnglishCounterW` in the process, not the clock's: any
-counter added first pays it, and `cpu::probe` only runs first. `gpu::probe` and
-`thermal::probe` add counters too, and the list needs what they find, so
-taking the clock's counter out of the probe moves the wait to the next of them
-and leaves the list at 1.2 s. Opening the clock's counter on a thread of its
-own gave `cpu::probe` in 0.3 ms, `gpu::probe` in 1.1 s, and the same list
-time and first clock value against a console service (decision 46 has the
-runs). Opening it at the first sample, or reading the clock without PDH
-(`CallNtPowerInformation`), would do the same. The list gets faster only when
-the GPU's counters and the thermal zones are decided without PDH or the list
-may grow after it was answered.
+It was the first `PdhAddEnglishCounterW` in the process, not the clock's: any
+counter added first pays it. `gpu::probe` and `thermal::probe` add counters
+too, and the list needs what they find, so opening the clock's counter on a
+thread of its own only moved the wait to the next probe (decision 46 has the
+runs).
+
+Where the time went, in a bare program (release build, fresh process each
+time, nine runs, this machine):
+
+| Step | Time |
+| --- | --- |
+| `PdhOpenQueryW` | 0.02 ms |
+| First `PdhAddEnglishCounterW` | 1,043 ms (1,031 to 1,072) |
+| Second counter | 3.4 ms |
+| First and second `PdhCollectQueryData` | 2.0 ms and 0.7 ms |
+| Clock and GPU counters on one shared query, against one query each | 1,066 ms against 1,068 ms |
+| Reading the counter names from `HKEY_PERFORMANCE_TEXT`, nothing else | 290 ms (the localised names, `HKEY_PERFORMANCE_NLSTEXT`: 226 ms more) |
+
+The cost is the system's counter name tables, which the first PDH call that
+turns a name into a counter builds (`PdhLookupPerfIndexByNameW` pays it too).
+It is one thread's CPU time, not a wait, so another thread, a shared query and
+opening the query early change nothing, and no performance DLL loads for the
+processor counters.
+
+What read the same values without that call, on this machine:
+
+| Candidate | Result |
+| --- | --- |
+| The same counter sets through the Performance Counter v2 API | Same data, same counter types. A first call of about 28 ms, then 0.08 ms to open a query, 0.1 ms to add a counter and 0.3 to 0.4 ms to read. Used (decision 58) |
+| `CallNtPowerInformation(ProcessorInformation)` | `CurrentMhz` is the nominal clock: 2,401 MHz at idle and under load, where the counter gives about 2,890 MHz. A different value, so not used |
+| Registry `~MHz` | The nominal clock as well |
+| `NtQuerySystemInformation(SystemProcessorPerformanceInformation)` | Busy, idle and interrupt times, no frequency |
+| D3DKMT for the GPU's load | Would change what the load means, and isn't needed once the counters read in a few milliseconds |
+
+With the v2 API (`crates/hw/src/os/perf.rs`), against `origin/main` built the
+same way and measured in the same session. The probes and the first clock
+value are the median of 9 runs of a bare program that probes, builds the hub
+and samples every 50 ms; the list and the first readings are the median of 7
+runs against a console run of the service, one cold worker each, with the
+app's order of requests (listener first, then the list):
+
+| | PDH | v2 API |
+| --- | --- | --- |
+| `cpu::probe` | 1,136 ms (1,120 to 1,155) | 31 ms (30 to 31) |
+| All probes | 1,167 ms (1,151 to 1,236) | 71 ms (67 to 74) |
+| Worker's private memory after the probes | 7.9 MB | 1.8 MB |
+| Worker's private memory after the second sample | 8.5 MB | 2.2 MB |
+| First clock value, from the start of the probes (second sample) | 1,223 ms (1,206 to 1,292) | 127 ms (124 to 131) |
+| Sensors' list, against the service | 1,207 ms (1,189 to 1,230) | 96 ms (89 to 205) |
+| First clock value and first GPU load, against the service | 2,218 ms (2,194 to 2,245) | 1,104 ms (1,097 to 1,213) |
+
+Both builds list the same 53 sensors (a hash of their keys, labels and
+devices is equal), and the same sensors have a value after the first sample.
+The clock needs two collections, so its first value comes at the second
+sample, which the service takes a second after the first; that second is now
+most of what is left. With the app closed and no fan curve on, none of this
+runs. A worker started by an installed service instance (LocalSystem, session
+0) reads the same clock and GPU load, and so does the bare program run as a
+basic user.

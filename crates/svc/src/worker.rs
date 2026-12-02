@@ -26,8 +26,8 @@ use syspilot_proto::worker::{
 
 use crate::hardware::{DriverReport, Hardware, LookEnded};
 
-/// How long a worker may take to probe the machine. The first use of the
-/// Windows performance counters alone takes over a second.
+/// How long a worker may take to probe the machine. A probe takes tens of
+/// milliseconds, so this only bounds a device that never answers.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a worker may take to answer a sample request. The service's
 /// event loop waits for it, so this bounds what a stuck device can cost.

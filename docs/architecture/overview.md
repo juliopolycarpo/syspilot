@@ -119,10 +119,12 @@ read-only shared-memory section. The app reads the section directly, so a
 live graph costs no pipe traffic. When the last interested party leaves, the
 worker is told to exit and sampling stops.
 
-The event loop never waits for a worker to probe the machine, which takes
-over a second. A request that needs the result (`Status`, `Sensors`,
-`SystemInfo`) is parked and answered when the report arrives; drift is
-handled in the meantime. The loop does not poll for the report: the thread
+The event loop never waits for a worker to probe the machine. A probe takes
+about 70 ms on the reference machine (over a second until decision 58), and
+nothing bounds it below the 20-second limit. A request that needs the result
+(`Status`, `Sensors`, `SystemInfo`) is parked and answered when the report
+arrives; drift is handled in the meantime. The loop does not poll for the
+report: the thread
 that reads the worker's output queues a `LookEnded` event when the report
 arrives or the worker ends, and a worker that never reports is given up on
 by a timer set for its 20-second limit. A `Status` also waits for the

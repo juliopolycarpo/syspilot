@@ -9,11 +9,11 @@
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
-use super::pdh::{CounterId, Query};
+use super::perf::{CounterId, Query};
 use crate::hub::{Provider, SensorSpec};
 
 /// English counter path; the value is in Kelvin.
-const TEMPERATURE_COUNTER: &str = r"\Thermal Zone Information(*)\Temperature";
+pub(super) const TEMPERATURE_COUNTER: &str = r"\Thermal Zone Information(*)\Temperature";
 /// Offset between Kelvin and Celsius.
 const KELVIN_AT_ZERO_CELSIUS: f64 = 273.15;
 /// Celsius range accepted from a zone. Firmware that has no reading reports
@@ -41,21 +41,21 @@ fn zone_label(instance: &str) -> String {
     instance.trim_start_matches('\\').to_owned()
 }
 
-/// [`ZoneSource`] backed by PDH.
-struct PdhZones {
+/// [`ZoneSource`] backed by a performance counter.
+struct CounterZones {
     query: Query,
     counter: CounterId,
 }
 
-impl PdhZones {
+impl CounterZones {
     fn open() -> Option<Self> {
-        let mut query = Query::open()?;
+        let mut query = Query::new();
         let counter = query.add_counter(TEMPERATURE_COUNTER)?;
         Some(Self { query, counter })
     }
 }
 
-impl ZoneSource for PdhZones {
+impl ZoneSource for CounterZones {
     fn collect(&mut self) -> bool {
         self.query.collect()
     }
@@ -118,7 +118,7 @@ impl Provider for ThermalZoneProvider {
 
 /// The thermal zone provider, if the firmware exposes any zone.
 pub fn probe() -> Vec<Box<dyn Provider>> {
-    let Some(source) = PdhZones::open() else { return Vec::new() };
+    let Some(source) = CounterZones::open() else { return Vec::new() };
     match ThermalZoneProvider::from_source(Box::new(source)) {
         Some(provider) => vec![Box::new(provider)],
         None => Vec::new(),

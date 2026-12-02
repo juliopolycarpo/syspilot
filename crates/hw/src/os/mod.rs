@@ -3,8 +3,8 @@
 //!
 //! Each provider module has a `probe()` that returns its provider, or
 //! nothing when the machine has no such hardware. [`probe`] runs them all.
-//! Probing may open handles and PDH queries but never starts a thread or a
-//! timer: every read happens inside [`Provider::sample`].
+//! Probing may open handles and performance counter queries but never starts
+//! a thread or a timer: every read happens inside [`Provider::sample`].
 
 pub mod battery;
 pub(crate) mod bytes;
@@ -12,7 +12,9 @@ pub mod cpu;
 pub mod gpu;
 pub mod memory;
 pub mod network;
-pub(crate) mod pdh;
+#[cfg(test)]
+pub(crate) mod pdh_reference;
+pub(crate) mod perf;
 pub(crate) mod processor_records;
 pub(crate) mod rate;
 pub(crate) mod registry;

@@ -141,7 +141,7 @@ views.
   <https://learn.microsoft.com/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata>.
 - `KMTQAITYPE_ADAPTERPERFDATA_CAPS` (63) returns the limits
   (`TemperatureMax`, `TemperatureWarning`, `MaxFanRPM`).
-- Utilisation: the PDH counter `\GPU Engine(*)\Utilization Percentage`.
+- Utilisation: the performance counter `\GPU Engine(*)\Utilization Percentage`.
   Task Manager's headline number is the busiest engine: sum instances per
   engine across processes, then take the maximum
   (<https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/>).

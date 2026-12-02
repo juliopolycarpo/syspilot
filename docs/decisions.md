@@ -190,6 +190,9 @@ about 1.2 s before the first values appear after the app opens. The service
 still waits for the worker's report when it starts one; making that wait
 asynchronous is left for later.
 
+*The counter cost in the Why, and the 1.2 s, are gone since 58. The worker
+stays for the other reasons.*
+
 ## 17. What a build downloads, and where it puts it
 
 **Decision.** Beyond crates, a build fetches two things, both pinned and
@@ -1485,6 +1488,8 @@ nothing about threads, and a counter opened on one thread and read on another
 returned a plausible percentage when tried. That is a measurement, not a
 promise.
 
+*Superseded by 58.*
+
 ## 47. A restore that fails on the mode write is followed by a hold at 100 %
 
 **Decision.** A restore keeps its order, the saved duty and then the saved
@@ -2141,4 +2146,74 @@ client that left.
 while its request has waited that long for the loop: an idle service has none. A
 client that left is noticed up to 20 seconds later, far below the 122 seconds
 between the app's retries.
+
+## 58. Counters are read through the Performance Counter v2 API, not PDH
+
+**Decision.** The sensor worker reads the processor clock's `% Processor
+Performance`, the GPU's `GPU Engine` and `GPU Adapter Memory` counters and the
+`Thermal Zone Information` temperatures through the Performance Counter v2
+consumer API of `advapi32` (`PerfOpenQueryHandle`, `PerfAddCounters`,
+`PerfQueryCounterData`), in `crates/hw/src/os/perf.rs`. PDH is kept only as the
+reference the tests of that module compare against (`pdh_reference.rs`, built
+for tests). This supersedes decision 46: nothing in the probe waits for a first
+counter any more. Decision 16's first reason, the cost of the first counter, is
+gone with it, and the worker stays for the others.
+
+**Why.** The 1.1 s in a fresh worker (#255) is PDH turning counter names into
+counters. In a bare program, release build, fresh process each time, the first
+`PdhAddEnglishCounterW` took 1,043 ms (1,031 to 1,072), against 0.02 ms for
+`PdhOpenQueryW`, 3.4 ms for the second counter and 2.0 ms for the first
+collection. The cost is the system's counter name tables, built by the first
+call that resolves a name (`PdhLookupPerfIndexByNameW` pays it as well): reading
+`HKEY_PERFORMANCE_TEXT` alone takes 290 ms. It is one thread's CPU time, so
+decision 46's thread and one query shared by the clock and the GPU counters
+(1,066 ms, against 1,068 ms for separate ones) don't shorten it. In the v2 API
+a counter set is a GUID and a counter a number, so there are no names to
+resolve. The first call, the registration of the sets, takes about 28 ms in a
+process; opening a query takes 0.08 ms, adding a counter 0.1 ms and a read 0.3
+to 0.4 ms.
+
+It reads the same values. The data comes from the same providers, with the
+same counter types and the formulas PDH applies: `% Processor Performance` is
+the growth of the counter over the growth of its base (120.83 against 120.84
+from PDH over the same interval), a GPU engine's utilisation is 100 times the
+growth of its busy time over the elapsed time, not capped at 100 (PDH's
+`PDH_FMT_NOCAP100`, as before), and the other counters are raw counts. A
+counter of another type is refused when it is added. Tests read each counter
+through both APIs and compare. On this machine both builds list the same 53
+sensors, and the same ones have a value after the first sample. Measured
+against `origin/main` (`docs/architecture/overhead.md` has the table), the
+probes take 71 ms, not 1,167 ms; the worker's private memory after them is
+1.8 MB, not 7.9 MB; the service answers the sensors' list in 96 ms, not
+1,207 ms, and the first clock value comes 1,104 ms after the request, not
+2,218 ms (most of what is left is the second between the first two samples).
+
+**Alternatives.** None of the ones that read something else was used.
+`CallNtPowerInformation(ProcessorInformation)` returns `CurrentMhz` fixed at
+the nominal 2,401 MHz at idle and under load, where the counter gives about
+2,890 MHz: the nominal clock, not the current one. Registry `~MHz` is the
+nominal clock too, and `NtQuerySystemInformation(SystemProcessorPerformanceInformation)`
+has times and no frequency. D3DKMT would change what the GPU load means. Opening
+the counter on a thread of its own (decision 46) moved the wait to the next
+probe.
+
+**Cost.** Windows 10 version 1607 or later: the functions are documented from
+there and the worker imports them from `advapi32`, so on an older build it
+wouldn't start and the service would show no sensors. The README says Windows
+10 or 11. The module reads the answer buffers by hand and has a formula for
+three counter types (raw counts, 100 ns timers, averages over a base), so a
+counter of another type needs a formula and a comparison with PDH before it can
+be added. Only sets registered with the v2 API are found, which these four are,
+and a path with no instance (a set of a single instance) is refused, because no
+counter here needs it and the identifier it takes wasn't measured. The GUIDs of
+the four sets are the ones on the development machine: each is checked against
+the set's English name before it is used, and a set that doesn't match is
+searched for by name among all registered ones, at about 0.5 ms per set.
+
+The data of a query that holds several counters doesn't come back in the order
+they were added. Each counter, with its base, has a query of its own, and the
+position of each in the answer comes from `PerfQueryCounterInfo`; a test with
+the base answered first covers it. A query opened on one thread and read on
+another returned a plausible percentage (a test covers it); the pages say
+nothing about threads, as with PDH.
 
