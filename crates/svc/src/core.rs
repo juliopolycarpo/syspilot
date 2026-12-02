@@ -247,6 +247,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         self.configure_enforcer();
         let now = Instant::now();
         let states = self.enforcer.reconcile();
+        // The start over the default settings saw the power source without
+        // a plan to follow: with these settings, it is the first look.
+        self.power.forget_source();
         let power = self.power_trigger(PowerTrigger::Boot, now);
         let region = self.region_trigger(&RegionTrigger::Boot, now);
         Effects {
@@ -833,6 +836,8 @@ mod tests {
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
     use syspilot_proto::region::RegionChange;
+
+    use crate::testing::{SAVER_PLAN, balanced_when_plugged_in_saver_on_battery};
 
     const KEY: &str = r"SOFTWARE\SysPilot-Test\Core";
     const CATALOG: &str = r#"
@@ -1512,6 +1517,47 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
                 "(profile after a {name}): expected it read"
             );
         }
+    }
+
+    /// The start over the default settings saw the power source and had no
+    /// plan to follow, so the same source read as no change once the real
+    /// settings came: the wrong plan stayed on until the next plug or unplug.
+    #[test]
+    fn a_profile_read_late_switches_to_the_plan_for_the_power_source() {
+        let mut first = Fixture::new();
+        first.power.add_plan(SAVER_PLAN, "Power saver");
+        first.ok(Request::ChangePower(balanced_when_plugged_in_saver_on_battery()));
+        assert_eq!(
+            first.power.active_plan().ok().as_deref(),
+            Some(BALANCED_PLAN),
+            "(fixture, plugged in): expected the plugged-in plan on"
+        );
+        first.store.make_unreadable(PROFILE_NAME, true);
+        // Unplugged while the service was off, so it starts on battery with
+        // the plugged-in plan on.
+        first.power.set_on_battery(true);
+
+        let mut held = first.restarted();
+        assert_eq!(
+            held.power.active_plan().ok().as_deref(),
+            Some(BALANCED_PLAN),
+            "(plan while the profile can't be read): expected no plan to follow"
+        );
+        first.store.make_unreadable(PROFILE_NAME, false);
+        first.fake.clock.advance(Duration::from_secs(30));
+        let effects = held.core.trigger(&TriggerEvent::Timer);
+
+        assert_eq!(
+            held.power.active_plan().ok().as_deref(),
+            Some(SAVER_PLAN),
+            "(plan once the profile is read, on battery): expected the battery plan on"
+        );
+        assert!(effects.power, "(effects of the read): expected the power status told changed");
+        let lines = held.history();
+        assert!(
+            lines.iter().any(|line| line.detail.contains("because the PC is on battery")),
+            "(history once the profile is read): expected the switch told | received: {lines:?}"
+        );
     }
 
     /// A damaged profile that can't be kept aside is as unknown as one that

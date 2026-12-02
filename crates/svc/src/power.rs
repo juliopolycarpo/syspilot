@@ -498,6 +498,16 @@ impl PowerKeeper {
         Ok(Some(next))
     }
 
+    /// Forgets the power source seen last, so that the next `Boot`,
+    /// `Resume` or `ApplyAgain` asks whether the plan for the source is on,
+    /// as a service start does. For settings that were not known when the
+    /// source was last seen: a `Boot` over the default settings records the
+    /// source without switching to any plan, and the same source would then
+    /// read as no change once the real settings arrive.
+    pub fn forget_source(&mut self) {
+        self.on_battery = None;
+    }
+
     /// Reacts to `trigger` with the stored settings. Returns whether
     /// anything the status shows changed. What it did on its own is queued
     /// for [`PowerKeeper::take_events`].
@@ -1661,6 +1671,32 @@ mod tests {
                 r#"Switched to "Power saver" because the PC is on battery"#
             )],
             "(started on battery with the plugged-in plan active): expected the switch told"
+        );
+    }
+
+    #[test]
+    fn a_forgotten_source_is_looked_at_again_like_the_first_look_of_a_start() {
+        let (options, mut keeper, config) = following_plans();
+        // Unplugged while the settings were not known: the keeper saw the
+        // source and had no plan to follow for it.
+        options.set_on_battery(true);
+        keeper.trigger(PowerTrigger::SourceChanged, &PowerConfig::default(), Instant::now());
+        keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
+        assert!(
+            told(&mut keeper).is_empty(),
+            "(source already seen): expected a start to find no change of source"
+        );
+
+        keeper.forget_source();
+        keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
+
+        assert_eq!(
+            told(&mut keeper),
+            [line(
+                HistoryKind::Applied,
+                r#"Switched to "Power saver" because the PC is on battery"#
+            )],
+            "(start after the source was forgotten, plugged-in plan on): expected the switch told"
         );
     }
 
