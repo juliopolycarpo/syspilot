@@ -93,7 +93,9 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 $cargoDirectories = 'build', 'deps', 'examples', 'incremental', '.fingerprint', 'pawnio-modules'
 # Cargo's lock files changed names across versions (.cargo-lock, then
 # .cargo-artifact-lock and .cargo-build-lock), hence the wildcard.
-$cargoFiles = '*.d', '*.pdb', '*.rlib', '*.exe', '.cargo-*'
+# windows-reactor-setup (0.101 on) keeps a lock of its own next to the
+# runtime it stages; it is not part of the runtime.
+$cargoFiles = '*.d', '*.pdb', '*.rlib', '*.exe', '.cargo-*', '.windows-reactor-setup.lock'
 Get-ChildItem -Force $release | Where-Object {
     $item = $_
     if ($item.PSIsContainer) {
