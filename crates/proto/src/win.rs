@@ -697,48 +697,76 @@ pub unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL 
     1
 }
 
+/// The units [`machine_text`] first reads into: 512 bytes hold nearly every
+/// value it is asked for, so a read is one call.
+const TEXT_START_UNITS: usize = 256;
+
+/// The most units [`machine_text`] buffers: 1 MiB, far above any name or
+/// version it reads. A longer value reads as missing.
+const TEXT_MAX_UNITS: usize = 512 * 1024;
+
+/// How many reads [`read_text_growing`] makes before it gives up on a value
+/// that grew each time.
+const TEXT_ATTEMPTS: usize = 8;
+
+/// The buffer, in units, for the read that follows an `ERROR_MORE_DATA` on a
+/// buffer of `current` units, given the `needed_bytes` the call reported.
+/// `None` when the value needs more than [`TEXT_MAX_UNITS`], or `current` is
+/// that already.
+///
+/// One unit beyond the size reported, where the limit allows: the value may
+/// grow between the calls. Always above `current`, so a call that reports a
+/// stale size can't hold the loop at the same buffer.
+fn next_text_units(needed_bytes: u32, current: usize) -> Option<usize> {
+    let needed = (needed_bytes as usize).div_ceil(2);
+    if needed > TEXT_MAX_UNITS {
+        return None;
+    }
+    let next = (needed + 1).max(current + 1).min(TEXT_MAX_UNITS);
+    (next > current).then_some(next)
+}
+
+/// Reads a `REG_SZ` value of any length by calling `read` with a buffer and
+/// its size in bytes, as `RegGetValueW` takes them, and with a larger buffer
+/// each time it answers `ERROR_MORE_DATA` (and leaves the size it needs in the
+/// bytes). Gives the buffer of the call that succeeded; `None` after any other
+/// status, a value past [`TEXT_MAX_UNITS`], or [`TEXT_ATTEMPTS`] reads that
+/// each found the value larger again.
+fn read_text_growing(mut read: impl FnMut(&mut [u16], &mut u32) -> u32) -> Option<Vec<u16>> {
+    let mut units = vec![0u16; TEXT_START_UNITS];
+    for _ in 0..TEXT_ATTEMPTS {
+        let mut bytes = (units.len() * 2) as u32;
+        match read(&mut units, &mut bytes) {
+            ERROR_SUCCESS => return Some(units),
+            ERROR_MORE_DATA => units = vec![0u16; next_text_units(bytes, units.len())?],
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// The text of a `REG_SZ` value under `HKEY_LOCAL_MACHINE`, cut at its first
 /// NUL; `None` when the key or value is missing, has another type or can't
 /// be read. `key` is relative to the hive. The value is read whole, whatever
-/// its length.
+/// its length up to 1 MiB, also when it grows while it is read.
 pub fn machine_text(key: &str, name: &str) -> Option<String> {
     let (key, name) = (wide(key), wide(name));
-    let mut bytes = 0u32;
-    // SAFETY: both names are NUL-terminated and outlive the call; a null data
-    // pointer asks for the size only, which `bytes` receives.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_SZ,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut bytes,
-        )
-    };
-    if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
-        return None;
-    }
-    // One extra unit: the value may change between the two calls.
-    let mut units = vec![0u16; bytes as usize / 2 + 1];
-    let mut capacity = (units.len() * 2) as u32;
-    // SAFETY: `units` is valid for writes of `capacity` bytes; the names are
-    // NUL-terminated and outlive the call.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_SZ,
-            ptr::null_mut(),
-            units.as_mut_ptr().cast::<c_void>(),
-            &mut capacity,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return None;
-    }
+    let units = read_text_growing(|units, bytes| {
+        // SAFETY: `units` is valid for writes of `*bytes` bytes (its length
+        // in units, doubled); the names are NUL-terminated and outlive the
+        // call.
+        unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                units.as_mut_ptr().cast::<c_void>(),
+                bytes,
+            )
+        }
+    })?;
     // `RegGetValueW` guarantees NUL termination of `REG_SZ` data.
     Some(from_wide(&units))
 }
@@ -833,8 +861,9 @@ mod tests {
     use crate::sensor::{Sample, SectionWriter};
     use crate::test_pipe;
     use windows_sys::Win32::Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_KEY_DELETED,
-        ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, SetLastError,
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
+        ERROR_KEY_DELETED, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_UNSUPPORTED_TYPE,
+        SetLastError,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::TOKEN_QUERY;
@@ -1440,6 +1469,159 @@ mod tests {
             received,
             Ok(Ok(0)),
             "(read into an empty buffer on a pipe with no data): expected Ok(0) at once"
+        );
+    }
+
+    /// `RegGetValueW` as the registry answers it for a `REG_SZ` value whose
+    /// length in units, terminator included, is the next of `lengths` at each
+    /// call (the last one repeats), so a value that grows between two calls
+    /// can be had without the registry.
+    struct GrowingValue {
+        lengths: Vec<usize>,
+        status: Option<u32>,
+        calls: usize,
+    }
+
+    impl GrowingValue {
+        fn of_lengths(lengths: &[usize]) -> Self {
+            Self { lengths: lengths.to_vec(), status: None, calls: 0 }
+        }
+
+        /// A value that can't be read, whatever its length: the call fails
+        /// with `status`.
+        fn failing_with(status: u32) -> Self {
+            Self { lengths: vec![1], status: Some(status), calls: 0 }
+        }
+
+        fn read(&mut self, units: &mut [u16], bytes: &mut u32) -> u32 {
+            let length = self.lengths[self.calls.min(self.lengths.len() - 1)];
+            self.calls += 1;
+            if let Some(status) = self.status {
+                return status;
+            }
+            let needed = (length * 2) as u32;
+            if *bytes < needed {
+                *bytes = needed;
+                return ERROR_MORE_DATA;
+            }
+            units[..length - 1].fill(u16::from(b'a'));
+            units[length - 1] = 0;
+            *bytes = needed;
+            ERROR_SUCCESS
+        }
+    }
+
+    fn text_read_from(value: &mut GrowingValue) -> Option<String> {
+        read_text_growing(|units, bytes| value.read(units, bytes)).map(|units| from_wide(&units))
+    }
+
+    #[test]
+    fn a_text_that_fits_the_first_buffer_takes_one_read() {
+        let mut value = GrowingValue::of_lengths(&[9]);
+        assert_eq!(text_read_from(&mut value).as_deref(), Some("aaaaaaaa"), "(text read)");
+        assert_eq!(value.calls, 1, "(reads of a value that fits the first buffer)");
+    }
+
+    #[test]
+    fn a_text_longer_than_the_first_buffer_is_read_whole() {
+        let length = TEXT_START_UNITS * 10;
+        let mut value = GrowingValue::of_lengths(&[length]);
+        let text = text_read_from(&mut value);
+        assert_eq!(
+            text.as_deref().map(str::len),
+            Some(length - 1),
+            "(characters read of a value of {length} units): expected all but the terminator"
+        );
+        assert_eq!(value.calls, 2, "(reads: one that sized the value, one that took it)");
+    }
+
+    /// The value was longer again by the time the second call came, which
+    /// the read used to answer with nothing.
+    #[test]
+    fn a_text_that_grows_between_the_reads_is_still_read_whole() {
+        let mut value = GrowingValue::of_lengths(&[400, 900, 3000]);
+        let text = text_read_from(&mut value);
+        assert_eq!(
+            text.as_deref().map(str::len),
+            Some(2999),
+            "(characters read of a value that grew twice): expected 2999"
+        );
+        assert_eq!(
+            value.calls, 4,
+            "(reads of a value that grew twice): expected one for each length and one with room for the last"
+        );
+    }
+
+    #[test]
+    fn a_text_that_keeps_growing_is_given_up_after_the_attempts() {
+        let lengths: Vec<usize> = (1..=100).map(|step| TEXT_START_UNITS + step * 10).collect();
+        let mut value = GrowingValue::of_lengths(&lengths);
+        assert_eq!(
+            text_read_from(&mut value),
+            None,
+            "(a value that is longer at every read): expected no text"
+        );
+        assert_eq!(
+            value.calls, TEXT_ATTEMPTS,
+            "(reads of a value that is longer at every read): expected the attempts"
+        );
+    }
+
+    #[test]
+    fn a_text_beyond_the_largest_buffer_reads_as_missing() {
+        let mut value = GrowingValue::of_lengths(&[TEXT_MAX_UNITS + 1]);
+        assert_eq!(
+            text_read_from(&mut value),
+            None,
+            "(a value of {} units): expected no text",
+            TEXT_MAX_UNITS + 1
+        );
+        assert_eq!(value.calls, 1, "(reads of a value past the limit): expected no second try");
+        let mut value = GrowingValue::of_lengths(&[TEXT_MAX_UNITS]);
+        assert_eq!(
+            text_read_from(&mut value).map(|text| text.len()),
+            Some(TEXT_MAX_UNITS - 1),
+            "(a value of {TEXT_MAX_UNITS} units, the most there is room for)"
+        );
+    }
+
+    #[test]
+    fn a_read_that_fails_for_another_reason_is_not_repeated() {
+        for status in [ERROR_FILE_NOT_FOUND, ERROR_ACCESS_DENIED, ERROR_UNSUPPORTED_TYPE] {
+            let mut value = GrowingValue::failing_with(status);
+            assert_eq!(text_read_from(&mut value), None, "(status {status}): expected no text");
+            assert_eq!(value.calls, 1, "(reads that failed with status {status})");
+        }
+    }
+
+    #[test]
+    fn the_next_buffer_covers_what_was_reported_and_a_unit_more() {
+        assert_eq!(next_text_units(1000, 256), Some(501), "(1000 bytes: 500 units and one more)");
+        assert_eq!(next_text_units(1001, 256), Some(502), "(an odd size rounds up)");
+        assert_eq!(next_text_units(0, 256), Some(257), "(nothing reported still grows)");
+    }
+
+    #[test]
+    fn the_next_buffer_is_always_larger_than_the_last() {
+        for (needed_bytes, current) in [(10, 256), (512, 256), (514, 256), (2, 1000)] {
+            let next = next_text_units(needed_bytes, current);
+            assert!(
+                next.is_some_and(|units| units > current),
+                "(after {needed_bytes} bytes reported over {current} units): expected more than {current} | received: {next:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_next_buffer_stops_at_the_largest() {
+        let largest = (TEXT_MAX_UNITS * 2) as u32;
+        assert_eq!(next_text_units(largest, 256), Some(TEXT_MAX_UNITS), "(a value that just fits)");
+        assert_eq!(next_text_units(largest + 2, 256), None, "(a value one unit too long)");
+        assert_eq!(next_text_units(u32::MAX, 256), None, "(a size of u32::MAX)");
+        assert_eq!(
+            next_text_units(largest, TEXT_MAX_UNITS),
+            None,
+            "(a buffer of the largest size, found too small again)"
         );
     }
 
