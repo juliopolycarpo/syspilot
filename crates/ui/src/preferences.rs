@@ -99,8 +99,9 @@ pub fn file_in(local_app_data: &Path, instance_name: &str) -> PathBuf {
 /// credentials to elevate the app for a standard user, the app runs as the
 /// administrator in the standard user's session: then the file is the signed-in
 /// user's, in their profile, reached through `user_folder.rs`'s checks. When a
-/// check fails, the store falls back to the running account's own file and
-/// says nothing about it.
+/// check fails, reads and writes both use the running account's own file and
+/// say nothing about it. When the checks pass and the write fails, that is an
+/// error to show: a write that fell back would be read by nobody.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Store {
     /// The file in the running account's `%LOCALAPPDATA%`; `None` when
@@ -170,27 +171,33 @@ impl Store {
     }
 
     /// Reads the preferences, with the defaults for what isn't there (see
-    /// [`load`]). A signed-in user who has no file yet has the defaults: the
-    /// running account's file is read only when the signed-in user's folder
-    /// is refused.
+    /// [`load`]). Which file is read follows [`Store::save`]'s rule: the
+    /// signed-in user's when their folder passes the checks, even if it has no
+    /// file yet or the file can't be read (the defaults then), and the
+    /// running account's otherwise.
     pub fn load(&self) -> Preferences {
         if let Some(user) = &self.signed_in
-            && let Ok(text) = user.read()
+            && let Ok(folder) = user.folder(false)
         {
+            let text = folder.read(FILE_NAME).ok().flatten();
             return text.map(|text| parse(&text)).unwrap_or_default();
         }
         self.own_file.as_deref().map(load).unwrap_or_default()
     }
 
-    /// Writes the preferences where [`Store::load`] reads them. A signed-in
-    /// user's folder that can't be used, for whatever reason, leaves the write
-    /// to the running account's file, so a save fails only when that fails.
+    /// Writes the preferences where [`Store::load`] reads them.
+    ///
+    /// Both choose the file the same way, by whether the signed-in user's
+    /// folder passes the checks (the same walk, without making the last
+    /// folder). If it does not, the running account's file is the one. If it
+    /// does, the user's file is, and a write that fails there is an error the
+    /// caller shows: falling back to the running account's file instead would
+    /// keep the choice where the next `load` doesn't look, and lose it.
     pub fn save(&self, preferences: &Preferences) -> io::Result<()> {
-        if let Some(user) = &self.signed_in {
-            let text = to_text(preferences)?;
-            if user.write(&text).is_ok() {
-                return Ok(());
-            }
+        if let Some(user) = &self.signed_in
+            && user.folder(false).is_ok()
+        {
+            return user.write(&to_text(preferences)?);
         }
         match &self.own_file {
             Some(file) => save(file, preferences),
@@ -211,11 +218,7 @@ impl SignedIn {
         )
     }
 
-    /// The text of the user's file; `None` when they have none yet.
-    fn read(&self) -> io::Result<Option<String>> {
-        self.folder(false)?.read(FILE_NAME)
-    }
-
+    /// Replaces the user's file, making their folder first when it isn't there.
     fn write(&self, text: &str) -> io::Result<()> {
         let sibling = sibling_of(Path::new(FILE_NAME), std::process::id());
         let sibling = sibling.to_string_lossy();
@@ -510,6 +513,60 @@ mod tests {
             "(folder owned by another account): expected nothing written in it"
         );
         assert_eq!(load(&administrator_file), dark());
+    }
+
+    /// The folder passes the checks and the write still fails: a folder with
+    /// something in it stands where the temporary file goes. The save used to
+    /// fall back to the administrator's file, which the next load, reading the
+    /// user's, never looked at: the choice was lost without a word.
+    #[test]
+    fn a_save_the_users_folder_refuses_is_an_error_and_the_next_load_sees_the_old_file() {
+        let profile = ProfileScratch::new("save-fails");
+        fs::create_dir(profile.instance()).unwrap();
+        let administrator_file = profile.beside().join("administrator").join("app.toml");
+        let elevated = elevated_store(&profile, &own_sid(), &administrator_file);
+        elevated.save(&dark()).unwrap();
+        let blocker = profile.instance().join(sibling_of(Path::new(FILE_NAME), std::process::id()));
+        fs::create_dir(&blocker).unwrap();
+        fs::write(blocker.join("inside"), "x").unwrap();
+
+        let advanced = Preferences { level: ViewLevel::Advanced, ..dark() };
+        let outcome = elevated.save(&advanced);
+
+        assert!(
+            outcome.is_err(),
+            "(save with the user's temporary file blocked): expected an error | received: {outcome:?}"
+        );
+        assert!(
+            !administrator_file.exists(),
+            "(administrator's file): expected nothing written, as the next load wouldn't read it"
+        );
+        // A new store, as the next start makes one, and the same one.
+        let next = elevated_store(&profile, &own_sid(), &administrator_file);
+        for (label, store) in [("same store", &elevated), ("next start", &next)] {
+            assert_eq!(store.load(), dark(), "(load by the {label}): expected the old file");
+        }
+    }
+
+    /// Load and save pick one file, both when the user's folder is used and
+    /// when it is refused (here, by its owner): what a save leaves is what the
+    /// next load reads, whichever of the two came first.
+    #[test]
+    fn a_load_then_a_save_then_a_load_read_the_same_file() {
+        for (what, signed_in) in
+            [("user's folder used", own_sid()), ("refused", STRANGER_SID.into())]
+        {
+            let profile = ProfileScratch::new(&format!("order-{}", what.len()));
+            fs::create_dir(profile.instance()).unwrap();
+            let administrator_file = profile.beside().join("administrator").join("app.toml");
+            let elevated = elevated_store(&profile, &signed_in, &administrator_file);
+
+            assert_eq!(elevated.load(), Preferences::default(), "({what}): load before any save");
+            elevated.save(&dark()).unwrap();
+            assert_eq!(elevated.load(), dark(), "({what}): load after the save");
+            let restarted = elevated_store(&profile, &signed_in, &administrator_file);
+            assert_eq!(restarted.load(), dark(), "({what}): load by the next start");
+        }
     }
 
     #[test]

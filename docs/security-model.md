@@ -263,12 +263,14 @@ with an administrator's rights must not trust the path:
 - The file is never named by path. It is opened, made, removed and renamed by
   name inside the instance folder's handle, so a mount point the user sets on
   that folder after the check (they may, while it is empty) can't redirect it:
-  the system refuses to resolve a name in it, and the read or write fails.
+  the system refuses to resolve a name in it, so the read or write fails.
 - The file is read without following a link. It is written to a new sibling
   that is renamed over it, after removing what stood at the sibling's name, so
   a link or hard link planted there is never written through.
 - A failed check sends the read and write to the running account's own file,
-  silently. The preferences hold no secret and change nothing in the system.
+  silently, and both choose by the same walk. A write that fails after the
+  checks pass is an error the app shows, not a fallback. The preferences hold
+  no secret and change nothing in the system.
 
 ### Commands
 

@@ -2756,12 +2756,16 @@ it and compare volumes are the ones the update companion's placement uses
 (`crates/ui/src/folder_checks.rs`). If the instance's folder is missing, the
 app makes it, owned by Administrators.
 
-Any failure, whatever the reason (the profile isn't listed, is on another
-volume, a folder is a link or has another owner, the write is refused), sends
-the read and the write to the running account's own file. The app shows
-nothing new and logs nothing. A signed-in user who has no file yet gets the
-defaults; the running account's file is read only when the user's folder is
-refused. No protocol or service change.
+A failed check (the profile isn't listed, is on another volume, a folder is a
+link or has another owner) sends the read and the write to the running
+account's own file, silently. Load and save choose the file by the same walk,
+so what a save leaves is what the next load reads. When the checks pass, the
+user's file is the one, and a write that then fails (a full disk, a blocked
+name, a folder that became a junction meanwhile) is an error the app shows with
+its existing "couldn't be saved" notice. A fallback there would put the choice
+in a file the next start doesn't read. A signed-in user who has no file yet
+gets the defaults; the running account's file is read only when the user's
+folder is refused. No protocol or service change.
 
 **Why.** Windows asks for an administrator's credentials when the user is a
 standard user (#42), so the elevated app runs as the administrator, in the
@@ -2781,8 +2785,8 @@ rename or a delete, but the user can open the instance folder, while it is
 empty, with write access and set a mount point on it (`FSCTL_SET_REPARSE_POINT`),
 after which every path through it re-parses into the target. So the file is
 opened relative to the held handle. The system then refuses to resolve a name in
-a folder that has become a junction (error 1921), the read or write fails, and
-the preferences fall back. Win32 has no open relative to a handle, and
+a folder that has become a junction (error 1921), so the read or write fails
+and nothing reaches the target. Win32 has no open relative to a handle, and
 `SetFileInformationByHandle` rejects a rename record with a root directory
 (error 87), so the calls are `NtCreateFile` and `NtSetInformationFile`, wrapped
 in `relative_file.rs`.
