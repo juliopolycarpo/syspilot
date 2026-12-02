@@ -1157,8 +1157,12 @@ through the flag that already stops it on pages that show no readings. The
 readings still go into the trends. The message of a restore is also what draws
 the page again, so it comes back at once with the current values and a full
 chart. The window is found by its class, `WinUIDesktopWin32WindowClass`, among
-the windows of the UI thread, from an effect that runs once after the first
-draw.
+the windows of the UI thread, on each message until a try finds it (at most
+eight tries, `unseen::Lookup`). It can't be done from an effect of the first
+draw: reactor 0.101 runs those before it creates the window, so the lookup
+found nothing and no watch was ever installed (#339). A message comes after the
+window exists, and the first one (the load's answer) arrives within moments of
+the start.
 
 **Why.** The toolkit reports a change of the window size once, at start, and
 nothing on minimise or restore, so the app had to ask Windows. Every message
@@ -1173,8 +1177,8 @@ own sender. A timer that asked `IsIconic` would break the rule that the app
 wakes for nothing it can't name, and would be late.
 
 **Cost.** A module of Win32 code with `unsafe` in the app, and a hard-coded
-class name: if a later toolkit names the window otherwise, no watch is
-installed and the app draws readings under a minimised window as before, which
+class name: if a later toolkit names the window otherwise, the app gives up
+after eight messages, no watch is installed and it draws readings under a minimised window as before, which
 is the old behaviour, not a failure. A window covered by another is still drawn;
 a locked or disconnected session is covered by
 [decision 43](#43-a-locked-or-disconnected-session-gets-no-redraw-either). A minimise and a restore
