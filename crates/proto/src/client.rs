@@ -25,7 +25,9 @@ const CONNECT_TIMEOUT_MS: u32 = 3000;
 /// leaves room for a loop that is busy with another command first, and still
 /// tells a service that has stopped answering within two minutes, where
 /// before it waited for ever. A command a profile gives a longer timeout
-/// (up to an hour) outlasts it: the request then fails with
+/// (up to an hour) outlasts it, so a caller that sends a request which runs
+/// one asks for the time with [`Client::request_allowing`], or lifts the
+/// limit with [`Client::without_limit`]: the request would fail with
 /// [`ClientError::TimedOut`] while the service goes on with it.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -305,10 +307,22 @@ impl<S: Read + Write> Client<S> {
     /// time the request fails with [`ClientError::TimedOut`], and so does
     /// every request after it: the connection may still receive the answer.
     pub fn request(&mut self, request: &Request) -> Result<Response, ClientError> {
+        self.request_allowing(request, Duration::ZERO)
+    }
+
+    /// [`Client::request`] with `allowed` as the time the service gets to
+    /// answer, when that is longer than the client's limit: for a request that
+    /// runs commands, whose own timeouts can add up to more. The limit is never
+    /// shortened, and a client without one stays without.
+    pub fn request_allowing(
+        &mut self,
+        request: &Request,
+        allowed: Duration,
+    ) -> Result<Response, ClientError> {
         if let Some(after) = self.timed_out {
             return Err(ClientError::TimedOut { after });
         }
-        let bound = self.limit.as_ref().map(|limit| (limit, limit.timeout));
+        let bound = self.limit.as_ref().map(|limit| (limit, limit.timeout.max(allowed)));
         let result = within(&mut self.stream, bound, |stream| {
             write_frame(stream, request)?;
             match read_frame(stream)? {
@@ -392,7 +406,16 @@ impl<S: Read + Write> Client<S> {
 
     /// Sends a request whose only successful answer is [`Response::Ok`].
     pub fn command(&mut self, request: &Request) -> Result<(), ClientError> {
-        match self.request(request)? {
+        self.command_allowing(request, Duration::ZERO)
+    }
+
+    /// [`Client::command`] with the longer time of [`Client::request_allowing`].
+    pub fn command_allowing(
+        &mut self,
+        request: &Request,
+        allowed: Duration,
+    ) -> Result<(), ClientError> {
+        match self.request_allowing(request, allowed)? {
             Response::Ok => Ok(()),
             _ => Err(ClientError::UnexpectedResponse { expected: "Ok" }),
         }
@@ -761,6 +784,82 @@ mod tests {
         assert!(
             answered.is_ok(),
             "(request answered after {:?} without a limit): expected Ok | received: {answered:?}",
+            LIMIT * 3
+        );
+        assert_eq!(wire.interrupts(), 0, "(cancels of a call without a limit)");
+    }
+
+    /// Answers `Response::Ok` after `delay`, as a service does that runs a
+    /// command before it answers.
+    fn answer_ok_after(wire: &Arc<Wire>, delay: Duration) -> std::thread::JoinHandle<()> {
+        let late = Arc::clone(wire);
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            late.deliver(&Response::Ok);
+        })
+    }
+
+    #[test]
+    fn a_request_allowed_longer_than_the_limit_waits_for_a_slow_answer() {
+        let (wire, mut client) = client_on_a_wire();
+        let service = answer_ok_after(&wire, LIMIT * 3);
+        let answered = client.command_allowing(&Request::ClearHistory, LIMIT * 20);
+        service.join().unwrap();
+        assert!(
+            answered.is_ok(),
+            "(request answered after {:?} with {:?} allowed): expected Ok | received: {answered:?}",
+            LIMIT * 3,
+            LIMIT * 20
+        );
+        assert_eq!(wire.interrupts(), 0, "(cancels of a call that returned in the allowed time)");
+    }
+
+    #[test]
+    fn a_request_allowed_longer_than_the_limit_still_ends_when_no_answer_comes() {
+        let (wire, mut client) = client_on_a_wire();
+        let allowed = LIMIT * 2;
+        let error = client.request_allowing(&Request::Status, allowed).unwrap_err();
+        assert!(
+            matches!(error, ClientError::TimedOut { after } if after == allowed),
+            "(request with no answer, {allowed:?} allowed): expected TimedOut after {allowed:?} | received: {error:?}"
+        );
+        assert!(wire.interrupts() >= 1, "(cancels of the blocked read): expected at least 1");
+    }
+
+    #[test]
+    fn an_allowance_shorter_than_the_limit_does_not_shorten_it() {
+        let (_wire, mut client) = client_on_a_wire();
+        let error = client.request_allowing(&Request::Status, LIMIT / 3).unwrap_err();
+        assert!(
+            matches!(error, ClientError::TimedOut { after } if after == LIMIT),
+            "(request with no answer, {:?} allowed): expected TimedOut after the limit {LIMIT:?} | received: {error:?}",
+            LIMIT / 3
+        );
+    }
+
+    #[test]
+    fn the_allowance_is_for_the_one_request() {
+        let (wire, mut client) = client_on_a_wire();
+        let service = answer_ok_after(&wire, LIMIT / 3);
+        client.command_allowing(&Request::ClearHistory, LIMIT * 20).unwrap();
+        service.join().unwrap();
+        let error = client.status().unwrap_err();
+        assert!(
+            matches!(error, ClientError::TimedOut { after } if after == LIMIT),
+            "(plain request after an allowed one): expected TimedOut after {LIMIT:?} | received: {error:?}"
+        );
+    }
+
+    #[test]
+    fn an_allowance_does_not_give_a_client_without_a_limit_one() {
+        let (wire, client) = client_on_a_wire();
+        let mut client = client.without_limit();
+        let service = answer_ok_after(&wire, LIMIT * 3);
+        let answered = client.command_allowing(&Request::ClearHistory, LIMIT / 3);
+        service.join().unwrap();
+        assert!(
+            answered.is_ok(),
+            "(request answered after {:?} on a client without a limit): expected Ok | received: {answered:?}",
             LIMIT * 3
         );
         assert_eq!(wire.interrupts(), 0, "(cancels of a call without a limit)");
