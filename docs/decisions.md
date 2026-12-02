@@ -2179,8 +2179,13 @@ the growth of the counter over the growth of its base (120.83 against 120.84
 from PDH over the same interval), a GPU engine's utilisation is 100 times the
 growth of its busy time over the elapsed time, not capped at 100 (PDH's
 `PDH_FMT_NOCAP100`, as before), and the other counters are raw counts. A
-counter of another type is refused when it is added. Tests read each counter
-through both APIs and compare. On this machine both builds list the same 53
+counter of another type is refused when it is added, and so is one whose
+registration names a counter of its own for the time or the frequency
+(`PerfTimeId`, `PerfFreqId`) or has a default scale (`DefaultScale`, a power of
+ten that multiplies the raw value, and that PDH applies unless asked not to).
+This module applies none of those, so the number could differ from PDH's. None
+of the four counters has any of them. Tests read each counter through both APIs
+and compare. On this machine both builds list the same 53
 sensors, and the same ones have a value after the first sample. Measured
 against `origin/main` (`docs/architecture/overhead.md` has the table), the
 probes take 71 ms, not 1,167 ms; the worker's private memory after them is

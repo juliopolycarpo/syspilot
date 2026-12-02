@@ -20,7 +20,10 @@
 //! Three counter types are understood: raw counts, 100 ns timers shown as a
 //! percentage and averages of a count over a base count. A counter of another
 //! type is refused when it is added, since a formula guessed for it would show
-//! a wrong number. A rate has no value until its second collection, as in PDH.
+//! a wrong number, and so is one whose registration names a counter of its own
+//! for the time or the frequency, or has a default scale, which this module
+//! doesn't apply and PDH does. A rate has no value until its second collection,
+//! as in PDH.
 //!
 //! The API is documented from Windows 10 version 1607 (the pages of
 //! `PerfQueryCounterData` and `PerfQueryCounterSetRegistrationInfo` say so).
@@ -65,8 +68,9 @@ const TIMER_100NS: u32 = PERF_SIZE_LARGE
 const AVERAGE_BULK: u32 =
     PERF_SIZE_LARGE | PERF_TYPE_COUNTER | PERF_COUNTER_FRACTION | PERF_DISPLAY_NOSHOW;
 
-/// A `BaseCounterId` that says the counter has no base.
-const NO_BASE: u32 = u32::MAX;
+/// What a registration holds in a field that names a counter (`BaseCounterId`,
+/// `PerfTimeId`, `PerfFreqId`) when there is none.
+const NO_COUNTER: u32 = u32::MAX;
 /// Bytes a first read of a query's data is given. A read that needs more says
 /// how much, and the buffer grows to that.
 const FIRST_READ_BYTES: usize = 4096;
@@ -113,6 +117,26 @@ struct CounterInfo {
     counter_type: u32,
     /// The counter that the values of this one are divided by, if any.
     base: Option<u32>,
+    /// A counter whose value is the time a rate is taken over, in place of the
+    /// time of the sample (`PerfTimeId`).
+    time_id: Option<u32>,
+    /// A counter whose value is the frequency of the time (`PerfFreqId`).
+    frequency_id: Option<u32>,
+    /// The power of ten that PDH multiplies the value by unless it is asked not
+    /// to (`DefaultScale`).
+    scale: i32,
+}
+
+impl CounterInfo {
+    /// How the counter's values become a number as PDH makes it, `None` if this
+    /// module doesn't do that: a type it has no formula for, or a registration
+    /// with a time counter, a frequency counter or a scale of its own, none of
+    /// which this module applies. A counter like that would show a number that
+    /// isn't PDH's.
+    fn formula(&self) -> Option<Formula> {
+        let plain = self.time_id.is_none() && self.frequency_id.is_none() && self.scale == 0;
+        plain.then(|| Formula::of(self.counter_type)).flatten()
+    }
 }
 
 /// The calls of the consumer API that [`Query`] makes. [`Win32Counters`] makes
@@ -186,11 +210,16 @@ fn parse_counter_names(bytes: &[u8]) -> Vec<(u32, String)> {
     names
 }
 
-/// The type and base of a `PERF_REG_COUNTER_STRUCT` answer.
+/// What a `PERF_REG_COUNTER_STRUCT` answer says about the counter.
 fn parse_counter_info(bytes: &[u8]) -> Option<CounterInfo> {
-    let counter_type = u32_at(bytes, offset_of!(PERF_COUNTER_REG_INFO, Type))?;
-    let base = u32_at(bytes, offset_of!(PERF_COUNTER_REG_INFO, BaseCounterId))?;
-    Some(CounterInfo { counter_type, base: (base != NO_BASE).then_some(base) })
+    let counter = |at: usize| u32_at(bytes, at).map(|id| (id != NO_COUNTER).then_some(id));
+    Some(CounterInfo {
+        counter_type: u32_at(bytes, offset_of!(PERF_COUNTER_REG_INFO, Type))?,
+        base: counter(offset_of!(PERF_COUNTER_REG_INFO, BaseCounterId))?,
+        time_id: counter(offset_of!(PERF_COUNTER_REG_INFO, PerfTimeId))?,
+        frequency_id: counter(offset_of!(PERF_COUNTER_REG_INFO, PerfFreqId))?,
+        scale: u32_at(bytes, offset_of!(PERF_COUNTER_REG_INFO, DefaultScale))? as i32,
+    })
 }
 
 /// A raw value of a counter: 32 or 64 bits.
@@ -596,8 +625,8 @@ impl Query {
 
     /// Adds the counter with the English `path`, e.g.
     /// `\GPU Engine(*)\Utilization Percentage`. `None` if the set or counter
-    /// does not exist on this machine, has a type this module has no formula
-    /// for, or can't be opened.
+    /// does not exist on this machine, has a type or a registration this module
+    /// has no formula for ([`CounterInfo::formula`]), or can't be opened.
     ///
     /// Only counter sets registered with the v2 provider API are there to
     /// find (the sets of GPU, thermal zone and processor information are), and
@@ -615,7 +644,7 @@ impl Query {
             .find(|(_, name)| name.eq_ignore_ascii_case(path.counter))?
             .0;
         let info = self.api.counter_info(set, number)?;
-        let formula = Formula::of(info.counter_type)?;
+        let formula = info.formula()?;
         // A ratio is read together with its base, from the same query.
         let base = match formula {
             Formula::AverageBulk => Some(info.base?),
@@ -1138,22 +1167,73 @@ mod tests {
         );
     }
 
+    /// A `PERF_REG_COUNTER_STRUCT` answer: a registration with the type and the
+    /// base given, and no time counter, frequency counter or scale.
+    fn registration_bytes(counter_type: u32, base: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; size_of::<PERF_COUNTER_REG_INFO>()];
+        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, Type), counter_type);
+        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, BaseCounterId), base);
+        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, PerfTimeId), NO_COUNTER);
+        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, PerfFreqId), NO_COUNTER);
+        bytes
+    }
+
     #[test]
     fn counter_info_reads_the_type_and_the_base() {
-        let mut bytes = vec![0u8; size_of::<PERF_COUNTER_REG_INFO>()];
-        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, Type), AVERAGE_BULK);
-        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, BaseCounterId), PERFORMANCE_BASE);
+        let mut bytes = registration_bytes(AVERAGE_BULK, PERFORMANCE_BASE);
         assert_eq!(
             parse_counter_info(&bytes),
-            Some(CounterInfo { counter_type: AVERAGE_BULK, base: Some(PERFORMANCE_BASE) })
+            Some(CounterInfo {
+                counter_type: AVERAGE_BULK,
+                base: Some(PERFORMANCE_BASE),
+                time_id: None,
+                frequency_id: None,
+                scale: 0
+            })
         );
-        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, BaseCounterId), NO_BASE);
+        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, BaseCounterId), NO_COUNTER);
         assert_eq!(
             parse_counter_info(&bytes).map(|info| info.base),
             Some(None),
             "(base of a counter that has none): expected None"
         );
         assert_eq!(parse_counter_info(&bytes[..8]), None, "(registration cut short)");
+    }
+
+    #[test]
+    fn counter_info_reads_the_time_counter_the_frequency_counter_and_the_scale() {
+        let mut bytes = registration_bytes(TIMER_100NS, NO_COUNTER);
+        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, PerfTimeId), 7);
+        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, PerfFreqId), 8);
+        // A negative scale is stored as the two's complement of the number.
+        put_u32(&mut bytes, offset_of!(PERF_COUNTER_REG_INFO, DefaultScale), (-3i32) as u32);
+        let info =
+            parse_counter_info(&bytes).expect("(registration with a time counter): expected Some");
+        assert_eq!(
+            (info.time_id, info.frequency_id, info.scale),
+            (Some(7), Some(8), -3),
+            "(time counter, frequency counter and scale of the registration)"
+        );
+    }
+
+    #[test]
+    fn counter_is_computed_only_when_its_registration_changes_nothing_about_the_number() {
+        let plain = parse_counter_info(&registration_bytes(TIMER_100NS, NO_COUNTER)).unwrap();
+        assert_eq!(plain.formula(), Some(Formula::TimerPercent), "(plain timer)");
+        let cases = [
+            ("a time counter of its own", CounterInfo { time_id: Some(7), ..plain }),
+            ("a frequency counter of its own", CounterInfo { frequency_id: Some(8), ..plain }),
+            ("a scale of 10^-3", CounterInfo { scale: -3, ..plain }),
+            ("a scale of 10^2", CounterInfo { scale: 2, ..plain }),
+            ("a type with no formula", CounterInfo { counter_type: 0x1041_0400, ..plain }),
+        ];
+        for (what, info) in cases {
+            assert_eq!(
+                info.formula(),
+                None,
+                "(formula of a counter registered with {what}): expected None, PDH makes another number of it"
+            );
+        }
     }
 
     // ---- data answers -----------------------------------------------------------
@@ -1540,8 +1620,10 @@ mod tests {
         }
     }
 
+    /// The registration of a counter that PDH computes as the formula of its
+    /// type does.
     fn info(counter_type: u32, base: Option<u32>) -> CounterInfo {
-        CounterInfo { counter_type, base }
+        CounterInfo { counter_type, base, time_id: None, frequency_id: None, scale: 0 }
     }
 
     fn processor_set() -> FakeSet {
@@ -1856,6 +1938,41 @@ mod tests {
             !log.lock().unwrap().iter().any(|call| call.starts_with("open")),
             "(calls): expected no query opened for it"
         );
+    }
+
+    #[test]
+    fn counter_registered_with_its_own_time_frequency_or_scale_is_refused() {
+        let plain = info(LARGE_RAW_COUNT, None);
+        let cases = [
+            ("Timed", CounterInfo { time_id: Some(9), ..plain }),
+            ("Frequent", CounterInfo { frequency_id: Some(9), ..plain }),
+            ("Scaled", CounterInfo { scale: -2, ..plain }),
+        ];
+        for (name, deviating) in cases {
+            let set = FakeSet {
+                id: SetId(5),
+                name: "Registered",
+                counters: vec![
+                    FakeCounter { number: 1, name, info: deviating },
+                    FakeCounter { number: 2, name: "Plain", info: plain },
+                ],
+            };
+            let (mut query, log) =
+                query_over(vec![set], vec![Some(FakeReader::new(&[2], Vec::new()))]);
+            assert_eq!(
+                query.add_counter(&format!(r"\Registered(*)\{name}")),
+                None,
+                "(counter {name}): expected None, PDH computes it with something this module doesn't apply"
+            );
+            assert!(
+                log.lock().unwrap().iter().all(|call| !call.starts_with("open")),
+                "(calls after the {name} counter): expected no query opened for it"
+            );
+            assert!(
+                query.add_counter(r"\Registered(*)\Plain").is_some(),
+                "(counter Plain of the same set, as the control): expected it added"
+            );
+        }
     }
 
     #[test]
