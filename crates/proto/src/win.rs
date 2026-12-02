@@ -5,6 +5,7 @@
 use std::ffi::{OsString, c_void};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -264,18 +265,61 @@ impl SecurityDescriptor {
     }
 
     /// `SECURITY_ATTRIBUTES` referring to this descriptor, for `Create…`
-    /// calls. The result borrows `self`.
-    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.raw(),
-            bInheritHandle: 0,
+    /// calls. The result borrows `self`, so it can't outlive the descriptor.
+    ///
+    /// # Examples
+    ///
+    /// The descriptor must live as long as the attributes. A temporary
+    /// descriptor is freed at the end of its statement, and the compiler
+    /// refuses the attributes that would point at it:
+    ///
+    /// ```compile_fail,E0716
+    /// use syspilot_proto::win::SecurityDescriptor;
+    ///
+    /// let attributes = SecurityDescriptor::from_sddl("D:").unwrap().attributes();
+    /// let _ = attributes.as_ptr();
+    /// ```
+    ///
+    /// With the descriptor kept in a binding it compiles:
+    ///
+    /// ```
+    /// use syspilot_proto::win::SecurityDescriptor;
+    ///
+    /// let descriptor = SecurityDescriptor::from_sddl("D:").unwrap();
+    /// let attributes = descriptor.attributes();
+    /// assert!(!attributes.as_ptr().is_null(), "(attributes): expected a pointer");
+    /// ```
+    pub fn attributes(&self) -> SecurityAttributes<'_> {
+        SecurityAttributes {
+            raw: SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.raw(),
+                bInheritHandle: 0,
+            },
+            descriptor: PhantomData,
         }
     }
 
     /// The raw descriptor, valid for as long as `self` lives.
     pub fn raw(&self) -> PSECURITY_DESCRIPTOR {
         self.0.as_ptr()
+    }
+}
+
+/// A `SECURITY_ATTRIBUTES` that points at a [`SecurityDescriptor`] and keeps
+/// it borrowed, so the pointer inside can't outlive the descriptor. Made by
+/// [`SecurityDescriptor::attributes`]; the handle isn't inheritable.
+pub struct SecurityAttributes<'descriptor> {
+    raw: SECURITY_ATTRIBUTES,
+    descriptor: PhantomData<&'descriptor SecurityDescriptor>,
+}
+
+impl SecurityAttributes<'_> {
+    /// The structure to pass as a `Create…` call's `lpSecurityAttributes`,
+    /// valid for as long as `self` lives. That is also as long as the
+    /// descriptor it points at.
+    pub fn as_ptr(&self) -> *const SECURITY_ATTRIBUTES {
+        &self.raw
     }
 }
 
@@ -288,9 +332,10 @@ impl SecurityDescriptor {
 /// takes an existing directory and inspects it reads the code itself.
 pub fn create_dir_with(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<()> {
     let path_w = wide(&path.to_string_lossy());
-    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`,
-    // which outlives the call.
-    if unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) } == 0 {
+    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`
+    // and live to the end of this statement, so the pointer is valid for the
+    // call.
+    if unsafe { CreateDirectoryW(path_w.as_ptr(), descriptor.attributes().as_ptr()) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -746,12 +791,13 @@ impl MappedSection {
     pub fn create(name: &str, security: &SecurityDescriptor) -> io::Result<Self> {
         let name = wide(name);
         let attributes = security.attributes();
-        // SAFETY: `attributes` and `name` outlive the call; the size is a
-        // constant; `INVALID_HANDLE_VALUE` requests a pagefile-backed section.
+        // SAFETY: `attributes` (which borrows `security`) and `name` outlive
+        // the call; the size is a constant; `INVALID_HANDLE_VALUE` requests a
+        // pagefile-backed section.
         let handle = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
-                &attributes,
+                attributes.as_ptr(),
                 PAGE_READWRITE,
                 0,
                 SECTION_BYTES as u32,
@@ -1425,6 +1471,19 @@ mod tests {
             error.raw_os_error(),
             Some(ERROR_PATH_NOT_FOUND as i32),
             "(create_dir_with under a missing parent): expected ERROR_PATH_NOT_FOUND | received: {error}"
+        );
+    }
+
+    #[test]
+    fn attributes_point_at_their_descriptor_and_are_not_inheritable() {
+        let descriptor = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        let attributes = descriptor.attributes();
+        // SAFETY: `as_ptr` points at the structure inside `attributes`, alive here.
+        let raw = unsafe { *attributes.as_ptr() };
+        assert_eq!(
+            (raw.nLength as usize, raw.lpSecurityDescriptor, raw.bInheritHandle),
+            (size_of::<SECURITY_ATTRIBUTES>(), descriptor.raw(), 0),
+            "(SecurityDescriptor::attributes): expected its own size, the descriptor, not inheritable"
         );
     }
 
