@@ -14,8 +14,8 @@ use syspilot_hw::{Provider, SensorSpec};
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
 
 /// Samples taken per provider, and the wait between them. Rates need two
-/// reads at least `MIN_INTERVAL` (50 ms) apart, and PDH counters need two
-/// collections, so the wait cannot be skipped; 3 x 500 ms keeps the whole
+/// reads at least `MIN_INTERVAL` (50 ms) apart, and performance counters need
+/// two collections, so the wait cannot be skipped; 3 x 500 ms keeps the whole
 /// file near one second because all providers share the same waits.
 const SAMPLES: usize = 3;
 const SAMPLE_GAP: Duration = Duration::from_millis(500);

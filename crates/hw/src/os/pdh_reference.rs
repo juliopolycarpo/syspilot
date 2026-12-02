@@ -1,8 +1,13 @@
-//! A small wrapper over the Performance Data Helper (PDH) API.
+//! The Performance Data Helper (PDH), kept as the reference that
+//! [`super::perf`] is tested against. Nothing but tests uses it.
 //!
-//! PDH is the only supported way to read some Windows counters (GPU engines,
-//! GPU adapter memory, processor performance, ACPI thermal zones). The
-//! wrapper keeps the usage rules in one place:
+//! The sensor worker used to read its counters through PDH. The first counter
+//! added in a process makes PDH build the system's counter name tables, which
+//! takes about a second and keeps several MB resident for the life of the
+//! process, so [`super::perf`] reads the same counters through the
+//! Performance Counter v2 API instead (decision 58). What PDH reports is the
+//! value the app has always shown, so the tests of `perf` read each counter
+//! through both and compare. The wrapper is the one the worker had:
 //!
 //! * counters are added by their English path, so a localised Windows works;
 //! * reads use plain [`Query::collect`], which samples on the calling thread
@@ -10,10 +15,6 @@
 //! * a counter that needs two collections (a rate) reports `None` until the
 //!   second one;
 //! * wildcard instances are returned through one reusable buffer.
-//!
-//! The first counter added in a process makes PDH load the system's counter
-//! name tables, which takes about a second and keeps several MB resident for
-//! the life of the process. Later counters are cheap.
 
 use std::ptr;
 
@@ -250,66 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_counter_is_not_added() {
-        let mut query = Query::open().unwrap();
-        assert_eq!(query.add_counter(r"\SysPilot No Such Object(*)\No Such Counter"), None);
-    }
-
-    #[test]
-    fn rate_counter_has_no_value_after_one_collection() {
-        let mut query = Query::open().unwrap();
-        let counter = query.add_counter(r"\Processor Information(_Total)\% Processor Performance");
-        let counter = counter.expect("the processor performance counter exists on Windows 10+");
-        assert!(query.collect());
-        // A rate has no value after one collection; it must say so, not read zero.
-        assert_eq!(query.value(counter), None);
-    }
-
-    #[test]
-    fn counter_that_was_never_added_reads_nothing() {
-        let mut query = Query::open().unwrap();
-        assert_eq!(query.value(CounterId(3)), None);
-        assert!(!query.for_each_instance(CounterId(3), &mut |_, _| {}));
-    }
-
-    #[test]
-    fn wildcard_counter_lists_its_instances() {
-        let mut query = Query::open().unwrap();
-        let counter = query.add_counter(r"\Processor Information(*)\Processor Frequency").unwrap();
-        assert!(query.collect());
-        let mut names = Vec::new();
-        assert!(query.for_each_instance(counter, &mut |name, _| names.push(name.to_owned())));
-        assert!(
-            names.iter().any(|name| name == "_Total"),
-            "processor instances: expected \"_Total\" among them | received: {names:?}"
-        );
-    }
-
-    #[test]
-    fn an_empty_buffer_is_grown_once_and_then_reused() {
-        let mut query = Query::open().unwrap();
-        let counter = query.add_counter(r"\Processor Information(*)\Processor Frequency").unwrap();
-        assert!(query.collect());
-        assert!(query.buffer.is_empty(), "(buffer before the first read): expected empty");
-        // A null pointer and size zero make PDH answer PDH_MORE_DATA with the
-        // size it needs, so the first read must grow the buffer and retry.
-        let mut first = 0;
-        assert!(query.for_each_instance(counter, &mut |_, _| first += 1));
-        let grown = query.buffer.len();
-        assert!(grown > 0, "(buffer after the first read): expected it grown | received: empty");
-        assert!(first > 0, "(instances after the regrow): expected > 0 | received: {first}");
-        // The quarter of slack makes the same instance set fit as it is.
-        assert!(query.collect());
-        let mut second = 0;
-        assert!(query.for_each_instance(counter, &mut |_, _| second += 1));
-        assert_eq!(
-            (query.buffer.len(), second),
-            (grown, first),
-            "(second read): expected the buffer kept at {grown} words and {first} instances"
-        );
-    }
-
-    #[test]
     fn a_result_with_no_items_visits_nothing() {
         let mut query = Query::open().unwrap();
         let mut visited = 0;
@@ -318,21 +259,5 @@ mod tests {
         query.visit_items(0, 0, &mut |_, _| visited += 1);
         query.visit_items(5, 1000, &mut |_, _| visited += 1);
         assert_eq!(visited, 0, "(items visited from an empty buffer): expected 0");
-    }
-
-    #[test]
-    fn instance_values_are_repeatable_with_a_reused_buffer() {
-        let mut query = Query::open().unwrap();
-        let counter = query.add_counter(r"\Processor Information(*)\Processor Frequency").unwrap();
-        let mut counts = Vec::new();
-        for _ in 0..3 {
-            assert!(query.collect());
-            let mut count = 0;
-            assert!(query.for_each_instance(counter, &mut |_, _| count += 1));
-            counts.push(count);
-        }
-        assert!(counts[0] > 0, "instances per read: expected > 0 | received: {counts:?}");
-        assert_eq!(counts[0], counts[1]);
-        assert_eq!(counts[1], counts[2]);
     }
 }
