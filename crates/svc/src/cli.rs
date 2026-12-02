@@ -734,6 +734,14 @@ fn read_sensors(instance: &Instance) -> Result<(SensorList, Vec<Sample>), String
     Ok((list, samples))
 }
 
+/// Whether `command` has the service apply settings before it answers. A
+/// custom command among them runs for as long as the timeout its profile gave
+/// it, up to an hour, and the answer comes when it ends: waiting for it takes
+/// as long as the command does, so these requests have no time limit.
+fn applies_in_the_request(command: &Command) -> bool {
+    matches!(command, Command::SetTweaks { .. } | Command::Reapply { .. } | Command::Apply { .. })
+}
+
 /// Runs a command that talks to the service and returns what to print.
 pub fn run_client_command(instance: &Instance, command: Command) -> Result<String, String> {
     if command == Command::Sensors {
@@ -741,6 +749,9 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
         return Ok(render_sensors(&list, &samples));
     }
     let mut client = connect(instance)?;
+    if applies_in_the_request(&command) {
+        client = client.without_limit();
+    }
     match command {
         Command::Status => Ok(render_status(&client.status().map_err(client_problem)?)),
         Command::List { enabled_only } => {
@@ -905,6 +916,32 @@ mod tests {
         assert_eq!(command("update --check"), Command::Update { check_only: true });
         assert_eq!(command("--version"), Command::Version);
         assert_eq!(command("status --help"), Command::Help);
+    }
+
+    #[test]
+    fn only_the_commands_that_apply_settings_wait_without_a_time_limit() {
+        for (line, expected) in [
+            ("enable a.b", true),
+            ("disable a.b", true),
+            ("reapply a.b", true),
+            ("apply p.toml", true),
+            ("status", false),
+            ("list", false),
+            ("show a.b", false),
+            ("history", false),
+            ("info", false),
+            ("export", false),
+            ("updates", false),
+            ("updates automatic", false),
+            ("update", false),
+            ("update --check", false),
+        ] {
+            let received = applies_in_the_request(&command(line));
+            assert_eq!(
+                received, expected,
+                "(applies_in_the_request for `{line}`): expected {expected} | received: {received}"
+            );
+        }
     }
 
     #[test]

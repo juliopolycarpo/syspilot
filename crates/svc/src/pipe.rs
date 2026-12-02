@@ -26,6 +26,7 @@
 //!   from the count buys little.
 
 use std::io;
+use std::os::windows::io::AsRawHandle;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
@@ -261,7 +262,7 @@ impl Handshakes {
     fn begin<'a>(&'a self, stream: &'a mut PipeStream, limit: Duration) -> HandshakeWatch<'a> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let entry =
-            Watched { id, handle: stream.handle().raw() as isize, due: Instant::now() + limit };
+            Watched { id, handle: stream.as_raw_handle() as isize, due: Instant::now() + limit };
         self.watched.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
         self.changed.notify_one();
         HandshakeWatch { handshakes: self, stream, id }
@@ -520,7 +521,7 @@ fn client_is_connected(stream: &PipeStream) -> bool {
     // buffer of size zero) and `available` is a valid out-pointer.
     let peeked = unsafe {
         PeekNamedPipe(
-            stream.handle().raw(),
+            stream.as_raw_handle(),
             ptr::null_mut(),
             0,
             ptr::null_mut(),

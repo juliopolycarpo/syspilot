@@ -58,6 +58,10 @@ impl From<ClientError> for Failure {
             }
             ClientError::Frame(FrameError::Closed) => "The service closed the connection.".to_owned(),
             ClientError::Frame(_) => "The connection to the service broke.".to_owned(),
+            // The service kept the connection and said nothing, or had no
+            // connection free. The app shows it like any other failure to
+            // reach the service and tries again after a pause.
+            ClientError::TimedOut { .. } => "The service didn't answer in time.".to_owned(),
             // Windows' own text already ends in "… . (os error 231)", so it
             // stands after the sentence rather than inside parentheses.
             ClientError::Io(error) => format!("SysPilot can't connect to its service. Windows says: {error}"),
@@ -565,6 +569,12 @@ mod tests {
             failure(ClientError::UntrustedServer),
             "Something other than the SysPilot service is answering where the service should, so SysPilot stopped talking to it."
         );
+        // A service that kept the connection and said nothing is a failure
+        // to reach it, not "not running": the app shows it, and tries again.
+        assert_eq!(
+            Failure::from(ClientError::TimedOut { after: std::time::Duration::from_secs(120) }),
+            Failure::Other("The service didn't answer in time.".to_owned())
+        );
         // A real Windows error, which carries its own period and "(os error N)".
         let busy = std::io::Error::from_raw_os_error(231);
         let expected = format!("SysPilot can't connect to its service. Windows says: {busy}");
@@ -577,6 +587,7 @@ mod tests {
             ClientError::UntrustedServer,
             ClientError::UnexpectedResponse { expected: "Hello" },
             ClientError::Frame(FrameError::Closed),
+            ClientError::TimedOut { after: std::time::Duration::from_secs(3) },
             ClientError::Io(std::io::Error::other("x")),
         ] {
             let text = Failure::from(error).to_string();

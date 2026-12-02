@@ -3,16 +3,20 @@
 //! read-only access to `HKEY_LOCAL_MACHINE` text.
 
 use std::ffi::{OsString, c_void};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -23,10 +27,8 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_USER, TokenElevation, TokenUser,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT, WriteFile,
-};
+use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, SECURITY_IDENTIFICATION};
+use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
     OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
@@ -133,6 +135,12 @@ impl OwnedHandle {
     /// The raw handle, valid for as long as `self` lives.
     pub fn raw(&self) -> HANDLE {
         self.0.as_raw_handle()
+    }
+}
+
+impl AsRawHandle for OwnedHandle {
+    fn as_raw_handle(&self) -> HANDLE {
+        self.raw()
     }
 }
 
@@ -260,8 +268,8 @@ pub fn create_dir_with(path: &Path, descriptor: &SecurityDescriptor) -> io::Resu
 
 /// Whether the kernel object behind `handle` is owned by LocalSystem or the
 /// Administrators group, i.e. was created by privileged code.
-pub fn is_owned_by_system_or_administrators(handle: &OwnedHandle) -> io::Result<bool> {
-    let handle = handle.raw();
+pub fn is_owned_by_system_or_administrators(handle: &impl AsRawHandle) -> io::Result<bool> {
+    let handle = handle.as_raw_handle();
     let mut owner: PSID = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: `handle` is a valid kernel object handle supplied by the
@@ -371,85 +379,164 @@ unsafe fn sid_to_string(sid: PSID) -> Option<String> {
 }
 
 /// A connected byte-mode named pipe, client or server end.
+///
+/// Reads and writes block until they finish, or until another thread
+/// cancels them through a [`PipeCanceller`]. The standard library's `File`
+/// does the I/O, so the pipe's handle is closed by its owner and no `unsafe`
+/// code reads or writes through it.
 #[derive(Debug)]
 pub struct PipeStream {
-    handle: OwnedHandle,
+    /// Shared with the cancellers: the handle closes when the last of them
+    /// and the stream are gone, so a canceller can never use a closed one.
+    file: Arc<File>,
+}
+
+/// Ends the read or write that another thread is blocked in on a
+/// [`PipeStream`]. Made by [`PipeStream::canceller`].
+#[derive(Debug, Clone)]
+pub struct PipeCanceller {
+    file: Arc<File>,
+}
+
+impl PipeCanceller {
+    /// Fails the read or write blocked on the stream with
+    /// `ERROR_OPERATION_ABORTED`. When none is blocked it does nothing, and
+    /// an operation that starts afterwards is not cancelled: a caller that
+    /// wants the stream to stop repeats this until the blocked thread has
+    /// returned.
+    pub fn cancel(&self) {
+        // SAFETY: the handle is open for as long as `file` is alive, which
+        // this holds. A null `OVERLAPPED` cancels every pending operation on
+        // the handle, those of a synchronous call from another thread
+        // included. Cancelling when nothing is pending fails, which is
+        // ignored.
+        unsafe { CancelIoEx(self.file.as_raw_handle(), ptr::null()) };
+    }
 }
 
 impl PipeStream {
-    /// Connects to the pipe `name` as a client, waiting up to `timeout_ms`
-    /// when all server instances are busy.
+    /// Connects to the pipe `name` as a client. While all server instances
+    /// are busy it waits for one, up to `timeout_ms` in all: a busy pipe
+    /// that stays busy ends in an [`io::ErrorKind::TimedOut`] error. `0` does
+    /// not wait.
     ///
     /// The connection allows the server to identify the client but not to
     /// act as it, so a process squatting on the pipe name cannot borrow an
     /// administrator's token.
     pub fn connect(name: &str, timeout_ms: u32) -> io::Result<Self> {
-        let name = wide(name);
-        loop {
-            // SAFETY: `name` is NUL-terminated and outlives the call; all
-            // other arguments are plain values or null.
-            let handle = unsafe {
-                CreateFileW(
-                    name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    0,
-                    ptr::null(),
-                    OPEN_EXISTING,
-                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                    ptr::null_mut(),
-                )
-            };
-            if handle != INVALID_HANDLE_VALUE {
-                return Ok(Self { handle: OwnedHandle::new(handle)? });
-            }
-            if last_error_code() != ERROR_PIPE_BUSY {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `name` is NUL-terminated and outlives the call.
-            if unsafe { WaitNamedPipeW(name.as_ptr(), timeout_ms) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        let file = connect_before(&NamedPipe { name, wide_name: wide(name) }, deadline)?;
+        Ok(Self { file: Arc::new(file) })
     }
 
-    /// Wraps the server end of a connected pipe instance.
+    /// Wraps the server end of a connected pipe instance. The instance
+    /// should be created for synchronous I/O (no `FILE_FLAG_OVERLAPPED`);
+    /// reads and writes then return when they have finished.
     pub fn from_handle(handle: OwnedHandle) -> Self {
-        Self { handle }
+        Self { file: Arc::new(File::from(handle.0)) }
     }
 
-    /// The pipe handle.
-    pub fn handle(&self) -> &OwnedHandle {
-        &self.handle
+    /// A way for another thread to end a read or write blocked on this
+    /// stream.
+    pub fn canceller(&self) -> PipeCanceller {
+        PipeCanceller { file: Arc::clone(&self.file) }
+    }
+}
+
+/// The way into a pipe, as [`connect_before`] uses it. Behind a trait so that
+/// a test can make a pipe that stays busy.
+trait PipeEntrance {
+    /// Opens the pipe once, without waiting.
+    fn open(&self) -> io::Result<File>;
+    /// Waits until a server instance is free to connect to, or `timeout_ms`
+    /// (at least 1: `0` means the server's default wait) have passed.
+    fn wait_for_instance(&self, timeout_ms: u32) -> io::Result<()>;
+}
+
+/// A pipe of the system, by name.
+struct NamedPipe<'a> {
+    name: &'a str,
+    /// `name`, NUL-terminated for `WaitNamedPipeW`.
+    wide_name: Vec<u16>,
+}
+
+impl PipeEntrance for NamedPipe<'_> {
+    fn open(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            // Nobody else gets this connection's handle.
+            .share_mode(0)
+            // Also sets `SECURITY_SQOS_PRESENT`, which the flag needs.
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(self.name)
+    }
+
+    fn wait_for_instance(&self, timeout_ms: u32) -> io::Result<()> {
+        // SAFETY: `wide_name` is NUL-terminated and outlives the call.
+        if unsafe { WaitNamedPipeW(self.wide_name.as_ptr(), timeout_ms) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Opens the pipe, and while every instance is busy waits for one to free up,
+/// until `deadline`. The wait that follows a failed open has only the time
+/// that is left: a wait that restarted its full time after each lost race for
+/// the instance would never have to end.
+fn connect_before(pipe: &impl PipeEntrance, deadline: Instant) -> io::Result<File> {
+    loop {
+        match pipe.open() {
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed()) => {}
+            opened => return opened,
+        }
+        let Some(left) = wait_left(deadline, Instant::now()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "(pipe connect): expected a free server instance before the deadline | received: all instances busy",
+            ));
+        };
+        pipe.wait_for_instance(left)?;
+    }
+}
+
+/// The milliseconds a wait may still take at `now`, for a `deadline`: at
+/// least 1 (the API's `0` is the server's own default), rounded up so that a
+/// remainder under a millisecond still waits. `None` once the deadline has
+/// come.
+fn wait_left(deadline: Instant, now: Instant) -> Option<u32> {
+    let left = deadline.checked_duration_since(now).filter(|left| !left.is_zero())?;
+    let millis = u32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(u32::MAX);
+    // `u32::MAX` is `NMPWAIT_WAIT_FOREVER`, so stop one short of it.
+    Some(millis.min(u32::MAX - 1))
+}
+
+impl AsRawHandle for PipeStream {
+    fn as_raw_handle(&self) -> HANDLE {
+        self.file.as_raw_handle()
     }
 }
 
 impl Read for PipeStream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let mut read = 0u32;
-        let len = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
-        // SAFETY: `buffer` is valid for writes of `len` bytes; `read` is a
-        // valid out-pointer; the handle is owned by `self`.
-        let ok = unsafe {
-            ReadFile(self.handle.raw(), buffer.as_mut_ptr(), len, &mut read, ptr::null_mut())
-        };
-        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(read as usize) }
+        // A read of zero bytes waits until the peer writes something, though
+        // nothing is to be read. `Read` says such a read returns 0.
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        // `&File` reads and writes too, which is what lets the file be shared.
+        (&*self.file).read(buffer)
     }
 }
 
 impl Write for PipeStream {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let mut written = 0u32;
-        let len = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
-        // SAFETY: `buffer` is valid for reads of `len` bytes; `written` is a
-        // valid out-pointer; the handle is owned by `self`.
-        let ok = unsafe {
-            WriteFile(self.handle.raw(), buffer.as_ptr(), len, &mut written, ptr::null_mut())
-        };
-        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(written as usize) }
+        (&*self.file).write(buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        // Pipe writes are complete when `WriteFile` returns. Flushing the
+        // Pipe writes are complete when the write returns. Flushing the
         // file buffers would block until the peer has read everything.
         Ok(())
     }
@@ -486,7 +573,12 @@ impl SectionView {
     fn words(&self) -> &[AtomicU64] {
         // SAFETY: the view is `SECTION_BYTES` long, page-aligned (so aligned
         // for `AtomicU64`), zero-initialised by the kernel, and stays mapped
-        // until `self` is dropped. `AtomicU64` permits shared mutation.
+        // until `self` is dropped. A writable view (`MappedSection`) may be
+        // loaded from and stored to, as `AtomicU64` permits shared mutation.
+        // A read-only view (`ReadOnlySection`) is only ever loaded from, and
+        // only with `Ordering::Relaxed`, the one atomic access defined on
+        // read-only memory: its words go to `SectionReader`, which loads
+        // relaxed and orders them with fences, and to nothing else.
         unsafe { std::slice::from_raw_parts(self.view, SECTION_WORDS) }
     }
 }
@@ -571,7 +663,7 @@ impl ReadOnlySection {
 ///
 /// `text` must point at a string that is NUL-terminated and stays alive
 /// and unchanged during the call.
-pub unsafe fn text_at(text: *const u16) -> String {
+unsafe fn text_at(text: *const u16) -> String {
     let length = (0..)
         .take_while(|&index| {
             // SAFETY: `take_while` only reaches `index` after every earlier
@@ -605,48 +697,76 @@ pub unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL 
     1
 }
 
+/// The units [`machine_text`] first reads into: 512 bytes hold nearly every
+/// value it is asked for, so a read is one call.
+const TEXT_START_UNITS: usize = 256;
+
+/// The most units [`machine_text`] buffers: 1 MiB, far above any name or
+/// version it reads. A longer value reads as missing.
+const TEXT_MAX_UNITS: usize = 512 * 1024;
+
+/// How many reads [`read_text_growing`] makes before it gives up on a value
+/// that grew each time.
+const TEXT_ATTEMPTS: usize = 8;
+
+/// The buffer, in units, for the read that follows an `ERROR_MORE_DATA` on a
+/// buffer of `current` units, given the `needed_bytes` the call reported.
+/// `None` when the value needs more than [`TEXT_MAX_UNITS`], or `current` is
+/// that already.
+///
+/// One unit beyond the size reported, where the limit allows: the value may
+/// grow between the calls. Always above `current`, so a call that reports a
+/// stale size can't hold the loop at the same buffer.
+fn next_text_units(needed_bytes: u32, current: usize) -> Option<usize> {
+    let needed = (needed_bytes as usize).div_ceil(2);
+    if needed > TEXT_MAX_UNITS {
+        return None;
+    }
+    let next = (needed + 1).max(current + 1).min(TEXT_MAX_UNITS);
+    (next > current).then_some(next)
+}
+
+/// Reads a `REG_SZ` value of any length by calling `read` with a buffer and
+/// its size in bytes, as `RegGetValueW` takes them, and with a larger buffer
+/// each time it answers `ERROR_MORE_DATA` (and leaves the size it needs in the
+/// bytes). Gives the buffer of the call that succeeded; `None` after any other
+/// status, a value past [`TEXT_MAX_UNITS`], or [`TEXT_ATTEMPTS`] reads that
+/// each found the value larger again.
+fn read_text_growing(mut read: impl FnMut(&mut [u16], &mut u32) -> u32) -> Option<Vec<u16>> {
+    let mut units = vec![0u16; TEXT_START_UNITS];
+    for _ in 0..TEXT_ATTEMPTS {
+        let mut bytes = (units.len() * 2) as u32;
+        match read(&mut units, &mut bytes) {
+            ERROR_SUCCESS => return Some(units),
+            ERROR_MORE_DATA => units = vec![0u16; next_text_units(bytes, units.len())?],
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// The text of a `REG_SZ` value under `HKEY_LOCAL_MACHINE`, cut at its first
 /// NUL; `None` when the key or value is missing, has another type or can't
 /// be read. `key` is relative to the hive. The value is read whole, whatever
-/// its length.
+/// its length up to 1 MiB, also when it grows while it is read.
 pub fn machine_text(key: &str, name: &str) -> Option<String> {
     let (key, name) = (wide(key), wide(name));
-    let mut bytes = 0u32;
-    // SAFETY: both names are NUL-terminated and outlive the call; a null data
-    // pointer asks for the size only, which `bytes` receives.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_SZ,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut bytes,
-        )
-    };
-    if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
-        return None;
-    }
-    // One extra unit: the value may change between the two calls.
-    let mut units = vec![0u16; bytes as usize / 2 + 1];
-    let mut capacity = (units.len() * 2) as u32;
-    // SAFETY: `units` is valid for writes of `capacity` bytes; the names are
-    // NUL-terminated and outlive the call.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_SZ,
-            ptr::null_mut(),
-            units.as_mut_ptr().cast::<c_void>(),
-            &mut capacity,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return None;
-    }
+    let units = read_text_growing(|units, bytes| {
+        // SAFETY: `units` is valid for writes of `*bytes` bytes (its length
+        // in units, doubled); the names are NUL-terminated and outlive the
+        // call.
+        unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                units.as_mut_ptr().cast::<c_void>(),
+                bytes,
+            )
+        }
+    })?;
     // `RegGetValueW` guarantees NUL termination of `REG_SZ` data.
     Some(from_wide(&units))
 }
@@ -739,9 +859,11 @@ fn after_enumeration(status: u32) -> EnumerationStep {
 mod tests {
     use super::*;
     use crate::sensor::{Sample, SectionWriter};
+    use crate::test_pipe;
     use windows_sys::Win32::Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_KEY_DELETED,
-        ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, SetLastError,
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
+        ERROR_KEY_DELETED, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_UNSUPPORTED_TYPE,
+        SetLastError,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::TOKEN_QUERY;
@@ -1179,6 +1301,328 @@ mod tests {
     fn connecting_to_a_missing_pipe_reports_not_found() {
         let error = PipeStream::connect(r"\\.\pipe\SysPilot-Test.no-such-pipe", 10).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn what_one_end_of_a_pipe_writes_the_other_reads() {
+        let name = test_pipe::unique_name("round-trip");
+        let mut server = test_pipe::server_instance(&name, 1).unwrap();
+        let mut client = PipeStream::connect(&name, 1000).unwrap();
+        client.write_all(b"ping").unwrap();
+        let mut received = [0u8; 4];
+        server.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"ping", "(server read of the client's bytes)");
+        server.write_all(b"pong").unwrap();
+        client.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"pong", "(client read of the server's bytes)");
+    }
+
+    /// A pipe all of whose instances are busy. A wait ends early, as one does
+    /// when an instance frees up and another client takes it first, so the
+    /// caller goes round again.
+    struct FakeBusyPipe {
+        opens: std::cell::Cell<u32>,
+        waits_asked: std::cell::RefCell<Vec<u32>>,
+    }
+
+    impl FakeBusyPipe {
+        fn new() -> Self {
+            Self { opens: std::cell::Cell::new(0), waits_asked: std::cell::RefCell::default() }
+        }
+    }
+
+    impl PipeEntrance for FakeBusyPipe {
+        fn open(&self) -> io::Result<File> {
+            self.opens.set(self.opens.get() + 1);
+            // A connect that never gives up would otherwise spin here for ever.
+            assert!(
+                self.opens.get() <= 500,
+                "(connect to a busy pipe): expected it to give up at its deadline | received: {} opens",
+                self.opens.get()
+            );
+            Err(io::Error::from_raw_os_error(ERROR_PIPE_BUSY.cast_signed()))
+        }
+
+        fn wait_for_instance(&self, timeout_ms: u32) -> io::Result<()> {
+            self.waits_asked.borrow_mut().push(timeout_ms);
+            std::thread::sleep(Duration::from_millis(u64::from(timeout_ms.min(30))));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_pipe_that_stays_busy_is_given_up_on_at_one_deadline() {
+        let pipe = FakeBusyPipe::new();
+        let started = Instant::now();
+        let error = connect_before(&pipe, started + Duration::from_millis(200)).unwrap_err();
+        let waited = started.elapsed();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::TimedOut,
+            "(connect to a pipe that stays busy): expected TimedOut | received: {error}"
+        );
+        assert!(
+            waited >= Duration::from_millis(200),
+            "(connect to a pipe that stays busy): expected to wait out the 200 ms | received: {waited:?}"
+        );
+        let asked = pipe.waits_asked.borrow().clone();
+        assert!(
+            asked.len() > 1 && asked[0] <= 200,
+            "(waits asked): expected several, the first within 200 ms | received: {asked:?}"
+        );
+        // Each wait gets what is left, never the full time again.
+        assert!(
+            asked.windows(2).all(|pair| pair[1] < pair[0]),
+            "(waits asked): expected each shorter than the one before | received: {asked:?}"
+        );
+    }
+
+    #[test]
+    fn the_time_left_to_wait_counts_down_to_the_deadline() {
+        let start = Instant::now();
+        let at = |millis: u64| start + Duration::from_millis(millis);
+        for (deadline, now, expected) in [
+            (at(3000), at(0), Some(3000)),
+            (at(3000), at(2999), Some(1)),
+            // A remainder under a millisecond still waits one.
+            (start + Duration::from_micros(100), start, Some(1)),
+            (at(1000), at(1000), None),
+            (at(1000), at(1500), None),
+            (start + Duration::from_secs(u64::from(u32::MAX)), start, Some(u32::MAX - 1)),
+        ] {
+            assert_eq!(
+                wait_left(deadline, now),
+                expected,
+                "(wait_left of a deadline {:?} ahead): expected {expected:?}",
+                deadline.checked_duration_since(now)
+            );
+        }
+    }
+
+    #[test]
+    fn a_busy_pipe_is_waited_for_until_an_instance_frees_up() {
+        let name = test_pipe::unique_name("freed");
+        let server = test_pipe::server_instance(&name, 1).unwrap();
+        let _first = PipeStream::connect(&name, 1000).unwrap();
+        // The only instance is taken. The server lets the first client go
+        // and listens again after a while.
+        let serving = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let served = test_pipe::serve_the_next_client(&server);
+            (server, served)
+        });
+        let started = Instant::now();
+        let second = PipeStream::connect(&name, 5000);
+        let waited = started.elapsed();
+        let (mut server, served) = serving.join().unwrap();
+        assert!(served.is_ok(), "(server listening again): expected Ok | received: {served:?}");
+        let mut second = second.unwrap_or_else(|error| {
+            panic!("(connect while busy): expected to get in when the instance freed | received: {error}")
+        });
+        assert!(
+            waited >= Duration::from_millis(100) && waited < Duration::from_secs(5),
+            "(connect while busy): expected to wait for the instance | received: {waited:?}"
+        );
+        second.write_all(b"in").unwrap();
+        let mut received = [0u8; 2];
+        server.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"in", "(bytes through the second connection)");
+    }
+
+    #[test]
+    fn a_pipe_with_every_instance_taken_times_out_after_the_time_given() {
+        let name = test_pipe::unique_name("taken");
+        let _server = test_pipe::server_instance(&name, 1).unwrap();
+        let _first = PipeStream::connect(&name, 1000).unwrap();
+        let started = Instant::now();
+        let error = PipeStream::connect(&name, 300).unwrap_err();
+        let waited = started.elapsed();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::TimedOut,
+            "(connect to a pipe with every instance taken): expected TimedOut | received: {error}"
+        );
+        assert!(
+            waited >= Duration::from_millis(250) && waited < Duration::from_secs(5),
+            "(connect to a pipe with every instance taken): expected about 300 ms | received: {waited:?}"
+        );
+    }
+
+    /// A read into no bytes has nothing to wait for, so it must not wait for
+    /// the peer to write some.
+    #[test]
+    fn reading_into_an_empty_buffer_returns_at_once_on_a_quiet_pipe() {
+        let name = test_pipe::unique_name("empty-read");
+        let server = test_pipe::server_instance(&name, 1).unwrap();
+        let mut client = PipeStream::connect(&name, 1000).unwrap();
+        let (done, outcome) = std::sync::mpsc::channel();
+        // On its own thread, so that a read that blocks fails this test
+        // instead of hanging it: dropping the server below ends the read.
+        let reader = std::thread::spawn(move || {
+            let read = client.read(&mut []);
+            let _ = done.send(read.map_err(|error| error.to_string()));
+        });
+        let received = outcome.recv_timeout(std::time::Duration::from_secs(5));
+        drop(server);
+        let _ = reader.join();
+        assert_eq!(
+            received,
+            Ok(Ok(0)),
+            "(read into an empty buffer on a pipe with no data): expected Ok(0) at once"
+        );
+    }
+
+    /// `RegGetValueW` as the registry answers it for a `REG_SZ` value whose
+    /// length in units, terminator included, is the next of `lengths` at each
+    /// call (the last one repeats), so a value that grows between two calls
+    /// can be had without the registry.
+    struct GrowingValue {
+        lengths: Vec<usize>,
+        status: Option<u32>,
+        calls: usize,
+    }
+
+    impl GrowingValue {
+        fn of_lengths(lengths: &[usize]) -> Self {
+            Self { lengths: lengths.to_vec(), status: None, calls: 0 }
+        }
+
+        /// A value that can't be read, whatever its length: the call fails
+        /// with `status`.
+        fn failing_with(status: u32) -> Self {
+            Self { lengths: vec![1], status: Some(status), calls: 0 }
+        }
+
+        fn read(&mut self, units: &mut [u16], bytes: &mut u32) -> u32 {
+            let length = self.lengths[self.calls.min(self.lengths.len() - 1)];
+            self.calls += 1;
+            if let Some(status) = self.status {
+                return status;
+            }
+            let needed = (length * 2) as u32;
+            if *bytes < needed {
+                *bytes = needed;
+                return ERROR_MORE_DATA;
+            }
+            units[..length - 1].fill(u16::from(b'a'));
+            units[length - 1] = 0;
+            *bytes = needed;
+            ERROR_SUCCESS
+        }
+    }
+
+    fn text_read_from(value: &mut GrowingValue) -> Option<String> {
+        read_text_growing(|units, bytes| value.read(units, bytes)).map(|units| from_wide(&units))
+    }
+
+    #[test]
+    fn a_text_that_fits_the_first_buffer_takes_one_read() {
+        let mut value = GrowingValue::of_lengths(&[9]);
+        assert_eq!(text_read_from(&mut value).as_deref(), Some("aaaaaaaa"), "(text read)");
+        assert_eq!(value.calls, 1, "(reads of a value that fits the first buffer)");
+    }
+
+    #[test]
+    fn a_text_longer_than_the_first_buffer_is_read_whole() {
+        let length = TEXT_START_UNITS * 10;
+        let mut value = GrowingValue::of_lengths(&[length]);
+        let text = text_read_from(&mut value);
+        assert_eq!(
+            text.as_deref().map(str::len),
+            Some(length - 1),
+            "(characters read of a value of {length} units): expected all but the terminator"
+        );
+        assert_eq!(value.calls, 2, "(reads: one that sized the value, one that took it)");
+    }
+
+    /// The value was longer again by the time the second call came, which
+    /// the read used to answer with nothing.
+    #[test]
+    fn a_text_that_grows_between_the_reads_is_still_read_whole() {
+        let mut value = GrowingValue::of_lengths(&[400, 900, 3000]);
+        let text = text_read_from(&mut value);
+        assert_eq!(
+            text.as_deref().map(str::len),
+            Some(2999),
+            "(characters read of a value that grew twice): expected 2999"
+        );
+        assert_eq!(
+            value.calls, 4,
+            "(reads of a value that grew twice): expected one for each length and one with room for the last"
+        );
+    }
+
+    #[test]
+    fn a_text_that_keeps_growing_is_given_up_after_the_attempts() {
+        let lengths: Vec<usize> = (1..=100).map(|step| TEXT_START_UNITS + step * 10).collect();
+        let mut value = GrowingValue::of_lengths(&lengths);
+        assert_eq!(
+            text_read_from(&mut value),
+            None,
+            "(a value that is longer at every read): expected no text"
+        );
+        assert_eq!(
+            value.calls, TEXT_ATTEMPTS,
+            "(reads of a value that is longer at every read): expected the attempts"
+        );
+    }
+
+    #[test]
+    fn a_text_beyond_the_largest_buffer_reads_as_missing() {
+        let mut value = GrowingValue::of_lengths(&[TEXT_MAX_UNITS + 1]);
+        assert_eq!(
+            text_read_from(&mut value),
+            None,
+            "(a value of {} units): expected no text",
+            TEXT_MAX_UNITS + 1
+        );
+        assert_eq!(value.calls, 1, "(reads of a value past the limit): expected no second try");
+        let mut value = GrowingValue::of_lengths(&[TEXT_MAX_UNITS]);
+        assert_eq!(
+            text_read_from(&mut value).map(|text| text.len()),
+            Some(TEXT_MAX_UNITS - 1),
+            "(a value of {TEXT_MAX_UNITS} units, the most there is room for)"
+        );
+    }
+
+    #[test]
+    fn a_read_that_fails_for_another_reason_is_not_repeated() {
+        for status in [ERROR_FILE_NOT_FOUND, ERROR_ACCESS_DENIED, ERROR_UNSUPPORTED_TYPE] {
+            let mut value = GrowingValue::failing_with(status);
+            assert_eq!(text_read_from(&mut value), None, "(status {status}): expected no text");
+            assert_eq!(value.calls, 1, "(reads that failed with status {status})");
+        }
+    }
+
+    #[test]
+    fn the_next_buffer_covers_what_was_reported_and_a_unit_more() {
+        assert_eq!(next_text_units(1000, 256), Some(501), "(1000 bytes: 500 units and one more)");
+        assert_eq!(next_text_units(1001, 256), Some(502), "(an odd size rounds up)");
+        assert_eq!(next_text_units(0, 256), Some(257), "(nothing reported still grows)");
+    }
+
+    #[test]
+    fn the_next_buffer_is_always_larger_than_the_last() {
+        for (needed_bytes, current) in [(10, 256), (512, 256), (514, 256), (2, 1000)] {
+            let next = next_text_units(needed_bytes, current);
+            assert!(
+                next.is_some_and(|units| units > current),
+                "(after {needed_bytes} bytes reported over {current} units): expected more than {current} | received: {next:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_next_buffer_stops_at_the_largest() {
+        let largest = (TEXT_MAX_UNITS * 2) as u32;
+        assert_eq!(next_text_units(largest, 256), Some(TEXT_MAX_UNITS), "(a value that just fits)");
+        assert_eq!(next_text_units(largest + 2, 256), None, "(a value one unit too long)");
+        assert_eq!(next_text_units(u32::MAX, 256), None, "(a size of u32::MAX)");
+        assert_eq!(
+            next_text_units(largest, TEXT_MAX_UNITS),
+            None,
+            "(a buffer of the largest size, found too small again)"
+        );
     }
 
     const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";

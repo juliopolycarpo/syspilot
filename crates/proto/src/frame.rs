@@ -3,6 +3,10 @@
 //! A frame is a little-endian `u32` payload length followed by the payload.
 //! The length is checked against [`MAX_FRAME_LEN`] before anything is
 //! allocated, so a hostile peer cannot make the service reserve memory.
+//!
+//! The payload is decoded as one value from its start. Bytes after the value
+//! inside the frame are ignored, not refused, so a peer that appends a field
+//! to a message is still understood as far as the fields both sides know.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -118,7 +122,12 @@ fn read_up_to<R: Read>(reader: &mut R, buffer: &mut [u8]) -> Result<usize, Frame
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::Request;
+    use crate::test_pipe;
+    use crate::win::PipeStream;
     use std::io::Cursor;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     /// A sink that counts `write` calls, to pin one write per frame.
     #[derive(Default)]
@@ -352,5 +361,107 @@ mod tests {
         // Length 1, payload 0xFF: not a valid `bool`.
         let result: Result<bool, _> = read_frame(&mut Cursor::new(vec![1, 0, 0, 0, 0xFF]));
         assert!(matches!(result, Err(FrameError::Malformed(_))), "{result:?}");
+    }
+
+    /// A frame around `payload`, as a peer that doesn't go through
+    /// `write_frame` writes it.
+    fn frame_around(payload: &[u8]) -> Vec<u8> {
+        let mut wire = (payload.len() as u32).to_le_bytes().to_vec();
+        wire.extend_from_slice(payload);
+        wire
+    }
+
+    #[test]
+    fn a_zero_length_frame_holds_a_value_only_when_that_value_has_no_bytes() {
+        let unit: Result<(), _> = read_frame(&mut Cursor::new(frame_around(&[])));
+        assert!(unit.is_ok(), "(zero-length frame read as ()): expected Ok | received: {unit:?}");
+        // Every message has at least its variant index, so a request or a
+        // response never fits in no bytes.
+        let request: Result<Request, _> = read_frame(&mut Cursor::new(frame_around(&[])));
+        assert!(
+            matches!(request, Err(FrameError::Malformed(_))),
+            "(zero-length frame read as a Request): expected Malformed | received: {request:?}"
+        );
+    }
+
+    /// The value is decoded from the start of the payload and what follows it
+    /// inside the frame is dropped, not refused: a peer that appends a field
+    /// to a message is still read as far as the fields both know. The next
+    /// frame starts after the length that was announced.
+    #[test]
+    fn bytes_after_the_value_inside_a_frame_are_ignored() {
+        let value = ("hello".to_owned(), 42u32);
+        let mut payload = postcard::to_extend(&value, Vec::new()).unwrap();
+        payload.extend_from_slice(&[7, 7, 7]);
+        let mut wire = frame_around(&payload);
+        write_frame(&mut wire, &9u32).unwrap();
+
+        let mut reader = Cursor::new(wire);
+        let first: (String, u32) = read_frame(&mut reader).unwrap();
+        assert_eq!(first, value, "(value read from a payload with 3 extra bytes)");
+        let second: u32 = read_frame(&mut reader).unwrap();
+        assert_eq!(second, 9, "(frame after one with extra bytes): expected the next frame whole");
+    }
+
+    /// Reads one frame of `T` on a thread and waits at most 10 s for it, so
+    /// that a read that waits for bytes that never come fails the test
+    /// instead of hanging it.
+    fn read_within_ten_seconds<T: DeserializeOwned + Send + 'static>(
+        mut client: PipeStream,
+    ) -> Result<Result<T, FrameError>, mpsc::RecvTimeoutError> {
+        let (done, outcome) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(read_frame::<_, T>(&mut client));
+        });
+        outcome.recv_timeout(Duration::from_secs(10))
+    }
+
+    #[test]
+    fn a_peer_that_closes_in_the_middle_of_a_frame_over_a_pipe_leaves_a_truncated_one() {
+        let name = test_pipe::unique_name("frame-truncated");
+        let mut server = test_pipe::server_instance(&name, 1).unwrap();
+        let client = PipeStream::connect(&name, 1000).unwrap();
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &"a longer payload".to_owned()).unwrap();
+        server.write_all(&wire[..4 + 5]).unwrap();
+        drop(server);
+        let result = read_within_ten_seconds::<String>(client);
+        assert!(
+            matches!(result, Ok(Err(FrameError::Truncated { expected: 17, received: 5 }))),
+            "(pipe closed after 5 payload bytes): expected Truncated {{ expected: 17, received: 5 }} | received: {result:?}"
+        );
+    }
+
+    #[test]
+    fn a_peer_that_closes_between_frames_over_a_pipe_is_a_clean_close() {
+        let name = test_pipe::unique_name("frame-closed");
+        let mut server = test_pipe::server_instance(&name, 1).unwrap();
+        let client = PipeStream::connect(&name, 1000).unwrap();
+        write_frame(&mut server, &9u32).unwrap();
+        drop(server);
+        let (mut client, mut frames) = (client, Vec::new());
+        for _ in 0..2 {
+            frames.push(read_frame::<_, u32>(&mut client));
+        }
+        assert!(
+            matches!(frames.as_slice(), [Ok(9), Err(FrameError::Closed)]),
+            "(a frame, then the pipe closed): expected [Ok(9), Closed] | received: {frames:?}"
+        );
+    }
+
+    #[test]
+    fn a_zero_length_frame_over_a_pipe_is_read_without_waiting_for_more() {
+        let name = test_pipe::unique_name("frame-empty");
+        let mut server = test_pipe::server_instance(&name, 1).unwrap();
+        let client = PipeStream::connect(&name, 1000).unwrap();
+        server.write_all(&frame_around(&[])).unwrap();
+        // The server stays open: nothing more is coming, but the pipe is not
+        // closed either, so a read that waits for a byte blocks.
+        let result = read_within_ten_seconds::<()>(client);
+        assert!(
+            matches!(result, Ok(Ok(()))),
+            "(zero-length frame on an open pipe): expected Ok(()) at once | received: {result:?}"
+        );
+        drop(server);
     }
 }
