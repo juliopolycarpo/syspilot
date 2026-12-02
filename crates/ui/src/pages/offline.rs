@@ -43,6 +43,21 @@ pub fn connecting() -> View {
     ])
 }
 
+/// A page that has nothing to show before the service's sensor worker has
+/// looked at the machine (decision 69). The rest of the app is shown already.
+pub fn loading_hardware() -> View {
+    centred(vec![
+        ProgressRing::new()
+            .is_active(true)
+            .width(32.0)
+            .height(32.0)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .automation_name("Loading")
+            .into(),
+        widgets::dim(crate::model::HARDWARE_LOADING).into(),
+    ])
+}
+
 fn notice(app: &App) -> Option<View> {
     let (tone, text) = app.notice.as_ref()?;
     Some(widgets::banner(*tone, app.palette, text, None))

@@ -56,7 +56,7 @@ mod tests {
     use super::super::settling::Settling;
     use super::*;
     use crate::backend::{Backend, Failure, Listener};
-    use crate::model::Snapshot;
+    use crate::model::{Hardware, Snapshot};
 
     /// A service that takes its time: it records every request that reaches
     /// it and hands out the answer the test chose, when the test says so.
@@ -78,6 +78,14 @@ mod tests {
     impl Backend for SlowBackend {
         fn load(&self) -> Result<Snapshot, Failure> {
             Ok(Snapshot::default())
+        }
+
+        fn load_without_hardware(&self) -> Result<Snapshot, Failure> {
+            Ok(Snapshot::default())
+        }
+
+        fn load_hardware(&self) -> Result<Hardware, Failure> {
+            Err(Failure::NotRunning)
         }
 
         fn send(&self, request: &Request) -> Result<(), Failure> {

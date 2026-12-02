@@ -32,8 +32,8 @@ use syspilot_proto::tuning::{
 };
 
 use crate::backend::{Backend, Change, Failure, Listener};
-use crate::model::Snapshot;
 use crate::model::power::HELD_BACK_TEXT;
+use crate::model::{Hardware, Snapshot};
 
 /// The built-in catalog, so the demo shows the real texts.
 const CATALOG_SOURCES: [&str; 8] = [
@@ -88,13 +88,23 @@ pub enum Scenario {
     /// settings, so SysPilot stopped putting them back, and the last clock
     /// sync failed.
     RegionHeld,
+    /// As `Healthy`, but the status, the system information and the list of
+    /// sensors come [`SLOW_HARDWARE`] after the rest, as they do from a
+    /// service whose sensor worker takes long to look at the machine (decision
+    /// 68): the pages that show them say they're loading meanwhile.
+    SlowHardware,
 }
+
+/// How long the service of [`Scenario::SlowHardware`] takes to answer what
+/// waits for its sensor worker: how long the worker's look took where this was
+/// measured.
+const SLOW_HARDWARE: Duration = Duration::from_millis(1200);
 
 impl Scenario {
     /// Every scenario. [`Self::parse`] reads names from here and
     /// [`Self::name`] is an exhaustive match, so a scenario has one name and
     /// the parser and the capture scripts see the same list.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Healthy,
         Self::NoDriver,
         Self::StandardUser,
@@ -110,6 +120,7 @@ impl Scenario {
         Self::PowerDesktop,
         Self::PowerUnreadable,
         Self::RegionHeld,
+        Self::SlowHardware,
     ];
 
     /// The value of `--demo` that plays this scenario.
@@ -130,7 +141,13 @@ impl Scenario {
             Self::PowerDesktop => "power-desktop",
             Self::PowerUnreadable => "power-unreadable",
             Self::RegionHeld => "region-held",
+            Self::SlowHardware => "slow-hardware",
         }
+    }
+
+    /// How long the list of sensors takes in this scenario.
+    fn hardware_delay(self) -> Duration {
+        if self == Self::SlowHardware { SLOW_HARDWARE } else { Duration::ZERO }
     }
 
     /// Parses the value of `--demo`.
@@ -262,6 +279,9 @@ pub struct DemoBackend {
     state: OnceLock<Mutex<DemoState>>,
     /// What a listener waits for a change before it reports a sample.
     sample_every: Duration,
+    /// How long [`Backend::load_hardware`] takes. A [`Backend::load`] has what
+    /// it reads without it: a service whose worker has looked at once answers at once.
+    hardware_delay: Duration,
 }
 
 fn unix_now() -> u64 {
@@ -1245,6 +1265,7 @@ impl DemoState {
             }),
             history: if elevated { history(scenario) } else { Vec::new() },
             sensors: sensors(scenario),
+            hardware_loaded: true,
             system: system(),
             catalog: Arc::new(catalog),
             states,
@@ -1257,7 +1278,19 @@ impl DemoBackend {
     /// A demo playing `scenario`. Nothing is built yet: parsing the catalog
     /// takes a while, and this runs before the window exists.
     pub fn new(scenario: Scenario) -> Self {
-        Self { scenario, state: OnceLock::new(), sample_every: SAMPLE_EVERY }
+        Self {
+            scenario,
+            state: OnceLock::new(),
+            sample_every: SAMPLE_EVERY,
+            hardware_delay: scenario.hardware_delay(),
+        }
+    }
+
+    /// The demo with the hardware part taking `delay`, for tests that play
+    /// a slow service without waiting as long as [`SLOW_HARDWARE`].
+    #[cfg(test)]
+    pub(crate) fn reading_hardware_after(self, delay: Duration) -> Self {
+        Self { hardware_delay: delay, ..self }
     }
 
     /// The demo with listeners that wait `every` for a change before they
@@ -1428,6 +1461,19 @@ impl Backend for DemoBackend {
             return Err(Failure::NotRunning);
         }
         Ok(self.state().snapshot.clone())
+    }
+
+    fn load_without_hardware(&self) -> Result<Snapshot, Failure> {
+        Ok(self.load()?.without_hardware())
+    }
+
+    fn load_hardware(&self) -> Result<Hardware, Failure> {
+        // Waits before it takes the state, so that the other part of the
+        // load, which runs beside this one, isn't held up by the lock.
+        std::thread::sleep(self.hardware_delay);
+        self.load()?.hardware().ok_or_else(|| {
+            Failure::Other("(demo hardware): expected a status in every scenario's snapshot".into())
+        })
     }
 
     fn send(&self, request: &Request) -> Result<(), Failure> {
@@ -2218,8 +2264,72 @@ mod tests {
                 "power-desktop",
                 "power-unreadable",
                 "region-held",
+                "slow-hardware",
             ],
-            "(scenario names): expected the 15 names in the order of the enum"
+            "(scenario names): expected the 16 names in the order of the enum"
+        );
+    }
+
+    #[test]
+    fn the_two_parts_of_a_load_make_the_whole_one() {
+        let demo = DemoBackend::new(Scenario::Healthy);
+        let whole = demo.load().unwrap();
+        let part = demo.load_without_hardware().unwrap();
+        assert!(
+            !part.hardware_loaded && part.status.is_none() && part.sensors.sensors.is_empty(),
+            "(demo, part without hardware): expected the status and the list on their way and empty"
+        );
+        assert_eq!(part.states, whole.states, "(demo, part without hardware): expected the states");
+        let hardware = demo.load_hardware().unwrap();
+        assert_eq!(
+            part.with_hardware(hardware),
+            whole,
+            "(demo, both parts): expected the whole load"
+        );
+    }
+
+    #[test]
+    fn only_the_hardware_part_waits_in_a_demo_whose_worker_is_slow() {
+        let delay = Duration::from_millis(150);
+        let demo = DemoBackend::new(Scenario::Healthy).reading_hardware_after(delay);
+
+        let started = std::time::Instant::now();
+        demo.load_without_hardware().unwrap();
+        demo.load().unwrap();
+        assert!(
+            started.elapsed() < delay,
+            "(demo with slow sensors, everything but the list): expected no wait | received: {:?}",
+            started.elapsed()
+        );
+
+        let started = std::time::Instant::now();
+        demo.load_hardware().unwrap();
+        assert!(
+            started.elapsed() >= delay,
+            "(demo with slow sensors, the list): expected a wait of {delay:?} | received: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_slow_hardware_scenario_is_the_healthy_one_with_a_hardware_part_that_takes_long() {
+        assert_eq!(Scenario::SlowHardware.hardware_delay(), SLOW_HARDWARE);
+        for scenario in
+            Scenario::ALL.into_iter().filter(|scenario| *scenario != Scenario::SlowHardware)
+        {
+            assert_eq!(
+                scenario.hardware_delay(),
+                Duration::ZERO,
+                "(--demo {}): expected no wait for the list | received: {:?}",
+                scenario.name(),
+                scenario.hardware_delay()
+            );
+        }
+        let slow = DemoBackend::new(Scenario::SlowHardware).load().unwrap();
+        let healthy = DemoBackend::new(Scenario::Healthy).load().unwrap();
+        assert_eq!(
+            slow.states, healthy.states,
+            "(--demo slow-hardware): expected the healthy data"
         );
     }
 }

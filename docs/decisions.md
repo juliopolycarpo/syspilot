@@ -2663,3 +2663,54 @@ nothing about whether one runs.
 that exists for another reason, or an installer that keeps it between
 sequences, would read as busy; the watch's timeouts bound that wait, as they
 bound a mutex that can't be opened.
+
+## 69. The first load asks for what waits for the sensor worker apart from the rest
+
+**Decision.** While the app has no hardware answers (the first load, and the
+first one after the service was lost), it asks for them on a connection of
+their own, in a background job beside the load: the sensors, the system
+information and the status, in that order (`Backend::load_hardware`). The load
+asks for the rest (hello, profile, history, catalog, states) as before, without
+them (`Backend::load_without_hardware`), and the app shows its pages when that
+is in. A load with the hardware answers in hand asks for everything on one
+connection, as it did. `LoadProgress` ends the round when both parts have
+answered, so that the answer of a failed round isn't taken for the next one's,
+and `Snapshot::over` keeps the hardware answers that came before the rest. The
+listener still starts first (decision 42), and the generation check on
+readings is unchanged (decision 63).
+
+A page that needs them (`Page::needs_hardware`: Power, Time and language,
+Sensors, Fans, Tuning, System, Settings) shows a ring and "Loading from the
+service..." until they are in. Home and the tweak pages show at once. Home
+says "Loading the sensors…" under "Right now" and leaves out the driver card
+and the update and problem banners, which arrive with the status. The demo has
+a `slow-hardware` scenario that delays the second part by 1.2 s, and the tests
+hold it with a named fake.
+
+**Why.** The service answers `Sensors` after its sensor worker has probed the
+machine, and the app made its eight requests one after the other, so nothing
+showed before the probe ended. Putting the status and the system information
+in the first part was tried first and gained nothing: `report_pending` in
+`worker.rs` is true while any probe is under way, so the service parks both
+behind the probe the sensors request starts (median Home 1,554 ms against
+1,550 ms for the whole load, 10 runs each, with the probe held at 1.1 s). With
+the three apart the first screen no longer depends on the probe
+(`docs/architecture/overhead.md` has the runs).
+
+**Alternatives.** Having the service answer `Status` and `SystemInfo` while
+the probe runs does not replace the split in the app. The driver state, the
+features, the fan layout and the whole system inventory are the probe's
+output, so an answer without it needs a "still looking" value in the messages
+(a new `DriverState`, a pending flag on `SystemInfo`, a protocol bump) and a
+status change to tell clients when the look ends. And the app's load asks for
+`Sensors` in the same sequence, which waits for the probe by design, so the
+first screen would still wait for it unless the app takes the list apart, which
+is the split this entry makes. Keeping the pages that need the status on the
+"Connecting" page was dropped: it says the service isn't reached, and it is.
+
+**Cost.** The gain exists only where the probe is slow. On this machine the
+sensor list takes about 0.12 s since decision 58, and the first screen is held
+back by the toolkit's start-up for longer than that, so the first screen moved
+by 36 ms, inside the spread of the runs. The pages that need the hardware
+answers wait on their own for as long as before. The first load holds a second
+connection open until its answers are in.
