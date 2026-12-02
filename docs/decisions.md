@@ -2360,6 +2360,91 @@ against 9, which is why the pages that show it were captured before and after
 **Alternative.** Rename the state in the protocol too. That changes a message
 and needs a `PROTOCOL_VERSION` bump for a word the user never reads there.
 
+## 61. Two entries that set one value to different data are refused, and the later one of a stored pair isn't enforced
+
+**Decision.** Turning on a tweak, saving a custom action that is on, and applying a
+profile are refused when an entry that is on sets the same target to different
+data. The target is a registry value (scope, key and name), a service's start type,
+or a power setting (the plugged in and on battery values are told apart, so one
+entry may set one and another the other). A command has no single target and
+never clashes. The refusal is `Invalid` with a line that names both entries:
+"Other first value sets the same setting as First scratch value, but to something else.
+Turn First scratch value off first." The registry path is in the history, not in
+that line. Same data on both is no clash. The pure check is `engine::clash`, with
+`Action::conflict_target` underneath; it adds no message and no field, so
+`PROTOCOL_VERSION` stays.
+
+A profile saved before this holds such a pair on some machines. The service
+starts anyway and doesn't touch the file. Entries are put in an order: those that
+have applied something first, in the order they applied it, then the others, tweaks
+as they were turned on and then custom actions as they are listed. An entry that
+clashes with an earlier one that is enforced is not enforced: it applies nothing,
+puts back what it applied, and shows Failed with the same line, with one history
+line that names the value. The line is written once: a start that finds it in the
+history doesn't add it again. The entry stays turned on in the profile. An entry
+that clashes only with a refused one is enforced. Turning the earlier one off lets
+the later one apply at once.
+
+The order picks which entry is kept, and no saved original depends on it. A unit's
+saved original is the value the unit before it left, so putting one back out of
+turn writes a value another unit wants and leaves the units after it holding a
+value that was never the original. Say a custom action set a value to 9 over 7,
+then a tweak set it to 1 over 9. The tweak's saved original is 9. Whichever of the
+two is refused, its change is not written back while a unit that stays sets the
+same target (the same registry value, start type or power source, for the same
+user or plan). The unit after it takes over its saved original, as a link leaves a
+list, so the tweak's 9 becomes the 7; the units that stay write their own data
+again if the value is the refused unit's, with no history line. A kept unit that
+is contested is left to its own retry, and a value that is neither one's is a
+change from outside, counted as drift like any other. Turning every entry off
+then restores the 7 whatever order the units were applied in: after a late read of
+`applied.toml` (decision 54), for an entry whose units were applied apart, per
+user, and for three entries in a chain with the one in the middle refused. The
+order still prefers the entry applied first, so that the unit most often left in
+place is the one that holds the original.
+
+**Why.** Each restore by one entry is drift to the other. After three restores one
+becomes contested, and the two then trade the value once per back-off, up to an
+hour apart, with a history that blames "another program" (#283). Neither entry is
+wrong, and the engine can't tell which the user means, so a pair can't be turned
+on. For a stored pair, refusing to start or rewriting the profile would be worse
+than showing a Failed entry. The hand-off is where the units are loaded and
+reverted, so a late read, which the profile-time ranking can't see, is covered
+too.
+
+**Alternative.** Leave units that share a value out of each other's drift
+accounting. That keeps both enabled and still has them overwrite each other on
+every trigger, so the value depends on the order of events.
+
+**Cost.** For entries that have applied nothing yet the order between a tweak and a
+custom action is a rule, not a record: the profile doesn't say which was turned on
+first. The applied order is of an entry's first unit, and the start ranks by the
+profile's order until `applied.toml` is read, so for an entry whose units were
+applied apart (per user, or one with several actions) or a late read the kept
+entry can be the one applied later. That only chooses the winner: the original is
+handed over as described, and the refused entry's own change is never written
+back over the kept one's. A power unit is handed over per source; the sources no
+kept unit sets are reverted as usual. The hand-off needs the same exact target. A
+registry `Start` value and a service action on that service clash, but their
+originals are a number and a start type, so a refused one of them is reverted
+with its own saved original and a kept one's original can be lost; that pair is not
+covered. Names are compared one character at a time after mapping each to
+upper case when that is one character, as `RtlUpcaseUnicodeChar` does, so the
+Greek final sigma is the same name as the other and the Kelvin sign is not a `k`.
+Windows' table and Rust's may differ for a character added to Unicode recently,
+which no name a person types has. A registry action on
+`SYSTEM\CurrentControlSet\Services\<name>\Start` or `\DelayedAutostart` and a
+service action on the same service are one target (a delayed automatic start counts
+as `Start` `2` and `DelayedAutostart` `1`, an automatic one as `2` and `0`; the
+service action writes the second only for an automatic start, as
+`win/services.rs` does). The same key through `ControlSet001` or another control
+set is another path and isn't recognised. The line that tells a refusal is
+checked against the history that was read: a start that couldn't read
+`history.toml` adds it once more, so it can show twice after that start. Two entries that set different keys that Windows ties together
+(a policy and the setting it overrides) aren't found: that needs knowledge of the
+catalog, which the catalog's own one-owner-per-target test covers for built-in
+tweaks.
+
 ## 62. Enter and Escape in the text boxes go through a border; the dialogs keep their own keys
 
 **Decision.** Each text box of the app sits in a plain `Border` (no padding,

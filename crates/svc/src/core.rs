@@ -8,7 +8,10 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use syspilot_engine::enforcer::{Enforcer, EnforcerConfig, Entry, StateStore, TriggerEvent};
+use syspilot_engine::clash::{Claimant, clashes, refused_by_an_earlier};
+use syspilot_engine::enforcer::{
+    Enforcer, EnforcerConfig, Entry, Refusal, StateStore, TriggerEvent,
+};
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
@@ -687,6 +690,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         profile.enabled.retain(|existing| existing != id);
         if enabled {
             profile.enabled.push(id.to_owned());
+            if let Some(refused) = self.clash_involving(&profile, id) {
+                return refused;
+            }
         }
         self.commit(profile, effects)
     }
@@ -695,12 +701,35 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         if let Err(problem) = custom.validate() {
             return error(ErrorCode::Invalid, problem.to_string());
         }
+        let (id, enabled) = (custom.id.clone(), custom.enabled);
         let mut profile = self.profile.clone();
         match profile.custom.iter_mut().find(|existing| existing.id == custom.id) {
             Some(existing) => *existing = custom,
             None => profile.custom.push(custom),
         }
+        // A custom action that is off sets nothing, so it clashes with nothing.
+        if enabled && let Some(refused) = self.clash_involving(&profile, &id) {
+            return refused;
+        }
         self.commit(profile, effects)
+    }
+
+    /// The refusal for `profile` if the entry `id` in it sets a value that
+    /// another entry that is on sets to other data. Only the entries the
+    /// change is about count: a pair the stored profile already holds, which
+    /// the enforcer sets aside, doesn't stop an unrelated change.
+    fn clash_involving(&self, profile: &Profile, id: &str) -> Option<Response> {
+        let claimants = claimants_of(&self.catalog, profile, self.os_build);
+        clashes(&claimants).into_iter().find_map(|clash| {
+            let (subject, other) = if clash.first_id == id {
+                (&clash.first_title, &clash.second_title)
+            } else if clash.second_id == id {
+                (&clash.second_title, &clash.first_title)
+            } else {
+                return None;
+            };
+            Some(error(ErrorCode::Invalid, clash_message(subject, other)))
+        })
     }
 
     fn remove_custom(&mut self, id: &str, effects: &mut Effects) -> Response {
@@ -746,6 +775,13 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         }
         if !self.fan_control && !profile.fans.is_empty() {
             return error(ErrorCode::Unsupported, "Fan control isn't enabled in this build.");
+        }
+        // The whole profile is new, so any pair in it is: the later entry is
+        // the one named as the subject.
+        let claimants = claimants_of(&self.catalog, &profile, self.os_build);
+        if let Some(clash) = clashes(&claimants).into_iter().next() {
+            let message = clash_message(&clash.second_title, &clash.first_title);
+            return error(ErrorCode::Invalid, message);
         }
         effects.logging = profile.logging != self.profile.logging;
         effects.updates = profile.updates != self.profile.updates;
@@ -827,7 +863,61 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             .chain(self.profile.custom.iter().filter(|c| c.enabled).map(|c| c.id.clone()))
             .collect();
         self.enforcer.configure(entries, enabled);
+        // A profile saved before clashing entries were refused can hold a
+        // pair. The one that comes first keeps its value; the later one is
+        // shown as Failed and applies nothing, so the two never fight.
+        //
+        // First is the one applied first, then the profile's order (decision
+        // 61). Putting back the later one's change writes the original it
+        // saved, which is the value of the one applied before it; the other
+        // way round it would write over the kept one's value, and the kept
+        // one's own original would be the other's value for good.
+        let applied = self.enforcer.applied_order();
+        let mut claimants = claimants_of(&self.catalog, &self.profile, self.os_build);
+        claimants.sort_by_key(|claimant| {
+            applied.iter().position(|id| id == claimant.id).unwrap_or(usize::MAX)
+        });
+        let refused = refused_by_an_earlier(&claimants)
+            .into_iter()
+            .map(|clash| {
+                let reason = clash_message(&clash.second_title, &clash.first_title);
+                (clash.second_id, Refusal { reason, target: clash.target })
+            })
+            .collect();
+        self.enforcer.set_refused(refused);
     }
+}
+
+/// The entries `profile` turns on that SysPilot would enforce, catalog tweaks
+/// as they were turned on and then custom actions as they are listed. That is
+/// the order of those that have no unit yet: `configure_enforcer`
+/// puts the entries that have units first, in the order they got them.
+fn claimants_of<'a>(
+    catalog: &'a Catalog,
+    profile: &'a Profile,
+    os_build: u32,
+) -> Vec<Claimant<'a>> {
+    let tweaks = profile
+        .enabled
+        .iter()
+        .filter_map(|id| catalog.get(id))
+        // Checks and tweaks this Windows doesn't have are never enforced.
+        .filter(|tweak| !tweak.audit && tweak.min_build.is_none_or(|min| os_build >= min))
+        .map(|tweak| Claimant { id: &tweak.id, title: &tweak.title, actions: &tweak.actions });
+    let customs = profile.custom.iter().filter(|custom| custom.enabled).map(|custom| Claimant {
+        id: &custom.id,
+        title: &custom.title,
+        actions: std::slice::from_ref(&custom.action),
+    });
+    tweaks.chain(customs).collect()
+}
+
+/// What the app shows when `subject` can't be on beside `other`. The value
+/// itself is for the history's detail, not for this line.
+fn clash_message(subject: &str, other: &str) -> String {
+    format!(
+        "{subject} sets the same setting as {other}, but to something else. Turn {other} off first."
+    )
 }
 
 /// Carries a profile written for an older catalog over to this one, and the
@@ -887,7 +977,7 @@ mod tests {
     use syspilot_engine::fake::{FakePowerOptions, FakeTimeAndLanguage};
     use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings};
     use syspilot_engine::store::MemoryStateStore;
-    use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
+    use syspilot_proto::action::{Action, RegData, RegistryAction, Scope, Trigger};
     use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind};
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
@@ -902,6 +992,26 @@ id = "other.first"
 title = "First scratch value"
 summary = "Sets the first scratch value."
 level = "simple"
+category = "other"
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "First", data = { dword = 1 } }
+
+[[tweak]]
+id = "other.clash"
+title = "Other first value"
+summary = "Sets the first scratch value to something else."
+level = "advanced"
+category = "other"
+source = "https://learn.microsoft.com/windows/"
+[[tweak.action]]
+registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "First", data = { dword = 2 } }
+
+[[tweak]]
+id = "other.agree"
+title = "Same first value"
+summary = "Sets the first scratch value to what the first tweak does."
+level = "advanced"
 category = "other"
 source = "https://learn.microsoft.com/windows/"
 [[tweak.action]]
@@ -1232,6 +1342,301 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(fixture.core.profile().custom.is_empty());
         let error = fixture.refused(Request::RemoveCustom { id: "custom.scratch".into() }, true);
         assert_eq!(error.code, ErrorCode::NotFound);
+    }
+
+    /// What the user is told when `subject` can't be on beside `other`.
+    const CLASH_WITH_FIRST: &str = "Other first value sets the same setting as First scratch value, \
+                                    but to something else. Turn First scratch value off first.";
+
+    /// A custom action that sets the catalog's scratch value `First` to `data`.
+    fn custom_on_first(id: &str, enabled: bool, data: u32) -> CustomAction {
+        let mut action = custom(id, enabled);
+        action.action = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: KEY.into(),
+            name: "First".into(),
+            data: RegData::Dword(data),
+        });
+        action
+    }
+
+    fn assert_refused_as_a_clash(error: ServiceError, message: &str, what: &str) {
+        assert_eq!(
+            error,
+            ServiceError { code: ErrorCode::Invalid, message: message.into() },
+            "({what}): expected the refusal to name both entries"
+        );
+    }
+
+    /// Regression test for #283: two tweaks that set one value to different
+    /// data fought until one was contested, with the history blaming another
+    /// program.
+    #[test]
+    fn a_tweak_that_sets_a_value_another_one_sets_differently_is_refused() {
+        let mut fixture = Fixture::new();
+        fixture.ok(set_tweak("other.first", true));
+
+        let error = fixture.refused(set_tweak("other.clash", true), true);
+        assert_refused_as_a_clash(error, CLASH_WITH_FIRST, "turning on other.clash");
+        assert_eq!(fixture.core.profile().enabled, ["other.first"], "(profile): nothing saved");
+        assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)), "(value) untouched");
+
+        // Off first, then it can be turned on, and the other is the one refused.
+        fixture.ok(set_tweak("other.first", false));
+        fixture.ok(set_tweak("other.clash", true));
+        assert_eq!(fixture.value("First"), Some(RegValue::from_dword(2)));
+        let error = fixture.refused(set_tweak("other.first", true), true);
+        assert_refused_as_a_clash(
+            error,
+            "First scratch value sets the same setting as Other first value, but to something else. \
+             Turn Other first value off first.",
+            "turning on other.first beside other.clash",
+        );
+    }
+
+    #[test]
+    fn a_tweak_that_sets_the_same_data_is_not_a_clash() {
+        let mut fixture = Fixture::new();
+        fixture.ok(set_tweak("other.first", true));
+        fixture.ok(set_tweak("other.agree", true));
+        assert_eq!(fixture.core.profile().enabled, ["other.first", "other.agree"]);
+        assert_eq!(fixture.status("other.agree").state, ActionState::Compliant);
+    }
+
+    #[test]
+    fn a_custom_action_that_sets_a_tweaks_value_differently_is_refused() {
+        let mut fixture = Fixture::new();
+        fixture.ok(set_tweak("other.first", true));
+
+        let error =
+            fixture.refused(Request::PutCustom(custom_on_first("custom.first", true, 9)), true);
+        assert_refused_as_a_clash(
+            error,
+            "Scratch sets the same setting as First scratch value, but to something else. \
+             Turn First scratch value off first.",
+            "a custom action on First set to 9",
+        );
+        assert!(fixture.core.profile().custom.is_empty(), "(custom actions): nothing saved");
+
+        // The same data, and a custom action that is off, are no clash.
+        fixture.ok(Request::PutCustom(custom_on_first("custom.same", true, 1)));
+        fixture.ok(Request::PutCustom(custom_on_first("custom.off", false, 9)));
+        // Turning the one that is off on is what clashes.
+        let error =
+            fixture.refused(Request::PutCustom(custom_on_first("custom.off", true, 9)), true);
+        assert_eq!(error.code, ErrorCode::Invalid, "(turning custom.off on)");
+    }
+
+    #[test]
+    fn a_custom_action_already_on_blocks_a_tweak_that_clashes_with_it() {
+        let mut fixture = Fixture::new();
+        fixture.ok(Request::PutCustom(custom_on_first("custom.first", true, 9)));
+        let error = fixture.refused(set_tweak("other.first", true), true);
+        assert_refused_as_a_clash(
+            error,
+            "First scratch value sets the same setting as Scratch, but to something else. \
+             Turn Scratch off first.",
+            "turning on other.first beside custom.first",
+        );
+    }
+
+    #[test]
+    fn a_profile_that_holds_a_clashing_pair_is_refused_whole() {
+        let mut fixture = Fixture::new();
+        let clashing = Profile {
+            enabled: vec!["other.first".into(), "other.clash".into()],
+            ..Profile::default()
+        };
+        let error = fixture.refused(Request::SetProfile(clashing), true);
+        assert_refused_as_a_clash(error, CLASH_WITH_FIRST, "a profile with both tweaks on");
+        assert_eq!(fixture.value("First"), None, "(value): nothing of a refused profile applied");
+
+        let mut with_custom = Profile { enabled: vec!["other.first".into()], ..Profile::default() };
+        with_custom.custom.push(custom_on_first("custom.first", true, 9));
+        let error = fixture.refused(Request::SetProfile(with_custom), true);
+        assert_eq!(error.code, ErrorCode::Invalid, "(a profile with a tweak and a custom action)");
+
+        let agreeing = Profile {
+            enabled: vec!["other.first".into(), "other.agree".into()],
+            ..Profile::default()
+        };
+        fixture.ok(Request::SetProfile(agreeing));
+        assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)));
+    }
+
+    /// A profile saved before clashing entries were refused: the service
+    /// starts, the entry turned on first keeps the value, and the other is
+    /// Failed with the reason, so the two never fight.
+    #[test]
+    fn a_stored_profile_with_a_clashing_pair_starts_without_a_fight() {
+        let store = MemoryStateStore::default();
+        let stored = Profile {
+            enabled: vec!["other.first".into(), "other.clash".into()],
+            ..Profile::default()
+        };
+        store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+
+        let mut fixture = Fixture::with_store(store, FakeOs::default(), true);
+        assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)), "(value at start)");
+        let first = fixture.status("other.first");
+        assert_eq!(first.state, ActionState::Compliant, "(other.first): expected it applied");
+        let refused = fixture.status("other.clash");
+        assert!(refused.enabled, "(other.clash): expected it still turned on in the profile");
+        assert_eq!(
+            refused.state,
+            ActionState::Failed { error: CLASH_WITH_FIRST.into() },
+            "(other.clash): expected Failed with the reason"
+        );
+
+        // Every kind of evaluation leaves the value alone.
+        for event in [TriggerEvent::Resume, TriggerEvent::Boot, TriggerEvent::Timer] {
+            fixture.core.trigger(&event);
+        }
+        assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)), "(value after triggers)");
+        let lines: Vec<(HistoryKind, String)> =
+            fixture.history().into_iter().rev().map(|event| (event.kind, event.id)).collect();
+        assert_eq!(
+            lines,
+            [
+                (HistoryKind::Failed, "other.clash".to_owned()),
+                (HistoryKind::Applied, "other.first".to_owned())
+            ],
+            "(history): expected the refusal and the one apply, no restore or contest"
+        );
+        let told = fixture.history()[1].detail.clone();
+        assert_eq!(
+            told,
+            format!(r"HKLM\{KEY}\First: {CLASH_WITH_FIRST}"),
+            "(history detail): expected the value named there"
+        );
+        assert!(fixture.core.problems().is_empty(), "(problems): the pair is not a store problem");
+    }
+
+    /// Review of #333: each start added the refusal to history.toml again.
+    #[test]
+    fn a_stored_pair_is_told_once_however_many_times_the_service_starts() {
+        let store = MemoryStateStore::default();
+        let stored = Profile {
+            enabled: vec!["other.first".into(), "other.clash".into()],
+            ..Profile::default()
+        };
+        store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+        let mut fixture = Fixture::with_store(store, FakeOs::default(), true);
+        let mut second = fixture.restarted();
+        let mut third = second.restarted();
+
+        for (label, run) in [("first start", &mut fixture), ("third start", &mut third)] {
+            let told = run
+                .history_with_limit(100)
+                .into_iter()
+                .filter(|event| event.kind == HistoryKind::Failed && event.id == "other.clash")
+                .count();
+            assert_eq!(
+                told, 1,
+                "({label}): expected the refusal told once in all | received: {told}"
+            );
+        }
+        assert!(
+            matches!(second.status("other.clash").state, ActionState::Failed { .. }),
+            "(second start): expected other.clash still Failed"
+        );
+    }
+
+    /// An entry for the enforcer that sets `First` to `data`, as an older
+    /// service that didn't refuse a clash would have applied it.
+    fn entry_on_first(id: &str, data: u32) -> Entry {
+        let action = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: KEY.into(),
+            name: "First".into(),
+            data: RegData::Dword(data),
+        });
+        let triggers = vec![vec![Trigger::Boot, Trigger::Change]];
+        Entry { id: id.into(), actions: vec![action], triggers, audit: false, not_applicable: None }
+    }
+
+    /// Regression test for the review of #333: the entry kept is the one
+    /// applied first, not the one the profile lists first. A custom action
+    /// set `First` to 9 over 7, then a tweak set it to 1 over 9. Keeping the
+    /// tweak would write the custom action's saved 7 over it, and the tweak's
+    /// saved 9 would then be all that turning it off restores: the 7 is lost.
+    #[test]
+    fn the_entry_applied_first_is_kept_so_no_original_is_lost() {
+        let mut fixture = Fixture::new();
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "First",
+            Some(RegValue::from_dword(7)),
+        );
+        fixture.ok(Request::PutCustom(custom_on_first("custom.first", true, 9)));
+        // What an older service did: apply the tweak on top, with no refusal.
+        let entries = vec![entry_on_first("custom.first", 9), entry_on_first("other.first", 1)];
+        let enabled = ["custom.first".to_owned(), "other.first".to_owned()];
+        fixture.core.enforcer().configure(entries, enabled);
+        fixture.core.enforcer().reconcile();
+        assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)), "(older service)");
+        // Its profile lists the tweak first, which is what picked the kept
+        // entry before the applied order did.
+        let stored = Profile {
+            enabled: vec!["other.first".into()],
+            custom: vec![custom_on_first("custom.first", true, 9)],
+            ..Profile::default()
+        };
+        fixture.store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+
+        let mut restarted = fixture.restarted();
+        assert_eq!(
+            restarted.value("First"),
+            Some(RegValue::from_dword(9)),
+            "(value after the start): expected the entry applied first to keep its data, and the \
+             refused tweak's put-back to leave the value the custom action set"
+        );
+        assert_eq!(
+            restarted.status("custom.first").state,
+            ActionState::Compliant,
+            "(custom.first): expected it kept"
+        );
+        assert!(
+            matches!(restarted.status("other.first").state, ActionState::Failed { .. }),
+            "(other.first): expected Failed"
+        );
+        for event in [TriggerEvent::Resume, TriggerEvent::Boot] {
+            restarted.core.trigger(&event);
+        }
+        let kinds: Vec<HistoryKind> =
+            restarted.history().into_iter().rev().map(|event| event.kind).collect();
+        assert!(
+            !kinds.contains(&HistoryKind::Restored) && !kinds.contains(&HistoryKind::Contested),
+            "(history): expected no restore and no contest | received: {kinds:?}"
+        );
+
+        restarted.ok(set_tweak("other.first", false));
+        restarted.ok(Request::PutCustom(custom_on_first("custom.first", false, 9)));
+        assert_eq!(
+            restarted.value("First"),
+            Some(RegValue::from_dword(7)),
+            "(value after both are turned off): expected the original 7 back"
+        );
+    }
+
+    #[test]
+    fn turning_off_the_entry_that_came_first_lets_the_refused_one_apply() {
+        let store = MemoryStateStore::default();
+        let stored = Profile {
+            enabled: vec!["other.first".into(), "other.clash".into()],
+            ..Profile::default()
+        };
+        store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+        let mut fixture = Fixture::with_store(store, FakeOs::default(), true);
+
+        fixture.ok(set_tweak("other.first", false));
+        assert_eq!(
+            fixture.value("First"),
+            Some(RegValue::from_dword(2)),
+            "(value): the other applies"
+        );
+        assert_eq!(fixture.status("other.clash").state, ActionState::Compliant);
     }
 
     #[test]

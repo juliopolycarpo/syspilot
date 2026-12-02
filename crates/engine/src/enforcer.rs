@@ -19,11 +19,11 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use syspilot_proto::action::{Action, Trigger};
+use syspilot_proto::action::{Action, PowerAction, Trigger};
 use syspilot_proto::message::{ActionState, ActionStatus, EntryStatus, HistoryEvent, HistoryKind};
 
 use crate::ops::{self, Detection, Snapshot, Target, WatchSpec};
-use crate::os::{Os, OsError, OsErrorKind};
+use crate::os::{Os, OsError, OsErrorKind, PowerValues};
 
 /// Name under which the applied units are stored.
 pub const APPLIED_STATE_NAME: &str = "applied.toml";
@@ -98,6 +98,16 @@ pub struct Entry {
     pub not_applicable: Option<String>,
 }
 
+/// Why an enabled entry is not enforced: it sets a value that an earlier
+/// entry sets to other data. See [`Enforcer::set_refused`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// What the status says, in the words of a user.
+    pub reason: String,
+    /// The value both set, for the history line.
+    pub target: String,
+}
+
 /// Tunables of the contested-value handling.
 #[derive(Debug, Clone, Copy)]
 pub struct EnforcerConfig {
@@ -147,6 +157,18 @@ pub enum TriggerEvent {
         /// Entry ID.
         id: String,
     },
+}
+
+/// What `Enforcer::hand_over_to_units_that_stay` did with a unit that isn't
+/// wanted.
+enum Handover {
+    /// No unit that stays writes the same state: revert it as usual.
+    None,
+    /// Gone from the chain; nothing is left to revert.
+    Dropped,
+    /// Gone for the power sources a unit that stays sets; the others are
+    /// still to revert.
+    Trimmed,
 }
 
 /// One thing the enforcer changed, as persisted.
@@ -201,6 +223,12 @@ impl AppliedUnit {
     /// session to run a command in and no registry hive loaded.
     fn reachable(&self, users: &[String]) -> bool {
         self.user.as_ref().is_none_or(|sid| users.contains(sid))
+    }
+
+    /// Whether both units write the same state of the same user or plan:
+    /// the one value, start type or power source.
+    fn shares_state(&self, other: &AppliedUnit) -> bool {
+        self.target() == other.target() && self.action.shares_state_with(&other.action)
     }
 
     /// A power action stored without a plan, as an older version did.
@@ -294,6 +322,8 @@ pub struct Enforcer {
     config: EnforcerConfig,
     entries: Vec<Entry>,
     enabled: BTreeSet<String>,
+    /// Enabled entries that aren't enforced, by ID. See [`Enforcer::set_refused`].
+    refused: HashMap<String, Refusal>,
     applied: Vec<AppliedUnit>,
     runtime: HashMap<UnitKey, Runtime>,
     history: VecDeque<HistoryEvent>,
@@ -358,6 +388,7 @@ impl Enforcer {
             config,
             entries: Vec::new(),
             enabled: BTreeSet::new(),
+            refused: HashMap::new(),
             applied: Vec::new(),
             runtime: HashMap::new(),
             history: VecDeque::new(),
@@ -505,6 +536,37 @@ impl Enforcer {
     pub fn configure(&mut self, entries: Vec<Entry>, enabled: impl IntoIterator<Item = String>) {
         self.entries = entries;
         self.enabled = enabled.into_iter().collect();
+    }
+
+    /// Names the enabled entries that are not enforced because they set a
+    /// value that an earlier entry sets to other data, each with why. Such an
+    /// entry applies nothing and puts back what it applied, and its status is
+    /// Failed with the reason: two entries that restore each other's value
+    /// would drift forever, and each would blame the other as "another
+    /// program". Replaces what was set before; call it after
+    /// [`Enforcer::configure`] and before [`Enforcer::reconcile`]. An entry
+    /// refused now and not before is told in the history, unless the history
+    /// already holds that very line: the refused set starts empty at every
+    /// start, and a stored pair would add a line per start.
+    pub fn set_refused(&mut self, refused: HashMap<String, Refusal>) {
+        let mut newly: Vec<(&String, &Refusal)> = refused
+            .iter()
+            .filter(|(id, refusal)| self.refused.get(*id) != Some(*refusal))
+            .collect();
+        newly.sort_by_key(|(id, _)| *id);
+        let lines: Vec<(String, String)> = newly
+            .into_iter()
+            .map(|(id, refusal)| (id.clone(), format!("{}: {}", refusal.target, refusal.reason)))
+            .filter(|(id, detail)| {
+                !self.history.iter().any(|event| {
+                    event.kind == HistoryKind::Failed && event.id == *id && event.detail == *detail
+                })
+            })
+            .collect();
+        self.refused = refused;
+        for (id, detail) in lines {
+            self.record(&id, HistoryKind::Failed, detail);
+        }
     }
 
     /// Says whether what is wanted is unknown: `reason` is why the profile
@@ -1041,6 +1103,21 @@ impl Enforcer {
         }
     }
 
+    /// The IDs of the entries that have units that aren't waiting to be put
+    /// back, in the order their first unit was applied. It decides which of
+    /// two entries that set one value differently keeps it (decision 61): the
+    /// one applied first. That only picks the winner: the refused entry's
+    /// original is handed over when it is reverted, whatever the order.
+    pub fn applied_order(&self) -> Vec<String> {
+        let mut order: Vec<String> = Vec::new();
+        for unit in self.applied.iter().filter(|unit| !unit.revert_pending) {
+            if !order.contains(&unit.entry) {
+                order.push(unit.entry.clone());
+            }
+        }
+        order
+    }
+
     /// Whether `id` names a known entry.
     pub fn has_entry(&self, id: &str) -> bool {
         self.entries.iter().any(|entry| entry.id == id)
@@ -1052,7 +1129,10 @@ impl Enforcer {
 
     /// Whether the entry should currently be enforced.
     fn is_wanted(&self, entry: &Entry) -> bool {
-        self.enabled.contains(&entry.id) && !entry.audit && entry.not_applicable.is_none()
+        self.enabled.contains(&entry.id)
+            && !entry.audit
+            && entry.not_applicable.is_none()
+            && !self.refused.contains_key(&entry.id)
     }
 
     fn triggers_of(&self, unit: &AppliedUnit) -> &[Trigger] {
@@ -1089,6 +1169,188 @@ impl Enforcer {
             .collect()
     }
 
+    /// Whether the unit still belongs to a wanted entry, as it was applied.
+    /// A power unit stored without a plan (by an older version) is not wanted
+    /// in that shape: it is reverted once, into the plan that is active now,
+    /// and units per plan take over.
+    fn unit_is_wanted(&self, unit: &AppliedUnit) -> bool {
+        !unit.is_legacy_power()
+            && self.entry(&unit.entry).is_some_and(|entry| {
+                self.is_wanted(entry)
+                    && entry.actions.get(unit.index as usize) == Some(&unit.action)
+            })
+    }
+
+    /// Takes a unit that isn't wanted out of the chain of units that wrote
+    /// one state, when a unit that stays writes it too.
+    ///
+    /// A unit's snapshot is the state the unit before it left, so writing it
+    /// back puts that earlier unit's value over the one that stays, whatever
+    /// the order: the state would hold a value nobody asked for, and the
+    /// snapshots after it would restore values that were never the original.
+    /// Nothing is written. The unit after this one in the chain takes over
+    /// its snapshot, as a link leaves a list, so the first unit's original
+    /// stays with the unit that now follows it. The units that stay are
+    /// written again if the state isn't theirs any more.
+    ///
+    /// A power unit is handed over per source. Sources no unit that stays
+    /// sets are left in the unit, which the caller reverts as usual.
+    fn hand_over_to_units_that_stay(&mut self, position: usize) -> Handover {
+        let unit = self.applied[position].clone();
+        let staying: Vec<usize> = (0..self.applied.len())
+            .filter(|&other| other != position)
+            .filter(|&other| {
+                self.applied[other].shares_state(&unit) && self.unit_is_wanted(&self.applied[other])
+            })
+            .collect();
+        if staying.is_empty() {
+            return Handover::None;
+        }
+        // What of the unit is left to revert afterwards, and what of it a unit
+        // that stays writes too.
+        let mut rest = unit.action.clone();
+        let mut shared = unit.action.clone();
+        match (&unit.action, &unit.snapshot, &mut rest) {
+            (Action::Power(mine), Snapshot::Power(saved), Action::Power(rest)) => {
+                let stays_set = |pick: fn(&PowerAction) -> Option<u32>| {
+                    pick(mine).is_some()
+                        && staying.iter().any(|&other| {
+                            matches!(&self.applied[other].action, Action::Power(theirs) if pick(theirs).is_some())
+                        })
+                };
+                let (ac_stays, dc_stays) =
+                    (stays_set(|power| power.ac), stays_set(|power| power.dc));
+                shared = Action::Power(PowerAction {
+                    ac: mine.ac.filter(|_| ac_stays),
+                    dc: mine.dc.filter(|_| dc_stays),
+                    ..mine.clone()
+                });
+                if ac_stays {
+                    rest.ac = None;
+                    self.hand_over_source(
+                        position,
+                        &unit,
+                        |power| power.ac,
+                        |values| &mut values.ac,
+                        saved.ac,
+                    );
+                }
+                if dc_stays {
+                    rest.dc = None;
+                    self.hand_over_source(
+                        position,
+                        &unit,
+                        |power| power.dc,
+                        |values| &mut values.dc,
+                        saved.dc,
+                    );
+                }
+            }
+            _ => {
+                let next = (position + 1..self.applied.len())
+                    .find(|&other| self.applied[other].shares_state(&unit));
+                if let Some(next) = next {
+                    self.applied[next].snapshot = unit.snapshot.clone();
+                }
+            }
+        }
+        // The unit written last leaves its value in the state, and that is
+        // the expected reason for a unit that stays to find it different. Any
+        // other value is a change from outside, which the unit's own
+        // enforcement counts and tells, as it does for any drift.
+        let leaves_its_value = matches!(
+            ops::detect(&self.os, &shared, &unit.target()),
+            Ok(Detection::Compliant { .. })
+        );
+        for other in staying {
+            if leaves_its_value {
+                self.write_again_if_different(other);
+            } else {
+                let key = self.applied[other].key();
+                self.enforce(&key, false);
+            }
+        }
+        let nothing_left = match &rest {
+            Action::Power(power) => power.ac.is_none() && power.dc.is_none(),
+            _ => true,
+        };
+        if nothing_left {
+            let described = self.describe_unit(&unit.action, &unit.target());
+            self.applied.remove(position);
+            self.runtime.remove(&unit.key());
+            self.record(&unit.entry, HistoryKind::Reverted, described);
+            Handover::Dropped
+        } else {
+            self.applied[position].action = rest;
+            Handover::Trimmed
+        }
+    }
+
+    /// Hands the saved value of one power source of the unit at `position`
+    /// to the next unit that sets that source.
+    fn hand_over_source(
+        &mut self,
+        position: usize,
+        unit: &AppliedUnit,
+        pick: fn(&PowerAction) -> Option<u32>,
+        slot: fn(&mut PowerValues) -> &mut u32,
+        saved: u32,
+    ) {
+        let next = (position + 1..self.applied.len()).find(|&other| {
+            self.applied[other].shares_state(unit)
+                && matches!(&self.applied[other].action, Action::Power(power) if pick(power).is_some())
+        });
+        if let Some(next) = next {
+            let later = &mut self.applied[next];
+            if let Snapshot::Power(values) = &mut later.snapshot {
+                *slot(values) = saved;
+            }
+            // The flag is about the whole snapshot. A unit that sets only this
+            // source holds nothing else in it, so it takes the sender's flag
+            // as it is, known or not. One that sets both keeps what it has
+            // for the other source, and an unknown original stays unknown.
+            let sets_both = matches!(
+                &later.action,
+                Action::Power(power) if power.ac.is_some() && power.dc.is_some()
+            );
+            if sets_both {
+                later.original_unknown |= unit.original_unknown;
+            } else {
+                later.original_unknown = unit.original_unknown;
+            }
+        }
+    }
+
+    /// Writes a unit's desired state again when the state isn't it, with no
+    /// history line: the unit didn't drift, another unit's revert was
+    /// skipped. A unit that is contested is left alone: its own retry writes
+    /// at the end of the back-off, and writing now would break it.
+    fn write_again_if_different(&mut self, position: usize) {
+        let unit = self.applied[position].clone();
+        let now = self.os.clock.monotonic();
+        let backing_off = self
+            .runtime
+            .get(&unit.key())
+            .and_then(|runtime| runtime.contested_until)
+            .is_some_and(|until| now < until);
+        if backing_off {
+            return;
+        }
+        let outcome = match ops::detect(&self.os, &unit.action, &unit.target()) {
+            Ok(Detection::Different { .. }) => ops::apply(&self.os, &unit.action, &unit.target()),
+            Ok(_) => return,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = outcome {
+            let described = self.describe_unit(&unit.action, &unit.target());
+            self.record(
+                &unit.entry,
+                HistoryKind::Failed,
+                format!("Couldn't set {described} again: {error}"),
+            );
+        }
+    }
+
     fn revert_unwanted(&mut self) -> bool {
         if self.wanted_unread.is_some() {
             return false;
@@ -1099,15 +1361,7 @@ impl Enforcer {
         // earlier ones.
         for position in (0..self.applied.len()).rev() {
             let unit = &self.applied[position];
-            // A power unit stored without a plan (by an older version) is
-            // not wanted in that shape: it is reverted once, into the plan
-            // that is active now, and units per plan take over.
-            let wanted = !unit.is_legacy_power()
-                && self.entry(&unit.entry).is_some_and(|entry| {
-                    self.is_wanted(entry)
-                        && entry.actions.get(unit.index as usize) == Some(&unit.action)
-                });
-            if wanted {
+            if self.unit_is_wanted(unit) {
                 if unit.revert_pending {
                     // Enabled again before the revert happened.
                     self.applied[position].revert_pending = false;
@@ -1121,6 +1375,22 @@ impl Enforcer {
                     self.applied_dirty = true;
                 }
                 continue;
+            }
+            // Its saved original goes to the unit that stays, not into the
+            // value it now holds (decision 61).
+            match self.hand_over_to_units_that_stay(position) {
+                Handover::None => {}
+                Handover::Dropped => {
+                    self.applied_dirty = true;
+                    changed = true;
+                    continue;
+                }
+                // A power unit keeps the sources nobody else sets and is
+                // reverted for those below.
+                Handover::Trimmed => {
+                    self.applied_dirty = true;
+                    changed = true;
+                }
             }
             let unit = self.applied[position].clone();
             let described = self.describe_unit(&unit.action, &unit.target());
@@ -1660,6 +1930,11 @@ impl Enforcer {
     ) -> ActionStatus {
         if let Some(reason) = &entry.not_applicable {
             let state = ActionState::NotApplicable { reason: reason.clone() };
+            return ActionStatus { state, current: String::new() };
+        }
+        // Turned on, but not enforced: it would fight an earlier entry.
+        if let Some(refusal) = self.refused.get(&entry.id) {
+            let state = ActionState::Failed { error: refusal.reason.clone() };
             return ActionStatus { state, current: String::new() };
         }
         let targets = match self.targets_of(action, users, plans) {
@@ -5523,6 +5798,600 @@ dc = 5
             failed
         );
         assert_eq!(combine([not_applicable.clone()].iter()), not_applicable);
+    }
+
+    /// The fixture's key with two entries on `Value`: `first` wants 1 and
+    /// `second` wants 2, both turned on, where the system holds 7.
+    fn fixture_with_two_entries_on_one_value() -> Fixture {
+        let mut fixture = Fixture::new();
+        let entries = vec![
+            registry_entry("first", Scope::Machine, "Value", 1),
+            registry_entry("second", Scope::Machine, "Value", 2),
+        ];
+        fixture.enforcer.configure(entries, ["first".to_owned(), "second".to_owned()]);
+        fixture
+    }
+
+    /// `second` refused for clashing with `first`, as the service says it.
+    fn second_is_refused() -> HashMap<String, Refusal> {
+        let refusal = Refusal {
+            reason: "second sets the same setting as first, but to something else.".into(),
+            target: format!(r"HKLM\{KEY}\Value"),
+        };
+        HashMap::from([("second".to_owned(), refusal)])
+    }
+
+    /// Regression test for #283: with the later entry refused, the first one
+    /// is applied and kept, and the two never trade the value.
+    #[test]
+    fn a_refused_entry_does_not_fight_the_one_it_clashes_with() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+        let delivered = fixture.pump_changes();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after both are turned on): expected the first entry's data"
+        );
+        assert_eq!(
+            fixture.kinds(),
+            [HistoryKind::Failed, HistoryKind::Applied],
+            "(history, {delivered} notifications delivered): expected the refusal told once and the first applied, with no restore or contest"
+        );
+        let states: Vec<ActionState> =
+            fixture.enforcer.status().into_iter().map(|status| status.state).collect();
+        let reason = "second sets the same setting as first, but to something else.";
+        assert_eq!(
+            states,
+            [ActionState::Compliant, ActionState::Failed { error: reason.into() }],
+            "(entry states): expected the first Compliant and the second Failed with the reason"
+        );
+        assert!(fixture.enforcer.status()[1].enabled, "(second): expected it still turned on");
+    }
+
+    #[test]
+    fn a_refusal_names_the_value_in_the_history_and_is_told_once() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.set_refused(second_is_refused());
+        let lines = details_of_kind(&fixture.enforcer, HistoryKind::Failed);
+        assert_eq!(
+            lines,
+            [format!(
+                r"HKLM\{KEY}\Value: second sets the same setting as first, but to something else."
+            )],
+            "(Failed lines after the same refusal twice): expected one, naming the value"
+        );
+    }
+
+    /// Review of #333: a stored pair is refused again at every start, which
+    /// started with nothing refused and added a line to history.toml each time.
+    #[test]
+    fn a_refusal_already_in_the_history_is_not_told_again_after_a_restart() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+
+        let mut restarted = fixture.restarted();
+        restarted.set_refused(second_is_refused());
+        assert_eq!(
+            details_of_kind(&restarted, HistoryKind::Failed).len(),
+            1,
+            "(Failed lines after a start with the same refusal): expected the one from before"
+        );
+
+        let mut other_reason = second_is_refused();
+        if let Some(refusal) = other_reason.get_mut("second") {
+            refusal.reason = "second sets the same setting as third, but to something else.".into();
+        }
+        restarted.set_refused(other_reason);
+        assert_eq!(
+            details_of_kind(&restarted, HistoryKind::Failed).len(),
+            2,
+            "(Failed lines after the refusal names another entry): expected a new line"
+        );
+    }
+
+    #[test]
+    fn entries_are_listed_in_the_order_their_first_unit_was_applied() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        assert_eq!(fixture.enforcer.applied_order(), Vec::<String>::new(), "(nothing applied)");
+        // `second` alone first, then `first` on top of it.
+        let entries = vec![
+            registry_entry("first", Scope::Machine, "Value", 1),
+            registry_entry("second", Scope::Machine, "Value", 2),
+        ];
+        fixture.enforcer.configure(entries.clone(), ["second".to_owned()]);
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(entries, ["second".to_owned(), "first".to_owned()]);
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.enforcer.applied_order(),
+            ["second", "first"],
+            "(second applied before first, configured in the other order)"
+        );
+    }
+
+    /// An entry applied before the clash was known is put back, with the
+    /// first entry's value in place.
+    #[test]
+    fn refusing_an_applied_entry_puts_its_change_back() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(2)),
+            "(both applied, no refusal): expected the later write to hold"
+        );
+
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+        fixture.pump_changes();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(second refused after it was applied): expected the first entry's data back"
+        );
+        assert_eq!(
+            fixture.kinds(),
+            [
+                HistoryKind::Applied,
+                HistoryKind::Applied,
+                HistoryKind::Failed,
+                HistoryKind::Reverted
+            ],
+            "(history): expected the second reverted once, with no restore after"
+        );
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["first"], "(applied units)");
+    }
+
+    #[test]
+    fn lifting_the_refusal_lets_the_entry_apply() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+        fixture.enforcer.set_refused(HashMap::new());
+        fixture.enforcer.reconcile();
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["first", "second"]);
+    }
+
+    /// `id` refused for clashing with another entry, as the service says it.
+    fn refusing(id: &str) -> HashMap<String, Refusal> {
+        let refusal = Refusal {
+            reason: format!("{id} sets the same setting as another entry, but to something else."),
+            target: format!(r"HKLM\{KEY}\Value"),
+        };
+        HashMap::from([(id.to_owned(), refusal)])
+    }
+
+    /// The history says nothing of a fight: no restore, no contest.
+    fn assert_no_fight(enforcer: &Enforcer, label: &str) {
+        let kinds = kinds_of(enforcer);
+        assert!(
+            !kinds
+                .iter()
+                .any(|kind| matches!(kind, HistoryKind::Restored | HistoryKind::Contested)),
+            "({label}): expected no Restored or Contested line | received: {kinds:?}"
+        );
+    }
+
+    /// An entry `id` with one action per `(name, value)`, in this order.
+    fn entry_setting(id: &str, values: &[(&str, u32)]) -> Entry {
+        let actions: Vec<Action> = values
+            .iter()
+            .flat_map(|(name, value)| registry_entry(id, Scope::Machine, name, *value).actions)
+            .collect();
+        let triggers = actions.iter().map(Action::default_triggers).collect();
+        Entry { id: id.into(), actions, triggers, audit: false, not_applicable: None }
+    }
+
+    /// Review of #333: the service started while `applied.toml` was held, so
+    /// the refusal was ranked by the profile's order, and the late read
+    /// reverted the entry applied first with the original saved in it.
+    /// Writing that 7 over the tweak's 1, with the tweak's own snapshot at 9,
+    /// lost the original for good.
+    #[test]
+    fn a_refused_entry_found_by_a_late_read_hands_its_original_to_the_one_that_stays() {
+        let mut fixture = Fixture::new();
+        let custom = registry_entry("custom", Scope::Machine, "Value", 9);
+        let tweak = registry_entry("tweak", Scope::Machine, "Value", 1);
+        // Before the clash was refused: the custom action first, then the tweak.
+        let before = vec![custom.clone(), tweak.clone()];
+        fixture.enforcer.configure(before, ["custom".to_owned(), "tweak".to_owned()]);
+        fixture.enforcer.reconcile();
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(both applied, tweak last)");
+
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, true);
+        let mut restarted = fixture.restarted();
+        // The profile lists the tweak first, so it is the one kept.
+        let profile_order = vec![tweak, custom];
+        let enabled = ["custom".to_owned(), "tweak".to_owned()];
+        restarted.configure(profile_order.clone(), enabled);
+        restarted.set_refused(refusing("custom"));
+        restarted.trigger(&TriggerEvent::Boot);
+        fixture.store.make_unreadable(APPLIED_STATE_NAME, false);
+        let writes = fixture.fake.registry.engine_writes();
+        restarted.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the late read): expected the tweak's data, not the custom action's saved 7"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            writes,
+            "(writes at the late read): expected none, the tweak already holds its data"
+        );
+        assert_no_fight(&restarted, "history after the late read");
+        assert_eq!(unit_entries_of(&restarted), ["tweak"], "(units after the late read)");
+
+        restarted.configure(profile_order, []);
+        restarted.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value with everything off): expected the original from before either entry"
+        );
+    }
+
+    /// Review of #333: an entry with two actions ranks by its first unit, so
+    /// the entry that was refused could be the one applied between its
+    /// units.
+    #[test]
+    fn a_refused_entry_applied_between_the_units_of_the_one_that_stays_loses_no_original() {
+        let fixture = Fixture::new();
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "X", Some(RegValue::from_dword(7)));
+        fixture.fake.registry.set_external(&Hive::Machine, KEY, "Y", Some(RegValue::from_dword(7)));
+        let mut enforcer = fixture.restarted();
+        let only_x = entry_setting("a", &[("X", 1)]);
+        let b = entry_setting("b", &[("Y", 2)]);
+        // A on X, then B on Y, then A grows an action on Y.
+        enforcer.configure(vec![only_x, b.clone()], ["a".to_owned(), "b".to_owned()]);
+        enforcer.reconcile();
+        let a = entry_setting("a", &[("X", 1), ("Y", 1)]);
+        enforcer.configure(vec![a.clone(), b.clone()], ["a".to_owned(), "b".to_owned()]);
+        enforcer.reconcile();
+        let read = |name: &str| fixture.fake.registry.value(&Hive::Machine, KEY, name);
+        assert_eq!(read("Y"), Some(RegValue::from_dword(1)), "(Y with A's second action applied)");
+
+        let refused = HashMap::from([(
+            "b".to_owned(),
+            Refusal { reason: "b clashes with a.".into(), target: format!(r"HKLM\{KEY}\Y") },
+        )]);
+        enforcer.set_refused(refused);
+        enforcer.reconcile();
+        assert_eq!(
+            read("Y"),
+            Some(RegValue::from_dword(1)),
+            "(Y after B was refused): expected A's data, not B's saved 7"
+        );
+        assert_no_fight(&enforcer, "history after B was refused");
+
+        enforcer.configure(vec![a, b], []);
+        enforcer.reconcile();
+        assert_eq!(read("X"), Some(RegValue::from_dword(7)), "(X with everything off)");
+        assert_eq!(
+            read("Y"),
+            Some(RegValue::from_dword(7)),
+            "(Y with everything off): expected the original from before B, not B's value"
+        );
+    }
+
+    /// Review of #333: per-user units are ranked per user, so one entry can be
+    /// first for Alice and second for Bob, and no single ranking suits both.
+    #[test]
+    fn a_refused_entry_that_came_first_for_one_user_and_second_for_another_loses_no_original() {
+        let fake = FakeOs::default();
+        let alice = Hive::User(ALICE.into());
+        let bob = Hive::User(BOB.into());
+        for hive in [&alice, &bob] {
+            fake.registry.set_external(hive, KEY, "Value", Some(RegValue::from_dword(7)));
+        }
+        let mut enforcer = fresh_enforcer(&fake);
+        let entries = vec![
+            registry_entry("a", Scope::User, "Value", 1),
+            registry_entry("b", Scope::User, "Value", 2),
+        ];
+        let both = ["a".to_owned(), "b".to_owned()];
+        // Alice meets A first. Bob signs in with only B on, so he meets B
+        // first, and A reaches his hive after it.
+        fake.sessions.set(&[ALICE]);
+        enforcer.configure(entries.clone(), ["a".to_owned()]);
+        enforcer.reconcile();
+        fake.sessions.set(&[BOB]);
+        enforcer.configure(entries.clone(), ["b".to_owned()]);
+        enforcer.reconcile();
+        fake.sessions.set(&[ALICE, BOB]);
+        enforcer.configure(entries.clone(), both);
+        enforcer.reconcile();
+        let read = |hive: &Hive| fake.registry.value(hive, KEY, "Value");
+        assert_eq!(read(&alice), Some(RegValue::from_dword(2)), "(Alice with both applied)");
+        assert_eq!(read(&bob), Some(RegValue::from_dword(1)), "(Bob with both applied)");
+
+        let refused = HashMap::from([(
+            "b".to_owned(),
+            Refusal { reason: "b clashes with a.".into(), target: format!(r"HKCU\{KEY}\Value") },
+        )]);
+        enforcer.set_refused(refused);
+        enforcer.reconcile();
+        for (who, hive) in [("Alice", &alice), ("Bob", &bob)] {
+            assert_eq!(
+                read(hive),
+                Some(RegValue::from_dword(1)),
+                "({who} after B was refused): expected A's data, not B's saved value"
+            );
+        }
+        assert_no_fight(&enforcer, "history after B was refused");
+
+        enforcer.configure(entries, []);
+        enforcer.reconcile();
+        for (who, hive) in [("Alice", &alice), ("Bob", &bob)] {
+            assert_eq!(
+                read(hive),
+                Some(RegValue::from_dword(7)),
+                "({who} with everything off): expected the original from before either entry"
+            );
+        }
+    }
+
+    /// Review of #333: three entries applied in a chain, the one in the middle
+    /// refused: its revert wrote the first one's value over the last one's.
+    #[test]
+    fn a_refused_entry_in_the_middle_of_a_chain_leaves_the_last_with_the_first_ones_value_to_restore()
+     {
+        let mut fixture = Fixture::new();
+        let entries = vec![
+            registry_entry("a", Scope::Machine, "Value", 1),
+            registry_entry("b", Scope::Machine, "Value", 2),
+            registry_entry("c", Scope::Machine, "Value", 1),
+        ];
+        let all = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        fixture.enforcer.configure(entries.clone(), all);
+        fixture.enforcer.reconcile();
+        assert_eq!(fixture.value(), Some(RegValue::from_dword(1)), "(chain applied, C last)");
+
+        fixture.enforcer.set_refused(refusing("b"));
+        fixture.enforcer.reconcile();
+        fixture.pump_changes();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after B was refused): expected the data A and C agree on"
+        );
+        assert_no_fight(&fixture.enforcer, "history after B was refused");
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["a", "c"], "(units after B was refused)");
+
+        // C off alone gives A's data back, not B's.
+        fixture.enforcer.configure(entries.clone(), ["a".to_owned(), "b".to_owned()]);
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value with only C off): expected A's data, which is still wanted"
+        );
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(7)),
+            "(value with everything off): expected the original from before A"
+        );
+    }
+
+    /// A power entry `id` setting the fixture's setting to `ac` and `dc`, in
+    /// every plan.
+    fn power_entry_setting(id: &str, ac: Option<u32>, dc: Option<u32>) -> Entry {
+        let action = Action::Power(PowerAction {
+            subgroup: SUBGROUP.into(),
+            setting: SETTING.into(),
+            ac,
+            dc,
+        });
+        let triggers = vec![action.default_triggers()];
+        Entry { id: id.into(), actions: vec![action], triggers, audit: false, not_applicable: None }
+    }
+
+    /// Asserts the plugged in and on battery values of `plan`, named `name`.
+    fn assert_power_values(fixture: &PowerFixture, plan: &str, name: &str, ac: u32, dc: u32) {
+        let received =
+            fixture.fake.power.value(plan, SUBGROUP, SETTING).map(|values| (values.ac, values.dc));
+        assert_eq!(
+            received,
+            Some((ac, dc)),
+            "(plan {name}, ac and dc): expected {:?} | received: {received:?}",
+            Some((ac, dc))
+        );
+    }
+
+    /// Review of #333: `p` sets plugged in and on battery to 10 over 5 and 5,
+    /// and `s`, applied later, sets only plugged in to 20 over 10. Refusing
+    /// `p` hands its 5 to `s` for the source they share, and puts back the
+    /// battery value, which only `p` set.
+    #[test]
+    fn a_refused_power_unit_hands_over_the_source_they_share_and_reverts_the_other() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("p", Some(10), Some(10)),
+            power_entry_setting("s", Some(20), None),
+        ];
+        let both = ["p".to_owned(), "s".to_owned()];
+        fixture.enforcer.configure(entries.clone(), both);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with both applied", 20, 10);
+
+        fixture.enforcer.set_refused(refusing("p"));
+        fixture.enforcer.reconcile();
+
+        assert_power_values(&fixture, BALANCED, "balanced after p was refused", 20, 5);
+        assert_power_values(&fixture, SAVER, "saver after p was refused", 20, 20);
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["s", "s"], "(units after p was refused)");
+        assert_no_fight(&fixture.enforcer, "history after p was refused");
+
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
+        assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+    }
+
+    /// The kept unit is the earlier one: `p`'s plugged in value is dropped
+    /// with no write of its snapshot, and `s` sets its own again over it.
+    #[test]
+    fn a_refused_power_unit_applied_after_the_one_that_stays_only_drops_the_shared_source() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("s", Some(20), None),
+            power_entry_setting("p", Some(10), Some(10)),
+        ];
+        let both = ["s".to_owned(), "p".to_owned()];
+        fixture.enforcer.configure(entries.clone(), both);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with both applied", 10, 10);
+
+        fixture.enforcer.set_refused(refusing("p"));
+        fixture.enforcer.reconcile();
+
+        assert_power_values(&fixture, BALANCED, "balanced after p was refused", 20, 5);
+        assert_power_values(&fixture, SAVER, "saver after p was refused", 20, 20);
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["s", "s"], "(units after p was refused)");
+        assert_no_fight(&fixture.enforcer, "history after p was refused");
+
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
+        assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+    }
+
+    /// Review of #333: the unit that stays was written again at once, also
+    /// while it was contested and backing off, which is the one thing a
+    /// contested unit must not get.
+    #[test]
+    fn a_contested_unit_that_stays_is_not_written_during_its_back_off_on_a_handover() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.reconcile();
+        let now = fixture.fake.clock.monotonic();
+        let back_off = Duration::from_secs(60);
+        let first = fixture.enforcer.applied[0].key();
+        fixture.enforcer.runtime.entry(first).or_default().contested_until = Some(now + back_off);
+        let writes = fixture.fake.registry.engine_writes();
+
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(2)),
+            "(value during the back-off after the handover): expected it left for the retry"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            writes,
+            "(writes during the back-off): expected none"
+        );
+        fixture.fake.clock.advance(back_off);
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the back-off): expected the retry to write the unit's data"
+        );
+    }
+
+    /// Review of #333: when the state held neither value of the pair, the
+    /// handover wrote the unit's data quietly and hid the outside change.
+    #[test]
+    fn an_outside_change_found_on_a_handover_is_counted_as_drift() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.reconcile();
+        fixture.set_external_value(9);
+
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the handover): expected the kept entry's data"
+        );
+        assert_eq!(
+            fixture.enforcer.status()[0].drift_count,
+            1,
+            "(drift of the kept entry): expected the outside change counted"
+        );
+        assert!(
+            kinds_of(&fixture.enforcer).contains(&HistoryKind::Restored),
+            "(history): expected a Restored line for the outside change"
+        );
+    }
+
+    /// Marks every stored unit of `id` as one whose saved original is not the
+    /// plan's own, as a plan copied from a tweaked one has.
+    fn mark_original_unknown(enforcer: &mut Enforcer, id: &str, unknown: bool) {
+        for unit in enforcer.applied.iter_mut().filter(|unit| unit.entry == id) {
+            unit.original_unknown = unknown;
+        }
+    }
+
+    /// Review of #333: the flag of the unit whose original is handed over was
+    /// OR-ed into the receiver, so a receiver that held an unknown original
+    /// and was given a known one still wrote nothing when turned off.
+    #[test]
+    fn a_receiver_of_a_known_original_restores_it_when_turned_off() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("p", Some(10), Some(10)),
+            power_entry_setting("s", Some(20), None),
+        ];
+        let both = ["p".to_owned(), "s".to_owned()];
+        fixture.enforcer.configure(entries.clone(), both);
+        fixture.enforcer.reconcile();
+        mark_original_unknown(&mut fixture.enforcer, "s", true);
+
+        fixture.enforcer.set_refused(refusing("p"));
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
+        assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+        assert!(
+            details_of_kind(&fixture.enforcer, HistoryKind::Failed)
+                .iter()
+                .all(|line| !line.contains("Couldn't revert")),
+            "(history): expected no revert left undone"
+        );
+    }
+
+    /// The other way: the sender's original is unknown, so is the receiver's
+    /// now, and turning it off says so instead of writing the tweaked value.
+    #[test]
+    fn a_receiver_of_an_unknown_original_writes_nothing_when_turned_off() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("p", Some(10), Some(10)),
+            power_entry_setting("s", Some(20), None),
+        ];
+        let both = ["p".to_owned(), "s".to_owned()];
+        fixture.enforcer.configure(entries.clone(), both);
+        fixture.enforcer.reconcile();
+        mark_original_unknown(&mut fixture.enforcer, "p", true);
+
+        fixture.enforcer.set_refused(refusing("p"));
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+
+        // The battery value is left too: the flag is about the whole of `p`'s
+        // snapshot, which holds the tweaked values.
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 20, 10);
+        let failed = details_of_kind(&fixture.enforcer, HistoryKind::Failed);
+        assert!(
+            failed.iter().any(|line| line.contains("Couldn't revert")),
+            "(history): expected the unknown original told | received: {failed:?}"
+        );
     }
 
     #[test]
