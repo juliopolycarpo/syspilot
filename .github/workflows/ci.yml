@@ -121,7 +121,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = @()
-          foreach ($test in 'assert', 'leftovers', 'checksum', 'bounded-process', 'app-diagnostics', 'make-icon', 'pawnio-modules', 'release-package') {
+          foreach ($test in 'assert', 'leftovers', 'checksum', 'bounded-process', 'app-diagnostics', 'make-icon', 'pawnio-modules', 'release-package', 'service-version') {
             foreach ($shell in 'pwsh', 'powershell') {
               & $shell -NoProfile -ExecutionPolicy Bypass -File "./scripts/test-$test.ps1"
               if ($LASTEXITCODE -ne 0) { $failed += "(test-$test.ps1 in $shell): expected exit code 0 | received: $LASTEXITCODE" }
@@ -159,6 +159,24 @@ jobs:
           if ($exe.Length -gt $limit) {
             throw "syspilot-svc.exe is over its size budget. See docs/architecture/overhead.md."
           }
+
+      # The WiX tool package.ps1 installs (about 20 MB, 16 s to download) and
+      # the extension it adds to ~\.wix. The tool is installed under
+      # RUNNER_TOOL_CACHE, outside target\, where rust-cache would strip
+      # wix.exe from a restored copy. The key hashes package.ps1, which pins the WiX version, so a
+      # new pin installs afresh.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ runner.tool_cache }}\syspilot-wix
+            ~\.wix
+          key: wix-${{ runner.os }}-${{ hashFiles('scripts/package.ps1') }}
+
+      # The same pinned, SHA-256 checked download as the release workflow:
+      # without it the test packages hold no modules, and copying them, the
+      # installer's harvest and their removal would first run after a tag.
+      - name: Fetch the PawnIO modules
+        run: cargo xtask fetch-modules
 
       # Builds the installer from the release build, as a test instance,
       # then installs, updates and removes it on the runner and fails on

@@ -29,6 +29,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
 . (Join-Path $PSScriptRoot 'bounded-process.ps1')
 . (Join-Path $PSScriptRoot 'app-diagnostics.ps1')
+. (Join-Path $PSScriptRoot 'service-version.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $instance = 'SysPilot-Test.msi'
 $folder = Join-Path $env:ProgramFiles $instance
@@ -93,8 +94,10 @@ function Wait-AppOpen([Diagnostics.Process] $process) {
     throw "(app window): expected a visible SysPilot window within 30 s | received: $what; $($diagnostic -join '; ')"
 }
 
-# Runs Windows Installer without a window and returns its exit code.
-function Invoke-Installer([string] $step, [string[]] $arguments) {
+# Runs Windows Installer without a window and fails unless it exits with
+# `$expectedCode`: 0, or the code of a refusal the test provokes. One that
+# doesn't end in time marks the run as hung, for the clean-up.
+function Invoke-Installer([string] $step, [string[]] $arguments, [int] $expectedCode = 0) {
     $log = Join-Path $logs "$step.log"
     $all = $arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")
     try {
@@ -103,8 +106,8 @@ function Invoke-Installer([string] $step, [string[]] $arguments) {
         $script:hung = $true
         throw
     }
-    if ($code -ne 0) {
-        throw "($step): expected msiexec to exit with 0 | received: $code, see $log"
+    if ($code -ne $expectedCode) {
+        throw "($step): expected msiexec to exit with $expectedCode | received: $code, see $log"
     }
     "ok  $step"
 }
@@ -150,12 +153,26 @@ function Get-InstalledProcesses {
     @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$folder\", [StringComparison]::OrdinalIgnoreCase) })
 }
 
+# The names of the files in a modules folder, sorted; none when it is absent.
+function Get-ModuleName([string] $Folder) {
+    if (Test-Path -LiteralPath $Folder) {
+        @(Get-ChildItem -LiteralPath $Folder -File -Force | ForEach-Object Name | Sort-Object)
+    }
+}
+
 New-Item -ItemType Directory -Force $logs | Out-Null
-$built = (& (Join-Path $repository 'target\x86_64-pc-windows-msvc\release\syspilot-svc.exe') --version).Split(' ')[-1]
+$built = Get-ServiceVersion (Join-Path $repository 'target\x86_64-pc-windows-msvc\release\syspilot-svc.exe')
 $parts = $built.Split('.')
 $newer = '{0}.{1}.{2}' -f $parts[0], $parts[1], ([int] $parts[2] + 1)
 $first = New-TestPackage ''
 $second = New-TestPackage $newer
+# What the first package was given to install from the fetched modules. A
+# package without them would pass every check below and leave the copying,
+# the installer's harvest and their removal to the release workflow.
+$stagedModules = @(Get-ModuleName (Join-Path $repository "dist\$instance-$built-x64\pawnio-modules"))
+if ($stagedModules.Count -eq 0) {
+    throw '(pawnio-modules): expected the fetched modules in the package | received: none. Run cargo xtask fetch-modules first'
+}
 $app = $null
 $passed = $false
 
@@ -179,6 +196,7 @@ try {
     Assert-Same 'script uninstaller removed' $false (Test-Path (Join-Path $folder 'uninstall.ps1'))
     $staged = Join-Path $repository "dist\$instance-$built-x64\README.md"
     Assert-Same 'older file replaced' (Get-FileHash $staged).Hash (Get-FileHash (Join-Path $folder 'README.md')).Hash
+    Assert-Same 'PawnIO modules installed' ($stagedModules -join ', ') ((Get-ModuleName (Join-Path $folder 'pawnio-modules')) -join ', ')
     # @(): PowerShell hands a single result back as the item, not as a list.
     $entries = @(Get-InstalledEntries)
     Assert-Same 'entries in Installed apps' 1 $entries.Count
@@ -213,14 +231,9 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     Assert-Same 'update mode kept' $true ($kept -match 'updates = "automatic"')
     Assert-Same 'custom action kept' $true ($kept -match 'custom\.package-test')
     Assert-Same 'setting still applied' 1 (Get-ItemProperty $scratch).Kept
-    $olderLog = Join-Path $logs 'older-package.log'
-    try {
-        $older = Invoke-BoundedProcess -What "older package, see $olderLog" -FilePath msiexec.exe -Arguments '/i', "`"$first`"", '/qn', '/norestart', '/l*v', "`"$olderLog`"" -Seconds $installerSeconds
-    } catch {
-        $hung = $true
-        throw
-    }
-    Assert-Same 'older package refused' 1603 $older
+    # 1603: a fatal error, which is how the package refuses to replace a
+    # newer one.
+    Invoke-Installer 'older-package' @('/i', "`"$first`"") 1603
 
     # 3. Removal, again with the app open.
     $app = Start-Process (Join-Path $folder 'syspilot.exe') -ArgumentList '--instance', $instance -PassThru

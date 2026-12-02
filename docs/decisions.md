@@ -2577,3 +2577,30 @@ tick would block on a thread the scheduler is not moving, and a skipped sample
 costs one reading.
 
 **Cost.** One more call per pin or move, not per register.
+
+## 66. The package test caches WiX's cabinets and the WiX tool
+
+**Decision.** `scripts/package.ps1` passes `-cabcache target\wix-cabinet-cache`
+to `wix build` for a test instance, never for the product. It installs the
+pinned WiX tool into `<tool root>\syspilot-wix\<version>` (`RUNNER_TOOL_CACHE`
+on a runner, `%LOCALAPPDATA%` elsewhere), and the CI package job caches that
+folder and `~\.wix` with `actions/cache`, keyed on a hash of `package.ps1`.
+
+**Why.** On CI the package test was 97 s once the PawnIO modules were in the
+packages: 46 s of `wix build`, 22 s of installing WiX (16 s to download it, 3 s
+for its first start and 3 s for the Util extension) and 25 s of installing,
+updating and removing. `test-package.ps1` builds two packages from the same
+files, one version apart, and WiX keys a cached cabinet on the content of its
+files, so the second build takes 1 s and not 23 s. A cache of `target\` strips
+the top-level files of each directory in it, so the tool folder lived there as
+a stripped copy that `package.ps1` deleted and installed again each run.
+Outside `target\` nothing strips it. With both changes the step is 56 s.
+
+**Alternative.** Building the two packages in parallel: the same 23 s of CPU on
+two cores, and a second `wix` process sharing `~\.wix`. The cache needs
+neither.
+
+**Cost.** A release package is built from scratch, so a bug in the cache can't
+reach one. A stale cabinet cache can't ship a wrong file: WiX compares the
+content of the files in it. The tool lives outside the checkout, so a machine
+that built before has one more folder in `%LOCALAPPDATA%`.

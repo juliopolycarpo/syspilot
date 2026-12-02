@@ -10,8 +10,9 @@
     licence text. The PawnIO driver itself is never part of a package.
 
     The installer is built with the WiX toolset, a .NET tool. When `wix` is
-    not on the PATH, the pinned version is installed into target\wix-tool,
-    which needs the .NET SDK and, the first time, network access.
+    not on the PATH, the pinned version is installed into
+    %LOCALAPPDATA%\syspilot-wix\<version> (under RUNNER_TOOL_CACHE on a CI
+    runner), which needs the .NET SDK and, the first time, network access.
 
     The package is not signed here. A release is signed afterwards with
     scripts\sign-release.ps1, by a key that never reaches the build.
@@ -46,6 +47,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'checksum.ps1')
 . (Join-Path $PSScriptRoot 'pawnio-modules.ps1')
+. (Join-Path $PSScriptRoot 'service-version.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $repository 'target\x86_64-pc-windows-msvc\release'
 # The WiX version the installer source is written for. Version 5 is the last
@@ -72,7 +74,7 @@ foreach ($executable in $executables + 'syspilot.ico') {
     }
 }
 
-$version = (& (Join-Path $release 'syspilot-svc.exe') --version).Split(' ')[-1]
+$version = Get-ServiceVersion (Join-Path $release 'syspilot-svc.exe')
 if ($PackageVersion) {
     if ($Instance -eq 'SysPilot') {
         throw '(package version): expected -PackageVersion only with a test instance | received: the product'
@@ -81,8 +83,11 @@ if ($PackageVersion) {
 }
 $name = if ($Instance -eq 'SysPilot') { "SysPilot-$version-x64" } else { "$Instance-$version-x64" }
 $stage = Join-Path $repository "dist\$name"
-if (Test-Path $stage) {
-    Remove-Item -Recurse -Force $stage
+# -LiteralPath on what $Instance names: with -Path, an instance such as
+# SysPilot-Test[1] is a pattern that also matches, and so removes, the stage
+# of SysPilot-Test1.
+if (Test-Path -LiteralPath $stage) {
+    Remove-Item -LiteralPath $stage -Recurse -Force
 }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
@@ -105,7 +110,7 @@ Get-ChildItem -Force $release | Where-Object {
     }
 } | Copy-Item -Recurse -Destination $stage
 # Refuse to package build leftovers, whatever a future cargo calls them.
-$leftovers = Get-ChildItem -Force -File $stage | Where-Object { $_.Name -like '.*' }
+$leftovers = Get-ChildItem -LiteralPath $stage -Force -File | Where-Object { $_.Name -like '.*' }
 if ($leftovers) {
     throw "(package): expected no hidden build files in the package | received: $($leftovers.Name -join ', ')"
 }
@@ -156,16 +161,23 @@ if ($SigningThumbprint) {
     }
 }
 
-# The WiX toolset: the one on the PATH, or the pinned one under target\.
+# The WiX toolset: the one on the PATH, or the pinned one in a directory of
+# its version outside the repository, so that every checkout of a machine
+# shares it and CI can cache it on its own: a cache of target\ strips the
+# top-level files of each directory in it, wix.exe among them. CI's
+# RUNNER_TOOL_CACHE is the tool root there; elsewhere it is the user's
+# local application data.
 # WiX 5 was built for .NET 6; it runs on whichever newer runtime is there.
 $env:DOTNET_ROLL_FORWARD = 'Major'
 $wix = (Get-Command wix -ErrorAction SilentlyContinue).Source
 if (-not $wix) {
-    $tools = Join-Path $repository 'target\wix-tool'
+    $toolRoot = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } else { $env:LOCALAPPDATA }
+    $tools = Join-Path $toolRoot "syspilot-wix\$wixVersion"
     $wix = Join-Path $tools 'wix.exe'
-    # The tool directory is kept only if it holds the pinned version. One
-    # with another version was installed before $wixVersion changed.
-    $installed = if (Test-Path $wix) { "$(& $wix --version)".Split('+')[0] }
+    # The directory is kept only if it holds the pinned version, which a
+    # directory named after the version does unless its install was cut
+    # short.
+    $installed = if (Test-Path -LiteralPath $wix) { "$(& $wix --version)".Split('+')[0] }
     if ($installed -ne $wixVersion) {
         $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
         if (-not $dotnet) {
@@ -174,12 +186,11 @@ if (-not $wix) {
         if (-not (Test-Path $dotnet)) {
             throw '(wix): expected the WiX toolset or the .NET SDK to install it with | received: neither'
         }
-        # A tool directory without wix.exe is a broken install: an interrupted
-        # one, or one restored from the CI cache, which strips the top-level
-        # files of every directory under target\. dotnet refuses to install
-        # over what is left, so it goes first, as does another version.
-        if (Test-Path $tools) {
-            Remove-Item -Recurse -Force $tools
+        # A tool directory without wix.exe is a broken install, such as an
+        # interrupted one. dotnet refuses to install over what is left, so
+        # it goes first.
+        if (Test-Path -LiteralPath $tools) {
+            Remove-Item -LiteralPath $tools -Recurse -Force
         }
         & $dotnet tool install wix --version $wixVersion --tool-path $tools
         if ($LASTEXITCODE -ne 0) {
@@ -197,13 +208,18 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $package = Join-Path $repository "dist\$name.msi"
-if (Test-Path $package) {
-    Remove-Item -Force $package
+if (Test-Path -LiteralPath $package) {
+    Remove-Item -LiteralPath $package -Force
 }
+# The compressed cabinet is most of a build's time, and the two test packages
+# of test-package.ps1 differ in the version alone: WiX reuses a cabinet from
+# its cache when every file in it has the same content, so the second package
+# takes seconds. A package for release is always built from scratch.
+$cabinetCache = if ($Instance -ne 'SysPilot') { '-cabcache', (Join-Path $repository 'target\wix-cabinet-cache') } else { @() }
 & $wix build (Join-Path $repository 'installer\syspilot.wxs') `
     -arch x64 -ext WixToolset.Util.wixext -pdbtype none `
     -d "Stage=$stage" -d "Version=$version" -d "Instance=$Instance" `
-    -o $package
+    @cabinetCache -o $package
 if ($LASTEXITCODE -ne 0) {
     throw "(installer): expected wix to build the package | received: exit code $LASTEXITCODE"
 }
@@ -213,5 +229,5 @@ if ($SigningThumbprint) {
 
 $hash = Write-Checksum $package
 
-'{0} ({1:N1} MB)' -f $package, ((Get-Item $package).Length / 1MB)
+'{0} ({1:N1} MB)' -f $package, ((Get-Item -LiteralPath $package).Length / 1MB)
 "sha256 $hash"
