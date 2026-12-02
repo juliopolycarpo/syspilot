@@ -40,7 +40,10 @@ has read from the pipe, and any local user can ask for it).
   16 of the 32, silent connections included, so a single user can't keep the
   others out: the service names the account from the client's process token the
   moment the pipe connects, before anything is read, and refuses a 17th
-  connection at once, freeing its slot (decision 52). All the clients whose
+  connection at once, freeing its slot (decision 52). A connection that waits
+  for the event loop to answer looks every 20 seconds for its client and gives
+  its seat back when the client has left, so a busy loop can't be made to keep
+  them (decision 57). All the clients whose
   process can't be read share a smaller allowance of 4, because a user can make
   their own process unreadable (a token whose DACL grants the service nothing)
   and would otherwise hold two allowances: that leaves 12 of the 32 slots free

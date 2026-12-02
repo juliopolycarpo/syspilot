@@ -2416,6 +2416,35 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
         );
     }
 
+    /// A connection that gives up on a request because its client left
+    /// (#309) drops the receiver of the answer. The loop must neither stop
+    /// nor skip the request: what it asked for is still done, and the
+    /// answer is dropped without a word.
+    #[test]
+    fn a_request_whose_client_left_is_still_run_and_its_answer_dropped() {
+        let fake = FakeOs::default();
+        let mut stepped = SteppedHost::new(&fake, CATALOG);
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        drop(answer);
+
+        let flow = stepped.host.handle(Event::Request {
+            request: Box::new(Request::SetTweak { id: "other.scratch".into(), enabled: true }),
+            elevated: true,
+            sid: None,
+            reply,
+        });
+
+        assert!(
+            flow == Flow::Continue,
+            "(request whose client left): expected the loop to go on | received: stop"
+        );
+        assert_eq!(
+            fake.registry.value(&Hive::Machine, KEY, "Value"),
+            Some(RegValue::from_dword(1)),
+            "(scratch value after a request whose client left): expected it set all the same"
+        );
+    }
+
     /// A profile held at start leaves the logger, the update mode and the
     /// tuning at their defaults. When a wake reads it, they take it in as they
     /// do after a change; the host only told subscribers about the states.

@@ -24,6 +24,10 @@
 //!   One past the limit is refused at once and holds no slot. Clients whose
 //!   account can't be read share [`MAX_CONNECTIONS_UNREADABLE`], so hiding
 //!   from the count buys little.
+//! - A connection that waits for the loop's answer checks every
+//!   [`LIVENESS_CHECK`] that its client is still there, and gives its seat
+//!   and slot back when it isn't. A busy loop can't be made to hold them by
+//!   a client that asked and left.
 
 use std::io;
 use std::os::windows::io::AsRawHandle;
@@ -56,8 +60,10 @@ use crate::privilege::{
 /// and write data, but not `FILE_CREATE_PIPE_INSTANCE` (which generic write
 /// would include), so they cannot add instances of their own.
 const PIPE_ACL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)";
-/// How often an idle subscriber connection checks that its client is still
-/// there. Only connections that carry no sensor ticks ever wait this long.
+/// How often a connection with nothing to write checks that its client is
+/// still there: an idle subscriber, or a request the loop hasn't answered. A
+/// subscriber that carries sensor ticks learns of a closed client from the
+/// failed write.
 const LIVENESS_CHECK: Duration = Duration::from_secs(20);
 
 static NEXT_SUBSCRIBER: AtomicU64 = AtomicU64::new(1);
@@ -386,6 +392,7 @@ const PRODUCTION_LIMITS: PipeLimits = PipeLimits {
     connections: MAX_CONNECTIONS,
     per_user: MAX_CONNECTIONS_PER_USER,
     unreadable: MAX_CONNECTIONS_UNREADABLE,
+    liveness: LIVENESS_CHECK,
 };
 
 /// The limits [`start`] passes the production values of, so tests can use
@@ -401,6 +408,9 @@ struct PipeLimits {
     handshake: Duration,
     /// Connections served at once.
     connections: usize,
+    /// How often a connection with nothing to write checks that its client
+    /// is still there.
+    liveness: Duration,
 }
 
 impl PipeLimits {
@@ -532,10 +542,11 @@ fn client_is_connected(stream: &PipeStream) -> bool {
     peeked != 0
 }
 
-/// Writes events to a subscriber until it leaves or the loop drops it.
-fn forward_events(stream: &mut PipeStream, events: &Receiver<ClientEvent>) {
+/// Writes events to a subscriber until it leaves or the loop drops it. A
+/// quiet one is asked after every `liveness`.
+fn forward_events(stream: &mut PipeStream, events: &Receiver<ClientEvent>, liveness: Duration) {
     loop {
-        match events.recv_timeout(LIVENESS_CHECK) {
+        match events.recv_timeout(liveness) {
             Ok(event) => {
                 if write_frame(stream, &Response::Event(event)).is_err() {
                     return;
@@ -549,6 +560,34 @@ fn forward_events(stream: &mut PipeStream, events: &Receiver<ClientEvent>) {
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Waits for the loop's answer to a request, asking the pipe every
+/// `liveness` whether the client is still there. `None` means nothing will be
+/// written: the client left, or the loop shut down and closed the channel.
+///
+/// The loop can be busy for minutes with one long request, and an app whose
+/// call timed out reconnects, leaving nobody to read this answer. Returning
+/// once the client is gone frees its seat and slot; without that, the retries
+/// of one app fill the account's seats (#309). The loop still runs the
+/// request, and its late answer goes to the dropped receiver, which it
+/// ignores.
+fn wait_for_answer(
+    stream: &PipeStream,
+    response: &Receiver<Response>,
+    liveness: Duration,
+) -> Option<Response> {
+    loop {
+        match response.recv_timeout(liveness) {
+            Ok(response) => return Some(response),
+            Err(RecvTimeoutError::Timeout) => {
+                if !client_is_connected(stream) {
+                    return None;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return None,
         }
     }
 }
@@ -603,7 +642,7 @@ fn serve(mut stream: PipeStream, _seat: Seat, shared: &ConnectionShared, limits:
                 queue.push(Event::Subscribe { id, sensors, sink });
                 // From here the connection only carries events.
                 if write_frame(&mut stream, &Response::Subscribed).is_ok() {
-                    forward_events(&mut stream, &events);
+                    forward_events(&mut stream, &events, limits.liveness);
                 }
                 queue.push(Event::Unsubscribed(id));
                 return;
@@ -615,8 +654,11 @@ fn serve(mut stream: PipeStream, _seat: Seat, shared: &ConnectionShared, limits:
                 let (reply, response) = sync_channel(1);
                 let sid = sid.clone();
                 queue.push(Event::Request { request: Box::new(request), elevated, sid, reply });
-                // A closed channel means the loop is shutting down.
-                let Ok(response) = response.recv() else { return };
+                // No answer means the client left, or the loop is shutting
+                // down.
+                let Some(response) = wait_for_answer(&stream, &response, limits.liveness) else {
+                    return;
+                };
                 if write_frame(&mut stream, &response).is_err() {
                     return;
                 }
@@ -724,6 +766,20 @@ mod tests {
                     }
                 }
             }
+        }
+
+        /// Connects and completes the `Hello` exchange, and returns the raw
+        /// stream, so that a test can send a request and leave without
+        /// reading the answer.
+        fn connect_stream(&self) -> PipeStream {
+            let mut stream = PipeStream::connect(&self.instance.pipe_name(), 3000).unwrap();
+            write_frame(&mut stream, &Request::Hello { protocol: PROTOCOL_VERSION }).unwrap();
+            let welcome = read_frame::<_, Response>(&mut stream).unwrap();
+            assert!(
+                matches!(welcome, Response::Hello(_)),
+                "(first answer): expected Hello | received: {welcome:?}"
+            );
+            stream
         }
 
         /// Blocks until an event arrives and returns it.
@@ -854,6 +910,73 @@ mod tests {
         });
     }
 
+    /// A pipe server whose connections look at their client every 50 ms
+    /// while they wait for the loop, and whose account holds one seat.
+    fn start_one_seat_server() -> TestServer {
+        TestServer::start_limited(PipeLimits {
+            handshake: HANDSHAKE_LIMIT,
+            connections: 2,
+            per_user: 1,
+            unreadable: 1,
+            liveness: Duration::from_millis(50),
+        })
+    }
+
+    /// The regression behind #309: a connection waited for the loop's answer
+    /// with no look at its client, so a client that gave up and left kept
+    /// its seat and slot until the loop answered. The test plays a loop that
+    /// is busy, not gone: it holds the request and its reply for the whole
+    /// test, so a connection that only returns when the channel closes
+    /// never gives the seat back.
+    #[test]
+    fn a_client_that_leaves_while_the_loop_is_busy_gives_its_seat_back() {
+        let server = start_one_seat_server();
+        let mut stream = server.connect_stream();
+        write_frame(&mut stream, &Request::States).unwrap();
+        let Event::Request { reply, .. } = server.next_event() else {
+            panic!("expected a Request event");
+        };
+        drop(stream);
+
+        // The account's one seat is free again although nothing answered.
+        let again = server
+            .connect_when_served("connection of the account after its client left mid-request");
+        assert_eq!(again.welcome().protocol, PROTOCOL_VERSION);
+        assert!(
+            server.pending.wait_until_written(Duration::from_secs(5)),
+            "(request of a client that left): expected settled within 5 s | received: still owed"
+        );
+        // The loop's late answer finds nobody and is dropped.
+        assert!(
+            reply.send(Response::States(vec![])).is_err(),
+            "(late answer for a connection that left): expected the send refused | received: accepted"
+        );
+    }
+
+    /// The other side of the check above: a client that is still there waits
+    /// for as long as the loop takes. The loop answers after 300 ms, six
+    /// times the look interval.
+    #[test]
+    fn a_slow_answer_still_reaches_a_client_that_waits_for_it() {
+        let server = start_one_seat_server();
+        let mut client = server.connect();
+        std::thread::scope(|scope| {
+            let request = scope.spawn(|| client.request(&Request::States));
+            let Event::Request { reply, .. } = server.next_event() else {
+                panic!("expected a Request event");
+            };
+            std::thread::sleep(Duration::from_millis(300));
+            reply.send(Response::States(vec![])).unwrap_or_else(|_| {
+                panic!("(answer after several looks at a waiting client): expected the connection still waiting | received: its end dropped")
+            });
+            assert_eq!(
+                request.join().unwrap().unwrap(),
+                Response::States(vec![]),
+                "(answer after several looks at a waiting client)"
+            );
+        });
+    }
+
     #[test]
     fn second_first_instance_is_refused() {
         let server = TestServer::start();
@@ -958,6 +1081,7 @@ mod tests {
             connections: 1,
             per_user: 1,
             unreadable: 1,
+            liveness: LIVENESS_CHECK,
         };
         let server = TestServer::start_limited(limits);
         let started = Instant::now();
@@ -984,6 +1108,7 @@ mod tests {
             connections: 4,
             per_user: 4,
             unreadable: 1,
+            liveness: LIVENESS_CHECK,
         };
         let server = TestServer::start_limited(limits);
         let mut slow = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
@@ -999,6 +1124,7 @@ mod tests {
             connections: 4,
             per_user: 4,
             unreadable: 1,
+            liveness: LIVENESS_CHECK,
         };
         let server = TestServer::start_limited(limits);
         let mut client = server.connect();
@@ -1060,8 +1186,13 @@ mod tests {
 
     #[test]
     fn one_account_cannot_hold_more_connections_than_its_share() {
-        let limits =
-            PipeLimits { handshake: HANDSHAKE_LIMIT, connections: 4, per_user: 2, unreadable: 1 };
+        let limits = PipeLimits {
+            handshake: HANDSHAKE_LIMIT,
+            connections: 4,
+            per_user: 2,
+            unreadable: 1,
+            liveness: LIVENESS_CHECK,
+        };
         let server = TestServer::start_limited(limits);
         let held = [server.connect(), server.connect()];
         let third = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
@@ -1090,6 +1221,7 @@ mod tests {
             connections: 3,
             per_user: 2,
             unreadable: 1,
+            liveness: LIVENESS_CHECK,
         };
         let (first, second) = (Some("S-1-5-21-1"), Some("S-1-5-21-2"));
         let accounts = ScriptedAccounts::arriving(&[first, first, first, second]);
@@ -1124,6 +1256,7 @@ mod tests {
             connections: 4,
             per_user: 2,
             unreadable: 1,
+            liveness: LIVENESS_CHECK,
         };
         let (own, other) = (Some("S-1-5-21-1"), Some("S-1-5-21-2"));
         let accounts = ScriptedAccounts::arriving(&[own, own, UNREADABLE, UNREADABLE, other]);
