@@ -1294,7 +1294,14 @@ mod tests {
     fn a_program_that_leaves_in_time_is_not_ended() {
         let table = FakeProcessTable::default().running(4120, &image("syspilot.exe"), 3);
         let outcome = wait_then_end(&table, folder(), OWN_PID, FAR, SHORT, QUICK).unwrap();
-        assert!(outcome.waited.is_some(), "(wait): expected a wait | received: {outcome:?}");
+        // The fake's clock moves by what the wait sleeps: three looks find
+        // the program running, so three one-millisecond pauses, and the
+        // fourth finds it gone.
+        assert_eq!(
+            outcome.waited,
+            Some(Duration::from_millis(3)),
+            "(wait): expected three pauses | received: {outcome:?}"
+        );
         assert_eq!((outcome.ended, outcome.survivors), (vec![], vec![]));
         assert_eq!(
             table.asked_to_end(),
@@ -1802,10 +1809,12 @@ mod tests {
         // `TerminateProcess` returns before that, and the process list is no
         // witness: it stopped counting a process whose image can't be read
         // while its object was still unsignaled (#268).
+        // Ended by `TerminateProcess` with exit code 1.
         let state = app.child.try_wait().unwrap();
-        assert!(
-            state.is_some(),
-            "(program that outlived the bound): expected the process exited | received: still running"
+        assert_eq!(
+            state.and_then(|status| status.code()),
+            Some(1),
+            "(program that outlived the bound): expected the process exited with code 1 | received: {state:?}"
         );
     }
 
@@ -1825,9 +1834,10 @@ mod tests {
             "(wait for the process to exit): expected it exited"
         );
         let state = app.child.try_wait().unwrap();
-        assert!(
-            state.is_some(),
-            "(process the wait returned for): expected it exited | received: still running"
+        assert_eq!(
+            state.and_then(|status| status.code()),
+            Some(1),
+            "(process the wait returned for): expected it exited with code 1 | received: {state:?}"
         );
     }
 
@@ -1992,9 +2002,10 @@ mod tests {
             // which `try_wait` asks of the same object (#269). The list and
             // the image path say nothing of that: both change before it.
             let state = app.child.try_wait().unwrap();
-            assert!(
-                state.is_some(),
-                "(program the wait returned for): expected the process exited | received: still running"
+            assert_eq!(
+                state.and_then(|status| status.code()),
+                Some(1),
+                "(program the wait returned for): expected the process exited with code 1 | received: {state:?}"
             );
         });
     }

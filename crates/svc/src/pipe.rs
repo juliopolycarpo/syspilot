@@ -905,9 +905,10 @@ mod tests {
                 server.pending.wait_until_written(Duration::from_secs(5)),
                 "(reply the loop dropped): expected settled within 5 s | received: still owed"
             );
+            let answer = request.join().unwrap();
             assert!(
-                request.join().unwrap().is_err(),
-                "(client of a dropped reply): expected an error"
+                matches!(answer, Err(syspilot_proto::ClientError::Frame(_))),
+                "(client of a dropped reply): expected the connection closed | received: {answer:?}"
             );
         });
     }
@@ -949,9 +950,11 @@ mod tests {
             "(request of a client that left): expected settled within 5 s | received: still owed"
         );
         // The loop's late answer finds nobody and is dropped.
-        assert!(
-            reply.send(Response::States(vec![])).is_err(),
-            "(late answer for a connection that left): expected the send refused | received: accepted"
+        // A refused send hands the answer back.
+        assert_eq!(
+            reply.send(Response::States(vec![])),
+            Err(std::sync::mpsc::SendError(Response::States(vec![]))),
+            "(late answer for a connection that left): expected the send refused"
         );
     }
 
@@ -1355,7 +1358,10 @@ mod tests {
             PipeStream::from_handle(create_instance(&wide(&name), &security, true).unwrap());
         let mut client = connect_with_dynamic_tracking(&name);
         let own = syspilot_engine::win::process_user_sid();
-        assert!(own.is_some(), "(this process's SID): expected one");
+        assert!(
+            own.as_deref().is_some_and(|sid| sid.starts_with("S-1-")),
+            "(this process's SID): expected a SID like S-1-5-... | received: {own:?}"
+        );
 
         assert_eq!(
             pipe_client_sid(&server),

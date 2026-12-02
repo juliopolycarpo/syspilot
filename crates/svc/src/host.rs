@@ -1735,8 +1735,17 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         // the state of a service that has just reported itself stopped.
         host.queue.push(Event::Stop);
         host.thread.take().unwrap().join().unwrap();
-        assert!(Client::connect(&host.instance).is_ok(), "the pipe still accepts connections");
-        assert!(!crate::install::console_run_is_active(&host.instance));
+        let connected =
+            Client::connect(&host.instance).map(drop).map_err(|error| error.to_string());
+        assert_eq!(
+            connected,
+            Ok(()),
+            "(pipe after the loop ended): expected it to accept connections"
+        );
+        assert!(
+            !crate::install::console_run_is_active(&host.instance),
+            "(console run check after the loop ended): expected no active run | received: active"
+        );
     }
 
     #[test]
@@ -1924,11 +1933,19 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert_eq!(client.status().unwrap().update.state, UpdateState::Checking);
         assert_eq!(host.updater.jobs(), [Job::Check]);
 
+        // The host stamps the look with the system clock, so the stamp lies
+        // between the seconds read before the report and after the status.
+        let before = unix_millis() / 1000;
         finish(&host, Job::Check, UpdaterReport::Available("9.9.9".into()));
         wait_for(&mut events, ClientEvent::StatusChanged);
         let update = client.status().unwrap().update;
+        let after = unix_millis() / 1000;
         assert_eq!(update.state, UpdateState::Available { version: "9.9.9".into() });
-        assert!(update.checked_unix.is_some());
+        let stamp = update.checked_unix;
+        assert!(
+            stamp.is_some_and(|stamp| (before..=after).contains(&stamp)),
+            "(update look time): expected a Unix second in {before}..={after} | received: {stamp:?}"
+        );
         assert_eq!(host.updater.jobs(), [Job::Check], "telling mode installs nothing");
 
         client.command(&Request::InstallUpdate).unwrap();

@@ -2382,7 +2382,11 @@ mod tests {
             Ok(()),
             "(stored settings): expected them to pass the checks"
         );
-        assert!(stored.user(SID).is_some(), "(new account): expected it kept");
+        assert_eq!(
+            stored.user(SID).map(|user| user.sid.as_str()),
+            Some(SID),
+            "(new account): expected it kept"
+        );
         assert_eq!(stored.user(&empty), None, "(empty entry): expected it dropped");
         assert_eq!(runner.started().len(), 1, "(new account): expected its job");
     }
@@ -2393,7 +2397,12 @@ mod tests {
         let config = full_of_other_users(kept(&mut keeper));
         assert_eq!(config.users.len(), MAX_USERS, "(fixture): expected 64 accounts");
         let stored = keeper.change(RegionChange::Format("en-US".into()), &config, Some(SID));
-        assert!(stored.is_ok(), "(kept account): expected the change | received: {stored:?}");
+        let stored_user = stored.as_ref().ok().and_then(Option::as_ref).and_then(|c| c.user(SID));
+        assert_eq!(
+            stored_user.and_then(|user| user.format.as_deref()),
+            Some("en-US"),
+            "(kept account): expected the format stored | received: {stored:?}"
+        );
         assert_eq!(runner.started().len(), 1, "(kept account): expected its job");
     }
 

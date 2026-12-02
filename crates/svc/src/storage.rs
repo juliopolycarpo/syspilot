@@ -364,11 +364,8 @@ mod tests {
         let own_sid = syspilot_engine::win::process_user_sid().unwrap();
         let descriptor = SecurityDescriptor::from_sddl(&format!("O:{own_sid}")).unwrap();
         let path = temp.path().join("data");
-        let created = create_dir_with(&path, &descriptor);
-        assert!(
-            created.is_ok(),
-            "(directory owned by {own_sid}): expected it made | received: {created:?}"
-        );
+        let created = create_dir_with(&path, &descriptor).map_err(|error| error.to_string());
+        assert_eq!(created, Ok(()), "(directory owned by {own_sid}): expected it made");
 
         let problem = DataDir::at(path).secure().unwrap_err();
         assert!(problem.contains("owned by SYSTEM or Administrators"), "{problem}");
@@ -487,9 +484,10 @@ mod tests {
             .unwrap();
 
         let text = store.load(PROFILE_NAME).expect("a file that exists is not `None`");
+        let parsed = Profile::parse(&text);
         assert!(
-            Profile::parse(&text).is_err(),
-            "(UTF-16 profile): expected text that fails to parse | received: {text:?}"
+            matches!(parsed, Err(syspilot_proto::profile::ProfileError::Syntax(_))),
+            "(UTF-16 profile): expected a syntax error | received: {parsed:?} for text {text:?}"
         );
     }
 

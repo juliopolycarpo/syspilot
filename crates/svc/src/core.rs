@@ -1209,7 +1209,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let mut fixture = Fixture::new();
         fixture.core.enforcer().note("test", HistoryKind::Applied, "an old line");
         let stored = fixture.store.bytes(HISTORY_STATE_NAME);
-        assert!(stored.is_some(), "(history.toml after a line): expected it saved");
+        let saved_text = String::from_utf8_lossy(stored.as_deref().unwrap_or_default());
+        assert!(
+            saved_text.contains("an old line"),
+            "(history.toml after a line): expected it saved with `an old line` | received: {saved_text:?}"
+        );
         fixture.store.make_unreadable(HISTORY_STATE_NAME, true);
 
         let mut held = fixture.restarted();
@@ -1890,7 +1894,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let mut first = Fixture::new();
         first.ok(set_tweak("other.first", true));
         let saved = first.store.bytes(PROFILE_NAME);
-        assert!(saved.is_some(), "(profile.toml after a change): expected it saved");
+        let saved_text = String::from_utf8_lossy(saved.as_deref().unwrap_or_default());
+        assert!(
+            saved_text.contains("other.first"),
+            "(profile.toml after a change): expected it saved with other.first enabled | received: {saved_text:?}"
+        );
         first.store.make_unreadable(PROFILE_NAME, true);
 
         let mut held = first.restarted();
