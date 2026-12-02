@@ -19,6 +19,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_PIPE_BUSY,
     ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
+use windows_sys::Win32::Globalization::{EnumUILanguagesW, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -41,6 +42,9 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Time::{
+    DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation,
+};
 use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::sensor::{SECTION_BYTES, SECTION_WORDS, SectionError, SectionReader};
@@ -888,6 +892,38 @@ pub unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL 
     let names = unsafe { &mut *(lparam as *mut Vec<String>) };
     names.push(text);
     1
+}
+
+/// The tags of the display languages installed (`EnumUILanguagesW`), as
+/// Windows spells them (`en-US`), in the order it lists them. Not checked
+/// against [`crate::region::validate_tag`]: a caller that passes a tag on
+/// does that.
+pub fn ui_languages() -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    // SAFETY: `tags` outlives the call and is used by nothing else during
+    // it; the callback matches `UILANGUAGE_ENUMPROCW`.
+    unsafe {
+        EnumUILanguagesW(Some(collect_name), MUI_LANGUAGE_NAME, ptr::from_mut(&mut tags) as isize)
+    };
+    tags
+}
+
+/// Every time zone, in the order Windows lists them
+/// (`EnumDynamicTimeZoneInformation`). `TimeZoneKeyName` is a zone's ID, the
+/// name of its registry key; `Bias` is its offset in minutes.
+pub fn time_zones() -> Vec<DYNAMIC_TIME_ZONE_INFORMATION> {
+    let mut found = Vec::new();
+    for index in 0.. {
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        // SAFETY: `zone` is writable and the size the call expects.
+        if unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } != 0 {
+            // `ERROR_NO_MORE_ITEMS` ends the list; any other failure ends
+            // what can be listed.
+            break;
+        }
+        found.push(zone);
+    }
+    found
 }
 
 /// The units [`machine_text`] first reads into: 512 bytes hold nearly every
@@ -2053,6 +2089,36 @@ mod tests {
             // SAFETY: `units` is NUL-terminated and alive for the call.
             let received = unsafe { text_at(units.as_ptr()) };
             assert_eq!(received, expected, "(string at a pointer): expected {expected:?}");
+        }
+    }
+
+    #[test]
+    fn the_installed_display_languages_are_named_tags() {
+        let tags = ui_languages();
+        assert!(
+            !tags.is_empty() && tags.iter().all(|tag| !tag.is_empty() && !tag.contains('\0')),
+            "(display languages): expected one or more non-empty tags | received: {tags:?}"
+        );
+    }
+
+    #[test]
+    fn the_time_zones_are_listed_once_each_with_the_ones_every_windows_has() {
+        let ids: Vec<String> =
+            time_zones().iter().map(|zone| from_wide(&zone.TimeZoneKeyName)).collect();
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "(time zones): expected each ID once | received: {ids:?}"
+        );
+        for expected in ["UTC", "Tokyo Standard Time", "Hawaiian Standard Time"] {
+            assert!(
+                ids.iter().any(|id| id == expected),
+                "(time zones): expected {expected} listed | received {} zones",
+                ids.len()
+            );
         }
     }
 
