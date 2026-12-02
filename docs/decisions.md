@@ -629,18 +629,21 @@ the plan's next unit lands in this rule.
 ## 29. A Radeon library that won't open is reported only beside an AMD adapter
 
 **Decision.** `system_backends` treats a missing `atiadlxx.dll` as no
-backend. Any other failure to load it (a missing function, a failed
-`ADL2_Main_Control_Create`) becomes a backend whose listing fails with the
-error text, which reaches the report's problem, but only when the machine
-has a hardware display adapter whose driver entry has PCI vendor 0x1002. The
-adapters are the ones the graphics kernel lists now, joined to the display
-class entry by name for the vendor in `MatchingDeviceId`. Without one, the
-failure is dropped.
+backend: the loader says so with `ERROR_MOD_NOT_FOUND` or
+`ERROR_FILE_NOT_FOUND`. Any other failure to load it (another loader error,
+a missing function, a failed `ADL2_Main_Control_Create`) becomes a backend
+whose listing fails with the error text, which reaches the report's problem,
+but only when the machine has a hardware display adapter whose driver entry
+has PCI vendor 0x1002. The adapters are the ones the graphics kernel lists
+now, joined to the display class entry by name for the vendor in
+`MatchingDeviceId`. Without one, the failure is dropped.
 
 **Why.** Before, every load error looked like no driver, so a library that was
-there and unusable gave the Tuning page no card and no reason (#157). Always
-reporting it would put a problem the user can't act on on every PC that once
-had a Radeon card: the library stays in System32 after the card is gone, and
+there and unusable gave the Tuning page no card and no reason (#157). That
+fix left the loader's own errors out: `LoadLibraryExW` returning null was
+still no driver, whatever `GetLastError` said (#301). Always reporting a
+failure would put a problem the user can't act on on every PC that once had
+a Radeon card: the library stays in System32 after the card is gone, and
 opening a context without a card is likely to fail. Whether the library
 returns an error code without a card was not checked on hardware, so the
 rule doesn't depend on it.
@@ -648,7 +651,9 @@ rule doesn't depend on it.
 **Cost.** An APU with AMD graphics counts as an AMD adapter, so a PC with
 one and a broken library shows a problem even though the library only drives
 discrete cards. The check reads the registry and the graphics kernel, but
-only after a load failure.
+only after a load failure. A library whose own dependency is missing fails
+with `ERROR_MOD_NOT_FOUND` too, so it is still taken for no driver: the code
+doesn't tell the two apart.
 
 ## 30. A connection has five seconds to send its Hello
 

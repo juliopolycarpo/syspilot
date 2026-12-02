@@ -212,6 +212,12 @@ pub struct AdlAdapter {
 pub enum AdlError {
     /// The library is not on this machine: no AMD driver is installed.
     NotInstalled,
+    /// The loader found a library and refused to load it: a file that is not
+    /// a program, one that failed to start, or one it may not open.
+    Load {
+        /// The Win32 error `LoadLibraryExW` set.
+        code: u32,
+    },
     /// The library lacks a function this module needs.
     MissingExport(&'static str),
     /// A function returned something other than `ADL_OK`.
@@ -261,6 +267,11 @@ impl fmt::Display for AdlError {
             Self::NotInstalled => {
                 f.write_str("(atiadlxx.dll): expected the AMD driver's library | received: none")
             }
+            Self::Load { code } => write!(
+                f,
+                "(atiadlxx.dll): expected the AMD driver's library to load | received: Win32 \
+                 error {code}"
+            ),
             Self::MissingExport(function) => {
                 write!(f, "(atiadlxx.dll): expected the function {function} | received: none")
             }
@@ -1744,6 +1755,11 @@ mod tests {
         assert_eq!(
             AdlError::NotInstalled.to_string(),
             "(atiadlxx.dll): expected the AMD driver's library | received: none"
+        );
+        assert_eq!(
+            AdlError::Load { code: 1114 }.to_string(),
+            "(atiadlxx.dll): expected the AMD driver's library to load | received: Win32 error \
+             1114"
         );
         assert_eq!(
             AdlError::MissingExport("ADL2_Main_Control_Create").to_string(),
