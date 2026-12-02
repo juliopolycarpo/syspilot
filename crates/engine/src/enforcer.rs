@@ -1078,6 +1078,21 @@ impl Enforcer {
         }
     }
 
+    /// The IDs of the entries that have units that aren't waiting to be put
+    /// back, in the order their first unit was applied. It decides which of
+    /// two entries that set one value differently keeps it (decision 61): the
+    /// one applied first, because the other one's saved original is the first
+    /// one's value.
+    pub fn applied_order(&self) -> Vec<String> {
+        let mut order: Vec<String> = Vec::new();
+        for unit in self.applied.iter().filter(|unit| !unit.revert_pending) {
+            if !order.contains(&unit.entry) {
+                order.push(unit.entry.clone());
+            }
+        }
+        order
+    }
+
     /// Whether `id` names a known entry.
     pub fn has_entry(&self, id: &str) -> bool {
         self.entries.iter().any(|entry| entry.id == id)
@@ -5633,6 +5648,26 @@ dc = 5
                 r"HKLM\{KEY}\Value: second sets the same setting as first, but to something else."
             )],
             "(Failed lines after the same refusal twice): expected one, naming the value"
+        );
+    }
+
+    #[test]
+    fn entries_are_listed_in_the_order_their_first_unit_was_applied() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        assert_eq!(fixture.enforcer.applied_order(), Vec::<String>::new(), "(nothing applied)");
+        // `second` alone first, then `first` on top of it.
+        let entries = vec![
+            registry_entry("first", Scope::Machine, "Value", 1),
+            registry_entry("second", Scope::Machine, "Value", 2),
+        ];
+        fixture.enforcer.configure(entries.clone(), ["second".to_owned()]);
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(entries, ["second".to_owned(), "first".to_owned()]);
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.enforcer.applied_order(),
+            ["second", "first"],
+            "(second applied before first, configured in the other order)"
         );
     }
 

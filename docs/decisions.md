@@ -2375,28 +2375,41 @@ that line. Same data on both is no clash. The pure check is `engine::clash`, wit
 `PROTOCOL_VERSION` stays.
 
 A profile saved before this holds such a pair on some machines. The service
-starts anyway and doesn't touch the file. Entries are put in an order, tweaks as
-they were turned on and then custom actions as they are listed, and an entry that
+starts anyway and doesn't touch the file. Entries are put in an order: those that
+have applied something first, in the order they applied it, then the others, tweaks
+as they were turned on and then custom actions as they are listed. An entry that
 clashes with an earlier one that is enforced is not enforced: it applies nothing,
 puts back what it applied, and shows Failed with the same line, with one history
-line that names the value. It stays turned on in the profile. An entry that
-clashes only with a refused one is enforced. Turning the earlier one off lets the
-later one apply at once.
+line that names the value. The entry stays turned on in the profile. An entry
+that clashes only with a refused one is enforced. Turning the earlier one off lets
+the later one apply at once.
+
+The order is the applied order, not the profile's, because of the saved originals.
+Say a custom action set a value to 9 over 7, then a tweak set it to 1 over 9. The
+tweak's saved original is 9. Keeping the tweak and refusing the custom action puts
+back the custom action's 7 over the tweak's 1, the tweak's watch writes 1 again,
+and turning the tweak off later restores 9: the 7 is gone. Refusing the one applied
+last writes its saved original, which is the value of the one applied before it, so
+the kept entry's value stays and its own original is intact.
 
 **Why.** Each restore by one entry is drift to the other. After three restores one
 becomes contested, and the two then trade the value once per back-off, up to an
 hour apart, with a history that blames "another program" (#283). Neither entry is
 wrong, and the engine can't tell which the user means, so a pair can't be turned
-on. For a stored pair the least surprising order is the one the user created, and
-refusing to start or rewriting the profile would be worse than showing a Failed
-entry.
+on. For a stored pair the order in which the entries were applied is the only one
+that can't lose an original, and refusing to start or rewriting the profile would
+be worse than showing a Failed entry.
 
 **Alternative.** Leave units that share a value out of each other's drift
 accounting. That keeps both enabled and still has them overwrite each other on
 every trigger, so the value depends on the order of events.
 
-**Cost.** The order between a tweak and a custom action is a rule, not a record:
-the profile doesn't say which was turned on first. Names are compared with
+**Cost.** For entries that have applied nothing yet the order between a tweak and a
+custom action is a rule, not a record: the profile doesn't say which was turned on
+first. The applied order is of an entry's first unit, so an entry whose units were
+applied apart (a per-user one, for a user who signed in later) is ranked by the
+first. Putting back the later entry writes the value of the earlier one once, as
+the original it saved. Names are compared with
 both sides lower-cased, which matches Windows' case folding for the names a
 person types, not for every Unicode edge. A registry action on
 `SYSTEM\CurrentControlSet\Services\<name>\Start` and a service action on the same

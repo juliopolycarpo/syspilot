@@ -866,7 +866,17 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         // A profile saved before clashing entries were refused can hold a
         // pair. The one that comes first keeps its value; the later one is
         // shown as Failed and applies nothing, so the two never fight.
-        let claimants = claimants_of(&self.catalog, &self.profile, self.os_build);
+        //
+        // First is the one applied first, then the profile's order (decision
+        // 61). Putting back the later one's change writes the original it
+        // saved, which is the value of the one applied before it; the other
+        // way round it would write over the kept one's value, and the kept
+        // one's own original would be the other's value for good.
+        let applied = self.enforcer.applied_order();
+        let mut claimants = claimants_of(&self.catalog, &self.profile, self.os_build);
+        claimants.sort_by_key(|claimant| {
+            applied.iter().position(|id| id == claimant.id).unwrap_or(usize::MAX)
+        });
         let refused = refused_by_an_earlier(&claimants)
             .into_iter()
             .map(|clash| {
@@ -878,9 +888,10 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     }
 }
 
-/// The entries `profile` turns on that SysPilot would enforce, in the order
-/// that decides which one keeps a value two of them set differently: catalog
-/// tweaks as they were turned on, then custom actions as they are listed.
+/// The entries `profile` turns on that SysPilot would enforce, catalog tweaks
+/// as they were turned on and then custom actions as they are listed. That is
+/// the order of those that have no unit yet: `configure_enforcer`
+/// puts the entries that have units first, in the order they got them.
 fn claimants_of<'a>(
     catalog: &'a Catalog,
     profile: &'a Profile,
@@ -966,7 +977,7 @@ mod tests {
     use syspilot_engine::fake::{FakePowerOptions, FakeTimeAndLanguage};
     use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings};
     use syspilot_engine::store::MemoryStateStore;
-    use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
+    use syspilot_proto::action::{Action, RegData, RegistryAction, Scope, Trigger};
     use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind};
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
@@ -1499,6 +1510,84 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             "(history detail): expected the value named there"
         );
         assert!(fixture.core.problems().is_empty(), "(problems): the pair is not a store problem");
+    }
+
+    /// An entry for the enforcer that sets `First` to `data`, as an older
+    /// service that didn't refuse a clash would have applied it.
+    fn entry_on_first(id: &str, data: u32) -> Entry {
+        let action = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: KEY.into(),
+            name: "First".into(),
+            data: RegData::Dword(data),
+        });
+        let triggers = vec![vec![Trigger::Boot, Trigger::Change]];
+        Entry { id: id.into(), actions: vec![action], triggers, audit: false, not_applicable: None }
+    }
+
+    /// Regression test for the review of #333: the entry kept is the one
+    /// applied first, not the one the profile lists first. A custom action
+    /// set `First` to 9 over 7, then a tweak set it to 1 over 9. Keeping the
+    /// tweak would write the custom action's saved 7 over it, and the tweak's
+    /// saved 9 would then be all that turning it off restores: the 7 is lost.
+    #[test]
+    fn the_entry_applied_first_is_kept_so_no_original_is_lost() {
+        let mut fixture = Fixture::new();
+        fixture.fake.registry.set_external(
+            &Hive::Machine,
+            KEY,
+            "First",
+            Some(RegValue::from_dword(7)),
+        );
+        fixture.ok(Request::PutCustom(custom_on_first("custom.first", true, 9)));
+        // What an older service did: apply the tweak on top, with no refusal.
+        let entries = vec![entry_on_first("custom.first", 9), entry_on_first("other.first", 1)];
+        let enabled = ["custom.first".to_owned(), "other.first".to_owned()];
+        fixture.core.enforcer().configure(entries, enabled);
+        fixture.core.enforcer().reconcile();
+        assert_eq!(fixture.value("First"), Some(RegValue::from_dword(1)), "(older service)");
+        // Its profile lists the tweak first, which is what picked the kept
+        // entry before the applied order did.
+        let stored = Profile {
+            enabled: vec!["other.first".into()],
+            custom: vec![custom_on_first("custom.first", true, 9)],
+            ..Profile::default()
+        };
+        fixture.store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+
+        let mut restarted = fixture.restarted();
+        assert_eq!(
+            restarted.value("First"),
+            Some(RegValue::from_dword(9)),
+            "(value after the start): expected the entry applied first to keep its data, and the \
+             refused tweak's put-back to leave the value the custom action set"
+        );
+        assert_eq!(
+            restarted.status("custom.first").state,
+            ActionState::Compliant,
+            "(custom.first): expected it kept"
+        );
+        assert!(
+            matches!(restarted.status("other.first").state, ActionState::Failed { .. }),
+            "(other.first): expected Failed"
+        );
+        for event in [TriggerEvent::Resume, TriggerEvent::Boot] {
+            restarted.core.trigger(&event);
+        }
+        let kinds: Vec<HistoryKind> =
+            restarted.history().into_iter().rev().map(|event| event.kind).collect();
+        assert!(
+            !kinds.contains(&HistoryKind::Restored) && !kinds.contains(&HistoryKind::Contested),
+            "(history): expected no restore and no contest | received: {kinds:?}"
+        );
+
+        restarted.ok(set_tweak("other.first", false));
+        restarted.ok(Request::PutCustom(custom_on_first("custom.first", false, 9)));
+        assert_eq!(
+            restarted.value("First"),
+            Some(RegValue::from_dword(7)),
+            "(value after both are turned off): expected the original 7 back"
+        );
     }
 
     #[test]

@@ -265,8 +265,10 @@ Restoring is drift to the other writer, so two enabled entries that set the same
 registry value, service start type or power setting to different data would
 trade it. The service refuses to turn on the second one (a tweak, a custom action
 or a profile), naming both (decision 61). A profile stored before that rule can
-hold such a pair: the entry that comes first (tweaks in the order they were
-turned on, then custom actions) keeps the value, and the other isn't enforced. It
+hold such a pair: the entry that was applied first keeps the value (entries that
+applied nothing yet follow, tweaks in the order they were turned on, then custom
+actions), and the other isn't enforced. Putting its change back writes the value
+of the first, the original it saved, so no original is lost. It
 is Failed with the reason, applies nothing and puts back what it applied. Same
 data on both is fine.
 
