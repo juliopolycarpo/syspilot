@@ -185,21 +185,20 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
     widgets::card().content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(rows)).into()
 }
 
-/// The rows of a folded group in a page column `content` wide, as wide as the
-/// rows of the card above them.
+/// The "More readings" group of a device, without its change callback: a
+/// header counting the `count` readings and `rows` as its content.
 ///
-/// The toolkit has no content alignment for an `Expander`, and the control
-/// centers its content at the width the content asks for: the rows were 72 px
-/// narrower than the card's at each side in a window of 1180 px. A width of the
-/// card's inside has them fill the control instead, which leaves its content
-/// the same padding and border as a card (checked with UI Automation; decision
-/// 45).
-fn folded_rows(content: f64, rows: Vec<KeyedView>) -> View {
-    StackPanel::new()
-        .width(model::card_inner_width(content))
-        .spacing(GAP_MEDIUM)
-        .keyed_children(rows)
-        .into()
+/// An `Expander` centers its content at the width the content asks for unless
+/// told to stretch it, which has the rows fill the control as wide as the rows
+/// of the card above them (decision 45).
+fn folded_group(device: &str, count: usize, unfolded: bool, rows: Vec<KeyedView>) -> Expander {
+    Expander::new()
+        .is_expanded(unfolded)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .automation_name(format!("More readings of {device}"))
+        .header(widgets::body(format!("More readings ({count})")))
+        .content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(rows))
 }
 
 /// The one-per-thread and one-per-core readings of a device, folded away
@@ -226,13 +225,8 @@ fn per_unit_readings(
         Vec::new()
     };
     let name = device.name.clone();
-    Expander::new()
-        .is_expanded(unfolded)
+    folded_group(&device.name, sensors.len(), unfolded, rows)
         .on_is_expanded_changed(context.callback(move |open| Message::Unfold(name.clone(), open)))
-        .horizontal_alignment(HorizontalAlignment::Stretch)
-        .automation_name(format!("More readings of {}", device.name))
-        .header(widgets::body(format!("More readings ({})", sensors.len())))
-        .content(folded_rows(app.content_width(), rows))
         .into()
 }
 
@@ -395,20 +389,25 @@ mod tests {
         }
     }
 
-    /// The control centers what it holds at the width it asks for, so the
-    /// panel has the width of the card's inside spelled out.
+    /// The control centers what it holds at the width it asks for unless its
+    /// content alignment is `Stretch`; a panel with a width of its own is not
+    /// needed for the rows to fill it.
     #[test]
-    fn the_rows_of_a_folded_group_are_as_wide_as_the_inside_of_a_card() {
+    fn a_folded_group_stretches_its_rows_across_the_control_and_gives_the_panel_no_width() {
         let row = || vec![KeyedView::new("cpu0.core1.load", TextBlock::new().text("Core 1"))];
-        for (content, inside) in [(788.0, 754.0), (568.0, 534.0), (428.0, 394.0)] {
-            let received = folded_rows(content, row());
-            let expected: View =
-                StackPanel::new().width(inside).spacing(GAP_MEDIUM).keyed_children(row()).into();
-            assert_eq!(
-                received, expected,
-                "(page column {content}): expected the rows in a panel {inside} wide, the inside of a card"
-            );
-        }
+        let received: View = folded_group("Intel Core i7", 12, true, row()).into();
+        let expected: View = Expander::new()
+            .is_expanded(true)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .automation_name("More readings of Intel Core i7")
+            .header(widgets::body("More readings (12)"))
+            .content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(row()))
+            .into();
+        assert_eq!(
+            received, expected,
+            "(folded group): expected the content stretched in a panel with no width | received a different declaration"
+        );
     }
 
     /// The name and the reading above the chart and the range, and the button
