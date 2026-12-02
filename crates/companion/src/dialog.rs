@@ -5,6 +5,7 @@
 //! timer in the dialog's own thread ticks the [`Follower`] and redraws only
 //! what changed, so every window call stays on one thread.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -143,26 +144,59 @@ fn replace_if_changed(kept: &mut Vec<u16>, text: &str) -> bool {
     changed
 }
 
+/// What the callback asks of the dialog it serves. The real one sends task
+/// dialog messages to a window; a test stands in with a fake that can answer
+/// the way a real dialog does, by calling the callback again from inside the
+/// message (see [`handle_notification`]).
+trait Dialog {
+    fn set_range(&self, end: u16);
+    fn set_position(&self, position: u32);
+    /// Replaces the text of `element` with `text`, NUL-terminated.
+    fn set_text(&self, element: i32, text: &[u16]);
+    fn click_button(&self, id: i32);
+}
+
+/// The dialog's window.
+struct DialogWindow(HWND);
+
+impl Dialog for DialogWindow {
+    fn set_range(&self, end: u16) {
+        set_progress_range(self.0, end);
+    }
+
+    fn set_position(&self, position: u32) {
+        set_progress_position(self.0, position);
+    }
+
+    fn set_text(&self, element: i32, text: &[u16]) {
+        // The callers pass what `wide` made, so it is terminated and this
+        // cannot fail; if it ever did, the dialog would keep the old text.
+        _ = set_element_text(self.0, element, text);
+    }
+
+    fn click_button(&self, id: i32) {
+        click_button(self.0, id);
+    }
+}
+
 impl Progress<'_> {
-    fn set_text(window: HWND, element: i32, kept: &mut Vec<u16>, text: &str) {
+    fn set_text(dialog: &impl Dialog, element: i32, kept: &mut Vec<u16>, text: &str) {
         if replace_if_changed(kept, text) {
-            // `kept` comes from `wide`, so it is terminated and this cannot
-            // fail; if it ever did, the dialog would keep the old text.
-            _ = set_element_text(window, element, kept);
+            dialog.set_text(element, kept);
         }
     }
 
-    fn tick(&mut self, window: HWND) {
+    fn tick(&mut self, dialog: &impl Dialog) {
         let phase = self.shared.lock().unwrap_or_else(PoisonError::into_inner).clone();
         match self.follower.tick(&phase, Instant::now()) {
             Tick::Show(screen) => {
                 let position = screen.bar.map_or(0, |bar| bar.position);
-                set_progress_position(window, position);
+                dialog.set_position(position);
                 if texts_may_differ(self.shown.as_ref(), &screen) {
                     let content = checklist(&screen.rows);
-                    Self::set_text(window, TDE_CONTENT, &mut self.content, &content);
+                    Self::set_text(dialog, TDE_CONTENT, &mut self.content, &content);
                     let headline = &screen.headline;
-                    Self::set_text(window, TDE_MAIN_INSTRUCTION, &mut self.instruction, headline);
+                    Self::set_text(dialog, TDE_MAIN_INSTRUCTION, &mut self.instruction, headline);
                 }
                 self.shown = Some(screen);
             }
@@ -170,10 +204,36 @@ impl Progress<'_> {
             // no moment in which to show the bar in its error state.
             Tick::End(phase) => {
                 self.outcome = Some(phase);
-                click_button(window, IDCLOSE);
+                dialog.click_button(IDCLOSE);
             }
         }
     }
+}
+
+/// Answers one notification of the progress dialog.
+///
+/// A message the callback sends to the dialog can raise another notification
+/// before it returns: clicking the close button from a tick calls the
+/// callback again, on the same thread, for `TDN_BUTTON_CLICKED`. That call
+/// finds `progress` borrowed by the tick still running and leaves it alone,
+/// so no second `&mut Progress` exists at any time.
+fn handle_notification(
+    progress: &RefCell<Progress<'_>>,
+    dialog: &impl Dialog,
+    notification: i32,
+) -> HRESULT {
+    let Ok(mut progress) = progress.try_borrow_mut() else {
+        return S_OK;
+    };
+    match notification {
+        TDN_CREATED => {
+            dialog.set_range(u16::try_from(BAR_END).unwrap_or(u16::MAX));
+            progress.tick(dialog);
+        }
+        TDN_TIMER if progress.outcome.is_none() => progress.tick(dialog),
+        _ => {}
+    }
+    S_OK
 }
 
 unsafe extern "system" fn progress_callback(
@@ -183,19 +243,14 @@ unsafe extern "system" fn progress_callback(
     _lparam: LPARAM,
     data: isize,
 ) -> HRESULT {
-    // SAFETY: `data` is the `Progress` that `show_progress` passed in the
-    // configuration; it outlives the dialog, and only this thread, inside
-    // this callback, touches it while the dialog runs.
-    let progress = unsafe { &mut *(data as *mut Progress<'_>) };
-    match notification as i32 {
-        TDN_CREATED => {
-            set_progress_range(window, u16::try_from(BAR_END).unwrap_or(u16::MAX));
-            progress.tick(window);
-        }
-        TDN_TIMER if progress.outcome.is_none() => progress.tick(window),
-        _ => {}
-    }
-    S_OK
+    // SAFETY: `data` is the address of the `RefCell<Progress>` that
+    // `show_progress` passed in the configuration; it outlives the dialog and
+    // is not moved while it runs. Only a shared reference is made here, so a
+    // nested call of this callback (see `handle_notification`) can make one
+    // too; the `RefCell` is touched from this thread only, the one that runs
+    // the dialog.
+    let progress = unsafe { &*(data as *const RefCell<Progress<'_>>) };
+    handle_notification(progress, &DialogWindow(window), notification as i32)
 }
 
 /// The strings the progress dialog's configuration points at. They are
@@ -211,7 +266,7 @@ struct ProgressTexts {
 
 /// The progress dialog's configuration: its strings from `texts`, and
 /// `progress` as the callback's data.
-fn progress_config(texts: &ProgressTexts, progress: &mut Progress<'_>) -> TASKDIALOGCONFIG {
+fn progress_config(texts: &ProgressTexts, progress: &RefCell<Progress<'_>>) -> TASKDIALOGCONFIG {
     // This executable's module always exists; a null one would only leave
     // the dialog without its icon resource.
     let module = crate::win32::module().map_or(std::ptr::null_mut(), |module| module.0);
@@ -226,7 +281,7 @@ fn progress_config(texts: &ProgressTexts, progress: &mut Progress<'_>) -> TASKDI
         pszContent: texts.content.as_ptr(),
         pszFooter: texts.footer.as_ptr(),
         pfCallback: Some(progress_callback),
-        lpCallbackData: std::ptr::from_mut(progress) as isize,
+        lpCallbackData: std::ptr::from_ref(progress) as isize,
         cxWidth: WIDTH,
         ..Default::default()
     }
@@ -242,19 +297,19 @@ fn show_progress(shared: &Mutex<Phase>, follower: Follower) -> ProgressEnd {
         content: wide(&checklist(&first.rows)),
         footer: wide(screen::NOTE),
     };
-    let mut progress = Progress {
+    let progress = RefCell::new(Progress {
         shared,
         follower,
         content: texts.content.clone(),
         instruction: texts.instruction.clone(),
         shown: None,
         outcome: None,
-    };
-    let config = progress_config(&texts, &mut progress);
+    });
+    let config = progress_config(&texts, &progress);
     // SAFETY: every string in `config` is NUL-terminated and lives in
     // `texts`, which the callback never touches and which outlives the call;
-    // the callback data points at `progress`, which does too. The
-    // out-pointers are optional and null.
+    // the callback data points at `progress`, which does too and stays where
+    // it is until the call returns. The out-pointers are optional and null.
     let shown = unsafe {
         TaskDialogIndirect(
             &config,
@@ -263,7 +318,7 @@ fn show_progress(shared: &Mutex<Phase>, follower: Follower) -> ProgressEnd {
             std::ptr::null_mut(),
         )
     };
-    match (shown, progress.outcome) {
+    match (shown, progress.into_inner().outcome) {
         (S_OK, Some(phase)) => ProgressEnd::Ended(phase),
         (S_OK, None) => ProgressEnd::Closed,
         _ => ProgressEnd::NotShown,
@@ -320,6 +375,7 @@ mod tests {
     use super::*;
     use crate::screen::rows;
     use crate::win32::ScratchWindow;
+    use windows_sys::Win32::UI::Controls::TDN_BUTTON_CLICKED;
 
     /// A progress state over `shared` with sentinel texts, so that a test sees
     /// whether a tick rewrote them.
@@ -345,7 +401,7 @@ mod tests {
         let shared = Mutex::new(Phase::Working(Step::Preparing));
         let mut progress = progress_over(&shared);
 
-        progress.tick(raw(&window));
+        progress.tick(&DialogWindow(raw(&window)));
         let first = (progress.content.clone(), progress.instruction.clone());
         assert_eq!(
             first,
@@ -357,7 +413,7 @@ mod tests {
         // would overwrite them.
         progress.content = wide("sentinel content");
         progress.instruction = wide("sentinel headline");
-        progress.tick(raw(&window));
+        progress.tick(&DialogWindow(raw(&window)));
         assert_eq!(
             (progress.content, progress.instruction),
             (wide("sentinel content"), wide("sentinel headline")),
@@ -370,10 +426,10 @@ mod tests {
         let window = ScratchWindow::new();
         let shared = Mutex::new(Phase::Working(Step::Preparing));
         let mut progress = progress_over(&shared);
-        progress.tick(raw(&window));
+        progress.tick(&DialogWindow(raw(&window)));
 
         *shared.lock().unwrap() = Phase::Working(Step::Installing);
-        progress.tick(raw(&window));
+        progress.tick(&DialogWindow(raw(&window)));
         assert_eq!(
             progress.content,
             wide(&checklist(&rows(Some(Step::Installing)))),
@@ -430,7 +486,7 @@ mod tests {
 
         let shared = Mutex::new(Phase::Working(Step::Preparing));
         let texts = progress_texts();
-        let mut progress = Progress {
+        let progress = RefCell::new(Progress {
             shared: &shared,
             follower: Follower::new(
                 None,
@@ -440,8 +496,8 @@ mod tests {
             instruction: texts.instruction.clone(),
             shown: None,
             outcome: None,
-        };
-        let config = progress_config(&texts, &mut progress);
+        });
+        let config = progress_config(&texts, &progress);
         let (content, instruction) = (config.pszContent, config.pszMainInstruction);
         assert_eq!(
             content,
@@ -450,16 +506,23 @@ mod tests {
         );
         assert_ne!(
             content,
-            progress.content.as_ptr(),
+            progress.borrow().content.as_ptr(),
             "(content): expected a buffer the callback may replace to be another one"
         );
         assert_ne!(
             instruction,
-            progress.instruction.as_ptr(),
+            progress.borrow().instruction.as_ptr(),
             "(instruction): expected a buffer the callback may replace to be another one"
         );
+        // `TASKDIALOGCONFIG` is packed: copy the field out before comparing.
+        let callback_data = config.lpCallbackData;
+        assert_eq!(
+            callback_data,
+            std::ptr::from_ref(&progress) as isize,
+            "(callback data): expected the address of the RefCell the callback borrows"
+        );
         // What the callback does on a tick: the dialog's strings stay put.
-        assert!(replace_if_changed(&mut progress.content, "second checklist"));
+        assert!(replace_if_changed(&mut progress.borrow_mut().content, "second checklist"));
         assert_eq!(
             texts.content,
             wide("first checklist"),
@@ -533,6 +596,110 @@ mod tests {
         assert_eq!(set_progress_range(none, 1000), 0, "(range): null window");
         assert_eq!(set_progress_position(none, 500), 0, "(position): null window");
         assert_eq!(click_button(none, IDCLOSE), 0, "(click): null window");
+    }
+
+    /// A dialog that records what the callback asks of it and answers a click
+    /// of the close button the way a real task dialog does: by calling the
+    /// callback again, on the same thread, before the click returns. It
+    /// raises a timer tick, a creation and the click's own notification.
+    struct ReenteringDialog<'c, 'p> {
+        progress: &'c RefCell<Progress<'p>>,
+        asked: RefCell<Vec<String>>,
+        /// The notification and the answer of each nested call.
+        nested: RefCell<Vec<(i32, HRESULT)>>,
+    }
+
+    impl Dialog for ReenteringDialog<'_, '_> {
+        fn set_range(&self, end: u16) {
+            self.asked.borrow_mut().push(format!("range {end}"));
+        }
+
+        fn set_position(&self, position: u32) {
+            self.asked.borrow_mut().push(format!("position {position}"));
+        }
+
+        fn set_text(&self, element: i32, _text: &[u16]) {
+            self.asked.borrow_mut().push(format!("text {element}"));
+        }
+
+        fn click_button(&self, id: i32) {
+            self.asked.borrow_mut().push(format!("click {id}"));
+            for notification in [TDN_TIMER, TDN_CREATED, TDN_BUTTON_CLICKED] {
+                let answer = handle_notification(self.progress, self, notification);
+                self.nested.borrow_mut().push((notification, answer));
+            }
+        }
+    }
+
+    #[test]
+    fn a_notification_raised_by_a_click_during_a_tick_leaves_the_state_alone() {
+        // `Failed` ends the tick at once, so the tick clicks the close button.
+        let shared = Mutex::new(Phase::Failed("why".to_owned()));
+        let progress = RefCell::new(progress_over(&shared));
+        let dialog = ReenteringDialog {
+            progress: &progress,
+            asked: RefCell::new(Vec::new()),
+            nested: RefCell::new(Vec::new()),
+        };
+
+        let answer = handle_notification(&progress, &dialog, TDN_TIMER);
+
+        assert_eq!(answer, S_OK, "(outer notification): expected S_OK");
+        assert_eq!(
+            *dialog.nested.borrow(),
+            vec![(TDN_TIMER, S_OK), (TDN_CREATED, S_OK), (TDN_BUTTON_CLICKED, S_OK)],
+            "(nested notifications): expected each answered S_OK"
+        );
+        assert_eq!(
+            *dialog.asked.borrow(),
+            vec![format!("click {IDCLOSE}")],
+            "(messages sent): expected the one click and nothing from the nested calls"
+        );
+        let progress = progress.into_inner();
+        assert_eq!(
+            progress.outcome,
+            Some(Phase::Failed("why".to_owned())),
+            "(outcome): expected the tick's end, set once"
+        );
+        assert_eq!(
+            (progress.content, progress.instruction),
+            (wide("sentinel content"), wide("sentinel headline")),
+            "(texts): expected them untouched by the nested calls"
+        );
+    }
+
+    #[test]
+    fn a_notification_with_nothing_borrowed_is_handled() {
+        let shared = Mutex::new(Phase::Working(Step::Preparing));
+        let progress = RefCell::new(progress_over(&shared));
+        let dialog = ReenteringDialog {
+            progress: &progress,
+            asked: RefCell::new(Vec::new()),
+            nested: RefCell::new(Vec::new()),
+        };
+
+        let answer = handle_notification(&progress, &dialog, TDN_CREATED);
+
+        assert_eq!(answer, S_OK, "(creation): expected S_OK");
+        let asked = dialog.asked.borrow();
+        let range = format!("range {BAR_END}");
+        assert_eq!(
+            asked.first(),
+            Some(&range),
+            "(creation): expected the bar's range set first | received: {asked:?}"
+        );
+        assert!(
+            asked.get(1).is_some_and(|message| message.starts_with("position ")),
+            "(creation): expected the first tick's bar position next | received: {asked:?}"
+        );
+        for element in [TDE_CONTENT, TDE_MAIN_INSTRUCTION] {
+            let text = format!("text {element}");
+            assert!(
+                asked.contains(&text),
+                "(creation): expected the first tick to set `{text}` | received: {asked:?}"
+            );
+        }
+        assert!(dialog.nested.borrow().is_empty(), "(creation): expected no click");
     }
 
     #[test]
