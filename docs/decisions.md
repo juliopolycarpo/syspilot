@@ -485,11 +485,12 @@ script it builds from validated values through `-EncodedCommand`. It reads the
 same settings from the user's hive to tell whether they changed, and only
 starts a job for the parts that differ. Jobs run one at a time on a thread of
 their own; key changes of a user whose job runs are ignored, so that the job
-doesn't count as something else changing the settings. The page's requests
-carry who asks: the pipe server impersonates the client once per connection
-to read its SID. The lists the page picks from (time zones, languages,
-keyboards, countries) need no privilege, so the app reads them itself and the
-service carries no code for them.
+doesn't count as something else changing the settings, and the end of the
+user's last job is followed by one look at them (decision 55). The page's
+requests carry who asks: the pipe server impersonates the client once per
+connection to read its SID. The lists the page picks from (time zones,
+languages, keyboards, countries) need no privilege, so the app reads them
+itself and the service carries no code for them.
 
 Spelling (autocorrect, highlighting, text suggestions and the space after
 one) and two Windows Time settings are catalog entries in a `region` category
@@ -1902,10 +1903,9 @@ A drift this finds is put back as a fired watch's would be, with a history line
 the settings back. Neither keeper has a new timer, and `sync_watches` isn't
 called again from the look.
 
-**Left open, in #297.** A user whose language job runs or waits is left to it, as
-for a watch that fired: a setting another program changes after the job read the
-user's settings is seen at the next start, sign-in or wake. The keeper doesn't
-look again when the job ends.
+A user whose language job runs or waits is left to it, as for a watch that
+fired. A setting another program changes after the job read the user's settings
+is looked at when the job ends (decision 55, #297).
 
 ## 54. A profile or a history that can't be read is not replaced
 
@@ -1993,3 +1993,54 @@ used to revert everything, since it goes through `SetProfile`: run it again
 once the file can be read. A service that stops before the profile is read
 leaves the tuning's mark, so the next start holds the values back again, though
 none were set in between (#295).
+
+## 55. The end of a user's language job is followed by one look at that user
+
+**Decision.** When a language job that worked ends, `RegionKeeper::finished`
+gives the keeper the trigger a fired watch of that user gives it
+(`RegionTrigger::Changed`), once. The keeper's own rules decide what that
+starts: a job for the settings that differ from what is kept, none while the
+user has another job waiting (the look follows the last of their jobs, not each),
+and none while keeping is off or the settings are held back. A look that finds
+everything in place starts no job and writes no line. `Core::region_finished`
+hands the keeper the stored settings, as `region_trigger` does.
+
+A job that failed gets no look. It would find what the job couldn't set and start
+the same job again, and the third try within a minute would hold the settings
+back with words that blame another program. The failure is in the status
+already.
+
+**The count.** A restore this look starts counts toward holding the settings
+back as one a fired watch starts does, and as decision 53's look at an armed
+watch does: `CONTEST_THRESHOLD` restores within `CONTEST_WINDOW`, which is 3 in
+60 seconds, hold them. The docs didn't say whether this look counts. It does,
+because what it finds was changed by something other than the keeper, however
+late the keeper sees it, and because a writer that changes a setting during
+every job would otherwise get a chain of jobs, each running PowerShell as the
+user, with nothing to end it. The count is of restores started, not of jobs
+ended, so the restore that reaches the limit holds the settings back as its job
+is queued: that job runs, and the look at its end finds the hold and starts
+nothing. A job's own writes aren't counted: it sets what the keeper kept, so the
+look at its end finds them in place.
+
+**Why.** The keeper leaves a user whose job runs or waits to it, because the
+change of their keys while it runs is the job's own write (decision 25, tested
+by `a_users_key_changing_while_their_job_runs_starts_nothing_more`). The
+job sets what differed when it was queued. A setting another program changed
+after that read isn't in the job, and nothing looked at the user again: it stayed
+until the next start, sign-in, wake or "Apply again" (#297). The look at a newly
+armed watch (decision 53) has the same limit, as it skips a user whose sign-in
+job is running; the look at the job's end covers it.
+
+**Alternatives.** Look while the job runs: there is nothing to add to a job that
+runs, and the job's own writes are what the skip is for. A look that doesn't
+count: the chain of jobs above. A timer or a poll: nothing is due while the
+settings hold, and the end of a job is an event the loop already has.
+
+**Cost.** One read of the user's settings at the end of each language job that
+worked, while keeping is on; the keeper reads them at every trigger already.
+Nothing is written when they match, and `sync_watches` isn't called from the
+look. A setting the job can't bring to what is kept, because Windows holds it in
+a form `differences` doesn't accept, used to start one job at each start and
+sign-in. It now ends in a hold after three jobs within a minute, which lifts at
+the next start, wake or "Apply again".

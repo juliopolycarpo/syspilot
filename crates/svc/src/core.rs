@@ -297,9 +297,10 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         self.region_effects(region)
     }
 
-    /// Takes in how a time and language job ended.
+    /// Takes in how a time and language job ended. A user's job that worked
+    /// is followed by a look at that user's settings (decision 55).
     pub fn region_finished(&mut self, outcome: RegionOutcome, now: Instant, unix: u64) -> Effects {
-        let region = self.region.finished(outcome, now, unix);
+        let region = self.region.finished(outcome, &self.profile.region, now, unix);
         self.region_effects(region)
     }
 
@@ -2067,14 +2068,14 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
     /// Has `fixture` keep the time settings and the language settings of
     /// [`KEPT_USER`], who is signed in with `settings`. The runner records the
-    /// jobs and never ends one.
+    /// jobs, writes what each sets as it starts and never ends one.
     fn keep_region_of_a_signed_in_user(
         fixture: &mut Fixture,
         settings: UserLanguageSettings,
     ) -> (FakeTimeAndLanguage, FakeRegionRunner) {
         let system = FakeTimeAndLanguage::default();
         system.set_user_externally(KEPT_USER, settings);
-        let runner = FakeRegionRunner::default();
+        let runner = FakeRegionRunner::writing_to(system.clone());
         fixture.core.region = RegionKeeper::new(Box::new(system.clone()), Box::new(runner.clone()));
         let keep = Request::ChangeRegion(RegionChange::Enforce(true));
         let (response, _) = fixture.core.handle_as(keep, true, Some(KEPT_USER));
@@ -2138,6 +2139,58 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             "(jobs after the watches were armed): expected one that sets the kept format"
         );
         assert!(effects.region, "(status): expected it told changed | received: {effects:?}");
+    }
+
+    /// #297: a user whose job runs is left to it, so a setting another
+    /// program writes meanwhile is looked at when the job ends, with the
+    /// profile's settings (the keeper keeps no copy). The job's own writes
+    /// are in place at its end and start nothing.
+    #[test]
+    fn a_language_setting_changed_while_the_users_job_runs_is_put_back_when_it_ends() {
+        let mut fixture = Fixture::new();
+        let (system, runner) = keep_region_of_a_signed_in_user(&mut fixture, format_only("pt-BR"));
+        system.set_user_externally(KEPT_USER, format_only("en-US"));
+        let changed = RegionTrigger::Changed(Some(KEPT_USER.into()));
+        fixture.core.region_trigger(&changed, Instant::now());
+        let first = runner.started().first().cloned().expect("(jobs): expected one started");
+        // The job set the kept format as it started. While it runs, another
+        // program writes its own again.
+        system.set_user_externally(KEPT_USER, format_only("en-US"));
+
+        let effects = fixture.core.region_finished(
+            RegionOutcome { job: first.clone(), result: Ok(()) },
+            Instant::now(),
+            0,
+        );
+        assert_eq!(
+            formats_set(&runner),
+            [Some("pt-BR".to_owned()), Some("pt-BR".to_owned())],
+            "(jobs after the first ended): expected one more that sets the kept format"
+        );
+        assert!(effects.states, "(history): expected the first job's line | received: {effects:?}");
+
+        let second = runner.started()[1].clone();
+        fixture.core.region_finished(
+            RegionOutcome { job: second, result: Ok(()) },
+            Instant::now(),
+            0,
+        );
+        assert_eq!(
+            formats_set(&runner).len(),
+            2,
+            "(jobs after the second ended with its own writes in place): expected no third"
+        );
+        let history = fixture.history();
+        let lines: Vec<(&str, HistoryKind, &str)> = history
+            .iter()
+            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .collect();
+        let put_back = (
+            REGION_HISTORY_ID,
+            HistoryKind::Restored,
+            "Put back the regional format after something else changed them",
+        );
+        assert_eq!(lines, [put_back, put_back], "(history): expected one line for each job");
     }
 
     /// The sign-in's own run already sets what differs, and a second job for
