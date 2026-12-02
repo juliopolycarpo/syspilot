@@ -233,7 +233,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             .columns([GridLength::Auto, GridLength::Star(1.0)])
             .column_spacing(GAP_MEDIUM)
             .children((
-                widgets::dot(tone, app.palette, 14.0),
+                widgets::dot(tone, app.palette, widgets::DOT_LARGE),
                 StackPanel::new().grid_column(1).spacing(GAP_TIGHT).children((
                     TextBlock::new()
                         .text(title)

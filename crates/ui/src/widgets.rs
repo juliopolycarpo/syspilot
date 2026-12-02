@@ -47,6 +47,13 @@ pub const TEXT_TITLE: f64 = 28.0;
 /// Size of headline figures.
 pub const TEXT_FIGURE: f64 = 32.0;
 
+/// Diameter of the dot beside a row of a list, such as a feature.
+pub const DOT_SMALL: f64 = 8.0;
+/// Diameter of the dot in a banner.
+pub const DOT_MEDIUM: f64 = 10.0;
+/// Diameter of the dot in Home's headline.
+pub const DOT_LARGE: f64 = 14.0;
+
 /// Opacity of secondary text.
 pub const DIM: f64 = 0.7;
 /// Opacity of things that are unavailable.
@@ -403,7 +410,7 @@ pub fn banner(tone: Tone, palette: Palette, text: impl AsRef<str>, action: Optio
                 .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
                 .column_spacing(GAP_MEDIUM)
                 .children((
-                    dot(tone, palette, 10.0),
+                    dot(tone, palette, DOT_MEDIUM),
                     body(text).vertical_alignment(VerticalAlignment::Center).grid_column(1),
                     filled(column(2), action),
                 )),
