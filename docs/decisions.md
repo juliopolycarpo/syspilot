@@ -2533,3 +2533,22 @@ tell restarts apart, and changes the protocol.
 
 **Cost.** A stream that drops and reconnects at once also starts the charts
 empty; they fill again from the next sample.
+
+## 64. A failed restore of the thread affinity is returned, not asserted
+
+**Decision.** `ThreadPin` (`crates/hw/src/bus/pawn.rs`) has no `Drop`. Every
+path ends in `ThreadPin::release`, which returns the failure of the restore of
+the previous affinity. `PawnMsr::read` returns it in place of the value, and
+`PawnMsr::read_many` puts it in the last result of the batch, which keeps one
+result per request.
+
+**Why.** The restore was checked only by `debug_assert`, so in a release build
+a failure left the sampling thread pinned to one processor with no sign of it.
+
+**Alternative.** Logging the failure was not taken: the hub has no log to
+write to. A provider treats an error in the batch as a missing reading, so the
+sensor goes blank for that sample instead of the failure going unseen.
+
+**Cost.** A good reading is lost when its restore fails, and a panic between
+pin and release leaves the thread pinned, which ends with that thread because
+nothing in the sampling path catches a panic.

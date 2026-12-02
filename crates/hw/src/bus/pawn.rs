@@ -22,9 +22,48 @@ use super::{
     SuperIo, SuperIoSlot, Unlock, is_permitted_bank, is_permitted_smn_address,
 };
 
+/// The affinity calls [`ThreadPin`] makes, behind a trait so the pin's
+/// failure paths run against `FakeProcessorScheduler` in the tests.
+trait ProcessorScheduler: Send {
+    /// Sets the calling thread's affinity and returns the one it had, or the
+    /// Win32 error code.
+    fn set_affinity(&mut self, target: GROUP_AFFINITY) -> Result<GROUP_AFFINITY, u32>;
+}
+
+/// The real calls, on the calling thread.
+struct SystemProcessorScheduler;
+
+impl ProcessorScheduler for SystemProcessorScheduler {
+    fn set_affinity(&mut self, target: GROUP_AFFINITY) -> Result<GROUP_AFFINITY, u32> {
+        let mut previous = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
+        // SAFETY: `GetCurrentThread` has no preconditions; it returns a pseudo
+        // handle for the calling thread, which needs no closing.
+        let thread = unsafe { GetCurrentThread() };
+        // SAFETY: `thread` is that always-valid pseudo handle; both pointers
+        // refer to live `GROUP_AFFINITY` values.
+        let set = unsafe { SetThreadGroupAffinity(thread, &target, &mut previous) };
+        if set == 0 {
+            return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32);
+        }
+        Ok(previous)
+    }
+}
+
+/// What a failed restore reports as the operation, so a log line tells it
+/// apart from a failed pin.
+const RESTORE_OPERATION: &str = "SetThreadGroupAffinity (restoring the previous affinity)";
+
 /// Pins the calling thread to one logical processor and restores the
-/// previous affinity on drop. [`ThreadPin::move_to`] moves the pin to another
-/// processor without touching the affinity to restore.
+/// previous affinity on [`ThreadPin::release`]. [`ThreadPin::move_to`] moves
+/// the pin to another processor without touching the affinity to restore.
+///
+/// The pin holds no reference to the scheduler, so a batch can keep it
+/// across loop iterations that also need the scheduler to pin the first
+/// time. There is no `Drop`: every path calls `release`, which is also where
+/// a failed restore is reported. A panic between pin and release leaves the
+/// thread pinned, which ends with that thread, since nothing in the sampling
+/// path catches a panic.
+#[must_use = "release the pin to restore the affinity"]
 struct ThreadPin {
     previous: GROUP_AFFINITY,
     /// The processor the thread is pinned to now.
@@ -32,97 +71,94 @@ struct ThreadPin {
 }
 
 impl ThreadPin {
-    fn to(cpu: LogicalCpu) -> Result<Self, BusError> {
-        let target = GROUP_AFFINITY { Mask: cpu.mask(), Group: cpu.group, Reserved: [0; 3] };
-        let mut previous = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
-        // SAFETY: `GetCurrentThread` has no preconditions; it returns a pseudo
-        // handle for the calling thread, which needs no closing.
-        let thread = unsafe { GetCurrentThread() };
-        // SAFETY: `thread` is that always-valid pseudo handle; both pointers
-        // refer to live `GROUP_AFFINITY` values.
-        let pinned = unsafe { SetThreadGroupAffinity(thread, &target, &mut previous) };
-        if pinned == 0 {
-            return Err(Self::os_error());
-        }
+    fn to(scheduler: &mut dyn ProcessorScheduler, cpu: LogicalCpu) -> Result<Self, BusError> {
+        let previous = scheduler.set_affinity(Self::affinity_of(cpu)).map_err(Self::os_error)?;
         Ok(Self { previous, current: cpu })
     }
 
     /// Pins the thread to `cpu` instead. On failure the thread stays on the
     /// processor it was on, and `current` still says which.
-    fn move_to(&mut self, cpu: LogicalCpu) -> Result<(), BusError> {
+    fn move_to(
+        &mut self,
+        scheduler: &mut dyn ProcessorScheduler,
+        cpu: LogicalCpu,
+    ) -> Result<(), BusError> {
         if cpu == self.current {
             return Ok(());
         }
-        let target = GROUP_AFFINITY { Mask: cpu.mask(), Group: cpu.group, Reserved: [0; 3] };
-        // SAFETY: `GetCurrentThread` has no preconditions; it returns a pseudo
-        // handle for the calling thread, which needs no closing.
-        let thread = unsafe { GetCurrentThread() };
-        // SAFETY: `thread` is that always-valid pseudo handle; `target` is a
-        // live `GROUP_AFFINITY` and a null out-pointer is allowed because the
-        // old affinity is not wanted (the first pin kept the one to restore).
-        let moved = unsafe { SetThreadGroupAffinity(thread, &target, std::ptr::null_mut()) };
-        if moved == 0 {
-            return Err(Self::os_error());
-        }
+        scheduler.set_affinity(Self::affinity_of(cpu)).map_err(Self::os_error)?;
         self.current = cpu;
         Ok(())
     }
 
-    fn os_error() -> BusError {
-        BusError::Os {
-            operation: "SetThreadGroupAffinity",
-            win32: std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32,
-        }
+    /// Restores the affinity the thread had before the pin.
+    fn release(self, scheduler: &mut dyn ProcessorScheduler) -> Result<(), BusError> {
+        scheduler
+            .set_affinity(self.previous)
+            .map(|_| ())
+            .map_err(|win32| BusError::Os { operation: RESTORE_OPERATION, win32 })
     }
-}
 
-impl Drop for ThreadPin {
-    fn drop(&mut self) {
-        // SAFETY: `GetCurrentThread` has no preconditions; the pseudo handle
-        // it returns needs no closing.
-        let thread = unsafe { GetCurrentThread() };
-        // SAFETY: `thread` is that pseudo handle; `previous` is the affinity
-        // the OS reported when the pin was set, and a null out-pointer is
-        // allowed because the old affinity is not wanted.
-        let restored =
-            unsafe { SetThreadGroupAffinity(thread, &self.previous, std::ptr::null_mut()) };
-        debug_assert_ne!(restored, 0, "restoring the thread affinity failed");
+    fn affinity_of(cpu: LogicalCpu) -> GROUP_AFFINITY {
+        GROUP_AFFINITY { Mask: cpu.mask(), Group: cpu.group, Reserved: [0; 3] }
+    }
+
+    fn os_error(win32: u32) -> BusError {
+        BusError::Os { operation: "SetThreadGroupAffinity", win32 }
     }
 }
 
 /// `ioctl_read_msr` with the thread pinned to the target processor.
 pub struct PawnMsr {
     module: Arc<dyn Executor>,
+    scheduler: Box<dyn ProcessorScheduler>,
 }
 
 impl PawnMsr {
     /// Wraps a handle holding `IntelMSR` or `AMDFamily17`.
     pub fn new(module: Arc<dyn Executor>) -> Self {
-        Self { module }
+        Self { module, scheduler: Box::new(SystemProcessorScheduler) }
+    }
+
+    #[cfg(test)]
+    fn with_scheduler(module: Arc<dyn Executor>, scheduler: Box<dyn ProcessorScheduler>) -> Self {
+        Self { module, scheduler }
     }
 }
 
 impl Msr for PawnMsr {
+    /// A failed restore of the affinity is returned instead of the value: the
+    /// sampling thread is still pinned and the caller must hear about it.
     fn read(&mut self, cpu: LogicalCpu, register: u32) -> Result<u64, BusError> {
-        let _pin = ThreadPin::to(cpu)?;
-        Ok(self.module.execute_scalar("ioctl_read_msr", &[u64::from(register)])?)
+        let pin = ThreadPin::to(&mut *self.scheduler, cpu)?;
+        let value = self.module.execute_scalar("ioctl_read_msr", &[u64::from(register)]);
+        pin.release(&mut *self.scheduler)?;
+        Ok(value?)
     }
 
     /// Pins the thread once for the whole batch and moves the pin when the
     /// processor changes, so a batch grouped by processor costs one
     /// `SetThreadGroupAffinity` call per group plus one to restore, where
     /// [`PawnMsr::read`] costs two per register.
+    ///
+    /// `out` keeps one result per request, so a failed restore replaces the
+    /// last result of the batch.
     fn read_many(&mut self, requests: &[(LogicalCpu, u32)], out: &mut Vec<Result<u64, BusError>>) {
         let mut pin: Option<ThreadPin> = None;
         for &(cpu, register) in requests {
             let placed = match pin.as_mut() {
-                Some(pin) => pin.move_to(cpu),
-                None => ThreadPin::to(cpu).map(|first| pin = Some(first)),
+                Some(pin) => pin.move_to(&mut *self.scheduler, cpu),
+                None => ThreadPin::to(&mut *self.scheduler, cpu).map(|first| pin = Some(first)),
             };
             // A failed move leaves the thread elsewhere: never read there.
             out.push(placed.and_then(|()| {
                 Ok(self.module.execute_scalar("ioctl_read_msr", &[u64::from(register)])?)
             }));
+        }
+        if let Some(Err(restore_error)) = pin.map(|pin| pin.release(&mut *self.scheduler))
+            && let Some(last) = out.last_mut()
+        {
+            *last = Err(restore_error);
         }
     }
 }
@@ -542,6 +578,131 @@ mod tests {
         (number.Group, u32::from(number.Number))
     }
 
+    /// What the fake scheduler saw and still holds.
+    struct FakeProcessorState {
+        /// `(group, mask)` of every affinity call, restores included.
+        affinity_calls: Vec<(u16, usize)>,
+        /// The affinity the thread had before any pin.
+        original: (u16, usize),
+        /// The affinity the thread has now.
+        affinity: (u16, usize),
+        /// The Win32 error the restore of `original` fails with, if any.
+        restore_fails_with: Option<u32>,
+    }
+
+    /// A `ProcessorScheduler` with a scripted thread. Clones share the state,
+    /// so a test keeps a handle after boxing one.
+    #[derive(Clone)]
+    struct FakeProcessorScheduler {
+        state: Arc<std::sync::Mutex<FakeProcessorState>>,
+    }
+
+    impl FakeProcessorScheduler {
+        /// A thread allowed on processors 0 to 3 of group 0.
+        fn new() -> Self {
+            Self {
+                state: Arc::new(std::sync::Mutex::new(FakeProcessorState {
+                    affinity_calls: Vec::new(),
+                    original: (0, 0b1111),
+                    affinity: (0, 0b1111),
+                    restore_fails_with: None,
+                })),
+            }
+        }
+
+        fn locked(&self) -> std::sync::MutexGuard<'_, FakeProcessorState> {
+            self.state.lock().unwrap()
+        }
+
+        fn failing_restore(self, win32: u32) -> Self {
+            self.locked().restore_fails_with = Some(win32);
+            self
+        }
+
+        fn affinity_calls(&self) -> Vec<(u16, usize)> {
+            self.locked().affinity_calls.clone()
+        }
+
+        fn boxed(&self) -> Box<dyn ProcessorScheduler> {
+            Box::new(self.clone())
+        }
+    }
+
+    impl ProcessorScheduler for FakeProcessorScheduler {
+        fn set_affinity(&mut self, target: GROUP_AFFINITY) -> Result<GROUP_AFFINITY, u32> {
+            let mut state = self.locked();
+            let wanted = (target.Group, target.Mask);
+            state.affinity_calls.push(wanted);
+            let previous = state.affinity;
+            let previous = GROUP_AFFINITY { Mask: previous.1, Group: previous.0, Reserved: [0; 3] };
+            if wanted == state.original
+                && let Some(win32) = state.restore_fails_with
+            {
+                return Err(win32);
+            }
+            state.affinity = wanted;
+            Ok(previous)
+        }
+    }
+
+    const CPU_1: LogicalCpu = LogicalCpu { group: 0, index: 1 };
+    const CPU_2: LogicalCpu = LogicalCpu { group: 0, index: 2 };
+
+    fn mask_of(cpu: LogicalCpu) -> (u16, usize) {
+        (cpu.group, cpu.mask())
+    }
+
+    /// Regression: the restore of the affinity was only checked with
+    /// `debug_assert`, so a release build left the thread pinned and returned
+    /// the reading as if nothing had happened.
+    #[test]
+    fn a_failed_restore_of_the_affinity_is_returned_by_read() {
+        let (scripted, module) = scripted();
+        scripted.reply_ok(&[5]);
+        let fake = FakeProcessorScheduler::new().failing_restore(5);
+        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
+        let error = msr.read(CPU_1, 0x1A2).unwrap_err();
+        assert_eq!(
+            error,
+            BusError::Os { operation: RESTORE_OPERATION, win32: 5 },
+            "(restore after read): expected the restore error | received: {error}"
+        );
+        assert_eq!(
+            scripted.calls().len(),
+            1,
+            "(driver calls): expected the read to happen before the restore"
+        );
+    }
+
+    #[test]
+    fn a_failed_restore_of_the_affinity_replaces_the_last_result_of_a_batch() {
+        let (scripted, module) = scripted();
+        scripted.reply_ok(&[1]).reply_ok(&[2]).reply_ok(&[3]);
+        let fake = FakeProcessorScheduler::new().failing_restore(5);
+        let mut out = Vec::new();
+        PawnMsr::with_scheduler(module, fake.boxed())
+            .read_many(&[(CPU_1, 0x10), (CPU_1, 0x11), (CPU_2, 0x12)], &mut out);
+        assert_eq!(
+            out,
+            [Ok(1), Ok(2), Err(BusError::Os { operation: RESTORE_OPERATION, win32: 5 })],
+            "(batch results): expected one per request, the restore error last"
+        );
+    }
+
+    #[test]
+    fn a_successful_read_restores_the_original_affinity_last() {
+        let (scripted, module) = scripted();
+        scripted.reply_ok(&[9]);
+        let fake = FakeProcessorScheduler::new();
+        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
+        assert_eq!(msr.read(CPU_1, 0x10), Ok(9));
+        assert_eq!(
+            fake.affinity_calls(),
+            [mask_of(CPU_1), (0, 0b1111)],
+            "(affinity calls): expected the pin, then the restore"
+        );
+    }
+
     #[test]
     fn msr_read_sends_the_register_as_one_cell() {
         let (scripted, module) = scripted();
@@ -565,7 +726,8 @@ mod tests {
             };
             affinity.Mask
         };
-        let pin = ThreadPin::to(cpu).unwrap();
+        let mut scheduler = SystemProcessorScheduler;
+        let pin = ThreadPin::to(&mut scheduler, cpu).unwrap();
         // The scheduler moves the thread on its next slice, so give it a
         // moment and sample a few times.
         let mut seen = Vec::new();
@@ -580,7 +742,7 @@ mod tests {
             cpu.group,
             cpu.index
         );
-        drop(pin);
+        pin.release(&mut scheduler).unwrap();
         let mut after = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
         // SAFETY: `thread` is still the valid pseudo handle of this thread and
         // `after` a live out-pointer.
