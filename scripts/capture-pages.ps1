@@ -51,7 +51,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
 $root = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $root "target\x86_64-pc-windows-msvc\$Profile\syspilot.exe"
-if (-not (Test-Path $app)) {
+if (-not (Test-Path -LiteralPath $app)) {
     throw "(app): expected a built app at $app | received: nothing. Run cargo build -p syspilot-ui first."
 }
 

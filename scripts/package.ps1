@@ -70,7 +70,7 @@ $executables = 'syspilot.exe', 'syspilot-svc.exe', 'syspilot-sensors.exe', 'sysp
     'syspilot-tune.exe', 'syspilot-companion.exe'
 # The window icon is a file the app's build puts beside it.
 foreach ($executable in $executables + 'syspilot.ico') {
-    if (-not (Test-Path (Join-Path $release $executable))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $release $executable))) {
         throw "(release build): expected $executable in $release | received: no such file"
     }
 }
@@ -102,7 +102,7 @@ $cargoDirectories = 'build', 'deps', 'examples', 'incremental', '.fingerprint', 
 # windows-reactor-setup (0.101 on) keeps a lock of its own next to the
 # runtime it stages; it is not part of the runtime.
 $cargoFiles = '*.d', '*.pdb', '*.rlib', '*.exe', '.cargo-*', '.windows-reactor-setup.lock'
-Get-ChildItem -Force $release | Where-Object {
+Get-ChildItem -LiteralPath $release -Force | Where-Object {
     $item = $_
     if ($item.PSIsContainer) {
         $cargoDirectories -notcontains $item.Name
@@ -117,11 +117,11 @@ if ($leftovers) {
     throw "(package): expected no hidden build files or folders in the package | received: $($leftovers -join ', ')"
 }
 foreach ($executable in $executables) {
-    Copy-Item (Join-Path $release $executable) $stage
+    Copy-Item -LiteralPath (Join-Path $release $executable) -Destination $stage
 }
 
 foreach ($document in 'LICENSE', 'THIRD-PARTY.md', 'README.md') {
-    Copy-Item (Join-Path $repository $document) $stage
+    Copy-Item -LiteralPath (Join-Path $repository $document) -Destination $stage
 }
 
 $modules = Join-Path $repository 'pawnio-modules'
@@ -185,7 +185,7 @@ if (-not $wix) {
         if (-not $dotnet) {
             $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
         }
-        if (-not (Test-Path $dotnet)) {
+        if (-not (Test-Path -LiteralPath $dotnet)) {
             throw '(wix): expected the WiX toolset or the .NET SDK to install it with | received: neither'
         }
         # A tool directory without wix.exe is a broken install, such as an
