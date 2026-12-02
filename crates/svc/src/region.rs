@@ -2441,9 +2441,10 @@ mod tests {
              | received: {problem}"
         );
         system.stop_failing(RegionPart::User);
-        assert!(
-            keeper.status(Some(SID)).user.is_some(),
-            "(user settings): expected them once they can be read"
+        assert_eq!(
+            keeper.status(Some(SID)).user.map(|user| user.applying),
+            Some(false),
+            "(user settings): expected them, not applying, once they can be read"
         );
     }
 

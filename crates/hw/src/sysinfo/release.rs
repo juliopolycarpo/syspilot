@@ -135,8 +135,9 @@ mod tests {
             release.build
         );
         assert!(
-            release.architecture.is_some(),
-            "architecture: expected a known name | received: None"
+            ARCHITECTURE_NAMES.iter().any(|&(_, name)| release.architecture == Some(name)),
+            "architecture: expected one of {ARCHITECTURE_NAMES:?} | received: {:?}",
+            release.architecture
         );
     }
 }

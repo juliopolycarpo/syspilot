@@ -3670,7 +3670,12 @@ mod tests {
             kept_failure_entry(REFUSAL),
             "(kept told lines after a refusal): expected the reason as the number {key}, not its text"
         );
-        assert!(key.parse::<i64>().is_ok(), "(reason key {key}): expected a TOML integer");
+        // Plain digits that fit an `i64`: parsing and printing gives them back.
+        assert_eq!(
+            key.parse::<i64>().map(|number| number.to_string()),
+            Ok(key.clone()),
+            "(reason key {key}): expected a TOML integer"
+        );
         let other = reason_key("(driver): expected ADL_OK (0) | received: -5");
         assert_ne!(key, other, "(reason keys of two refusals): expected them to differ");
     }

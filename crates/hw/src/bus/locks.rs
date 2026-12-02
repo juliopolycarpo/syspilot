@@ -321,7 +321,11 @@ mod tests {
             assert_eq!(outcome, Err(BusError::Contended(BusKind::Isa)));
         });
         drop(first);
-        assert!(locks.acquire(BusKind::Isa).is_ok(), "the guard must release on drop");
+        assert_eq!(
+            locks.acquire(BusKind::Isa).map(|_| ()),
+            Ok(()),
+            "(isa bus after the holder dropped): expected the guard to release on drop"
+        );
     }
 
     /// A name `CreateMutexW` refuses (a backslash after the namespace prefix)
@@ -363,8 +367,9 @@ mod tests {
                 .join()
                 .unwrap();
         });
-        assert!(
-            locks.acquire(BusKind::Smbus).is_ok(),
+        assert_eq!(
+            locks.acquire(BusKind::Smbus).map(|_| ()),
+            Ok(()),
             "(abandoned mutex): expected WAIT_ABANDONED to count as acquired"
         );
     }
@@ -409,10 +414,15 @@ mod tests {
             Err(BusError::Contended(BusKind::Isa)),
             "(held lock): expected contention after another program took the bus"
         );
-        assert!(locks.acquire(BusKind::Smbus).is_ok(), "other buses stay free");
+        assert_eq!(
+            locks.acquire(BusKind::Smbus).map(|_| ()),
+            Ok(()),
+            "(smbus while isa is held): expected other buses to stay free"
+        );
         locks.set_held_by_another_program(&[]);
-        assert!(
-            locks.acquire(BusKind::Isa).is_ok(),
+        assert_eq!(
+            locks.acquire(BusKind::Isa).map(|_| ()),
+            Ok(()),
             "(released lock): expected the bus free again"
         );
     }

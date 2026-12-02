@@ -1228,7 +1228,12 @@ may-stop = false
         let panicked =
             spawn_with_panic_hook(|| panic!("injected panic on a thread of the worker")).join();
         remove_panic_release(&release);
-        assert!(panicked.is_err(), "setup: the thread panicked");
+        let payload = panicked.expect_err("setup: expected the injected panic to end the thread");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"injected panic on a thread of the worker"),
+            "setup: expected the thread to end on the injected panic"
+        );
         assert_eq!(first.register(0x102), BIOS_MODE, "setup: the hook handed pwm1 back");
 
         // A plan change then opens a new session on a new bus.

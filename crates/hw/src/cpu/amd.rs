@@ -880,7 +880,11 @@ mod tests {
         clock.advance(Duration::from_secs(2));
         let values = sampled(&mut provider);
         assert_eq!(values[..3], [None, None, None]);
-        assert!(values[3].is_some(), "the MSR counter needs no bus mutex: {values:?}");
+        let watts = values[3].unwrap_or(f64::NAN);
+        assert!(
+            (watts - 16.0).abs() < 1e-9,
+            "(package power): expected 16 W without the bus mutex | received: {values:?}"
+        );
         assert_eq!(provider.backoff.failures(), 0);
         assert!(provider.last_problem().unwrap().contains("held by another program"));
     }

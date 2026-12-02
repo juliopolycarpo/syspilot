@@ -5503,7 +5503,11 @@ may-stop = true
             install_panic_release(release);
             weak
         };
-        assert!(first.upgrade().is_some(), "the slot holds the live session's release");
+        assert_eq!(
+            first.strong_count(),
+            1,
+            "(panic slot): expected only the slot to hold the live session's release"
+        );
 
         let second = {
             let Rig { controller, .. } = controlled();
@@ -5521,8 +5525,9 @@ may-stop = true
         // empty the newer session's slot.
         let older = controlled().controller.panic_release();
         remove_panic_release(&older);
-        assert!(
-            second.upgrade().is_some(),
+        assert_eq!(
+            second.strong_count(),
+            1,
             "(panic slot): expected another session's removal to leave this one installed"
         );
 

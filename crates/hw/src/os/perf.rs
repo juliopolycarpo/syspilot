@@ -1470,7 +1470,11 @@ mod tests {
     #[test]
     fn sample_that_does_not_fit_its_bytes_is_refused() {
         let bytes = sample_bytes(1, &[Scripted::One(wide_raw(1)), Scripted::One(wide_raw(2))]);
-        assert!(parse_sample(&bytes).is_some(), "(whole answer): expected Some");
+        assert_eq!(
+            parse_sample(&bytes).map(|sample| (sample.time_100ns, sample.readings.len())),
+            Some((1, 2)),
+            "(whole answer): expected its time and two readings"
+        );
         assert_eq!(parse_sample(&bytes[..bytes.len() - 1]), None, "(answer one byte short)");
         assert_eq!(parse_sample(&bytes[..20]), None, "(answer cut in the header)");
         let mut more_counters = bytes.clone();
@@ -2242,16 +2246,30 @@ mod tests {
 
     #[test]
     fn collection_reads_every_counter_also_after_one_failed() {
-        let failing = FakeReader::new(&[UTILIZATION], vec![None]);
-        let reading = FakeReader::new(&[UTILIZATION], vec![answer(1, &[engines(&[("e", 1)])])]);
+        let failing = FakeReader::new(&[UTILIZATION], vec![None, None]);
+        // A rate needs two samples: 100 000 busy ticks of 1 000 000 is 10 %.
+        let reading = FakeReader::new(
+            &[UTILIZATION],
+            vec![
+                answer(1_000_000, &[engines(&[("e", 0)])]),
+                answer(2_000_000, &[engines(&[("e", 100_000)])]),
+            ],
+        );
         let (mut query, _log) =
             query_over(vec![gpu_engine_set()], vec![Some(failing), Some(reading)]);
         let _first = query.add_counter(ENGINE_COUNTER).unwrap();
         let second = query.add_counter(ENGINE_COUNTER).unwrap();
         assert!(query.collect(), "(collection with one counter readable): expected true");
-        assert!(
-            visited(&query, second).is_some(),
-            "(the counter after the failing one): expected it read"
+        assert_eq!(
+            visited(&query, second),
+            Some(Vec::new()),
+            "(the counter after the failing one, first collection): expected it read, with no rate yet"
+        );
+        assert!(query.collect(), "(second collection with one counter readable): expected true");
+        assert_eq!(
+            visited(&query, second),
+            Some(vec![("e".to_owned(), 10.0)]),
+            "(the counter after the failing one, second collection): expected its rate"
         );
     }
 
