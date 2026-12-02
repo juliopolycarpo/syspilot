@@ -1612,20 +1612,44 @@ mod tests {
 
     #[test]
     fn a_failed_pass_still_restores_bank_zero() {
-        // 0x800 is in bank 8; the next register (0x079... in bank 0) is
-        // recorded, but 0x900 is not, so the pass fails after leaving bank 9.
+        // The routing pass reads the select registers bank by bank: the ones
+        // recorded here succeed and leave a non-zero bank selected, and 0x622
+        // (bank 6) is not recorded, so the pass fails there.
         let mut io =
             replay(&[(0x621, 0x00), (0x100, 0x00), (0x200, 0x00), (0x300, 0x00), (0x800, 0x00)]);
         let log = io.write_log();
         log.lock().unwrap().clear();
         let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
-        assert!(read_temperatures(&mut chip, &mut io).is_err());
-        assert!(chip.snapshot(&mut io).is_err());
-        let last_bank = log.lock().unwrap().iter().rev().find_map(|w| match w {
-            SuperIoWrite::HwmBank { bank, .. } => Some(*bank),
-            _ => None,
-        });
-        assert_eq!(last_bank, Some(0), "bank 0 is selected again after the failure");
+        let missing = BusError::rejected(
+            "replay superio read",
+            format!("a recorded value for `{}`", superio_hwm_key(SuperIoSlot::Primary, 6, 0x22)),
+            "no recording",
+        );
+        assert_eq!(
+            read_temperatures(&mut chip, &mut io),
+            Err(missing.clone()),
+            "(temperature pass over an incomplete recording): expected the missing register 0x622"
+        );
+        assert_eq!(
+            chip.snapshot(&mut io).map(|_| ()),
+            Err(missing),
+            "(full snapshot over an incomplete recording): expected the missing register 0x622"
+        );
+        let banks: Vec<u8> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|w| match w {
+                SuperIoWrite::HwmBank { bank, .. } => Some(*bank),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            banks.iter().any(|bank| *bank != 0),
+            "(bank writes of the failed passes): expected a non-zero bank to be selected | \
+             received: {banks:?}"
+        );
+        assert_eq!(banks.last(), Some(&0), "bank 0 is selected again after the failure");
     }
 
     #[test]

@@ -230,7 +230,13 @@ mod tests {
         clock.advance(Duration::from_secs(61));
         assert_eq!(meter.watts(clock.now(), 123), None, "more than one wrap cannot be excluded");
         clock.advance(Duration::from_secs(1));
-        assert!(meter.watts(clock.now(), 123 + 16384).is_some(), "the next read measures again");
+        // 16384 counts in 1 s is 1 J/s.
+        let watts = meter.watts(clock.now(), 123 + 16384);
+        assert!(
+            watts.is_some_and(|watts| (watts - 1.0).abs() < 1e-9),
+            "(read after the restart): expected 1 W measured from the new baseline | received: \
+             {watts:?}"
+        );
     }
 
     #[test]
@@ -240,7 +246,13 @@ mod tests {
         clock.advance(Duration::from_secs(1));
         assert_eq!(meter.watts(clock.now(), 0x4000_0000), None);
         clock.advance(Duration::from_secs(1));
-        assert!(meter.watts(clock.now(), 0x4000_0000 + 16384 * 30).is_some());
+        // 30 J in 1 s from the restarted baseline.
+        let watts = meter.watts(clock.now(), 0x4000_0000 + 16384 * 30);
+        assert!(
+            watts.is_some_and(|watts| (watts - 30.0).abs() < 1e-9),
+            "(read after the dropped jump): expected 30 W measured from the new baseline | \
+             received: {watts:?}"
+        );
     }
 
     #[test]
