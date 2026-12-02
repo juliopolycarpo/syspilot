@@ -47,6 +47,59 @@ function Format-DiagnosticText([string] $Text, [int] $Limit = 200) {
     if ($one.Length -gt $Limit) { $one.Substring(0, $Limit) + '...' } else { $one }
 }
 
+# What the threads of a process are doing, as "state xN" in the order of how
+# many there are: a thread that waits says what for ("Wait/WrLpcReply"), which
+# is what tells a hang on a reply from one on a lock or on nothing at all. The
+# start address is left out on purpose: Windows reports the same one for every
+# thread (the runtime's thread start stub), so it names none of them.
+function Format-DiagnosticThreadState($Threads) {
+    $states = @(foreach ($thread in $Threads) {
+        try {
+            $state = "$($thread.ThreadState)"
+            # The wait reason can only be read of a thread that waits: it
+            # throws for any other.
+            if ($state -eq 'Wait') { $state = "Wait/$($thread.WaitReason)" }
+            if ($state) { $state } else { 'unknown' }
+        } catch {
+            # The thread ended between the look at the process and this one.
+            'unknown'
+        }
+    })
+    if ($states.Count -eq 0) { return 'none' }
+    @($states | Group-Object | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', '
+}
+
+# The module names of the process `$ProcessId`, in the order they were loaded.
+function Get-DiagnosticModuleName([int] $ProcessId) {
+    @(Get-Process -Id $ProcessId -ErrorAction Stop | ForEach-Object { $_.Modules } | ForEach-Object { $_.ModuleName })
+}
+
+# The names among `$Names` that come from the Windows App Runtime. Besides its
+# own (Microsoft.WindowsAppRuntime*, Microsoft.UI.*, Microsoft.Windows.*) the
+# runtime loads Microsoft.Internal.* ones (WarpPal, FrameworkUdk, ...), which
+# a start that stops early would show first.
+function Select-DiagnosticRuntimeModule([string[]] $Names) {
+    @($Names | Where-Object { $_ -like 'Microsoft.WindowsAppRuntime*' -or $_ -like 'Microsoft.UI.*' -or $_ -like 'Microsoft.Windows.*' -or $_ -like 'Microsoft.Internal.*' })
+}
+
+# How many modules `$Names` has and the last `$Count` loaded, which say how
+# far a start got: "34 modules, last loaded: a.dll, b.dll, c.dll".
+function Format-DiagnosticModuleTail([string[]] $Names, [int] $Count = 3) {
+    $last = @($Names | Select-Object -Last $Count) -join ', '
+    "$($Names.Count) modules, last loaded: $last"
+}
+
+# The module count and the last few loaded of the process `$ProcessId`, for a
+# start that went well, to compare a failing one with. Never throws: a passing
+# run isn't worth failing for a line of context.
+function Get-AppModuleSummary([int] $ProcessId, [int] $Count = 3) {
+    try {
+        Format-DiagnosticModuleTail (Get-DiagnosticModuleName $ProcessId) $Count
+    } catch {
+        "modules unavailable ($(Format-DiagnosticText $_.Exception.Message))"
+    }
+}
+
 # The last `$Count` Application event log entries written by `$Source`, as a
 # list of "time message". Runs in a job that is stopped after `$Seconds`:
 # Get-WinEvent has no time limit of its own.
@@ -181,7 +234,9 @@ function Get-AppWindowDiagnostic {
         Start-Sleep -Seconds 1
         $after = Get-Process -Id $identity -ErrorAction Stop
         $cpuAfter = $after.TotalProcessorTime.TotalSeconds
-        $threads.Note = "$threadsBefore then $($after.Threads.Count)"
+        # What each thread waits for is read from the second look, before the
+        # dump: it stays in the report if the dump fails or never ends.
+        $threads.Note = "$threadsBefore then $($after.Threads.Count); $(Format-DiagnosticThreadState $after.Threads)"
         $verdict = if (($cpuAfter - $cpuBefore) -gt $script:IdleSeconds) { 'busy' } else { 'idle' }
         "$(Format-DiagnosticNumber $cpuBefore) s, then $(Format-DiagnosticNumber $cpuAfter) s after 1 s ($verdict)"
     }
@@ -191,12 +246,12 @@ function Get-AppWindowDiagnostic {
 
     & $record 'modules' {
         if (-not $alive) { return 'not read, the process ended' }
-        $names = @(Get-Process -Id $identity -ErrorAction Stop | ForEach-Object { $_.Modules } | ForEach-Object { $_.ModuleName })
+        $names = Get-DiagnosticModuleName $identity
         $xaml = @($names | Where-Object { $_ -eq 'Microsoft.UI.Xaml.dll' }).Count -gt 0
-        $runtime = @($names | Where-Object { $_ -like 'Microsoft.WindowsAppRuntime*' -or $_ -like 'Microsoft.UI.*' -or $_ -like 'Microsoft.Windows.*' }).Count
+        $runtime = (Select-DiagnosticRuntimeModule $names).Count
         # The modules come in load order: the last ones say how far it got.
         $last = @($names | Select-Object -Last 5) -join ', '
-        "Microsoft.UI.Xaml.dll loaded: $xaml; Windows App Runtime modules (Microsoft.WindowsAppRuntime*, Microsoft.UI.*, Microsoft.Windows.*): $runtime of $($names.Count); last loaded: $last"
+        "Microsoft.UI.Xaml.dll loaded: $xaml; Windows App Runtime modules (Microsoft.WindowsAppRuntime*, Microsoft.UI.*, Microsoft.Windows.*, Microsoft.Internal.*): $runtime of $($names.Count); last loaded: $last"
     }
 
     & $record 'windows' {

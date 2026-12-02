@@ -10,7 +10,10 @@
     of test-package.ps1 relies on. The sleeping one is also dumped, for real:
     the file has to be a minidump with the threads and modules, under the size
     limit, and a dump that can't be written has to say why; a relative path
-    for it is relative to PowerShell's location. The package test reaches
+    for it is relative to PowerShell's location. A second one hangs on an
+    event after loading a Microsoft.Internal.* library: its report has to say
+    what the threads wait for and count that library as a runtime module, and
+    its dump has to list it. The package test reaches
     that code only when the app shows no window, so this is where it runs on
     every push. Needs nothing else, so CI runs it, in PowerShell 7 and in
     Windows PowerShell 5.1.
@@ -57,7 +60,52 @@ function Get-DumpStreamType([string] $Path) {
     @(for ($entry = 0; $entry -lt $count; $entry++) { [BitConverter]::ToUInt32($bytes, $directory + 12 * $entry) })
 }
 
+# "5 then 5; Wait/UserRequest x4, Running x1": the thread count a second
+# apart, then each state of thread with how many threads are in it.
+$threadsShape = '^[1-9]\d* then [1-9]\d*; \w+(/\w+)? x[1-9]\d*(, \w+(/\w+)? x[1-9]\d*)*$'
+# A runtime module that no shell loads, named the way the Windows App Runtime
+# names its own (WarpPal, FrameworkUdk, ...).
+$probeName = 'Microsoft.Internal.DiagnosticsProbe.dll'
+
+# The text of the module list of the minidump at `$Path`: the names in it are
+# UTF-16 strings, so the file is read as that, from either byte.
+function Get-DumpText([string] $Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    [Text.Encoding]::Unicode.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 2)
+}
+
+# A process whose main thread waits on an event nobody sets, which is a hang,
+# after it has loaded `$Library`. Returns it once the library is among its
+# modules, so what is read of it next is not a race with the load.
+function Start-HangingFixture([string] $Folder, [string] $Library) {
+    $script = Join-Path $Folder 'hanging-fixture.ps1'
+    Set-Content -LiteralPath $script -Value @'
+param([string] $Library)
+Add-Type -Namespace Fixture -Name Loader -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string path);'
+if ([Fixture.Loader]::LoadLibraryW($Library) -eq [IntPtr]::Zero) { exit 2 }
+$null = (New-Object Threading.ManualResetEvent $false).WaitOne()
+'@
+    $process = Start-Process $powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", "`"$Library`"" -WindowStyle Hidden -PassThru
+    $null = $process.Handle
+    $deadline = (Get-Date).AddSeconds(60)
+    while ($true) {
+        $process.Refresh()
+        if ($process.HasExited) {
+            throw "(hanging fixture): expected the process to load $Library and wait | received: it ended with exit code $($process.ExitCode)"
+        }
+        # A process that is still starting can refuse to list its modules.
+        $loaded = @(try { Get-DiagnosticModuleName $process.Id } catch { })
+        if (@($loaded | Where-Object { $_ -eq (Split-Path -Leaf $Library) }).Count -gt 0) { return $process }
+        if ((Get-Date) -gt $deadline) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            throw "(hanging fixture): expected $Library among the modules within 60 s | received: not loaded"
+        }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
 $sleeping = $null
+$hanging = $null
 try {
     New-Item -ItemType Directory -Force $scratch | Out-Null
 
@@ -68,7 +116,7 @@ try {
     Assert-Equal 'running: field names' ($expectedNames -join ', ') ((Get-FieldName $report) -join ', ')
     Assert-Equal 'running: process' 'running' (Get-Field $report 'process')
     Assert-Equal 'running: processor time shape' $true ((Get-Field $report 'processor time') -match '^\d+\.\d\d s, then \d+\.\d\d s after 1 s \((idle|busy)\)$')
-    Assert-Equal 'running: threads shape' $true ((Get-Field $report 'threads') -match '^[1-9]\d* then [1-9]\d*$')
+    Assert-Equal 'running: threads shape' $true ((Get-Field $report 'threads') -match $threadsShape)
     $modules = Get-Field $report 'modules'
     Assert-Equal 'running: no UI toolkit in a shell' $true ($modules -like 'Microsoft.UI.Xaml.dll loaded: False; Windows App Runtime modules *last loaded: *')
     # Whether the shell loaded modules named like the runtime's is its own
@@ -97,6 +145,53 @@ try {
     }
     Assert-Equal 'running: no reason file left' $false (Test-Path -LiteralPath "$file.error")
     Assert-Equal 'running: still running after the report' $false $sleeping.HasExited
+
+    # 1b. A hung process that has loaded a Microsoft.Internal.* module (what
+    # the app is, as far as #251 shows): the states its threads wait in and the
+    # runtime module are in the report itself, and a dump of it, taken the way
+    # the package test takes it (the process of this session, started by this
+    # one, dumped from a shell of its own), has that module in its list.
+    $probe = Join-Path $scratch $probeName
+    # Any DLL does; a signed one of Windows loads where App Control is on.
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\version.dll') -Destination $probe
+    $hanging = Start-HangingFixture $scratch $probe
+    $hangReport = @(Get-AppWindowDiagnostic -Process $hanging -Instance $instance -DumpFolder $scratch)
+    Assert-Equal 'hanging: field names' ($expectedNames -join ', ') ((Get-FieldName $hangReport) -join ', ')
+    Assert-Equal 'hanging: process' 'running' (Get-Field $hangReport 'process')
+    $hangThreads = Get-Field $hangReport 'threads'
+    Assert-Equal 'hanging: threads shape' $true ($hangThreads -match $threadsShape)
+    # A hung process has threads that wait, and the report says for what.
+    Assert-Equal 'hanging: threads say what they wait for' $true ($hangThreads -match 'Wait/[A-Za-z]+ x[1-9]')
+    $hangModules = Get-Field $hangReport 'modules'
+    Assert-Equal 'hanging: runtime modules label names Microsoft.Internal.*' $true ($hangModules.Contains('Microsoft.Internal.*)'))
+    $runtimeCount = if ($hangModules -match 'Microsoft\.Internal\.\*\): (\d+) of \d+;') { [int] $Matches[1] } else { 0 }
+    Assert-Equal 'hanging: Microsoft.Internal.* module counted as a runtime module' $true ($runtimeCount -ge 1)
+    $hangFile = Join-Path $scratch "syspilot-no-window-$($hanging.Id).dmp"
+    Assert-Equal 'hanging: dump' "written $hangFile" ((Get-Field $hangReport 'dump') -replace ' \(\d+\.\d\d MB\)$')
+    if (Test-Path -LiteralPath $hangFile) {
+        Assert-Equal 'hanging: dump has the module list (stream 4)' $true (@(Get-DumpStreamType $hangFile) -contains 4)
+        Assert-Equal "hanging: dump lists $probeName" $true ((Get-DumpText $hangFile).Contains($probeName))
+    }
+    Assert-Equal 'hanging: still running after the report' $false $hanging.HasExited
+    $summary = Get-AppModuleSummary $hanging.Id
+    Assert-Equal 'module summary of the hung process' $true ($summary -match '^[1-9]\d* modules, last loaded: \S+(, \S+){2}$')
+
+    # 1c. The pieces of the report, on made-up input, where the real process
+    # would not show a case: names the runtime loads, threads that are
+    # running, waiting, or gone.
+    $names = 'app.exe', 'ntdll.dll', 'Microsoft.UI.Xaml.dll', 'Microsoft.WindowsAppRuntime.dll', 'Microsoft.Windows.ApplicationModel.dll', 'Microsoft.Internal.WarpPal.dll', 'Microsoft.Internal.FrameworkUdk.dll', 'Microsoft.Web.dll', 'Internal.dll'
+    Assert-Equal 'runtime modules' 'Microsoft.UI.Xaml.dll, Microsoft.WindowsAppRuntime.dll, Microsoft.Windows.ApplicationModel.dll, Microsoft.Internal.WarpPal.dll, Microsoft.Internal.FrameworkUdk.dll' ((Select-DiagnosticRuntimeModule $names) -join ', ')
+    Assert-Equal 'module tail' '9 modules, last loaded: Microsoft.Internal.FrameworkUdk.dll, Microsoft.Web.dll, Internal.dll' (Format-DiagnosticModuleTail $names)
+    Assert-Equal 'module tail of none' '0 modules, last loaded: ' (Format-DiagnosticModuleTail @())
+    $missingProcess = 4194300
+    while (Get-Process -Id $missingProcess -ErrorAction SilentlyContinue) { $missingProcess -= 4 }
+    Assert-Equal 'module summary of a process that is gone' $true ((Get-AppModuleSummary $missingProcess) -like 'modules unavailable (*)')
+    $vanishing = New-Object PSObject
+    $vanishing | Add-Member ScriptProperty ThreadState { throw 'the thread ended' }
+    $waiting = [pscustomobject] @{ ThreadState = 'Wait'; WaitReason = 'WrLpcReply' }
+    $running = [pscustomobject] @{ ThreadState = 'Running' }
+    Assert-Equal 'thread states' 'Wait/WrLpcReply x2, Running x1, unknown x1' (Format-DiagnosticThreadState @($running, $waiting, $vanishing, $waiting))
+    Assert-Equal 'thread states of none' 'none' (Format-DiagnosticThreadState @())
 
     # 2. No dump folder and no instance: those parts say they were not asked.
     $bare = @(Get-AppWindowDiagnostic -Process $sleeping)
@@ -186,8 +281,12 @@ try {
         Assert-Equal 'relative path: dump file signature' 'MDMP' ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($inLocation), 0, 4))
     }
 } finally {
-    if ($sleeping -and -not $sleeping.HasExited) {
-        Stop-Process -Id $sleeping.Id -Force -ErrorAction SilentlyContinue
+    foreach ($fixture in $sleeping, $hanging) {
+        if ($fixture -and -not $fixture.HasExited) {
+            Stop-Process -Id $fixture.Id -Force -ErrorAction SilentlyContinue
+            # The hung one holds its probe library: the folder can't go before it does.
+            $null = $fixture.WaitForExit(10000)
+        }
     }
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
