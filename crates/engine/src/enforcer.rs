@@ -1201,6 +1201,37 @@ impl Enforcer {
             })
     }
 
+    /// The positions of the units that stay and write the state of the unit at
+    /// `position` in the same shape (`.0`), and in another shape (`.1`).
+    ///
+    /// The cheap comparison of the two actions goes first and the lookup of
+    /// the unit's entry only runs for a unit that matches: nearly every unit
+    /// of a big profile writes some other state, so asking each of them
+    /// whether it is wanted first made one pass cost units times entries,
+    /// twice.
+    fn units_that_stay_with(&self, position: usize) -> (Vec<usize>, Vec<usize>) {
+        let unit = &self.applied[position];
+        let mut sharing = Vec::new();
+        let mut overlapping = Vec::new();
+        for (other, candidate) in self.applied.iter().enumerate() {
+            if other == position {
+                continue;
+            }
+            let shares = candidate.shares_state(unit);
+            let overlaps = candidate.overlaps_state(unit);
+            if !(shares || overlaps) || !self.unit_is_wanted(candidate) {
+                continue;
+            }
+            if shares {
+                sharing.push(other);
+            }
+            if overlaps {
+                overlapping.push(other);
+            }
+        }
+        (sharing, overlapping)
+    }
+
     /// Takes a unit that isn't wanted out of the chain of units that wrote
     /// one state, when a unit that stays writes it too.
     ///
@@ -1223,24 +1254,24 @@ impl Enforcer {
     /// original. The unit is held instead: nothing is written for it, it keeps
     /// its snapshot as a revert that failed does, and it is reverted as usual
     /// once no unit that stays overlaps it. The units that stay are written
-    /// again if the state isn't theirs.
+    /// again if the state isn't theirs, when the hold starts and not at each
+    /// reconcile after it.
     fn hand_over_to_units_that_stay(&mut self, position: usize) -> Handover {
         let unit = self.applied[position].clone();
-        let stays = |this: &Self, other: usize| {
-            other != position && this.unit_is_wanted(&this.applied[other])
-        };
-        let mut staying: Vec<usize> = (0..self.applied.len())
-            .filter(|&other| stays(self, other) && self.applied[other].shares_state(&unit))
-            .collect();
-        let overlapping: Vec<usize> = (0..self.applied.len())
-            .filter(|&other| stays(self, other) && self.applied[other].overlaps_state(&unit))
-            .collect();
+        let (mut staying, overlapping) = self.units_that_stay_with(position);
         if !overlapping.is_empty() {
             let differs = overlapping
                 .iter()
                 .any(|&other| self.applied[other].action.conflict_target(&unit.action).is_some());
-            staying.extend(overlapping);
-            self.write_staying_again(&unit, &unit.action, staying);
+            // The units that stay are looked at once, when the unit becomes
+            // held. After that it writes nothing, so there is nothing for them
+            // to find different, and their own triggers watch the state: doing
+            // it at every reconcile reads the system for each of them every
+            // time, and an `enforce` here would count as a restore.
+            if !unit.held {
+                staying.extend(overlapping);
+                self.write_staying_again(&unit, &unit.action, staying);
+            }
             return Handover::Held { differs };
         }
         if staying.is_empty() {
@@ -6636,6 +6667,102 @@ dc = 5
         assert_no_fight(&enforcer, "history with everything off");
     }
 
+    /// A unit that stays was looked at again at every reconcile for as long as
+    /// a held unit waited: a read for the held unit, a read or an `enforce`
+    /// for each unit that stays, and a restore counted against its contest
+    /// threshold. The units that stay are looked at once, when the hold
+    /// starts, and their own triggers watch the state after that.
+    #[test]
+    fn a_held_unit_reads_nothing_and_records_no_restore_on_a_later_reconcile() {
+        let fake = FakeOs::default();
+        let current = r"SYSTEM\CurrentControlSet\Control\SysPilotTest";
+        let first = r"SYSTEM\ControlSet001\Control\SysPilotTest";
+        for key in [current, first] {
+            fake.registry.set_external(&Hive::Machine, key, "Value", Some(RegValue::from_dword(7)));
+        }
+        let mut enforcer = fresh_enforcer(&fake);
+        let entries = vec![
+            registry_entry_in("early", Scope::Machine, first, "Value", 1),
+            registry_entry_in("late", Scope::Machine, current, "Value", 2),
+        ];
+        let both = ["early".to_owned(), "late".to_owned()];
+        enforcer.configure(entries, both);
+        enforcer.reconcile();
+        enforcer.set_refused(refusing("early"));
+        enforcer.reconcile();
+        assert_eq!(enforcer.pending_reverts(), 1, "(pending reverts): expected the held unit");
+
+        // Something else changes the held unit's value. The first look is
+        // over; the held unit writes nothing, so the kept unit isn't asked.
+        fake.registry.set_external(&Hive::Machine, first, "Value", Some(RegValue::from_dword(9)));
+        let (reads, writes) = (fake.registry.engine_reads(), fake.registry.engine_writes());
+        enforcer.reconcile();
+
+        assert_eq!(
+            fake.registry.engine_reads(),
+            reads,
+            "(system reads of a second reconcile with a held unit): expected none"
+        );
+        assert_eq!(
+            fake.registry.engine_writes(),
+            writes,
+            "(writes of a second reconcile with a held unit): expected none"
+        );
+        let restores: Vec<usize> =
+            enforcer.runtime.values().map(|runtime| runtime.recent_restores.len()).collect();
+        assert!(
+            restores.iter().all(|&count| count == 0),
+            "(restores recorded against the units): expected none | received: {restores:?}"
+        );
+        assert_eq!(
+            enforcer.pending_reverts(),
+            1,
+            "(pending reverts): expected the unit still held"
+        );
+    }
+
+    /// The units that stay are the wanted ones, split by the shape they write
+    /// the state in: the unit itself, units of other state, and units that
+    /// are turned off are in neither list.
+    #[test]
+    fn units_that_stay_are_split_by_shape_and_leave_out_the_unwanted_the_unit_itself_and_other_state()
+     {
+        use syspilot_proto::action::StartType;
+        let fake = linked_service_machine();
+        let mut enforcer = fresh_enforcer(&fake);
+        let current = "CurrentControlSet";
+        let entries = vec![
+            start_value_entry("off", current, 4),
+            start_value_entry("same-shape", current, 3),
+            start_value_entry("also-off", current, 2),
+            start_type_entry("other-shape", StartType::Manual),
+            registry_entry_in(
+                "other-state",
+                Scope::Machine,
+                &paired_service_key(current),
+                "ErrorControl",
+                1,
+            ),
+        ];
+        let all: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
+        enforcer.configure(entries.clone(), all);
+        enforcer.reconcile();
+        assert_eq!(
+            unit_entries_of(&enforcer),
+            ["off", "same-shape", "also-off", "other-shape", "other-state"],
+            "(units applied)"
+        );
+        let wanted = ["same-shape", "other-shape", "other-state"].map(str::to_owned);
+        enforcer.configure(entries, wanted);
+
+        let (sharing, overlapping) = enforcer.units_that_stay_with(0);
+        assert_eq!(
+            (sharing, overlapping),
+            (vec![1], vec![3]),
+            "(positions that stay with the unit of `off`): expected the same-shape unit sharing and the start type overlapping, and nothing else"
+        );
+    }
+
     /// Review of #336: the hold reused `revert_pending`, which also means "a
     /// revert failed and was told", so the first real failure once the hold
     /// was released went unreported and the last line still promised the
@@ -6752,6 +6879,80 @@ dc = 5
         for unit in enforcer.applied.iter_mut().filter(|unit| unit.entry == id) {
             unit.original_unknown = unknown;
         }
+    }
+
+    /// Three entries on one power source with two turned off in the same
+    /// pass, whichever of the three stays. The pass goes from the newest unit
+    /// to the oldest, so a unit that is also leaving is gone before an older
+    /// one looks for the next unit in the chain: the original reaches the one
+    /// that stays, and with everything off the plans are as they were.
+    #[test]
+    fn two_of_three_power_entries_turned_off_together_hand_the_original_to_the_one_that_stays() {
+        for staying in 0..3 {
+            let mut fixture = PowerFixture::new();
+            let ids = ["a", "b", "c"];
+            let values = [10, 20, 30];
+            let entries: Vec<Entry> = ids
+                .iter()
+                .zip(values)
+                .map(|(id, value)| power_entry_setting(id, Some(value), None))
+                .collect();
+            let all = ids.map(str::to_owned);
+            fixture.enforcer.configure(entries.clone(), all);
+            fixture.enforcer.reconcile();
+
+            let label = format!("{} stays", ids[staying]);
+            fixture.enforcer.configure(entries.clone(), [ids[staying].to_owned()]);
+            fixture.enforcer.reconcile();
+            assert_power_values(
+                &fixture,
+                BALANCED,
+                &format!("balanced, {label}"),
+                values[staying],
+                5,
+            );
+            assert_power_values(&fixture, SAVER, &format!("saver, {label}"), values[staying], 20);
+            assert_eq!(
+                unit_entries_of(&fixture.enforcer),
+                [ids[staying], ids[staying]],
+                "({label}, units left): expected one per plan"
+            );
+            assert_no_fight(&fixture.enforcer, &format!("history, {label}"));
+
+            fixture.enforcer.configure(entries, []);
+            fixture.enforcer.reconcile();
+            assert_power_values(&fixture, BALANCED, &format!("balanced, {label}, all off"), 5, 5);
+            assert_power_values(&fixture, SAVER, &format!("saver, {label}, all off"), 30, 20);
+        }
+    }
+
+    /// The unit in the middle sets both sources, the first only plugged in and
+    /// the last only on battery. Turning off the first two hands the battery
+    /// original to the last one, and the plugged in original, which no unit
+    /// that stays sets, is put back.
+    #[test]
+    fn two_power_entries_turned_off_together_hand_over_only_the_source_that_stays_set() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("a", Some(10), None),
+            power_entry_setting("b", Some(20), Some(20)),
+            power_entry_setting("c", None, Some(30)),
+        ];
+        let all = ["a", "b", "c"].map(str::to_owned);
+        fixture.enforcer.configure(entries.clone(), all);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with all three applied", 20, 30);
+
+        fixture.enforcer.configure(entries.clone(), ["c".to_owned()]);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with only c on", 5, 30);
+        assert_power_values(&fixture, SAVER, "saver with only c on", 30, 30);
+        assert_no_fight(&fixture.enforcer, "history with only c on");
+
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
+        assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
     }
 
     /// Review of #333: the flag of the unit whose original is handed over was
