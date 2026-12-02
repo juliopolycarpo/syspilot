@@ -185,6 +185,89 @@ hold one minute per sensor, the sparklines a fixed set of slots, the press
 cache one entry per thing pressed), so what stays is the toolkit's and
 WinUI's, which wasn't broken down further.
 
+#### Every page, five minutes
+
+Measured at `169e972` (release, `--demo --level advanced`, one run per page
+and state, this machine), to look for growth and for a page that costs more
+than it should. Each page was started with `--page`, left for 300 s and
+sampled every 5 s from the process's own counters (private bytes, working
+set, `TotalProcessorTime`, handles, GDI and USER objects, threads). The
+visible runs went four at a time, each window in a place of its own so none
+was covered; the minimised ones eight at a time, the window minimised 4 s
+after it showed. Processor time is of one core, the median of the four
+minutes that start at 70, 130, 190 and 250 s.
+
+| Page | Private memory at 5 s, 300 s | Visible | Minimised |
+| --- | --- | --- | --- |
+| Home | 52.4, 53.8 MB | 1.4% | 0% |
+| Sensors | 61.7, 65.6 MB | 3.7% | 0% |
+| Fans | 48.2, 47.8 MB | under 0.1% | 0% |
+| Tuning | 56.1, 55.7 MB | 0% | 0% |
+| Power | 71.6, 71.2 MB | 0% | 0% |
+| Time and language | 63.4, 62.9 MB | 0% | 0% |
+| Microsoft Edge | 66.3, 65.9 MB | 0% | 0% |
+| Privacy | 67.7, 67.3 MB | 0% | 0% |
+| Security | 66.0, 65.6 MB | 0% | 0% |
+| Look and feel | 63.2, 62.8 MB | 0% | 0% |
+| Reliability | 59.3, 58.9 MB | 0% | 0% |
+| Custom actions | 59.1, 58.7 MB | under 0.1% | 0% |
+| Performance | 56.3, 55.9 MB | 0% | 0% |
+| Settings | 59.2, 59.0 MB | 0% | 0% |
+| History | 50.5, 50.1 MB | 0% | 0% |
+| System | 49.8, 49.3 MB | 0% | 0% |
+
+"0%" is under 0.05%: the processor clock reads in steps of 15.6 ms, 0.026%
+over a minute. The highest figure of a minimised page was 0.04% (Edge).
+
+- Nothing grows. Private memory is level, or 0.3 to 0.5 MB lower at 300 s,
+  on every page except the two that draw readings: Home rises 1.4 MB and
+  Sensors 4 MB in the first minute or two, and both are level after that,
+  which fits the trends' cap of 60 s. Minimised, Sensors doesn't rise at all
+  (61.7 MB at 5 s and at 300 s): the readings go into the trends and nothing
+  is drawn.
+- Handles fall by 6 to 8 over the run, GDI objects don't move (47 to 56, by
+  page) and USER objects stay within 2 of where they began. Threads go from
+  27 to 29 down to 16 as the thread pool trims. No page leaks.
+- Only Home and Sensors draw something every second. Every page is 0%
+  minimised (decision 39).
+- Sensors costs about 2.7 times what Home does, and Home more than ten
+  times any other page; [Where the processor time at rest
+  goes](#where-the-processor-time-at-rest-goes) explains what the cost is.
+  It rises after the first minute: three serial runs of each at the Simple
+  level, nothing else running, in two sessions on the same machine (the
+  first at `05ca9ec`):
+
+  | Of one core, median (range) | 10 s to 70 s | 70 s to 130 s |
+  | --- | --- | --- |
+  | Home, `169e972` | 1.2% (1.2 to 1.2) | 1.3% (1.3 to 1.4) |
+  | Sensors, `169e972` | 2.8% (2.5 to 2.9) | 3.8% (3.7 to 4.1) |
+  | Home, `05ca9ec` | 0.9% (0.9 to 1.1) | 1.3% (1.2 to 1.3) |
+  | Sensors, `05ca9ec` | 2.2% (2.1 to 2.3) | 3.3% (2.9 to 3.4) |
+
+  The charts keep 60 slots and draw only the ones that have a segment, so
+  until the history is full they draw about half of them; that is the likely
+  reason for the rise on Sensors, not a measured one. The two sessions
+  differ by 15% to 25% on Sensors, whose drawing code is the same in both
+  (the commits between them change a constant for a dot's size there), so
+  a change smaller than that can't be read from one session against
+  another: compare in one session, as [the app's
+  figures](#the-app) already say. The four-at-a-time runs agree with the
+  serial ones (1.4% and 3.7% at the Advanced level), so the layout of the
+  parallel runs does not change the figure.
+- Start-up, Simple level, 11 starts each of Home and Sensors, alternating,
+  after one that is left out, timed from before the PowerShell call that
+  starts the process (the call's own tens of milliseconds are in it) with
+  the UI Automation method of
+  [Where the start-up time goes](#where-the-start-up-time-goes): the window
+  at 506 ms (483 to 532) on Home and 520 ms (483 to 557) on Sensors; the
+  page's own text at 880 ms (850 to 923) and 965 ms (912 to 1,007); the
+  "Total load" row of Sensors at 990 ms (943 to 1,031). The `05ca9ec`
+  session gave 500 and 469 ms for the window and 899 and 887 ms for the
+  text. The "This machine" rows of
+  [the first screen](#the-first-screen-without-the-hardware-answers) are
+  the closest earlier figures (451 to 467 ms for the window, about 800 ms
+  for Home's tiles).
+
 #### Where the processor time at rest goes
 
 Measured at `42bc69c` (release, demo mode, 60 s starting 10 s after launch,
