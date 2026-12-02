@@ -309,7 +309,7 @@ mod tests {
     use crate::privilege::is_process_elevated;
     use crate::region::RegionKeeper;
     use crate::testing::{TempDir, make_junction};
-    use syspilot_engine::enforcer::REJECTED_APPLIED_STATE_NAME;
+    use syspilot_engine::enforcer::{REJECTED_APPLIED_STATE_NAME, TriggerEvent};
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{Request, Response};
     use syspilot_proto::profile::Profile;
@@ -694,9 +694,12 @@ mod tests {
         );
     }
 
-    /// A held history was read as empty, and the first line replaced it.
+    /// A held history was read as empty, and the first line recorded replaced
+    /// it. The hold is released before that line, because a save onto a file
+    /// that is still held fails whatever the service does: what the test
+    /// needs is a file that can be written and a service that mustn't.
     #[test]
-    fn a_held_history_is_left_alone_at_start() {
+    fn a_history_held_at_start_keeps_its_lines_when_one_is_recorded_after_the_hold() {
         let temp = TempDir::new("storage", "start-held-history");
         let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
@@ -707,17 +710,26 @@ mod tests {
         let held = hold_exclusively(&path);
 
         let mut core = core_over(FileStore::new(dir.clone()));
-        core.enforcer().note("a", syspilot_proto::message::HistoryKind::Applied, "a new line");
         drop(held);
+        core.enforcer().note("a", syspilot_proto::message::HistoryKind::Applied, "a new line");
 
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             text,
-            "(held history.toml): expected it untouched"
+            "(history.toml, released, after a line was recorded): expected it untouched"
         );
         assert!(
             !dir.state().join("history.rejected.toml").exists(),
             "(held history.toml): expected no copy, as nothing was read"
+        );
+
+        // The next read that works puts the new line after the old one.
+        core.enforcer().trigger(&TriggerEvent::Resume);
+        let saved = fs::read_to_string(&path).unwrap();
+        let positions = (saved.find("an old line"), saved.find("a new line"));
+        assert!(
+            matches!(positions, (Some(old), Some(new)) if old < new),
+            "(history.toml after a read that works): expected the old line, then the new | received: {saved:?}"
         );
     }
 
