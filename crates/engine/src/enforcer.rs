@@ -1285,7 +1285,19 @@ impl Enforcer {
             if let Snapshot::Power(values) = &mut later.snapshot {
                 *slot(values) = saved;
             }
-            later.original_unknown |= unit.original_unknown;
+            // The flag is about the whole snapshot. A unit that sets only this
+            // source holds nothing else in it, so it takes the sender's flag
+            // as it is, known or not. One that sets both keeps what it has
+            // for the other source, and an unknown original stays unknown.
+            let sets_both = matches!(
+                &later.action,
+                Action::Power(power) if power.ac.is_some() && power.dc.is_some()
+            );
+            if sets_both {
+                later.original_unknown |= unit.original_unknown;
+            } else {
+                later.original_unknown = unit.original_unknown;
+            }
         }
     }
 
@@ -6221,6 +6233,73 @@ dc = 5
         fixture.enforcer.reconcile();
         assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
         assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+    }
+
+    /// Marks every stored unit of `id` as one whose saved original is not the
+    /// plan's own, as a plan copied from a tweaked one has.
+    fn mark_original_unknown(enforcer: &mut Enforcer, id: &str, unknown: bool) {
+        for unit in enforcer.applied.iter_mut().filter(|unit| unit.entry == id) {
+            unit.original_unknown = unknown;
+        }
+    }
+
+    /// Review of #333: the flag of the unit whose original is handed over was
+    /// OR-ed into the receiver, so a receiver that held an unknown original
+    /// and was given a known one still wrote nothing when turned off.
+    #[test]
+    fn a_receiver_of_a_known_original_restores_it_when_turned_off() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("p", Some(10), Some(10)),
+            power_entry_setting("s", Some(20), None),
+        ];
+        let both = ["p".to_owned(), "s".to_owned()];
+        fixture.enforcer.configure(entries.clone(), both);
+        fixture.enforcer.reconcile();
+        mark_original_unknown(&mut fixture.enforcer, "s", true);
+
+        fixture.enforcer.set_refused(refusing("p"));
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
+        assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+        assert!(
+            details_of_kind(&fixture.enforcer, HistoryKind::Failed)
+                .iter()
+                .all(|line| !line.contains("Couldn't revert")),
+            "(history): expected no revert left undone"
+        );
+    }
+
+    /// The other way: the sender's original is unknown, so is the receiver's
+    /// now, and turning it off says so instead of writing the tweaked value.
+    #[test]
+    fn a_receiver_of_an_unknown_original_writes_nothing_when_turned_off() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("p", Some(10), Some(10)),
+            power_entry_setting("s", Some(20), None),
+        ];
+        let both = ["p".to_owned(), "s".to_owned()];
+        fixture.enforcer.configure(entries.clone(), both);
+        fixture.enforcer.reconcile();
+        mark_original_unknown(&mut fixture.enforcer, "p", true);
+
+        fixture.enforcer.set_refused(refusing("p"));
+        fixture.enforcer.reconcile();
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+
+        // The battery value is left too: the flag is about the whole of `p`'s
+        // snapshot, which holds the tweaked values.
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 20, 10);
+        let failed = details_of_kind(&fixture.enforcer, HistoryKind::Failed);
+        assert!(
+            failed.iter().any(|line| line.contains("Couldn't revert")),
+            "(history): expected the unknown original told | received: {failed:?}"
+        );
     }
 
     #[test]
