@@ -12,13 +12,13 @@
 //! [`open_real_directory`] lets nobody rename or delete a folder that is held,
 //! or one that contains a held folder.
 //!
-//! That is not enough for the files in it. The share mode lets the user open
-//! the last folder, while it is empty, with write access and turn it into a
+//! That is not enough for what is inside. The share mode lets the user open a
+//! held folder, while it is empty, with write access and turn it into a
 //! junction, and a path through it would then lead into the junction's target.
-//! So the file is never named by path: [`relative_file`](crate::relative_file)
-//! opens, makes, removes and renames it by name inside the held folder's
-//! handle, and the system looks the name up in the folder that was checked
-//! whatever became of its path. The file is read without following a link, and
+//! So below the profile folder nothing is named by path: each folder, and then
+//! the file, is opened (made, removed, renamed) by name inside the held folder
+//! above it with [`relative_file`](crate::relative_file), and the system
+//! refuses to look a name up in a folder that has become a junction. The file is read without following a link, and
 //! written the way `preferences::save` writes, to a sibling that is created new
 //! and then renamed over it. Neither step writes through a link or a hard link
 //! someone planted at the file's name.
@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use syspilot_proto::win::{
     ADMINISTRATORS_SID, LOCAL_SYSTEM_SID, OwnedHandle, SecurityDescriptor, object_owner_sid,
 };
+use windows_sys::Win32::Foundation::ERROR_DIRECTORY;
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     GetFileInformationByHandle,
@@ -38,7 +39,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use crate::folder_checks::{held_real_directory, open_real_directory, require_volume};
 use crate::relative_file::{
-    create_new_in, open_existing_in, open_or_create_directory_in, remove_in, rename_over,
+    create_new_in, open_directory_in, open_existing_in, remove_in, rename_over,
 };
 
 /// The most of a file this reads: the preferences are a few hundred bytes.
@@ -103,37 +104,56 @@ pub fn open_checked_folder(
     volume: u32,
     create: bool,
 ) -> io::Result<CheckedFolder> {
+    let what = "profile folder";
+    let handle = open_real_directory(profile, what, 0)?;
+    require_trusted_owner(&handle, user_sid, what, profile)?;
+    require_volume(&handle, volume, what, profile)?;
+    walk_below(handle, profile.to_path_buf(), below, user_sid, volume, create)
+}
+
+/// The rest of [`open_checked_folder`] from the held, checked folder `top` at
+/// `path`. Each folder below is opened by name inside the held one above it,
+/// never by path: a held folder can still be emptied and turned into a mount
+/// point (its share mode allows writing), and a path through it would lead out
+/// of the profile, to a folder whose owner passes the check. Inside the handle,
+/// the system refuses to look up a name in a folder that has become a mount
+/// point, so the walk fails instead.
+fn walk_below(
+    top: OwnedHandle,
+    mut path: PathBuf,
+    below: &[&str],
+    user_sid: &str,
+    volume: u32,
+    create: bool,
+) -> io::Result<CheckedFolder> {
+    let what = "folder in the profile";
     let mut held = Vec::with_capacity(below.len() + 1);
-    let mut path = profile.to_path_buf();
-    let mut exists = true;
-    let mut names = std::iter::once(None).chain(below.iter().copied().map(Some)).peekable();
-    while let Some(name) = names.next() {
-        if let Some(name) = name {
-            path.push(name);
-        }
-        let is_last = names.peek().is_none();
-        let what = if name.is_none() { "profile folder" } else { "folder in the profile" };
-        let handle = match (open_real_directory(&path, what, 0), held.last(), name) {
-            (Err(error), Some(parent), Some(name))
-                if is_last && error.kind() == io::ErrorKind::NotFound =>
-            {
-                if !create {
-                    exists = false;
-                    break;
-                }
-                // Made by name inside the held folder above, not by path: that
-                // folder may have turned into a mount point since it was
-                // checked, and a path through it would lead out of the profile.
-                let made = open_or_create_directory_in(parent, name, &administrators_owner()?)?;
-                held_real_directory(made, what, &path)?
+    held.push(top);
+    let owner = if create { Some(administrators_owner()?) } else { None };
+    for (index, name) in below.iter().enumerate() {
+        path.push(name);
+        let is_last = index + 1 == below.len();
+        let parent = held.last().ok_or_else(|| io::Error::other("(walk): no held folder"))?;
+        let opened = match open_directory_in(parent, name, owner.as_ref().filter(|_| is_last)) {
+            Err(error) if is_last && error.kind() == io::ErrorKind::NotFound => {
+                return Ok(CheckedFolder { path, exists: false, held });
             }
-            (other, ..) => other?,
+            // The system refuses to open a file as a folder before the
+            // attribute check could, with this error.
+            Err(error) if error.raw_os_error() == Some(ERROR_DIRECTORY as i32) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("({what} {}): expected a directory | received: a file", path.display()),
+                ));
+            }
+            other => other?,
         };
+        let handle = held_real_directory(opened, what, &path)?;
         require_trusted_owner(&handle, user_sid, what, &path)?;
         require_volume(&handle, volume, what, &path)?;
         held.push(handle);
     }
-    Ok(CheckedFolder { path, exists, held })
+    Ok(CheckedFolder { path, exists: true, held })
 }
 
 /// The descriptor a made folder gets: Administrators own it, and its access
@@ -459,28 +479,40 @@ mod tests {
     /// path through it then leads into the junction's target, which here is a
     /// folder the elevated app may write in and the user may not.
     #[test]
-    fn a_folder_made_in_a_parent_that_became_a_mount_point_is_not_made_through_it() {
-        let profile = ProfileScratch::new("parent-swapped");
-        // The walk's hold on Local, then the user's mount point on it.
-        let local = open_real_directory(&profile.local(), "Local", 0).unwrap();
-        let target = profile.beside().join("elsewhere");
-        profile.make_owned(&target);
-        set_mount_point(&profile.local(), &target);
+    fn a_walk_from_a_held_folder_that_became_a_mount_point_neither_opens_nor_makes_through_it() {
+        for create in [false, true] {
+            let profile = ProfileScratch::new(&format!("parent-swapped-{create}"));
+            // The walk's hold on Local, then the user's mount point on it, to a
+            // folder that already holds a trusted instance folder.
+            let local = open_real_directory(&profile.local(), "Local", 0).unwrap();
+            let target = profile.beside().join("elsewhere");
+            profile.make_owned(&target);
+            profile.make_owned(&target.join(ProfileScratch::INSTANCE));
+            set_mount_point(&profile.local(), &target);
 
-        let made = open_or_create_directory_in(
-            &local,
-            ProfileScratch::INSTANCE,
-            &SecurityDescriptor::from_sddl(&format!("O:{}", own_sid())).unwrap(),
-        );
-        assert!(
-            made.is_err(),
-            "(folder made in Local after it became a mount point): expected an error | received: {made:?}"
-        );
-        assert_eq!(
-            fs::read_dir(&target).unwrap().count(),
-            0,
-            "(mount point's target): expected nothing made in it"
-        );
+            let walked = walk_below(
+                local,
+                profile.local(),
+                &[ProfileScratch::INSTANCE],
+                &own_sid(),
+                profile.volume,
+                create,
+            );
+            assert!(
+                walked.is_err(),
+                "(walk below Local after it became a mount point, create {create}): expected an error | received: {walked:?}"
+            );
+            let mut inside: Vec<_> = fs::read_dir(&target)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            inside.sort();
+            assert_eq!(
+                inside,
+                [ProfileScratch::INSTANCE],
+                "(mount point's target, create {create}): expected only the planted folder"
+            );
+        }
     }
 
     #[test]

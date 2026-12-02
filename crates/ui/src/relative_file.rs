@@ -155,25 +155,30 @@ pub fn create_new_in(directory: &impl AsRawHandle, name: &str) -> io::Result<Fil
     )
 }
 
-/// Opens the folder `name` in `directory`, making it with `security` when it
-/// isn't there, and holds it the way `folder_checks::open_real_directory`
-/// does: its owner, attributes and volume can be read, and it can't be renamed
-/// or deleted while the handle is open. A link at that name is opened as the
-/// link, not followed, so the caller's attribute check sees and refuses it.
-/// One that appeared meanwhile is opened as it is, for the caller to check.
-pub fn open_or_create_directory_in(
+/// Opens the folder `name` in `directory` and holds it the way
+/// `folder_checks::open_real_directory` does: its owner, attributes and volume
+/// can be read, and it can't be renamed or deleted while the handle is open.
+/// With `make_with`, a missing folder is made with that descriptor, and one
+/// that appeared meanwhile is opened as it is, for the caller to check. A link
+/// at that name is opened as the link, not followed, so the caller's attribute
+/// check sees and refuses it.
+pub fn open_directory_in(
     directory: &impl AsRawHandle,
     name: &str,
-    security: &SecurityDescriptor,
+    make_with: Option<&SecurityDescriptor>,
 ) -> io::Result<File> {
+    let (disposition, security) = match make_with {
+        Some(descriptor) => (FILE_OPEN_IF, descriptor.raw().cast_const().cast()),
+        None => (FILE_OPEN, ptr::null()),
+    };
     open_in(
         directory,
         name,
         READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
-        FILE_OPEN_IF,
+        disposition,
         FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
-        security.raw().cast_const().cast(),
+        security,
     )
 }
 
@@ -390,11 +395,11 @@ mod tests {
         let directory = held(&scratch);
         let inherit = SecurityDescriptor::from_sddl(&format!("O:{}", own_sid())).unwrap();
 
-        let made = open_or_create_directory_in(&directory, "made", &inherit).unwrap();
+        let made = open_directory_in(&directory, "made", Some(&inherit)).unwrap();
         assert!(scratch.path().join("made").is_dir(), "(made): expected a directory");
         fs::write(scratch.path().join("made").join("inside"), "x").unwrap();
         drop(made);
-        let again = open_or_create_directory_in(&directory, "made", &inherit).unwrap();
+        let again = open_directory_in(&directory, "made", Some(&inherit)).unwrap();
         assert!(
             again.metadata().unwrap().is_dir()
                 && scratch.path().join("made").join("inside").exists(),
@@ -402,7 +407,7 @@ mod tests {
         );
 
         fs::write(scratch.path().join("file"), "x").unwrap();
-        let refused = open_or_create_directory_in(&directory, "file", &inherit).unwrap_err();
+        let refused = open_directory_in(&directory, "file", Some(&inherit)).unwrap_err();
         assert_eq!(
             refused.raw_os_error(),
             Some(267),
@@ -419,7 +424,7 @@ mod tests {
         make_junction(&scratch.path().join("link"), &target);
 
         let inherit = SecurityDescriptor::from_sddl(&format!("O:{}", own_sid())).unwrap();
-        let opened = open_or_create_directory_in(&directory, "link", &inherit).unwrap();
+        let opened = open_directory_in(&directory, "link", Some(&inherit)).unwrap();
         let attributes =
             std::os::windows::fs::MetadataExt::file_attributes(&opened.metadata().unwrap());
         assert_ne!(
