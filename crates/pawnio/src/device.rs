@@ -1,17 +1,17 @@
 //! The real driver: one open handle on `\Device\PawnIO`.
 
 use std::ffi::c_void;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
 use windows_sys::Wdk::System::IO::NtDeviceIoControlFile;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
-    INVALID_HANDLE_VALUE,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-};
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::abi::{
@@ -29,9 +29,11 @@ use crate::version::{MIN_DRIVER_VERSION, Version};
 /// the module unloaded) on drop.
 #[derive(Debug)]
 pub struct PawnIo {
-    // `OwnedHandle` closes the handle on drop and is `Send + Sync`: the
-    // driver serialises calls on one handle with its own mutex.
-    handle: OwnedHandle,
+    // `File` closes the handle on drop and is `Send + Sync`: the driver
+    // serialises calls on one handle with its own mutex. It is opened
+    // without `FILE_FLAG_OVERLAPPED`, so the handle is synchronous and
+    // `NtDeviceIoControlFile` returns the final status.
+    device: File,
 }
 
 impl PawnIo {
@@ -53,38 +55,19 @@ impl PawnIo {
     }
 
     fn open_device() -> Result<Self, Error> {
-        let path = wide(DEVICE_PATH);
-        // SAFETY: `path` is NUL-terminated and outlives the call; the
-        // security attributes and template handle are null, which is valid.
-        // Without `FILE_FLAG_OVERLAPPED` the handle is synchronous, so
-        // `NtDeviceIoControlFile` returns the final status.
-        let handle = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                ptr::null(),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                ptr::null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            // Nothing has overwritten the thread's last error since
-            // `CreateFileW` failed; std reads it with `GetLastError`. This
-            // crate has no `syspilot-proto` dependency to share a helper.
-            let win32 =
-                std::io::Error::last_os_error().raw_os_error().map_or(0, i32::cast_unsigned);
-            return Err(match win32 {
-                ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Error::DriverAbsent { win32 },
-                ERROR_ACCESS_DENIED => Error::NotElevated,
-                other => Error::OpenFailed { win32: other },
-            });
-        }
-        // SAFETY: `CreateFileW` returned a valid handle (checked above) that
-        // nothing else owns or closes.
-        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-        Ok(Self { handle })
+        Self::open_path(DEVICE_PATH)
+    }
+
+    /// Opens the device at `path` for reading and writing, sharing it with
+    /// other openers for both.
+    fn open_path(path: &str) -> Result<Self, Error> {
+        let device = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)
+            .map_err(|error| open_error(&error))?;
+        Ok(Self { device })
     }
 
     /// The driver version, from `IOCTL_PIO_VERSION`.
@@ -138,7 +121,7 @@ impl PawnIo {
         // synchronous.
         let result = unsafe {
             NtDeviceIoControlFile(
-                self.handle.as_raw_handle(),
+                self.device.as_raw_handle(),
                 ptr::null_mut(),
                 None,
                 ptr::null(),
@@ -175,6 +158,17 @@ impl Executor for PawnIo {
     }
 }
 
+/// The typed error for a failed open of the device, from the Win32 error the
+/// open reported. An error with no Win32 code is reported as code 0.
+fn open_error(error: &io::Error) -> Error {
+    let win32 = error.raw_os_error().map_or(0, i32::cast_unsigned);
+    match win32 {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Error::DriverAbsent { win32 },
+        ERROR_ACCESS_DENIED => Error::NotElevated,
+        other => Error::OpenFailed { win32: other },
+    }
+}
+
 /// UTF-16, NUL-terminated, for `…W` APIs.
 pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -187,6 +181,37 @@ mod tests {
     #[test]
     fn wide_strings_are_nul_terminated() {
         assert_eq!(wide("ab"), [0x61, 0x62, 0]);
+    }
+
+    #[test]
+    fn an_open_that_fails_is_told_by_its_win32_code() {
+        for (code, expected) in [
+            (2, "DriverAbsent { win32: 2 }"),
+            (3, "DriverAbsent { win32: 3 }"),
+            (5, "NotElevated"),
+            (32, "OpenFailed { win32: 32 }"),
+            (1117, "OpenFailed { win32: 1117 }"),
+        ] {
+            let received = format!("{:?}", open_error(&io::Error::from_raw_os_error(code)));
+            assert_eq!(received, expected, "(open failed with Win32 error {code})");
+        }
+        let without_code = format!("{:?}", open_error(&io::Error::other("no code")));
+        assert_eq!(
+            without_code, "OpenFailed { win32: 0 }",
+            "(open failed with an error that has no Win32 code)"
+        );
+    }
+
+    /// The device that isn't there, opened through the real `CreateFileW`:
+    /// the error std reports is the one the driver check relies on.
+    #[test]
+    fn opening_a_device_that_does_not_exist_is_driver_absent() {
+        let path = r"\\?\GLOBALROOT\Device\SysPilot-Test-NoSuchDevice";
+        let result = PawnIo::open_path(path);
+        assert!(
+            matches!(result, Err(Error::DriverAbsent { win32: 2 | 3 })),
+            "(open of {path}): expected DriverAbsent with Win32 error 2 or 3 | received: {result:?}"
+        );
     }
 
     #[test]
