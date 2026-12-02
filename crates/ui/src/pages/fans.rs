@@ -24,10 +24,17 @@ const AXIS_LABEL_HEIGHT: f64 = 16.0;
 
 /// A caption over a figure, for one live reading.
 fn figure(label: &str, value: String) -> View {
-    StackPanel::new().spacing(GAP_TIGHT).min_width(96.0).children((
-        widgets::caption(label),
-        TextBlock::new().text(value).font_size(TEXT_SUBTITLE).font_weight(FontWeight::SEMI_BOLD),
-    ))
+    StackPanel::new()
+        .spacing(GAP_TIGHT)
+        .min_width(96.0)
+        .children((
+            widgets::caption(label),
+            TextBlock::new()
+                .text(value)
+                .font_size(TEXT_SUBTITLE)
+                .font_weight(FontWeight::SEMI_BOLD),
+        ))
+        .into()
 }
 
 /// The chart of a curve with its axes, or a line of text when the profile
@@ -48,21 +55,18 @@ fn curve(app: &App, channel: &FanChannelStatus, temperature: Option<f64>) -> Vie
         .grid_column(1)
         .content(widgets::curve_chart(&shape, CHART, app.palette.chart(), channel.active));
     // Each duty label is centred on its grid line, which the model placed.
-    let duty_label = |text: &str, line: f64| {
-        KeyedView::new(
-            text.to_owned(),
-            Border::new()
-                .width(DUTY_LABELS - GAP_SMALL)
-                .canvas_top(line - AXIS_LABEL_HEIGHT / 2.0)
-                .content(widgets::caption(text).horizontal_alignment(HorizontalAlignment::Right)),
-        )
+    let duty_label = |text: &str, line: f64| -> View {
+        Border::new()
+            .width(DUTY_LABELS - GAP_SMALL)
+            .canvas_top(line - AXIS_LABEL_HEIGHT / 2.0)
+            .content(widgets::caption(text).horizontal_alignment(HorizontalAlignment::Right))
+            .into()
     };
-    let duty_labels =
-        Canvas::new().width(DUTY_LABELS - GAP_SMALL).height(CHART.1).keyed_children([
-            duty_label("100 %", shape.grid[2]),
-            duty_label("50 %", shape.grid[1]),
-            duty_label("0 %", shape.grid[0]),
-        ]);
+    let duty_labels = Canvas::new().width(DUTY_LABELS - GAP_SMALL).height(CHART.1).children([
+        duty_label("100 %", shape.grid[2]),
+        duty_label("50 %", shape.grid[1]),
+        duty_label("0 %", shape.grid[0]),
+    ]);
     let temperature_labels = Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Star(1.0), GridLength::Star(1.0)])
         .grid_row(1)
@@ -84,14 +88,17 @@ fn curve(app: &App, channel: &FanChannelStatus, temperature: Option<f64>) -> Vie
             )
         })
         .unwrap_or_default();
-    StackPanel::new().spacing(GAP_TIGHT).children((
-        Grid::new()
-            .columns([GridLength::Pixel(DUTY_LABELS - GAP_SMALL), GridLength::Auto])
-            .column_spacing(GAP_SMALL)
-            .rows([GridLength::Auto, GridLength::Auto])
-            .children((duty_labels, plot, temperature_labels)),
-        widgets::caption(now).margin(Thickness::new(DUTY_LABELS, 0.0, 0.0, 0.0)),
-    ))
+    StackPanel::new()
+        .spacing(GAP_TIGHT)
+        .children((
+            Grid::new()
+                .columns([GridLength::Pixel(DUTY_LABELS - GAP_SMALL), GridLength::Auto])
+                .column_spacing(GAP_SMALL)
+                .rows([GridLength::Auto, GridLength::Auto])
+                .children((duty_labels, plot, temperature_labels)),
+            widgets::caption(now).margin(Thickness::new(DUTY_LABELS, 0.0, 0.0, 0.0)),
+        ))
+        .into()
 }
 
 /// One fan channel as a card: name and state, live numbers, then its curve.
@@ -139,26 +146,28 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
 
     // The chart is as wide as most of a narrow window, so there it goes under
     // the text.
-    widgets::card().content(Border::new().automation_name(channel.label.clone()).content(
-        widgets::beside_or_below(
-            app.narrow(),
-            StackPanel::new().spacing(GAP_SMALL).keyed_children(text),
-            curve(app, channel, readings.temperature),
-        ),
-    ))
+    widgets::card()
+        .content(Border::new().automation_name(channel.label.clone()).content(
+            widgets::beside_or_below(
+                app.narrow(),
+                StackPanel::new().spacing(GAP_SMALL).keyed_children(text),
+                curve(app, channel, readings.temperature),
+            ),
+        ))
+        .into()
 }
 
 /// The explanation of why nothing is controlled, with the way out where
 /// there is one.
-fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
-    let Some(gate) = model::fan_gate(status) else { return View::empty() };
+fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Option<View> {
+    let gate = model::fan_gate(status)?;
     let action: Option<View> = gate.needs_driver.then(|| {
         Button::new()
             .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
             .content("Get PawnIO")
             .tooltip(status.driver_url.clone())
     });
-    widgets::banner(gate.tone, app.palette, gate.text, action)
+    Some(widgets::banner(gate.tone, app.palette, gate.text, action))
 }
 
 /// The switch for following curves, always shown so that the state is
@@ -189,13 +198,11 @@ fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) 
                     .is_enabled(false)
                     .automation_name("Follow curves")
                     .min_width(0.0)
-                    .slots([
-                        SlotView::new(ToggleSwitchSlot::OnContent, "On"),
-                        SlotView::new(ToggleSwitchSlot::OffContent, "Off"),
-                    ]),
+                    .on_content("On")
+                    .off_content("Off"),
             ),
         )),
-    )
+    ).into()
 }
 
 /// The fans page.
@@ -208,10 +215,11 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         );
     };
     let subtitle = model::fan_page_subtitle(&status.fans.board);
-    let mut content = vec![
-        KeyedView::new("gate", gate(app, status, context)),
-        KeyedView::new("follow", follow_curves(app, status, context)),
-    ];
+    let mut content = Vec::new();
+    if let Some(gate) = gate(app, status, context) {
+        content.push(KeyedView::new("gate", gate));
+    }
+    content.push(KeyedView::new("follow", follow_curves(app, status, context)));
     if status.fans.channels.is_empty() {
         content.push(KeyedView::new(
             "no-channels",

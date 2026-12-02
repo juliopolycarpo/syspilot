@@ -12,7 +12,7 @@ use syspilot_proto::region::{
 };
 use windows_reactor::ComponentContext;
 
-use super::{Action, App, Message, Work, rejection};
+use super::{Action, App, Message};
 use crate::backend::Failure;
 use crate::model::region::{
     self as region_model, AUTO_TIME_SWITCH, AUTO_TIME_ZONE_SWITCH, KEEP_SWITCH, LanguageEdit,
@@ -78,10 +78,9 @@ impl App {
         }
         self.region_choices_loading = true;
         let backend = Arc::clone(&self.backend);
-        _ = context.spawn_background_with_rejection(
-            move |_| Message::RegionChoicesLoaded(backend.region_choices().map(Box::new)),
-            rejection(Work::RegionChoices),
-        );
+        _ = context.spawn_background(move |_| {
+            Message::RegionChoicesLoaded(backend.region_choices().map(Box::new))
+        });
     }
 
     /// The lists arrived, or didn't.

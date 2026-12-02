@@ -94,7 +94,8 @@ fn limit_row(
                 Border::new().grid_column_span(2).content(text),
                 widgets::column(0).grid_row(1).content(input),
                 widgets::column(1).grid_row(1).content(unit),
-            ));
+            ))
+            .into();
     }
     Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
@@ -104,6 +105,7 @@ fn limit_row(
             widgets::column(1).content(input),
             widgets::column(2).content(unit),
         ))
+        .into()
 }
 
 /// A control that stands alone: what it is on the left, its slider and box on the right.
@@ -145,7 +147,7 @@ fn cell(
     let holder = StackPanel::new().spacing(GAP_TIGHT).grid_column(column);
     let Some(control) = control else {
         // The driver offers the other value of this state only.
-        return holder.keyed_children([KeyedView::new("none", widgets::dim("—"))]);
+        return holder.keyed_children([KeyedView::new("none", widgets::dim("—"))]).into();
     };
     let shown = model::tuning_shown_value(control, app.tuning_drafts.get(&device.key));
     let entry = value_input(app, device, control, shown, (None, CELL_BOX), names, context);
@@ -156,7 +158,7 @@ fn cell(
     if !note.is_empty() {
         parts.push(KeyedView::new("note", widgets::caption(note)));
     }
-    holder.keyed_children(parts)
+    holder.keyed_children(parts).into()
 }
 
 /// The columns of a state table: the state's number, then a column for the
@@ -235,11 +237,14 @@ fn state_table(
         }
         KeyedView::new(format!("state-{}", row.state), columns().keyed_children(cells))
     });
-    StackPanel::new().spacing(GAP_SMALL).children((
-        widgets::strong(title),
-        header,
-        StackPanel::new().spacing(GAP_SMALL).keyed_children(lines),
-    ))
+    StackPanel::new()
+        .spacing(GAP_SMALL)
+        .children((
+            widgets::strong(title),
+            header,
+            StackPanel::new().spacing(GAP_SMALL).keyed_children(lines),
+        ))
+        .into()
 }
 
 /// "Save", "Discard" and "Use defaults", with a line on where the entered
@@ -262,25 +267,29 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
         widgets::caption(standing)
     };
     let key = || device.key.clone();
-    StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
-        Button::new()
-            .style(ButtonStyle::Accent)
-            .is_enabled(entered && app.can_change())
-            .on_click(context.message(Message::SaveTuning(key())))
-            .content("Save"),
-        Button::new()
-            .is_enabled(entered)
-            .on_click(context.message(Message::DiscardTuning(key())))
-            .content("Discard"),
-        Button::new()
-            .is_enabled(off_default && app.can_change())
-            .on_click(context.message(Message::DefaultTuning(key())))
-            .content("Use defaults")
-            .tooltip(
-                "Enters the driver's default for every value. Nothing changes until you save.",
-            ),
-        standing_view.vertical_alignment(VerticalAlignment::Center),
-    ))
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(GAP_SMALL)
+        .children((
+            Button::new()
+                .style(ButtonStyle::Accent)
+                .is_enabled(entered && app.can_change())
+                .on_click(context.message(Message::SaveTuning(key())))
+                .content("Save"),
+            Button::new()
+                .is_enabled(entered)
+                .on_click(context.message(Message::DiscardTuning(key())))
+                .content("Discard"),
+            Button::new()
+                .is_enabled(off_default && app.can_change())
+                .on_click(context.message(Message::DefaultTuning(key())))
+                .content("Use defaults")
+                .tooltip(
+                    "Enters the driver's default for every value. Nothing changes until you save.",
+                ),
+            standing_view.vertical_alignment(VerticalAlignment::Center),
+        ))
+        .into()
 }
 
 /// The name of a device with its state, and what its values are set through.
@@ -301,7 +310,7 @@ fn title(app: &App, device: &TuningDevice) -> View {
         let through = format!("Set through the {} · {}", device.interface, device.key);
         lines.push(KeyedView::new("through", widgets::caption(through)));
     }
-    StackPanel::new().spacing(GAP_TIGHT).keyed_children(lines)
+    StackPanel::new().spacing(GAP_TIGHT).keyed_children(lines).into()
 }
 
 /// What the state of a device means, with "Apply again" where that helps.
@@ -317,6 +326,7 @@ fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<Vi
             .is_enabled(app.can_start(&Action::ApplyTuning))
             .on_click(context.message(Message::ApplyTuning))
             .content("Apply again")
+            .into()
     });
     Some(widgets::banner(tone, app.palette, text, action))
 }
@@ -330,6 +340,7 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             .is_enabled(app.can_change())
             .on_click(context.message(Message::RemoveTuning(key)))
             .content("Remove")
+            .into()
     } else {
         switch(
             &format!("Tuning of {}", device.name),
@@ -371,12 +382,14 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
     if !device.controls.is_empty() {
         parts.push(KeyedView::new("actions", actions(app, device, context)));
     }
-    widgets::card().content(
-        StackPanel::new()
-            .spacing(GAP_MEDIUM)
-            .automation_name(device.name.clone())
-            .keyed_children(parts),
-    )
+    widgets::card()
+        .content(
+            StackPanel::new()
+                .spacing(GAP_MEDIUM)
+                .automation_name(device.name.clone())
+                .keyed_children(parts),
+        )
+        .into()
 }
 
 /// What the page says before the devices: what tuning is, and where to read
@@ -391,7 +404,7 @@ fn introduction(context: &ViewContext<App>) -> View {
             DOCS_LINK,
             context.message(Message::OpenLink(DOCS_LINK.to_owned())),
         ),
-    ))
+    )).into()
 }
 
 /// What the page says when the service lists no device.
@@ -470,14 +483,15 @@ mod tests {
         let (text, input, unit) = limit_parts();
         let row = limit_row(false, text.clone(), input.clone(), unit.clone());
         // The layout the page had before the narrow one existed.
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
             .column_spacing(GAP_SMALL)
             .children((
                 Border::new().content(text),
                 widgets::column(1).content(input),
                 widgets::column(2).content(unit),
-            ));
+            ))
+            .into();
         assert_eq!(row, expected, "(wide limit): expected text, input and unit in three columns");
     }
 
@@ -489,7 +503,7 @@ mod tests {
     fn a_limit_puts_its_input_under_its_text_in_a_narrow_window_in_the_same_grid() {
         let (text, input, unit) = limit_parts();
         let narrow = limit_row(true, text.clone(), input.clone(), unit.clone());
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto])
             .rows([GridLength::Auto, GridLength::Auto])
             .column_spacing(GAP_SMALL)
@@ -498,7 +512,8 @@ mod tests {
                 Border::new().grid_column_span(2).content(text),
                 widgets::column(0).grid_row(1).content(input),
                 widgets::column(1).grid_row(1).content(unit),
-            ));
+            ))
+            .into();
         assert_eq!(
             narrow, expected,
             "(narrow limit): expected one grid, the text over the input and the unit"

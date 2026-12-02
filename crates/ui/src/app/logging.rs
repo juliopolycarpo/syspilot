@@ -71,9 +71,9 @@ pub(super) enum Settled {
     Discard,
 }
 
-/// Ends the wait for the logging interval, whether the timer ran out or
-/// couldn't start: `changed` is cleared, since left set it would keep every
-/// later change from starting a timer and none would be sent. Says what to
+/// Ends the wait for the logging interval once the timer ran out: `changed`
+/// is cleared, since left set it would keep every later change from starting
+/// a timer and none would be sent. Says what to
 /// do with the `draft` the user settled on; `(request_out, can_change)` are
 /// whether a logging request is out and whether the user may change things.
 pub(super) fn settle_interval(
@@ -201,30 +201,6 @@ mod tests {
             received,
             Some(saved(false, 5)),
             "(back to the saved 5 s, 30 s out): expected a request for 5 s | received: {received:?}"
-        );
-    }
-
-    #[test]
-    fn a_refused_timer_sends_the_settled_interval_at_once_and_ends_the_wait() {
-        // `Message::LoggingIntervalTimerRefused` runs this: the timer could
-        // not start, so there is nothing to wait on. `changed` left set
-        // would keep every later change from starting a timer.
-        let mut changed = Some(Instant::now());
-        let received = settle_interval(
-            &mut changed,
-            Some(30),
-            &saved(true, 5),
-            &HashMap::new(),
-            (false, true),
-        );
-        assert_eq!(
-            received,
-            Settled::Send(saved(true, 30)),
-            "(timer refused, 30 s settled, 5 s saved): expected a request for 30 s | received: {received:?}"
-        );
-        assert_eq!(
-            changed, None,
-            "(timer refused): expected the wait ended | received: {changed:?}"
         );
     }
 

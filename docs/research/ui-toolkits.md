@@ -24,7 +24,8 @@ toolkit is replaceable without touching the service.
   windows-rs repository. Declarative components over WinUI 3
   (`Microsoft.UI.Xaml`) with real system controls, Mica and system UIA.
 - Its readme states: "Reactor is a preview; public APIs may change."
-- Requires the Windows App SDK runtime (2.4.0 for 0.100.0). Self-contained
+- Requires the Windows App SDK runtime (2.4.0 for 0.100.0; the app has been
+  on 0.101.0 and runtime 2.6.4 since 2026-12). Self-contained
   deployment stages about 57 MB across roughly 30 DLLs and locale folders
   next to the executable; a single executable is not possible.
 - The runtime version is pinned by the crate, so runtime security fixes
@@ -35,6 +36,15 @@ toolkit is replaceable without touching the service.
   was removed (#5434).
 - Elevated, unpackaged, self-contained operation is not covered by any
   upstream test or sample.
+- What 0.101 changed for the app, seen in captures and with UI Automation:
+  `client_size` now counts the custom title bar (0.100 left the native caption
+  on top, 31 px at 100% scale, so the window opened that much shorter until
+  the app added the caption back, decision 59); a
+  window's first focusable element takes focus when it loads (the title bar's
+  check box, where 0.100 left it on the title bar); and a navigation pane
+  that isn't told whether it is open starts open and the menu button works,
+  so the app no longer echoes the state back, which collapsed the pane at
+  start.
 
 ### Slint
 

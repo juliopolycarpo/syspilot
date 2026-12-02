@@ -61,7 +61,7 @@ fn text_field(
         // Fills the form's column, so a registry path isn't cut at the width
         // the text happens to have.
         .horizontal_alignment(HorizontalAlignment::Stretch)
-        .on_text_changed(context.callback(move |text| Message::FormText(field, text)));
+        .on_text_changed(widgets::on_text(context, move |text| Message::FormText(field, text)));
     let view = StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(label), input));
     KeyedView::new(label, view)
 }
@@ -175,16 +175,18 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
             .horizontal_alignment(HorizontalAlignment::Left)
             .content("Add and turn on"),
     ));
-    widgets::card().content(
-        StackPanel::new()
-            .spacing(GAP_MEDIUM)
-            // A width, not a maximum: a panel aligned to the left is as wide
-            // as its widest child, which left the key box at the width of its
-            // text with room to spare.
-            .width(form_width(app.content_width()))
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .keyed_children(fields),
-    )
+    widgets::card()
+        .content(
+            StackPanel::new()
+                .spacing(GAP_MEDIUM)
+                // A width, not a maximum: a panel aligned to the left is as wide
+                // as its widest child, which left the key box at the width of its
+                // text with room to spare.
+                .width(form_width(app.content_width()))
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .keyed_children(fields),
+        )
+        .into()
 }
 
 /// The widest the form's column gets: enough for a registry path.

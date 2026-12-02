@@ -34,11 +34,14 @@ fn headline(overview: &Overview, attention: usize) -> (String, String, Tone) {
 }
 
 fn figure(column: i32, value: String, label: &str, detail: String) -> View {
-    widgets::card().grid_column(column).content(StackPanel::new().spacing(GAP_TIGHT).children((
-        widgets::caption(label),
-        TextBlock::new().text(value).font_size(TEXT_FIGURE).font_weight(FontWeight::SEMI_BOLD),
-        widgets::caption(detail),
-    )))
+    widgets::card()
+        .grid_column(column)
+        .content(StackPanel::new().spacing(GAP_TIGHT).children((
+            widgets::caption(label),
+            TextBlock::new().text(value).font_size(TEXT_FIGURE).font_weight(FontWeight::SEMI_BOLD),
+            widgets::caption(detail),
+        )))
+        .into()
 }
 
 fn figures(overview: &Overview) -> View {
@@ -68,6 +71,7 @@ fn figures(overview: &Overview) -> View {
             ),
             figure(2, checks.0, "Checks", checks.1),
         ))
+        .into()
 }
 
 fn readings(app: &App) -> View {
@@ -123,6 +127,7 @@ fn tile_grid(layout: TileLayout, tiles: Vec<KeyedView>) -> View {
         .column_spacing(GAP_MEDIUM)
         .row_spacing(GAP_MEDIUM)
         .keyed_children(tiles)
+        .into()
 }
 
 fn attention(app: &App, context: &ViewContext<App>) -> View {
@@ -133,13 +138,12 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
             AttentionPlace::Custom => Page::Custom,
             AttentionPlace::Tuning => Page::Tuning,
         };
-        let action: View = if destination.exists_at(level) {
+        let action = destination.exists_at(level).then(|| {
             Button::new()
                 .on_click(app.press(Press::Go(destination), context))
                 .content(format!("Open {}", destination.label()))
-        } else {
-            View::empty()
-        };
+                .into()
+        });
         let row = widgets::card().content(
             Grid::new()
                 .columns([GridLength::Star(1.0), GridLength::Auto])
@@ -155,24 +159,25 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
                         ),
                         widgets::dim(&item.note),
                     )),
-                    widgets::column(1).content(action),
+                    widgets::filled(widgets::column(1), action),
                 )),
         );
         KeyedView::new(index.to_string(), row)
     });
-    StackPanel::new().spacing(GAP_SMALL).keyed_children(rows)
+    StackPanel::new().spacing(GAP_SMALL).keyed_children(rows).into()
 }
 
-fn driver(app: &App, context: &ViewContext<App>) -> View {
-    let Some(status) = &app.snapshot.status else { return View::empty() };
+/// The banner about the sensor driver, when it isn't ready.
+fn driver(app: &App, context: &ViewContext<App>) -> Option<View> {
+    let status = app.snapshot.status.as_ref()?;
     if matches!(status.driver, DriverState::Ready { .. }) {
-        return View::empty();
+        return None;
     }
     let (text, tone) = model::driver_text(&status.driver);
     let get = Button::new()
         .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
         .content("Get PawnIO");
-    widgets::banner(tone, app.palette, text, Some(get))
+    Some(widgets::banner(tone, app.palette, text, Some(get.into())))
 }
 
 /// The tile of one category, in the grid cell `(row, column)`: a button that
@@ -196,6 +201,7 @@ fn category_tile(count: &CategoryCount, press: Callback<()>, (row, column): (i32
             widgets::caption(model::category_blurb(category)),
             widgets::caption(on),
         ))))
+        .into()
 }
 
 fn categories(app: &App, context: &ViewContext<App>) -> View {
@@ -229,11 +235,11 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             )),
     );
 
-    let mut content = vec![
-        KeyedView::new("hero", hero),
-        KeyedView::new("figures", figures(overview)),
-        KeyedView::new("driver", driver(app, context)),
-    ];
+    let mut content =
+        vec![KeyedView::new("hero", hero), KeyedView::new("figures", figures(overview))];
+    if let Some(driver) = driver(app, context) {
+        content.push(KeyedView::new("driver", driver));
+    }
     if attention_count > 0 {
         content.push(KeyedView::new("attention-heading", widgets::heading("Needs attention")));
         content.push(KeyedView::new("attention", attention(app, context)));
@@ -325,6 +331,7 @@ mod tests {
                 widgets::caption(model::category_blurb(category)),
                 widgets::caption(count_line),
             ))))
+            .into()
     }
 
     #[test]
@@ -360,12 +367,13 @@ mod tests {
         let received = tile_grid(TileLayout { columns: 2, tile_width: 388.0 }, tiles());
         // Five tiles in two columns: three rows, each `Auto`, with the
         // columns sharing the width and a gap of 12 px both ways.
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
             .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])
             .column_spacing(12.0)
             .row_spacing(12.0)
-            .keyed_children(tiles());
+            .keyed_children(tiles())
+            .into();
         assert_eq!(
             received, expected,
             "(five tiles, two columns): expected three rows of the tallest tile's height and two equal columns"

@@ -21,7 +21,7 @@ use windows::core::{GUID, Interface, Result};
 /// until the thread ends: nothing calls `CoUninitialize`.
 ///
 /// Fails with `RPC_E_CHANGED_MODE` when the thread is already a
-/// multithreaded apartment. The accessibility providers hold `Rc`s and are
+/// multithreaded apartment. The accessibility providers share state that is
 /// only sound in a single-threaded apartment (see `access::Element`), so a
 /// caller must not go on to make a window after a failure.
 pub fn initialise_com() -> Result<()> {

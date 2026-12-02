@@ -154,6 +154,23 @@ minute and then stays level over four minutes. The Advanced level adds 9 to
 10 MB on that page. [Where the start-up time goes](#where-the-start-up-time-goes)
 attributes the time before the window shows and before the page is complete.
 
+The move to windows-reactor 0.101 (Windows App SDK runtime 2.6.4 instead of
+2.4.0), release build, demo mode, Home, two rounds of six starts each, old
+build and new alternating, the first start after a build left out:
+
+| | 0.100 | 0.101 |
+| --- | --- | --- |
+| Window visible, median | 435 and 442 ms | 434 and 435 ms |
+| Private memory 1.5 s after the window | 50.2 to 51.6 MB | 50.7 to 52.1 MB |
+| `syspilot.exe` | 3,598,848 bytes | 3,807,744 bytes |
+| `syspilot-companion.exe` | 652,288 bytes | 653,312 bytes |
+| Runtime next to them (209 files) | 64.0 MB with both executables | 65.4 MB with both executables |
+
+The start is unchanged and the memory is within 1 MB. The shipped files are the
+same 209 names; 93 of them changed size, among them most of the larger
+libraries. The setup now also leaves a `.windows-reactor-setup.lock` in the
+folder, which `package.ps1` skips.
+
 Over time, at `f2c43e5` (release, demo mode, Advanced level, one run each,
 sampled every 10 s): ten minutes on Sensors kept private memory within 3 MB
 of its first minute, and handles, threads and GDI and USER objects level or

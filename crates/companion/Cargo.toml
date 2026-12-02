@@ -23,7 +23,7 @@ syspilot-proto.workspace = true
 # toolkit runtime, so it must not load any of it. Its window is plain Win32
 # drawn with Direct2D and DirectWrite, which are part of Windows, with the
 # Windows task dialog in reserve.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Foundation",
     "UI",
     "UI_ViewManagement",
@@ -50,9 +50,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 # The UI Automation providers' COM objects, made with its `implement` macro.
-windows-core = "0.62"
+windows-core = "0.101"
 # Points and sizes in the Direct2D calls above.
-windows-numerics = "0.3"
+windows-numerics = "0.101"
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Threading",

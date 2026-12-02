@@ -22,7 +22,7 @@ syspilot-proto.workspace = true
 serde.workspace = true
 toml.workspace = true
 # Pinned: the toolkit is a preview and its API changes between releases.
-windows-reactor = "=0.100.0"
+windows-reactor = "=0.101.0"
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -48,4 +48,4 @@ syspilot-resource.workspace = true
 syspilot-resource = { workspace = true, features = ["write"] }
 # Stages the Windows App SDK runtime next to the executable, so the app
 # needs nothing installed.
-windows-reactor-setup = "0.100"
+windows-reactor-setup = "0.101"

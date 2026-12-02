@@ -24,20 +24,24 @@ fn input(input: PowerInput) -> Message {
 /// can choose.
 fn keep(app: &App, config: Option<&PowerConfig>, context: &ViewContext<App>) -> View {
     let detail = widgets::dim(power_model::keep_detail(config));
-    let Some(config) = config else { return widgets::card().content(detail) };
+    let Some(config) = config else { return widgets::card().content(detail).into() };
     let checked = app.standing(power_model::KEEP_SWITCH, config.enforce);
-    widgets::card().content(
-        StackPanel::new().spacing(GAP_TIGHT).children((
-            CheckBox::new()
-                .is_checked(checked)
-                .is_enabled(app.can_change())
-                .on_is_checked_changed(context.callback(|on| input(PowerInput::Keep(on))))
-                .automation_name("Keep these settings")
-                .min_width(0.0)
-                .content("Keep these settings"),
-            detail,
-        )),
-    )
+    widgets::card()
+        .content(
+            StackPanel::new().spacing(GAP_TIGHT).children((
+                CheckBox::new()
+                    .is_checked(checked)
+                    .is_enabled(app.can_change())
+                    .on_is_checked_changed(widgets::on_checked(context, |on| {
+                        input(PowerInput::Keep(on))
+                    }))
+                    .automation_name("Keep these settings")
+                    .min_width(0.0)
+                    .content("Keep these settings"),
+                detail,
+            )),
+        )
+        .into()
 }
 
 /// A list of plans named `name` for screen readers.
@@ -46,15 +50,20 @@ fn plan_list(
     selected: Option<usize>,
     name: &str,
     enabled: bool,
+    width: Option<f64>,
     on_pick: Callback<Option<usize>>,
 ) -> ComboBox {
-    ComboBox::new()
+    let list = ComboBox::new()
         .items_source(items)
         .selected_index(selected)
         .is_enabled(enabled)
         .automation_name(name)
-        .width(PLAN_WIDTH)
-        .on_selection_changed(on_pick)
+        .on_selection_changed(on_pick);
+    // Left without a width, the list takes what its row gives it.
+    match width {
+        Some(width) => list.width(width),
+        None => list,
+    }
 }
 
 /// Which plan Windows uses plugged in and, on a PC with a battery, on
@@ -85,6 +94,7 @@ fn plan_choice(
         power_model::plugged_in_index(power, Some(config)),
         if power.hardware.battery { "Plan while plugged in" } else { "Power plan" },
         enabled,
+        Some(PLAN_WIDTH),
         context.callback(|index| input(PowerInput::PluggedInPlan(index))),
     );
     if !power.hardware.battery {
@@ -103,6 +113,7 @@ fn plan_choice(
         power_model::battery_index(power, Some(config)),
         "Plan on battery",
         enabled,
+        Some(PLAN_WIDTH),
         context.callback(|index| input(PowerInput::BatteryPlan(index))),
     );
     vec![
@@ -145,7 +156,7 @@ fn plan_card(
             .element_ref(&app.rename_box)
             .width(PLAN_WIDTH)
             .horizontal_alignment(HorizontalAlignment::Left)
-            .on_text_changed(context.callback(|text| input(PowerInput::RenameText(text))));
+            .on_text_changed(widgets::on_text(context, |text| input(PowerInput::RenameText(text))));
         let problem = power_model::typed_name_problem(power, name, Some(&plan.guid));
         let savable = power_model::rename_entered(&plan.name, name) && problem.is_none();
         let mut lines = vec![KeyedView::new("field", field)];
@@ -166,7 +177,7 @@ fn plan_card(
                     .automation_name(format!("Cancel renaming {}", plan.name))
                     .content("Cancel"),
             ));
-        (field, buttons)
+        (field.into(), buttons.into())
     } else {
         let mut title: Vec<KeyedView> = vec![KeyedView::new("name", widgets::strong(&plan.name))];
         if let Some(badge) = power_model::plan_badge(power, &plan.guid) {
@@ -216,7 +227,7 @@ fn plan_card(
             .spacing(GAP_TIGHT)
             .vertical_alignment(VerticalAlignment::Center)
             .keyed_children(lines);
-        (text, buttons)
+        (text.into(), buttons.into())
     };
     // In a narrow window the buttons go under the name, as the rename box
     // does: beside it, they leave the plan's ID so little room that it
@@ -237,7 +248,7 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
             .placeholder_text("Quiet")
             .is_enabled(enabled)
             .automation_name("Name of the new plan")
-            .on_text_changed(context.callback(|text| input(PowerInput::NewName(text)))),
+            .on_text_changed(widgets::on_text(context, |text| input(PowerInput::NewName(text)))),
     ));
     let from = StackPanel::new().spacing(GAP_TIGHT).grid_column(1).children((
         widgets::caption("Copy of"),
@@ -246,9 +257,9 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
             app.power_form.copied_index(power),
             "Plan to copy",
             enabled,
+            None,
             context.callback(|index| input(PowerInput::NewFrom(index))),
         )
-        .width(None)
         .horizontal_alignment(HorizontalAlignment::Stretch),
     ));
     let problem = power_model::typed_name_problem(power, &app.power_form.name, None);
@@ -275,7 +286,7 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
     if let Some(problem) = problem {
         lines.push(KeyedView::new("problem", name_caution(problem, app.palette)));
     }
-    widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(lines))
+    widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(lines)).into()
 }
 
 /// Why a typed plan name can't be used, under its box.
@@ -306,7 +317,7 @@ fn value_list(
             context.callback(move |index| input(PowerInput::Value { setting, battery, index })),
         );
     let Some(source) = source else { return list.into() };
-    StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(source), list))
+    StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(source), list)).into()
 }
 
 /// A setting's title, with the sentence on what it does when it has one,
@@ -320,6 +331,7 @@ fn value_title(spec: &PowerSettingSpec) -> View {
         .spacing(GAP_TIGHT)
         .vertical_alignment(VerticalAlignment::Center)
         .children((title, widgets::dim(detail)))
+        .into()
 }
 
 /// A row's title, and under it why its value can't take effect, if so.
@@ -332,6 +344,7 @@ fn value_text(row: &PowerRow, palette: widgets::Palette) -> View {
         .spacing(GAP_TIGHT)
         .vertical_alignment(VerticalAlignment::Center)
         .children((value_title(row.spec), widgets::toned(caution, Tone::Caution, palette)))
+        .into()
 }
 
 /// One setting of the shown plan: its title, and a list per power source.
@@ -366,6 +379,7 @@ fn plan_settings(
         power.plans.iter().position(|listed| listed.guid == plan.guid),
         "Plan of the settings below",
         true,
+        Some(PLAN_WIDTH),
         context.callback(|index| input(PowerInput::SettingsPlan(index))),
     );
     let mut content = vec![
@@ -418,10 +432,12 @@ fn switch_setting(
     // A disabled switch at off still reads as off, so a position that isn't
     // a value is shown as a word.
     let control = if shown.known { control } else { widgets::dim(model::UNKNOWN).into() };
-    widgets::card().content(widgets::beside(
-        StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
-        control,
-    ))
+    widgets::card()
+        .content(widgets::beside(
+            StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
+            control,
+        ))
+        .into()
 }
 
 /// Hibernation and fast startup, which Windows keeps outside the plans. A
@@ -432,31 +448,34 @@ fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<A
     let (hibernation, fast_startup) = app.sleep_standing(power);
     let hibernation_shown = power_model::hibernation_switch(hibernation);
     let fast_startup_shown = power_model::fast_startup_switch(fast_startup, hibernation);
-    StackPanel::new().spacing(GAP_SMALL).children((
-        widgets::heading("Sleep and hibernation"),
-        switch_setting(
-            "Hibernation",
-            &hibernation_shown,
-            app.palette,
-            switch(
+    StackPanel::new()
+        .spacing(GAP_SMALL)
+        .children((
+            widgets::heading("Sleep and hibernation"),
+            switch_setting(
                 "Hibernation",
-                hibernation_shown.on,
-                usable && hibernation_shown.usable,
-                context.callback(|on| input(PowerInput::Hibernation(on))),
+                &hibernation_shown,
+                app.palette,
+                switch(
+                    "Hibernation",
+                    hibernation_shown.on,
+                    usable && hibernation_shown.usable,
+                    context.callback(|on| input(PowerInput::Hibernation(on))),
+                ),
             ),
-        ),
-        switch_setting(
-            "Fast startup",
-            &fast_startup_shown,
-            app.palette,
-            switch(
+            switch_setting(
                 "Fast startup",
-                fast_startup_shown.on,
-                usable && fast_startup_shown.usable,
-                context.callback(|on| input(PowerInput::FastStartup(on))),
+                &fast_startup_shown,
+                app.palette,
+                switch(
+                    "Fast startup",
+                    fast_startup_shown.on,
+                    usable && fast_startup_shown.usable,
+                    context.callback(|on| input(PowerInput::FastStartup(on))),
+                ),
             ),
-        ),
-    ))
+        ))
+        .into()
 }
 
 /// The power category's tweaks, as on a tweak page.
@@ -475,7 +494,7 @@ fn power_tweaks(app: &App, context: &ViewContext<App>) -> Option<View> {
                 StackPanel::new()
                     .spacing(GAP_SMALL)
                     .keyed_children(tweaks::listing(app, Category::Power, context)),
-            )),
+            )).into(),
     )
 }
 
@@ -500,6 +519,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 .is_enabled(app.can_start(&Action::ApplyPower))
                 .on_click(context.message(input(PowerInput::ApplyAgain)))
                 .content("Apply again")
+                .into()
         });
         content.push(KeyedView::new(
             "held-back",
@@ -556,7 +576,8 @@ mod tests {
         let expected: View = StackPanel::new()
             .spacing(GAP_TIGHT)
             .vertical_alignment(VerticalAlignment::Center)
-            .children((widgets::strong(wake.title), widgets::dim(detail)));
+            .children((widgets::strong(wake.title), widgets::dim(detail)))
+            .into();
         assert_eq!(value_title(wake), expected, "(wake-timers): expected title over detail");
     }
 
@@ -577,7 +598,8 @@ mod tests {
         let expected: View = StackPanel::new()
             .spacing(GAP_TIGHT)
             .vertical_alignment(VerticalAlignment::Center)
-            .children((value_title(row.spec), widgets::toned(caution, Tone::Caution, palette)));
+            .children((value_title(row.spec), widgets::toned(caution, Tone::Caution, palette)))
+            .into();
         assert_eq!(value_text(&row, palette), expected, "(button hibernates): expected a caution");
 
         let fine = button_row(1, false);
@@ -601,10 +623,12 @@ mod tests {
             KeyedView::new("detail", widgets::dim(detail)),
         ];
         text.extend(caution.map(|caution| KeyedView::new("unread", caution)));
-        widgets::card().content(widgets::beside(
-            StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
-            control,
-        ))
+        widgets::card()
+            .content(widgets::beside(
+                StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
+                control,
+            ))
+            .into()
     }
 
     #[test]

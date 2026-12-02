@@ -163,9 +163,10 @@ service ([research/ui-toolkits.md](research/ui-toolkits.md)). Real WinUI
 controls bring the Windows look, text rendering, keyboard behaviour and
 accessibility tree for free.
 
-**Cost.** About 57 MB of runtime files next to the app executable; the
-service does not load them. The toolkit is a preview, so its version is pinned
-and a new release may need view changes. Building for the first time needs
+**Cost.** About 65 MB of runtime files next to the app executable (64 MB
+with runtime 2.4.0, 65 MB with 2.6.4); the service does not load them. The
+toolkit is a preview, so its version is pinned and a new release may need
+view changes. Building for the first time needs
 network access to fetch the runtime packages. Screenshots for the visual
 review need an interactive desktop.
 
@@ -200,7 +201,7 @@ neither committed:
 
 | What | Fetched by | Lands in |
 | ---- | ---------- | -------- |
-| Windows App SDK runtime 2.4.0 and the WebView2 projection (NuGet packages) | the app's build script, through `windows-reactor-setup` | `%LOCALAPPDATA%\windows-reactor-setup` (a per-user cache), then copied next to `syspilot.exe` in `target` |
+| Windows App SDK runtime 2.6.4 and the WebView2 projection (NuGet packages) | the app's build script, through `windows-reactor-setup` | `%LOCALAPPDATA%\windows-reactor-setup` (a per-user cache), then copied next to `syspilot.exe` in `target` |
 | The PawnIO.Modules release, checked by SHA-256 | `cargo xtask fetch-modules` | `pawnio-modules\` in the repository root (ignored by git) |
 
 **Why.** The runtime ships with the app so that nothing has to be installed
@@ -1161,15 +1162,15 @@ draw.
 
 **Why.** The toolkit reports a change of the window size once, at start, and
 nothing on minimise or restore, so the app had to ask Windows. Every message
-the toolkit delivers draws the view again (reactor 0.100 marks the component
-dirty for each one, and `update` has no way to say nothing changed), so a
-reading can't be absorbed in `update`; it has to not become a message. The
-listener already decided that for pages without readings, so a second input to
-the same decision (`model::redraw_on_reading`) is the smallest change. The
-subclass callback runs on the window's thread, which is the components' thread,
-so it may queue a message through the component's own sender. A timer that
-asked `IsIconic` would break the rule that the app wakes for nothing it can't
-name, and would be late.
+the toolkit delivers draws the view again (reactor 0.100 and 0.101 mark the
+component dirty for each one, and `update` has no way to say nothing
+changed), so a reading can't be absorbed in `update`; it has to not become a
+message. The listener already decided that for pages without readings, so a
+second input to the same decision (`model::redraw_on_reading`) is the
+smallest change. The subclass callback runs on the window's thread, which is
+the components' thread, so it may queue a message through the component's
+own sender. A timer that asked `IsIconic` would break the rule that the app
+wakes for nothing it can't name, and would be late.
 
 **Cost.** A module of Win32 code with `unsafe` in the app, and a hard-coded
 class name: if a later toolkit names the window otherwise, no watch is
@@ -1417,10 +1418,11 @@ the card above.
 
 **Why.** An `Expander` centers its content at the width the content asks for,
 the way a button does for what it holds, whatever alignment the content has
-itself, and windows-reactor 0.100 has no `horizontal_content_alignment` for
-it. Measured with UI Automation in `--demo` at the Advanced level, the rows of
-a folded group were 144 px narrower than the card's at 1180 px (609 against
-753) and 156 px at 640 px (378 against 534), and off to the middle. The
+itself, and windows-reactor 0.100 had no `horizontal_content_alignment` for
+it (0.101 has one; see #325). Measured with UI Automation in `--demo` at the
+Advanced level, the rows of a folded group were 144 px narrower than the
+card's at 1180 px (609 against 753) and 156 px at 640 px (378 against 534),
+and off to the middle. The
 control leaves its content 16 px of padding and 1 px of border at each side,
 as `widgets::card` does, so the card's inside is the width to give.
 
@@ -2294,4 +2296,48 @@ position of each in the answer comes from `PerfQueryCounterInfo`; a test with
 the base answered first covers it. A query opened on one thread and read on
 another returned a plausible percentage (a test covers it); the pages say
 nothing about threads, as with PDH.
+
+## 59. The window keeps its opening size and takes the focus windows-reactor 0.101 gives it
+
+**Decision.** `window_visuals` asks for a client height of 800 DIPs plus
+`widgets::WINDOW_CAPTION_HEIGHT` (31), so the window opens as tall as it did
+on windows-reactor 0.100. The check box in the title bar takes focus when the
+window loads, and the app keeps that.
+
+**Why.** Moving to 0.101 (#265) changed two things the toolkit decides.
+`client_size` counts the native caption: 0.100 resized the client area and
+left the caption on top of it, so a request for 800 gave a window with 800
+under a 31 px caption, and 0.101 gives 800 in all. The captures went from 1196
+by 839 to 1196 by 808 at 100%, and the content area lost 31 px. Adding the
+caption back restores the old size, and every capture is 1196 by 839 again.
+The focus is the other one: 0.101 focuses the first focusable element when a
+window loads, with no setting to turn it off. UI Automation names the "Show
+advanced settings" check box as focused (0.100 left the title bar there), and
+the capture shows its focus ring. Taking the check box out of the tab order
+would hide it from the keyboard, so the ring stays.
+
+**Alternative.** Take the 800 as the whole window and live with 31 px less
+page. That changes every page's look for a toolkit detail.
+
+**Cost.** The 31 is the caption's height at 100% scale, and it's added in DIPs
+while the toolkit measures the caption in pixels. At 100% it was checked
+(captures are 1196 by 839). At other scales it was only computed, from
+`GetSystemMetricsForDpi` (caption, size frame and padded border): 38 px at
+120% against 39 for 31 DIPs, 45 against 46 at 150%, 52 against 54 at 175%, 58
+against 62 at 200%, so the window opens up to 4 px taller than before there.
+The window's minimum height (decision 44) is not changed. A change of the
+caption in a Windows or toolkit update shifts the height by the difference.
+Check the capture size after a bump.
+
+**Work the toolkit refuses.** 0.100 could refuse background work
+(`spawn_background_with_rejection`), and the app turned that into "SysPilot is
+too busy to check on the service right now" or "couldn't confirm that the
+service got that". 0.101 has no such path. `spawn_background` runs the work on
+the system thread pool and, if the pool can't take it (an allocation failure),
+panics with "allocation failed", which the release build's `panic = "abort"`
+turns into the end of the app; there is no way to catch it and show a message.
+Its message queue has no fixed limit, so an answer is no longer replaced by a
+queue-full refusal, and a message sent after the window closed is dropped,
+which is the app ending anyway. The refusal messages, their wording and the
+retry paths they needed are gone.
 
