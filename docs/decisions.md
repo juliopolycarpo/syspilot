@@ -363,7 +363,7 @@ contrast theme, and UI Automation for screen readers. The Windows task
 dialog stays in reserve for when that window cannot be made. It follows the
 update by looking, every
 half second, at what answers on the service's pipe and whether Windows
-Installer holds its `_MSIExecute` mutex. Once a new version answers and
+Installer's `_MSIExecute` mutex exists (decision 68). Once a new version answers and
 Windows Installer is done, it opens the app again; when the update stops on
 the way, it says why and offers to open the app, which shows the update's
 state. It runs from a copy in `companion\` in the data directory, made by the
@@ -2628,3 +2628,38 @@ options as before was the bug.
 the file is compiled in and `trusted_keys` parses it at run time. The test
 `the_signers_file_in_the_repository_parses_to_its_key` parses the real file in
 CI, so an edit that breaks it fails the merge.
+
+## 68. The companion looks for Windows Installer's mutex and never takes it
+
+**Decision.** The companion decides that Windows Installer is busy by opening
+`Global\_MSIExecute` with `SYNCHRONIZE` access: if the open succeeds, or fails
+with anything but "not found", an installation runs. It does not wait on the
+mutex, and it never owns it, not even for an instant.
+
+**Why.** The Microsoft page "_MSIExecute Mutex" says an installer call returns
+`ERROR_INSTALL_ALREADY_RUNNING` (1618) while the mutex is set, and says
+nothing of waiting for it. The probe used to take the mutex with
+`WaitForSingleObject(.., 0)` and give it back, every 500 ms. An installation
+that started inside that gap could see the mutex set and fail with 1618,
+which would fail the update the companion was following. I could not make
+that happen: eight installs and removals of a test package, with a thread
+taking and releasing the mutex in a loop, all exited 0. The mutex is held for
+nearly the whole run, so the loop took it only four times, at the edges, and
+that says only that the window is narrow. The documentation gives no reason to
+bet the update on it.
+
+Existence tells installing from idle. On a machine with no installation the
+mutex does not exist. Polling every 5 ms during an install of a test package
+found it in 276 of 281 polls (the misses are the first milliseconds, before the
+installer runs its sequence), and it was gone again when the install exited;
+the removal did the same, 368 of 372.
+
+**Alternative.** `QueryServiceStatusEx` on the `msiserver` service, which the
+same page offers before starting an installation. The service stays running
+for a while after an installation and starts for other work, so it says
+nothing about whether one runs.
+
+**Cost.** The existence rule is measured, not documented. A mutex of that name
+that exists for another reason, or an installer that keeps it between
+sequences, would read as busy; the watch's timeouts bound that wait, as they
+bound a mutex that can't be opened.

@@ -3,10 +3,8 @@
 use syspilot_proto::message::UpdateState;
 use syspilot_proto::win::{OwnedHandle, wide};
 use syspilot_proto::{Client, ClientError, Instance};
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Threading::{
-    MUTEX_MODIFY_STATE, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
-};
+use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 
 use crate::watch::{Observation, Service};
 
@@ -58,61 +56,40 @@ impl MachineProbe {
 
 /// Whether Windows Installer runs an installation.
 fn installer_busy() -> bool {
-    is_held(INSTALLER_MUTEX)
+    mutex_exists(INSTALLER_MUTEX)
 }
 
-/// Whether another thread holds the mutex called `name`. Taking it is the
-/// only way to ask; it is given back at once, so a thread that wants it
-/// waits a few microseconds at most.
-fn is_held(name: &str) -> bool {
+/// Whether a mutex called `name` exists, without ever taking it.
+///
+/// Windows Installer answers a call with `ERROR_INSTALL_ALREADY_RUNNING`
+/// (1618) "while the _MSIExecute Mutex is set" (see "_MSIExecute Mutex",
+/// <https://learn.microsoft.com/windows/win32/msi/-msiexecute-mutex>), and
+/// nothing there says it waits for the mutex. A probe that took the mutex,
+/// even for the microseconds it takes to give it back, could therefore turn
+/// an installation that starts at that instant into a 1618, and fail the
+/// update this window follows. Opening it with SYNCHRONIZE access, and
+/// closing the handle, changes nothing for the installer.
+///
+/// Existence alone says "installing": the installer creates the mutex
+/// when it runs its sequence and closes it afterwards (decision 68 has the
+/// measurement).
+fn mutex_exists(name: &str) -> bool {
     let name = wide(name);
     // SAFETY: `name` is NUL-terminated and outlives the call.
-    let handle =
-        unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr()) };
+    let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
     // SAFETY: `OpenMutexW` returned `handle` to this caller alone, or null on
     // failure, which `new` refuses.
-    let mutex = match unsafe { OwnedHandle::new(handle) } {
-        Ok(mutex) => mutex,
+    match unsafe { OwnedHandle::new(handle) } {
+        // The handle is closed on drop, and nothing was waited on.
+        Ok(_) => true,
         // Absent: no installation runs.
-        Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => return false,
-        // Without the right to give it back it must not be taken, and then
-        // nothing is known. Busy is the answer that waits: idle would call
-        // a new version ready before Windows Installer has committed it, and
-        // start the restart timeout halfway through the installation. The
-        // watch's timeouts bound the wait.
-        Err(_) => return true,
-    };
-    // SAFETY: `mutex` is an open mutex handle with SYNCHRONIZE access.
-    match after_wait(unsafe { WaitForSingleObject(mutex.raw(), 0) }) {
-        Wait::Taken => {
-            // SAFETY: this thread owns the mutex since the wait above, and
-            // the handle has MUTEX_MODIFY_STATE access.
-            unsafe { ReleaseMutex(mutex.raw()) };
-            false
-        }
-        Wait::Held => true,
-    }
-}
-
-/// What the result of waiting for the mutex without time to spare says.
-#[derive(Debug, PartialEq, Eq)]
-enum Wait {
-    /// This thread took the mutex, so nobody else held it, and must give it
-    /// back.
-    Taken,
-    /// Someone holds it, or the wait could not tell.
-    Held,
-}
-
-fn after_wait(result: u32) -> Wait {
-    match result {
-        // An abandoned mutex is the previous owner's death: it is taken
-        // all the same.
-        WAIT_OBJECT_0 | WAIT_ABANDONED => Wait::Taken,
-        // WAIT_TIMEOUT is the mutex held. WAIT_FAILED and anything else
-        // leave nothing known, and, as for a mutex that can't be opened,
-        // unknown counts as busy: see `is_held`.
-        _ => Wait::Held,
+        Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => false,
+        // Nothing is known: access denied, say, which still means it exists.
+        // Busy is the answer that waits: idle would call a new version ready
+        // before Windows Installer has committed it, and start the restart
+        // timeout halfway through the installation. The watch's timeouts
+        // bound the wait.
+        Err(_) => true,
     }
 }
 
@@ -174,6 +151,8 @@ mod fake {
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::System::Threading::{ReleaseMutex, WaitForSingleObject};
+
     use super::*;
 
     #[test]
@@ -183,66 +162,65 @@ mod tests {
         assert_eq!(probe.observe().service, Service::Absent);
     }
 
-    /// `is_held(name)` asked from a thread that stays alive until the
-    /// answer has been used: a mutex it kept would stay kept meanwhile.
-    fn ask_from_another_thread(name: &str, then: impl FnOnce(bool)) {
-        let (answer_sender, answer) = std::sync::mpsc::channel();
-        let (done, done_receiver) = std::sync::mpsc::channel::<()>();
-        let name = name.to_owned();
-        let asker = std::thread::spawn(move || {
-            answer_sender.send(is_held(&name)).unwrap();
-            let _ = done_receiver.recv();
-        });
-        then(answer.recv().unwrap());
-        drop(done);
-        asker.join().unwrap();
+    /// Creates the mutex `name` in this process, owned or not, as Windows
+    /// Installer does while it runs.
+    fn create_mutex(name: &str, owned: bool) -> OwnedHandle {
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let wide_name = wide(name);
+        // SAFETY: `wide_name` is NUL-terminated; no security attributes.
+        let created =
+            unsafe { CreateMutexW(std::ptr::null(), i32::from(owned), wide_name.as_ptr()) };
+        // SAFETY: `CreateMutexW` returned `created` to this caller alone.
+        unsafe { OwnedHandle::new(created) }.unwrap()
     }
 
     #[test]
-    fn a_held_mutex_is_busy_and_a_free_one_is_given_back() {
-        use windows_sys::Win32::System::Threading::CreateMutexW;
+    fn an_absent_mutex_is_idle_and_one_that_exists_is_busy_held_or_not() {
         let name = format!(r"Local\SysPilot-Test.companion-mutex-{}", std::process::id());
-        assert!(!is_held(&name), "(absent mutex): expected not held");
+        assert!(!mutex_exists(&name), "(absent mutex): expected idle | received: busy");
 
-        let wide_name = wide(&name);
-        // SAFETY: `wide_name` is NUL-terminated; no security attributes, not
-        // owned on creation.
-        let created = unsafe { CreateMutexW(std::ptr::null(), 0, wide_name.as_ptr()) };
-        // SAFETY: `CreateMutexW` returned `created` to this caller alone.
-        let mutex = unsafe { OwnedHandle::new(created) }.unwrap();
-        ask_from_another_thread(&name, |held| {
-            assert!(!held, "(free mutex): expected not held");
-            // SAFETY: `mutex` is an open mutex handle.
-            let taken = unsafe { WaitForSingleObject(mutex.raw(), 0) };
-            assert_eq!(taken, WAIT_OBJECT_0, "(free mutex): expected the asker to give it back");
-        });
-        // This thread holds it now.
-        ask_from_another_thread(&name, |held| assert!(held, "(held mutex): expected held"));
-        // SAFETY: this thread took the mutex above.
+        let mutex = create_mutex(&name, true);
+        assert!(mutex_exists(&name), "(held mutex): expected busy | received: idle");
+        // SAFETY: this thread owns the mutex since its creation.
+        unsafe { ReleaseMutex(mutex.raw()) };
+        // Existence is the signal: a probe that took the mutex to look would
+        // call this one idle, and the installer, which can't wait for it,
+        // would fail with 1618 if it started meanwhile.
+        assert!(
+            mutex_exists(&name),
+            "(mutex that exists but nobody holds): expected busy | received: idle"
+        );
+        drop(mutex);
+        assert!(!mutex_exists(&name), "(mutex closed): expected idle | received: busy");
+    }
+
+    #[test]
+    fn the_probe_leaves_a_free_mutex_free_for_the_installer() {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        let name = format!(r"Local\SysPilot-Test.companion-free-{}", std::process::id());
+        let mutex = create_mutex(&name, false);
+        // Looked at from another thread: a mutex is owned by a thread, and
+        // a probe that took it there would hold it until it gave it back.
+        let asked = {
+            let name = name.clone();
+            std::thread::spawn(move || mutex_exists(&name)).join().unwrap()
+        };
+        assert!(asked, "(free mutex): expected it seen | received: not found");
+        // SAFETY: `mutex` is an open mutex handle.
+        let taken = unsafe { WaitForSingleObject(mutex.raw(), 0) };
+        assert_eq!(taken, WAIT_OBJECT_0, "(free mutex after the probe): expected it still free");
+        // SAFETY: this thread took the mutex just above.
         unsafe { ReleaseMutex(mutex.raw()) };
     }
 
     #[test]
-    fn only_a_taken_mutex_is_idle_and_a_wait_that_failed_counts_as_busy() {
-        use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_TIMEOUT};
-        for (what, result, expected) in [
-            ("free", WAIT_OBJECT_0, Wait::Taken),
-            ("abandoned", WAIT_ABANDONED, Wait::Taken),
-            ("held", WAIT_TIMEOUT, Wait::Held),
-            ("failed", WAIT_FAILED, Wait::Held),
-        ] {
-            assert_eq!(after_wait(result), expected, "({what} mutex, wait result {result:#x})");
-        }
-    }
-
-    #[test]
-    fn a_mutex_that_cannot_be_given_back_counts_as_busy() {
+    fn a_mutex_that_cannot_be_opened_counts_as_busy() {
         use syspilot_proto::win::SecurityDescriptor;
         use windows_sys::Win32::System::Threading::CreateMutexW;
         let name = format!(r"Local\SysPilot-Test.companion-denied-{}", std::process::id());
-        // SYNCHRONIZE for everyone and nothing else: opening it with the
-        // right to release it is refused.
-        let descriptor = SecurityDescriptor::from_sddl("D:P(A;;0x100000;;;WD)").unwrap();
+        // No access for anyone but the right to read the security: opening
+        // it to wait on is refused.
+        let descriptor = SecurityDescriptor::from_sddl("D:P(A;;0x20000;;;WD)").unwrap();
         let attributes = descriptor.attributes();
         let wide_name = wide(&name);
         // SAFETY: `wide_name` is NUL-terminated and `attributes` points at
@@ -250,7 +228,7 @@ mod tests {
         let created = unsafe { CreateMutexW(&attributes, 0, wide_name.as_ptr()) };
         // SAFETY: `CreateMutexW` returned `created` to this caller alone.
         let _mutex = unsafe { OwnedHandle::new(created) }.unwrap();
-        assert!(is_held(&name), "(mutex without release right): expected busy | received: idle");
+        assert!(mutex_exists(&name), "(mutex without wait right): expected busy | received: idle");
     }
 
     #[test]
