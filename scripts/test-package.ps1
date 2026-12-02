@@ -29,6 +29,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
 . (Join-Path $PSScriptRoot 'bounded-process.ps1')
 . (Join-Path $PSScriptRoot 'app-diagnostics.ps1')
+. (Join-Path $PSScriptRoot 'service-version.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $instance = 'SysPilot-Test.msi'
 $folder = Join-Path $env:ProgramFiles $instance
@@ -158,7 +159,7 @@ function Get-ModuleName([string] $Folder) {
 }
 
 New-Item -ItemType Directory -Force $logs | Out-Null
-$built = (& (Join-Path $repository 'target\x86_64-pc-windows-msvc\release\syspilot-svc.exe') --version).Split(' ')[-1]
+$built = Get-ServiceVersion (Join-Path $repository 'target\x86_64-pc-windows-msvc\release\syspilot-svc.exe')
 $parts = $built.Split('.')
 $newer = '{0}.{1}.{2}' -f $parts[0], $parts[1], ([int] $parts[2] + 1)
 $first = New-TestPackage ''

@@ -46,6 +46,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'checksum.ps1')
 . (Join-Path $PSScriptRoot 'pawnio-modules.ps1')
+. (Join-Path $PSScriptRoot 'service-version.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $repository 'target\x86_64-pc-windows-msvc\release'
 # The WiX version the installer source is written for. Version 5 is the last
@@ -72,7 +73,7 @@ foreach ($executable in $executables + 'syspilot.ico') {
     }
 }
 
-$version = (& (Join-Path $release 'syspilot-svc.exe') --version).Split(' ')[-1]
+$version = Get-ServiceVersion (Join-Path $release 'syspilot-svc.exe')
 if ($PackageVersion) {
     if ($Instance -eq 'SysPilot') {
         throw '(package version): expected -PackageVersion only with a test instance | received: the product'
