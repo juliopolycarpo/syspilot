@@ -20,10 +20,13 @@
 //! handing the old registers back would overwrite the new state. A record of
 //! an earlier boot is therefore not there for the store's callers: it is not
 //! loaded or listed, and the next write leaves it out of the file (decision
-//! 48). A boot is a cold start of the kernel: Fast Startup and hibernation keep
-//! it, so a record from before one is still handed back (issue 277). A record
-//! with no boot, from a file an earlier build wrote or from a
-//! store that could not read the boot, is kept and handed back as before: an
+//! 48). A record is also old when the machine slept or hibernated after it was
+//! saved, which is how a Fast Startup boot and a resume from hibernation show
+//! (the System process survives both): the record carries the total time asleep
+//! at its save and the store compares it with the one it opens with
+//! ([`BootId::is_after`]). A record with no boot, from a file an earlier build
+//! wrote or from a store that could not read the boot, is kept and handed back
+//! as before, and so is one with no sleep reading: an
 //! old record restored by mistake gives the channel to an automatic mode,
 //! which keeps the fan cooled, while one dropped by mistake leaves a channel
 //! in manual mode at a duty nobody follows.
@@ -32,10 +35,13 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::boot::BootId;
+#[cfg(test)]
+use super::boot::FakeBootClocks;
+use super::boot::{BootClocks, BootId, SystemBootClocks};
 use super::failsafe::{ControlSnapshot, OriginalStore, StoreError};
 
 /// The file's name inside the store's directory.
@@ -56,6 +62,10 @@ struct Record {
     /// that was not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     boot: Option<i64>,
+    /// [`BootId::asleep`] when the record was saved; `None` when that was not
+    /// known, or in a file an earlier build wrote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asleep: Option<i64>,
     /// The `(register address, value)` pairs, in restore order.
     registers: Vec<(u16, u8)>,
 }
@@ -69,6 +79,8 @@ enum RecordOnDisk {
     Table {
         #[serde(default)]
         boot: Option<i64>,
+        #[serde(default)]
+        asleep: Option<i64>,
         registers: Vec<(u16, u8)>,
     },
 }
@@ -76,18 +88,19 @@ enum RecordOnDisk {
 impl From<RecordOnDisk> for Record {
     fn from(on_disk: RecordOnDisk) -> Self {
         match on_disk {
-            RecordOnDisk::Bare(registers) => Self { boot: None, registers },
-            RecordOnDisk::Table { boot, registers } => Self { boot, registers },
+            RecordOnDisk::Bare(registers) => Self { boot: None, asleep: None, registers },
+            RecordOnDisk::Table { boot, asleep, registers } => Self { boot, asleep, registers },
         }
     }
 }
 
 impl Record {
-    /// Whether the record was saved in a boot other than `current`. One with
-    /// no boot, and any record while `current` is unknown, can't be told from
-    /// this boot's, so it is not from an earlier one.
+    /// Whether the record was saved before a power-on that `current` follows:
+    /// in another boot, or before the machine slept. One with no boot or no
+    /// sleep reading, and any record while `current` is unknown, can't be told
+    /// from this boot's, so it is not from an earlier one.
     fn is_from_earlier_boot(&self, current: Option<BootId>) -> bool {
-        matches!((self.boot, current), (Some(saved), Some(now)) if saved != now.raw())
+        current.is_some_and(|now| now.is_after(self.boot, self.asleep))
     }
 }
 
@@ -95,7 +108,11 @@ impl Record {
 #[derive(Debug, Clone)]
 pub struct FileOriginalStore {
     path: PathBuf,
-    /// The boot this store saves its records in and keeps them from.
+    /// Where the boot is read from, when the store opens and at each save.
+    clocks: Arc<dyn BootClocks>,
+    /// The boot this store keeps its records from: the one it opened in. A
+    /// record this store saves is stamped with a fresh reading instead, so a
+    /// sleep after the open doesn't make it look old to a later restart.
     boot: Option<BootId>,
 }
 
@@ -105,16 +122,17 @@ impl FileOriginalStore {
     /// directory is not created: the service creates its data directory with
     /// the owner and permissions the security model requires.
     pub fn in_directory(directory: &Path) -> Result<Self, StoreError> {
-        Self::in_directory_at_boot(directory, BootId::current())
+        Self::in_directory_with_clocks(directory, Arc::new(SystemBootClocks))
     }
 
-    /// [`FileOriginalStore::in_directory`] for a store that is in boot `boot`,
-    /// `None` for one that can't tell. Records saved in another boot are not
+    /// [`FileOriginalStore::in_directory`] for a store that reads the boot from
+    /// `clocks`. A record saved before a power-on that came after it is not
     /// handed out, and a record with no boot always is.
-    pub fn in_directory_at_boot(
+    pub fn in_directory_with_clocks(
         directory: &Path,
-        boot: Option<BootId>,
+        clocks: Arc<dyn BootClocks>,
     ) -> Result<Self, StoreError> {
+        let boot = BootId::read(&*clocks);
         if !directory.is_dir() {
             // `StoreError` already says what was expected: a record that can
             // be read and written.
@@ -123,7 +141,7 @@ impl FileOriginalStore {
                 directory.display()
             )));
         }
-        Ok(Self { path: directory.join(STORE_FILE_NAME), boot })
+        Ok(Self { path: directory.join(STORE_FILE_NAME), clocks, boot })
     }
 
     fn failure(&self, what: &str, error: impl std::fmt::Display) -> StoreError {
@@ -184,9 +202,17 @@ impl OriginalStore for FileOriginalStore {
 
     fn save(&mut self, channel: &str, original: &ControlSnapshot) -> Result<(), StoreError> {
         let mut records = self.read()?;
+        // A fresh reading, so that a machine that slept since the open saves
+        // with the time asleep it has now. One that can't be read falls back to
+        // the boot of the open.
+        let stamp = BootId::read(&*self.clocks).or(self.boot);
         records.channel.insert(
             channel.to_owned(),
-            Record { boot: self.boot.map(BootId::raw), registers: original.registers.clone() },
+            Record {
+                boot: stamp.map(BootId::raw),
+                asleep: stamp.and_then(BootId::asleep),
+                registers: original.registers.clone(),
+            },
         );
         self.write(&records)
     }
@@ -224,9 +250,15 @@ impl Scratch {
         FileOriginalStore::in_directory(&self.0).unwrap()
     }
 
-    /// A store over this directory that says it is in boot `boot`.
+    /// A store over this directory that says it is in boot `boot`, with no
+    /// reading of the time asleep.
     pub(crate) fn store_at_boot(&self, boot: i64) -> FileOriginalStore {
-        FileOriginalStore::in_directory_at_boot(&self.0, Some(BootId::from_raw(boot))).unwrap()
+        self.store_with_clocks(Arc::new(FakeBootClocks::started_at(boot)))
+    }
+
+    /// A store over this directory that reads the boot from `clocks`.
+    pub(crate) fn store_with_clocks(&self, clocks: Arc<FakeBootClocks>) -> FileOriginalStore {
+        FileOriginalStore::in_directory_with_clocks(&self.0, clocks).unwrap()
     }
 
     pub(crate) fn file(&self) -> PathBuf {
@@ -440,7 +472,7 @@ mod tests {
         let scratch = Scratch::new("boots-unknown");
         scratch.store_at_boot(1).save("pwm1", &snapshot(1, 2)).unwrap();
 
-        let mut unknown = FileOriginalStore::in_directory_at_boot(&scratch.0, None).unwrap();
+        let mut unknown = scratch.store_with_clocks(Arc::new(FakeBootClocks::unreadable()));
         assert_eq!(
             unknown.load("pwm1").unwrap(),
             Some(snapshot(1, 2)),
@@ -452,6 +484,168 @@ mod tests {
             text.contains("boot = 1") && text.matches("boot").count() == 1,
             "(file after a save where the boot is unknown): expected pwm3 without a boot | received: {text}"
         );
+    }
+
+    // -- A record belongs to the power-on it was saved after (issue 277) ------
+
+    const SECOND: u64 = 10_000_000;
+    const HOUR: u64 = 3_600 * SECOND;
+
+    /// A machine in a kernel session that started at a `FILETIME` of 1000, with
+    /// the clocks every store of the test reads.
+    fn machine() -> Arc<FakeBootClocks> {
+        Arc::new(FakeBootClocks::booted_at(1000))
+    }
+
+    #[test]
+    fn a_record_survives_a_restart_in_the_same_session_that_never_slept() {
+        let scratch = Scratch::new("power-same");
+        let clocks = machine();
+        scratch.store_with_clocks(clocks.clone()).save("pwm1", &snapshot(0x66, 0x45)).unwrap();
+        clocks.run_for(2 * HOUR);
+
+        let mut restarted = scratch.store_with_clocks(clocks);
+        assert_eq!(
+            restarted.load("pwm1").unwrap(),
+            Some(snapshot(0x66, 0x45)),
+            "(record read after 2 hours awake in the same session): expected it kept"
+        );
+    }
+
+    #[test]
+    fn a_record_does_not_survive_a_cold_boot() {
+        let scratch = Scratch::new("power-cold");
+        let clocks = machine();
+        scratch.store_with_clocks(clocks.clone()).save("pwm1", &snapshot(0x66, 0x45)).unwrap();
+        clocks.cold_boot_at(2000);
+
+        let mut restarted = scratch.store_with_clocks(clocks);
+        assert_eq!(
+            restarted.load("pwm1").unwrap(),
+            None,
+            "(record read after a cold boot): expected it dropped"
+        );
+    }
+
+    #[test]
+    fn a_record_does_not_survive_a_fast_startup_boot_or_a_resume_from_hibernation() {
+        // Both keep the System process and so the start; what they add is the
+        // time powered off to the biased count. A night off is one, a short
+        // hibernation the other.
+        for (name, off) in [("fast-startup", 9 * HOUR), ("hibernation", 40 * SECOND)] {
+            let scratch = Scratch::new(&format!("power-{name}"));
+            let clocks = machine();
+            scratch.store_with_clocks(clocks.clone()).save("pwm1", &snapshot(0x66, 0x45)).unwrap();
+            clocks.resume_after(off);
+
+            let mut restarted = scratch.store_with_clocks(clocks);
+            assert_eq!(
+                restarted.load("pwm1").unwrap(),
+                None,
+                "(record read after {name}): expected it dropped"
+            );
+            assert_eq!(restarted.channels().unwrap(), Vec::<String>::new(), "({name}: channels)");
+            restarted.save("pwm3", &snapshot(3, 4)).unwrap();
+            let text = fs::read_to_string(scratch.file()).unwrap();
+            assert!(
+                text.contains("pwm3") && !text.contains("pwm1"),
+                "(file after a save following {name}): expected only pwm3 | received: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_saved_after_the_resume_survives_the_restart_that_follows() {
+        let scratch = Scratch::new("power-after-resume");
+        let clocks = machine();
+        clocks.resume_after(9 * HOUR);
+        scratch.store_with_clocks(clocks.clone()).save("pwm1", &snapshot(0x66, 0x45)).unwrap();
+        clocks.run_for(HOUR);
+
+        let mut restarted = scratch.store_with_clocks(clocks);
+        assert_eq!(
+            restarted.load("pwm1").unwrap(),
+            Some(snapshot(0x66, 0x45)),
+            "(record saved after the last resume): expected it kept at a restart with no sleep between"
+        );
+    }
+
+    #[test]
+    fn a_store_open_across_a_sleep_keeps_its_own_records_and_stamps_new_ones_afresh() {
+        let scratch = Scratch::new("power-open-across");
+        let clocks = machine();
+        let mut open = scratch.store_with_clocks(clocks.clone());
+        open.save("pwm1", &snapshot(1, 2)).unwrap();
+
+        // The machine sleeps with the store open, as a worker does, and the
+        // restore at the suspend failed, so the record stays.
+        clocks.resume_after(8 * HOUR);
+        assert_eq!(
+            open.load("pwm1").unwrap(),
+            Some(snapshot(1, 2)),
+            "(record of a store that has been open since before the sleep): expected it kept"
+        );
+        // A second channel saved after the wake, then the worker crashes.
+        open.save("pwm3", &snapshot(3, 4)).unwrap();
+        assert_eq!(
+            open.channels().unwrap(),
+            ["pwm1", "pwm3"],
+            "(channels after a save in a store open across a sleep): expected the earlier record kept"
+        );
+
+        let mut restarted = scratch.store_with_clocks(clocks);
+        assert_eq!(
+            restarted.channels().unwrap(),
+            ["pwm3"],
+            "(restart after the sleep): expected the record saved after the wake kept and the one before it dropped"
+        );
+    }
+
+    #[test]
+    fn a_record_with_no_sleep_reading_is_kept_after_a_resume() {
+        // What the build of decision 48 wrote: a boot and no time asleep.
+        let scratch = Scratch::new("power-no-reading");
+        fs::write(scratch.file(), "[channel.pwm1]\nboot = 1000\nregisters = [[265, 102]]\n")
+            .unwrap();
+        let clocks = machine();
+        clocks.resume_after(9 * HOUR);
+
+        let mut store = scratch.store_with_clocks(clocks);
+        assert_eq!(
+            store.channels().unwrap(),
+            ["pwm1"],
+            "(record with a boot and no sleep reading, after a resume): expected it kept, as before"
+        );
+    }
+
+    #[test]
+    fn a_save_stores_the_time_asleep_beside_the_boot() {
+        let scratch = Scratch::new("power-stamp");
+        let clocks = machine();
+        clocks.resume_after(HOUR);
+        scratch.store_with_clocks(clocks).save("pwm1", &snapshot(1, 2)).unwrap();
+
+        let text = fs::read_to_string(scratch.file()).unwrap();
+        assert!(
+            text.contains("boot = 1000") && text.contains(&format!("asleep = {HOUR}")),
+            "(file after a save an hour after a resume): expected boot = 1000 and asleep = {HOUR} | received: {text}"
+        );
+    }
+
+    #[test]
+    fn counts_that_cannot_be_read_save_a_boot_without_a_sleep_reading() {
+        let scratch = Scratch::new("power-no-counts");
+        scratch.store_at_boot(5).save("pwm1", &snapshot(1, 2)).unwrap();
+        let text = fs::read_to_string(scratch.file()).unwrap();
+        assert!(
+            text.contains("boot = 5") && !text.contains("asleep"),
+            "(file saved where only the start is readable): expected no asleep key | received: {text}"
+        );
+        // The same boot, now with counts that say it slept: the record has
+        // nothing to compare, so it stays.
+        let clocks = Arc::new(FakeBootClocks::booted_at(5));
+        clocks.resume_after(9 * HOUR);
+        assert_eq!(scratch.store_with_clocks(clocks).channels().unwrap(), ["pwm1"]);
     }
 
     #[test]
