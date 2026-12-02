@@ -163,9 +163,10 @@ service ([research/ui-toolkits.md](research/ui-toolkits.md)). Real WinUI
 controls bring the Windows look, text rendering, keyboard behaviour and
 accessibility tree for free.
 
-**Cost.** About 57 MB of runtime files next to the app executable; the
-service does not load them. The toolkit is a preview, so its version is pinned
-and a new release may need view changes. Building for the first time needs
+**Cost.** About 65 MB of runtime files next to the app executable (64 MB
+with runtime 2.4.0, 65 MB with 2.6.4); the service does not load them. The
+toolkit is a preview, so its version is pinned and a new release may need
+view changes. Building for the first time needs
 network access to fetch the runtime packages. Screenshots for the visual
 review need an interactive desktop.
 
@@ -200,7 +201,7 @@ neither committed:
 
 | What | Fetched by | Lands in |
 | ---- | ---------- | -------- |
-| Windows App SDK runtime 2.4.0 and the WebView2 projection (NuGet packages) | the app's build script, through `windows-reactor-setup` | `%LOCALAPPDATA%\windows-reactor-setup` (a per-user cache), then copied next to `syspilot.exe` in `target` |
+| Windows App SDK runtime 2.6.4 and the WebView2 projection (NuGet packages) | the app's build script, through `windows-reactor-setup` | `%LOCALAPPDATA%\windows-reactor-setup` (a per-user cache), then copied next to `syspilot.exe` in `target` |
 | The PawnIO.Modules release, checked by SHA-256 | `cargo xtask fetch-modules` | `pawnio-modules\` in the repository root (ignored by git) |
 
 **Why.** The runtime ships with the app so that nothing has to be installed
@@ -1161,15 +1162,15 @@ draw.
 
 **Why.** The toolkit reports a change of the window size once, at start, and
 nothing on minimise or restore, so the app had to ask Windows. Every message
-the toolkit delivers draws the view again (reactor 0.100 marks the component
-dirty for each one, and `update` has no way to say nothing changed), so a
-reading can't be absorbed in `update`; it has to not become a message. The
-listener already decided that for pages without readings, so a second input to
-the same decision (`model::redraw_on_reading`) is the smallest change. The
-subclass callback runs on the window's thread, which is the components' thread,
-so it may queue a message through the component's own sender. A timer that
-asked `IsIconic` would break the rule that the app wakes for nothing it can't
-name, and would be late.
+the toolkit delivers draws the view again (reactor 0.100 and 0.101 mark the
+component dirty for each one, and `update` has no way to say nothing
+changed), so a reading can't be absorbed in `update`; it has to not become a
+message. The listener already decided that for pages without readings, so a
+second input to the same decision (`model::redraw_on_reading`) is the
+smallest change. The subclass callback runs on the window's thread, which is
+the components' thread, so it may queue a message through the component's
+own sender. A timer that asked `IsIconic` would break the rule that the app
+wakes for nothing it can't name, and would be late.
 
 **Cost.** A module of Win32 code with `unsafe` in the app, and a hard-coded
 class name: if a later toolkit names the window otherwise, no watch is
@@ -1417,10 +1418,11 @@ the card above.
 
 **Why.** An `Expander` centers its content at the width the content asks for,
 the way a button does for what it holds, whatever alignment the content has
-itself, and windows-reactor 0.100 has no `horizontal_content_alignment` for
-it. Measured with UI Automation in `--demo` at the Advanced level, the rows of
-a folded group were 144 px narrower than the card's at 1180 px (609 against
-753) and 156 px at 640 px (378 against 534), and off to the middle. The
+itself, and windows-reactor 0.100 had no `horizontal_content_alignment` for
+it (0.101 has one; see #325). Measured with UI Automation in `--demo` at the
+Advanced level, the rows of a folded group were 144 px narrower than the
+card's at 1180 px (609 against 753) and 156 px at 640 px (378 against 534),
+and off to the middle. The
 control leaves its content 16 px of padding and 1 px of border at each side,
 as `widgets::card` does, so the card's inside is the width to give.
 
