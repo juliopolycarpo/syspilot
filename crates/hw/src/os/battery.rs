@@ -77,12 +77,18 @@ impl BatterySource for KernelBattery {
             )
         };
         // NTSTATUS: zero and positive values are success.
-        (status >= 0).then_some(BatteryState {
-            present: state.BatteryPresent,
-            max_capacity: state.MaxCapacity,
-            remaining_capacity: state.RemainingCapacity,
-            raw_rate: state.Rate,
-        })
+        (status >= 0).then(|| battery_state(&state))
+    }
+}
+
+/// What the kernel's aggregated state says. `BatteryPresent` is a BOOLEAN
+/// byte: any non-zero value means a battery is installed.
+fn battery_state(state: &SYSTEM_BATTERY_STATE) -> BatteryState {
+    BatteryState {
+        present: state.BatteryPresent != 0,
+        max_capacity: state.MaxCapacity,
+        remaining_capacity: state.RemainingCapacity,
+        raw_rate: state.Rate,
     }
 }
 
@@ -175,6 +181,55 @@ mod tests {
     }
 
     // ---- pure conversions ------------------------------------------------
+
+    #[test]
+    fn kernel_state_reads_the_boolean_byte_as_present_when_non_zero() {
+        for (byte, expected) in [(0u8, false), (1, true), (2, true), (255, true)] {
+            let raw = SYSTEM_BATTERY_STATE {
+                BatteryPresent: byte,
+                MaxCapacity: 50_000,
+                RemainingCapacity: 12_500,
+                Rate: 7,
+                ..SYSTEM_BATTERY_STATE::default()
+            };
+            assert_eq!(
+                battery_state(&raw),
+                BatteryState {
+                    present: expected,
+                    max_capacity: 50_000,
+                    remaining_capacity: 12_500,
+                    raw_rate: 7,
+                },
+                "(battery state): expected BatteryPresent {byte} to read as present = {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn kernel_state_layout_is_the_one_the_kernel_fills() {
+        // winnt.h: four BOOLEAN flags, three spare bytes and the tag, then
+        // six ULONGs: 8 + 6 * 4 bytes.
+        assert_eq!(
+            size_of::<SYSTEM_BATTERY_STATE>(),
+            32,
+            "(SYSTEM_BATTERY_STATE size): expected 32 bytes"
+        );
+        assert_eq!(
+            std::mem::offset_of!(SYSTEM_BATTERY_STATE, BatteryPresent),
+            1,
+            "(BatteryPresent offset): expected 1"
+        );
+        assert_eq!(
+            std::mem::offset_of!(SYSTEM_BATTERY_STATE, MaxCapacity),
+            8,
+            "(MaxCapacity offset): expected 8"
+        );
+        assert_eq!(
+            std::mem::offset_of!(SYSTEM_BATTERY_STATE, Rate),
+            16,
+            "(Rate offset): expected 16"
+        );
+    }
 
     #[test]
     fn charge_is_the_remaining_share_of_the_full_capacity() {

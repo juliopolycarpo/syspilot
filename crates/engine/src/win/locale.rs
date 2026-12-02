@@ -136,6 +136,12 @@ fn zone_id(zone: &DYNAMIC_TIME_ZONE_INFORMATION) -> String {
     from_wide(&zone.TimeZoneKeyName)
 }
 
+/// Turns the zone's daylight saving time on. The field is a BOOLEAN byte:
+/// 0 means "not disabled".
+fn allow_daylight_saving(zone: &mut DYNAMIC_TIME_ZONE_INFORMATION) {
+    zone.DynamicDaylightTimeDisabled = 0;
+}
+
 /// Every time zone, in the order Windows lists them.
 fn zones() -> Vec<DYNAMIC_TIME_ZONE_INFORMATION> {
     let mut found = Vec::new();
@@ -221,7 +227,7 @@ impl TimeAndLanguage for WinTimeAndLanguage {
         };
         // Daylight saving time as the zone has it, not as an older setting
         // of a static zone may have left it.
-        zone.DynamicDaylightTimeDisabled = false;
+        allow_daylight_saving(&mut zone);
         with_privilege(SE_TIME_ZONE_NAME, "turn on the time zone privilege", || {
             // SAFETY: `zone` is a complete zone as Windows listed it.
             if unsafe { SetDynamicTimeZoneInformation(&zone) } == 0 {
@@ -325,6 +331,37 @@ impl TimeAndLanguage for WinTimeAndLanguage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zone_a_static_setting_disabled_gets_its_daylight_saving_time_back() {
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION {
+            DynamicDaylightTimeDisabled: 1,
+            ..DYNAMIC_TIME_ZONE_INFORMATION::default()
+        };
+        allow_daylight_saving(&mut zone);
+        assert_eq!(
+            zone.DynamicDaylightTimeDisabled, 0,
+            "(DynamicDaylightTimeDisabled): expected 0 | received: {}",
+            zone.DynamicDaylightTimeDisabled
+        );
+    }
+
+    #[test]
+    fn time_zone_layout_is_the_one_windows_fills() {
+        // timezoneapi.h: 4 + 64 + 16 + 4 + 64 + 16 + 4 + 256 bytes, then
+        // the BOOLEAN, padded to the structure's 4-byte alignment.
+        assert_eq!(
+            size_of::<DYNAMIC_TIME_ZONE_INFORMATION>(),
+            432,
+            "(DYNAMIC_TIME_ZONE_INFORMATION size): expected 432 bytes"
+        );
+        let offset =
+            std::mem::offset_of!(DYNAMIC_TIME_ZONE_INFORMATION, DynamicDaylightTimeDisabled);
+        assert_eq!(
+            offset, 428,
+            "(DynamicDaylightTimeDisabled offset): expected 428 | received: {offset}"
+        );
+    }
 
     #[test]
     fn keyboards_follow_their_numbers_and_other_values_are_left_out() {

@@ -358,6 +358,10 @@ fn profiles_root() -> PathBuf {
         })
 }
 
+/// The disposition that deletes a file when its last handle closes. The field
+/// is a BOOLEAN: one byte, 1 for yes.
+const DELETE_ON_CLOSE: FILE_DISPOSITION_INFO = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+
 /// Deletes the file at `path`, and only that file.
 ///
 /// A path can be redirected between a check and the use that follows: a
@@ -387,7 +391,7 @@ fn remove_file_itself(path: &Path) -> io::Result<()> {
             "(preferences file): expected the file at {expected} | received: {found}"
         )));
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = DELETE_ON_CLOSE;
     // SAFETY: `file` is open with `DELETE`; `disposition` matches the info
     // class and size passed. The file goes when the handle closes.
     let marked = unsafe {
@@ -541,6 +545,18 @@ pub fn uninstall(
 mod tests {
     use super::*;
     use crate::testing::make_junction;
+
+    #[test]
+    fn delete_on_close_is_the_one_byte_the_kernel_reads() {
+        assert_eq!(
+            size_of::<FILE_DISPOSITION_INFO>(),
+            1,
+            "(FILE_DISPOSITION_INFO size): expected 1 byte"
+        );
+        // SAFETY: the structure is one initialised byte with no padding.
+        let byte = unsafe { *ptr::from_ref(&DELETE_ON_CLOSE).cast::<u8>() };
+        assert_eq!(byte, 1, "(DeleteFile byte): expected 1 | received: {byte}");
+    }
 
     fn roots() -> Vec<PathBuf> {
         vec![PathBuf::from(r"C:\Program Files")]

@@ -233,7 +233,25 @@ fn capabilities() -> Option<SYSTEM_POWER_CAPABILITIES> {
     // SAFETY: all-zero bytes are a valid value of this plain C structure.
     let mut capabilities: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
     // SAFETY: `capabilities` is a valid out-pointer.
-    unsafe { GetPwrCapabilities(&mut capabilities) }.then_some(capabilities)
+    let read = unsafe { GetPwrCapabilities(&mut capabilities) } != 0;
+    // The result is a BOOLEAN byte: any non-zero value is success.
+    read.then_some(capabilities)
+}
+
+/// The hardware the capabilities name. Each field is a BOOLEAN byte: any
+/// non-zero value means present.
+fn hardware_of(capabilities: &SYSTEM_POWER_CAPABILITIES) -> PowerHardware {
+    PowerHardware {
+        battery: capabilities.SystemBatteriesPresent != 0,
+        lid: capabilities.LidPresent != 0,
+        power_button: capabilities.PowerButtonPresent != 0,
+        sleep_button: capabilities.SleepButtonPresent != 0,
+    }
+}
+
+/// Whether the hibernation file exists (a BOOLEAN byte, non-zero for yes).
+fn hibernation_file_present(capabilities: &SYSTEM_POWER_CAPABILITIES) -> bool {
+    capabilities.HiberFilePresent != 0
 }
 
 /// The machine's power options.
@@ -415,17 +433,13 @@ impl PowerOptions for WinPowerOptions {
     }
 
     fn hardware(&self) -> PowerHardware {
-        capabilities().map_or_else(PowerHardware::default, |capabilities| PowerHardware {
-            battery: capabilities.SystemBatteriesPresent,
-            lid: capabilities.LidPresent,
-            power_button: capabilities.PowerButtonPresent,
-            sleep_button: capabilities.SleepButtonPresent,
-        })
+        capabilities()
+            .map_or_else(PowerHardware::default, |capabilities| hardware_of(&capabilities))
     }
 
     fn hibernation(&self) -> Result<bool, OsError> {
         capabilities()
-            .map(|capabilities| capabilities.HiberFilePresent)
+            .map(|capabilities| hibernation_file_present(&capabilities))
             .ok_or_else(|| last_error("read the power capabilities"))
     }
 
@@ -480,6 +494,95 @@ mod tests {
 
     /// The Balanced plan, the same on every PC.
     const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+
+    #[test]
+    fn hardware_reads_each_boolean_byte_as_present_when_non_zero() {
+        for (byte, expected) in [(0u8, false), (1, true), (2, true), (255, true)] {
+            let capabilities = SYSTEM_POWER_CAPABILITIES {
+                SystemBatteriesPresent: byte,
+                LidPresent: byte,
+                PowerButtonPresent: byte,
+                SleepButtonPresent: byte,
+                ..SYSTEM_POWER_CAPABILITIES::default()
+            };
+            assert_eq!(
+                hardware_of(&capabilities),
+                PowerHardware {
+                    battery: expected,
+                    lid: expected,
+                    power_button: expected,
+                    sleep_button: expected,
+                },
+                "(power hardware): expected every field to read byte {byte} as {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn hardware_keeps_each_field_apart() {
+        let capabilities =
+            SYSTEM_POWER_CAPABILITIES { LidPresent: 1, ..SYSTEM_POWER_CAPABILITIES::default() };
+        assert_eq!(
+            hardware_of(&capabilities),
+            PowerHardware { battery: false, lid: true, power_button: false, sleep_button: false },
+            "(power hardware): expected only the lid"
+        );
+    }
+
+    #[test]
+    fn the_hibernation_file_reads_as_present_when_non_zero() {
+        for (byte, expected) in [(0u8, false), (1, true), (2, true), (255, true)] {
+            let capabilities = SYSTEM_POWER_CAPABILITIES {
+                HiberFilePresent: byte,
+                ..SYSTEM_POWER_CAPABILITIES::default()
+            };
+            assert_eq!(
+                hibernation_file_present(&capabilities),
+                expected,
+                "(hibernation file): expected HiberFilePresent {byte} to read as {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn capabilities_layout_is_the_one_the_system_fills() {
+        // winnt.h: 24 BOOLEAN bytes, 6 spare, two more BOOLEANs, three
+        // 8-byte battery scales and five 4-byte power states.
+        assert_eq!(
+            size_of::<SYSTEM_POWER_CAPABILITIES>(),
+            76,
+            "(SYSTEM_POWER_CAPABILITIES size): expected 76 bytes"
+        );
+        let offsets = [
+            (
+                "PowerButtonPresent",
+                std::mem::offset_of!(SYSTEM_POWER_CAPABILITIES, PowerButtonPresent),
+                0,
+            ),
+            (
+                "SleepButtonPresent",
+                std::mem::offset_of!(SYSTEM_POWER_CAPABILITIES, SleepButtonPresent),
+                1,
+            ),
+            ("LidPresent", std::mem::offset_of!(SYSTEM_POWER_CAPABILITIES, LidPresent), 2),
+            (
+                "HiberFilePresent",
+                std::mem::offset_of!(SYSTEM_POWER_CAPABILITIES, HiberFilePresent),
+                8,
+            ),
+            (
+                "SystemBatteriesPresent",
+                std::mem::offset_of!(SYSTEM_POWER_CAPABILITIES, SystemBatteriesPresent),
+                30,
+            ),
+        ];
+        for (field, found, expected) in offsets {
+            assert_eq!(
+                found, expected,
+                "({field} offset): expected {expected} | received: {found}"
+            );
+        }
+    }
 
     fn ok_walk(guids: &[&str]) -> Result<Vec<String>, OsError> {
         Ok(guids.iter().map(|guid| (*guid).to_owned()).collect())

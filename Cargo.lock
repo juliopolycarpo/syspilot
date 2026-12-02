@@ -220,7 +220,7 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-numerics",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -230,7 +230,7 @@ dependencies = [
  "serde",
  "syspilot-proto",
  "toml",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -241,14 +241,14 @@ dependencies = [
  "syspilot-pawnio",
  "syspilot-proto",
  "toml",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "syspilot-pawnio"
 version = "0.4.0"
 dependencies = [
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -258,7 +258,7 @@ dependencies = [
  "postcard",
  "serde",
  "toml",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -266,7 +266,7 @@ name = "syspilot-resource"
 version = "0.4.0"
 dependencies = [
  "embed-resource",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -288,7 +288,7 @@ dependencies = [
  "syspilot-pawnio",
  "syspilot-proto",
  "syspilot-resource",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -311,7 +311,7 @@ dependencies = [
  "toml",
  "windows-reactor",
  "windows-reactor-setup",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -321,7 +321,7 @@ dependencies = [
  "ed25519-compact",
  "syspilot-proto",
  "syspilot-resource",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -558,6 +558,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
+]
+
+[[package]]
 name = "windows-threading"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -597,7 +606,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
