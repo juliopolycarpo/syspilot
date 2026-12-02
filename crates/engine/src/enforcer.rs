@@ -527,7 +527,9 @@ impl Enforcer {
     /// would drift forever, and each would blame the other as "another
     /// program". Replaces what was set before; call it after
     /// [`Enforcer::configure`] and before [`Enforcer::reconcile`]. An entry
-    /// refused now and not before is told once in the history.
+    /// refused now and not before is told in the history, unless the history
+    /// already holds that very line: the refused set starts empty at every
+    /// start, and a stored pair would add a line per start.
     pub fn set_refused(&mut self, refused: HashMap<String, Refusal>) {
         let mut newly: Vec<(&String, &Refusal)> = refused
             .iter()
@@ -537,6 +539,11 @@ impl Enforcer {
         let lines: Vec<(String, String)> = newly
             .into_iter()
             .map(|(id, refusal)| (id.clone(), format!("{}: {}", refusal.target, refusal.reason)))
+            .filter(|(id, detail)| {
+                !self.history.iter().any(|event| {
+                    event.kind == HistoryKind::Failed && event.id == *id && event.detail == *detail
+                })
+            })
             .collect();
         self.refused = refused;
         for (id, detail) in lines {
@@ -5648,6 +5655,34 @@ dc = 5
                 r"HKLM\{KEY}\Value: second sets the same setting as first, but to something else."
             )],
             "(Failed lines after the same refusal twice): expected one, naming the value"
+        );
+    }
+
+    /// Review of #333: a stored pair is refused again at every start, which
+    /// started with nothing refused and added a line to history.toml each time.
+    #[test]
+    fn a_refusal_already_in_the_history_is_not_told_again_after_a_restart() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+
+        let mut restarted = fixture.restarted();
+        restarted.set_refused(second_is_refused());
+        assert_eq!(
+            details_of_kind(&restarted, HistoryKind::Failed).len(),
+            1,
+            "(Failed lines after a start with the same refusal): expected the one from before"
+        );
+
+        let mut other_reason = second_is_refused();
+        if let Some(refusal) = other_reason.get_mut("second") {
+            refusal.reason = "second sets the same setting as third, but to something else.".into();
+        }
+        restarted.set_refused(other_reason);
+        assert_eq!(
+            details_of_kind(&restarted, HistoryKind::Failed).len(),
+            2,
+            "(Failed lines after the refusal names another entry): expected a new line"
         );
     }
 

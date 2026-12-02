@@ -2380,7 +2380,8 @@ have applied something first, in the order they applied it, then the others, twe
 as they were turned on and then custom actions as they are listed. An entry that
 clashes with an earlier one that is enforced is not enforced: it applies nothing,
 puts back what it applied, and shows Failed with the same line, with one history
-line that names the value. The entry stays turned on in the profile. An entry
+line that names the value. The line is written once: a start that finds it in the
+history doesn't add it again. The entry stays turned on in the profile. An entry
 that clashes only with a refused one is enforced. Turning the earlier one off lets
 the later one apply at once.
 

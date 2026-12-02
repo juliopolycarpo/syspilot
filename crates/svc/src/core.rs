@@ -1512,6 +1512,36 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(fixture.core.problems().is_empty(), "(problems): the pair is not a store problem");
     }
 
+    /// Review of #333: each start added the refusal to history.toml again.
+    #[test]
+    fn a_stored_pair_is_told_once_however_many_times_the_service_starts() {
+        let store = MemoryStateStore::default();
+        let stored = Profile {
+            enabled: vec!["other.first".into(), "other.clash".into()],
+            ..Profile::default()
+        };
+        store.save(PROFILE_NAME, &stored.to_toml()).unwrap();
+        let mut fixture = Fixture::with_store(store, FakeOs::default(), true);
+        let mut second = fixture.restarted();
+        let mut third = second.restarted();
+
+        for (label, run) in [("first start", &mut fixture), ("third start", &mut third)] {
+            let told = run
+                .history_with_limit(100)
+                .into_iter()
+                .filter(|event| event.kind == HistoryKind::Failed && event.id == "other.clash")
+                .count();
+            assert_eq!(
+                told, 1,
+                "({label}): expected the refusal told once in all | received: {told}"
+            );
+        }
+        assert!(
+            matches!(second.status("other.clash").state, ActionState::Failed { .. }),
+            "(second start): expected other.clash still Failed"
+        );
+    }
+
     /// An entry for the enforcer that sets `First` to `data`, as an older
     /// service that didn't refuse a clash would have applied it.
     fn entry_on_first(id: &str, data: u32) -> Entry {
