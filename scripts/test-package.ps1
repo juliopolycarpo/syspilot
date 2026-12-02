@@ -150,12 +150,26 @@ function Get-InstalledProcesses {
     @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$folder\", [StringComparison]::OrdinalIgnoreCase) })
 }
 
+# The names of the files in a modules folder, sorted; none when it is absent.
+function Get-ModuleName([string] $Folder) {
+    if (Test-Path -LiteralPath $Folder) {
+        @(Get-ChildItem -LiteralPath $Folder -File -Force | ForEach-Object Name | Sort-Object)
+    }
+}
+
 New-Item -ItemType Directory -Force $logs | Out-Null
 $built = (& (Join-Path $repository 'target\x86_64-pc-windows-msvc\release\syspilot-svc.exe') --version).Split(' ')[-1]
 $parts = $built.Split('.')
 $newer = '{0}.{1}.{2}' -f $parts[0], $parts[1], ([int] $parts[2] + 1)
 $first = New-TestPackage ''
 $second = New-TestPackage $newer
+# What the first package was given to install from the fetched modules. A
+# package without them would pass every check below and leave the copying,
+# the installer's harvest and their removal to the release workflow.
+$stagedModules = @(Get-ModuleName (Join-Path $repository "dist\$instance-$built-x64\pawnio-modules"))
+if ($stagedModules.Count -eq 0) {
+    throw '(pawnio-modules): expected the fetched modules in the package | received: none. Run cargo xtask fetch-modules first'
+}
 $app = $null
 $passed = $false
 
@@ -179,6 +193,7 @@ try {
     Assert-Same 'script uninstaller removed' $false (Test-Path (Join-Path $folder 'uninstall.ps1'))
     $staged = Join-Path $repository "dist\$instance-$built-x64\README.md"
     Assert-Same 'older file replaced' (Get-FileHash $staged).Hash (Get-FileHash (Join-Path $folder 'README.md')).Hash
+    Assert-Same 'PawnIO modules installed' ($stagedModules -join ', ') ((Get-ModuleName (Join-Path $folder 'pawnio-modules')) -join ', ')
     # @(): PowerShell hands a single result back as the item, not as a list.
     $entries = @(Get-InstalledEntries)
     Assert-Same 'entries in Installed apps' 1 $entries.Count

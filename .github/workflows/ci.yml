@@ -160,6 +160,12 @@ jobs:
             throw "syspilot-svc.exe is over its size budget. See docs/architecture/overhead.md."
           }
 
+      # The same pinned, SHA-256 checked download as the release workflow:
+      # without it the test packages hold no modules, and copying them, the
+      # installer's harvest and their removal would first run after a tag.
+      - name: Fetch the PawnIO modules
+        run: cargo xtask fetch-modules
+
       # Builds the installer from the release build, as a test instance,
       # then installs, updates and removes it on the runner and fails on
       # anything left behind. Catches a broken package before a tag does.
