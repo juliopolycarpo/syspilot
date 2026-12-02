@@ -22,7 +22,7 @@ syspilot-resource = { path = "crates/resource" }
 serde = { version = "1", default-features = false, features = ["derive", "alloc", "std"] }
 toml = { version = "1.2", default-features = false, features = ["parse", "display", "serde"] }
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
-windows-sys = "0.61"
+windows-sys = "0.101"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -203,8 +203,10 @@ cargo run -p syspilot-ui -- --instance SysPilot-Test.dev --page power --level ad
 - `#[implement]` from the `windows` crate needs `windows-core` as a direct dependency, and its
   object's state must be `Send + Sync`: `crates/companion/src/access.rs` shares state that is
   only touched on the window's thread, with the `unsafe impl` and its reason written out.
-- `windows-sys` stays at 0.61, so `windows-link` is built twice: 0.101 changes the types of
-  `BOOLEAN` and related fields that `engine` and `hw` use (#327).
+- `windows-sys` 0.101 types a `BOOLEAN` as `u8`, where 0.61 had `bool`: read one with `!= 0`
+  and write `0` or `1`, as `engine/src/win/power.rs` does. `cargo tree -d` still lists
+  `windows-sys` 0.61 and `windows-link` 0.2: `embed-resource`, a build dependency of every
+  executable, brings them through `winreg`. Nothing links them.
 - In a multi-command CI pwsh `run:` step, only the last native command's exit code counts. Use
   one command per step or check `$LASTEXITCODE`.
 - A chart change in the app needs a capture after more than 60 s of samples; unit tests do not
