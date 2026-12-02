@@ -50,25 +50,6 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
-      # The scripts' own tests that need no desktop and no build, in
-      # PowerShell 7 and in the Windows PowerShell 5.1 a contributor may run
-      # them with. Each runs as a process of its own with -File: called from
-      # this step, a script that ends without `exit` leaves $LASTEXITCODE at
-      # the last native command's code (taskkill's 128, for one). Every run
-      # goes on after a failure, so one report lists them all.
-      # test-window-finder.ps1 needs an interactive desktop, so it is not here.
-      - name: Test the scripts
-        shell: pwsh
-        run: |
-          $failed = @()
-          foreach ($test in 'assert', 'leftovers', 'checksum', 'bounded-process', 'app-diagnostics', 'make-icon', 'pawnio-modules', 'release-package') {
-            foreach ($shell in 'pwsh', 'powershell') {
-              & $shell -NoProfile -ExecutionPolicy Bypass -File "./scripts/test-$test.ps1"
-              if ($LASTEXITCODE -ne 0) { $failed += "(test-$test.ps1 in $shell): expected exit code 0 | received: $LASTEXITCODE" }
-            }
-          }
-          if ($failed) { throw ($failed -join "`n") }
-
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -119,6 +100,34 @@ jobs:
           cargo nextest run -p syspilot-hw -p syspilot-sensors -p syspilot-svc
           --lib --bins --test driver --test worker --locked --profile ci
           --features syspilot-svc/fan-control,syspilot-sensors/fan-control
+
+  # The scripts' own tests need no Rust toolchain, no cache and no build, so
+  # they run beside the checks instead of in front of them.
+  scripts:
+    name: Test the scripts
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # The tests that need no desktop, in PowerShell 7 and in the Windows
+      # PowerShell 5.1 a contributor may run them with. Each runs as a process
+      # of its own with -File: called from this step, a script that ends
+      # without `exit` leaves $LASTEXITCODE at the last native command's code
+      # (taskkill's 128, for one). Every run goes on after a failure, so one
+      # report lists them all.
+      # test-window-finder.ps1 needs an interactive desktop, so it is not here.
+      - name: Run the tests in both shells
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($test in 'assert', 'leftovers', 'checksum', 'bounded-process', 'app-diagnostics', 'make-icon', 'pawnio-modules', 'release-package') {
+            foreach ($shell in 'pwsh', 'powershell') {
+              & $shell -NoProfile -ExecutionPolicy Bypass -File "./scripts/test-$test.ps1"
+              if ($LASTEXITCODE -ne 0) { $failed += "(test-$test.ps1 in $shell): expected exit code 0 | received: $LASTEXITCODE" }
+            }
+          }
+          if ($failed) { throw ($failed -join "`n") }
 
   # The fat-LTO release build is the slowest part and needs nothing the checks
   # above produce, so it runs beside them, not after them.
