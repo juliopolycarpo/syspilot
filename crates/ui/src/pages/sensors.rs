@@ -249,7 +249,7 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
                 widgets::dot(
                     if feature.available { model::Tone::Good } else { model::Tone::Neutral },
                     app.palette,
-                    8.0,
+                    widgets::DOT_SMALL,
                 ),
                 StackPanel::new().grid_column(1).children((
                     widgets::body(&feature.title),
