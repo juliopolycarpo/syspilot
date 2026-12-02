@@ -38,7 +38,8 @@ the store's reason. Writing anyway would let a crash before a later save works
 lose the original, and the next start would record the tweaked value as the
 original. The next reconcile tries the unit again, and so does the retry
 deadline the engine keeps while a unit's snapshot, the units or the history
-are not saved (30 seconds, doubling up to an hour; none once they are).
+are not saved or can't be read (30 seconds, doubling up to an hour; none once
+they are).
 
 ## Saved originals that can't be read
 
@@ -74,6 +75,20 @@ the content (decision 49):
 
 A damaged file that can't be set aside (the rename fails, or all nine names are
 taken) is treated like one that can't be read, until it can.
+
+## A history that can't be read
+
+`state\history.toml` follows the same rule (decision 54). A file that is read
+but doesn't parse is renamed to `state\history.rejected.toml` (then
+`history.rejected.2.toml` and so on up to nine), bytes and all, and the history
+starts empty with a line that names the copy. A file that can't be read, or
+can't be set aside, is never replaced. The lines recorded meanwhile stay in
+memory, up to the history cap, and show in the app; the status says the history
+isn't saved and why. The same retries as for the originals read the file again
+(a reconcile, a wake, "Apply again", the retry deadline), and a read that works
+puts the file's lines first and the lines recorded meanwhile after them, and
+saves the whole. Clearing the history is refused until it has been read: the
+lines in memory are only part of it.
 
 ## Reverting
 

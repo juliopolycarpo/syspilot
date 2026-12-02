@@ -1691,8 +1691,9 @@ restart would otherwise have nothing to forget it from. The retry is a timer
 the idle rule didn't list. It exists only in a failure, so a healthy service has
 none and keeps its infinite wait; in one, a retry of a held file costs the event
 loop 0.4 s (decision 34) and comes 30, 60, 120 seconds and so on after the last,
-never farther than an hour. The profile and the history still go through
-`load`, so a held file is still damaged there (#285).
+never farther than an hour. The profile and the history went through `load`
+when this was written, so a held file was still damaged there; decision 54 gives
+them the same rule (#285).
 
 ## 50. An updater job has a time limit, and only the updater is ended
 
@@ -1877,3 +1878,39 @@ A command isn't watched, so none runs twice. A restore in this look queues one
 notification, which finds the value as wanted. The power keeper's and the time
 and language keeper's watches are armed after their own first look in the same
 way and aren't evaluated again (#293).
+
+## 54. A history that can't be read is not replaced
+
+**Decision.** The engine reads `history.toml` with `StateStore::read`, as it
+reads `applied.toml` (decision 49). A file that doesn't parse is kept aside with
+`StateStore::keep_damaged`, which `applied.toml` uses too: renamed to
+`history.rejected.toml`, or `history.rejected.2.toml` and on to nine when a copy
+is kept already, so its bytes stay and no earlier copy is replaced. The history
+starts empty, with a line that names the copy. A file that can't be read, or
+can't be kept, is not replaced: its lines stay unknown and `history.toml` isn't
+written until a read of it works. The lines recorded meanwhile stay in memory, up
+to the history cap, and the status says the history isn't saved. The reads and
+the retry deadline are decision 49's: a reconcile, a wake, "Apply again" and the
+30-second deadline that doubles to an hour. A read that works puts the file's
+lines before the ones in memory, keeps the newest up to the cap and saves the
+whole. "Clear history" is refused until the file has been read.
+
+**Why.** `Enforcer::new` loaded the history with `load`, which turns a file it
+can't read into a sentence, and the sentence didn't parse. The error was
+dropped (`unwrap_or_default`), the history started empty, and the first line
+recorded replaced the file. An antivirus scan that holds the file for a second
+at boot was enough to lose every earlier line. A damaged file was replaced the
+same way, with nothing kept.
+
+**Alternatives.** Drop the lines recorded while the file is held: the first of
+them says why nothing is saved, and a user would see an empty history for no
+reason. Write them to a second file and merge it at the read: a second file to
+keep and to clean up, for lines that the memory holds just as well. Hold the
+history in memory until it has been read and show none: the app would show an
+empty history exactly when the lines that explain the problem exist. Clear only
+the lines in memory when asked: the lines in the file would come back at the
+next read, and the user would see them again after deleting them.
+
+**Cost.** Lines recorded while the file is held are lost if the service stops
+before a read works, and at most as many as the cap are kept. While the file is
+held, "Clear history" answers with an error.

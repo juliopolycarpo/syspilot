@@ -145,6 +145,40 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_document_is_kept_under_the_first_name_nobody_holds() {
+        let store = MemoryStateStore::default();
+        let keep = |content: &[u8]| {
+            store.save_bytes("a.toml", content);
+            store.keep_damaged("a.toml", "a.rejected.toml")
+        };
+        assert_eq!(keep(b"one"), Ok("a.rejected.toml".into()), "(first copy)");
+        assert_eq!(keep(b"two"), Ok("a.rejected.2.toml".into()), "(second copy)");
+        assert_eq!(store.bytes("a.rejected.toml"), Some(b"one".to_vec()), "(first copy kept)");
+        assert_eq!(store.bytes("a.toml"), None, "(original): expected it moved");
+
+        // A name that can't be read may hold a copy: it is taken.
+        store.make_unreadable("a.rejected.3.toml", true);
+        assert_eq!(keep(b"three"), Ok("a.rejected.4.toml".into()), "(copy past a held name)");
+
+        for number in 5..=9 {
+            store.save_bytes(&format!("a.rejected.{number}.toml"), b"kept");
+        }
+        assert_eq!(
+            keep(b"ten"),
+            Err("9 copies are kept already".into()),
+            "(copy with every name taken)"
+        );
+        assert_eq!(store.bytes("a.toml"), Some(b"ten".to_vec()), "(original): expected it left");
+
+        let missing = store.keep_damaged("missing.toml", "missing.rejected.toml");
+        assert_eq!(
+            missing,
+            Err("missing.toml isn't stored".into()),
+            "(copy of a missing document)"
+        );
+    }
+
+    #[test]
     fn keeping_a_document_aside_moves_its_bytes() {
         let store = MemoryStateStore::default();
         store.save_bytes("a", &[0xFF, 0xFE]);

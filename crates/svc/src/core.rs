@@ -442,11 +442,13 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                 effects.states |= applied.states;
                 Response::Ok
             }
-            Request::ClearHistory => {
-                self.enforcer.clear_history();
-                effects.states = true;
-                Response::Ok
-            }
+            Request::ClearHistory => match self.enforcer.clear_history() {
+                Ok(()) => {
+                    effects.states = true;
+                    Response::Ok
+                }
+                Err(message) => error(ErrorCode::Failed, message),
+            },
             Request::Shutdown => {
                 if self.console {
                     effects.stop = true;
@@ -679,7 +681,7 @@ fn migrate_profile(profile: &mut Profile) -> bool {
 mod tests {
     use super::*;
     use crate::region::{FakeRegionRunner, RegionJob};
-    use syspilot_engine::enforcer::APPLIED_STATE_NAME;
+    use syspilot_engine::enforcer::{APPLIED_STATE_NAME, HISTORY_STATE_NAME};
     use syspilot_engine::fake::FakeOs;
     use syspilot_engine::fake::{FakePowerOptions, FakeTimeAndLanguage};
     use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings};
@@ -884,6 +886,44 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         fixture.ok(set_tweak("other.first", true));
         fixture.ok(set_tweak("other.first", true));
         assert_eq!(fixture.core.profile().enabled, ["other.first"]);
+    }
+
+    /// A history another program holds open at start was read as empty, and
+    /// the first change replaced it. A clear asked meanwhile is refused too:
+    /// the lines in memory are only part of the history.
+    #[test]
+    fn a_history_held_at_start_is_kept_and_cannot_be_cleared_until_it_is_read() {
+        let mut fixture = Fixture::new();
+        fixture.core.enforcer().note("test", HistoryKind::Applied, "an old line");
+        let stored = fixture.store.bytes(HISTORY_STATE_NAME);
+        assert!(stored.is_some(), "(history.toml after a line): expected it saved");
+        fixture.store.make_unreadable(HISTORY_STATE_NAME, true);
+
+        let mut held = fixture.restarted();
+        held.ok(set_tweak("other.first", true));
+        let error = held.refused(Request::ClearHistory, true);
+
+        assert_eq!(error.code, ErrorCode::Failed, "(clear of a history that can't be read)");
+        assert!(
+            error.message.contains("history.toml couldn't be read"),
+            "(clear of a history that can't be read): expected the reason | received: {}",
+            error.message
+        );
+        assert_eq!(
+            fixture.store.bytes(HISTORY_STATE_NAME),
+            stored,
+            "(history.toml after a change while it can't be read): expected it untouched"
+        );
+        let problems = held.core.problems();
+        assert!(
+            problems.iter().any(|problem| problem.contains("the saved history isn't replaced")),
+            "(problems while the history can't be read): expected one saying so | received: {problems:?}"
+        );
+        let lines = held.history();
+        assert!(
+            lines.iter().any(|line| line.id == "other.first"),
+            "(history shown while the file can't be read): expected the new lines | received: {lines:?}"
+        );
     }
 
     #[test]
