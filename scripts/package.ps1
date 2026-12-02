@@ -82,8 +82,11 @@ if ($PackageVersion) {
 }
 $name = if ($Instance -eq 'SysPilot') { "SysPilot-$version-x64" } else { "$Instance-$version-x64" }
 $stage = Join-Path $repository "dist\$name"
-if (Test-Path $stage) {
-    Remove-Item -Recurse -Force $stage
+# -LiteralPath on what $Instance names: with -Path, an instance such as
+# SysPilot-Test[1] is a pattern that also matches, and so removes, the stage
+# of SysPilot-Test1.
+if (Test-Path -LiteralPath $stage) {
+    Remove-Item -LiteralPath $stage -Recurse -Force
 }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
@@ -106,7 +109,7 @@ Get-ChildItem -Force $release | Where-Object {
     }
 } | Copy-Item -Recurse -Destination $stage
 # Refuse to package build leftovers, whatever a future cargo calls them.
-$leftovers = Get-ChildItem -Force -File $stage | Where-Object { $_.Name -like '.*' }
+$leftovers = Get-ChildItem -LiteralPath $stage -Force -File | Where-Object { $_.Name -like '.*' }
 if ($leftovers) {
     throw "(package): expected no hidden build files in the package | received: $($leftovers.Name -join ', ')"
 }
@@ -198,8 +201,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $package = Join-Path $repository "dist\$name.msi"
-if (Test-Path $package) {
-    Remove-Item -Force $package
+if (Test-Path -LiteralPath $package) {
+    Remove-Item -LiteralPath $package -Force
 }
 & $wix build (Join-Path $repository 'installer\syspilot.wxs') `
     -arch x64 -ext WixToolset.Util.wixext -pdbtype none `
@@ -214,5 +217,5 @@ if ($SigningThumbprint) {
 
 $hash = Write-Checksum $package
 
-'{0} ({1:N1} MB)' -f $package, ((Get-Item $package).Length / 1MB)
+'{0} ({1:N1} MB)' -f $package, ((Get-Item -LiteralPath $package).Length / 1MB)
 "sha256 $hash"
