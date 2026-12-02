@@ -52,10 +52,22 @@ mod tests {
     fn renamed_and_retired_ids_name_entries_that_are_gone_or_there() {
         let catalog = builtin().unwrap();
         for (old, new) in RENAMED {
-            assert!(catalog.get(old).is_none(), "(renamed {old}): expected the old id gone");
-            assert!(catalog.get(new).is_some(), "(renamed {old}): expected {new} in the catalog");
+            assert_eq!(
+                catalog.get(old).map(|tweak| tweak.id.as_str()),
+                None,
+                "(renamed {old}): expected the old id gone"
+            );
+            assert_eq!(
+                catalog.get(new).map(|tweak| tweak.id.as_str()),
+                Some(*new),
+                "(renamed {old}): expected {new} in the catalog"
+            );
         }
-        assert!(catalog.get(RETIRED_FAST_STARTUP_OFF).is_none());
+        assert_eq!(
+            catalog.get(RETIRED_FAST_STARTUP_OFF).map(|tweak| tweak.id.as_str()),
+            None,
+            "(retired {RETIRED_FAST_STARTUP_OFF}): expected it gone"
+        );
     }
 
     /// A catalog file that is added to the directory but not to `SOURCES`

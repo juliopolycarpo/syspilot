@@ -1152,9 +1152,11 @@ mod tests {
             None,
             "(unreadable setting): expected it left out of its plan, not shown as a value"
         );
-        assert!(
-            status.plan(BALANCED_PLAN).and_then(|plan| plan.value("display-off")).is_some(),
-            "(same setting in Balanced, read fine): expected it listed"
+        let balanced = status.plan(BALANCED_PLAN).and_then(|plan| plan.value("display-off"));
+        assert_eq!(
+            balanced.map(|value| (value.plugged_in, value.battery)),
+            Some((600, 300)),
+            "(same setting in Balanced, read fine): expected the fixture's timeouts listed"
         );
     }
 
@@ -1288,7 +1290,11 @@ mod tests {
         assert!(keeper.trigger(PowerTrigger::ApplyAgain, &config, later));
         assert_eq!(display_off(&options, BALANCED_PLAN), Some(PowerValues { ac: 600, dc: 300 }));
         let status = keeper.status();
-        assert!(!status.held_back && status.problem.is_none(), "{status:?}");
+        assert_eq!(
+            (status.held_back, status.problem),
+            (false, None),
+            "(status after applying again): expected not held back and no problem"
+        );
     }
 
     #[test]
@@ -2094,9 +2100,12 @@ mod tests {
         keeper.trigger(PowerTrigger::Boot, &config, Instant::now());
         options.set_on_battery(true);
         keeper.trigger(PowerTrigger::SourceChanged, &config, Instant::now());
+        let problem = keeper.status().problem;
         assert!(
-            keeper.status().problem.is_some(),
-            "(unplugged, battery plan gone): expected a problem | received: none"
+            problem.as_deref().is_some_and(
+                |text| text.starts_with("The plan for this power source wasn't switched on: ")
+            ),
+            "(unplugged, battery plan gone): expected the switch named as failed | received: {problem:?}"
         );
         options.set_on_battery(false);
         keeper.trigger(PowerTrigger::SourceChanged, &config, Instant::now());

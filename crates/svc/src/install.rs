@@ -628,7 +628,15 @@ mod tests {
     #[test]
     fn similarly_named_directory_is_not_program_files() {
         let impostor = Path::new(r"C:\Program Files Evil\syspilot-svc.exe");
-        assert!(check_location(impostor, &Instance::product(), &roots()).is_err());
+        let problem = check_location(impostor, &Instance::product(), &roots());
+        assert_eq!(
+            problem,
+            Err("(install location): expected the executable under Program Files | received: \
+                 C:\\Program Files Evil\\syspilot-svc.exe. Copy it there first (the install \
+                 script does), or pass --instance for a test instance."
+                .to_owned()),
+            "(location check of a sibling of Program Files)"
+        );
     }
 
     #[test]
