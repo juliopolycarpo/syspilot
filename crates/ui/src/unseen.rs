@@ -200,6 +200,62 @@ unsafe extern "system" fn watch_procedure(
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
+/// What one try at watching the main window came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// There was no main window yet.
+    NoWindow,
+    /// The window is watched.
+    Watched,
+    /// The window exists and can't be watched (it belongs to another thread,
+    /// or the subclass was refused): trying again would fail the same way.
+    Refused,
+}
+
+/// How far the app is in getting its main window watched. The toolkit runs
+/// the effects of the first draw before it creates the window (reactor
+/// 0.101), so the window can't be looked for there. The app looks from its
+/// messages instead, which come once the window exists, until a try finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    /// Not watched yet; `misses` tries found no window.
+    Searching { misses: u8 },
+    /// Watching the window.
+    Watching,
+    /// Not watching, and not trying any more.
+    GaveUp,
+}
+
+impl Lookup {
+    /// The tries that may find no window before the app stops looking: a
+    /// toolkit that names its window otherwise would be asked on every message
+    /// for nothing. The window exists from the first message on, so a few
+    /// are plenty.
+    pub const MAX_MISSES: u8 = 8;
+
+    /// The state before the first try.
+    pub const START: Self = Self::Searching { misses: 0 };
+
+    /// Whether the next message should try to watch the window.
+    pub fn should_try(self) -> bool {
+        matches!(self, Self::Searching { .. })
+    }
+
+    /// The state after a try that came to `outcome`. A state that is not
+    /// searching stays as it is.
+    pub fn after(self, outcome: Outcome) -> Self {
+        let Self::Searching { misses } = self else {
+            return self;
+        };
+        match outcome {
+            Outcome::Watched => Self::Watching,
+            Outcome::Refused => Self::GaveUp,
+            Outcome::NoWindow if misses + 1 >= Self::MAX_MISSES => Self::GaveUp,
+            Outcome::NoWindow => Self::Searching { misses: misses + 1 },
+        }
+    }
+}
+
 /// The app's top-level window, found among the windows of the calling thread:
 /// the toolkit gives no handle to it. `None` before the window exists.
 pub fn main_window() -> Option<HWND> {
@@ -331,6 +387,50 @@ mod tests {
         fn all(&self) -> Vec<bool> {
             self.0.borrow().clone()
         }
+    }
+
+    #[test]
+    fn the_app_keeps_looking_for_its_window_until_a_try_finds_it() {
+        // The first messages come before the window can be found, as with a
+        // toolkit that creates it late.
+        let mut lookup = Lookup::START;
+        assert!(lookup.should_try(), "(start): expected a try on the first message");
+        for _ in 0..3 {
+            lookup = lookup.after(Outcome::NoWindow);
+            assert!(lookup.should_try(), "(no window yet): expected another try | {lookup:?}");
+        }
+        lookup = lookup.after(Outcome::Watched);
+        assert_eq!(lookup, Lookup::Watching, "(window found): expected it watched");
+        assert!(!lookup.should_try(), "(watching): expected no more tries");
+        assert_eq!(
+            lookup.after(Outcome::NoWindow),
+            Lookup::Watching,
+            "(watching): expected no change"
+        );
+    }
+
+    #[test]
+    fn the_app_stops_looking_after_a_few_tries_without_a_window() {
+        let mut lookup = Lookup::START;
+        for tries in 1..Lookup::MAX_MISSES {
+            lookup = lookup.after(Outcome::NoWindow);
+            assert!(lookup.should_try(), "(after {tries} misses): expected it to keep trying");
+        }
+        lookup = lookup.after(Outcome::NoWindow);
+        assert_eq!(
+            lookup,
+            Lookup::GaveUp,
+            "(after {} misses): expected it to give up | received: {lookup:?}",
+            Lookup::MAX_MISSES
+        );
+        assert!(!lookup.should_try());
+        assert_eq!(lookup.after(Outcome::Watched), Lookup::GaveUp, "(gave up): expected no change");
+    }
+
+    #[test]
+    fn a_window_that_can_not_be_watched_is_not_tried_again() {
+        let lookup = Lookup::START.after(Outcome::NoWindow).after(Outcome::Refused);
+        assert_eq!(lookup, Lookup::GaveUp, "(refused window): expected it given up");
     }
 
     #[test]

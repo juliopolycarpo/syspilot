@@ -466,6 +466,8 @@ pub struct App {
     /// Whether nothing of the window can be seen, as [`crate::unseen`] last
     /// said.
     unseen: bool,
+    /// Whether the window is watched for going out of sight yet.
+    unseen_lookup: unseen::Lookup,
     trends: Arc<Mutex<Trends>>,
     /// The callbacks of the buttons on pages that draw every second.
     presses: Presses,
@@ -647,15 +649,22 @@ fn window_visuals(theme: Theme) -> WindowVisuals {
 /// the session locked and unlocked or disconnected and connected) queued as
 /// [`Message::Unseen`], starting with the state it is in now. The toolkit
 /// reports none of it. Without the window (or if it can't be watched) the app
-/// stays as it was: it draws readings whether or not it is seen.
-fn watch_unseen(sender: &LocalSender<Message>) {
+/// stays as it was: it draws readings whether or not it is seen. The result
+/// says which of these it was; see [`unseen::Lookup`] for when this is tried.
+fn watch_unseen(sender: &LocalSender<Message>) -> unseen::Outcome {
     let Some(window) = unseen::main_window() else {
-        return;
+        return unseen::Outcome::NoWindow;
     };
     let notify = sender.clone();
     let on_change = move |unseen| _ = notify.send(Message::Unseen(unseen));
-    if unseen::watch(window, on_change) == Some(true) {
-        _ = sender.send(Message::Unseen(true));
+    match unseen::watch(window, on_change) {
+        Some(minimised) => {
+            if minimised {
+                _ = sender.send(Message::Unseen(true));
+            }
+            unseen::Outcome::Watched
+        }
+        None => unseen::Outcome::Refused,
     }
 }
 
@@ -1024,6 +1033,7 @@ impl App {
             listener: ListenerSlot::default(),
             wants_readings: Arc::new(AtomicBool::new(false)),
             unseen: false,
+            unseen_lookup: unseen::Lookup::START,
             trends: Arc::default(),
             presses: Presses::default(),
             loading: false,
@@ -1369,6 +1379,11 @@ impl Component for App {
     }
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
+        // The window exists once a message arrives; the first draw runs
+        // before it does, so it can't be watched from there.
+        if self.unseen_lookup.should_try() {
+            self.unseen_lookup = self.unseen_lookup.after(watch_unseen(&context.sender()));
+        }
         match message {
             Message::Loaded(result) => self.loaded(result, context),
             Message::Signal(Ok(signal)) => self.signalled(signal, context),
@@ -1585,11 +1600,6 @@ impl Component for App {
         context.window_visuals(visuals);
         context.on_color_scheme(context.callback(Message::Scheme));
         context.on_window_size(context.callback(Message::Resized));
-        let sender = context.sender();
-        context.use_effect("watch-unseen", (), move || {
-            watch_unseen(&sender);
-            None
-        });
         // Renaming a plan starts in its name box, not on the Save button
         // that took the Rename button's place.
         let renaming = self.power_form.renaming.as_ref().map(|(guid, _)| guid.clone());
