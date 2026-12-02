@@ -44,11 +44,9 @@ pub struct Ping {
 impl Ping {
     /// Whether the ping has exited, waiting up to `patience` for it to.
     pub fn exited_within(&self, patience: Duration) -> bool {
-        // Whole milliseconds, below `u32::MAX`, which is `INFINITE`.
-        let millis = u32::try_from(patience.as_millis()).unwrap_or(u32::MAX - 1);
         // SAFETY: `process` was opened with `PROCESS_SYNCHRONIZE`, as the call
         // requires.
-        unsafe { WaitForSingleObject(self.process.raw(), millis) == WAIT_OBJECT_0 }
+        unsafe { WaitForSingleObject(self.process.raw(), wait_millis(patience)) == WAIT_OBJECT_0 }
     }
 
     /// Asks the system to end the ping. A refusal means the ping is gone or on
@@ -81,6 +79,18 @@ pub fn still_running_after(marker: &str, patience: Duration) -> usize {
         .iter()
         .filter(|ping| !ping.exited_within(deadline.saturating_duration_since(Instant::now())))
         .count()
+}
+
+/// The longest wait `WaitForSingleObject` can be given: `u32::MAX` is
+/// `INFINITE`.
+const LONGEST_WAIT_MILLIS: u32 = u32::MAX - 1;
+
+/// `patience` as the milliseconds `WaitForSingleObject` takes: rounded up, so
+/// that a wait lasts the whole patience and not up to a millisecond less
+/// (#318), and never `INFINITE`.
+fn wait_millis(patience: Duration) -> u32 {
+    u32::try_from(patience.as_nanos().div_ceil(1_000_000))
+        .map_or(LONGEST_WAIT_MILLIS, |millis| millis.min(LONGEST_WAIT_MILLIS))
 }
 
 /// The ids of the running processes whose image file is `name`.
@@ -160,4 +170,33 @@ fn command_line_of(process: &OwnedHandle) -> Option<String> {
     // UTF-16 text inside `buffer`, which outlives the slice.
     let line = unsafe { std::slice::from_raw_parts(header.Buffer, usize::from(header.Length) / 2) };
     Some(String::from_utf16_lossy(line))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_patience_is_waited_in_whole_milliseconds_rounded_up_and_never_forever() {
+        let cases = [
+            (Duration::ZERO, 0),
+            (Duration::from_nanos(1), 1),
+            (Duration::from_micros(999), 1),
+            (Duration::from_millis(1), 1),
+            (Duration::from_micros(1_001), 2),
+            // The 99.7 ms that was left of a 100 ms patience on CI, which
+            // the wait took for 99 (#318).
+            (Duration::from_micros(99_700), 100),
+            (Duration::from_millis(100), 100),
+            (Duration::from_millis(u64::from(u32::MAX)), LONGEST_WAIT_MILLIS),
+            (Duration::MAX, LONGEST_WAIT_MILLIS),
+        ];
+        for (patience, expected) in cases {
+            assert_eq!(
+                wait_millis(patience),
+                expected,
+                "(milliseconds to wait for {patience:?}): expected {expected}"
+            );
+        }
+    }
 }

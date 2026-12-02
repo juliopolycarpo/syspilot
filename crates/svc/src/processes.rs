@@ -1125,6 +1125,23 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_has_exited_by_the_first_look_at_its_handle_is_nothing_to_wait_for() {
+        // Found at the first look, and signaled before that look reaches its
+        // handle: as the program of a real process that is ended between the
+        // two. Not waited for, as one that had left the list already.
+        let table = FakeProcessTable::default()
+            .running(4120, &image("syspilot.exe"), 1)
+            .exiting_after_look(0);
+        let outcome = wait_seen(&table, folder(), OWN_PID, FAR, QUICK);
+        assert_eq!(
+            outcome,
+            Ok(Seen::Done(None)),
+            "(program signaled before the first look at its handle): expected no wait"
+        );
+        assert_eq!(table.looks(), 1, "(looks at the process list): expected 1");
+    }
+
+    #[test]
     fn only_listed_programs_in_exactly_this_folder_count() {
         let table = FakeProcessTable::default()
             // Counted: each listed name, one only in another case.
@@ -1819,14 +1836,21 @@ mod tests {
         );
     }
 
-    /// The system's processes, which say once the wait has held a program of
-    /// the folder: what a test waits for before it ends that program, instead
-    /// of guessing how long the wait takes to get there.
-    struct SaysWhenHeld {
-        held: std::sync::mpsc::Sender<()>,
+    /// The system's processes, which say once the wait has found process
+    /// `pid` still running: what a test waits for before it ends that program,
+    /// instead of guessing how long the wait takes to get there. The wait
+    /// sleeps next, so a program that ends after this is one that ends while
+    /// the wait sleeps.
+    ///
+    /// Not when the wait holds the program: it takes its first look at the
+    /// handle after that, and a program ended in between is already gone at
+    /// that look, which is `Done(None)` (#319).
+    struct SaysWhenFoundRunning {
+        pid: u32,
+        found_running: std::sync::mpsc::Sender<()>,
     }
 
-    impl ProcessTable for SaysWhenHeld {
+    impl ProcessTable for SaysWhenFoundRunning {
         type Held = SystemHeld;
 
         fn processes(&self) -> Result<Vec<(u32, String)>, String> {
@@ -1834,15 +1858,17 @@ mod tests {
         }
 
         fn hold(&self, pid: u32, directory: &Path) -> Option<SystemHeld> {
-            let held = SystemProcesses.hold(pid, directory);
-            if held.is_some() {
-                let _ = self.held.send(());
-            }
-            held
+            SystemProcesses.hold(pid, directory)
         }
 
         fn has_exited(&self, held: &SystemHeld, within: Duration) -> Result<bool, String> {
-            SystemProcesses.has_exited(held, within)
+            let exited = SystemProcesses.has_exited(held, within);
+            // Another test's copy of the program, being torn down elsewhere,
+            // can be held by this wait too: only `pid` says anything here.
+            if held.pid == self.pid && exited == Ok(false) {
+                let _ = self.found_running.send(());
+            }
+            exited
         }
 
         fn terminate(&self, held: &SystemHeld) -> Result<Terminated, String> {
@@ -1855,23 +1881,25 @@ mod tests {
         let mut app = RealProgram::start("ends", "syspilot.exe");
         let folder = app.folder_as_reported();
         let own = std::process::id();
-        let (held, wait_holds_it) = std::sync::mpsc::channel();
+        let pid = app.child.id();
+        let (found_running, wait_found_it_running) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let waiting = scope.spawn(|| {
-                let table = SaysWhenHeld { held };
+                let table = SaysWhenFoundRunning { pid, found_running };
                 wait_seen(&table, &folder, own, Duration::from_secs(30), POLL)
             });
-            // Ended only once the wait holds it: a program that ends before
-            // is nothing to wait for, and the outcome below would not tell.
-            let seen = wait_holds_it.recv_timeout(Duration::from_secs(10));
-            // Also when it was never held, so that the wait ends and the
+            // Ended only once the wait has found it running: a program that
+            // has ended by the wait's first look at its handle is nothing to
+            // wait for, and the outcome below would not tell.
+            let seen = wait_found_it_running.recv_timeout(Duration::from_secs(10));
+            // Also when it was never found, so that the wait ends and the
             // scope doesn't stay open for its whole bound before the
             // assertion below reports it.
             app.child.kill().unwrap();
             assert_eq!(
                 seen,
                 Ok(()),
-                "(wait for the program of the folder): expected it held within 10 s | received: {seen:?}"
+                "(wait for the program of the folder): expected it found running within 10 s | received: {seen:?}"
             );
             let outcome = waiting.join().unwrap();
             assert!(
