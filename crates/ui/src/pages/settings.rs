@@ -49,66 +49,79 @@ pub(crate) fn setting_with_wide_control(
         .into()
 }
 
+/// What the logging switch does. The service's status names the folder, and
+/// the status arrives after the page is shown, so the line leaves the folder
+/// out until then.
+fn logging_detail(folder: Option<&str>) -> String {
+    match folder {
+        Some(folder) => format!(
+            "Writes the readings to CSV files in {folder}, also while this window is closed."
+        ),
+        None => "Writes the readings to CSV files, also while this window is closed.".to_owned(),
+    }
+}
+
 fn logging(app: &App, context: &ViewContext<App>) -> View {
     let Some(profile) = &app.snapshot.profile else {
         return widgets::card()
             .content(widgets::dim("Sensor logging can be set up by administrators."))
             .into();
     };
-    let folder = app.snapshot.status.as_ref().map_or("", |status| status.log_dir.as_str());
+    let folder = app.snapshot.status.as_ref().map(|status| status.log_dir.as_str());
     let on = app.standing(LOGGING_SWITCH, profile.logging.enabled);
-    StackPanel::new().spacing(GAP_SMALL).children((
-        setting(
-            "Record sensor readings",
-            format!(
-                "Writes the readings to CSV files in {folder}, also while this window is closed."
-            ),
-            switch(
+    StackPanel::new()
+        .spacing(GAP_SMALL)
+        .children((
+            setting(
                 "Record sensor readings",
-                on,
-                app.can_change(),
-                context.callback(Message::LoggingEnabled),
+                logging_detail(folder),
+                switch(
+                    "Record sensor readings",
+                    on,
+                    app.can_change(),
+                    context.callback(Message::LoggingEnabled),
+                ),
             ),
-        ),
-        setting_with_wide_control(
-            app.narrow(),
-            "Seconds between rows",
-            "How often a row is written (1 to 3600 s). Old files are removed automatically.",
-            Grid::new()
-                .columns([GridLength::Auto, GridLength::Auto])
-                .column_spacing(GAP_SMALL)
-                .children((
-                    widgets::slider_with_number_box(
-                        widgets::NumericRange {
-                            min: 1.0,
-                            max: 3600.0,
-                            value: f64::from(
-                                app.logging_interval_shown(profile.logging.interval_secs),
+            setting_with_wide_control(
+                app.narrow(),
+                "Seconds between rows",
+                "How often a row is written (1 to 3600 s). Old files are removed automatically.",
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::Auto])
+                    .column_spacing(GAP_SMALL)
+                    .children((
+                        widgets::slider_with_number_box(
+                            widgets::NumericRange {
+                                min: 1.0,
+                                max: 3600.0,
+                                value: f64::from(
+                                    app.logging_interval_shown(profile.logging.interval_secs),
+                                ),
+                            },
+                            app.can_change(),
+                            Some(180.0),
+                            96.0,
+                            (
+                                "Seconds between rows slider".to_owned(),
+                                "Seconds between rows".to_owned(),
                             ),
-                        },
-                        app.can_change(),
-                        Some(180.0),
-                        96.0,
-                        (
-                            "Seconds between rows slider".to_owned(),
-                            "Seconds between rows".to_owned(),
+                            (
+                                context.callback(|value| Message::LoggingInterval(Some(value))),
+                                context.callback(Message::LoggingInterval),
+                            ),
                         ),
-                        (
-                            context.callback(|value| Message::LoggingInterval(Some(value))),
-                            context.callback(Message::LoggingInterval),
-                        ),
-                    ),
-                    widgets::dim("s")
-                        .min_width(16.0)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .grid_column(1),
-                )),
-        ),
-        Button::new()
-            .on_click(context.message(Message::OpenLogs))
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .content("Open the sensor log folder"),
-    )).into()
+                        widgets::dim("s")
+                            .min_width(16.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(1),
+                    )),
+            ),
+            Button::new()
+                .on_click(context.message(Message::OpenLogs))
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .content("Open the sensor log folder"),
+        ))
+        .into()
 }
 
 /// How SysPilot updates itself and where that stands.
@@ -257,6 +270,20 @@ mod tests {
             setting_with_wide_control(true, "Colors", "Light or dark.", control()),
             setting("Colors", "Light or dark.", control()),
             "(narrow window): expected the control under the text"
+        );
+    }
+
+    #[test]
+    fn the_logging_line_names_the_folder_only_when_the_status_is_in() {
+        assert_eq!(
+            logging_detail(Some(r"C:\ProgramData\SysPilot\logs")),
+            r"Writes the readings to CSV files in C:\ProgramData\SysPilot\logs, also while this window is closed.",
+            "(status in): expected the folder named"
+        );
+        let received = logging_detail(None);
+        assert_eq!(
+            received, "Writes the readings to CSV files, also while this window is closed.",
+            "(status not in): expected no folder, not an empty one | received: {received:?}"
         );
     }
 }

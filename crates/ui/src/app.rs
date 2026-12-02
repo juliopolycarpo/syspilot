@@ -225,17 +225,13 @@ impl Page {
     /// sensor worker has looked at the machine (decision 69). The page says it
     /// is loading until they are in. The others show their content from the
     /// rest of the load: Home leaves out what these hold and adds it on
-    /// arrival.
+    /// arrival. Settings is among the others: the theme and the level need
+    /// nothing from the service, and its update and hardware access rows
+    /// appear when the status is in.
     pub fn needs_hardware(self) -> bool {
         matches!(
             self,
-            Self::Power
-                | Self::Region
-                | Self::Sensors
-                | Self::Fans
-                | Self::Tuning
-                | Self::System
-                | Self::Settings
+            Self::Power | Self::Region | Self::Sensors | Self::Fans | Self::Tuning | Self::System
         )
     }
 }
@@ -2605,17 +2601,11 @@ mod tests {
 
     #[test]
     fn a_page_that_needs_the_hardware_answers_waits_for_them_and_the_others_do_not() {
-        let waiting = [
-            Page::Power,
-            Page::Region,
-            Page::Sensors,
-            Page::Fans,
-            Page::Tuning,
-            Page::System,
-            Page::Settings,
-        ];
+        let waiting =
+            [Page::Power, Page::Region, Page::Sensors, Page::Fans, Page::Tuning, Page::System];
         let not_waiting = [
             Page::Home,
+            Page::Settings,
             Page::Tweaks(Category::Privacy),
             Page::Tweaks(Category::Security),
             Page::Custom,
