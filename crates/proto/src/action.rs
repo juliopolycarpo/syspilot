@@ -231,19 +231,26 @@ impl Action {
     ///
     /// Two actions that clash fight: each restore by one is drift to the
     /// other. Names compare as Windows does for the registry and service
-    /// names (ignoring case); a power setting is told by its GUIDs, and its
-    /// plugged in and on battery values clash separately.
+    /// names (ignoring case, Unicode letters included); a power setting is
+    /// told by its GUIDs, and its plugged in and on battery values clash
+    /// separately. A registry action on a service's own `Start` value
+    /// (`SYSTEM\CurrentControlSet\Services\<name>`) and a service action on
+    /// the same service set one thing, and are compared as one. The service
+    /// action names the target then.
     pub fn conflict_target(&self, other: &Action) -> Option<String> {
         match (self, other) {
             (Self::Registry(a), Self::Registry(b)) => {
-                let same_value = a.scope == b.scope
-                    && a.key.eq_ignore_ascii_case(&b.key)
-                    && a.name.eq_ignore_ascii_case(&b.name);
+                let same_value =
+                    a.scope == b.scope && same_name(&a.key, &b.key) && same_name(&a.name, &b.name);
                 (same_value && a.data != b.data).then(|| a.target_path())
             }
-            (Self::Service(a), Self::Service(b)) => (a.service.eq_ignore_ascii_case(&b.service)
+            (Self::Service(a), Self::Service(b)) => (same_name(&a.service, &b.service)
                 && a.start != b.start)
                 .then(|| format!("Service {} start type", a.service)),
+            (Self::Registry(registry), Self::Service(service))
+            | (Self::Service(service), Self::Registry(registry)) => {
+                registry.start_clashes_with(service)
+            }
             (Self::Power(a), Self::Power(b)) => {
                 let same_setting = matches!(
                     (parse_guid(&a.subgroup), parse_guid(&a.setting)),
@@ -328,7 +335,45 @@ impl fmt::Display for CommandLine {
     }
 }
 
+/// Whether two registry or service names are the same to Windows, which
+/// folds case beyond ASCII. Lower-casing both is the approximation that
+/// matches for every name a person types.
+fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
+/// Where every service's own key is, under `HKEY_LOCAL_MACHINE`.
+const SERVICES_KEY_PREFIX: &str = r"SYSTEM\CurrentControlSet\Services\";
+
+impl StartType {
+    /// What the service's `Start` registry value holds for this start type.
+    /// A delayed automatic start is `2` too: the delay is a separate value.
+    fn registry_start(self) -> u32 {
+        match self {
+            Self::Automatic | Self::AutomaticDelayed => 2,
+            Self::Manual => 3,
+            Self::Disabled => 4,
+        }
+    }
+}
+
 impl RegistryAction {
+    /// The clash of this action with a service action, when this one writes
+    /// the `Start` value of that service's key to something the service
+    /// action's start type doesn't hold.
+    fn start_clashes_with(&self, service: &ServiceAction) -> Option<String> {
+        let name = self.key.get(SERVICES_KEY_PREFIX.len()..).filter(|_| {
+            self.key
+                .get(..SERVICES_KEY_PREFIX.len())
+                .is_some_and(|prefix| same_name(prefix, SERVICES_KEY_PREFIX))
+        })?;
+        let sets_start = self.scope == Scope::Machine
+            && self.name.eq_ignore_ascii_case("Start")
+            && same_name(name, &service.service);
+        let agrees = self.data == RegData::Dword(service.start.registry_start());
+        (sets_start && !agrees).then(|| format!("Service {} start type", service.service))
+    }
+
     /// The value without its data, e.g. `HKLM\SOFTWARE\Policies\…\AllowTelemetry`.
     fn target_path(&self) -> String {
         let root = match self.scope {
@@ -817,6 +862,77 @@ mod tests {
         );
         assert!(disabled.conflict_target(&service("DiagTrack", StartType::Disabled)).is_none());
         assert!(disabled.conflict_target(&service("Other", StartType::Manual)).is_none());
+    }
+
+    /// Windows folds case beyond ASCII in registry and service names.
+    #[test]
+    fn names_that_differ_only_in_non_ascii_case_are_the_same_target() {
+        let key = registry(r"SOFTWARE\ÜNÏ", RegData::Dword(0));
+        let other = registry(r"software\ünï", RegData::Dword(1));
+        assert!(
+            key.conflict_target(&other).is_some(),
+            "(keys ÜNÏ and ünï, other data): expected a conflict"
+        );
+        let service_a = service("DÏAG", StartType::Disabled);
+        let service_b = service("dïag", StartType::Manual);
+        assert!(
+            service_a.conflict_target(&service_b).is_some(),
+            "(services DÏAG and dïag, other start): expected a conflict"
+        );
+    }
+
+    fn start_value(service_name: &str, data: RegData) -> Action {
+        Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: format!(r"system\currentcontrolset\services\{service_name}"),
+            name: "START".into(),
+            data,
+        })
+    }
+
+    #[test]
+    fn a_services_start_value_and_its_start_type_are_one_target() {
+        let disabled = service("DiagTrack", StartType::Disabled);
+        for (label, a, b) in [
+            ("registry first", start_value("diagtrack", RegData::Dword(3)), disabled.clone()),
+            ("service first", disabled.clone(), start_value("DIAGTRACK", RegData::Dword(3))),
+        ] {
+            assert_eq!(
+                a.conflict_target(&b).as_deref(),
+                Some("Service DiagTrack start type"),
+                "({label}, Start 3 against disabled): expected the service named"
+            );
+        }
+        let agreeing = start_value("DiagTrack", RegData::Dword(4));
+        assert!(disabled.conflict_target(&agreeing).is_none(), "(Start 4 and disabled): no clash");
+        let delayed = service("DiagTrack", StartType::AutomaticDelayed);
+        assert!(
+            start_value("DiagTrack", RegData::Dword(2)).conflict_target(&delayed).is_none(),
+            "(Start 2 and automatic delayed): no clash"
+        );
+        assert!(
+            start_value("DiagTrack", RegData::Absent).conflict_target(&disabled).is_some(),
+            "(Start removed and disabled): expected a clash"
+        );
+        let elsewhere = [
+            start_value("Other", RegData::Dword(3)),
+            Action::Registry(RegistryAction {
+                scope: Scope::Machine,
+                key: r"SYSTEM\CurrentControlSet\Services\DiagTrack\Parameters".into(),
+                name: "Start".into(),
+                data: RegData::Dword(3),
+            }),
+            Action::Registry(RegistryAction {
+                scope: Scope::User,
+                key: r"SYSTEM\CurrentControlSet\Services\DiagTrack".into(),
+                name: "Start".into(),
+                data: RegData::Dword(3),
+            }),
+        ];
+        for other in elsewhere {
+            let received = disabled.conflict_target(&other);
+            assert!(received.is_none(), "({other:?}): expected no clash | received: {received:?}");
+        }
     }
 
     #[test]

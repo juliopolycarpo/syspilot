@@ -2396,11 +2396,15 @@ accounting. That keeps both enabled and still has them overwrite each other on
 every trigger, so the value depends on the order of events.
 
 **Cost.** The order between a tweak and a custom action is a rule, not a record:
-the profile doesn't say which was turned on first. Case differences in names are
-ignored for ASCII only. Two entries that set different keys that Windows ties
-together (a policy and the setting it overrides) aren't found: that needs
-knowledge of the catalog, which the catalog's own one-owner-per-target test covers
-for built-in tweaks.
+the profile doesn't say which was turned on first. Names are compared with
+both sides lower-cased, which matches Windows' case folding for the names a
+person types, not for every Unicode edge. A registry action on
+`SYSTEM\CurrentControlSet\Services\<name>\Start` and a service action on the same
+service are one target (a delayed automatic start counts as `2`, as the `Start`
+value holds). Two entries that set different keys that Windows ties together
+(a policy and the setting it overrides) aren't found: that needs knowledge of the
+catalog, which the catalog's own one-owner-per-target test covers for built-in
+tweaks.
 
 ## 62. Enter and Escape in the text boxes go through a border; the dialogs keep their own keys
 
