@@ -130,7 +130,8 @@ mod tests {
             assert_eq!(error, InvalidInstanceName(bad.to_owned()), "({bad:?})");
         }
         for good in ["SysPilot-Test.dev", ".hidden", "a.b.c"] {
-            assert!(Instance::named(good).is_ok(), "({good:?}): expected a valid name");
+            let instance = Instance::named(good).map(|instance| instance.name().to_owned());
+            assert_eq!(instance, Ok(good.to_owned()), "({good:?}): expected a valid name");
         }
     }
 

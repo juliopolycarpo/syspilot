@@ -736,7 +736,12 @@ mod tests {
         assert_eq!(validate_plan_name("Quiet"), Ok(()));
         assert_eq!(validate_plan_name(&"é".repeat(PLAN_NAME_MAX)), Ok(()));
         for bad in ["", "   ", "a\nb"] {
-            assert!(validate_plan_name(bad).is_err(), "{bad:?}");
+            let error = validate_plan_name(bad).unwrap_err();
+            assert_eq!(
+                (error.field.as_str(), error.received.as_str()),
+                ("name", bad),
+                "({bad:?}): expected the name field to refuse the value"
+            );
         }
         let long = "a".repeat(PLAN_NAME_MAX + 1);
         let error = validate_plan_name(&long).unwrap_err();

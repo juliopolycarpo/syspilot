@@ -857,7 +857,7 @@ impl Drop for Window {
 mod tests {
     use std::time::Duration;
 
-    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::Foundation::{E_HANDLE, RPC_E_CHANGED_MODE};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CANCELMODE};
 
@@ -1137,8 +1137,9 @@ mod tests {
             set.is_ok(),
             "(dark title bar on a live window): expected it set | received: {set:?}"
         );
-        let refused = set_dwm_integer(HWND::default(), DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-        assert!(refused.is_err(), "(no window): expected an error | received: {refused:?}");
+        let refused = set_dwm_integer(HWND::default(), DWMWA_USE_IMMERSIVE_DARK_MODE, 1)
+            .map_err(|error| error.code());
+        assert_eq!(refused, Err(E_HANDLE), "(no window): expected the invalid handle error");
     }
 
     #[test]

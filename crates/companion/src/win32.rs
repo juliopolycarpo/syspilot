@@ -230,7 +230,7 @@ impl Drop for ScratchWindow {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::Foundation::{ERROR_INVALID_WINDOW_HANDLE, RPC_E_CHANGED_MODE};
     use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
     use windows::Win32::System::Com::COINIT_MULTITHREADED;
     use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE};
@@ -316,15 +316,18 @@ mod tests {
     #[test]
     fn the_rectangles_of_no_window_are_errors() {
         let none = WindowHandle(HWND::default());
-        let client = none.client_rect();
-        assert!(
-            client.is_err(),
-            "(client rectangle of null): expected an error | received: {client:?}"
+        let invalid_window = ERROR_INVALID_WINDOW_HANDLE.to_hresult();
+        let client = none.client_rect().map_err(|error| error.code());
+        assert_eq!(
+            client.map(|_| ()),
+            Err(invalid_window),
+            "(client rectangle of null): expected ERROR_INVALID_WINDOW_HANDLE"
         );
-        let outer = none.window_rect();
-        assert!(
-            outer.is_err(),
-            "(window rectangle of null): expected an error | received: {outer:?}"
+        let outer = none.window_rect().map_err(|error| error.code());
+        assert_eq!(
+            outer.map(|_| ()),
+            Err(invalid_window),
+            "(window rectangle of null): expected ERROR_INVALID_WINDOW_HANDLE"
         );
     }
 
