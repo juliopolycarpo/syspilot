@@ -2368,7 +2368,7 @@ data. The target is a registry value (scope, key and name), a service's start ty
 or a power setting (the plugged in and on battery values are told apart, so one
 entry may set one and another the other). A command has no single target and
 never clashes. The refusal is `Invalid` with a line that names both entries:
-"Other first value sets the same value as First scratch value, but to something else.
+"Other first value sets the same setting as First scratch value, but to something else.
 Turn First scratch value off first." The registry path is in the history, not in
 that line. Same data on both is no clash. The pure check is `engine::clash`, with
 `Action::conflict_target` underneath; it adds no message and no field, so

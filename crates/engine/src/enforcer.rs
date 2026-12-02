@@ -5585,7 +5585,7 @@ dc = 5
     /// `second` refused for clashing with `first`, as the service says it.
     fn second_is_refused() -> HashMap<String, Refusal> {
         let refusal = Refusal {
-            reason: "second sets the same value as first, but to something else.".into(),
+            reason: "second sets the same setting as first, but to something else.".into(),
             target: format!(r"HKLM\{KEY}\Value"),
         };
         HashMap::from([("second".to_owned(), refusal)])
@@ -5612,7 +5612,7 @@ dc = 5
         );
         let states: Vec<ActionState> =
             fixture.enforcer.status().into_iter().map(|status| status.state).collect();
-        let reason = "second sets the same value as first, but to something else.";
+        let reason = "second sets the same setting as first, but to something else.";
         assert_eq!(
             states,
             [ActionState::Compliant, ActionState::Failed { error: reason.into() }],
@@ -5630,7 +5630,7 @@ dc = 5
         assert_eq!(
             lines,
             [format!(
-                r"HKLM\{KEY}\Value: second sets the same value as first, but to something else."
+                r"HKLM\{KEY}\Value: second sets the same setting as first, but to something else."
             )],
             "(Failed lines after the same refusal twice): expected one, naming the value"
         );

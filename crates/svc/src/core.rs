@@ -905,7 +905,7 @@ fn claimants_of<'a>(
 /// itself is for the history's detail, not for this line.
 fn clash_message(subject: &str, other: &str) -> String {
     format!(
-        "{subject} sets the same value as {other}, but to something else. Turn {other} off first."
+        "{subject} sets the same setting as {other}, but to something else. Turn {other} off first."
     )
 }
 
@@ -1334,7 +1334,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     }
 
     /// What the user is told when `subject` can't be on beside `other`.
-    const CLASH_WITH_FIRST: &str = "Other first value sets the same value as First scratch value, \
+    const CLASH_WITH_FIRST: &str = "Other first value sets the same setting as First scratch value, \
                                     but to something else. Turn First scratch value off first.";
 
     /// A custom action that sets the catalog's scratch value `First` to `data`.
@@ -1377,7 +1377,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let error = fixture.refused(set_tweak("other.first", true), true);
         assert_refused_as_a_clash(
             error,
-            "First scratch value sets the same value as Other first value, but to something else. \
+            "First scratch value sets the same setting as Other first value, but to something else. \
              Turn Other first value off first.",
             "turning on other.first beside other.clash",
         );
@@ -1401,7 +1401,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             fixture.refused(Request::PutCustom(custom_on_first("custom.first", true, 9)), true);
         assert_refused_as_a_clash(
             error,
-            "Scratch sets the same value as First scratch value, but to something else. \
+            "Scratch sets the same setting as First scratch value, but to something else. \
              Turn First scratch value off first.",
             "a custom action on First set to 9",
         );
@@ -1423,7 +1423,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let error = fixture.refused(set_tweak("other.first", true), true);
         assert_refused_as_a_clash(
             error,
-            "First scratch value sets the same value as Scratch, but to something else. \
+            "First scratch value sets the same setting as Scratch, but to something else. \
              Turn Scratch off first.",
             "turning on other.first beside custom.first",
         );
