@@ -18,8 +18,12 @@
 //!   is closed, so a client that connects and stays silent cannot hold a
 //!   slot. One watchdog thread ends those reads; it has no timer while no
 //!   handshake is pending.
-//! - One account holds at most [`MAX_CONNECTIONS_PER_USER`] connections, so
-//!   it cannot finish the handshake on every slot and keep the others out.
+//! - One account holds at most [`MAX_CONNECTIONS_PER_USER`] connections,
+//!   counted from the moment the pipe connects: the connections that stay
+//!   silent count too, so it cannot take every slot and keep the others out.
+//!   One past the limit is refused at once and holds no slot. Clients whose
+//!   account can't be read share [`MAX_CONNECTIONS_UNREADABLE`], so hiding
+//!   from the count buys little.
 
 use std::io;
 use std::ptr;
@@ -43,7 +47,9 @@ use windows_sys::Win32::System::Pipes::{
 };
 
 use crate::events::{Event, EventQueue};
-use crate::privilege::{is_process_elevated, pipe_client_is_elevated, pipe_client_sid};
+use crate::privilege::{
+    is_process_elevated, pipe_client_is_elevated, pipe_client_process_sid, pipe_client_sid,
+};
 
 /// LocalSystem and Administrators: full control. Authenticated users: read
 /// and write data, but not `FILE_CREATE_PIPE_INSTANCE` (which generic write
@@ -69,12 +75,20 @@ fn pipe_sddl() -> String {
 /// Connections served at once. Further clients wait for a free instance.
 const MAX_CONNECTIONS: usize = 32;
 
-/// Connections one account may hold at a time: half of the
-/// [`MAX_CONNECTIONS`], so that one account cannot take every one and keep
-/// the others out. An app window holds one for its events and opens one
-/// more per load and per change while it runs, so this is far above what a
-/// few windows and a command line use together.
+/// Connections one account may hold at a time, from the moment each
+/// connects: half of the [`MAX_CONNECTIONS`], so that one account cannot
+/// take every one and keep the others out. An app window holds one for its
+/// events and opens one more per load and per change while it runs, so this
+/// is far above what a few windows and a command line use together.
 const MAX_CONNECTIONS_PER_USER: usize = 16;
+/// Connections all the clients whose account can't be read may hold together.
+/// Any user can make their own process unreadable to the service (a token
+/// whose DACL grants the service nothing), so this allowance is theirs to take
+/// on top of their account's: it stays small enough that the two together,
+/// [`MAX_CONNECTIONS_PER_USER`] and this, leave slots free for everyone else.
+const MAX_CONNECTIONS_UNREADABLE: usize = 4;
+/// What a connection past its account's allowance is told.
+const TOO_MANY_FROM_ACCOUNT: &str = "SysPilot has too many connections open from this account. Close other SysPilot windows and try again.";
 /// How long a connection has to send its `Hello`. Any signed-in user may
 /// connect, so a client that sends nothing would otherwise hold its slot
 /// until it exits (#152). A real client sends it as soon as it connects.
@@ -114,39 +128,58 @@ impl ConnectionLimit {
     }
 }
 
-/// The accounts of the connections that finished their handshake, one entry
-/// per connection. `None` is a client whose account could not be read; those
-/// share one allowance.
+/// The accounts of the open connections, one entry per connection, taken
+/// when the pipe connects and kept until the connection ends. `None` is a
+/// client whose account could not be read; those share one, smaller,
+/// allowance ([`MAX_CONNECTIONS_UNREADABLE`]).
 #[derive(Default)]
 struct Seats {
     taken: Mutex<Vec<Option<String>>>,
 }
 
-/// One connection's place in [`Seats`], given back when it drops.
-struct Seat<'a> {
-    seats: &'a Seats,
+/// One connection's place in [`Seats`], given back when it drops. It owns a
+/// share of the seats so it can move to the connection's thread.
+struct Seat {
+    seats: Arc<Seats>,
     user: Option<String>,
 }
 
 impl Seats {
     /// A seat for `user`, or none when the account already holds `max`.
-    fn take(&self, user: Option<&str>, max: usize) -> Option<Seat<'_>> {
+    fn take(self: &Arc<Self>, user: Option<&str>, max: usize) -> Option<Seat> {
         let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
         if taken.iter().filter(|held| held.as_deref() == user).count() >= max {
             return None;
         }
         let user = user.map(str::to_owned);
         taken.push(user.clone());
-        Some(Seat { seats: self, user })
+        Some(Seat { seats: self.clone(), user })
     }
 }
 
-impl Drop for Seat<'_> {
+impl Drop for Seat {
     fn drop(&mut self) {
         let mut taken = self.seats.taken.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(at) = taken.iter().position(|held| *held == self.user) {
             taken.swap_remove(at);
         }
+    }
+}
+
+/// Who is on the other end of a connection that has not sent anything. Behind
+/// a trait so a test can give its connections other accounts than its own.
+trait ClientAccounts: Send + Sync {
+    /// The SID of the account the client of `stream` runs as, or `None` when
+    /// it can't be told.
+    fn account_of(&self, stream: &PipeStream) -> Option<String>;
+}
+
+/// The service's answer: the owner of the client process's token.
+struct ProcessOwners;
+
+impl ClientAccounts for ProcessOwners {
+    fn account_of(&self, stream: &PipeStream) -> Option<String> {
+        pipe_client_process_sid(stream)
     }
 }
 
@@ -342,7 +375,7 @@ fn create_instance(
 /// taken, which means another copy (or an impostor) is running. Returns what
 /// its connections have yet to write.
 pub fn start(instance: &Instance, queue: Arc<EventQueue>) -> io::Result<Arc<PendingWrites>> {
-    start_with(instance, queue, PRODUCTION_LIMITS)
+    start_with(instance, queue, PRODUCTION_LIMITS, Arc::new(ProcessOwners))
 }
 
 /// The limits the service runs with, which tests that don't test a limit use
@@ -351,6 +384,7 @@ const PRODUCTION_LIMITS: PipeLimits = PipeLimits {
     handshake: HANDSHAKE_LIMIT,
     connections: MAX_CONNECTIONS,
     per_user: MAX_CONNECTIONS_PER_USER,
+    unreadable: MAX_CONNECTIONS_UNREADABLE,
 };
 
 /// The limits [`start`] passes the production values of, so tests can use
@@ -359,30 +393,51 @@ const PRODUCTION_LIMITS: PipeLimits = PipeLimits {
 struct PipeLimits {
     /// Connections one account may hold at a time.
     per_user: usize,
+    /// Connections all the clients whose account can't be read may hold
+    /// together.
+    unreadable: usize,
     /// How long a connection has to send its `Hello`.
     handshake: Duration,
     /// Connections served at once.
     connections: usize,
 }
 
+impl PipeLimits {
+    /// How many connections the clients of `account` may hold: their own
+    /// share, or the one allowance that all unreadable clients split.
+    fn allowance(&self, account: Option<&str>) -> usize {
+        if account.is_some() { self.per_user } else { self.unreadable }
+    }
+}
+
+/// What the listener gives each connection's thread a share of.
+#[derive(Clone)]
+struct ConnectionShared {
+    queue: Arc<EventQueue>,
+    pending: Arc<PendingWrites>,
+    handshakes: Arc<Handshakes>,
+    accounts: Arc<dyn ClientAccounts>,
+}
+
 fn start_with(
     instance: &Instance,
     queue: Arc<EventQueue>,
     limits: PipeLimits,
+    accounts: Arc<dyn ClientAccounts>,
 ) -> io::Result<Arc<PendingWrites>> {
     let name = wide(&instance.pipe_name());
     let security = SecurityDescriptor::from_sddl(&pipe_sddl())?;
     let first = create_instance(&name, &security, true)?;
     let pending = Arc::new(PendingWrites::default());
-    let for_listener = pending.clone();
     let handshakes = Arc::new(Handshakes::default());
     let for_watchdog = handshakes.clone();
+    let shared = ConnectionShared { queue, pending: pending.clone(), handshakes, accounts };
     std::thread::Builder::new()
         .name("pipe-handshake-watchdog".into())
         .spawn(move || for_watchdog.watch())?;
     std::thread::Builder::new()
         .name("pipe-listener".into())
-        .spawn(move || listen(name, security, first, queue, for_listener, handshakes, limits))?;
+        .spawn(move || listen(name, security, first, shared, limits))?;
     Ok(pending)
 }
 
@@ -390,9 +445,7 @@ fn listen(
     name: Vec<u16>,
     security: SecurityDescriptor,
     first: OwnedHandle,
-    queue: Arc<EventQueue>,
-    pending: Arc<PendingWrites>,
-    handshakes: Arc<Handshakes>,
+    shared: ConnectionShared,
     limits: PipeLimits,
 ) {
     let limit = Arc::new(ConnectionLimit::new(limits.connections));
@@ -424,11 +477,23 @@ fn listen(
             limit.release();
             continue;
         }
-        let stream = PipeStream::from_handle(instance);
-        let (queue, limit_for_thread, pending) = (queue.clone(), limit.clone(), pending.clone());
-        let (handshakes, seats) = (handshakes.clone(), seats.clone());
+        let mut stream = PipeStream::from_handle(instance);
+        // Counted against its account before it has sent a byte: a client
+        // that stays silent holds its seat like any other, so one account
+        // can't fill the slots with connections that never say hello. One
+        // past the limit is refused here and gives its slot back at once.
+        // The write can't block: a fresh connection's outbound buffer is
+        // empty, and the refusal is far smaller than `BUFFER_BYTES`.
+        let account = shared.accounts.account_of(&stream);
+        let Some(seat) = seats.take(account.as_deref(), limits.allowance(account.as_deref()))
+        else {
+            refuse(&mut stream, ErrorCode::Failed, TOO_MANY_FROM_ACCOUNT);
+            limit.release();
+            continue;
+        };
+        let (shared, limit_for_thread) = (shared.clone(), limit.clone());
         let spawned = std::thread::Builder::new().name("pipe-connection".into()).spawn(move || {
-            serve(stream, &queue, &pending, &handshakes, &seats, limits);
+            serve(stream, seat, &shared, limits);
             limit_for_thread.release();
         });
         if spawned.is_err() {
@@ -487,15 +552,10 @@ fn forward_events(stream: &mut PipeStream, events: &Receiver<ClientEvent>) {
     }
 }
 
-/// Serves one connection until the client leaves or the service stops.
-fn serve(
-    mut stream: PipeStream,
-    queue: &EventQueue,
-    pending: &PendingWrites,
-    handshakes: &Handshakes,
-    seats: &Seats,
-    limits: PipeLimits,
-) {
+/// Serves one connection until the client leaves or the service stops. The
+/// `seat` is held for as long as it lasts.
+fn serve(mut stream: PipeStream, _seat: Seat, shared: &ConnectionShared, limits: PipeLimits) {
+    let ConnectionShared { queue, pending, handshakes, .. } = shared;
     match read_first_request(&mut stream, handshakes, limits.handshake) {
         Ok(Request::Hello { protocol }) if protocol == PROTOCOL_VERSION => {}
         Ok(Request::Hello { protocol }) => {
@@ -513,15 +573,6 @@ fn serve(
     // change hands.
     let elevated = pipe_client_is_elevated(&stream);
     let sid = pipe_client_sid(&stream);
-    // Held for the life of the connection. Without it one account could
-    // finish the handshake on every slot and stay, which nothing times out.
-    let Some(_seat) = seats.take(sid.as_deref(), limits.per_user) else {
-        return refuse(
-            &mut stream,
-            ErrorCode::Failed,
-            "SysPilot has too many connections open from this account. Close other SysPilot windows and try again.",
-        );
-    };
     let welcome =
         Welcome { protocol: PROTOCOL_VERSION, version: env!("CARGO_PKG_VERSION").into(), elevated };
     if write_frame(&mut stream, &Response::Hello(welcome)).is_err() {
@@ -577,10 +628,41 @@ fn serve(
 mod tests {
     use super::*;
     use crate::testing::{EVENT_PATIENCE, wait_for_event};
+    use std::collections::VecDeque;
     use std::sync::atomic::AtomicUsize;
     use syspilot_proto::Client;
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, OPEN_EXISTING, SECURITY_CONTEXT_TRACKING, SECURITY_IDENTIFICATION,
+        SECURITY_SQOS_PRESENT,
+    };
 
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(0);
+
+    /// A client in a [`ScriptedAccounts`] script whose account can't be read.
+    const UNREADABLE: Option<&str> = None;
+
+    /// Gives the connections of a test the accounts it names, in the order
+    /// they arrive, as if each came from another user, or [`UNREADABLE`] for
+    /// one the service can't read. The test connects one at a time and the
+    /// listener accepts in that order. A connection past the script reads as
+    /// unreadable too.
+    struct ScriptedAccounts {
+        upcoming: Mutex<VecDeque<Option<&'static str>>>,
+    }
+
+    impl ScriptedAccounts {
+        fn arriving(accounts: &[Option<&'static str>]) -> Arc<Self> {
+            Arc::new(Self { upcoming: Mutex::new(accounts.iter().copied().collect()) })
+        }
+    }
+
+    impl ClientAccounts for ScriptedAccounts {
+        fn account_of(&self, _stream: &PipeStream) -> Option<String> {
+            let next = self.upcoming.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+            next.flatten().map(str::to_owned)
+        }
+    }
 
     /// A pipe server on a unique test instance. The test plays the event
     /// loop by taking events off the queue.
@@ -596,6 +678,10 @@ mod tests {
         }
 
         fn start_limited(limits: PipeLimits) -> Self {
+            Self::start_with_accounts(limits, Arc::new(ProcessOwners))
+        }
+
+        fn start_with_accounts(limits: PipeLimits, accounts: Arc<dyn ClientAccounts>) -> Self {
             let name = format!(
                 "SysPilot-Test.pipe-{}-{}",
                 std::process::id(),
@@ -603,7 +689,7 @@ mod tests {
             );
             let instance = Instance::named(&name).unwrap();
             let queue = EventQueue::new().unwrap();
-            let pending = start_with(&instance, queue.clone(), limits).unwrap();
+            let pending = start_with(&instance, queue.clone(), limits, accounts).unwrap();
             Self { instance, queue, pending }
         }
 
@@ -613,6 +699,30 @@ mod tests {
         fn connect(&self) -> Client {
             let stream = PipeStream::connect(&self.instance.pipe_name(), 3000).unwrap();
             Client::handshake(stream).unwrap()
+        }
+
+        /// Connects and completes the handshake as soon as the server has a
+        /// connection to give. The pipe name can be gone for a moment between
+        /// two instances, so a failed attempt is retried for 5 s.
+        fn connect_when_served(&self, what: &str) -> Client {
+            let give_up = Instant::now() + Duration::from_secs(5);
+            loop {
+                let attempt = PipeStream::connect(&self.instance.pipe_name(), 1000)
+                    .map_err(|error| error.to_string())
+                    .and_then(|stream| {
+                        Client::handshake(stream).map_err(|error| error.to_string())
+                    });
+                match attempt {
+                    Ok(client) => return client,
+                    Err(error) => {
+                        assert!(
+                            Instant::now() < give_up,
+                            "({what}): expected served | received: {error}"
+                        );
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            }
         }
 
         /// Blocks until an event arrives and returns it.
@@ -842,8 +952,12 @@ mod tests {
     /// silent client must be dropped and a second one served.
     #[test]
     fn a_client_that_sends_nothing_loses_its_slot_after_the_handshake_limit() {
-        let limits =
-            PipeLimits { handshake: Duration::from_millis(300), connections: 1, per_user: 1 };
+        let limits = PipeLimits {
+            handshake: Duration::from_millis(300),
+            connections: 1,
+            per_user: 1,
+            unreadable: 1,
+        };
         let server = TestServer::start_limited(limits);
         let started = Instant::now();
         let silent = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
@@ -857,31 +971,19 @@ mod tests {
             started.elapsed()
         );
 
-        // Its slot is free: a second client completes the handshake. The pipe
-        // name can be gone for a moment between the two instances, so retry.
-        let give_up = Instant::now() + Duration::from_secs(5);
-        let client = loop {
-            let attempt = PipeStream::connect(&server.instance.pipe_name(), 1000)
-                .map_err(|error| error.to_string())
-                .and_then(|stream| Client::handshake(stream).map_err(|error| error.to_string()));
-            match attempt {
-                Ok(client) => break client,
-                Err(error) => {
-                    assert!(
-                        Instant::now() < give_up,
-                        "(second client after the first timed out): expected served | received: {error}"
-                    );
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-        };
+        // Its slot is free: a second client completes the handshake.
+        let client = server.connect_when_served("second client after the first timed out");
         assert_eq!(client.welcome().protocol, PROTOCOL_VERSION);
     }
 
     #[test]
     fn a_client_that_stalls_inside_its_first_frame_is_dropped_too() {
-        let limits =
-            PipeLimits { handshake: Duration::from_millis(300), connections: 4, per_user: 4 };
+        let limits = PipeLimits {
+            handshake: Duration::from_millis(300),
+            connections: 4,
+            per_user: 4,
+            unreadable: 1,
+        };
         let server = TestServer::start_limited(limits);
         let mut slow = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
         // Two of the four header bytes, then nothing.
@@ -891,8 +993,12 @@ mod tests {
 
     #[test]
     fn a_client_that_finished_its_handshake_may_stay_idle_past_the_limit() {
-        let limits =
-            PipeLimits { handshake: Duration::from_millis(200), connections: 4, per_user: 4 };
+        let limits = PipeLimits {
+            handshake: Duration::from_millis(200),
+            connections: 4,
+            per_user: 4,
+            unreadable: 1,
+        };
         let server = TestServer::start_limited(limits);
         let mut client = server.connect();
         // Nothing the server exposes says that the limit has passed for this
@@ -915,7 +1021,7 @@ mod tests {
 
     #[test]
     fn an_account_gets_its_seats_back_and_does_not_take_another_accounts() {
-        let seats = Seats::default();
+        let seats = Arc::new(Seats::default());
         let first = seats.take(Some("S-1-5-21-1"), 2);
         let second = seats.take(Some("S-1-5-21-1"), 2);
         assert!(first.is_some() && second.is_some(), "(two seats of two): expected both given");
@@ -928,30 +1034,211 @@ mod tests {
         assert!(seats.take(Some("S-1-5-21-1"), 2).is_some(), "(after one left): expected a seat");
     }
 
+    /// Reads what the server says to `stream` unasked, within 5 s: a refusal
+    /// is sent at connect, so the client need not send anything first. The
+    /// read runs on its own thread because a pipe read has no timeout; a
+    /// server that holds the connection instead fails the test, not hangs it.
+    fn refusal_of(mut stream: PipeStream, what: &str) -> ServiceError {
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(read_frame::<_, Response>(&mut stream));
+        });
+        match outcome.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(Response::Error(error))) => error,
+            Ok(Ok(other)) => {
+                panic!("({what}): expected an Error response | received: {other:?}")
+            }
+            Ok(Err(error)) => {
+                panic!("({what}): expected an Error response | received a failed read: {error}")
+            }
+            Err(_) => panic!(
+                "({what}): expected a refusal within 5 s | received: nothing, the connection is held"
+            ),
+        }
+    }
+
     #[test]
     fn one_account_cannot_hold_more_connections_than_its_share() {
-        let limits = PipeLimits { handshake: HANDSHAKE_LIMIT, connections: 4, per_user: 2 };
+        let limits =
+            PipeLimits { handshake: HANDSHAKE_LIMIT, connections: 4, per_user: 2, unreadable: 1 };
         let server = TestServer::start_limited(limits);
         let held = [server.connect(), server.connect()];
         let third = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
-        let refused = Client::handshake(third).map(|_| ()).unwrap_err().to_string();
-        assert!(
-            refused.contains("too many connections open from this account"),
-            "(third connection of an account allowed two): expected it refused with the reason | \
-             received: {refused}"
+        let refusal = refusal_of(third, "third connection of an account allowed two");
+        assert_eq!(refusal.code, ErrorCode::Failed, "(refusal code): expected Failed");
+        assert_eq!(
+            refusal.message, TOO_MANY_FROM_ACCOUNT,
+            "(third connection of an account allowed two): expected it refused with the reason"
         );
         // A seat comes back when its connection ends.
         drop(held);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let again = loop {
-            let stream = PipeStream::connect(&server.instance.pipe_name(), 3000).unwrap();
-            match Client::handshake(stream) {
-                Ok(client) => break Some(client),
-                Err(_) if Instant::now() < deadline => std::thread::yield_now(),
-                Err(_) => break None,
-            }
+        let again = server.connect_when_served("connection after the others left");
+        assert_eq!(again.welcome().protocol, PROTOCOL_VERSION);
+    }
+
+    /// The regression behind #281: seats were counted after `Hello`, so one
+    /// account's connections that never sent it took every slot and counted
+    /// against nothing. With three slots and two seats an account, its third
+    /// silent connection must be refused at connect and hold no slot, so
+    /// that another account still gets in. The handshake limit is far past
+    /// the test: no silent connection is cut by the watchdog meanwhile.
+    #[test]
+    fn silent_connections_of_one_account_cannot_take_the_slots_another_account_needs() {
+        let limits = PipeLimits {
+            handshake: Duration::from_secs(60),
+            connections: 3,
+            per_user: 2,
+            unreadable: 1,
         };
-        assert!(again.is_some(), "(connection after the others left): expected it accepted");
+        let (first, second) = (Some("S-1-5-21-1"), Some("S-1-5-21-2"));
+        let accounts = ScriptedAccounts::arriving(&[first, first, first, second]);
+        let server = TestServer::start_with_accounts(limits, accounts);
+        let name = server.instance.pipe_name();
+        let silent =
+            [PipeStream::connect(&name, 3000).unwrap(), PipeStream::connect(&name, 3000).unwrap()];
+        let over = PipeStream::connect(&name, 3000).unwrap();
+        // The third gave its slot back and the account's two silent
+        // connections are still open: the other account gets in beside them.
+        let other =
+            server.connect_when_served("other account while one has two silent connections");
+        assert_eq!(other.welcome().protocol, PROTOCOL_VERSION);
+        let refusal = refusal_of(over, "third silent connection of an account allowed two");
+        assert_eq!(
+            refusal.message, TOO_MANY_FROM_ACCOUNT,
+            "(third silent connection of an account allowed two): expected it refused with the reason"
+        );
+        drop(silent);
+    }
+
+    /// A user can make their own process unreadable to the service (a token
+    /// whose DACL grants it nothing), so the clients it can't name are a
+    /// second allowance that user can take on top of their account's. With
+    /// four slots, two seats an account and the same two for unreadable
+    /// clients, one user would hold all four and lock everyone else out; one
+    /// seat for them leaves a slot for the other account.
+    #[test]
+    fn unreadable_clients_cannot_add_up_to_every_slot_with_one_account() {
+        let limits = PipeLimits {
+            handshake: Duration::from_secs(60),
+            connections: 4,
+            per_user: 2,
+            unreadable: 1,
+        };
+        let (own, other) = (Some("S-1-5-21-1"), Some("S-1-5-21-2"));
+        let accounts = ScriptedAccounts::arriving(&[own, own, UNREADABLE, UNREADABLE, other]);
+        let server = TestServer::start_with_accounts(limits, accounts);
+        let name = server.instance.pipe_name();
+        let silent = [
+            PipeStream::connect(&name, 3000).unwrap(),
+            PipeStream::connect(&name, 3000).unwrap(),
+            PipeStream::connect(&name, 3000).unwrap(),
+        ];
+        let over = PipeStream::connect(&name, 3000).unwrap();
+        let served =
+            server.connect_when_served("other account while one user fills two allowances");
+        assert_eq!(served.welcome().protocol, PROTOCOL_VERSION);
+        let refusal = refusal_of(over, "second silent connection of the unreadable clients");
+        assert_eq!(
+            refusal.message, TOO_MANY_FROM_ACCOUNT,
+            "(second connection of clients allowed one): expected it refused with the reason"
+        );
+        drop(silent);
+    }
+
+    #[test]
+    fn clients_whose_account_cannot_be_read_get_the_smaller_allowance() {
+        let limits = PRODUCTION_LIMITS;
+        assert_eq!(
+            limits.allowance(Some("S-1-5-21-1")),
+            MAX_CONNECTIONS_PER_USER,
+            "(allowance of a named account)"
+        );
+        assert_eq!(
+            limits.allowance(None),
+            MAX_CONNECTIONS_UNREADABLE,
+            "(allowance of the unreadable clients)"
+        );
+        assert!(
+            limits.unreadable < limits.per_user,
+            "(unreadable allowance): expected less than an account's {} | received: {}",
+            limits.per_user,
+            limits.unreadable
+        );
+    }
+
+    /// What the review of #290 found: an account that takes its own seats and
+    /// the unreadable ones must not reach every slot. Eight is a margin, not
+    /// a measure: it is the least that keeps a few windows of other users and
+    /// an administrator's command line working.
+    #[test]
+    fn one_account_and_the_unreadable_clients_together_leave_slots_for_everyone_else() {
+        let limits = PRODUCTION_LIMITS;
+        let left = limits.connections.saturating_sub(limits.per_user + limits.unreadable);
+        assert!(
+            left >= 8,
+            "(slots left by one account plus the unreadable clients): expected at least 8 of {} | received: {left}",
+            limits.connections
+        );
+    }
+
+    /// Connects as a client that asks for dynamic context tracking, which
+    /// `PipeStream::connect` does not: the service can then impersonate it
+    /// only once it has read a message. Any local user can ask for it.
+    fn connect_with_dynamic_tracking(name: &str) -> PipeStream {
+        let name = wide(name);
+        // SAFETY: `name` is NUL-terminated and outlives the call; all other
+        // arguments are plain values or null.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                ptr::null(),
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | SECURITY_CONTEXT_TRACKING,
+                ptr::null_mut(),
+            )
+        };
+        let handle = OwnedHandle::new(handle).unwrap_or_else(|error| {
+            panic!("(connect with dynamic tracking): expected a pipe handle | received: {error}")
+        });
+        PipeStream::from_handle(handle)
+    }
+
+    /// Why the account comes from the client's process: impersonating the
+    /// client works before any read only when it asks for static tracking,
+    /// so a client that asks for dynamic tracking would stay unnamed and
+    /// pick its allowance.
+    #[test]
+    fn the_account_of_a_silent_client_is_known_even_when_it_cannot_be_impersonated() {
+        let name = format!(r"\\.\pipe\SysPilot-Test.pipe-owner-{}", std::process::id());
+        let security = SecurityDescriptor::from_sddl(&pipe_sddl()).unwrap();
+        let mut server =
+            PipeStream::from_handle(create_instance(&wide(&name), &security, true).unwrap());
+        let mut client = connect_with_dynamic_tracking(&name);
+        let own = syspilot_engine::win::process_user_sid();
+        assert!(own.is_some(), "(this process's SID): expected one");
+
+        assert_eq!(
+            pipe_client_sid(&server),
+            None,
+            "(impersonating a dynamic-tracking client that has sent nothing): expected Windows to refuse"
+        );
+        assert_eq!(
+            ProcessOwners.account_of(&server),
+            own,
+            "(account of a silent client in this process): expected this process's own SID"
+        );
+
+        // Once the server has read a message, impersonation works as well and
+        // names the same account.
+        io::Write::write_all(&mut client, b"x").unwrap();
+        io::Read::read_exact(&mut server, &mut [0u8; 1]).unwrap();
+        assert_eq!(
+            pipe_client_sid(&server),
+            own,
+            "(impersonating the client after one read): expected this process's own SID"
+        );
     }
 
     #[test]
