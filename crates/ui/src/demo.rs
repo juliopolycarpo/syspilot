@@ -2336,10 +2336,19 @@ mod tests {
                 scenario.hardware_delay()
             );
         }
-        let slow = DemoBackend::new(Scenario::SlowHardware).load().unwrap();
-        let healthy = DemoBackend::new(Scenario::Healthy).load().unwrap();
+        // The time of a drift is stamped from the clock at each load, so two
+        // loads that straddle a second differ there (#371); the states are
+        // what must match.
+        let states = |scenario| {
+            let mut states = DemoBackend::new(scenario).load().unwrap().states;
+            for entry in &mut states {
+                entry.last_drift_unix = entry.last_drift_unix.map(|_| 0);
+            }
+            states
+        };
         assert_eq!(
-            slow.states, healthy.states,
+            states(Scenario::SlowHardware),
+            states(Scenario::Healthy),
             "(--demo slow-hardware): expected the healthy data"
         );
     }
