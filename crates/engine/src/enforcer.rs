@@ -172,7 +172,10 @@ enum Handover {
     /// A unit that stays writes the same state in another shape, so its
     /// original can't be handed over as it is and nothing is reverted: the
     /// unit waits, with its snapshot, until none stays.
-    Held,
+    Held {
+        /// Whether a unit that stays sets other data than this one.
+        differs: bool,
+    },
 }
 
 /// One thing the enforcer changed, as persisted.
@@ -204,6 +207,12 @@ struct AppliedUnit {
     /// user is logged off, or the revert failed).
     #[serde(default)]
     revert_pending: bool,
+    /// The unit is held (so `revert_pending` is set too): a unit that stays
+    /// writes the same state in another shape, and this one's original waits
+    /// for it. Unlike a revert that failed, it has not been tried, so the
+    /// first failure after the hold is released is news.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
     #[serde(default)]
     drift_count: u32,
     last_drift_unix: Option<u64>,
@@ -1227,9 +1236,12 @@ impl Enforcer {
             .filter(|&other| stays(self, other) && self.applied[other].overlaps_state(&unit))
             .collect();
         if !overlapping.is_empty() {
+            let differs = overlapping
+                .iter()
+                .any(|&other| self.applied[other].action.conflict_target(&unit.action).is_some());
             staying.extend(overlapping);
             self.write_staying_again(&unit, &unit.action, staying);
-            return Handover::Held;
+            return Handover::Held { differs };
         }
         if staying.is_empty() {
             return Handover::None;
@@ -1401,6 +1413,7 @@ impl Enforcer {
                 if unit.revert_pending {
                     // Enabled again before the revert happened.
                     self.applied[position].revert_pending = false;
+                    self.applied[position].held = false;
                     self.applied_dirty = true;
                 }
                 continue;
@@ -1428,17 +1441,25 @@ impl Enforcer {
                     changed = true;
                 }
                 // Kept as it is, with its snapshot, until the unit that
-                // overlaps it is off. Said once, as a failed revert is.
-                Handover::Held => {
-                    if !self.applied[position].revert_pending {
+                // overlaps it is off. Said once. Not a failure: nothing was
+                // tried, and it also happens to an entry that agrees with the
+                // one that stays, or that was only turned off.
+                Handover::Held { differs } => {
+                    if !self.applied[position].held {
                         let unit = self.applied[position].clone();
                         let described = self.describe_unit(&unit.action, &unit.target());
                         self.applied[position].revert_pending = true;
+                        self.applied[position].held = true;
+                        let how = if differs {
+                            "sets the same setting another way"
+                        } else {
+                            "sets the same setting too"
+                        };
                         self.record(
                             &unit.entry,
-                            HistoryKind::Failed,
+                            HistoryKind::Reverted,
                             format!(
-                                "Couldn't revert {described} yet: another entry that is on sets the same setting another way. The original is put back when that entry is off."
+                                "Left {described} as it is for now: another entry that is on {how}. The original is put back when that entry is off."
                             ),
                         );
                         self.applied_dirty = true;
@@ -1446,6 +1467,13 @@ impl Enforcer {
                     }
                     continue;
                 }
+            }
+            // No unit that stays overlaps it any more: a held unit is
+            // reverted like any other, and a failure now is news.
+            if self.applied[position].held {
+                self.applied[position].held = false;
+                self.applied[position].revert_pending = false;
+                self.applied_dirty = true;
             }
             let unit = self.applied[position].clone();
             let described = self.describe_unit(&unit.action, &unit.target());
@@ -1612,6 +1640,7 @@ impl Enforcer {
             snapshot,
             original_unknown,
             revert_pending: false,
+            held: false,
             drift_count: 0,
             last_drift_unix: None,
         });
@@ -2243,6 +2272,7 @@ mod tests {
             snapshot: Snapshot::Command,
             original_unknown: false,
             revert_pending: false,
+            held: false,
             drift_count: 0,
             last_drift_unix: None,
         };
@@ -2272,6 +2302,7 @@ mod tests {
             snapshot: Snapshot::Command,
             original_unknown: false,
             revert_pending: false,
+            held: false,
             drift_count: 0,
             last_drift_unix: None,
         };
@@ -6470,11 +6501,26 @@ dc = 5
 
         // Said once, however often the units are looked at again.
         enforcer.reconcile();
-        let held_lines = details_of_kind(&enforcer, HistoryKind::Failed)
-            .iter()
-            .filter(|line| line.contains("yet"))
-            .count();
-        assert_eq!(held_lines, 1, "({label}, lines that say a unit is held): expected one");
+        let held_lines: Vec<String> = details_of_kind(&enforcer, HistoryKind::Reverted)
+            .into_iter()
+            .filter(|line| line.contains("for now"))
+            .collect();
+        assert_eq!(
+            held_lines.len(),
+            1,
+            "({label}, lines that say a unit is held): expected one | received: {held_lines:?}"
+        );
+        assert!(
+            held_lines[0].contains("another way"),
+            "({label}, the held line, the data differs): expected 'another way' | received: {:?}",
+            held_lines[0]
+        );
+        assert!(
+            details_of_kind(&enforcer, HistoryKind::Failed)
+                .iter()
+                .all(|line| !line.contains("for now")),
+            "({label}, Failed lines): expected none that is about the hold"
+        );
 
         enforcer.configure(entries, []);
         enforcer.reconcile();
@@ -6588,6 +6634,89 @@ dc = 5
             );
         }
         assert_no_fight(&enforcer, "history with everything off");
+    }
+
+    /// Review of #336: the hold reused `revert_pending`, which also means "a
+    /// revert failed and was told", so the first real failure once the hold
+    /// was released went unreported and the last line still promised the
+    /// original would be put back.
+    #[test]
+    fn a_revert_that_fails_after_a_hold_is_released_is_told_once() {
+        use syspilot_proto::action::StartType;
+        let fake = linked_service_machine();
+        let mut enforcer = fresh_enforcer(&fake);
+        // The service entry is applied first, so it is the held one.
+        let entries = vec![
+            start_type_entry("service", StartType::Manual),
+            start_value_entry("registry", "CurrentControlSet", 4),
+        ];
+        let both = ["service".to_owned(), "registry".to_owned()];
+        enforcer.configure(entries.clone(), both);
+        enforcer.reconcile();
+        enforcer.set_refused(refusing("service"));
+        enforcer.reconcile();
+        assert_eq!(enforcer.pending_reverts(), 1, "(held while the registry entry is on)");
+
+        fake.services.protect(PAIRED_SERVICE);
+        enforcer.configure(entries, []);
+        enforcer.reconcile();
+        enforcer.reconcile();
+
+        let failed: Vec<String> = details_of_kind(&enforcer, HistoryKind::Failed)
+            .into_iter()
+            .filter(|line| line.starts_with("Couldn't revert"))
+            .collect();
+        assert_eq!(
+            failed.len(),
+            1,
+            "(Failed lines about the revert, after the hold was released): expected one | received: {failed:?}"
+        );
+        assert!(
+            failed[0].contains("configure service"),
+            "(the Failed line): expected the error of the write | received: {:?}",
+            failed[0]
+        );
+        assert_eq!(
+            enforcer.pending_reverts(),
+            1,
+            "(the unit whose revert failed is retried later)"
+        );
+    }
+
+    /// Review of #336: the hold also applies to an entry that agrees with the
+    /// one that stays, or that was only turned off, and says so as news, not
+    /// as a failure.
+    #[test]
+    fn a_held_unit_that_agrees_or_was_turned_off_is_told_as_information() {
+        use syspilot_proto::action::StartType;
+        let fake = linked_service_machine();
+        let mut enforcer = fresh_enforcer(&fake);
+        // Start 4 and disabled are one setting with the same data.
+        let entries = vec![
+            start_value_entry("registry", "CurrentControlSet", 4),
+            start_type_entry("service", StartType::Disabled),
+        ];
+        let both = ["registry".to_owned(), "service".to_owned()];
+        enforcer.configure(entries.clone(), both);
+        enforcer.reconcile();
+        enforcer.configure(entries, ["service".to_owned()]);
+        enforcer.reconcile();
+
+        assert_eq!(enforcer.pending_reverts(), 1, "(turned off, held for the service entry)");
+        let lines: Vec<String> = details_of_kind(&enforcer, HistoryKind::Reverted)
+            .into_iter()
+            .filter(|line| line.contains("for now"))
+            .collect();
+        assert_eq!(lines.len(), 1, "(held lines): expected one | received: {lines:?}");
+        assert!(
+            lines[0].contains("sets the same setting too") && !lines[0].contains("another way"),
+            "(the data agrees): expected 'too' and no 'another way' | received: {:?}",
+            lines[0]
+        );
+        assert!(
+            details_of_kind(&enforcer, HistoryKind::Failed).is_empty(),
+            "(Failed lines): expected none, a hold is not a failure"
+        );
     }
 
     /// A held unit whose entry is no longer refused is enforced again.
