@@ -28,11 +28,10 @@
 //! The API is documented from Windows 10 version 1607 (the pages of
 //! `PerfQueryCounterData` and `PerfQueryCounterSetRegistrationInfo` say so).
 
-use std::collections::HashMap;
+use std::fmt;
 use std::mem::{offset_of, size_of};
 use std::ptr;
 
-use syspilot_proto::win::from_wide;
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_DATA, ERROR_MORE_DATA, ERROR_NOT_ENOUGH_MEMORY, ERROR_SUCCESS, HANDLE,
 };
@@ -181,11 +180,46 @@ fn i64_at(bytes: &[u8], at: usize) -> Option<i64> {
     Some(i64::from_le_bytes(bytes_at(bytes, at, 8)?.try_into().ok()?))
 }
 
+/// A name as the data holds it: UTF-16 units, cut at the first NUL. It borrows
+/// the bytes of the answer, so reading one copies nothing; a collection of 500
+/// instances would otherwise make a string for each, every time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Name<'a>(&'a [u8]);
+
+impl<'a> Name<'a> {
+    /// The name of no instance: what a counter of a single instance has.
+    const EMPTY: Name<'static> = Name(&[]);
+
+    /// The name in `bytes`: the units up to the first NUL, or all of them. A
+    /// last odd byte isn't a unit.
+    fn new(bytes: &'a [u8]) -> Self {
+        let units = bytes.as_chunks::<2>().0.iter().take_while(|pair| **pair != [0, 0]).count();
+        Self(bytes.get(..units * 2).unwrap_or_default())
+    }
+
+    /// Appends the text of the name to `out`. A unit that isn't valid UTF-16
+    /// becomes U+FFFD.
+    fn push_text(&self, out: &mut String) {
+        let units = self.0.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair));
+        out.extend(
+            char::decode_utf16(units).map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER)),
+        );
+    }
+}
+
+impl fmt::Debug for Name<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = String::new();
+        self.push_text(&mut text);
+        fmt::Debug::fmt(&text, formatter)
+    }
+}
+
 /// The text of the UTF-16 units in `bytes`, up to the first NUL or the end.
 fn utf16_text(bytes: &[u8]) -> String {
-    let units: Vec<u16> =
-        bytes.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
-    from_wide(&units)
+    let mut text = String::new();
+    Name::new(bytes).push_text(&mut text);
+    text
 }
 
 /// The counters of a `PERF_REG_COUNTER_ENGLISH_NAMES` answer: a
@@ -244,24 +278,24 @@ impl Raw {
     }
 }
 
-/// What the data of one counter holds.
+/// What the data of one counter holds. The names borrow the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Reading {
+enum Reading<'a> {
     /// The provider gave no data, with this status.
     Failed(u32),
     /// A counter of a single instance.
     One(Raw),
     /// A counter of every instance, by instance name.
-    Instances(Vec<(String, Raw)>),
+    Instances(Vec<(Name<'a>, Raw)>),
 }
 
 /// The answer of one `PerfQueryCounterData`: the time and each counter's
 /// reading, in the order of [`Reader::order`].
 #[derive(Debug, PartialEq, Eq)]
-struct Sample {
+struct Sample<'a> {
     /// When the data was taken, in 100 ns units.
     time_100ns: i64,
-    readings: Vec<Reading>,
+    readings: Vec<Reading<'a>>,
 }
 
 /// A `PERF_COUNTER_DATA` block at `at`: the raw value, and the block's size.
@@ -280,7 +314,7 @@ fn counter_data_at(bytes: &[u8], at: usize) -> Option<(Raw, usize)> {
 /// The instances of a `PERF_MULTI_INSTANCES` block at `at`: for each, a
 /// `PERF_INSTANCE_HEADER` that ends with the instance's name, then a
 /// `PERF_COUNTER_DATA` block.
-fn instances_at(bytes: &[u8], at: usize) -> Option<Vec<(String, Raw)>> {
+fn instances_at(bytes: &[u8], at: usize) -> Option<Vec<(Name<'_>, Raw)>> {
     let count = u32_at(bytes, at + offset_of!(PERF_MULTI_INSTANCES, dwInstances))? as usize;
     // The count is the provider's word; a block holds no more than its bytes allow.
     let smallest = size_of::<PERF_INSTANCE_HEADER>() + size_of::<PERF_COUNTER_DATA>() + 4;
@@ -293,7 +327,7 @@ fn instances_at(bytes: &[u8], at: usize) -> Option<Vec<(String, Raw)>> {
             bytes_at(bytes, name_at, header_size.checked_sub(size_of::<PERF_INSTANCE_HEADER>())?)?;
         let data_at = at.checked_add(header_size)?;
         let (raw, data_size) = counter_data_at(bytes, data_at)?;
-        instances.push((utf16_text(name), raw));
+        instances.push((Name::new(name), raw));
         at = data_at.checked_add(data_size)?;
     }
     Some(instances)
@@ -301,7 +335,7 @@ fn instances_at(bytes: &[u8], at: usize) -> Option<Vec<(String, Raw)>> {
 
 /// One counter's `PERF_COUNTER_HEADER` block: a status and a type, then the
 /// data that the type says.
-fn reading_of(block: &[u8]) -> Option<Reading> {
+fn reading_of(block: &[u8]) -> Option<Reading<'_>> {
     let status = u32_at(block, offset_of!(PERF_COUNTER_HEADER, dwStatus))?;
     let kind = u32_at(block, offset_of!(PERF_COUNTER_HEADER, dwType))? as i32;
     let body = size_of::<PERF_COUNTER_HEADER>();
@@ -318,7 +352,7 @@ fn reading_of(block: &[u8]) -> Option<Reading> {
 
 /// A `PERF_DATA_HEADER` and the counter blocks after it. `None` for an answer
 /// whose sizes don't fit its bytes.
-fn parse_sample(bytes: &[u8]) -> Option<Sample> {
+fn parse_sample(bytes: &[u8]) -> Option<Sample<'_>> {
     let total = u32_at(bytes, offset_of!(PERF_DATA_HEADER, dwTotalSize))? as usize;
     let count = u32_at(bytes, offset_of!(PERF_DATA_HEADER, dwNumCounters))?;
     let time_100ns = i64_at(bytes, offset_of!(PERF_DATA_HEADER, PerfTime100NSec))?;
@@ -414,20 +448,20 @@ impl Formula {
         }
     }
 
-    /// The number for `now` and the reading `before` that was taken
-    /// `elapsed_100ns` earlier. `None` while a rate has no earlier reading, or
-    /// when the readings can't make a number: a count that went backwards, a
-    /// base that didn't grow, no time between them.
-    fn apply(self, now: &Item, before: Option<&Item>, elapsed_100ns: i64) -> Option<f64> {
+    /// The number for the counts `now` and the counts `before` that were taken
+    /// `elapsed_100ns` earlier. `None` while a rate has no earlier counts, or
+    /// when they can't make a number: a count that went backwards, a base that
+    /// didn't grow, no time between them.
+    fn apply(self, now: Counts, before: Option<Counts>, elapsed_100ns: i64) -> Option<f64> {
         let number = match self {
-            Self::Raw => now.value.value as f64,
+            Self::Raw => now.count.value as f64,
             Self::TimerPercent => {
-                let grown = now.value.since(before?.value)?;
+                let grown = now.count.since(before?.count)?;
                 (elapsed_100ns > 0).then(|| 100.0 * grown as f64 / elapsed_100ns as f64)?
             }
             Self::AverageBulk => {
                 let before = before?;
-                let grown = now.value.since(before.value)?;
+                let grown = now.count.since(before.count)?;
                 let base = now.base.since(before.base)?;
                 (base > 0).then(|| grown as f64 / base as f64)?
             }
@@ -436,54 +470,116 @@ impl Formula {
     }
 }
 
-/// One instance of a counter in a collection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Item {
-    /// The instance name; empty for a counter of a single instance.
-    name: String,
-    value: Raw,
-    /// The base counter's value, for a counter that has one.
+/// What one instance of a counter held in a collection: its raw value, and the
+/// raw value of its base for a counter that has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Counts {
+    count: Raw,
     base: Raw,
 }
 
-/// A counter's instances as one collection read them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where the name of an instance is in the names of its [`Snapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+/// One instance of a counter in a collection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Item {
+    name: Span,
+    counts: Counts,
+}
+
+/// The entry of `entries` that `matches`, looking from `*hint` to the end and
+/// then from the start, and leaving `*hint` after the entry it found. The
+/// instances of a counter come back in the order they came last time, with a
+/// few added or gone, so the entry looked for is usually the next one and no
+/// index of the entries has to be built; an entry that is somewhere else, or
+/// isn't there, takes one pass over them.
+fn find_near<T>(entries: &[T], hint: &mut usize, matches: impl Fn(&T) -> bool) -> Option<usize> {
+    let start = (*hint).min(entries.len());
+    let (head, tail) = entries.split_at(start);
+    let found = tail
+        .iter()
+        .position(&matches)
+        .map(|offset| start + offset)
+        .or_else(|| head.iter().position(&matches))?;
+    *hint = found + 1;
+    Some(found)
+}
+
+/// A counter's instances as one collection read them. The names of every
+/// instance are in one string, and a snapshot is filled in again over the
+/// buffers of the one before it, so a steady-state collection makes no
+/// allocation per instance.
+#[derive(Debug, Default)]
 struct Snapshot {
     time_100ns: i64,
+    names: String,
     items: Vec<Item>,
 }
 
-impl Sample {
-    /// The instances of the counter at `value_at` among the readings, each with
-    /// the value of the base counter at `base_at` for the same instance. `None`
-    /// if the provider gave no data for either counter, or no base for an
-    /// instance (a ratio without its base can't be shown).
-    fn snapshot(&self, value_at: usize, base_at: Option<usize>) -> Option<Snapshot> {
+impl Snapshot {
+    fn name(&self, item: &Item) -> &str {
+        self.names.get(item.name.start..item.name.end).unwrap_or_default()
+    }
+
+    /// The counts of the instance called `name`, looking from `*hint` on, as
+    /// [`find_near`] does.
+    fn counts_of(&self, name: &str, hint: &mut usize) -> Option<Counts> {
+        let found = find_near(&self.items, hint, |item| self.name(item) == name)?;
+        self.items.get(found).map(|item| item.counts)
+    }
+
+    fn push(&mut self, name: Name<'_>, counts: Counts) {
+        let start = self.names.len();
+        name.push_text(&mut self.names);
+        self.items.push(Item { name: Span { start, end: self.names.len() }, counts });
+    }
+
+    /// Replaces what the snapshot holds with the instances of the counter at
+    /// `value_at` among the readings of `sample`, each with the value of the
+    /// base counter at `base_at` for the same instance. `false`, leaving the
+    /// snapshot half filled, if the provider gave no data for either counter,
+    /// or no base for an instance (a ratio without its base can't be shown).
+    fn fill(&mut self, sample: &Sample<'_>, value_at: usize, base_at: Option<usize>) -> bool {
+        self.time_100ns = sample.time_100ns;
+        self.names.clear();
+        self.items.clear();
         let base_reading = match base_at {
-            Some(at) => Some(self.readings.get(at)?),
+            Some(at) => match sample.readings.get(at) {
+                Some(reading) => Some(reading),
+                None => return false,
+            },
             None => None,
         };
-        let base_of = |name: &str| match base_reading {
+        let mut hint = 0;
+        let mut base_of = |name: Name<'_>| match base_reading {
             None => Some(Raw::NONE),
             Some(Reading::One(raw)) => Some(*raw),
             Some(Reading::Instances(list)) => {
-                list.iter().find(|(known, _)| known == name).map(|&(_, raw)| raw)
+                find_near(list, &mut hint, |(known, _)| *known == name)
+                    .and_then(|found| list.get(found))
+                    .map(|&(_, raw)| raw)
             }
             Some(Reading::Failed(_)) => None,
         };
-        let items = match self.readings.get(value_at)? {
-            Reading::One(raw) => {
-                vec![Item { name: String::new(), value: *raw, base: base_of("")? }]
+        match sample.readings.get(value_at) {
+            Some(Reading::One(raw)) => {
+                let Some(base) = base_of(Name::EMPTY) else { return false };
+                self.push(Name::EMPTY, Counts { count: *raw, base });
             }
-            Reading::Instances(instances) => instances
-                .iter()
-                .map(|(name, raw)| {
-                    Some(Item { name: name.clone(), value: *raw, base: base_of(name)? })
-                })
-                .collect::<Option<Vec<_>>>()?,
-            Reading::Failed(_) => return None,
-        };
-        Some(Snapshot { time_100ns: self.time_100ns, items })
+            Some(Reading::Instances(instances)) => {
+                for &(name, raw) in instances {
+                    let Some(base) = base_of(name) else { return false };
+                    self.push(name, Counts { count: raw, base });
+                }
+            }
+            Some(Reading::Failed(_)) | None => return false,
+        }
+        true
     }
 }
 
@@ -494,21 +590,34 @@ struct Counter {
     /// Where the counter's data and its base's come back among the readings.
     value_at: usize,
     base_at: Option<usize>,
+    /// The last two collections, if both worked.
     previous: Option<Snapshot>,
     current: Option<Snapshot>,
+    /// The buffers of a snapshot that isn't either, for the next collection to
+    /// fill in.
+    spare: Snapshot,
 }
 
 impl Counter {
     /// Reads the counter. A failed read leaves no baseline: a rate has no
     /// value until two collections in a row have worked.
     fn collect(&mut self) -> bool {
-        let snapshot = self
+        let (value_at, base_at) = (self.value_at, self.base_at);
+        // The snapshot that is two collections old is written over.
+        let mut next = self.previous.take().unwrap_or_else(|| std::mem::take(&mut self.spare));
+        let filled = self
             .reader
             .read()
             .and_then(parse_sample)
-            .and_then(|sample| sample.snapshot(self.value_at, self.base_at));
-        self.previous = if snapshot.is_some() { self.current.take() } else { None };
-        self.current = snapshot;
+            .is_some_and(|sample| next.fill(&sample, value_at, base_at));
+        if filled {
+            self.previous = self.current.take();
+            self.current = Some(next);
+        } else {
+            // No baseline for the next one either.
+            self.spare = next;
+            self.current = None;
+        }
         self.current.is_some()
     }
 
@@ -519,10 +628,8 @@ impl Counter {
         let [item] = now.items.as_slice() else { return None };
         let before = self.previous.as_ref();
         self.formula.apply(
-            item,
-            before.and_then(|snapshot| {
-                snapshot.items.iter().find(|earlier| earlier.name == item.name)
-            }),
+            item.counts,
+            before.and_then(|snapshot| snapshot.counts_of(now.name(item), &mut 0)),
             before.map_or(0, |snapshot| now.time_100ns.saturating_sub(snapshot.time_100ns)),
         )
     }
@@ -530,20 +637,15 @@ impl Counter {
     fn for_each_instance(&self, visit: &mut dyn FnMut(&str, f64)) -> bool {
         let Some(now) = &self.current else { return false };
         // A raw count needs no earlier reading, so it isn't matched to one.
-        let before: HashMap<&str, &Item> = match (&self.previous, self.formula) {
-            (Some(previous), formula) if formula != Formula::Raw => {
-                previous.items.iter().map(|item| (item.name.as_str(), item)).collect()
-            }
-            _ => HashMap::new(),
-        };
-        let elapsed = self
-            .previous
-            .as_ref()
-            .map_or(0, |previous| now.time_100ns.saturating_sub(previous.time_100ns));
+        let before = self.previous.as_ref().filter(|_| self.formula != Formula::Raw);
+        let elapsed =
+            before.map_or(0, |previous| now.time_100ns.saturating_sub(previous.time_100ns));
+        let mut hint = 0;
         for item in &now.items {
-            let earlier = before.get(item.name.as_str()).copied();
-            if let Some(number) = self.formula.apply(item, earlier, elapsed) {
-                visit(&item.name, number);
+            let name = now.name(item);
+            let earlier = before.and_then(|previous| previous.counts_of(name, &mut hint));
+            if let Some(number) = self.formula.apply(item.counts, earlier, elapsed) {
+                visit(name, number);
             }
         }
         true
@@ -666,6 +768,7 @@ impl Query {
             base_at,
             previous: None,
             current: None,
+            spare: Snapshot::default(),
         });
         Some(CounterId(self.counters.len() - 1))
     }
@@ -923,6 +1026,8 @@ impl Drop for Win32Reader {
 
 #[cfg(test)]
 mod tests {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -956,6 +1061,92 @@ mod tests {
 
     fn narrow_raw(value: u32) -> Raw {
         Raw { value: u64::from(value), wide: false }
+    }
+
+    /// What a test says the data of a counter holds: a [`Reading`] with names
+    /// of its own, which is what the answer bytes are built from.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Scripted {
+        Failed(u32),
+        One(Raw),
+        Instances(Vec<(String, Raw)>),
+    }
+
+    /// A reading with its names as text, to compare with what was scripted.
+    fn scripted(reading: &Reading<'_>) -> Scripted {
+        match reading {
+            Reading::Failed(status) => Scripted::Failed(*status),
+            Reading::One(raw) => Scripted::One(*raw),
+            Reading::Instances(list) => Scripted::Instances(
+                list.iter().map(|&(name, raw)| (name_text(name), raw)).collect(),
+            ),
+        }
+    }
+
+    fn name_text(name: Name<'_>) -> String {
+        let mut text = String::new();
+        name.push_text(&mut text);
+        text
+    }
+
+    // ---- counting allocations ---------------------------------------------------
+
+    thread_local! {
+        /// The allocations this thread has made. A thread of its own, so tests
+        /// running in parallel don't count each other's.
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The system allocator, counting the allocations of each thread.
+    struct CountingAllocator;
+
+    // SAFETY: every method passes its arguments to the system allocator, which
+    // has the same contract, and only adds one to a thread-local count that
+    // has no destructor and no lazy initialisation, so touching it allocates
+    // nothing.
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCATIONS.with(|count| count.set(count.get() + 1));
+            // SAFETY: the caller's contract for `alloc` is `System`'s.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            // SAFETY: the caller's contract for `dealloc` is `System`'s.
+            unsafe { System.dealloc(pointer, layout) }
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            ALLOCATIONS.with(|count| count.set(count.get() + 1));
+            // SAFETY: the caller's contract for `realloc` is `System`'s.
+            unsafe { System.realloc(pointer, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    fn allocations_on_this_thread() -> usize {
+        ALLOCATIONS.with(Cell::get)
+    }
+
+    #[test]
+    fn an_allocation_and_a_growth_of_it_are_each_counted() {
+        let before = allocations_on_this_thread();
+        let boxed = std::hint::black_box(Box::new(7u64));
+        assert_eq!(
+            allocations_on_this_thread() - before,
+            1,
+            "(allocations made by one Box::new): expected 1"
+        );
+        let mut grown: Vec<u8> = Vec::with_capacity(8);
+        grown.extend([0u8; 64]);
+        assert_eq!(
+            allocations_on_this_thread() - before,
+            3,
+            "(allocations after a Vec of 8 bytes grew to 64): expected 3, the box, the vector and its growth"
+        );
+        drop((boxed, grown));
     }
 
     // ---- the bytes of the API, built the way it lays them out ----------------
@@ -1007,11 +1198,11 @@ mod tests {
         body
     }
 
-    fn counter_block(reading: &Reading) -> Vec<u8> {
+    fn counter_block(reading: &Scripted) -> Vec<u8> {
         let (status, kind, body) = match reading {
-            Reading::Failed(status) => (*status, PERF_ERROR_RETURN, Vec::new()),
-            Reading::One(raw) => (0, PERF_SINGLE_COUNTER, data_block(*raw)),
-            Reading::Instances(instances) => {
+            Scripted::Failed(status) => (*status, PERF_ERROR_RETURN, Vec::new()),
+            Scripted::One(raw) => (0, PERF_SINGLE_COUNTER, data_block(*raw)),
+            Scripted::Instances(instances) => {
                 (0, PERF_MULTIPLE_INSTANCES, instances_block(instances))
             }
         };
@@ -1025,7 +1216,7 @@ mod tests {
     }
 
     /// What `PerfQueryCounterData` answers for `readings` taken at `time_100ns`.
-    fn sample_bytes(time_100ns: i64, readings: &[Reading]) -> Vec<u8> {
+    fn sample_bytes(time_100ns: i64, readings: &[Scripted]) -> Vec<u8> {
         let mut bytes = vec![0u8; size_of::<PERF_DATA_HEADER>()];
         for reading in readings {
             bytes.extend(counter_block(reading));
@@ -1257,26 +1448,28 @@ mod tests {
     #[test]
     fn sample_holds_single_multiple_and_failed_readings() {
         let readings = vec![
-            Reading::One(wide_raw(9_000)),
-            Reading::Instances(vec![
+            Scripted::One(wide_raw(9_000)),
+            Scripted::Instances(vec![
                 ("_Total".to_owned(), narrow_raw(5)),
                 ("0,1".to_owned(), narrow_raw(6)),
                 ("pid_4_luid_0x00000000_0x0000d5b5_phys_0".to_owned(), narrow_raw(7)),
             ]),
-            Reading::Failed(232),
-            Reading::Instances(Vec::new()),
+            Scripted::Failed(232),
+            Scripted::Instances(Vec::new()),
         ];
-        let sample = parse_sample(&sample_bytes(123_456, &readings));
+        let bytes = sample_bytes(123_456, &readings);
+        let sample = parse_sample(&bytes).expect("(sample of four counters): expected Some");
+        assert_eq!(sample.time_100ns, 123_456, "(time of the sample)");
         assert_eq!(
-            sample,
-            Some(Sample { time_100ns: 123_456, readings }),
+            sample.readings.iter().map(scripted).collect::<Vec<_>>(),
+            readings,
             "(readings through their bytes)"
         );
     }
 
     #[test]
     fn sample_that_does_not_fit_its_bytes_is_refused() {
-        let bytes = sample_bytes(1, &[Reading::One(wide_raw(1)), Reading::One(wide_raw(2))]);
+        let bytes = sample_bytes(1, &[Scripted::One(wide_raw(1)), Scripted::One(wide_raw(2))]);
         assert!(parse_sample(&bytes).is_some(), "(whole answer): expected Some");
         assert_eq!(parse_sample(&bytes[..bytes.len() - 1]), None, "(answer one byte short)");
         assert_eq!(parse_sample(&bytes[..20]), None, "(answer cut in the header)");
@@ -1296,7 +1489,8 @@ mod tests {
     fn instance_count_beyond_the_bytes_is_refused() {
         // A count the bytes can't hold must fail on the bytes, not by reserving
         // room for four billion instances first.
-        let mut bytes = sample_bytes(1, &[Reading::Instances(vec![("a".to_owned(), wide_raw(1))])]);
+        let mut bytes =
+            sample_bytes(1, &[Scripted::Instances(vec![("a".to_owned(), wide_raw(1))])]);
         let at = size_of::<PERF_DATA_HEADER>()
             + size_of::<PERF_COUNTER_HEADER>()
             + offset_of!(PERF_MULTI_INSTANCES, dwInstances);
@@ -1306,7 +1500,7 @@ mod tests {
 
     #[test]
     fn counter_that_failed_reads_as_failed_with_its_status() {
-        let mut bytes = sample_bytes(1, &[Reading::One(wide_raw(1))]);
+        let mut bytes = sample_bytes(1, &[Scripted::One(wide_raw(1))]);
         let header = size_of::<PERF_DATA_HEADER>();
         put_u32(&mut bytes, header + offset_of!(PERF_COUNTER_HEADER, dwStatus), 232);
         assert_eq!(
@@ -1417,10 +1611,6 @@ mod tests {
 
     // ---- values ---------------------------------------------------------------
 
-    fn item(name: &str, value: Raw, base: Raw) -> Item {
-        Item { name: name.to_owned(), value, base }
-    }
-
     #[test]
     fn counts_grow_by_difference_wrap_at_32_bits_and_stop_at_64() {
         assert_eq!(wide_raw(300).since(wide_raw(100)), Some(200));
@@ -1445,36 +1635,40 @@ mod tests {
         }
     }
 
+    fn counts(count: Raw, base: Raw) -> Counts {
+        Counts { count, base }
+    }
+
     #[test]
     fn raw_count_is_its_value_with_no_earlier_reading() {
-        let now = item("", wide_raw(2401), Raw::NONE);
-        assert_eq!(Formula::Raw.apply(&now, None, 0), Some(2401.0));
+        let now = counts(wide_raw(2401), Raw::NONE);
+        assert_eq!(Formula::Raw.apply(now, None, 0), Some(2401.0));
     }
 
     #[test]
     fn timer_is_the_growth_over_the_time_in_percent_and_is_not_capped_at_100() {
-        let before = item("", wide_raw(1_000), Raw::NONE);
-        let quarter = item("", wide_raw(1_000 + 250_000), Raw::NONE);
-        let one_and_a_half = item("", wide_raw(1_000 + 1_500_000), Raw::NONE);
+        let before = counts(wide_raw(1_000), Raw::NONE);
+        let quarter = counts(wide_raw(1_000 + 250_000), Raw::NONE);
+        let one_and_a_half = counts(wide_raw(1_000 + 1_500_000), Raw::NONE);
         // The reading was taken 1,000,000 units of 100 ns, a tenth of a second, later.
-        assert_eq!(Formula::TimerPercent.apply(&quarter, Some(&before), 1_000_000), Some(25.0));
+        assert_eq!(Formula::TimerPercent.apply(quarter, Some(before), 1_000_000), Some(25.0));
         assert_eq!(
-            Formula::TimerPercent.apply(&one_and_a_half, Some(&before), 1_000_000),
+            Formula::TimerPercent.apply(one_and_a_half, Some(before), 1_000_000),
             Some(150.0),
             "(a busy time over the elapsed one, as PDH_FMT_NOCAP100 gave it)"
         );
         assert_eq!(
-            Formula::TimerPercent.apply(&quarter, None, 1_000_000),
+            Formula::TimerPercent.apply(quarter, None, 1_000_000),
             None,
             "(no earlier reading)"
         );
         assert_eq!(
-            Formula::TimerPercent.apply(&quarter, Some(&before), 0),
+            Formula::TimerPercent.apply(quarter, Some(before), 0),
             None,
             "(no time elapsed)"
         );
         assert_eq!(
-            Formula::TimerPercent.apply(&before, Some(&quarter), 1_000_000),
+            Formula::TimerPercent.apply(before, Some(quarter), 1_000_000),
             None,
             "(count that went backwards)"
         );
@@ -1482,27 +1676,67 @@ mod tests {
 
     #[test]
     fn average_bulk_is_the_growth_of_the_count_over_the_growth_of_its_base() {
-        let before = item("", wide_raw(10_000), narrow_raw(1_000));
-        let now = item("", wide_raw(10_000 + 241_600), narrow_raw(1_000 + 2_000));
-        let number = Formula::AverageBulk.apply(&now, Some(&before), 5).unwrap();
+        let before = counts(wide_raw(10_000), narrow_raw(1_000));
+        let now = counts(wide_raw(10_000 + 241_600), narrow_raw(1_000 + 2_000));
+        let number = Formula::AverageBulk.apply(now, Some(before), 5).unwrap();
         assert!(
             (number - 120.8).abs() < 1e-9,
             "(clock over base): expected 120.8 | received: {number}"
         );
-        assert_eq!(Formula::AverageBulk.apply(&now, None, 5), None, "(no earlier reading)");
-        let stalled = item("", wide_raw(20_000), narrow_raw(1_000));
+        assert_eq!(Formula::AverageBulk.apply(now, None, 5), None, "(no earlier reading)");
+        let stalled = counts(wide_raw(20_000), narrow_raw(1_000));
         assert_eq!(
-            Formula::AverageBulk.apply(&stalled, Some(&before), 5),
+            Formula::AverageBulk.apply(stalled, Some(before), 5),
             None,
             "(a base that did not grow)"
         );
-        let wrapped = item("", wide_raw(20_000), narrow_raw(10));
+        let wrapped = counts(wide_raw(20_000), narrow_raw(10));
         let across = Formula::AverageBulk.apply(
-            &wrapped,
-            Some(&item("", wide_raw(10_000), narrow_raw(u32::MAX - 489))),
+            wrapped,
+            Some(counts(wide_raw(10_000), narrow_raw(u32::MAX - 489))),
             5,
         );
         assert_eq!(across, Some(10_000.0 / 500.0), "(32-bit base that wrapped)");
+    }
+
+    // ---- names and the order of instances ---------------------------------------
+
+    #[test]
+    fn name_is_cut_at_the_first_terminator_and_decoded_from_the_bytes() {
+        let bytes: Vec<u8> = "pid_4\0junk".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let name = Name::new(&bytes);
+        assert_eq!(name_text(name), "pid_4", "(text of a name with a terminator)");
+        assert_eq!(name, Name::new(&padded_utf16("pid_4")), "(the same name with padding)");
+        assert_ne!(name, Name::new(&padded_utf16("pid_5")), "(another name)");
+        assert_eq!(Name::new(&[b'a', 0, b'b']), Name::new(&[b'a', 0]), "(an odd last byte)");
+        assert_eq!(Name::new(&[0, 0, b'a', 0]), Name::EMPTY, "(a name that starts at its end)");
+        // An unpaired high surrogate, 0xD800, becomes U+FFFD and doesn't end the name.
+        assert_eq!(name_text(Name::new(&[0x00, 0xD8, b'x', 0])), "\u{FFFD}x");
+        let mut text = "kept ".to_owned();
+        name.push_text(&mut text);
+        assert_eq!(text, "kept pid_4", "(text added to what the string holds)");
+        assert_eq!(format!("{name:?}"), "\"pid_4\"", "(name in a failure message)");
+    }
+
+    #[test]
+    fn find_near_takes_the_next_entry_and_finds_one_anywhere_else() {
+        let entries = ["a", "b", "c", "d", "e"];
+        let mut hint = 0;
+        let look = |hint: &mut usize, wanted: &str| find_near(&entries, hint, |e| *e == wanted);
+        assert_eq!(look(&mut hint, "a"), Some(0));
+        assert_eq!(look(&mut hint, "b"), Some(1));
+        assert_eq!(hint, 2, "(hint after the entry found)");
+        // Ahead of the hint, then behind it.
+        assert_eq!(look(&mut hint, "e"), Some(4));
+        assert_eq!(look(&mut hint, "a"), Some(0), "(an entry behind the hint)");
+        assert_eq!(hint, 1);
+        let before = hint;
+        assert_eq!(look(&mut hint, "z"), None, "(an entry that isn't there)");
+        assert_eq!(hint, before, "(hint after a miss)");
+        let mut past = 99;
+        assert_eq!(look(&mut past, "c"), Some(2), "(a hint past the end)");
+        let none: [&str; 0] = [];
+        assert_eq!(find_near(&none, &mut 0, |_| true), None, "(no entries)");
     }
 
     // ---- buffers --------------------------------------------------------------
@@ -1672,12 +1906,12 @@ mod tests {
         (Query::over(Box::new(api)), log)
     }
 
-    fn answer(time_100ns: i64, readings: &[Reading]) -> Option<Vec<u8>> {
+    fn answer(time_100ns: i64, readings: &[Scripted]) -> Option<Vec<u8>> {
         Some(sample_bytes(time_100ns, readings))
     }
 
-    fn engines(list: &[(&str, u64)]) -> Reading {
-        Reading::Instances(
+    fn engines(list: &[(&str, u64)]) -> Scripted {
+        Scripted::Instances(
             list.iter().map(|&(name, busy)| (name.to_owned(), wide_raw(busy))).collect(),
         )
     }
@@ -1700,15 +1934,15 @@ mod tests {
                 answer(
                     1_000,
                     &[
-                        Reading::Instances(vec![("_Total".into(), narrow_raw(1_000))]),
-                        Reading::Instances(vec![("_Total".into(), wide_raw(10_000))]),
+                        Scripted::Instances(vec![("_Total".into(), narrow_raw(1_000))]),
+                        Scripted::Instances(vec![("_Total".into(), wide_raw(10_000))]),
                     ],
                 ),
                 answer(
                     2_000,
                     &[
-                        Reading::Instances(vec![("_Total".into(), narrow_raw(3_000))]),
-                        Reading::Instances(vec![("_Total".into(), wide_raw(251_600))]),
+                        Scripted::Instances(vec![("_Total".into(), narrow_raw(3_000))]),
+                        Scripted::Instances(vec![("_Total".into(), wide_raw(251_600))]),
                     ],
                 ),
             ],
@@ -1845,6 +2079,165 @@ mod tests {
         );
         assert!(query.collect());
         assert_eq!(visited(&query, engine), Some(vec![("e".to_owned(), 100.0)]));
+    }
+
+    #[test]
+    fn a_failure_after_two_good_collections_leaves_no_baseline_and_the_buffers_are_reused() {
+        let one = |time, busy| answer(time, &[engines(&[("e", busy)])]);
+        let reader = FakeReader::new(
+            &[UTILIZATION],
+            vec![
+                one(1_000_000, 0),
+                one(2_000_000, 100_000),
+                None,
+                one(4_000_000, 500_000),
+                one(5_000_000, 1_500_000),
+                one(6_000_000, 1_600_000),
+            ],
+        );
+        let (mut query, _log) = query_over(vec![gpu_engine_set()], vec![Some(reader)]);
+        let engine = query.add_counter(ENGINE_COUNTER).unwrap();
+        assert!(query.collect());
+        assert!(query.collect());
+        assert_eq!(visited(&query, engine), Some(vec![("e".to_owned(), 10.0)]));
+        assert!(!query.collect(), "(collection of a failed read): expected false");
+        assert_eq!(visited(&query, engine), None, "(instances after a failed read)");
+        assert!(query.collect());
+        assert_eq!(
+            visited(&query, engine),
+            Some(Vec::new()),
+            "(instances right after a failed read): expected none, there is no baseline"
+        );
+        assert!(query.collect());
+        assert_eq!(visited(&query, engine), Some(vec![("e".to_owned(), 100.0)]));
+        assert!(query.collect());
+        assert_eq!(
+            visited(&query, engine),
+            Some(vec![("e".to_owned(), 10.0)]),
+            "(instances after the buffers were written over twice)"
+        );
+    }
+
+    #[test]
+    fn instances_are_matched_by_name_when_the_order_changes_and_some_come_and_go() {
+        let reader = FakeReader::new(
+            &[UTILIZATION],
+            vec![
+                answer(1_000_000, &[engines(&[("a", 0), ("b", 0), ("c", 0), ("gone", 0)])]),
+                // Another order, one instance new and one gone.
+                answer(
+                    2_000_000,
+                    &[engines(&[("c", 500_000), ("a", 250_000), ("new", 9), ("b", 1_000_000)])],
+                ),
+            ],
+        );
+        let (mut query, _log) = query_over(vec![gpu_engine_set()], vec![Some(reader)]);
+        let engine = query.add_counter(ENGINE_COUNTER).unwrap();
+        assert!(query.collect());
+        assert!(query.collect());
+        assert_eq!(
+            visited(&query, engine),
+            Some(vec![("c".to_owned(), 50.0), ("a".to_owned(), 25.0), ("b".to_owned(), 100.0)]),
+            "(instances in the new order, each over its own earlier count, the new one left out)"
+        );
+    }
+
+    #[test]
+    fn ratio_is_matched_to_its_base_by_instance_name_in_any_order() {
+        let reader = FakeReader::new(
+            &[PERFORMANCE_BASE, PERFORMANCE],
+            vec![
+                answer(
+                    1,
+                    &[
+                        Scripted::Instances(vec![
+                            ("0,0".into(), narrow_raw(100)),
+                            ("0,1".into(), narrow_raw(100)),
+                        ]),
+                        Scripted::Instances(vec![
+                            ("0,0".into(), wide_raw(1_000)),
+                            ("0,1".into(), wide_raw(1_000)),
+                        ]),
+                    ],
+                ),
+                // The base lists its instances the other way round.
+                answer(
+                    2,
+                    &[
+                        Scripted::Instances(vec![
+                            ("0,1".into(), narrow_raw(300)),
+                            ("0,0".into(), narrow_raw(200)),
+                        ]),
+                        Scripted::Instances(vec![
+                            ("0,0".into(), wide_raw(21_000)),
+                            ("0,1".into(), wide_raw(41_000)),
+                        ]),
+                    ],
+                ),
+            ],
+        );
+        let (mut query, _log) = query_over(vec![processor_set()], vec![Some(reader)]);
+        let clock =
+            query.add_counter(r"\Processor Information(*)\% Processor Performance").unwrap();
+        assert!(query.collect());
+        assert!(query.collect());
+        assert_eq!(
+            visited(&query, clock),
+            Some(vec![("0,0".to_owned(), 200.0), ("0,1".to_owned(), 200.0)]),
+            "(each instance's growth over the growth of its own base)"
+        );
+    }
+
+    #[test]
+    fn a_collection_of_500_instances_allocates_a_few_times_and_not_once_per_instance() {
+        const INSTANCES: usize = 500;
+        const WARM_UP: usize = 3;
+        const MEASURED: usize = 20;
+        /// A parsed answer holds its readings and the instances of each in a
+        /// vector. The instances' names, their copies and the previous
+        /// collection's are not allocated per collection.
+        const PER_COLLECTION: usize = 3;
+        let names: Vec<String> = (0..INSTANCES)
+            .map(|index| {
+                format!(
+                    "pid_{}_luid_0x00000000_0x0000d5b5_phys_0_eng_{}_engtype_3D",
+                    1_000 + index / 3,
+                    index % 3
+                )
+            })
+            .collect();
+        let answers: Vec<Option<Vec<u8>>> = (0..WARM_UP + MEASURED)
+            .map(|round| {
+                let busy = round as u64 * 100_000;
+                let list: Vec<(&str, u64)> =
+                    names.iter().map(|name| (name.as_str(), busy)).collect();
+                answer(1_000_000 * (round as i64 + 1), &[engines(&list)])
+            })
+            .collect();
+        let reader = FakeReader::new(&[UTILIZATION], answers);
+        let (mut query, _log) = query_over(vec![gpu_engine_set()], vec![Some(reader)]);
+        let engine = query.add_counter(ENGINE_COUNTER).unwrap();
+        // The buffers grow to the size of the data in the first collections.
+        for _ in 0..WARM_UP {
+            assert!(query.collect());
+        }
+        let before = allocations_on_this_thread();
+        let mut visits = 0usize;
+        for _ in 0..MEASURED {
+            assert!(query.collect());
+            assert!(query.for_each_instance(engine, &mut |_, _| visits += 1));
+        }
+        let made = allocations_on_this_thread() - before;
+        assert_eq!(
+            visits,
+            MEASURED * INSTANCES,
+            "(instances with a value, over {MEASURED} collections): expected every one"
+        );
+        let allowed = MEASURED * PER_COLLECTION;
+        assert!(
+            made <= allowed,
+            "(allocations made by {MEASURED} collections and visits of {INSTANCES} instances): expected at most {allowed}, none per instance | received: {made}"
+        );
     }
 
     #[test]
@@ -2023,8 +2416,8 @@ mod tests {
             vec![answer(
                 1,
                 &[
-                    Reading::Instances(vec![("_Total".into(), wide_raw(5))]),
-                    Reading::Instances(vec![("0,0".into(), narrow_raw(5))]),
+                    Scripted::Instances(vec![("_Total".into(), wide_raw(5))]),
+                    Scripted::Instances(vec![("0,0".into(), narrow_raw(5))]),
                 ],
             )],
         );

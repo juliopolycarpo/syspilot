@@ -448,3 +448,25 @@ most of what is left. With the app closed and no fan curve on, none of this
 runs. A worker started by an installed service instance (LocalSystem, session
 0) reads the same clock and GPU load, and so does the bare program run as a
 basic user.
+
+Each later sample reads the counters again, and the GPU engine counter has an
+instance for every process and engine: 566 on this machine. A first version of
+the module made a string for each instance name, copied it into a snapshot and
+built a map to match the instances to the last sample's, about 2,000
+allocations per collection. It now keeps the names borrowed from the answer
+until they are written into one string that the next collection writes over,
+and matches an instance to the last sample's by looking at the entry after the
+one found last, which is where it is unless instances came or went. A test
+counts the allocations of 20 collections of 500 instances. Release build, this
+machine, medians:
+
+| | First version | Now |
+| --- | --- | --- |
+| Parsing and keeping a made-up answer of 500 instances (no system call), 2,000 collections | 710 µs, 2,010 allocations | 186 µs, 2 allocations |
+| Visiting those 500 values | 88 µs, 1 allocation | 22 µs, none |
+| One collection of the real GPU engine and memory counters (566 instances), 100 collections | 2.03 ms, 2,286 allocations | 1.25 ms, 4 allocations |
+| Visiting their values | 161 µs, 1 allocation | 39 µs, none |
+
+What is left of the collection is the system call that fills the answer. The
+worker takes a sample about once a second with the app open, so the saving is
+under a millisecond a second of one thread.
