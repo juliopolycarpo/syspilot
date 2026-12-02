@@ -2166,39 +2166,49 @@ mod tests {
         /// The ids of the processes in the job that [`Self::assign`] did
         /// not put there: those the assigned one started.
         fn descendants(&self) -> Vec<u32> {
+            self.descendants_with_room_for(16)
+        }
+
+        /// [`Self::descendants`], asking Windows with room for `room` ids
+        /// first and for twice as many each time the job holds more.
+        fn descendants_with_room_for(&self, mut room: usize) -> Vec<u32> {
+            use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
             use windows_sys::Win32::System::JobObjects::{
                 JobObjectBasicProcessIdList, QueryInformationJobObject,
             };
-            /// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for more than the
-            /// one id the Windows header declares.
-            #[repr(C)]
-            struct ProcessIdList {
-                assigned: u32,
-                listed: u32,
-                ids: [usize; 16],
+            loop {
+                // `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for `room` ids:
+                // two `u32` counts (one slot here, as a pointer is 8 bytes
+                // wide) and then the ids, in pointer-sized slots.
+                let mut list = vec![0usize; 1 + room];
+                // SAFETY: `list` is aligned for the information class, has the
+                // layout of it with `room` ids, outlives the call, and the size
+                // passed is its size.
+                let queried = unsafe {
+                    QueryInformationJobObject(
+                        self.job.raw(),
+                        JobObjectBasicProcessIdList,
+                        list.as_mut_ptr().cast(),
+                        (list.len() * size_of::<usize>()) as u32,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if queried == 0 {
+                    let error = io::Error::last_os_error();
+                    assert_eq!(
+                        error.raw_os_error(),
+                        Some(ERROR_MORE_DATA as i32),
+                        "(job): expected its process ids or ERROR_MORE_DATA | received: {error}"
+                    );
+                    room *= 2;
+                    continue;
+                }
+                // The second count, the high half of the first slot.
+                let listed = list[0] >> 32;
+                // Process ids are 32-bit; the list holds them in pointer-sized slots.
+                let ids = list[1..].iter().take(listed).filter_map(|&id| u32::try_from(id).ok());
+                return ids.filter(|&id| Some(id) != self.assigned.get()).collect();
             }
-            let mut list = ProcessIdList { assigned: 0, listed: 0, ids: [0; 16] };
-            // SAFETY: `list` has the layout of the information class with a
-            // longer array, outlives the call, and the size passed is its size.
-            let queried = unsafe {
-                QueryInformationJobObject(
-                    self.job.raw(),
-                    JobObjectBasicProcessIdList,
-                    std::ptr::from_mut(&mut list).cast(),
-                    size_of::<ProcessIdList>() as u32,
-                    std::ptr::null_mut(),
-                )
-            };
-            assert_ne!(
-                queried,
-                0,
-                "(job): expected its process ids | received: {}",
-                io::Error::last_os_error()
-            );
-            let listed = list.ids.iter().take(list.listed as usize);
-            // Process ids are 32-bit; the list holds them in pointer-sized slots.
-            let ids = listed.filter_map(|&id| u32::try_from(id).ok());
-            ids.filter(|&id| Some(id) != self.assigned.get()).collect()
         }
 
         /// Whether a process the assigned one started runs `image` (a file
@@ -2351,6 +2361,30 @@ mod tests {
         streams
             .map(|(input, output)| (process, input, output))
             .ok_or_else(|| io::Error::other("the child has no standard streams"))
+    }
+
+    /// A job with more processes than the first buffer holds is still listed
+    /// whole: Windows answers ERROR_MORE_DATA and the list is asked for again
+    /// with more room, instead of the test failing for a reason of its own.
+    #[test]
+    fn the_job_is_listed_whole_when_it_holds_more_than_the_first_buffer() {
+        let tree = ProcessTreeJob::new().unwrap();
+        let _child = spawn_stuck_child(&tree).unwrap();
+        let whole = tree.descendants();
+        assert!(
+            whole.len() >= 2,
+            "(test setup): expected cmd's descendants, ping and more, in the job | received: {whole:?}"
+        );
+        // Room for one id is short of the assigned process plus its
+        // descendants, whatever the machine starts for cmd.
+        let mut grown = tree.descendants_with_room_for(1);
+        let mut expected = whole;
+        grown.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(
+            grown, expected,
+            "(descendants listed from a buffer for one id): expected the same as from the full one"
+        );
     }
 
     /// The time, in milliseconds, a tuner that never reports gets in the
