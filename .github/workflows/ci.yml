@@ -74,12 +74,26 @@ jobs:
       - name: Doctests
         run: cargo test --doc --workspace --locked
 
-      # The feature tier. Fan control is off in every release, so the steps
-      # above never compile it. These do, for the crates that carry it, and
-      # run its tests on the replay bus and named fakes only. The driver and
-      # real-worker tests are not compiled or skip themselves with the feature
-      # on, and the service's end-to-end tests are left out (--bins), so no
-      # step here opens the driver, writes a register or installs a service.
+  # EXPERIMENT, not for merge: the fan-control tier in a job of its own, with a
+  # cache key of its own that this branch saves, to measure it cold and warm.
+  fan-control:
+    name: Fan-control tier
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install the toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: true
+
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-nextest@0.9.152
+
       - name: Lint with fan control
         run: >
           cargo clippy -p syspilot-hw -p syspilot-svc -p syspilot-sensors
