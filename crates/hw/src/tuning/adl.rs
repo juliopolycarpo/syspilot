@@ -3,7 +3,8 @@
 //! The library ships with the Radeon driver in the system directory. It is
 //! loaded from there by name and from nowhere else, so nothing a user can
 //! write is ever loaded in its place. A machine without the driver has no
-//! such file, which is the normal case and not an error to show.
+//! such file, which is the normal case and not an error to show. A file that
+//! is there and fails to load is one ([`AdlError::Load`]).
 //!
 //! Only the handful of Overdrive N functions [`AdlApi`] names are bound.
 //! Their signatures and structures are from AMD's public ADL SDK
@@ -12,9 +13,11 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
-use syspilot_proto::win::wide;
+use syspilot_proto::win::{last_error_code, wide};
 
-use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MOD_NOT_FOUND, FreeLibrary, HMODULE,
+};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
@@ -239,21 +242,45 @@ fn checked(function: &'static str, code: i32) -> Result<(), AdlError> {
     if code == ADL_OK { Ok(()) } else { Err(AdlError::Call { function, code }) }
 }
 
+/// What a failed `LoadLibraryExW` means for the library, from the Win32 error
+/// it set.
+///
+/// Only a library the loader can't find is not installed. Any other error
+/// comes from a library that was found and could not be loaded (a file that
+/// is not a program, an initialisation that failed, access denied), which is
+/// not the same as having no driver. A library whose own dependency is
+/// missing fails with `ERROR_MOD_NOT_FOUND` as well and so is taken for an
+/// absent one: the code doesn't tell them apart.
+fn load_error(code: u32) -> AdlError {
+    match code {
+        ERROR_MOD_NOT_FOUND | ERROR_FILE_NOT_FOUND => AdlError::NotInstalled,
+        code => AdlError::Load { code },
+    }
+}
+
+/// Loads `file`, searching the system directory only.
+fn load_module(file: &str) -> Result<ModuleGuard, AdlError> {
+    let name = wide(file);
+    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the
+    // call; the flag restricts the search to the system directory.
+    let module =
+        unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if module.is_null() {
+        // Read before anything else runs: `name` is freed only when this
+        // function returns, and no other Win32 call comes between.
+        return Err(load_error(last_error_code()));
+    }
+    Ok(ModuleGuard(module))
+}
+
 impl AdlLibrary {
     /// Loads the driver's library from the system directory and opens a
     /// context for the cards that are present.
     pub fn load() -> Result<Self, AdlError> {
-        let name = wide(LIBRARY);
-        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the
-        // call; the flag restricts the search to the system directory.
-        let module =
-            unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        if module.is_null() {
-            return Err(AdlError::NotInstalled);
-        }
         // Owns the module until the library value takes it over below, so
         // that a binding that fails on the way unloads it.
-        let guard = ModuleGuard(module);
+        let guard = load_module(LIBRARY)?;
+        let module = guard.0;
         // In each binding below the annotated type is the function pointer
         // type `adl_sdk.h` or the Overdrive N sample declares for that export.
         // SAFETY: `module` is the ADL library, loaded above, and `MainCreate`
@@ -508,6 +535,9 @@ impl AdlApi for AdlLibrary {
 mod tests {
     use super::*;
     use crate::tuning::radeon::{OdnRange, mode};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_BAD_EXE_FORMAT, ERROR_DLL_INIT_FAILED,
+    };
 
     #[test]
     fn the_structures_have_the_sizes_the_sdk_declares() {
@@ -700,15 +730,71 @@ mod tests {
         unsafe { windows_sys::Win32::System::Memory::HeapFree(heap, 0, memory) };
     }
 
+    #[test]
+    fn a_loader_error_means_no_library_only_for_a_module_or_file_not_found() {
+        for (code, expected) in [
+            (ERROR_MOD_NOT_FOUND, AdlError::NotInstalled),
+            (ERROR_FILE_NOT_FOUND, AdlError::NotInstalled),
+            (ERROR_DLL_INIT_FAILED, AdlError::Load { code: ERROR_DLL_INIT_FAILED }),
+            (ERROR_BAD_EXE_FORMAT, AdlError::Load { code: ERROR_BAD_EXE_FORMAT }),
+            (ERROR_ACCESS_DENIED, AdlError::Load { code: ERROR_ACCESS_DENIED }),
+        ] {
+            assert_eq!(load_error(code), expected, "(loader error {code})");
+        }
+    }
+
+    #[test]
+    fn a_library_the_loader_cannot_find_is_not_installed() {
+        let absent = load_module("SysPilot-Test-no-such-library.dll").err();
+        assert_eq!(
+            absent,
+            Some(AdlError::NotInstalled),
+            "(load of a name no system directory holds): expected no library | received: {absent:?}"
+        );
+    }
+
+    /// Removes a directory when the test ends, also when it fails.
+    struct RemoveOnDrop(std::path::PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The error read after a real failed load, not a made-up code: a file the
+    /// loader finds and refuses must come out as a load failure, not as no
+    /// library.
+    #[test]
+    fn a_file_the_loader_refuses_is_a_load_failure_with_the_loaders_error() {
+        let directory =
+            std::env::temp_dir().join(format!("SysPilot-Test-adl-load-{}", std::process::id()));
+        let _removed = RemoveOnDrop(directory.clone());
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("not-a-library.dll");
+        std::fs::write(&file, b"text, not a portable executable").unwrap();
+        let refused = load_module(file.to_str().unwrap()).err();
+        assert_eq!(
+            refused,
+            Some(AdlError::Load { code: ERROR_BAD_EXE_FORMAT }),
+            "(load of {file:?}): expected the loader's refusal | received: {refused:?}"
+        );
+    }
+
     /// Reads only. On a machine without the AMD driver the library is not
     /// there, which is what `load` must say; with it, every card the driver
-    /// lists must be describable.
+    /// lists must be describable. A library that is there and won't load is
+    /// neither, so it fails the test.
     #[test]
     fn this_machines_library_loads_and_describes_its_cards_or_is_not_installed() {
         let mut library = match AdlLibrary::load() {
             Ok(library) => library,
             Err(error) => {
-                assert_eq!(error, AdlError::NotInstalled, "(load): expected no library at all");
+                assert_eq!(
+                    error,
+                    AdlError::NotInstalled,
+                    "(load): expected the library to load or to be absent | received: {error}"
+                );
                 return;
             }
         };

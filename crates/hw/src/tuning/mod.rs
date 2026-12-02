@@ -445,11 +445,18 @@ mod tests {
 
     #[test]
     fn every_kind_of_load_failure_but_a_missing_library_is_reported() {
-        let errors = [radeon::AdlError::MissingExport("ADL2_Overdrive_Caps"), CREATE_FAILED];
+        let errors = [
+            radeon::AdlError::Load { code: 1114 },
+            radeon::AdlError::MissingExport("ADL2_Overdrive_Caps"),
+            CREATE_FAILED,
+        ];
         for error in errors {
             let text = error.to_string();
             let report = look(decide(Err(error.clone()), true).0);
             assert_eq!(report.problem, Some(text), "(problem for {error:?})");
+            let (backend, asked) = decide(Err(error.clone()), false);
+            assert!(backend.is_none(), "(backend for {error:?}, no AMD adapter): expected none");
+            assert_eq!(asked, 1, "(adapter lookups for {error:?}): expected one");
         }
     }
 
