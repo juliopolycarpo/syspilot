@@ -169,6 +169,10 @@ enum Handover {
     /// Gone for the power sources a unit that stays sets; the others are
     /// still to revert.
     Trimmed,
+    /// A unit that stays writes the same state in another shape, so its
+    /// original can't be handed over as it is and nothing is reverted: the
+    /// unit waits, with its snapshot, until none stays.
+    Held,
 }
 
 /// One thing the enforcer changed, as persisted.
@@ -229,6 +233,13 @@ impl AppliedUnit {
     /// the one value, start type or power source.
     fn shares_state(&self, other: &AppliedUnit) -> bool {
         self.target() == other.target() && self.action.shares_state_with(&other.action)
+    }
+
+    /// Whether both units write one state of the same user or plan in
+    /// different shapes (a registry `Start` value and a service's start type),
+    /// so neither one's saved original fits the other.
+    fn overlaps_state(&self, other: &AppliedUnit) -> bool {
+        self.target() == other.target() && self.action.overlaps_state_with(&other.action)
     }
 
     /// A power action stored without a plan, as an older version did.
@@ -1195,14 +1206,31 @@ impl Enforcer {
     ///
     /// A power unit is handed over per source. Sources no unit that stays
     /// sets are left in the unit, which the caller reverts as usual.
+    ///
+    /// A unit that stays and writes the state in another shape (a registry
+    /// `Start` value against a service's start type) can't take the snapshot:
+    /// the two don't map one to one (`Start` `2` is automatic or delayed
+    /// automatic, and a value can be absent), and a guess would lose the
+    /// original. The unit is held instead: nothing is written for it, it keeps
+    /// its snapshot as a revert that failed does, and it is reverted as usual
+    /// once no unit that stays overlaps it. The units that stay are written
+    /// again if the state isn't theirs.
     fn hand_over_to_units_that_stay(&mut self, position: usize) -> Handover {
         let unit = self.applied[position].clone();
-        let staying: Vec<usize> = (0..self.applied.len())
-            .filter(|&other| other != position)
-            .filter(|&other| {
-                self.applied[other].shares_state(&unit) && self.unit_is_wanted(&self.applied[other])
-            })
+        let stays = |this: &Self, other: usize| {
+            other != position && this.unit_is_wanted(&this.applied[other])
+        };
+        let mut staying: Vec<usize> = (0..self.applied.len())
+            .filter(|&other| stays(self, other) && self.applied[other].shares_state(&unit))
             .collect();
+        let overlapping: Vec<usize> = (0..self.applied.len())
+            .filter(|&other| stays(self, other) && self.applied[other].overlaps_state(&unit))
+            .collect();
+        if !overlapping.is_empty() {
+            staying.extend(overlapping);
+            self.write_staying_again(&unit, &unit.action, staying);
+            return Handover::Held;
+        }
         if staying.is_empty() {
             return Handover::None;
         }
@@ -1254,22 +1282,7 @@ impl Enforcer {
                 }
             }
         }
-        // The unit written last leaves its value in the state, and that is
-        // the expected reason for a unit that stays to find it different. Any
-        // other value is a change from outside, which the unit's own
-        // enforcement counts and tells, as it does for any drift.
-        let leaves_its_value = matches!(
-            ops::detect(&self.os, &shared, &unit.target()),
-            Ok(Detection::Compliant { .. })
-        );
-        for other in staying {
-            if leaves_its_value {
-                self.write_again_if_different(other);
-            } else {
-                let key = self.applied[other].key();
-                self.enforce(&key, false);
-            }
-        }
+        self.write_staying_again(&unit, &shared, staying);
         let nothing_left = match &rest {
             Action::Power(power) => power.ac.is_none() && power.dc.is_none(),
             _ => true,
@@ -1283,6 +1296,29 @@ impl Enforcer {
         } else {
             self.applied[position].action = rest;
             Handover::Trimmed
+        }
+    }
+
+    /// Puts the units at `staying` back in the state after `unit` was left
+    /// there without a revert. `shared` is what of `unit`'s action they write
+    /// too.
+    ///
+    /// The unit written last leaves its value in the state, and that is the
+    /// expected reason for a unit that stays to find it different. Any other
+    /// value is a change from outside, which the unit's own enforcement counts
+    /// and tells, as it does for any drift.
+    fn write_staying_again(&mut self, unit: &AppliedUnit, shared: &Action, staying: Vec<usize>) {
+        let leaves_its_value = matches!(
+            ops::detect(&self.os, shared, &unit.target()),
+            Ok(Detection::Compliant { .. })
+        );
+        for other in staying {
+            if leaves_its_value {
+                self.write_again_if_different(other);
+            } else {
+                let key = self.applied[other].key();
+                self.enforce(&key, false);
+            }
         }
     }
 
@@ -1390,6 +1426,25 @@ impl Enforcer {
                 Handover::Trimmed => {
                     self.applied_dirty = true;
                     changed = true;
+                }
+                // Kept as it is, with its snapshot, until the unit that
+                // overlaps it is off. Said once, as a failed revert is.
+                Handover::Held => {
+                    if !self.applied[position].revert_pending {
+                        let unit = self.applied[position].clone();
+                        let described = self.describe_unit(&unit.action, &unit.target());
+                        self.applied[position].revert_pending = true;
+                        self.record(
+                            &unit.entry,
+                            HistoryKind::Failed,
+                            format!(
+                                "Couldn't revert {described} yet: another entry that is on sets the same setting another way. The original is put back when that entry is off."
+                            ),
+                        );
+                        self.applied_dirty = true;
+                        changed = true;
+                    }
+                    continue;
                 }
             }
             let unit = self.applied[position].clone();
@@ -6324,6 +6379,241 @@ dc = 5
         assert!(
             kinds_of(&fixture.enforcer).contains(&HistoryKind::Restored),
             "(history): expected a Restored line for the outside change"
+        );
+    }
+
+    /// The service of the pair tests, in the registry under `set`.
+    const PAIRED_SERVICE: &str = "SysPilotTestSvc";
+
+    /// The key of [`PAIRED_SERVICE`] through the control set named `set`.
+    fn paired_service_key(set: &str) -> String {
+        format!(r"SYSTEM\{set}\Services\{PAIRED_SERVICE}")
+    }
+
+    /// An entry `id` that sets the service's `Start` value to `data`.
+    fn start_value_entry(id: &str, set: &str, data: u32) -> Entry {
+        registry_entry_in(id, Scope::Machine, &paired_service_key(set), "Start", data)
+    }
+
+    /// An entry `id` that sets the service's start type to `start`.
+    fn start_type_entry(id: &str, start: syspilot_proto::action::StartType) -> Entry {
+        let action = Action::Service(syspilot_proto::action::ServiceAction {
+            service: PAIRED_SERVICE.into(),
+            start,
+        });
+        let triggers = vec![action.default_triggers()];
+        Entry { id: id.into(), actions: vec![action], triggers, audit: false, not_applicable: None }
+    }
+
+    /// A machine where the service is automatic with a delay, whose start
+    /// type and registry values are one state, as on Windows.
+    fn linked_service_machine() -> FakeOs {
+        use crate::os::ServiceStart;
+        let fake = FakeOs::default();
+        fake.services.link_to(&fake.registry);
+        fake.services.install(PAIRED_SERVICE, ServiceStart::AutomaticDelayed);
+        fake.registry.clear_notifications();
+        fake
+    }
+
+    /// The service's `Start` value and its `DelayedAutostart` one.
+    fn paired_service_values(fake: &FakeOs) -> (Option<RegValue>, Option<RegValue>) {
+        let key = paired_service_key("CurrentControlSet");
+        let read = |name: &str| fake.registry.value(&Hive::Machine, &key, name);
+        (read("Start"), read("DelayedAutostart"))
+    }
+
+    /// Review of #335: a registry `Start` value and a service's start type clash
+    /// but keep their originals in different shapes. Reverting the refused
+    /// one with its own original wrote it over the kept one's value, and
+    /// handing it over by guessing (`Start` `2` is automatic with or without a
+    /// delay) could lose the delay. The refused one is held with its
+    /// original instead, and put back after the one that stays.
+    ///
+    /// `registry_first` says which entry was applied first, and `refused` which
+    /// one is refused. The service starts automatic and delayed (`Start` `2`,
+    /// `DelayedAutostart` `1`): the registry entry sets `Start` to 4, the
+    /// service entry sets manual.
+    fn check_start_value_against_start_type(registry_first: bool, refused: &str) {
+        use syspilot_proto::action::StartType;
+        let label = format!("registry first: {registry_first}, {refused} refused");
+        let fake = linked_service_machine();
+        let mut enforcer = fresh_enforcer(&fake);
+        let registry = start_value_entry("registry", "CurrentControlSet", 4);
+        let service = start_type_entry("service", StartType::Manual);
+        let entries =
+            if registry_first { vec![registry, service] } else { vec![service, registry] };
+        let both = ["registry".to_owned(), "service".to_owned()];
+        enforcer.configure(entries.clone(), both);
+        enforcer.reconcile();
+
+        enforcer.set_refused(refusing(refused));
+        enforcer.reconcile();
+        let kept_start = if refused == "registry" { 3 } else { 4 };
+        let (start, delay) = paired_service_values(&fake);
+        assert_eq!(
+            start,
+            Some(RegValue::from_dword(kept_start)),
+            "({label}, Start after the refusal): expected the data of the entry that stays"
+        );
+        assert_eq!(
+            delay,
+            Some(RegValue::from_dword(1)),
+            "({label}, DelayedAutostart after the refusal): expected the original delay"
+        );
+        assert_eq!(
+            enforcer.pending_reverts(),
+            1,
+            "({label}, pending reverts): expected the refused unit held with its original"
+        );
+        assert_no_fight(&enforcer, &format!("{label}, history after the refusal"));
+
+        // Said once, however often the units are looked at again.
+        enforcer.reconcile();
+        let held_lines = details_of_kind(&enforcer, HistoryKind::Failed)
+            .iter()
+            .filter(|line| line.contains("yet"))
+            .count();
+        assert_eq!(held_lines, 1, "({label}, lines that say a unit is held): expected one");
+
+        enforcer.configure(entries, []);
+        enforcer.reconcile();
+        let (start, delay) = paired_service_values(&fake);
+        assert_eq!(
+            (start, delay),
+            (Some(RegValue::from_dword(2)), Some(RegValue::from_dword(1))),
+            "({label}, Start and DelayedAutostart with everything off): expected the original, automatic and delayed"
+        );
+        assert_eq!(unit_entries_of(&enforcer), Vec::<String>::new(), "({label}, units left)");
+        assert_eq!(enforcer.pending_reverts(), 0, "({label}, pending reverts with everything off)");
+        assert_no_fight(&enforcer, &format!("{label}, history with everything off"));
+    }
+
+    #[test]
+    fn a_refused_start_value_is_held_and_the_service_entry_that_stays_loses_no_original() {
+        check_start_value_against_start_type(true, "registry");
+    }
+
+    #[test]
+    fn a_refused_start_type_is_held_and_the_start_value_that_stays_loses_no_original() {
+        check_start_value_against_start_type(false, "service");
+    }
+
+    #[test]
+    fn a_start_value_applied_after_the_start_type_that_stays_is_held_and_loses_no_original() {
+        check_start_value_against_start_type(false, "registry");
+    }
+
+    #[test]
+    fn a_start_type_applied_after_the_start_value_that_stays_is_held_and_loses_no_original() {
+        check_start_value_against_start_type(true, "service");
+    }
+
+    /// The service entry's original is an automatic start, so reverting it
+    /// writes the delay, whatever start type the entry itself set: the refused
+    /// `DelayedAutostart` unit can't be put back before it.
+    #[test]
+    fn a_refused_delay_value_is_held_against_any_start_type() {
+        use syspilot_proto::action::StartType;
+        for start in [StartType::Automatic, StartType::Manual] {
+            let fake = linked_service_machine();
+            let mut enforcer = fresh_enforcer(&fake);
+            let delay = registry_entry_in(
+                "delay",
+                Scope::Machine,
+                &paired_service_key("CurrentControlSet"),
+                "DelayedAutostart",
+                0,
+            );
+            let entries = vec![delay, start_type_entry("service", start)];
+            let both = ["delay".to_owned(), "service".to_owned()];
+            enforcer.configure(entries.clone(), both);
+            enforcer.reconcile();
+            enforcer.set_refused(refusing("delay"));
+            enforcer.reconcile();
+            assert_eq!(
+                enforcer.pending_reverts(),
+                1,
+                "(delay value against {start:?}, pending reverts): expected the unit held"
+            );
+            enforcer.configure(entries, []);
+            enforcer.reconcile();
+            assert_eq!(
+                paired_service_values(&fake),
+                (Some(RegValue::from_dword(2)), Some(RegValue::from_dword(1))),
+                "(delay value against {start:?}, everything off): expected the original"
+            );
+        }
+    }
+
+    /// `ControlSet001` is the current control set, so a value written through
+    /// it is held like one through `CurrentControlSet`. The fake keeps the two
+    /// paths apart, so this checks that the refused unit is held, not
+    /// reverted, and that it is put back when the other goes.
+    #[test]
+    fn a_value_written_through_control_set_001_is_held_against_the_same_one_through_the_current_set()
+     {
+        let fake = FakeOs::default();
+        let current = r"SYSTEM\CurrentControlSet\Control\SysPilotTest";
+        let first = r"SYSTEM\ControlSet001\Control\SysPilotTest";
+        for key in [current, first] {
+            fake.registry.set_external(&Hive::Machine, key, "Value", Some(RegValue::from_dword(7)));
+        }
+        let mut enforcer = fresh_enforcer(&fake);
+        let entries = vec![
+            registry_entry_in("early", Scope::Machine, first, "Value", 1),
+            registry_entry_in("late", Scope::Machine, current, "Value", 2),
+        ];
+        let both = ["early".to_owned(), "late".to_owned()];
+        enforcer.configure(entries.clone(), both);
+        enforcer.reconcile();
+
+        enforcer.set_refused(refusing("early"));
+        enforcer.reconcile();
+        let read = |key: &str| fake.registry.value(&Hive::Machine, key, "Value");
+        assert_eq!(
+            read(first),
+            Some(RegValue::from_dword(1)),
+            "(ControlSet001 value after the refusal): expected it held, not reverted to 7"
+        );
+        assert_eq!(enforcer.pending_reverts(), 1, "(pending reverts): expected the held unit");
+
+        enforcer.configure(entries, []);
+        enforcer.reconcile();
+        for key in [first, current] {
+            assert_eq!(
+                read(key),
+                Some(RegValue::from_dword(7)),
+                "({key} with everything off): expected the original"
+            );
+        }
+        assert_no_fight(&enforcer, "history with everything off");
+    }
+
+    /// A held unit whose entry is no longer refused is enforced again.
+    #[test]
+    fn a_held_unit_is_wanted_again_when_its_refusal_is_lifted() {
+        use syspilot_proto::action::StartType;
+        let fake = linked_service_machine();
+        let mut enforcer = fresh_enforcer(&fake);
+        let entries = vec![
+            start_value_entry("registry", "CurrentControlSet", 4),
+            start_type_entry("service", StartType::Manual),
+        ];
+        let both = ["registry".to_owned(), "service".to_owned()];
+        enforcer.configure(entries, both);
+        enforcer.reconcile();
+        enforcer.set_refused(refusing("registry"));
+        enforcer.reconcile();
+        assert_eq!(enforcer.pending_reverts(), 1, "(held while refused)");
+
+        enforcer.set_refused(HashMap::new());
+        enforcer.reconcile();
+        assert_eq!(enforcer.pending_reverts(), 0, "(pending reverts once it isn't refused)");
+        assert_eq!(
+            unit_entries_of(&enforcer),
+            ["registry", "service"],
+            "(units once it isn't refused): expected both enforced"
         );
     }
 
