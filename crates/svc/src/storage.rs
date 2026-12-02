@@ -303,16 +303,19 @@ impl StateStore for FileStore {
 
 /// Writes `content` to `path` so that a crash or a power cut leaves either
 /// the old file or the new one: a sibling file is written and renamed over
-/// the target.
+/// the target. When the write or the rename fails the sibling is removed, so
+/// a full disk or a locked target doesn't leave a `.tmp` behind per try.
 pub fn replace_file(path: &Path, content: &str) -> Result<(), String> {
     let temporary = path.with_extension("tmp");
     let written = fs::File::create(&temporary).and_then(|mut file| {
         file.write_all(content.as_bytes())?;
         file.sync_all()
     });
-    written
-        .and_then(|()| fs::rename(&temporary, path))
-        .map_err(|error| format!("save {}: {error}", path.display()))
+    written.and_then(|()| fs::rename(&temporary, path)).map_err(|error| {
+        // The original error is the one to report; a failed removal adds nothing.
+        let _ = fs::remove_file(&temporary);
+        format!("save {}: {error}", path.display())
+    })
 }
 
 #[cfg(test)]
@@ -384,6 +387,35 @@ mod tests {
                 "(data directory): expected a directory | received: a file at {}",
                 path.display()
             )
+        );
+    }
+
+    #[test]
+    fn replace_file_writes_the_content_and_leaves_no_temporary_file() {
+        let temp = TempDir::created("storage", "replace-ok");
+        let target = temp.path().join("profile.toml");
+        replace_file(&target, "first").unwrap();
+        replace_file(&target, "second").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "second");
+        assert!(!target.with_extension("tmp").exists(), "(temporary file after a save)");
+    }
+
+    /// A failed rename left `profile.tmp` behind, one more with each retry
+    /// of the save.
+    #[test]
+    fn replace_file_removes_its_temporary_file_when_the_rename_fails() {
+        let temp = TempDir::created("storage", "replace-fails");
+        // A directory can't be replaced by a file, so the rename is refused.
+        let target = temp.path().join("profile.toml");
+        fs::create_dir(&target).unwrap();
+        let problem = replace_file(&target, "content").unwrap_err();
+        assert!(
+            problem.starts_with(&format!("save {}: ", target.display())),
+            "(error of a save over a directory): expected `save <path>: <reason>` | received: {problem}"
+        );
+        assert!(
+            !target.with_extension("tmp").exists(),
+            "(temporary file after the failed save): expected it removed | received: it exists"
         );
     }
 
