@@ -393,12 +393,26 @@ fn run_with_token(
         unsafe { OwnedHandle::new(process.hThread) }.map_err(|_| last_error(context()))?;
 
     // The process is still suspended, so it cannot spawn a child that
-    // escapes the job. If assignment fails the process itself is still
-    // terminated on timeout.
-    // SAFETY: both handles are valid and owned here.
-    unsafe { AssignProcessToJobObject(job.raw(), process_handle.raw()) };
-    // SAFETY: `thread_handle` is the suspended primary thread.
-    unsafe { ResumeThread(thread_handle.raw()) };
+    // escapes the job. A process that can't join the job, or can't be
+    // resumed, is ended here: it would otherwise sit suspended past this
+    // function, or run on outside the job it is meant to die with.
+    start_inside_job(
+        || {
+            // SAFETY: both handles are valid and owned here.
+            if unsafe { AssignProcessToJobObject(job.raw(), process_handle.raw()) } == 0 {
+                return Err(last_error(format!("put {program} in its job")));
+            }
+            Ok(())
+        },
+        || {
+            // SAFETY: `thread_handle` is the suspended primary thread.
+            if unsafe { ResumeThread(thread_handle.raw()) } == u32::MAX {
+                return Err(last_error(format!("resume {program}")));
+            }
+            Ok(())
+        },
+        || terminate_process(&process_handle),
+    )?;
 
     let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
     // SAFETY: `process_handle` is a valid process handle.
@@ -413,28 +427,60 @@ fn run_with_token(
             Ok(exit_code as i32)
         }
         WAIT_TIMEOUT => {
-            // Both results are ignored: the process is being killed on a
-            // timeout and there is nothing to recover if a call fails.
+            // The result is ignored: the process is being killed on a
+            // timeout and there is nothing to recover if the call fails.
             // SAFETY: `job` is the handle `CreateJobObjectW` returned
             // (full access, so it may terminate), owned here and open
-            // until it drops. A job with no live process, because
-            // assignment failed or the process already exited, is
+            // until it drops. A job whose process already exited is
             // terminated harmlessly.
             unsafe { TerminateJobObject(job.raw(), 1) };
-            // SAFETY: `process_handle` is the handle the process creation
-            // returned (full access, so it may terminate), owned here and
-            // open until it drops. An already exited process makes the
-            // call fail without effect, and this call is what ends the
-            // process when it never joined the job.
-            unsafe { TerminateProcess(process_handle.raw(), 1) };
+            terminate_process(&process_handle);
             Err(OsError::new(
                 OsErrorKind::Timeout,
                 format!("{}: still running after {} s", context(), timeout.as_secs()),
                 WAIT_TIMEOUT,
             ))
         }
-        _ => Err(last_error(context())),
+        _ => {
+            // `WAIT_FAILED`: the wait gave no answer, but the process may be
+            // running. Read the error before the call below can replace it.
+            let error = last_error(context());
+            terminate_process(&process_handle);
+            Err(error)
+        }
     }
+}
+
+/// Ends `process`, ignoring the result: it is called on a path that is
+/// already failing, and an already exited process makes the call fail
+/// without effect.
+fn terminate_process(process: &OwnedHandle) {
+    // SAFETY: `process` is a process handle with full access, owned by the
+    // caller and open until it drops.
+    unsafe { TerminateProcess(process.raw(), 1) };
+}
+
+/// Lets a process that was created suspended run, once it is in its job:
+/// `assign` puts it there, then `resume` lets it start. When either fails,
+/// `terminate` ends the process and the failure is returned before anything
+/// runs: a process outside its job would outlive the command that started it
+/// (see [`run_with_token`]), and one never resumed would wait forever.
+///
+/// Each step reads its own error, as the steps after it may replace it.
+fn start_inside_job(
+    assign: impl FnOnce() -> Result<(), OsError>,
+    resume: impl FnOnce() -> Result<(), OsError>,
+    terminate: impl FnOnce(),
+) -> Result<(), OsError> {
+    if let Err(error) = assign() {
+        terminate();
+        return Err(error);
+    }
+    if let Err(error) = resume() {
+        terminate();
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -518,6 +564,80 @@ mod tests {
                 expected.len()
             );
         }
+    }
+
+    /// The steps `start_inside_job` takes, recorded in order. `fail_at` names
+    /// the step that fails, so each test says which one it breaks.
+    struct RecordedSteps {
+        log: std::cell::RefCell<Vec<&'static str>>,
+        fail_at: Option<&'static str>,
+    }
+
+    impl RecordedSteps {
+        fn failing_at(step: &'static str) -> Self {
+            Self { log: Default::default(), fail_at: Some(step) }
+        }
+
+        fn step(&self, name: &'static str) -> Result<(), OsError> {
+            self.log.borrow_mut().push(name);
+            if self.fail_at == Some(name) {
+                return Err(OsError::stated(format!("{name} failed")));
+            }
+            Ok(())
+        }
+
+        /// Runs `start_inside_job` over the recorded steps.
+        fn start(&self) -> Result<(), OsError> {
+            start_inside_job(
+                || self.step("assign"),
+                || self.step("resume"),
+                || self.log.borrow_mut().push("terminate"),
+            )
+        }
+    }
+
+    #[test]
+    fn a_process_in_its_job_is_resumed_and_left_alone() {
+        let steps = RecordedSteps { log: Default::default(), fail_at: None };
+        let started = steps.start();
+        assert_eq!(started, Ok(()), "(process that joins its job): expected Ok");
+        assert_eq!(
+            *steps.log.borrow(),
+            ["assign", "resume"],
+            "(steps): expected assign then resume, no terminate"
+        );
+    }
+
+    #[test]
+    fn a_process_that_cannot_join_its_job_is_ended_before_it_runs() {
+        let steps = RecordedSteps::failing_at("assign");
+        let started = steps.start();
+        assert_eq!(
+            started,
+            Err(OsError::stated("assign failed")),
+            "(assignment refused): expected the assignment's error | received: {started:?}"
+        );
+        assert_eq!(
+            *steps.log.borrow(),
+            ["assign", "terminate"],
+            "(steps): expected the process ended, never resumed"
+        );
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_resumed_is_ended() {
+        let steps = RecordedSteps::failing_at("resume");
+        let started = steps.start();
+        assert_eq!(
+            started,
+            Err(OsError::stated("resume failed")),
+            "(resume refused): expected the resume's error | received: {started:?}"
+        );
+        assert_eq!(
+            *steps.log.borrow(),
+            ["assign", "resume", "terminate"],
+            "(steps): expected the process ended after the failed resume"
+        );
     }
 
     #[test]
