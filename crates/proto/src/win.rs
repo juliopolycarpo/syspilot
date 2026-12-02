@@ -24,7 +24,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_USER, TokenElevation, TokenUser,
+    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, SECURITY_IDENTIFICATION};
@@ -39,6 +39,7 @@ use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegOpenKeyExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::sensor::{SECTION_BYTES, SECTION_WORDS, SectionError, SectionReader};
@@ -363,6 +364,23 @@ pub fn token_user_sid(token: &OwnedHandle) -> Option<String> {
     // SAFETY: `sid` is a valid SID (see above) inside `buffer`, which is
     // alive for the call.
     unsafe { sid_to_string(sid) }
+}
+
+/// This process's own token, open for queries (`TOKEN_QUERY`): enough for
+/// [`token_user_sid`] and [`token_is_elevated`]. The error is why Windows
+/// refused it.
+pub fn current_process_token() -> io::Result<OwnedHandle> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
+    // pseudo-handle that is always valid and needs no closing.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: `process` is that pseudo-handle; `token` is a valid out-pointer.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
+    // handle in `token` that nothing else owns.
+    unsafe { OwnedHandle::new(token) }
 }
 
 /// Whether a token is elevated (`TokenIsElevated`): set for an elevated
@@ -900,9 +918,7 @@ mod tests {
         SetLastError,
     };
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
-    use windows_sys::Win32::Security::TOKEN_QUERY;
     use windows_sys::Win32::System::Memory::{LMEM_FIXED, LocalAlloc};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     /// World-readable, so the test also passes for a non-elevated user.
     const TEST_SDDL: &str = "D:(A;;GA;;;WD)";
@@ -1140,18 +1156,31 @@ mod tests {
 
     /// This process's token, open for queries.
     fn own_token() -> OwnedHandle {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
-        // pseudo-handle that needs no closing.
-        let process = unsafe { GetCurrentProcess() };
-        // SAFETY: `process` is that pseudo-handle; `token` is a valid
-        // out-pointer.
-        let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
-        assert_ne!(opened, 0, "(OpenProcessToken): {}", io::Error::last_os_error());
-        // SAFETY: on success `OpenProcessToken` returned `token` to this
-        // caller alone; on failure the assert above has already stopped the
-        // test.
-        unsafe { OwnedHandle::new(token) }.expect("(process token): expected a handle")
+        current_process_token().unwrap_or_else(|error| {
+            panic!("(current_process_token): expected a token | received: {error}")
+        })
+    }
+
+    /// Each call opens a token of its own: closing one leaves the other
+    /// usable, and the two name the same account as `whoami` does.
+    #[test]
+    fn each_call_for_the_process_token_returns_an_owned_handle_of_the_same_user() {
+        let first = own_token();
+        let second = own_token();
+        assert_ne!(
+            first.raw(),
+            second.raw(),
+            "(current_process_token): expected a new handle per call"
+        );
+        drop(first);
+        let sid = token_user_sid(&second);
+        assert!(
+            sid.as_deref().is_some_and(|sid| sid.starts_with("S-1-")),
+            "(token_user_sid after closing the other handle): expected a string SID like S-1-5-... | received: {sid:?}"
+        );
+        let line = whoami(&["/user", "/fo", "csv", "/nh"]);
+        let reported = line.trim().rsplit(',').next().unwrap_or_default().trim_matches('"');
+        assert_eq!(sid.as_deref(), Some(reported), "(token user): expected the SID whoami reports");
     }
 
     /// A handle that is not a token: an open file.

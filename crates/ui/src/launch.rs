@@ -12,21 +12,20 @@ use syspilot_proto::Instance;
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
 use syspilot_proto::win::{
-    OwnedHandle, SecurityDescriptor, create_dir_with, is_owned_by_system_or_administrators,
-    last_error_code, program_data_directory, token_is_elevated, wide, windows_directory,
+    OwnedHandle, SecurityDescriptor, create_dir_with, current_process_token,
+    is_owned_by_system_or_administrators, last_error_code, program_data_directory,
+    token_is_elevated, wide, windows_directory,
 };
 use windows_sys::Win32::Foundation::{HANDLE, SetLastError};
 use windows_sys::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
-    TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
     FILE_SHARE_WRITE, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{
     SE_ERR_ACCESSDENIED, SE_ERR_ASSOCINCOMPLETE, SE_ERR_DDEBUSY, SE_ERR_DDEFAIL, SE_ERR_DDETIMEOUT,
     SE_ERR_DLLNOTFOUND, SE_ERR_FNF, SE_ERR_NOASSOC, SE_ERR_OOM, SE_ERR_PNF, SE_ERR_SHARE,
@@ -156,20 +155,7 @@ fn shell_execute_outcome(code: usize, last_error: u32) -> io::Result<()> {
 /// Whether this process runs with an elevated (full administrator) token.
 /// An administrator who has not elevated gets `false`, like a standard user.
 pub fn is_elevated() -> bool {
-    let mut token: HANDLE = null_mut();
-    // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
-    // pseudo-handle that is always valid and needs no closing.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is the always-valid pseudo-handle from above; `token`
-    // is a valid out-pointer.
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-        return false;
-    }
-    // Closed when it goes out of scope, whichever way this returns.
-    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
-    // handle in `token` that nothing else owns.
-    let Ok(token) = (unsafe { OwnedHandle::new(token) }) else { return false };
-    token_is_elevated(&token).unwrap_or(false)
+    current_process_token().and_then(|token| token_is_elevated(&token)).unwrap_or(false)
 }
 
 /// The arguments for the elevated copy: the given ones plus

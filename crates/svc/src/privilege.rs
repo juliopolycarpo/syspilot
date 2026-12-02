@@ -161,22 +161,13 @@ fn process_owner_sid(process_id: u32) -> Option<String> {
 mod tests {
     use super::*;
     use std::mem::ManuallyDrop;
-    use syspilot_proto::win::token_is_elevated;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use syspilot_proto::win::{current_process_token, token_is_elevated};
 
     /// A handle to this process's token.
     fn own_token() -> OwnedHandle {
-        let mut token = ptr::null_mut();
-        // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
-        // pseudo-handle that is always valid.
-        let process = unsafe { GetCurrentProcess() };
-        // SAFETY: `process` is that pseudo-handle; `token` is a valid
-        // out-pointer.
-        let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
-        assert_ne!(opened, 0, "(OpenProcessToken): {}", std::io::Error::last_os_error());
-        // SAFETY: the assert above passed, so `OpenProcessToken` stored a new
-        // token handle in `token` that nothing else owns.
-        unsafe { OwnedHandle::new(token) }.expect("(process token): expected a handle")
+        current_process_token().unwrap_or_else(|error| {
+            panic!("(current_process_token): expected a token | received: {error}")
+        })
     }
 
     /// What the process token itself says: `TokenIsElevated`, which is set
