@@ -453,10 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn the_signed_in_users_folder_is_made_when_it_is_not_there() {
-        if !can_make_administrator_owned_folders() {
-            return;
-        }
+    fn the_signed_in_users_folder_is_made_when_it_is_not_there_by_an_elevated_app_only() {
         let profile = ProfileScratch::new("created");
         let administrator_file = profile.beside().join("administrator").join("app.toml");
         let elevated = elevated_store(&profile, &own_sid(), &administrator_file);
@@ -466,12 +463,23 @@ mod tests {
         save(&administrator_file, &dark()).unwrap();
         assert_eq!(elevated.load(), Preferences::default(), "(user with no file yet)");
 
-        elevated.save(&dark()).unwrap();
-        assert!(
-            profile.instance().join(FILE_NAME).is_file(),
-            "(user's preferences file): expected it made in their profile"
-        );
-        assert_eq!(elevated.load(), dark());
+        let saved = elevated.save(&dark());
+        if can_make_administrator_owned_folders() {
+            saved.unwrap();
+            assert!(
+                profile.instance().join(FILE_NAME).is_file(),
+                "(user's preferences file): expected it made in their profile"
+            );
+            assert_eq!(elevated.load(), dark());
+        } else {
+            // The folder can't be made without elevation; that is an error to
+            // show and not a fallback that load would never read.
+            assert!(
+                saved.is_err() && !profile.instance().exists(),
+                "(not elevated): expected the save refused and no folder made | received: {saved:?}"
+            );
+            assert_eq!(elevated.load(), Preferences::default(), "(load after the refused save)");
+        }
     }
 
     /// A junction where the user's folder should be sends the elevated app's

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use syspilot_proto::win::{
-    SecurityDescriptor, create_dir_with, current_process_token, token_is_elevated, token_user_sid,
+    SecurityDescriptor, create_dir_with, current_process_token, token_user_sid,
 };
 
 use crate::folder_checks::{open_real_directory, volume_serial};
@@ -168,15 +168,23 @@ pub fn make_hard_link(link: &Path, target: &Path) {
 }
 
 /// Whether this run can make folders that Administrators own: an elevated
-/// process can. The tests that need it say so and stop, as
-/// `crates/engine/tests/os.rs` does.
+/// process can, and any other is refused (error 1307). It tries, in a folder
+/// that is removed again, because the token's elevation flag says too little: a
+/// token that `runas /trustlevel` restricted still reports it. A test that
+/// makes one asserts the outcome for each case, so that a run without
+/// elevation checks the refusal instead of passing without checking anything.
 pub fn can_make_administrator_owned_folders() -> bool {
-    let elevated =
-        current_process_token().and_then(|token| token_is_elevated(&token)).unwrap_or(false);
-    if !elevated {
-        eprintln!("skipped: needs an elevated terminal to make Administrators-owned folders");
+    let probe = std::env::temp_dir()
+        .join(format!("SysPilot-Test.ui-scratch-owner-probe-{}", std::process::id()));
+    let made = SecurityDescriptor::from_sddl("O:BA")
+        .and_then(|descriptor| create_dir_with(&probe, &descriptor))
+        .is_ok();
+    if made {
+        // A probe that can't be removed would be named in the next run's
+        // failure, which is what a leftover should do.
+        let _ = std::fs::remove_dir(&probe);
     }
-    elevated
+    made
 }
 
 /// A scratch directory that stands for a user's profile folder

@@ -259,21 +259,32 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_last_folder_is_reported_and_made_only_when_asked() {
+    fn a_missing_last_folder_is_reported_and_not_made_unless_asked() {
         let profile = ProfileScratch::new("last-missing");
         let folder = profile.open(&own_sid(), false).unwrap();
         assert!(!folder.exists(), "(missing instance folder): expected exists() == false");
         assert_eq!(folder.read("app.toml").unwrap(), None);
         assert!(!profile.instance().exists(), "(without create): expected no folder made");
+    }
 
-        if !can_make_administrator_owned_folders() {
-            return;
+    /// Only an elevated process can name Administrators as the owner of what
+    /// it makes, so each kind of run is checked for its own outcome.
+    #[test]
+    fn a_missing_last_folder_is_made_with_an_owner_the_next_walk_accepts_only_when_elevated() {
+        let profile = ProfileScratch::new("last-made");
+        let outcome = profile.open(&own_sid(), true);
+        if can_make_administrator_owned_folders() {
+            let made = outcome.unwrap();
+            assert!(made.exists() && profile.instance().is_dir(), "(elevated): expected it made");
+            // The next walk, by a process with no say in who owns what, accepts it.
+            drop(made);
+            assert!(profile.open(&own_sid(), false).unwrap().exists());
+        } else {
+            assert!(
+                outcome.is_err() && !profile.instance().exists(),
+                "(not elevated): expected the Administrators owner refused and no folder | received: {outcome:?}"
+            );
         }
-        let made = profile.open(&own_sid(), true).unwrap();
-        assert!(made.exists() && profile.instance().is_dir(), "(with create): expected it made");
-        // The next walk, by a process with no say in who owns what, accepts it.
-        drop(made);
-        assert!(profile.open(&own_sid(), false).unwrap().exists());
     }
 
     #[test]
