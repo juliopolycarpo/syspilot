@@ -113,7 +113,8 @@ Sensor providers implement one trait (`hw::Provider`) and are grouped by a
 values, the logger needs them or a fan curve is turned on, the service runs
 the *sensor worker*
 (`syspilot-sensors.exe`, crate `sensors`), which probes the machine, reports
-what it found and then answers one sample request per second over its
+what it found and then answers one sample request per second (one per
+log interval while only the logger reads) over its
 standard streams (`proto::worker`). The service publishes the values to a
 read-only shared-memory section. The app reads the section directly, so a
 live graph costs no pipe traffic. When the last interested party leaves, the

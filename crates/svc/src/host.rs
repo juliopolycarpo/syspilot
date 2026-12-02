@@ -39,7 +39,14 @@ use crate::watch::WatchSet;
 /// The sensor section: writable by the service, readable by local users.
 /// The owner is explicit for the reason given at the pipe's descriptor.
 const SECTION_SDDL: &str = "O:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;AU)";
+/// The time between samples while a sensor client or a fan curve reads them.
 const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
+/// The longest time between samples while only the log reads them. A sample
+/// is also the end of an interval for the providers that average over the
+/// time since the last one: the energy meter of a processor gives up past a
+/// minute, since its counter may have wrapped twice (`EnergyMeter::watts`),
+/// and every log row would carry no power. Half of that keeps the readings.
+const LOG_SAMPLE_CAP: Duration = Duration::from_secs(30);
 
 /// A client that receives events.
 struct Subscriber {
@@ -121,9 +128,15 @@ pub struct Host<S> {
     generation: u32,
     /// When the next sample is due. `None` while nobody needs values.
     next_sample: Option<Instant>,
-    /// The time between two samples: [`SAMPLE_PERIOD`], shorter only in tests
-    /// that wait for a tick (see `Host::sample_every`).
-    sample_period: Duration,
+    /// When the last sample was taken; `None` while nothing is sampled.
+    last_sample: Option<Instant>,
+    /// Whether a fan curve is followed, which reads sensor values at the
+    /// reader period whoever else looks.
+    follows_curves: bool,
+    /// The time between two samples while a client or a curve reads them:
+    /// [`SAMPLE_PERIOD`], shorter only in tests that wait for a tick (see
+    /// `Host::sample_every`). See [`sample_period`] for the other cases.
+    reader_period: Duration,
     /// The driver state the open providers were probed under.
     probed_driver: Option<DriverState>,
     logger_problem: Option<String>,
@@ -203,7 +216,9 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             hub: None,
             generation: 0,
             next_sample: None,
-            sample_period: SAMPLE_PERIOD,
+            last_sample: None,
+            follows_curves: false,
+            reader_period: SAMPLE_PERIOD,
             probed_driver: None,
             logger_problem: None,
             waiting: Vec::new(),
@@ -219,7 +234,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// it) doesn't wait a whole [`SAMPLE_PERIOD`]. The service never calls it.
     #[cfg(test)]
     fn sample_every(&mut self, period: Duration) {
-        self.sample_period = period;
+        self.reader_period = period;
     }
 
     /// Applies the profile, then serves events until told to stop.
@@ -699,6 +714,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.sync_watches();
         let curves = self.fan_curves_to_follow();
         let follows_curves = !curves.is_empty();
+        self.follows_curves = follows_curves;
         self.sync_fan_plan(curves);
         // A curve needs the worker and its sensors even when nobody looks.
         let wants_values = self.parts.logger.is_enabled()
@@ -713,8 +729,16 @@ impl<S: StateStore + Clone + 'static> Host<S> {
                 }
                 self.open_hub();
             }
-            if self.next_sample.is_none() {
-                self.next_sample = Some(Instant::now());
+            match (self.next_sample, self.last_sample) {
+                (None, _) => self.next_sample = Some(Instant::now()),
+                // Sampling goes on, perhaps for a reader that has just come
+                // while only the log was reading: the sample it waits for is
+                // not due at the log's pace but at the reader period after
+                // the last one.
+                (Some(due), Some(last)) => {
+                    self.next_sample = Some(due.min(last + self.sample_period()));
+                }
+                (Some(_), None) => {}
             }
         } else {
             self.stop_sampling();
@@ -771,7 +795,18 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
     }
 
+    /// The time to the next sample from the last one, for what reads them now.
+    fn sample_period(&self) -> Duration {
+        let sensor_clients = self.subscribers.iter().any(|subscriber| subscriber.sensors);
+        sample_period(
+            self.reader_period,
+            sensor_clients || self.follows_curves,
+            self.parts.logger.interval(),
+        )
+    }
+
     fn stop_sampling(&mut self) {
+        self.last_sample = None;
         if self.next_sample.take().is_some() {
             // An empty sample tells readers the values they hold are stale.
             if let Ok(mut writer) = SectionWriter::new(self.section.words()) {
@@ -819,7 +854,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if let Ok(mut writer) = SectionWriter::new(self.section.words()) {
             writer.publish(unix_ms, self.generation, hub.samples());
         }
-        let recorded = self.parts.logger.record(unix_ms / 1000, hub.list(), hub.values());
+        let recorded = self.parts.logger.record(unix_ms, hub.list(), hub.values());
         let problem = recorded.err().map(|error| format!("Sensor logging failed: {error}"));
         if problem.is_some() != self.logger_problem.is_some() {
             self.logger_problem = problem;
@@ -830,10 +865,14 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.broadcast(ClientEvent::Sampled, true);
         let has_readers = readers(self);
         self.poll_fans();
-        // Keep a steady one-second rhythm, but do not try to catch up after
-        // a stall (sleep, a slow provider): skip to the next whole period.
-        let due = self.next_sample.map_or(now, |due| due + self.sample_period);
-        self.next_sample = Some(if due > now { due } else { now + self.sample_period });
+        // Keep a steady rhythm, but do not try to catch up after a stall
+        // (sleep, a slow provider): skip to the next whole period. The
+        // period is the one for those who read now, so that the sample that
+        // found the last client gone already waits for the log's interval.
+        let period = self.sample_period();
+        let due = self.next_sample.map_or(now, |due| due + period);
+        self.next_sample = Some(if due > now { due } else { now + period });
+        self.last_sample = Some(now);
         // The tick is also how a vanished sensor client is noticed.
         if tick_settles(had_readers, has_readers, self.parts.logger.is_enabled()) {
             self.settle();
@@ -866,14 +905,31 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     }
 }
 
+/// The time between two samples. `reader_period` while a sensor client or a
+/// fan curve reads them. While only the log does (`log_interval` is `Some`),
+/// the log's interval, since [`SensorLogger::record`] drops every sample before
+/// it and each one costs a round trip to the worker and a read of every due
+/// provider; at most [`LOG_SAMPLE_CAP`], so that the providers that need a
+/// recent previous reading still get one. Never below `reader_period`.
+fn sample_period(
+    reader_period: Duration,
+    readers: bool,
+    log_interval: Option<Duration>,
+) -> Duration {
+    match log_interval {
+        Some(interval) if !readers => interval.min(LOG_SAMPLE_CAP).max(reader_period),
+        _ => reader_period,
+    }
+}
+
 /// Whether a sample tick has to settle what the service samples for: when
 /// the tick found the last client reading sensors gone, or when no client
 /// reads and nothing is logged, so that sampling stops unless a fan curve
 /// needs it.
 ///
 /// Not on every tick without a reader: with logging on that is every
-/// second for as long as the service runs, and settling lists and resolves
-/// every watched key again.
+/// log interval (see [`sample_period`]) for as long as the service runs, and
+/// settling lists and resolves every watched key again.
 fn tick_settles(had_readers: bool, has_readers: bool, logging: bool) -> bool {
     !has_readers && (had_readers || !logging)
 }
@@ -2158,6 +2214,182 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.log_dir);
         }
+    }
+
+    /// Turns logging on at `interval_secs`.
+    fn start_logging(stepped: &mut SteppedHost, interval_secs: u32) {
+        let logging = LoggingConfig { enabled: true, interval_secs, ..LoggingConfig::default() };
+        let answer = stepped.ask(Request::SetLogging(logging), None);
+        assert!(
+            matches!(answer, Response::Ok),
+            "(turn logging on): expected Ok | received: {answer:?}"
+        );
+    }
+
+    /// Connects a client that reads sensors, as id `id`. The events it is
+    /// sent are kept in the returned receiver, which has room for the test.
+    fn connect_sensor_client(
+        stepped: &mut SteppedHost,
+        id: u64,
+    ) -> std::sync::mpsc::Receiver<ClientEvent> {
+        let (sink, events) = std::sync::mpsc::sync_channel(64);
+        stepped.host.handle(Event::Subscribe { id, sensors: true, sink });
+        events
+    }
+
+    /// Takes the sample that is due and returns how long the host then waits
+    /// for the next. The loop in `Host::run` does this once the time has come.
+    fn wait_after_the_due_sample(host: &mut Host<MemoryStateStore>) -> Duration {
+        let due =
+            host.next_sample.expect("(sampling): expected a sample to be due | received: none");
+        host.run_due(due);
+        let next =
+            host.next_sample.expect("(sampling): expected one more to be due | received: none");
+        next.saturating_duration_since(due)
+    }
+
+    const LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn the_sample_period_is_the_log_interval_only_while_nothing_but_the_log_reads() {
+        let reader = Duration::from_secs(1);
+        let five = Some(Duration::from_secs(5));
+        let cases = [
+            // (readers, log interval) and the period.
+            ((false, None), reader, "nobody reads, nothing is logged"),
+            ((true, None), reader, "a client reads"),
+            ((false, five), LOG_INTERVAL, "only the log reads"),
+            ((true, five), reader, "a client reads and the log does"),
+            ((false, Some(Duration::from_secs(1))), reader, "a log interval of one second"),
+            ((false, Some(Duration::from_secs(3_600))), LOG_SAMPLE_CAP, "the longest interval"),
+            ((false, Some(Duration::from_secs(30))), LOG_SAMPLE_CAP, "an interval at the cap"),
+        ];
+        for ((readers, log_interval), expected, what) in cases {
+            assert_eq!(
+                sample_period(reader, readers, log_interval),
+                expected,
+                "(sample period, {what}): expected {expected:?}"
+            );
+        }
+        // A test that samples faster than the service does keeps its pace
+        // for a client and slows to the interval for the log alone.
+        let fast = Duration::from_millis(50);
+        assert_eq!(sample_period(fast, true, five), fast, "(fast period with a client)");
+        assert_eq!(sample_period(fast, false, five), LOG_INTERVAL, "(fast period, log only)");
+    }
+
+    #[test]
+    fn logging_alone_samples_at_the_log_interval_not_every_second() {
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        start_logging(&mut stepped, 5);
+        // The first sample is at once, so the first row comes without
+        // waiting for an interval.
+        let first_due = stepped.host.next_sample.expect("(sampling after logging was turned on)");
+        assert!(
+            first_due <= Instant::now(),
+            "(first sample after logging was turned on): expected it already due"
+        );
+        for sample in 1..=2 {
+            assert_eq!(
+                wait_after_the_due_sample(&mut stepped.host),
+                LOG_INTERVAL,
+                "(wait after sample {sample} with only the log reading): expected the 5 s interval"
+            );
+        }
+    }
+
+    #[test]
+    fn the_log_interval_is_capped_so_power_readings_keep_their_baseline() {
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        start_logging(&mut stepped, 3_600);
+        assert_eq!(
+            wait_after_the_due_sample(&mut stepped.host),
+            LOG_SAMPLE_CAP,
+            "(wait with a log interval of an hour): expected the cap"
+        );
+    }
+
+    #[test]
+    fn a_sensor_client_that_connects_between_log_samples_is_not_kept_waiting() {
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        start_logging(&mut stepped, 5);
+        wait_after_the_due_sample(&mut stepped.host);
+        let last = stepped.host.last_sample.expect("(the sample that was just taken)");
+
+        let events = connect_sensor_client(&mut stepped, 7);
+        assert_eq!(
+            stepped.host.next_sample.map(|due| due.saturating_duration_since(last)),
+            Some(SAMPLE_PERIOD),
+            "(time from the last sample to the next after a client connected): expected 1 s, not the 5 s of the log"
+        );
+        assert_eq!(
+            wait_after_the_due_sample(&mut stepped.host),
+            SAMPLE_PERIOD,
+            "(wait after a sample with a client reading): expected 1 s"
+        );
+        let seen: Vec<ClientEvent> = events.try_iter().collect();
+        assert!(
+            seen.contains(&ClientEvent::Sampled),
+            "(events of the client that connected): expected a sample | received: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_log_that_is_alone_again_goes_back_to_the_interval() {
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        start_logging(&mut stepped, 5);
+        let _events = connect_sensor_client(&mut stepped, 7);
+        assert_eq!(wait_after_the_due_sample(&mut stepped.host), SAMPLE_PERIOD, "(with a client)");
+
+        stepped.host.handle(Event::Unsubscribed(7));
+        assert_eq!(
+            wait_after_the_due_sample(&mut stepped.host),
+            LOG_INTERVAL,
+            "(wait after the client left): expected the 5 s interval again"
+        );
+    }
+
+    #[test]
+    fn a_client_that_vanished_is_noticed_by_the_tick_and_the_log_slows() {
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        start_logging(&mut stepped, 5);
+        let events = connect_sensor_client(&mut stepped, 7);
+        assert_eq!(wait_after_the_due_sample(&mut stepped.host), SAMPLE_PERIOD, "(with a client)");
+
+        // Its connection is gone, with no `Unsubscribed` yet: the sample's
+        // broadcast is what finds out.
+        drop(events);
+        assert_eq!(
+            wait_after_the_due_sample(&mut stepped.host),
+            LOG_INTERVAL,
+            "(wait after the sample that found the client gone): expected the 5 s interval"
+        );
+    }
+
+    #[test]
+    fn a_fan_curve_keeps_the_second_while_the_log_is_on() {
+        let hardware = FakeHardware::default();
+        hardware.set_fan_layout(board_layout(FanAvailability::Controllable));
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        stepped.host.core.accept_fan_curves_in_tests();
+        stepped.host.parts.hardware = Box::new(hardware);
+        start_logging(&mut stepped, 5);
+        assert_eq!(
+            wait_after_the_due_sample(&mut stepped.host),
+            LOG_INTERVAL,
+            "(wait with no curve): expected the 5 s interval"
+        );
+
+        let answer = stepped.ask(Request::SetFans(vec![curve_on(1)]), None);
+        assert!(
+            matches!(answer, Response::Ok),
+            "(set a curve): expected Ok | received: {answer:?}"
+        );
+        assert_eq!(
+            wait_after_the_due_sample(&mut stepped.host),
+            SAMPLE_PERIOD,
+            "(wait with a curve followed): expected 1 s, the curve reads the sensors"
+        );
     }
 
     /// A key in the real hive of the user this test runs as, so that the

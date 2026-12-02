@@ -47,7 +47,10 @@ the state the service is in almost all the time.
   worker* (`syspilot-sensors.exe`, next to the service), asks it for a
   sample once a second and lets it exit when the last subscriber leaves. With
   the app closed, logging off and no fan curve turned on, no sensor is read
-  and no worker exists.
+  and no worker exists. With logging on and nothing else reading, the
+  service asks once per log interval (5 s by default, at most 30 s) instead of
+  once a second, since the logger drops every sample before its row is due
+  ([decision 71](../decisions.md#71-with-only-the-log-reading-the-service-samples-at-its-interval)).
   A hung driver or SMBus call can't stall the service, and the service
   carries no hardware code ([decision 16](../decisions.md#16-sensors-are-read-by-a-worker-process)).
   The first use of the Windows performance counters used to cost 6.7 MB of
