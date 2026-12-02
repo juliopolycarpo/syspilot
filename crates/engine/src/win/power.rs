@@ -182,6 +182,10 @@ fn read_utf16_name(
         }
         // `u16` elements keep the buffer aligned for the UTF-16 text.
         let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+        // The size handed to the call is what the buffer holds, whatever the
+        // size call said, so a caller's SAFETY argument ("writable for `size`
+        // bytes") holds by construction. Saturating can only under-report.
+        size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
         status = read(Some(&mut buffer), &mut size);
         match status {
             0 => {
@@ -199,8 +203,9 @@ fn plan_name(scheme: &GUID) -> Result<String, OsError> {
     read_utf16_name(|buffer, size| {
         let target = buffer.map_or(ptr::null_mut(), |buffer| buffer.as_mut_ptr().cast());
         // SAFETY: a null buffer asks for the size, written to `size`; a
-        // buffer is writable for the `size` bytes the size call reported;
-        // the GUID refers to a value that outlives the call.
+        // buffer is writable for the `size` bytes `read_utf16_name` passes
+        // with it, which it sets to the buffer's own length in bytes; the
+        // GUID refers to a value that outlives the call.
         unsafe {
             PowerReadFriendlyName(ptr::null_mut(), scheme, ptr::null(), ptr::null(), target, size)
         }
@@ -727,6 +732,27 @@ mod tests {
         let name = read_utf16_name(|buffer, size| source.read(buffer, size));
         assert_eq!(name.as_deref(), Ok("Balanced"), "(steady name): {name:?}");
         assert_eq!(source.calls, 2, "(calls): expected a size call and a read");
+    }
+
+    /// A size call that reports an odd number of bytes gets a buffer of whole
+    /// `u16`s, and the read must be told the buffer's size, not the odd one.
+    #[test]
+    fn the_read_is_given_the_size_of_the_buffer_it_writes_to() {
+        let mut given = Vec::new();
+        let name = read_utf16_name(|buffer, size| {
+            let Some(buffer) = buffer else {
+                *size = 5;
+                return 0;
+            };
+            given.push((*size, buffer.len() * 2));
+            0
+        });
+        assert_eq!(name.as_deref(), Ok(""), "(zeroed buffer): expected an empty name");
+        assert_eq!(
+            given,
+            [(6, 6)],
+            "(size passed with the buffer): expected the buffer's bytes, 6 for a size call of 5 | received: {given:?}"
+        );
     }
 
     #[test]
