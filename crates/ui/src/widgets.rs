@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use windows_reactor::*;
 
+use crate::keys::{Keys, TextBoxKey};
 use crate::model::{Badge, CurveShape, Tone};
 
 /// Space between tightly related things, e.g. a title and its caption.
@@ -218,6 +219,48 @@ pub fn on_text<C: Component>(
     map: impl Fn(String) -> C::Message + 'static,
 ) -> Callback<Rc<str>> {
     context.callback(move |text: Rc<str>| map(text.to_string()))
+}
+
+/// `input` with a key handler: windows-reactor 0.101 gives only a `Border`
+/// key events, but the press of a key tunnels down from the window through
+/// every ancestor of the box that has focus, so a border around the box
+/// hears it. It has no padding, line or fill and the box keeps its own
+/// alignment, so nothing about the layout changes.
+pub fn with_keys(input: TextBox, handler: RoutedCallback<KeyEventInfo>) -> Border {
+    Border::new().on_preview_key_down(handler).content(input)
+}
+
+/// The key handler of a text box, for [`with_keys`]: Enter sends `confirm`
+/// and Escape sends `cancel`, each only where `keys` says it does something
+/// (see [`crate::keys`]). A press that does something is taken, so that the
+/// box never sees it; any other press goes on as it would without a handler.
+/// It listens before the box does, which is why Enter doesn't end up as a
+/// line break or a beep first.
+pub fn on_enter_escape<C: Component>(
+    context: &ViewContext<C>,
+    keys: Keys,
+    confirm: C::Message,
+    cancel: C::Message,
+) -> RoutedCallback<KeyEventInfo>
+where
+    C::Message: Clone,
+{
+    let confirm = context.message(confirm);
+    let cancel = context.message(cancel);
+    RoutedCallback::new(move |event: KeyEventInfo| {
+        let Some(key) = TextBoxKey::pressed(event.key, event.status.was_down, event.modifiers)
+        else {
+            return false;
+        };
+        if !keys.acts_on(key) {
+            return false;
+        }
+        match key {
+            TextBoxKey::Enter => confirm.call(()),
+            TextBoxKey::Escape => cancel.call(()),
+        }
+        true
+    })
 }
 
 /// A section heading inside a page.

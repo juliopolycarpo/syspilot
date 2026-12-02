@@ -191,6 +191,11 @@ impl CustomForm {
         Self { kind: self.kind, ..Self::default() }
     }
 
+    /// Whether any text has been entered, whatever the choices say.
+    pub fn has_text(&self) -> bool {
+        !self.has_no_text()
+    }
+
     /// Whether no text has been entered, whatever the choices say.
     fn has_no_text(&self) -> bool {
         [
@@ -354,6 +359,33 @@ mod tests {
             form.key.is_empty(),
             "(refused, typing since): expected no mix | received: {form:?}"
         );
+    }
+
+    #[test]
+    fn a_form_has_text_when_any_of_its_boxes_does_and_a_choice_is_not_text() {
+        assert!(!CustomForm::default().has_text(), "(empty form): expected no text");
+        let chosen = CustomForm {
+            kind: 2,
+            scope: 1,
+            data_type: 3,
+            start: 2,
+            account: 1,
+            ..CustomForm::default()
+        };
+        assert!(!chosen.has_text(), "(choices only): expected no text | received: {chosen:?}");
+        for field in [
+            Field::Title,
+            Field::Key,
+            Field::Name,
+            Field::Data,
+            Field::Service,
+            Field::Program,
+            Field::Arguments,
+        ] {
+            let mut form = CustomForm::default();
+            form.set_text(field, "x".to_owned());
+            assert!(form.has_text(), "({field:?} typed): expected text | received: {form:?}");
+        }
     }
 
     #[test]

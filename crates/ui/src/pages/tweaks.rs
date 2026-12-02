@@ -4,6 +4,7 @@ use syspilot_proto::catalog::Category;
 use windows_reactor::*;
 
 use crate::app::{Action, App, Message};
+use crate::keys;
 use crate::model::{self, Tone, TweakDetails, TweakRow, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
@@ -159,12 +160,22 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     if unfiltered > 8 {
         let mut filter_bar = vec![KeyedView::new(
             "box",
-            TextBox::new()
-                .text(app.filter.clone())
-                .placeholder_text("Filter by name, description or ID")
-                .on_text_changed(widgets::on_text(context, Message::Filter))
-                .automation_name("Filter")
-                .width(320.0),
+            // Escape clears the filter, as "Clear" does. Enter has nothing to
+            // do: the list follows the text as it is typed.
+            widgets::with_keys(
+                TextBox::new()
+                    .text(app.filter.clone())
+                    .placeholder_text("Filter by name, description or ID")
+                    .on_text_changed(widgets::on_text(context, Message::Filter))
+                    .automation_name("Filter")
+                    .width(320.0),
+                widgets::on_enter_escape(
+                    context,
+                    keys::filter(&app.filter),
+                    Message::Filter(app.filter.clone()),
+                    Message::Filter(String::new()),
+                ),
+            ),
         )];
         if !app.filter.is_empty() {
             filter_bar.push(KeyedView::new(
