@@ -2754,7 +2754,9 @@ read without following a link, and written as a new sibling renamed over it,
 after removing whatever stood at the sibling's name. The checks that open a directory without following links, hold
 it and compare volumes are the ones the update companion's placement uses
 (`crates/ui/src/folder_checks.rs`). If the instance's folder is missing, the
-app makes it, owned by Administrators.
+app makes it, owned by Administrators, by name inside the held `Local`
+folder as well (#358), so a mount point set on `Local` can't take it
+out of the profile.
 
 A failed check (the profile isn't listed, is on another volume, a folder is a
 link or has another owner) sends the read and the write to the running

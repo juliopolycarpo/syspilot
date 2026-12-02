@@ -28,15 +28,16 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use syspilot_proto::win::{
-    ADMINISTRATORS_SID, LOCAL_SYSTEM_SID, OwnedHandle, SecurityDescriptor, create_dir_with,
-    object_owner_sid,
+    ADMINISTRATORS_SID, LOCAL_SYSTEM_SID, OwnedHandle, SecurityDescriptor, object_owner_sid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
 };
 
-use crate::folder_checks::{open_real_directory, require_volume};
-use crate::relative_file::{create_new_in, open_existing_in, remove_in, rename_over};
+use crate::folder_checks::{held_real_directory, open_real_directory, require_volume};
+use crate::relative_file::{
+    create_new_in, open_existing_in, open_or_create_directory_in, remove_in, rename_over,
+};
 
 /// The most of a file this reads: the preferences are a few hundred bytes.
 const MAX_READ_BYTES: u64 = 1 << 20;
@@ -110,16 +111,21 @@ pub fn open_checked_folder(
         }
         let is_last = names.peek().is_none();
         let what = if name.is_none() { "profile folder" } else { "folder in the profile" };
-        let handle = match open_real_directory(&path, what, 0) {
-            Err(error) if is_last && error.kind() == io::ErrorKind::NotFound => {
+        let handle = match (open_real_directory(&path, what, 0), held.last(), name) {
+            (Err(error), Some(parent), Some(name))
+                if is_last && error.kind() == io::ErrorKind::NotFound =>
+            {
                 if !create {
                     exists = false;
                     break;
                 }
-                make_administrators_folder(&path)?;
-                open_real_directory(&path, what, 0)?
+                // Made by name inside the held folder above, not by path: that
+                // folder may have turned into a mount point since it was
+                // checked, and a path through it would lead out of the profile.
+                let made = open_or_create_directory_in(parent, name, &administrators_owner()?)?;
+                held_real_directory(made, what, &path)?
             }
-            other => other?,
+            (other, ..) => other?,
         };
         require_trusted_owner(&handle, user_sid, what, &path)?;
         require_volume(&handle, volume, what, &path)?;
@@ -128,14 +134,11 @@ pub fn open_checked_folder(
     Ok(CheckedFolder { path, exists, held })
 }
 
-/// Makes the folder `path`, which Administrators own. One that appeared
-/// meanwhile is fine: the walk opens whatever is there and checks it.
-fn make_administrators_folder(path: &Path) -> io::Result<()> {
-    let descriptor = SecurityDescriptor::from_sddl("O:BA")?;
-    match create_dir_with(path, &descriptor) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-        _ => Ok(()),
-    }
+/// The descriptor a made folder gets: Administrators own it, and its access
+/// list is inherited. One that appeared meanwhile is opened as it is and
+/// checked like any other.
+fn administrators_owner() -> io::Result<SecurityDescriptor> {
+    SecurityDescriptor::from_sddl("O:BA")
 }
 
 impl CheckedFolder {
@@ -433,6 +436,31 @@ mod tests {
     /// while it is held (the share mode lets them) and make it a junction. A
     /// path through it then leads into the junction's target, which here is a
     /// folder the elevated app may write in and the user may not.
+    #[test]
+    fn a_folder_made_in_a_parent_that_became_a_mount_point_is_not_made_through_it() {
+        let profile = ProfileScratch::new("parent-swapped");
+        // The walk's hold on Local, then the user's mount point on it.
+        let local = open_real_directory(&profile.local(), "Local", 0).unwrap();
+        let target = profile.beside().join("elsewhere");
+        profile.make_owned(&target);
+        set_mount_point(&profile.local(), &target);
+
+        let made = open_or_create_directory_in(
+            &local,
+            ProfileScratch::INSTANCE,
+            &SecurityDescriptor::from_sddl(&format!("O:{}", own_sid())).unwrap(),
+        );
+        assert!(
+            made.is_err(),
+            "(folder made in Local after it became a mount point): expected an error | received: {made:?}"
+        );
+        assert_eq!(
+            fs::read_dir(&target).unwrap().count(),
+            0,
+            "(mount point's target): expected nothing made in it"
+        );
+    }
+
     #[test]
     fn a_folder_that_becomes_a_junction_while_held_is_neither_read_nor_written_through() {
         let profile = ProfileScratch::new("swapped");
