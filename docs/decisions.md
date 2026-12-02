@@ -2360,6 +2360,48 @@ against 9, which is why the pages that show it were captured before and after
 **Alternative.** Rename the state in the protocol too. That changes a message
 and needs a `PROTOCOL_VERSION` bump for a word the user never reads there.
 
+## 61. Two entries that set one value to different data are refused, and the later one of a stored pair isn't enforced
+
+**Decision.** Turning on a tweak, saving a custom action that is on, and applying a
+profile are refused when an entry that is on sets the same target to different
+data. The target is a registry value (scope, key and name), a service's start type,
+or a power setting (the plugged in and on battery values are told apart, so one
+entry may set one and another the other). A command has no single target and
+never clashes. The refusal is `Invalid` with a line that names both entries:
+"Other first value sets the same value as First scratch value, but to something else.
+Turn First scratch value off first." The registry path is in the history, not in
+that line. Same data on both is no clash. The pure check is `engine::clash`, with
+`Action::conflict_target` underneath; it adds no message and no field, so
+`PROTOCOL_VERSION` stays.
+
+A profile saved before this holds such a pair on some machines. The service
+starts anyway and doesn't touch the file. Entries are put in an order, tweaks as
+they were turned on and then custom actions as they are listed, and an entry that
+clashes with an earlier one that is enforced is not enforced: it applies nothing,
+puts back what it applied, and shows Failed with the same line, with one history
+line that names the value. It stays turned on in the profile. An entry that
+clashes only with a refused one is enforced. Turning the earlier one off lets the
+later one apply at once.
+
+**Why.** Each restore by one entry is drift to the other. After three restores one
+becomes contested, and the two then trade the value once per back-off, up to an
+hour apart, with a history that blames "another program" (#283). Neither entry is
+wrong, and the engine can't tell which the user means, so a pair can't be turned
+on. For a stored pair the least surprising order is the one the user created, and
+refusing to start or rewriting the profile would be worse than showing a Failed
+entry.
+
+**Alternative.** Leave units that share a value out of each other's drift
+accounting. That keeps both enabled and still has them overwrite each other on
+every trigger, so the value depends on the order of events.
+
+**Cost.** The order between a tweak and a custom action is a rule, not a record:
+the profile doesn't say which was turned on first. Case differences in names are
+ignored for ASCII only. Two entries that set different keys that Windows ties
+together (a policy and the setting it overrides) aren't found: that needs
+knowledge of the catalog, which the catalog's own one-owner-per-target test covers
+for built-in tweaks.
+
 ## 62. Enter and Escape in the text boxes go through a border; the dialogs keep their own keys
 
 **Decision.** Each text box of the app sits in a plain `Border` (no padding,

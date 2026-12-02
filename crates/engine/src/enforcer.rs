@@ -98,6 +98,16 @@ pub struct Entry {
     pub not_applicable: Option<String>,
 }
 
+/// Why an enabled entry is not enforced: it sets a value that an earlier
+/// entry sets to other data. See [`Enforcer::set_refused`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// What the status says, in the words of a user.
+    pub reason: String,
+    /// The value both set, for the history line.
+    pub target: String,
+}
+
 /// Tunables of the contested-value handling.
 #[derive(Debug, Clone, Copy)]
 pub struct EnforcerConfig {
@@ -294,6 +304,8 @@ pub struct Enforcer {
     config: EnforcerConfig,
     entries: Vec<Entry>,
     enabled: BTreeSet<String>,
+    /// Enabled entries that aren't enforced, by ID. See [`Enforcer::set_refused`].
+    refused: HashMap<String, Refusal>,
     applied: Vec<AppliedUnit>,
     runtime: HashMap<UnitKey, Runtime>,
     history: VecDeque<HistoryEvent>,
@@ -358,6 +370,7 @@ impl Enforcer {
             config,
             entries: Vec::new(),
             enabled: BTreeSet::new(),
+            refused: HashMap::new(),
             applied: Vec::new(),
             runtime: HashMap::new(),
             history: VecDeque::new(),
@@ -505,6 +518,30 @@ impl Enforcer {
     pub fn configure(&mut self, entries: Vec<Entry>, enabled: impl IntoIterator<Item = String>) {
         self.entries = entries;
         self.enabled = enabled.into_iter().collect();
+    }
+
+    /// Names the enabled entries that are not enforced because they set a
+    /// value that an earlier entry sets to other data, each with why. Such an
+    /// entry applies nothing and puts back what it applied, and its status is
+    /// Failed with the reason: two entries that restore each other's value
+    /// would drift forever, and each would blame the other as "another
+    /// program". Replaces what was set before; call it after
+    /// [`Enforcer::configure`] and before [`Enforcer::reconcile`]. An entry
+    /// refused now and not before is told once in the history.
+    pub fn set_refused(&mut self, refused: HashMap<String, Refusal>) {
+        let mut newly: Vec<(&String, &Refusal)> = refused
+            .iter()
+            .filter(|(id, refusal)| self.refused.get(*id) != Some(*refusal))
+            .collect();
+        newly.sort_by_key(|(id, _)| *id);
+        let lines: Vec<(String, String)> = newly
+            .into_iter()
+            .map(|(id, refusal)| (id.clone(), format!("{}: {}", refusal.target, refusal.reason)))
+            .collect();
+        self.refused = refused;
+        for (id, detail) in lines {
+            self.record(&id, HistoryKind::Failed, detail);
+        }
     }
 
     /// Says whether what is wanted is unknown: `reason` is why the profile
@@ -1052,7 +1089,10 @@ impl Enforcer {
 
     /// Whether the entry should currently be enforced.
     fn is_wanted(&self, entry: &Entry) -> bool {
-        self.enabled.contains(&entry.id) && !entry.audit && entry.not_applicable.is_none()
+        self.enabled.contains(&entry.id)
+            && !entry.audit
+            && entry.not_applicable.is_none()
+            && !self.refused.contains_key(&entry.id)
     }
 
     fn triggers_of(&self, unit: &AppliedUnit) -> &[Trigger] {
@@ -1660,6 +1700,11 @@ impl Enforcer {
     ) -> ActionStatus {
         if let Some(reason) = &entry.not_applicable {
             let state = ActionState::NotApplicable { reason: reason.clone() };
+            return ActionStatus { state, current: String::new() };
+        }
+        // Turned on, but not enforced: it would fight an earlier entry.
+        if let Some(refusal) = self.refused.get(&entry.id) {
+            let state = ActionState::Failed { error: refusal.reason.clone() };
             return ActionStatus { state, current: String::new() };
         }
         let targets = match self.targets_of(action, users, plans) {
@@ -5523,6 +5568,116 @@ dc = 5
             failed
         );
         assert_eq!(combine([not_applicable.clone()].iter()), not_applicable);
+    }
+
+    /// The fixture's key with two entries on `Value`: `first` wants 1 and
+    /// `second` wants 2, both turned on, where the system holds 7.
+    fn fixture_with_two_entries_on_one_value() -> Fixture {
+        let mut fixture = Fixture::new();
+        let entries = vec![
+            registry_entry("first", Scope::Machine, "Value", 1),
+            registry_entry("second", Scope::Machine, "Value", 2),
+        ];
+        fixture.enforcer.configure(entries, ["first".to_owned(), "second".to_owned()]);
+        fixture
+    }
+
+    /// `second` refused for clashing with `first`, as the service says it.
+    fn second_is_refused() -> HashMap<String, Refusal> {
+        let refusal = Refusal {
+            reason: "second sets the same value as first, but to something else.".into(),
+            target: format!(r"HKLM\{KEY}\Value"),
+        };
+        HashMap::from([("second".to_owned(), refusal)])
+    }
+
+    /// Regression test for #283: with the later entry refused, the first one
+    /// is applied and kept, and the two never trade the value.
+    #[test]
+    fn a_refused_entry_does_not_fight_the_one_it_clashes_with() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+        let delivered = fixture.pump_changes();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after both are turned on): expected the first entry's data"
+        );
+        assert_eq!(
+            fixture.kinds(),
+            [HistoryKind::Failed, HistoryKind::Applied],
+            "(history, {delivered} notifications delivered): expected the refusal told once and the first applied, with no restore or contest"
+        );
+        let states: Vec<ActionState> =
+            fixture.enforcer.status().into_iter().map(|status| status.state).collect();
+        let reason = "second sets the same value as first, but to something else.";
+        assert_eq!(
+            states,
+            [ActionState::Compliant, ActionState::Failed { error: reason.into() }],
+            "(entry states): expected the first Compliant and the second Failed with the reason"
+        );
+        assert!(fixture.enforcer.status()[1].enabled, "(second): expected it still turned on");
+    }
+
+    #[test]
+    fn a_refusal_names_the_value_in_the_history_and_is_told_once() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.set_refused(second_is_refused());
+        let lines = details_of_kind(&fixture.enforcer, HistoryKind::Failed);
+        assert_eq!(
+            lines,
+            [format!(
+                r"HKLM\{KEY}\Value: second sets the same value as first, but to something else."
+            )],
+            "(Failed lines after the same refusal twice): expected one, naming the value"
+        );
+    }
+
+    /// An entry applied before the clash was known is put back, with the
+    /// first entry's value in place.
+    #[test]
+    fn refusing_an_applied_entry_puts_its_change_back() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.reconcile();
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(2)),
+            "(both applied, no refusal): expected the later write to hold"
+        );
+
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+        fixture.pump_changes();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(second refused after it was applied): expected the first entry's data back"
+        );
+        assert_eq!(
+            fixture.kinds(),
+            [
+                HistoryKind::Applied,
+                HistoryKind::Applied,
+                HistoryKind::Failed,
+                HistoryKind::Reverted
+            ],
+            "(history): expected the second reverted once, with no restore after"
+        );
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["first"], "(applied units)");
+    }
+
+    #[test]
+    fn lifting_the_refusal_lets_the_entry_apply() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+        fixture.enforcer.set_refused(HashMap::new());
+        fixture.enforcer.reconcile();
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["first", "second"]);
     }
 
     #[test]

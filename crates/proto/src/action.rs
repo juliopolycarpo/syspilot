@@ -223,18 +223,49 @@ impl Action {
         }
     }
 
+    /// The one thing both actions set when they set it to different data:
+    /// the registry value, the service's start type or the power setting,
+    /// described as [`Action::describe`] does but without the data. `None`
+    /// when they set different things, or the same thing to the same data, or
+    /// when the action has no single target (a command).
+    ///
+    /// Two actions that clash fight: each restore by one is drift to the
+    /// other. Names compare as Windows does for the registry and service
+    /// names (ignoring case); a power setting is told by its GUIDs, and its
+    /// plugged in and on battery values clash separately.
+    pub fn conflict_target(&self, other: &Action) -> Option<String> {
+        match (self, other) {
+            (Self::Registry(a), Self::Registry(b)) => {
+                let same_value = a.scope == b.scope
+                    && a.key.eq_ignore_ascii_case(&b.key)
+                    && a.name.eq_ignore_ascii_case(&b.name);
+                (same_value && a.data != b.data).then(|| a.target_path())
+            }
+            (Self::Service(a), Self::Service(b)) => (a.service.eq_ignore_ascii_case(&b.service)
+                && a.start != b.start)
+                .then(|| format!("Service {} start type", a.service)),
+            (Self::Power(a), Self::Power(b)) => {
+                let same_setting = matches!(
+                    (parse_guid(&a.subgroup), parse_guid(&a.setting)),
+                    (Some(subgroup), Some(setting))
+                        if parse_guid(&b.subgroup) == Some(subgroup)
+                            && parse_guid(&b.setting) == Some(setting)
+                );
+                // A source one of them leaves alone is not in dispute.
+                let differs =
+                    |x: Option<u32>, y: Option<u32>| x.zip(y).is_some_and(|(x, y)| x != y);
+                (same_setting && (differs(a.ac, b.ac) || differs(a.dc, b.dc)))
+                    .then(|| format!("Power setting {}/{}", a.subgroup, a.setting))
+            }
+            _ => None,
+        }
+    }
+
     /// One-line technical description for the Advanced level, e.g.
     /// `HKLM\SOFTWARE\Policies\…\AllowTelemetry = dword:0`.
     pub fn describe(&self) -> String {
         match self {
-            Self::Registry(action) => {
-                let root = match action.scope {
-                    Scope::Machine => "HKLM",
-                    Scope::User => "HKCU",
-                };
-                let name = if action.name.is_empty() { "(Default)" } else { &action.name };
-                format!(r"{root}\{}\{name} = {}", action.key, action.data)
-            }
+            Self::Registry(action) => format!("{} = {}", action.target_path(), action.data),
             Self::Service(action) => {
                 format!("Service {} start type = {}", action.service, action.start)
             }
@@ -298,6 +329,16 @@ impl fmt::Display for CommandLine {
 }
 
 impl RegistryAction {
+    /// The value without its data, e.g. `HKLM\SOFTWARE\Policies\…\AllowTelemetry`.
+    fn target_path(&self) -> String {
+        let root = match self.scope {
+            Scope::Machine => "HKLM",
+            Scope::User => "HKCU",
+        };
+        let name = if self.name.is_empty() { "(Default)" } else { &self.name };
+        format!(r"{root}\{}\{name}", self.key)
+    }
+
     fn validate(&self) -> Result<(), InvalidField> {
         let key = &self.key;
         let well_formed = !key.is_empty()
@@ -707,6 +748,102 @@ mod tests {
             received, "Power setting sub/set AC = 100, DC unchanged",
             "(ac only): expected the untouched source named | received: {received:?}"
         );
+    }
+
+    fn service(name: &str, start: StartType) -> Action {
+        Action::Service(ServiceAction { service: name.into(), start })
+    }
+
+    fn power(setting: &str, ac: Option<u32>, dc: Option<u32>) -> Action {
+        Action::Power(PowerAction {
+            subgroup: "54533251-82be-4824-96c1-47b60b740d00".into(),
+            setting: setting.into(),
+            ac,
+            dc,
+        })
+    }
+
+    #[test]
+    fn registry_value_set_to_other_data_conflicts_and_names_the_value() {
+        let target = registry(r"SOFTWARE\X", RegData::Dword(0))
+            .conflict_target(&registry(r"software\x", RegData::Dword(1)));
+        assert_eq!(
+            target.as_deref(),
+            Some(r"HKLM\SOFTWARE\X\Value"),
+            "(same value, other data, key case differs): expected the value's path"
+        );
+    }
+
+    #[test]
+    fn registry_values_that_are_not_in_dispute_do_not_conflict() {
+        let base = registry(r"SOFTWARE\X", RegData::Dword(0));
+        let user_hive = Action::Registry(RegistryAction {
+            scope: Scope::User,
+            key: r"SOFTWARE\X".into(),
+            name: "Value".into(),
+            data: RegData::Dword(1),
+        });
+        let other_name = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: r"SOFTWARE\X".into(),
+            name: "Other".into(),
+            data: RegData::Dword(1),
+        });
+        for (label, other) in [
+            ("same data", registry(r"SOFTWARE\X", RegData::Dword(0))),
+            ("other key", registry(r"SOFTWARE\Y", RegData::Dword(1))),
+            ("other hive", user_hive),
+            ("other value name", other_name),
+        ] {
+            let received = base.conflict_target(&other);
+            assert!(received.is_none(), "({label}): expected no conflict | received: {received:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_must_be_absent_conflicts_with_one_that_must_exist() {
+        let absent = registry(r"SOFTWARE\X", RegData::Absent);
+        let present = registry(r"SOFTWARE\X", RegData::Dword(1));
+        assert!(absent.conflict_target(&present).is_some(), "(absent vs dword): expected conflict");
+        assert!(absent.conflict_target(&absent).is_none(), "(absent vs absent): expected none");
+    }
+
+    #[test]
+    fn a_service_start_type_set_two_ways_conflicts() {
+        let disabled = service("DiagTrack", StartType::Disabled);
+        assert_eq!(
+            disabled.conflict_target(&service("diagtrack", StartType::Manual)).as_deref(),
+            Some("Service DiagTrack start type")
+        );
+        assert!(disabled.conflict_target(&service("DiagTrack", StartType::Disabled)).is_none());
+        assert!(disabled.conflict_target(&service("Other", StartType::Manual)).is_none());
+    }
+
+    #[test]
+    fn a_power_setting_conflicts_only_on_a_source_both_set() {
+        let setting = "0cc5b647-c1df-4637-891a-dec35c318583";
+        let both = power(setting, Some(1), Some(1));
+        let target =
+            both.conflict_target(&power(&format!("{{{}}}", setting.to_uppercase()), Some(2), None));
+        assert!(target.is_some(), "(plugged in 1 vs 2, braces and case differ): expected conflict");
+        let ac_only = power(setting, Some(1), None);
+        let dc_only = power(setting, None, Some(5));
+        assert!(
+            ac_only.conflict_target(&dc_only).is_none(),
+            "(plugged in vs on battery): expected no conflict"
+        );
+        assert!(both.conflict_target(&power(setting, Some(1), Some(1))).is_none());
+        let elsewhere = power("12bbebe6-58d6-4636-95bb-3217ef867c1a", Some(9), Some(9));
+        assert!(both.conflict_target(&elsewhere).is_none(), "(other setting): expected none");
+    }
+
+    #[test]
+    fn actions_of_different_kinds_and_commands_never_conflict() {
+        let registry_action = registry(r"SOFTWARE\X", RegData::Dword(0));
+        let service_action = service("X", StartType::Manual);
+        let command_action = Action::Command(command(r"C:\x.exe"));
+        assert!(registry_action.conflict_target(&service_action).is_none());
+        assert!(command_action.conflict_target(&command_action).is_none());
     }
 
     #[test]

@@ -259,6 +259,17 @@ and retries once after a back-off that starts at one minute and doubles up to
 an hour. After a successful retry the unit is on probation for a minute; drift
 during probation goes straight back to contested with a longer back-off.
 
+## Entries that set one value differently
+
+Restoring is drift to the other writer, so two enabled entries that set the same
+registry value, service start type or power setting to different data would
+trade it. The service refuses to turn on the second one (a tweak, a custom action
+or a profile), naming both (decision 61). A profile stored before that rule can
+hold such a pair: the entry that comes first (tweaks in the order they were
+turned on, then custom actions) keeps the value, and the other isn't enforced. It
+is Failed with the reason, applies nothing and puts back what it applied. Same
+data on both is fine.
+
 ## States
 
 | State             | Meaning                                                                  |
