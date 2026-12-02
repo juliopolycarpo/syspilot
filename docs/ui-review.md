@@ -61,6 +61,11 @@ must print nothing: every control the keyboard can reach has an accessible
 name. Tab order follows reading order, which WinUI gives a layout that is
 built top to bottom.
 
+A page with a text box or a dialog also gets its keys pressed: type in the box
+(UI Automation's value pattern), press Enter and Escape with the keyboard and
+compare with decision 62. The table there says what each box does; a dialog
+that deletes must stay open on Cancel, so Enter in it keeps everything.
+
 ## What is not covered
 
 - **Display scaling.** Captures are taken at the desktop's scale. 150 % and
@@ -99,3 +104,4 @@ built top to bottom.
 | 2026-12-01 | Every page, Advanced, dark, resized to 440, 500 and 640 px wide | Sensors rows left the name 16 px at 640 px and broke it by letter; no other page broke down at those widths | Yes: a row that can't give its name 160 px goes in two lines |
 | 2026-12-01 | Every page, Simple and Advanced, dark, at 500 and 640 px; the window resized to 320 px with and without a least size | Without one the window went to 320 px: Home's figures wrapped by letter and the title bar's check box ran under the caption buttons | Yes: the window can't go under 500 by 400 px ([decision 44](decisions.md#44-the-window-has-a-least-size-of-500-by-400)) |
 | 2026-12-01 | Home (both levels), Sensors with the first group folded open and Custom actions (Advanced), dark, at 500, 640 and 1180 px; edges read with UI Automation | The Home category tiles cut off their count line; the rows of a folded Sensors group were narrower than the card's rows and centered; the custom action form's boxes ended 2 px past the card's padding edge in a page column under 554 px | Yes: the tiles grow with their text; the folded rows and the form take the inside of a card ([decision 45](decisions.md#45-a-folded-sensors-group-stretches-its-rows-across-the-control)) |
+| 2026-12-02 | Enter and Escape in the filter, the custom action form, the rename box, the new plan box and the six dialogs, in `--demo` on a CI runner (keyboard events, text set through UI Automation), on main and on the change; `-Unnamed` on Custom actions, Power and Privacy | On main no text box took either key; every dialog already closed on Escape, and Enter pressed its focused button (Cancel for the three that delete) | Yes: the text boxes take Enter and Escape ([decision 62](decisions.md#62-enter-and-escape-in-the-text-boxes-go-through-a-border-the-dialogs-keep-their-own-keys)); the dialogs are unchanged |

@@ -5,6 +5,7 @@ use windows_reactor::*;
 
 use crate::app::{App, Message};
 use crate::form::{self, Choice, Field};
+use crate::keys;
 use crate::model::{self, Tone};
 use crate::pages::tweaks::switch;
 use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
@@ -46,9 +47,10 @@ fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> K
     KeyedView::new(custom.id.clone(), widgets::card().content(row))
 }
 
-/// A labelled text box bound to a form field.
+/// A labelled text box bound to a form field, with the form's keys.
 fn text_field(
     context: &ViewContext<App>,
+    keys: &RoutedCallback<KeyEventInfo>,
     field: Field,
     label: &str,
     value: &str,
@@ -62,7 +64,9 @@ fn text_field(
         // the text happens to have.
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .on_text_changed(widgets::on_text(context, move |text| Message::FormText(field, text)));
-    let view = StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(label), input));
+    let view = StackPanel::new()
+        .spacing(GAP_TIGHT)
+        .children((widgets::caption(label), widgets::with_keys(input, keys.clone())));
     KeyedView::new(label, view)
 }
 
@@ -86,10 +90,24 @@ fn choice_field(
 
 fn add_form(app: &App, context: &ViewContext<App>) -> View {
     let form = &app.form;
+    // Enter adds and Escape clears, from any of the form's text boxes.
+    let keys = widgets::on_enter_escape(
+        context,
+        keys::custom_form(form, app.can_change()),
+        Message::AddCustom,
+        Message::ClearCustomForm,
+    );
     let mut fields = vec![
         // The hints form one example that is valid with the choices the
         // form starts on: a machine-wide number.
-        text_field(context, Field::Title, "Name", &form.title, "Hide recommendations in Start"),
+        text_field(
+            context,
+            &keys,
+            Field::Title,
+            "Name",
+            &form.title,
+            "Hide recommendations in Start",
+        ),
         choice_field(context, Choice::Kind, "What to keep in place", &form::KINDS, form.kind),
     ];
     match form.kind {
@@ -97,6 +115,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
             fields.push(choice_field(context, Choice::Scope, "Where", &form::SCOPES, form.scope));
             fields.push(text_field(
                 context,
+                &keys,
                 Field::Key,
                 "Key",
                 &form.key,
@@ -104,6 +123,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
             ));
             fields.push(text_field(
                 context,
+                &keys,
                 Field::Name,
                 "Value name",
                 &form.name,
@@ -117,12 +137,13 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                 form.data_type,
             ));
             if form.data_type != 3 {
-                fields.push(text_field(context, Field::Data, "Data", &form.data, "1"));
+                fields.push(text_field(context, &keys, Field::Data, "Data", &form.data, "1"));
             }
         }
         1 => {
             fields.push(text_field(
                 context,
+                &keys,
                 Field::Service,
                 "Service name (not its display name)",
                 &form.service,
@@ -139,6 +160,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
         _ => {
             fields.push(text_field(
                 context,
+                &keys,
                 Field::Program,
                 "Program (full path)",
                 &form.program,
@@ -146,6 +168,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
             ));
             fields.push(text_field(
                 context,
+                &keys,
                 Field::Arguments,
                 "Arguments",
                 &form.arguments,

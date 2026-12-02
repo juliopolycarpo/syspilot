@@ -6,6 +6,7 @@ use syspilot_proto::power::{PowerConfig, PowerPlanStatus, PowerSettingSpec, Powe
 use windows_reactor::*;
 
 use crate::app::{Action, App, Message, PowerInput};
+use crate::keys;
 use crate::model::power::{self as power_model, PowerRow, SwitchShown};
 use crate::model::{self, Tone};
 use crate::pages::settings::setting_with_wide_control;
@@ -150,6 +151,8 @@ fn plan_card(
     let enabled = app.can_change();
     let renaming = app.power_form.renaming.as_ref().filter(|(guid, _)| *guid == plan.guid);
     let (text, controls): (View, View) = if let Some((_, name)) = renaming {
+        let problem = power_model::typed_name_problem(power, name, Some(&plan.guid));
+        let savable = power_model::rename_entered(&plan.name, name) && problem.is_none();
         let field = TextBox::new()
             .text(name.clone())
             .automation_name(format!("New name of {}", plan.name))
@@ -157,8 +160,16 @@ fn plan_card(
             .width(PLAN_WIDTH)
             .horizontal_alignment(HorizontalAlignment::Left)
             .on_text_changed(widgets::on_text(context, |text| input(PowerInput::RenameText(text))));
-        let problem = power_model::typed_name_problem(power, name, Some(&plan.guid));
-        let savable = power_model::rename_entered(&plan.name, name) && problem.is_none();
+        // Enter is Save and Escape is Cancel, as the buttons beside it.
+        let field = widgets::with_keys(
+            field,
+            widgets::on_enter_escape(
+                context,
+                keys::rename_plan(enabled, savable),
+                input(PowerInput::SaveRename),
+                input(PowerInput::CancelRename),
+            ),
+        );
         let mut lines = vec![KeyedView::new("field", field)];
         if let Some(problem) = problem {
             lines.push(KeyedView::new("problem", name_caution(problem, app.palette)));
@@ -241,14 +252,26 @@ fn plan_card(
 /// The form that adds a plan as a copy of another.
 fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View {
     let enabled = app.can_change();
+    let problem = power_model::typed_name_problem(power, &app.power_form.name, None);
     let name = StackPanel::new().spacing(GAP_TIGHT).children((
         widgets::caption("Name"),
-        TextBox::new()
-            .text(app.power_form.name.clone())
-            .placeholder_text("Quiet")
-            .is_enabled(enabled)
-            .automation_name("Name of the new plan")
-            .on_text_changed(widgets::on_text(context, |text| input(PowerInput::NewName(text)))),
+        // Enter is Add and Escape empties the box.
+        widgets::with_keys(
+            TextBox::new()
+                .text(app.power_form.name.clone())
+                .placeholder_text("Quiet")
+                .is_enabled(enabled)
+                .automation_name("Name of the new plan")
+                .on_text_changed(widgets::on_text(context, |text| {
+                    input(PowerInput::NewName(text))
+                })),
+            widgets::on_enter_escape(
+                context,
+                keys::add_plan(enabled, &app.power_form.name, problem.is_some()),
+                input(PowerInput::Add),
+                input(PowerInput::NewName(String::new())),
+            ),
+        ),
     ));
     let from = StackPanel::new().spacing(GAP_TIGHT).grid_column(1).children((
         widgets::caption("Copy of"),
@@ -262,7 +285,6 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
         )
         .horizontal_alignment(HorizontalAlignment::Stretch),
     ));
-    let problem = power_model::typed_name_problem(power, &app.power_form.name, None);
     let add = Button::new()
         .style(ButtonStyle::Accent)
         .is_enabled(enabled && power_model::name_entered(&app.power_form.name) && problem.is_none())

@@ -395,6 +395,9 @@ pub enum Message {
     FormChoice(Choice, Option<usize>),
     /// "Add" on the custom action form.
     AddCustom,
+    /// Escape in a text box of the custom action form: what was typed is
+    /// dropped, the kind of action stays.
+    ClearCustomForm,
     /// "Remove" on a custom action.
     AskRemoveCustom(String),
     /// "Clear history".
@@ -1447,6 +1450,7 @@ impl Component for App {
                 }
             }
             Message::AddCustom => self.add_custom(context),
+            Message::ClearCustomForm => self.form = self.form.after_sending(),
             Message::AskRemoveCustom(id) => {
                 let title = self
                     .snapshot

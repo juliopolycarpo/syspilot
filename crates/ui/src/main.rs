@@ -10,6 +10,7 @@ mod backend;
 mod contrast;
 mod demo;
 mod form;
+mod keys;
 mod launch;
 mod locale;
 mod model;
