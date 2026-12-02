@@ -763,10 +763,7 @@ mod tests {
         let wide = |count: usize| "日".repeat(count);
         let key = format!(r"SOFTWARE\{}", wide(255));
         let result = registry(&key, RegData::Dword(1)).validate();
-        assert!(
-            result.is_ok(),
-            "(key part of 255 characters): expected valid | received: {result:?}"
-        );
+        assert_eq!(result, Ok(()), "(key part of 255 characters): expected valid");
         let key = format!(r"SOFTWARE\{}", wide(256));
         let field = registry(&key, RegData::Dword(1)).validate().map_err(|error| error.field);
         assert_eq!(field, Err("registry.key".to_owned()), "(key part of 256 characters)");
@@ -781,10 +778,7 @@ mod tests {
             .validate()
         };
         let result = named(wide(16383));
-        assert!(
-            result.is_ok(),
-            "(value name of 16383 characters): expected valid | received: {result:?}"
-        );
+        assert_eq!(result, Ok(()), "(value name of 16383 characters): expected valid");
         assert_eq!(
             named(wide(16384)).map_err(|error| error.field),
             Err("registry.name".to_owned())
@@ -794,10 +788,7 @@ mod tests {
             Action::Service(ServiceAction { service, start: StartType::Manual }).validate()
         };
         let result = service(wide(256));
-        assert!(
-            result.is_ok(),
-            "(service of 256 characters): expected valid | received: {result:?}"
-        );
+        assert_eq!(result, Ok(()), "(service of 256 characters): expected valid");
         assert_eq!(
             service(wide(257)).map_err(|error| error.field),
             Err("service.service".to_owned())
@@ -991,7 +982,11 @@ mod tests {
     fn a_value_that_must_be_absent_conflicts_with_one_that_must_exist() {
         let absent = registry(r"SOFTWARE\X", RegData::Absent);
         let present = registry(r"SOFTWARE\X", RegData::Dword(1));
-        assert!(absent.conflict_target(&present).is_some(), "(absent vs dword): expected conflict");
+        assert_eq!(
+            absent.conflict_target(&present).as_deref(),
+            Some(r"HKLM\SOFTWARE\X\Value"),
+            "(absent vs dword): expected the value's path"
+        );
         assert!(absent.conflict_target(&absent).is_none(), "(absent vs absent): expected none");
     }
 
@@ -1011,15 +1006,17 @@ mod tests {
     fn names_that_differ_only_in_non_ascii_case_are_the_same_target() {
         let key = registry(r"SOFTWARE\ÜNÏ", RegData::Dword(0));
         let other = registry(r"software\ünï", RegData::Dword(1));
-        assert!(
-            key.conflict_target(&other).is_some(),
-            "(keys ÜNÏ and ünï, other data): expected a conflict"
+        assert_eq!(
+            key.conflict_target(&other).as_deref(),
+            Some(r"HKLM\SOFTWARE\ÜNÏ\Value"),
+            "(keys ÜNÏ and ünï, other data): expected the first value's path"
         );
         let service_a = service("DÏAG", StartType::Disabled);
         let service_b = service("dïag", StartType::Manual);
-        assert!(
-            service_a.conflict_target(&service_b).is_some(),
-            "(services DÏAG and dïag, other start): expected a conflict"
+        assert_eq!(
+            service_a.conflict_target(&service_b).as_deref(),
+            Some("Service DÏAG start type"),
+            "(services DÏAG and dïag, other start): expected the first service named"
         );
     }
 
@@ -1069,9 +1066,10 @@ mod tests {
             start_value("DiagTrack", RegData::Dword(2)).conflict_target(&delayed).is_none(),
             "(Start 2 and automatic delayed): no clash"
         );
-        assert!(
-            start_value("DiagTrack", RegData::Absent).conflict_target(&disabled).is_some(),
-            "(Start removed and disabled): expected a clash"
+        assert_eq!(
+            start_value("DiagTrack", RegData::Absent).conflict_target(&disabled).as_deref(),
+            Some("Service DiagTrack start type"),
+            "(Start removed and disabled): expected the service named"
         );
         let elsewhere = [
             start_value("Other", RegData::Dword(3)),
@@ -1135,7 +1133,14 @@ mod tests {
         let both = power(setting, Some(1), Some(1));
         let target =
             both.conflict_target(&power(&format!("{{{}}}", setting.to_uppercase()), Some(2), None));
-        assert!(target.is_some(), "(plugged in 1 vs 2, braces and case differ): expected conflict");
+        assert_eq!(
+            target.as_deref(),
+            Some(
+                "Power setting 54533251-82be-4824-96c1-47b60b740d00/\
+                 0cc5b647-c1df-4637-891a-dec35c318583"
+            ),
+            "(plugged in 1 vs 2, braces and case differ): expected the setting named"
+        );
         let ac_only = power(setting, Some(1), None);
         let dc_only = power(setting, None, Some(5));
         assert!(
@@ -1208,9 +1213,10 @@ mod tests {
         );
         let current = start_value("DiagTrack", RegData::Dword(3));
         let first = through_control_set("DiagTrack", RegData::Dword(4));
-        assert!(
-            current.conflict_target(&first).is_some(),
-            "(CurrentControlSet 3 against ControlSet001 4, one value): expected a clash"
+        assert_eq!(
+            current.conflict_target(&first).as_deref(),
+            Some(r"HKLM\system\currentcontrolset\services\DiagTrack\START"),
+            "(CurrentControlSet 3 against ControlSet001 4, one value): expected the first value's path"
         );
         let other_set = Action::Registry(RegistryAction {
             scope: Scope::Machine,

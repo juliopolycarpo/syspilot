@@ -960,10 +960,11 @@ mod tests {
             r"1:\Windows",
             "",
         ] {
-            let refused = program_data_under(Path::new(windows));
-            assert!(
-                refused.is_err(),
-                "(program_data_under({windows})): expected a refusal | received: {refused:?}"
+            let refused = program_data_under(Path::new(windows)).map_err(|error| error.kind());
+            assert_eq!(
+                refused,
+                Err(io::ErrorKind::InvalidInput),
+                "(program_data_under({windows})): expected a refusal as invalid input"
             );
         }
     }
@@ -975,9 +976,14 @@ mod tests {
             windows.is_dir(),
             "(Windows directory): expected a directory | received: {windows:?}"
         );
-        assert!(
-            program_data_under(&windows).is_ok(),
-            "(Windows directory {windows:?}): expected a plain drive path"
+        // The drive is the machine's, but the shape is not: its own letter
+        // and `ProgramData`, as `program_data_under` builds it.
+        let drive = windows.to_str().and_then(|text| text.chars().next());
+        let found = program_data_under(&windows).map_err(|error| error.kind());
+        assert_eq!(
+            found,
+            Ok(PathBuf::from(format!("{}:\\ProgramData", drive.unwrap_or('?')))),
+            "(Windows directory {windows:?}): expected ProgramData on its own drive"
         );
     }
 
