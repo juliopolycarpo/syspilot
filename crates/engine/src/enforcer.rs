@@ -6140,6 +6140,89 @@ dc = 5
         );
     }
 
+    /// A power entry `id` setting the fixture's setting to `ac` and `dc`, in
+    /// every plan.
+    fn power_entry_setting(id: &str, ac: Option<u32>, dc: Option<u32>) -> Entry {
+        let action = Action::Power(PowerAction {
+            subgroup: SUBGROUP.into(),
+            setting: SETTING.into(),
+            ac,
+            dc,
+        });
+        let triggers = vec![action.default_triggers()];
+        Entry { id: id.into(), actions: vec![action], triggers, audit: false, not_applicable: None }
+    }
+
+    /// Asserts the plugged in and on battery values of `plan`, named `name`.
+    fn assert_power_values(fixture: &PowerFixture, plan: &str, name: &str, ac: u32, dc: u32) {
+        let received =
+            fixture.fake.power.value(plan, SUBGROUP, SETTING).map(|values| (values.ac, values.dc));
+        assert_eq!(
+            received,
+            Some((ac, dc)),
+            "(plan {name}, ac and dc): expected {:?} | received: {received:?}",
+            Some((ac, dc))
+        );
+    }
+
+    /// Review of #333: `p` sets plugged in and on battery to 10 over 5 and 5,
+    /// and `s`, applied later, sets only plugged in to 20 over 10. Refusing
+    /// `p` hands its 5 to `s` for the source they share, and puts back the
+    /// battery value, which only `p` set.
+    #[test]
+    fn a_refused_power_unit_hands_over_the_source_they_share_and_reverts_the_other() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("p", Some(10), Some(10)),
+            power_entry_setting("s", Some(20), None),
+        ];
+        let both = ["p".to_owned(), "s".to_owned()];
+        fixture.enforcer.configure(entries.clone(), both);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with both applied", 20, 10);
+
+        fixture.enforcer.set_refused(refusing("p"));
+        fixture.enforcer.reconcile();
+
+        assert_power_values(&fixture, BALANCED, "balanced after p was refused", 20, 5);
+        assert_power_values(&fixture, SAVER, "saver after p was refused", 20, 20);
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["s", "s"], "(units after p was refused)");
+        assert_no_fight(&fixture.enforcer, "history after p was refused");
+
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
+        assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+    }
+
+    /// The kept unit is the earlier one: `p`'s plugged in value is dropped
+    /// with no write of its snapshot, and `s` sets its own again over it.
+    #[test]
+    fn a_refused_power_unit_applied_after_the_one_that_stays_only_drops_the_shared_source() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("s", Some(20), None),
+            power_entry_setting("p", Some(10), Some(10)),
+        ];
+        let both = ["s".to_owned(), "p".to_owned()];
+        fixture.enforcer.configure(entries.clone(), both);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with both applied", 10, 10);
+
+        fixture.enforcer.set_refused(refusing("p"));
+        fixture.enforcer.reconcile();
+
+        assert_power_values(&fixture, BALANCED, "balanced after p was refused", 20, 5);
+        assert_power_values(&fixture, SAVER, "saver after p was refused", 20, 20);
+        assert_eq!(unit_entries_of(&fixture.enforcer), ["s", "s"], "(units after p was refused)");
+        assert_no_fight(&fixture.enforcer, "history after p was refused");
+
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
+        assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+    }
+
     #[test]
     fn engine_never_writes_while_contested_even_under_notification_storms() {
         let mut fixture = Fixture::new();
