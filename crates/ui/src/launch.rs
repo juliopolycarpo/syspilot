@@ -345,6 +345,37 @@ fn open_companion_folder(data_directory: &Path, volume: u32) -> io::Result<Compa
 /// (`crates/svc/src/storage.rs`).
 const COMPANION_FOLDER_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
+/// The access list inside `descriptor`, for a call that sets it. The pointer
+/// lives as long as `descriptor`. Fails when the descriptor has none, and
+/// also when it has a null one: a null access list is present but grants
+/// everyone full access, which `SetSecurityInfo` would then set on the
+/// folder.
+fn dacl_of(descriptor: &SecurityDescriptor) -> io::Result<*mut ACL> {
+    let mut dacl: *mut ACL = null_mut();
+    let (mut present, mut defaulted) = (0, 0);
+    // SAFETY: `descriptor` is a valid security descriptor; the three
+    // out-pointers are valid.
+    let found = unsafe {
+        GetSecurityDescriptorDacl(descriptor.raw(), &mut present, &mut dacl, &mut defaulted)
+    };
+    if found == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if present == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the descriptor has no access list",
+        ));
+    }
+    if dacl.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the descriptor has a null access list, which gives everyone full access",
+        ));
+    }
+    Ok(dacl)
+}
+
 /// Gives the open directory `folder` (opened with `WRITE_DAC`) the
 /// [`COMPANION_FOLDER_SDDL`] list, through the handle. Fails, with the reason,
 /// when it can't be set.
@@ -359,16 +390,7 @@ fn secure_companion_folder(folder: &OwnedHandle, path: &Path) -> io::Result<()> 
         )
     };
     let descriptor = SecurityDescriptor::from_sddl(COMPANION_FOLDER_SDDL).map_err(refused)?;
-    let mut dacl: *mut ACL = null_mut();
-    let (mut present, mut defaulted) = (0, 0);
-    // SAFETY: `descriptor` is a valid security descriptor; the three
-    // out-pointers are valid.
-    let found = unsafe {
-        GetSecurityDescriptorDacl(descriptor.raw(), &mut present, &mut dacl, &mut defaulted)
-    };
-    if found == 0 || present == 0 {
-        return Err(refused(io::Error::last_os_error()));
-    }
+    let dacl = dacl_of(&descriptor).map_err(refused)?;
     // As a kernel object, not a file object: for a file object the call also
     // walks everything already in the folder to pass the list on, and what
     // is in there may have been arranged by whoever could write to it (a
@@ -1355,5 +1377,39 @@ mod tests {
     fn missing_folder_is_reported_instead_of_opened() {
         let missing = open_folder(r"C:\SysPilot-Test.no-such-folder").unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// Regression test: a descriptor whose access list is present but null
+    /// (`D:NO_ACCESS_CONTROL`) used to be taken as a list, and setting it
+    /// would have given Everyone full access to the folder.
+    #[test]
+    fn a_null_access_list_is_refused_not_set() {
+        let descriptor = SecurityDescriptor::from_sddl("D:NO_ACCESS_CONTROL").unwrap();
+        let refused = dacl_of(&descriptor).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the descriptor has a null access list, which gives everyone full access",
+            "(D:NO_ACCESS_CONTROL): expected the null list refused"
+        );
+    }
+
+    #[test]
+    fn a_descriptor_without_an_access_list_is_refused() {
+        let descriptor = SecurityDescriptor::from_sddl("O:BA").unwrap();
+        let refused = dacl_of(&descriptor).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the descriptor has no access list",
+            "(O:BA): expected a descriptor without a list refused"
+        );
+    }
+
+    #[test]
+    fn the_companion_folders_list_is_found() {
+        let descriptor = SecurityDescriptor::from_sddl(COMPANION_FOLDER_SDDL).unwrap();
+        let dacl = dacl_of(&descriptor).unwrap_or_else(|error| {
+            panic!("({COMPANION_FOLDER_SDDL}): expected an access list | received: {error}")
+        });
+        assert!(!dacl.is_null(), "({COMPANION_FOLDER_SDDL}): expected a non-null list");
     }
 }
