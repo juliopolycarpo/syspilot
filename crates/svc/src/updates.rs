@@ -28,6 +28,7 @@ use syspilot_proto::profile::UpdateMode;
 use syspilot_proto::update::{
     CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdaterReport, clear_downloads,
 };
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::events::{Event, EventQueue};
 use crate::worker::ended_within;
@@ -41,8 +42,6 @@ const CHECK_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long Windows Installer gets to stop this service once it has been
 /// started. A service that is still running after that was not updated.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// `CREATE_NO_WINDOW`: a console service must not flash a window.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Longest reason kept from the updater, in characters.
 const REASON_MAX: usize = 300;
 /// How long a look gets. It makes two requests, and WinHTTP lets each wait
@@ -139,6 +138,7 @@ fn spawn_updater(job: Job, directory: &Path) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // A console service must not flash a window.
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
 }
