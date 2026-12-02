@@ -149,9 +149,15 @@ fn levels_buffer(mode: i32, levels: &[OdnLevel]) -> Vec<i32> {
     buffer
 }
 
-/// The states in a buffer [`levels_buffer`] made and the library filled.
+/// The states in a buffer [`levels_buffer`] made and the library filled: as
+/// many as the count the library left in the header, and no more than the
+/// buffer holds. A library that reports fewer states than were asked for
+/// leaves the rest of the buffer as it was (zeroes), which are not states.
 fn levels_from(buffer: &[i32], mode: i32) -> OdnLevels {
     let header = size_of::<LevelsHeader>() / size_of::<i32>();
+    // The count is the third integer of the header (see `levels_buffer`); a
+    // negative or missing one is none.
+    let reported = buffer.get(2).map_or(0, |&count| usize::try_from(count).unwrap_or(0));
     // A level is four integers, as `OdnLevel` lays them out.
     let levels = buffer
         .get(header..)
@@ -159,6 +165,7 @@ fn levels_from(buffer: &[i32], mode: i32) -> OdnLevels {
         .as_chunks::<4>()
         .0
         .iter()
+        .take(reported)
         .map(|&[clock, vddc, enabled, control]| OdnLevel { clock, vddc, enabled, control })
         .collect();
     // The mode asked for, whatever the library left in the field: a write of
@@ -594,6 +601,44 @@ mod tests {
         );
         assert_eq!(levels_from(&[], mode::CURRENT).levels, Vec::new());
         assert_eq!(levels_buffer(mode::CURRENT, &[]), [12, 0, 0]);
+    }
+
+    /// Regression test: the levels read back used to be every state in the
+    /// buffer, so a library that reported 2 of the 4 states asked for
+    /// returned two zeroed states as if they were on the card.
+    #[test]
+    fn only_the_levels_the_library_counted_are_read_back() {
+        let levels = [
+            OdnLevel { clock: 21_400, vddc: 700, enabled: 1, control: 4 },
+            OdnLevel { clock: 118_300, vddc: 1050, enabled: 1, control: 7 },
+            OdnLevel::default(),
+            OdnLevel::default(),
+        ];
+        let mut buffer = levels_buffer(mode::CURRENT, &levels);
+        assert_eq!(buffer[2], 4, "(count asked for): expected the buffer made for 4 states");
+        // The library fills two states and says so.
+        buffer[2] = 2;
+        assert_eq!(
+            levels_from(&buffer, mode::CURRENT).levels,
+            levels[..2].to_vec(),
+            "(states read with a count of 2 in a buffer of 4): expected the first two"
+        );
+        // A count above the buffer is cut to what the buffer holds, and a
+        // negative or zero count is none.
+        buffer[2] = 9;
+        assert_eq!(
+            levels_from(&buffer, mode::CURRENT).levels,
+            levels.to_vec(),
+            "(count of 9 in a buffer of 4): expected the 4 the buffer holds"
+        );
+        for count in [0, -1] {
+            buffer[2] = count;
+            assert_eq!(
+                levels_from(&buffer, mode::CURRENT).levels,
+                Vec::new(),
+                "(count of {count}): expected no states"
+            );
+        }
     }
 
     /// What [`reaching_levels_call`] returns, so that a test can tell a call
