@@ -121,6 +121,9 @@ pub struct Host<S> {
     generation: u32,
     /// When the next sample is due. `None` while nobody needs values.
     next_sample: Option<Instant>,
+    /// The time between two samples: [`SAMPLE_PERIOD`], shorter only in tests
+    /// that wait for a tick (see `Host::sample_every`).
+    sample_period: Duration,
     /// The driver state the open providers were probed under.
     probed_driver: Option<DriverState>,
     logger_problem: Option<String>,
@@ -200,6 +203,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             hub: None,
             generation: 0,
             next_sample: None,
+            sample_period: SAMPLE_PERIOD,
             probed_driver: None,
             logger_problem: None,
             waiting: Vec::new(),
@@ -208,6 +212,14 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             fan_plan: None,
             fan_watch: fans::Watch::default(),
         })
+    }
+
+    /// Makes the host sample every `period`, so that a test that waits for a
+    /// tick (a client that left is noticed by the tick that fails to reach
+    /// it) doesn't wait a whole [`SAMPLE_PERIOD`]. The service never calls it.
+    #[cfg(test)]
+    fn sample_every(&mut self, period: Duration) {
+        self.sample_period = period;
     }
 
     /// Applies the profile, then serves events until told to stop.
@@ -820,8 +832,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.poll_fans();
         // Keep a steady one-second rhythm, but do not try to catch up after
         // a stall (sleep, a slow provider): skip to the next whole period.
-        let due = self.next_sample.map_or(now, |due| due + SAMPLE_PERIOD);
-        self.next_sample = Some(if due > now { due } else { now + SAMPLE_PERIOD });
+        let due = self.next_sample.map_or(now, |due| due + self.sample_period);
+        self.next_sample = Some(if due > now { due } else { now + self.sample_period });
         // The tick is also how a vanished sensor client is noticed.
         if tick_settles(had_readers, has_readers, self.parts.logger.is_enabled()) {
             self.settle();
@@ -1024,6 +1036,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         /// with the `fan-control` feature does. The hardware is a fake either
         /// way.
         fn start_with(fan_curves: bool) -> Self {
+            Self::start_sampling_every(fan_curves, SAMPLE_PERIOD)
+        }
+
+        /// [`RunningHost::start_with`] that samples every `sample_period`
+        /// instead of every second, for a test that waits for a tick.
+        fn start_sampling_every(fan_curves: bool, sample_period: Duration) -> Self {
             assert!(
                 is_process_elevated(),
                 "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
@@ -1081,6 +1099,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                         tuning_mark: Some(Box::new(FakeApplyMark::default())),
                     };
                     let mut host = Host::new(core, queue, parts).unwrap();
+                    host.sample_every(sample_period);
                     ready.send(()).unwrap();
                     host.run();
                 }
@@ -1135,9 +1154,20 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         panic!("(client events): expected the event {wanted:?} | received: 50 other events");
     }
 
+    /// How long a test waits for something the loop does on its own, which
+    /// takes milliseconds when it works: the wait is only ever this long when
+    /// the test fails.
+    const LOOP_PATIENCE: Duration = Duration::from_secs(5);
+
+    /// The sample period of the tests that wait for a tick, short enough that
+    /// the wait is not felt, and long enough that the requests a test makes
+    /// between two ticks don't leave a sensor subscriber behind its backlog.
+    const FAST_TICK: Duration = Duration::from_millis(50);
+
     /// Reads a value every 20 ms, for five seconds at most, until `reached`
     /// accepts it. Returns the last value read, so that a test can name it
-    /// when it was never reached.
+    /// when it was never reached. For what nothing announces: a count the
+    /// fake hardware keeps is waited for with `FakeHardware::wait_until`.
     fn settled<T>(mut read: impl FnMut() -> T, reached: impl Fn(&T) -> bool) -> T {
         let mut value = read();
         for _ in 0..250 {
@@ -1205,7 +1235,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
 
     #[test]
     fn sampling_runs_only_while_a_sensor_subscriber_is_connected() {
-        let host = RunningHost::start();
+        // The tick after the client left is what notices it.
+        let host = RunningHost::start_sampling_every(false, FAST_TICK);
         let mut observer = host.subscribe(false);
         assert!(!host.client().status().unwrap().sampling);
         assert_eq!(host.hardware.probes(), 0, "no provider is opened for a plain subscriber");
@@ -1247,6 +1278,22 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             .filter(|event| *event != ClientEvent::StatusChanged)
             .collect();
         assert_eq!(seen.first(), Some(&ClientEvent::ProfileChanged), "{seen:?}");
+    }
+
+    #[test]
+    fn a_host_told_to_sample_faster_ticks_faster_than_the_service_does() {
+        let host = RunningHost::start_sampling_every(false, FAST_TICK);
+        let mut sensors = host.subscribe(true);
+        let started = Instant::now();
+        // The first sample is at once, the other two a period apart each.
+        for _ in 0..3 {
+            wait_for(&mut sensors, ClientEvent::Sampled);
+        }
+        let waited = started.elapsed();
+        assert!(
+            waited < SAMPLE_PERIOD,
+            "(three samples every {FAST_TICK:?}): expected them within one {SAMPLE_PERIOD:?} | received: {waited:?}"
+        );
     }
 
     #[test]
@@ -1298,10 +1345,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         host.hardware.set_looking(true);
         let mut asking = host.client();
         let listing = std::thread::spawn(move || asking.sensors());
-        let parked = settled(|| host.hardware.questions_asked(), |asked| *asked >= 1);
+        let parked =
+            host.hardware.wait_until(LOOP_PATIENCE, |hardware| hardware.questions_asked() >= 1);
         assert!(
-            parked >= 1,
-            "(list request): expected it parked on the look | received: {parked} questions"
+            parked,
+            "(list request): expected it parked on the look | received: {} questions",
+            host.hardware.questions_asked()
         );
 
         let mut sensors = host.subscribe(true);
@@ -1362,17 +1411,28 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         host.hardware.set_looking(true);
         let mut client = host.client();
         let asking = std::thread::spawn(move || client.request(&Request::SystemInfo));
-        let parked = settled(|| host.hardware.questions_asked(), |asked| *asked >= 1);
-        assert_eq!(parked, 1, "(questions before the look ended): expected one, from the request");
-
-        // The look ends and nobody says so. A loop that polled would ask
-        // again within a few timer periods and answer.
-        host.hardware.end_look_silently();
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(
-            host.hardware.questions_asked(),
+        let parked =
+            host.hardware.wait_until(LOOP_PATIENCE, |hardware| hardware.questions_asked() >= 1);
+        assert!(
             parked,
-            "(questions while the look was over but not announced): expected none | received: a timer woke the loop"
+            "(request for the system info): expected it parked on the look | received: {} questions",
+            host.hardware.questions_asked()
+        );
+        let asked = host.hardware.questions_asked();
+        assert_eq!(asked, 1, "(questions before the look ended): expected one, from the request");
+
+        // The look ends and nobody says so. The loop that polled asked again
+        // every 25 ms, so four of its periods are enough to see one. The wait
+        // is for a question that mustn't come: it ends the moment one does.
+        let removed_poll = Duration::from_millis(25);
+        host.hardware.end_look_silently();
+        let asked_again = host
+            .hardware
+            .wait_until(removed_poll * 4, |hardware| hardware.questions_asked() > asked);
+        assert!(
+            !asked_again,
+            "(questions while the look was over but not announced): expected none | received: {} after the first, a timer woke the loop",
+            host.hardware.questions_asked() - asked
         );
         assert!(
             !asking.is_finished(),
@@ -1392,7 +1452,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     /// look ends with nobody parked on it.
     #[test]
     fn a_worker_nobody_wants_any_more_is_released() {
-        let host = RunningHost::start();
+        // The tick after the last sensor client left is what notices it.
+        let host = RunningHost::start_sampling_every(false, FAST_TICK);
         let mut client = host.client();
         // A reply means the boot settle ran: later calls are counted from here.
         client.status().unwrap();
@@ -1403,19 +1464,23 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         wait_for(&mut sensors, ClientEvent::Sampled);
         let before = host.hardware.releases();
         drop(sensors);
-        let after = settled(|| host.hardware.releases(), |releases| *releases > before);
+        let released =
+            host.hardware.wait_until(LOOP_PATIENCE, |hardware| hardware.releases() > before);
         assert!(
-            after > before,
-            "(release after the last sensor client left): expected one | received: {before} releases before, {after} after"
+            released,
+            "(release after the last sensor client left): expected one | received: {before} releases before, {} after",
+            host.hardware.releases()
         );
 
         // A look ends with nobody parked on it: the end releases too.
-        let before = after;
+        let before = host.hardware.releases();
         host.hardware.set_looking(false);
-        let after = settled(|| host.hardware.releases(), |releases| *releases > before);
+        let released =
+            host.hardware.wait_until(LOOP_PATIENCE, |hardware| hardware.releases() > before);
         assert!(
-            after > before,
-            "(release at the end of a look nobody waits for): expected one | received: {before} releases before, {after} after"
+            released,
+            "(release at the end of a look nobody waits for): expected one | received: {before} releases before, {} after",
+            host.hardware.releases()
         );
     }
 
@@ -1429,10 +1494,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         // The loop is idle: a request wakes it, which finds the look due.
         host.hardware.pass_look_deadline();
         client.status().unwrap();
-        let after = settled(|| host.hardware.releases(), |releases| *releases > before);
+        let released =
+            host.hardware.wait_until(LOOP_PATIENCE, |hardware| hardware.releases() > before);
         assert!(
-            after > before,
-            "(release of a look past its deadline, nobody waiting): expected one | received: {before} releases before, {after} after"
+            released,
+            "(release of a look past its deadline, nobody waiting): expected one | received: {before} releases before, {} after",
+            host.hardware.releases()
         );
     }
 
@@ -1811,7 +1878,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
 
     #[test]
     fn what_the_controller_reports_reaches_the_status_and_the_subscribers() {
-        let host = RunningHost::start_with(true);
+        let host = RunningHost::start_sampling_every(true, FAST_TICK);
         host.hardware.set_fan_layout(board_layout(FanAvailability::Controllable));
         let mut events = host.subscribe(false);
         let mut client = host.client();
@@ -1819,7 +1886,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         wait_for(&mut events, ClientEvent::ProfileChanged);
 
         host.hardware.set_fan_runtime(manual_at(40));
-        // The next sample (every second) polls the controller.
+        // The next sample polls the controller.
         wait_for(&mut events, ClientEvent::StatusChanged);
         let channel = &client.status().unwrap().fans.channels[0];
         assert_eq!((channel.phase, channel.target_duty_pct), (FanPhase::Manual, Some(40)));

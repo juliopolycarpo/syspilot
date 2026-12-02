@@ -1958,10 +1958,16 @@ mod tests {
 
     #[test]
     fn listener_ticks_a_sample_each_second() {
+        // The demo's own period is the second the chart's time axis counts in.
+        // The tick is read with no wait: what a listener does after the wait is
+        // what the rest of the test looks at, and the wait itself is the
+        // period the first assertion pins.
         let demo = DemoBackend::new(Scenario::Healthy);
+        assert_eq!(demo.sample_every, Duration::from_secs(1), "(demo sample period)");
+        let demo = demo.sampling_every(Duration::ZERO);
         let mut listener = demo.listen().unwrap();
         let Ok(Change::Sample { generation, samples }) = listener.next_change() else {
-            panic!("(demo listener): expected a sample after one second");
+            panic!("(demo listener): expected a sample when no change was announced");
         };
         assert_eq!(generation, 1);
         assert_eq!(samples.len(), WAVES.len());
@@ -2122,7 +2128,11 @@ mod tests {
         // The Tuning page asks for the look with every load, and a listener
         // told of a change makes the app load again: the two would follow
         // each other without pause and keep the window from drawing.
-        let demo = DemoBackend::new(Scenario::TuningHeld);
+        //
+        // A change that was announced is read before any sample, whatever the
+        // wait is, so the listener doesn't have to wait a second to show that
+        // none was.
+        let demo = DemoBackend::new(Scenario::TuningHeld).sampling_every(Duration::ZERO);
         let mut listener = demo.listen().unwrap();
         demo.send(&Request::RefreshTuning).unwrap();
         let next = listener.next_change().unwrap();

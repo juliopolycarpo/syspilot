@@ -8,6 +8,8 @@
 //! power plan tests change only a scratch plan they create, never activate
 //! and delete.
 
+mod pings;
+
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -534,45 +536,73 @@ fn launcher_terminates_a_command_that_exceeds_its_timeout() {
     );
     // The wait ends at the timeout whether or not the kill worked: only
     // the process list shows that it did.
-    let alive = wait_for_no_pings(&marker);
+    let alive = pings::still_running_after(&marker, PING_END_PATIENCE);
     assert_eq!(alive, 0, "(ping past its timeout): expected it ended | received: still running");
 }
 
-/// How many `ping.exe` processes with `marker` still run after asking for up
-/// to three seconds: 0 as soon as none does. Each ask is a PowerShell start,
-/// which paces the loop.
-fn wait_for_no_pings(marker: &str) -> usize {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut alive = pings_running_with(marker);
-    while alive != 0 && Instant::now() < deadline {
-        alive = pings_running_with(marker);
-    }
-    alive
-}
+/// How long a test gives Windows to end a ping it expects to be gone, well
+/// short of the 7 s the long pings run. The wait is on the ping's process
+/// handle, so an ended ping costs none of it.
+const PING_END_PATIENCE: Duration = Duration::from_secs(3);
 
 #[test]
 fn waiting_for_pings_that_do_not_exist_gives_zero() {
     // Above the sizes the other tests use, so no ping of theirs matches.
     let marker = format!("-l {} 127.0.0.1", 60_000 + std::process::id() % 5_000);
-    assert_eq!(wait_for_no_pings(&marker), 0, "(marker no ping runs with): expected none");
+    assert_eq!(
+        pings::still_running_after(&marker, PING_END_PATIENCE),
+        0,
+        "(marker no ping runs with): expected none"
+    );
 }
 
-/// How many `ping.exe` processes run with `marker` in their command line.
-/// Asked of PowerShell, which reads command lines; the query's own process
-/// is `powershell.exe`, so it never counts itself.
-fn pings_running_with(marker: &str) -> usize {
-    let script = format!(
-        "@(Get-CimInstance Win32_Process -Filter \"Name='ping.exe'\" | \
-         Where-Object {{ $_.CommandLine -like '*{marker}*' }}).Count"
+/// The helper itself: a running ping is counted, so that the `0` the launcher
+/// tests expect can't be an answer it gives for every marker, and ending it
+/// is what makes it exit.
+#[test]
+fn a_running_ping_is_counted_by_its_packet_size_until_it_is_ended() {
+    // Below every size the other tests use.
+    let size = 1_000 + std::process::id() % 9_000;
+    let marker = format!("-l {size} 127.0.0.1");
+    let _cleanup = PingsEnded { marker: marker.clone() };
+    let mut ping = std::process::Command::new(expanded_system32("ping.exe"))
+        .args(["-n", "60", "-l", &size.to_string(), "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("ping.exe starts");
+
+    let counted = pings::running_with(&marker).len();
+    assert_eq!(counted, 1, "(pings with {marker:?}): expected the one this test started");
+    let other = format!("-l {} 127.0.0.1", size + 1);
+    assert_eq!(
+        pings::running_with(&other).len(),
+        0,
+        "(pings with {other:?}): expected none, as the ping has another packet size"
     );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .expect("powershell.exe starts");
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    text.parse().unwrap_or_else(|_| {
-        panic!("(pings with {marker:?}): expected a count from PowerShell | received: {text:?}")
-    })
+    let waited = Instant::now();
+    assert_eq!(
+        pings::still_running_after(&marker, Duration::from_millis(100)),
+        1,
+        "(ping that keeps running): expected it counted after the wait"
+    );
+    assert!(
+        waited.elapsed() >= Duration::from_millis(100),
+        "(wait for a running ping): expected the whole patience | received: {:?}",
+        waited.elapsed()
+    );
+
+    for running in pings::running_with(&marker) {
+        running.end();
+    }
+    assert_eq!(
+        pings::still_running_after(&marker, PING_END_PATIENCE),
+        0,
+        "(ping asked to end): expected it exited | received: still running"
+    );
+    let status = ping.wait().expect("the ping can be waited for");
+    assert!(!status.success(), "(ended ping): expected a failure exit code | received: {status}");
 }
 
 /// Ends the `ping.exe` processes a test started with `marker`, also when
@@ -583,15 +613,12 @@ struct PingsEnded {
 
 impl Drop for PingsEnded {
     fn drop(&mut self) {
-        let script = format!(
-            "Get-CimInstance Win32_Process -Filter \"Name='ping.exe'\" | \
-             Where-Object {{ $_.CommandLine -like '*{}*' }} | \
-             ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
-            self.marker
-        );
-        let _ = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output();
+        for ping in pings::running_with(&self.marker) {
+            ping.end();
+            // Gone for good before the test ends: a ping that lingers holds
+            // the handles it inherited.
+            ping.exited_within(PING_END_PATIENCE);
+        }
     }
 }
 
@@ -630,7 +657,7 @@ fn launcher_ends_what_a_command_started_even_when_it_finished_in_time() {
         .status()
         .expect("cmd.exe starts");
     assert!(status.success(), "(control cmd without a job): expected exit 0 | received: {status}");
-    let alive = pings_running_with(&control_marker);
+    let alive = pings::running_with(&control_marker).len();
     assert_eq!(alive, 1, "(control ping without a job): expected it to keep running");
 
     let (command, marker) = command_that_starts_a_long_ping(base + 1);
@@ -639,7 +666,7 @@ fn launcher_ends_what_a_command_started_even_when_it_finished_in_time() {
     assert_eq!(exit, 0, "(command that started a ping): expected the command to finish in time");
     // The job is closed as the launcher returns; give Windows a moment to
     // end the process, well short of the ping's 7 s.
-    let alive = wait_for_no_pings(&marker);
+    let alive = pings::still_running_after(&marker, PING_END_PATIENCE);
     assert_eq!(
         alive, 0,
         "(ping started by a command that exited 0): expected it ended with the command"

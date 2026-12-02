@@ -227,12 +227,23 @@ pub(crate) fn attributes_of(file: &OwnedHandle) -> Result<u32, u32> {
 #[derive(Debug, Clone)]
 pub struct FileStore {
     dir: DataDir,
+    /// The time between two tries to read a file that can't be read yet.
+    read_pause: Duration,
 }
 
 impl FileStore {
     /// A store on a directory prepared with [`DataDir::secure`].
     pub fn new(dir: DataDir) -> Self {
-        Self { dir }
+        Self { dir, read_pause: READ_RETRY }
+    }
+
+    /// The same store with `pause` between two tries to read a file that
+    /// can't be read yet, so that a test of a file that stays held doesn't
+    /// wait [`READ_RETRY`] for each try. The service never calls it.
+    #[cfg(test)]
+    fn retrying_every(mut self, pause: Duration) -> Self {
+        self.read_pause = pause;
+        self
     }
 
     fn path_of(&self, name: &str) -> PathBuf {
@@ -265,7 +276,7 @@ impl StateStore for FileStore {
                 }
                 Err(_) => {
                     tried += 1;
-                    std::thread::sleep(READ_RETRY);
+                    std::thread::sleep(self.read_pause);
                 }
             }
         }
@@ -311,6 +322,7 @@ mod tests {
     use crate::privilege::is_process_elevated;
     use crate::region::RegionKeeper;
     use crate::testing::{TempDir, make_junction};
+    use std::time::Instant;
     use syspilot_engine::enforcer::{REJECTED_APPLIED_STATE_NAME, TriggerEvent};
     use syspilot_proto::catalog::Catalog;
     use syspilot_proto::message::{Request, Response};
@@ -443,6 +455,12 @@ mod tests {
         assert!(!dir.state().join("applied.tmp").exists(), "no temporary file is left behind");
     }
 
+    /// The pause between tries to read a file a test holds for good. Nothing
+    /// is released between the tries, so a store that gives up after
+    /// [`READ_ATTEMPTS`] of them does so in milliseconds instead of the
+    /// 0.4 s the service gives a file another program is about to release.
+    const HELD_RETRY: Duration = Duration::from_millis(5);
+
     /// Opens `path` for reading, shared for everything but deletion and
     /// writing, as a program that holds a file exclusively would.
     fn hold_exclusively(path: &Path) -> fs::File {
@@ -480,7 +498,7 @@ mod tests {
         let temp = TempDir::new("storage", "held");
         let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
-        let store = FileStore::new(dir.clone());
+        let store = FileStore::new(dir.clone()).retrying_every(HELD_RETRY);
         let path = dir.state().join("applied.toml");
         fs::write(&path, "units = []\n").unwrap();
         let held = hold_exclusively(&path);
@@ -495,6 +513,30 @@ mod tests {
         drop(held);
         assert_eq!(fs::read_to_string(&path).unwrap(), "units = []\n", "the file is untouched");
         assert_eq!(store.load("applied.toml").as_deref(), Some("units = []\n"));
+    }
+
+    #[test]
+    fn a_store_told_to_retry_faster_gives_up_on_a_held_file_sooner_and_says_why() {
+        let temp = TempDir::new("storage", "held-fast");
+        let dir = DataDir::at(temp.path().to_owned());
+        fs::create_dir_all(dir.state()).unwrap();
+        let path = dir.state().join("applied.toml");
+        fs::write(&path, "units = []\n").unwrap();
+        let _held = hold_exclusively(&path);
+
+        let store = FileStore::new(dir.clone()).retrying_every(HELD_RETRY);
+        let started = Instant::now();
+        let error = store.read("applied.toml").expect_err("a held file is not read");
+        let waited = started.elapsed();
+        assert!(
+            error.starts_with("applied.toml couldn't be read: "),
+            "(held file): expected the reason | received: {error:?}"
+        );
+        let service_wait = READ_RETRY * (READ_ATTEMPTS - 1);
+        assert!(
+            waited < service_wait,
+            "(time to give up on a held file at {HELD_RETRY:?} between tries): expected less than the service's {service_wait:?} | received: {waited:?}"
+        );
     }
 
     #[test]
@@ -617,7 +659,7 @@ mod tests {
         fs::write(&path, "unit = []\n").unwrap();
         let held = hold_exclusively(&path);
 
-        let mut core = core_over(FileStore::new(dir.clone()));
+        let mut core = core_over(FileStore::new(dir.clone()).retrying_every(HELD_RETRY));
         let (Response::History(history), _) = core.handle(Request::History { limit: 10 }, true)
         else {
             panic!("(history): expected a History response");
@@ -648,7 +690,7 @@ mod tests {
         fs::write(&path, "schema = 1\nenabled = []\n").unwrap();
         let held = hold_exclusively(&path);
 
-        let mut core = core_over(FileStore::new(dir.clone()));
+        let mut core = core_over(FileStore::new(dir.clone()).retrying_every(HELD_RETRY));
         let problems = core.problems();
         let (answer, _) = core.handle(Request::SetLogging(Default::default()), true);
         drop(held);
@@ -711,7 +753,7 @@ mod tests {
         fs::write(&path, text).unwrap();
         let held = hold_exclusively(&path);
 
-        let mut core = core_over(FileStore::new(dir.clone()));
+        let mut core = core_over(FileStore::new(dir.clone()).retrying_every(HELD_RETRY));
         drop(held);
         core.enforcer().note("a", syspilot_proto::message::HistoryKind::Applied, "a new line");
 
