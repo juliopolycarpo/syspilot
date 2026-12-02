@@ -840,6 +840,11 @@ mod tests {
         unsafe { WaitForSingleObject(process.raw(), milliseconds) == WAIT_OBJECT_0 }
     }
 
+    /// The limit the tests give an updater that never ends. The wait is on
+    /// the process, so the limit is the only time they spend, and it is
+    /// counted from the start of the process: short enough not to be felt.
+    const STUCK_LIMIT: Duration = Duration::from_millis(100);
+
     #[test]
     fn an_updater_that_never_ends_is_ended_at_the_limit() {
         let id = Cell::new(0);
@@ -850,16 +855,16 @@ mod tests {
             id.set(spawned.as_ref().map_or(0, Child::id));
             spawned
         };
-        let outcome = run_updater(spawn, Duration::from_millis(300));
+        let outcome = run_updater(spawn, STUCK_LIMIT);
         let took = started.get().elapsed();
         assert_eq!(
             outcome,
-            Err("The updater didn't finish within 0.3 seconds, so SysPilot ended it.".to_owned()),
+            Err("The updater didn't finish within 0.1 seconds, so SysPilot ended it.".to_owned()),
             "(outcome for an updater that never ends)"
         );
         assert!(
             took < Duration::from_secs(5),
-            "(time to give up on an updater): expected about 0.3 s | received: {took:?}"
+            "(time to give up on an updater): expected about {STUCK_LIMIT:?} | received: {took:?}"
         );
         assert!(
             has_ended_within(id.get(), Duration::from_secs(5)),
@@ -948,15 +953,12 @@ mod tests {
     fn a_job_that_never_ends_is_ended_at_its_limit_and_the_next_one_runs() {
         let queue = EventQueue::new().unwrap();
         let jobs = FakeUpdater::default();
-        let updater = StuckProcessUpdater {
-            jobs: jobs.clone(),
-            queue: queue.clone(),
-            limit: Duration::from_millis(300),
-        };
+        let updater =
+            StuckProcessUpdater { jobs: jobs.clone(), queue: queue.clone(), limit: STUCK_LIMIT };
         let start = Instant::now();
         let mut updates =
             Updates::new(Some(Box::new(updater)), UpdateMode::Notify, LOG.into(), start);
-        let reason = "The updater didn't finish within 0.3 seconds, so SysPilot ended it.";
+        let reason = "The updater didn't finish within 0.1 seconds, so SysPilot ended it.";
         let failed = UpdateState::Failed { reason: reason.to_owned() };
 
         let end_of_job = |updates: &mut Updates| {

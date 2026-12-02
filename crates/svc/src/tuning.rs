@@ -2354,6 +2354,11 @@ mod tests {
             .ok_or_else(|| io::Error::other("the child has no standard streams"))
     }
 
+    /// The time, in milliseconds, a tuner that never reports gets in the
+    /// tests below. It starts when the stand-in child runs, and the only
+    /// thing it waits for is itself, so it is as short as can be felt.
+    const STUCK_TUNER_LIMIT_MS: u32 = 100;
+
     #[test]
     fn a_tuner_that_never_reports_is_given_up_on_at_the_timeout_without_waiting_for_it() {
         // The second job is larger than a pipe's buffer, so that its write is
@@ -2377,7 +2382,7 @@ mod tests {
                 started.set(Instant::now());
                 spawned
             };
-            let outcome = run_tuner(&job, spawn, 300, PIPE_GRACE);
+            let outcome = run_tuner(&job, spawn, STUCK_TUNER_LIMIT_MS, PIPE_GRACE);
             let took = started.get().elapsed();
             // `ping` outlived the kill with the pipes, or the test would not
             // show that nothing waits for them. Looked for by name: `cmd`
@@ -2390,12 +2395,12 @@ mod tests {
             );
             assert_eq!(
                 outcome,
-                Err("(tuner): expected its report within 0.3 s | received: nothing".to_owned()),
+                Err("(tuner): expected its report within 0.1 s | received: nothing".to_owned()),
                 "(outcome for a tuner that never reports)"
             );
             assert!(
                 took < Duration::from_secs(3),
-                "(time to give up on a tuner): expected about 0.3 s | received: {took:?}"
+                "(time to give up on a tuner): expected about {STUCK_TUNER_LIMIT_MS} ms | received: {took:?}"
             );
         }
     }

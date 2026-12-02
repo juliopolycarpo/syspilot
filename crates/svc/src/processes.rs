@@ -1819,16 +1819,60 @@ mod tests {
         );
     }
 
+    /// The system's processes, which say once the wait has held a program of
+    /// the folder: what a test waits for before it ends that program, instead
+    /// of guessing how long the wait takes to get there.
+    struct SaysWhenHeld {
+        held: std::sync::mpsc::Sender<()>,
+    }
+
+    impl ProcessTable for SaysWhenHeld {
+        type Held = SystemHeld;
+
+        fn processes(&self) -> Result<Vec<(u32, String)>, String> {
+            SystemProcesses.processes()
+        }
+
+        fn hold(&self, pid: u32, directory: &Path) -> Option<SystemHeld> {
+            let held = SystemProcesses.hold(pid, directory);
+            if held.is_some() {
+                let _ = self.held.send(());
+            }
+            held
+        }
+
+        fn has_exited(&self, held: &SystemHeld, within: Duration) -> Result<bool, String> {
+            SystemProcesses.has_exited(held, within)
+        }
+
+        fn terminate(&self, held: &SystemHeld) -> Result<Terminated, String> {
+            SystemProcesses.terminate(held)
+        }
+    }
+
     #[test]
     fn a_real_program_that_ends_while_waiting_lets_the_wait_finish_once_it_has_exited() {
         let mut app = RealProgram::start("ends", "syspilot.exe");
         let folder = app.folder_as_reported();
         let own = std::process::id();
+        let (held, wait_holds_it) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            let waiting = scope
-                .spawn(|| wait_seen(&SystemProcesses, &folder, own, Duration::from_secs(30), POLL));
-            std::thread::sleep(Duration::from_millis(300));
+            let waiting = scope.spawn(|| {
+                let table = SaysWhenHeld { held };
+                wait_seen(&table, &folder, own, Duration::from_secs(30), POLL)
+            });
+            // Ended only once the wait holds it: a program that ends before
+            // is nothing to wait for, and the outcome below would not tell.
+            let seen = wait_holds_it.recv_timeout(Duration::from_secs(10));
+            // Also when it was never held, so that the wait ends and the
+            // scope doesn't stay open for its whole bound before the
+            // assertion below reports it.
             app.child.kill().unwrap();
+            assert_eq!(
+                seen,
+                Ok(()),
+                "(wait for the program of the folder): expected it held within 10 s | received: {seen:?}"
+            );
             let outcome = waiting.join().unwrap();
             assert!(
                 matches!(outcome, Ok(Seen::Done(Some(_)))),

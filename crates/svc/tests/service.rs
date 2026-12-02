@@ -6,6 +6,7 @@
 //! remove the test service, its data and the scratch keys when they finish.
 
 use std::io::Read;
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::ptr;
@@ -19,12 +20,12 @@ use syspilot_proto::message::{ErrorCode, Request};
 use syspilot_proto::profile::Profile;
 use syspilot_proto::win::OwnedHandle;
 use syspilot_proto::{Client, ClientError, Instance};
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, ImpersonateLoggedOnUser, LUA_TOKEN, RevertToSelf, TOKEN_ALL_ACCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
+    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
 };
 
 const EXECUTABLE: &str = env!("CARGO_BIN_EXE_syspilot-svc");
@@ -328,23 +329,24 @@ impl ConsoleRun {
     /// still running then is killed, so that nothing outlives the test (a
     /// test nextest kills runs no `Drop`), and the test fails.
     fn wait_for_exit(&mut self, patience: Duration) -> ExitStatus {
-        let deadline = Instant::now() + patience;
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => return status,
-                Ok(None) => {}
-                Err(error) => panic!("(console run): expected its exit status | received: {error}"),
-            }
-            if Instant::now() >= deadline {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                panic!(
-                    "(console run): expected it to exit within {patience:?} | received: still running, killed; error output: {:?}",
-                    self.printed()
-                );
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        // Waits on the process handle, which is signaled when the child has
+        // exited, instead of asking `try_wait` every 50 ms. Whole
+        // milliseconds, below `u32::MAX`, which is `INFINITE`.
+        let millis = u32::try_from(patience.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: `child` owns its process handle, which stays open for the
+        // call and which std opens with the right to wait.
+        let exited = unsafe { WaitForSingleObject(self.child.as_raw_handle(), millis) };
+        if exited == WAIT_OBJECT_0 {
+            return self.child.wait().unwrap_or_else(|error| {
+                panic!("(console run): expected its exit status | received: {error}")
+            });
         }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        panic!(
+            "(console run): expected it to exit within {patience:?} | received: still running, killed; error output: {:?}",
+            self.printed()
+        );
     }
 }
 

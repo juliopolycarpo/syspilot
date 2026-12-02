@@ -106,7 +106,7 @@ pub use fake::FakeHardware;
 mod fake {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use syspilot_hw::{FakeProvider, SensorSpec};
     use syspilot_proto::message::SystemSummary;
     use syspilot_proto::sensor::{DeviceClass, SensorKind};
@@ -137,6 +137,8 @@ mod fake {
         releases: Arc<AtomicU32>,
         /// While set, a look under way is past its deadline.
         past_deadline: Arc<AtomicBool>,
+        /// Woken whenever a count above changes, for [`FakeHardware::wait_until`].
+        counted: Arc<(Mutex<()>, Condvar)>,
     }
 
     impl Default for FakeHardware {
@@ -150,11 +152,55 @@ mod fake {
                 fans: Arc::default(),
                 releases: Arc::new(AtomicU32::new(0)),
                 past_deadline: Arc::new(AtomicBool::new(false)),
+                counted: Arc::default(),
             }
         }
     }
 
     impl FakeHardware {
+        /// Adds one to `count` and wakes whoever waits for a count to change.
+        fn count(&self, count: &AtomicU32) {
+            count.fetch_add(1, Ordering::Relaxed);
+            // The lock is held while waking, so that a waiter between its
+            // look at the counts and its wait can't miss the change.
+            let _held = self.counted.0.lock().unwrap_or_else(PoisonError::into_inner);
+            self.counted.1.notify_all();
+        }
+
+        /// Waits up to `patience` until `reached` holds, asking it again each
+        /// time the service asked a question or let go of a look's worker:
+        /// `true` when it held, `false` when the time was up. A test names
+        /// what it waited for from what the counts say then.
+        pub fn wait_until(&self, patience: Duration, reached: impl Fn(&Self) -> bool) -> bool {
+            let deadline = Instant::now() + patience;
+            let mut held = self.counted.0.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if reached(self) {
+                    return true;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                held = self
+                    .counted
+                    .1
+                    .wait_timeout(held, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+
+        /// Whether a look is under way, counted as a question. The answer is
+        /// read before the count moves: a test that wakes on the count and
+        /// then ends the look must not change the answer of the question it
+        /// counted.
+        fn answer_and_count_question(&self) -> bool {
+            let looking = self.looking.load(Ordering::Relaxed);
+            self.count(&self.asked);
+            looking
+        }
+
         fn fans(&self) -> std::sync::MutexGuard<'_, FakeFans> {
             self.fans.lock().unwrap_or_else(PoisonError::into_inner)
         }
@@ -296,13 +342,11 @@ mod fake {
         }
 
         fn report_pending(&mut self) -> bool {
-            self.asked.fetch_add(1, Ordering::Relaxed);
-            self.looking.load(Ordering::Relaxed)
+            self.answer_and_count_question()
         }
 
         fn providers_pending(&mut self) -> bool {
-            self.asked.fetch_add(1, Ordering::Relaxed);
-            self.looking.load(Ordering::Relaxed)
+            self.answer_and_count_question()
         }
 
         fn notify_when_look_ends(&mut self, notify: LookEnded) {
@@ -314,8 +358,8 @@ mod fake {
         }
 
         fn release(&mut self) {
-            self.releases.fetch_add(1, Ordering::Relaxed);
             self.past_deadline.store(false, Ordering::Relaxed);
+            self.count(&self.releases);
         }
 
         fn fan_layout(&mut self) -> FanStatus {
@@ -336,6 +380,100 @@ mod fake {
 
         fn set_fans_suspended(&mut self, suspended: bool) {
             self.fans().suspensions.push(suspended);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const PATIENCE: Duration = Duration::from_secs(10);
+
+        #[test]
+        fn a_wait_ends_when_the_service_lets_go_or_asks_a_question() {
+            for ask in [false, true] {
+                let hardware = FakeHardware::default();
+                let mut service = hardware.clone();
+                let acting = std::thread::spawn(move || {
+                    if ask {
+                        service.providers_pending();
+                    } else {
+                        service.release();
+                    }
+                });
+                let reached = hardware.wait_until(PATIENCE, |hardware| {
+                    hardware.questions_asked() + hardware.releases() >= 1
+                });
+                acting.join().unwrap();
+                assert!(
+                    reached,
+                    "(wait after {}): expected the count within {PATIENCE:?} | received: {} questions, {} releases",
+                    if ask { "a question" } else { "a release" },
+                    hardware.questions_asked(),
+                    hardware.releases()
+                );
+            }
+        }
+
+        /// The regression behind a CI failure of the parked-request test: a
+        /// question was counted before it was answered, so a test that woke on
+        /// the count and ended the look could change the answer of the very
+        /// question it had counted.
+        #[test]
+        fn a_question_is_answered_before_it_is_counted() {
+            type Ask = fn(&mut FakeHardware) -> bool;
+            let questions: [(&str, Ask); 2] = [
+                ("report_pending", |hardware| hardware.report_pending()),
+                ("providers_pending", |hardware| hardware.providers_pending()),
+            ];
+            for (name, ask) in questions {
+                let hardware = FakeHardware::default();
+                hardware.set_looking(true);
+                let mut service = hardware.clone();
+                // Holding the lock keeps the service from finishing the count,
+                // so that the test can act in the gap after the number moves.
+                let held = hardware.counted.0.lock().unwrap_or_else(PoisonError::into_inner);
+                let asking = std::thread::spawn(move || ask(&mut service));
+                let deadline = Instant::now() + PATIENCE;
+                while hardware.questions_asked() == 0 && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                hardware.end_look_silently();
+                drop(held);
+                let answer = asking.join().unwrap();
+                assert!(
+                    answer,
+                    "({name} counted, then the look ended): expected the answer it had when it was counted, a look under way | received: {answer}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_wait_for_what_never_happens_ends_at_its_patience() {
+            let hardware = FakeHardware::default();
+            let patience = Duration::from_millis(50);
+            let started = Instant::now();
+            let reached = hardware.wait_until(patience, |hardware| hardware.releases() >= 1);
+            let waited = started.elapsed();
+            assert!(!reached, "(wait for a release nobody makes): expected it to give up");
+            assert!(
+                waited >= patience,
+                "(wait for a release nobody makes): expected at least {patience:?} | received: {waited:?}"
+            );
+        }
+
+        #[test]
+        fn a_wait_for_what_already_holds_does_not_wait() {
+            let hardware = FakeHardware::default();
+            hardware.clone().release();
+            let started = Instant::now();
+            let reached = hardware.wait_until(PATIENCE, |hardware| hardware.releases() == 1);
+            assert!(reached, "(wait for a release already made): expected it to hold");
+            assert!(
+                started.elapsed() < PATIENCE,
+                "(wait for a release already made): expected no wait | received: {:?}",
+                started.elapsed()
+            );
         }
     }
 }
