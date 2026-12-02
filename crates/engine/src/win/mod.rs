@@ -67,7 +67,9 @@ fn with_privilege<T>(
     if unsafe { OpenProcessToken(process, TOKEN_ADJUST_PRIVILEGES, &mut raw) } == 0 {
         return Err(last_error(context));
     }
-    let token = OwnedHandle::new(raw).map_err(|_| last_error(context))?;
+    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
+    // handle in `raw` that nothing else owns.
+    let token = unsafe { OwnedHandle::new(raw) }.map_err(|_| last_error(context))?;
     let mut luid = LUID { LowPart: 0, HighPart: 0 };
     // SAFETY: a null system name is the local one; `name` is a
     // NUL-terminated string; `luid` is a valid out-pointer.

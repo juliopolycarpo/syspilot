@@ -69,7 +69,9 @@ fn is_held(name: &str) -> bool {
     // SAFETY: `name` is NUL-terminated and outlives the call.
     let handle =
         unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr()) };
-    let mutex = match OwnedHandle::new(handle) {
+    // SAFETY: `OpenMutexW` returned `handle` to this caller alone, or null on
+    // failure, which `new` refuses.
+    let mutex = match unsafe { OwnedHandle::new(handle) } {
         Ok(mutex) => mutex,
         // Absent: no installation runs.
         Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => return false,
@@ -206,7 +208,8 @@ mod tests {
         // SAFETY: `wide_name` is NUL-terminated; no security attributes, not
         // owned on creation.
         let created = unsafe { CreateMutexW(std::ptr::null(), 0, wide_name.as_ptr()) };
-        let mutex = OwnedHandle::new(created).unwrap();
+        // SAFETY: `CreateMutexW` returned `created` to this caller alone.
+        let mutex = unsafe { OwnedHandle::new(created) }.unwrap();
         ask_from_another_thread(&name, |held| {
             assert!(!held, "(free mutex): expected not held");
             // SAFETY: `mutex` is an open mutex handle.
@@ -245,7 +248,8 @@ mod tests {
         // SAFETY: `wide_name` is NUL-terminated and `attributes` points at
         // `descriptor`, both alive for the call; not owned on creation.
         let created = unsafe { CreateMutexW(&attributes, 0, wide_name.as_ptr()) };
-        let _mutex = OwnedHandle::new(created).unwrap();
+        // SAFETY: `CreateMutexW` returned `created` to this caller alone.
+        let _mutex = unsafe { OwnedHandle::new(created) }.unwrap();
         assert!(is_held(&name), "(mutex without release right): expected busy | received: idle");
     }
 

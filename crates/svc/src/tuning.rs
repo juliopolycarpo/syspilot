@@ -2129,9 +2129,10 @@ mod tests {
                 SetInformationJobObject,
             };
             // SAFETY: null attributes and name create an anonymous job.
-            let job = syspilot_proto::win::OwnedHandle::new(unsafe {
-                CreateJobObjectW(std::ptr::null(), std::ptr::null())
-            })?;
+            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            // SAFETY: `CreateJobObjectW` returned `job` to this caller alone, or
+            // null on failure, which `new` refuses.
+            let job = unsafe { syspilot_proto::win::OwnedHandle::new(job) }?;
             // SAFETY: the structure is plain data for which all-zero is valid.
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -2221,11 +2222,11 @@ mod tests {
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
         };
-        // SAFETY: no pointers are passed; a failed open returns null, which
-        // `OwnedHandle::new` rejects.
-        let process =
-            OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
-                .ok()?;
+        // SAFETY: no pointers are passed.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
+        // on failure, which `new` refuses.
+        let process = unsafe { OwnedHandle::new(process) }.ok()?;
         let mut path = [0u16; 1024];
         let mut length = path.len() as u32;
         // SAFETY: `process` was opened with the right the call needs; `path`
@@ -2258,8 +2259,11 @@ mod tests {
             OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
         };
         // SAFETY: a thread snapshot takes no process id and has no
-        // preconditions; failure is checked by `OwnedHandle::new`.
-        let snapshot = OwnedHandle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })?;
+        // preconditions.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        // SAFETY: `CreateToolhelp32Snapshot` returned `snapshot` to this caller
+        // alone, or `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
+        let snapshot = unsafe { OwnedHandle::new(snapshot) }?;
         let mut entry =
             THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
         let mut resumed = 0;
@@ -2268,11 +2272,11 @@ mod tests {
         let mut more = unsafe { Thread32First(snapshot.raw(), &mut entry) } != 0;
         while more {
             if entry.th32OwnerProcessID == pid {
-                // SAFETY: no pointers are passed; a failed open returns null,
-                // which `OwnedHandle::new` rejects.
-                let thread = OwnedHandle::new(unsafe {
-                    OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)
-                })?;
+                // SAFETY: no pointers are passed.
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                // SAFETY: `OpenThread` returned `thread` to this caller alone, or
+                // null on failure, which `new` refuses.
+                let thread = unsafe { OwnedHandle::new(thread) }?;
                 // SAFETY: `thread` is a valid handle opened with
                 // THREAD_SUSPEND_RESUME, the right ResumeThread needs.
                 if unsafe { ResumeThread(thread.raw()) } == u32::MAX {

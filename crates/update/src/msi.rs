@@ -173,9 +173,11 @@ mod tests {
 
     /// Opens the process `id` with `access`, or `None` when there is none.
     fn open_process(id: u32, access: u32) -> Option<OwnedHandle> {
-        // SAFETY: plain call; a null result is handled by `OwnedHandle::new`.
+        // SAFETY: plain call; no pointers are passed.
         let handle = unsafe { OpenProcess(access, 0, id) };
-        OwnedHandle::new(handle).ok()
+        // SAFETY: `OpenProcess` returned `handle` to this caller alone, or
+        // null on failure, which `new` refuses.
+        unsafe { OwnedHandle::new(handle) }.ok()
     }
 
     /// Ends the process it names when dropped, so that a failed assertion

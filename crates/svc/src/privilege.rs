@@ -114,17 +114,21 @@ pub fn pipe_client_process_sid(pipe: &PipeStream) -> Option<String> {
 /// The SID of the account process `process_id` runs as, from its token.
 /// `None` when there is no such process or this process may not look at it.
 fn process_owner_sid(process_id: u32) -> Option<String> {
-    // SAFETY: no pointers are passed; a failed open returns null, which
-    // `OwnedHandle::new` rejects.
+    // SAFETY: no pointers are passed.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    let process = OwnedHandle::new(process).ok()?;
+    // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
+    // on failure, which `new` refuses.
+    let process = unsafe { OwnedHandle::new(process) }.ok()?;
     let mut token = ptr::null_mut();
     // SAFETY: `process` was opened with the right this call needs; `token`
     // is a valid out-pointer.
     if unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &mut token) } == 0 {
         return None;
     }
-    token_user_sid(&OwnedHandle::new(token).ok()?)
+    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
+    // handle in `token` that nothing else owns.
+    let token = unsafe { OwnedHandle::new(token) }.ok()?;
+    token_user_sid(&token)
 }
 
 #[cfg(test)]
@@ -143,7 +147,9 @@ mod tests {
         // out-pointer.
         let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
         assert_ne!(opened, 0, "(OpenProcessToken): {}", std::io::Error::last_os_error());
-        OwnedHandle::new(token).expect("(process token): expected a handle")
+        // SAFETY: the assert above passed, so `OpenProcessToken` stored a new
+        // token handle in `token` that nothing else owns.
+        unsafe { OwnedHandle::new(token) }.expect("(process token): expected a handle")
     }
 
     /// What the process token itself says: `TokenIsElevated`, which is set

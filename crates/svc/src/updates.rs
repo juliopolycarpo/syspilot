@@ -826,9 +826,11 @@ mod tests {
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
         };
-        // SAFETY: no pointers are passed; a failed open returns null, which
-        // `OwnedHandle::new` rejects.
-        let process = match OwnedHandle::new(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) }) {
+        // SAFETY: no pointers are passed.
+        let opened = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) };
+        // SAFETY: `OpenProcess` returned `opened` to this caller alone, or null
+        // on failure, which `new` refuses.
+        let process = match unsafe { OwnedHandle::new(opened) } {
             Ok(process) => process,
             // No process has that id any more.
             Err(error) => return error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32),

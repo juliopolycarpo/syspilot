@@ -158,7 +158,9 @@ impl SystemBusLocks {
         // On failure `OwnedHandle::new` reads the last error right after the
         // call above, with no system call in between, so its error is the
         // one `CreateMutexW` set.
-        let create_error = match OwnedHandle::new(created) {
+        // SAFETY: `CreateMutexW` returned `created` to this caller alone, or
+        // null on failure, which `new` refuses.
+        let create_error = match unsafe { OwnedHandle::new(created) } {
             Ok(handle) => return Ok(handle),
             Err(error) => error,
         };
@@ -171,7 +173,9 @@ impl SystemBusLocks {
         // SAFETY: `name` is NUL-terminated.
         let opened =
             unsafe { OpenMutexW(SYNCHRONIZE_RIGHT | MUTEX_MODIFY_STATE, 0, name.as_ptr()) };
-        OwnedHandle::new(opened)
+        // SAFETY: `OpenMutexW` returned `opened` to this caller alone, or null
+        // on failure, which `new` refuses.
+        unsafe { OwnedHandle::new(opened) }
             .map_err(|error| lock_error(error.raw_os_error().unwrap_or(0) as u32))
     }
 
