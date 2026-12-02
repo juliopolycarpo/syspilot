@@ -232,16 +232,98 @@ impl FileSignature {
     }
 }
 
-/// Parses an allowed-signers file: every `ssh-ed25519 <base64>` pair on a
-/// line that is not a comment is a key.
+/// An error about one line of the signers file, with the line's number.
+fn signers_problem(line: usize, expected: &str, received: impl std::fmt::Display) -> String {
+    format!("(installer/update-signers line {line}): expected {expected} | received: {received}")
+}
+
+/// Splits `text` at every character `is_separator` accepts, except inside
+/// double quotes, as OpenSSH reads an allowed-signers line. Empty pieces are
+/// dropped. `None` means a quote was never closed.
+fn split_outside_quotes(text: &str, is_separator: impl Fn(char) -> bool) -> Option<Vec<&str>> {
+    let mut pieces = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (index, character) in text.char_indices() {
+        if character == '"' {
+            quoted = !quoted;
+        } else if !quoted && is_separator(character) {
+            pieces.push(&text[start..index]);
+            start = index + character.len_utf8();
+        }
+    }
+    if quoted {
+        return None;
+    }
+    pieces.push(&text[start..]);
+    pieces.retain(|piece| !piece.is_empty());
+    Some(pieces)
+}
+
+/// Checks the options field of a signers line. The only option accepted is
+/// `namespaces="syspilot-update"`.
+///
+/// `ssh-keygen -Y verify` honours more (`valid-before`, `valid-after`,
+/// `cert-authority`), and a maintainer who retires a key with one of them
+/// expects it to stop signing releases. The updater has no clock it trusts
+/// and would go on accepting the key, so any other option is an error
+/// rather than a silent no-op.
+fn check_signer_options(line: usize, options: &str) -> Result<(), String> {
+    let options = split_outside_quotes(options, |character| character == ',')
+        .ok_or_else(|| signers_problem(line, "a closing quote in the options", options))?;
+    let mut namespaces_seen = false;
+    for option in options {
+        let (name, value) = option.split_once('=').unwrap_or((option, ""));
+        if !name.eq_ignore_ascii_case("namespaces") {
+            return Err(signers_problem(
+                line,
+                "only the namespaces option",
+                format!("the option {name}"),
+            ));
+        }
+        if std::mem::replace(&mut namespaces_seen, true) {
+            return Err(signers_problem(line, "one namespaces option", "two"));
+        }
+        let list = value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .ok_or_else(|| signers_problem(line, "namespaces=\"syspilot-update\"", option))?;
+        let names = split_outside_quotes(list, |character| character == ',')
+            .ok_or_else(|| signers_problem(line, "a closing quote in the options", option))?;
+        if names.is_empty() || names.iter().any(|name| *name != NAMESPACE) {
+            return Err(signers_problem(
+                line,
+                &format!("the namespaces {NAMESPACE:?} and no other"),
+                format!("{list:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parses an allowed-signers file. A line is `principals [options] keytype
+/// base64 [comment]`. A comment and a line without an `ssh-ed25519` key are
+/// skipped. The only option accepted is `namespaces="syspilot-update"` (see
+/// [`check_signer_options`]).
 fn parse_signers(text: &str) -> Result<Vec<Key>, String> {
     let mut keys = Vec::new();
-    for line in text.lines().map(str::trim).filter(|line| !line.starts_with('#')) {
-        let mut words = line.split_whitespace().skip_while(|word| *word != KEY_TYPE);
-        if words.next().is_none() {
+    for (index, line) in text.lines().enumerate() {
+        let (line, number) = (line.trim(), index + 1);
+        if line.starts_with('#') {
             continue;
         }
-        let encoded = words.next().ok_or_else(|| problem("a key after ssh-ed25519", "nothing"))?;
+        // Quotes keep a value that holds a space or a comma in one field.
+        let fields = split_outside_quotes(line, char::is_whitespace)
+            .ok_or_else(|| signers_problem(number, "a closing quote", line))?;
+        let (options, key_fields) = match fields.as_slice() {
+            [_principals, kind, rest @ ..] if *kind == KEY_TYPE => (None, rest),
+            [_principals, options, kind, rest @ ..] if *kind == KEY_TYPE => (Some(*options), rest),
+            _ => continue,
+        };
+        if let Some(options) = options {
+            check_signer_options(number, options)?;
+        }
+        let encoded =
+            key_fields.first().ok_or_else(|| problem("a key after ssh-ed25519", "nothing"))?;
         keys.push(typed_value(&decode_base64(encoded)?, "public key")?);
     }
     Ok(keys)
@@ -515,6 +597,111 @@ mod tests {
         assert_eq!(
             parse_signers("name ssh-ed25519"),
             Err("(signature): expected a key after ssh-ed25519 | received: nothing".to_owned())
+        );
+    }
+
+    /// The key of `installer/update-signers`, as `ssh-keygen` wrote it.
+    const RELEASE_KEY: &str =
+        "AAAAC3NzaC1lZDI1NTE5AAAAIDShkSSYqllPScohTlO1oQEzB0JCQh0xyIB2AsDsHWtq";
+
+    #[test]
+    fn the_signers_file_in_the_repository_parses_to_its_key() {
+        // The file is compiled in, so a line this parser refuses would make
+        // every update check fail; this is where such an edit shows up.
+        let expected: Key =
+            typed_value(&decode_base64(RELEASE_KEY).unwrap(), "public key").unwrap();
+        assert_eq!(
+            parse_signers(SIGNERS_FILE),
+            Ok(vec![expected]),
+            "(installer/update-signers): expected the one release key"
+        );
+    }
+
+    #[test]
+    fn a_signer_with_options_other_than_namespaces_is_refused() {
+        // `ssh-keygen -Y verify` stops trusting a key past `valid-before`;
+        // the updater would keep trusting it, so the option is an error.
+        let line =
+            |options: &str| format!("# header\nsyspilot {options} ssh-ed25519 {RELEASE_KEY}");
+        for (options, option) in [
+            (r#"valid-before="20200101""#, "valid-before"),
+            (r#"valid-after="20990101""#, "valid-after"),
+            (r#"namespaces="syspilot-update",valid-before="20200101""#, "valid-before"),
+            (r#"valid-before="20200101",namespaces="syspilot-update""#, "valid-before"),
+            ("cert-authority", "cert-authority"),
+            ("cert-authority,namespaces=\"syspilot-update\"", "cert-authority"),
+            (r#"no-such-option="x""#, "no-such-option"),
+            (r#"VALID-BEFORE="20200101""#, "VALID-BEFORE"),
+        ] {
+            assert_eq!(
+                parse_signers(&line(options)),
+                Err(format!(
+                    "(installer/update-signers line 2): expected only the namespaces option | \
+                     received: the option {option}"
+                )),
+                "({options})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signer_limited_to_another_namespace_is_refused() {
+        let line = |options: &str| format!("syspilot {options} ssh-ed25519 {RELEASE_KEY}");
+        // A quoted list keeps its commas in one value: the second name
+        // widens the key beyond releases, and a lone `other` never was one.
+        for (options, list) in [
+            (r#"namespaces="other""#, "other"),
+            (r#"namespaces="syspilot-update,other""#, "syspilot-update,other"),
+            (r#"namespaces="git,syspilot-update""#, "git,syspilot-update"),
+            (r#"namespaces="*""#, "*"),
+            (r#"namespaces="!syspilot-update""#, "!syspilot-update"),
+            (r#"namespaces="""#, ""),
+        ] {
+            assert_eq!(
+                parse_signers(&line(options)),
+                Err(format!(
+                    "(installer/update-signers line 1): expected the namespaces \
+                     \"syspilot-update\" and no other | received: {list:?}"
+                )),
+                "({options})"
+            );
+        }
+        assert_eq!(
+            parse_signers(&line(r#"namespaces=syspilot-update"#)),
+            Err("(installer/update-signers line 1): expected namespaces=\"syspilot-update\" \
+                 | received: namespaces=syspilot-update"
+                .to_owned())
+        );
+        assert_eq!(
+            parse_signers(&line(r#"namespaces="syspilot-update",namespaces="syspilot-update""#)),
+            Err(
+                "(installer/update-signers line 1): expected one namespaces option | received: two"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn quotes_keep_commas_and_spaces_inside_one_option() {
+        // The comma in the quoted value is not an option separator, and the
+        // space in it is not a field separator: the option refused is the
+        // whole `valid-before`, not a piece of its value.
+        let text = format!("syspilot valid-before=\"2020,01 01\" ssh-ed25519 {RELEASE_KEY}");
+        assert_eq!(
+            parse_signers(&text),
+            Err("(installer/update-signers line 1): expected only the namespaces option | \
+                 received: the option valid-before"
+                .to_owned())
+        );
+        // The same line without the option reads as the key it carries.
+        let accepted =
+            format!("syspilot namespaces=\"syspilot-update\" ssh-ed25519 {RELEASE_KEY} a, b");
+        assert_eq!(parse_signers(&accepted).map(|keys| keys.len()), Ok(1));
+        assert_eq!(
+            parse_signers("syspilot namespaces=\"syspilot-update ssh-ed25519 AAAA"),
+            Err("(installer/update-signers line 1): expected a closing quote \
+                 | received: syspilot namespaces=\"syspilot-update ssh-ed25519 AAAA"
+                .to_owned())
         );
     }
 }

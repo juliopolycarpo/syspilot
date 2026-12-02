@@ -2604,3 +2604,27 @@ neither.
 reach one. A stale cabinet cache can't ship a wrong file: WiX compares the
 content of the files in it. The tool lives outside the checkout, so a machine
 that built before has one more folder in `%LOCALAPPDATA%`.
+
+## 67. The signers file accepts one option, and a key is retired by deleting its line
+
+**Decision.** `parse_signers` (`crates/update/src/sshsig.rs`) reads
+`installer/update-signers` with the OpenSSH line shape and accepts one option,
+`namespaces="syspilot-update"`. Any other option (`valid-before`,
+`valid-after`, `cert-authority`, an unknown one), a second `namespaces`, or a
+namespace list with anything besides `syspilot-update` is an error that names
+the line and the option. A key is retired by removing its line.
+
+**Why.** The parser kept every `ssh-ed25519` key and skipped what stood in
+front of it. `ssh-keygen -Y verify` honours `valid-before`, so a maintainer
+who retired a key with it would see `ssh-keygen` refuse the key while the
+updater went on trusting it, and a package signed with it later would install
+as LocalSystem. The updater has no clock it can trust to enforce an expiry.
+
+**Alternative.** Honouring `valid-before` against the system clock was not
+taken: a machine with a wrong clock would accept a retired key. Ignoring
+options as before was the bug.
+
+**Cost.** A bad line fails every update check (fail closed) and not the build:
+the file is compiled in and `trusted_keys` parses it at run time. The test
+`the_signers_file_in_the_repository_parses_to_its_key` parses the real file in
+CI, so an edit that breaks it fails the merge.
