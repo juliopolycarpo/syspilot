@@ -24,11 +24,11 @@ cargo build --workspace
 
 - One test: `cargo nextest run -p syspilot-engine <name-filter>`; one integration target:
   `cargo nextest run -p syspilot-proto --test builtin_catalog`.
-- Fan-control tier, which the default build never compiles. Run all three CI checks after touching
-  `hw`, `svc` or `sensors`:
-  - `cargo clippy -p syspilot-hw -p syspilot-svc -p syspilot-sensors --all-targets --features syspilot-svc/fan-control,syspilot-sensors/fan-control -- -D warnings`
-  - `$env:RUSTDOCFLAGS = '-D warnings'; cargo doc -p syspilot-hw -p syspilot-svc -p syspilot-sensors --no-deps --document-private-items --features syspilot-svc/fan-control,syspilot-sensors/fan-control`
-  - `cargo nextest run -p syspilot-hw -p syspilot-sensors -p syspilot-svc --lib --bins --test driver --test worker --features syspilot-svc/fan-control,syspilot-sensors/fan-control`
+- Feature tier (fan control and SPD paging), which the default build never compiles. Run all
+  three CI checks after touching `hw`, `svc` or `sensors`:
+  - `cargo clippy -p syspilot-hw -p syspilot-svc -p syspilot-sensors --all-targets --features syspilot-svc/fan-control,syspilot-sensors/fan-control,syspilot-hw/spd-paging -- -D warnings`
+  - `$env:RUSTDOCFLAGS = '-D warnings'; cargo doc -p syspilot-hw -p syspilot-svc -p syspilot-sensors --no-deps --document-private-items --features syspilot-svc/fan-control,syspilot-sensors/fan-control,syspilot-hw/spd-paging`
+  - `cargo nextest run -p syspilot-hw -p syspilot-sensors -p syspilot-svc --lib --bins --test driver --test worker --features syspilot-svc/fan-control,syspilot-sensors/fan-control,syspilot-hw/spd-paging`
 - Lint one crate with an extra lint: add `--no-deps`. Without it cargo stops at a finding in a
   path dependency and never lints the crate you named.
 - Script tests: `./scripts/test-assert.ps1`, `./scripts/test-leftovers.ps1`,
