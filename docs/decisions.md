@@ -2436,7 +2436,9 @@ service action on the same service are one target (a delayed automatic start cou
 as `Start` `2` and `DelayedAutostart` `1`, an automatic one as `2` and `0`; the
 service action writes the second only for an automatic start, as
 `win/services.rs` does). The same key through `ControlSet001` or another control
-set is another path and isn't recognised. Two entries that set different keys that Windows ties together
+set is another path and isn't recognised. The line that tells a refusal is
+checked against the history that was read: a start that couldn't read
+`history.toml` adds it once more, so it can show twice after that start. Two entries that set different keys that Windows ties together
 (a policy and the setting it overrides) aren't found: that needs knowledge of the
 catalog, which the catalog's own one-owner-per-target test covers for built-in
 tweaks.
