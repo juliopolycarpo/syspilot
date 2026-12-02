@@ -239,7 +239,7 @@ impl ProcessTuner {
 
 /// Runs one job in the tuner process and waits for its report, at most
 /// [`JOB_TIMEOUT_MS`].
-fn run_tuner_process(job: &TuneJob) -> Outcome {
+fn run_tuner_process(job: TuneJob) -> Outcome {
     run_tuner(job, || spawn_sibling(TUNER_EXECUTABLE), JOB_TIMEOUT_MS, PIPE_GRACE)
 }
 
@@ -256,7 +256,7 @@ type Spawned = (Child, ChildStdin, ChildStdout);
 /// [`run_tuner_process`] with the child and the times it gets given, so
 /// that a test can run it against a child that never reports.
 fn run_tuner(
-    job: &TuneJob,
+    job: TuneJob,
     spawn: impl FnOnce() -> io::Result<Spawned>,
     timeout_ms: u32,
     pipe_grace: Duration,
@@ -271,7 +271,6 @@ fn run_tuner(
     // Both threads answer through a channel and are never joined: a pipe a
     // program the tuner started still holds stays open after the tuner, and
     // a join would wait for that program.
-    let job = job.clone();
     let (sent, was_sent) = mpsc::channel();
     std::thread::spawn(move || {
         let outcome = write_frame(&mut input, &job).and_then(|()| Ok(input.flush()?));
@@ -321,7 +320,7 @@ impl Tuner for ProcessTuner {
     fn start(&mut self, job: TuneJob) {
         let queue = self.queue.clone();
         // The event loop must not wait for a driver.
-        std::thread::spawn(move || queue.push(Event::TuningFinished(run_tuner_process(&job))));
+        std::thread::spawn(move || queue.push(Event::TuningFinished(run_tuner_process(job))));
     }
 }
 
@@ -339,7 +338,7 @@ pub fn reset_job(settings: &[TuningSetting]) -> Option<TuneJob> {
 
 /// Runs `job` and waits for it; for the command line, which has no event
 /// loop. Returns the first problem a device or the tuner reported.
-pub fn run_and_wait(job: &TuneJob) -> Result<(), String> {
+pub fn run_and_wait(job: TuneJob) -> Result<(), String> {
     first_problem(run_tuner_process(job)?)
 }
 
@@ -2382,7 +2381,7 @@ mod tests {
                 started.set(Instant::now());
                 spawned
             };
-            let outcome = run_tuner(&job, spawn, STUCK_TUNER_LIMIT_MS, PIPE_GRACE);
+            let outcome = run_tuner(job, spawn, STUCK_TUNER_LIMIT_MS, PIPE_GRACE);
             let took = started.get().elapsed();
             // `ping` outlived the kill with the pipes, or the test would not
             // show that nothing waits for them. Looked for by name: `cmd`
@@ -2417,7 +2416,7 @@ mod tests {
             started.set(Instant::now());
             spawned
         };
-        let outcome = run_tuner(&TuneJob::default(), spawn, 5000, Duration::from_millis(200));
+        let outcome = run_tuner(TuneJob::default(), spawn, 5000, Duration::from_millis(200));
         let took = started.get().elapsed();
         assert!(
             tree.runs("PING.EXE"),
