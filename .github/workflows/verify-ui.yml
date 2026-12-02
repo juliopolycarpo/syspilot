@@ -1,0 +1,76 @@
+name: Verify UI (temporary)
+
+# Temporary, for the verify/pr-330-ui branch only: builds the app at two refs
+# and captures and drives it in --demo. Not meant to merge.
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/pr-330-ui]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: main
+            ref: 1844183dae1049a8a7c721e930d00c620d00d5c7
+          - name: pr
+            ref: 2d649557c964a9f948840dec3dcdd79f27eeb413
+    steps:
+      # The app under test.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+
+      # The verification scripts, the same for both refs.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: tools
+
+      - name: Install the toolchain
+        working-directory: app
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app
+          save-if: false
+
+      - name: Build the app
+        working-directory: app
+        run: cargo build -p syspilot-ui --release --locked
+
+      - name: Dialogs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          ./tools/scripts/verify-ui-dialogs.ps1 -App app/target/x86_64-pc-windows-msvc/release/syspilot.exe -Report "$PWD/out/dialogs-report.txt"
+
+      - name: Captures
+        shell: pwsh
+        run: ./tools/scripts/verify-ui-captures.ps1 -App app/target/x86_64-pc-windows-msvc/release/syspilot.exe -OutDir "$PWD/out/captures"
+
+      - name: Show the reports
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Content out/dialogs-report.txt -ErrorAction SilentlyContinue
+          Get-Content out/captures/captures-report.txt -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: verify-${{ matrix.name }}
+          path: out
+          retention-days: 3
