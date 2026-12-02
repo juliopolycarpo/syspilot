@@ -284,6 +284,10 @@ impl FakeServices {
     /// for an automatic one), so that a registry action and a service action
     /// on one service see each other's writes. Services installed before
     /// move there.
+    ///
+    /// Not as Windows does in one respect: the service control manager
+    /// caches a service's start type, so a change made in the registry shows
+    /// in `start_type` only after a restart, where the fake shows it at once.
     pub fn link_to(&self, registry: &FakeRegistry) {
         let mut state = lock(&self.0);
         for (service, start) in std::mem::take(&mut state.start) {
