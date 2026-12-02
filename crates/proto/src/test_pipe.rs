@@ -6,12 +6,16 @@
 use std::io;
 use std::ptr;
 
+use std::os::windows::io::AsRawHandle;
+
+use windows_sys::Win32::Foundation::ERROR_PIPE_CONNECTED;
 use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::Pipes::{
-    CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 
-use crate::win::{OwnedHandle, PipeStream, wide};
+use crate::win::{OwnedHandle, PipeStream, last_error_code, wide};
 
 /// A pipe name no other test or process shares.
 pub(crate) fn unique_name(tag: &str) -> String {
@@ -41,4 +45,22 @@ pub(crate) fn server_instance(name: &str, max_instances: u32) -> io::Result<Pipe
         )
     };
     Ok(PipeStream::from_handle(OwnedHandle::new(handle)?))
+}
+
+/// Drops the client of `server` and waits for the next one, so that the
+/// instance is free for a waiting client: a client waits for an instance
+/// only while the server has a `ConnectNamedPipe` pending. Blocks until a
+/// client has connected.
+pub(crate) fn serve_the_next_client(server: &PipeStream) -> io::Result<()> {
+    // SAFETY: the handle is the open server end of a pipe instance, owned by
+    // `server` for the duration of the call.
+    if unsafe { DisconnectNamedPipe(server.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: as above; the instance is synchronous, so no `OVERLAPPED` is
+    // passed.
+    let connected = unsafe { ConnectNamedPipe(server.as_raw_handle(), ptr::null_mut()) } != 0
+        // A client that connected between the two calls.
+        || last_error_code() == ERROR_PIPE_CONNECTED;
+    if connected { Ok(()) } else { Err(io::Error::last_os_error()) }
 }

@@ -11,6 +11,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::AtomicU64;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SUCCESS, HANDLE,
@@ -386,33 +387,18 @@ pub struct PipeStream {
 }
 
 impl PipeStream {
-    /// Connects to the pipe `name` as a client, waiting up to `timeout_ms`
-    /// when all server instances are busy.
+    /// Connects to the pipe `name` as a client. While all server instances
+    /// are busy it waits for one, up to `timeout_ms` in all: a busy pipe
+    /// that stays busy ends in an [`io::ErrorKind::TimedOut`] error. `0` does
+    /// not wait.
     ///
     /// The connection allows the server to identify the client but not to
     /// act as it, so a process squatting on the pipe name cannot borrow an
     /// administrator's token.
     pub fn connect(name: &str, timeout_ms: u32) -> io::Result<Self> {
-        let wide_name = wide(name);
-        loop {
-            let opened = OpenOptions::new()
-                .read(true)
-                .write(true)
-                // Nobody else gets this connection's handle.
-                .share_mode(0)
-                // Also sets `SECURITY_SQOS_PRESENT`, which the flag needs.
-                .security_qos_flags(SECURITY_IDENTIFICATION)
-                .open(name);
-            match opened {
-                Ok(file) => return Ok(Self { file }),
-                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed()) => {}
-                Err(error) => return Err(error),
-            }
-            // SAFETY: `wide_name` is NUL-terminated and outlives the call.
-            if unsafe { WaitNamedPipeW(wide_name.as_ptr(), timeout_ms) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        let file = connect_before(&NamedPipe { name, wide_name: wide(name) }, deadline)?;
+        Ok(Self { file })
     }
 
     /// Wraps the server end of a connected pipe instance. The instance
@@ -421,6 +407,75 @@ impl PipeStream {
     pub fn from_handle(handle: OwnedHandle) -> Self {
         Self { file: File::from(handle.0) }
     }
+}
+
+/// The way into a pipe, as [`connect_before`] uses it. Behind a trait so that
+/// a test can make a pipe that stays busy.
+trait PipeEntrance {
+    /// Opens the pipe once, without waiting.
+    fn open(&self) -> io::Result<File>;
+    /// Waits until a server instance is free to connect to, or `timeout_ms`
+    /// (at least 1: `0` means the server's default wait) have passed.
+    fn wait_for_instance(&self, timeout_ms: u32) -> io::Result<()>;
+}
+
+/// A pipe of the system, by name.
+struct NamedPipe<'a> {
+    name: &'a str,
+    /// `name`, NUL-terminated for `WaitNamedPipeW`.
+    wide_name: Vec<u16>,
+}
+
+impl PipeEntrance for NamedPipe<'_> {
+    fn open(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            // Nobody else gets this connection's handle.
+            .share_mode(0)
+            // Also sets `SECURITY_SQOS_PRESENT`, which the flag needs.
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(self.name)
+    }
+
+    fn wait_for_instance(&self, timeout_ms: u32) -> io::Result<()> {
+        // SAFETY: `wide_name` is NUL-terminated and outlives the call.
+        if unsafe { WaitNamedPipeW(self.wide_name.as_ptr(), timeout_ms) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Opens the pipe, and while every instance is busy waits for one to free up,
+/// until `deadline`. The wait that follows a failed open has only the time
+/// that is left: a wait that restarted its full time after each lost race for
+/// the instance would never have to end.
+fn connect_before(pipe: &impl PipeEntrance, deadline: Instant) -> io::Result<File> {
+    loop {
+        match pipe.open() {
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed()) => {}
+            opened => return opened,
+        }
+        let Some(left) = wait_left(deadline, Instant::now()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "(pipe connect): expected a free server instance before the deadline | received: all instances busy",
+            ));
+        };
+        pipe.wait_for_instance(left)?;
+    }
+}
+
+/// The milliseconds a wait may still take at `now`, for a `deadline`: at
+/// least 1 (the API's `0` is the server's own default), rounded up so that a
+/// remainder under a millisecond still waits. `None` once the deadline has
+/// come.
+fn wait_left(deadline: Instant, now: Instant) -> Option<u32> {
+    let left = deadline.checked_duration_since(now).filter(|left| !left.is_zero())?;
+    let millis = u32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(u32::MAX);
+    // `u32::MAX` is `NMPWAIT_WAIT_FOREVER`, so stop one short of it.
+    Some(millis.min(u32::MAX - 1))
 }
 
 impl AsRawHandle for PipeStream {
@@ -1191,6 +1246,137 @@ mod tests {
         server.write_all(b"pong").unwrap();
         client.read_exact(&mut received).unwrap();
         assert_eq!(&received, b"pong", "(client read of the server's bytes)");
+    }
+
+    /// A pipe all of whose instances are busy. A wait ends early, as one does
+    /// when an instance frees up and another client takes it first, so the
+    /// caller goes round again.
+    struct FakeBusyPipe {
+        opens: std::cell::Cell<u32>,
+        waits_asked: std::cell::RefCell<Vec<u32>>,
+    }
+
+    impl FakeBusyPipe {
+        fn new() -> Self {
+            Self { opens: std::cell::Cell::new(0), waits_asked: std::cell::RefCell::default() }
+        }
+    }
+
+    impl PipeEntrance for FakeBusyPipe {
+        fn open(&self) -> io::Result<File> {
+            self.opens.set(self.opens.get() + 1);
+            // A connect that never gives up would otherwise spin here for ever.
+            assert!(
+                self.opens.get() <= 500,
+                "(connect to a busy pipe): expected it to give up at its deadline | received: {} opens",
+                self.opens.get()
+            );
+            Err(io::Error::from_raw_os_error(ERROR_PIPE_BUSY.cast_signed()))
+        }
+
+        fn wait_for_instance(&self, timeout_ms: u32) -> io::Result<()> {
+            self.waits_asked.borrow_mut().push(timeout_ms);
+            std::thread::sleep(Duration::from_millis(u64::from(timeout_ms.min(30))));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_pipe_that_stays_busy_is_given_up_on_at_one_deadline() {
+        let pipe = FakeBusyPipe::new();
+        let started = Instant::now();
+        let error = connect_before(&pipe, started + Duration::from_millis(200)).unwrap_err();
+        let waited = started.elapsed();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::TimedOut,
+            "(connect to a pipe that stays busy): expected TimedOut | received: {error}"
+        );
+        assert!(
+            waited >= Duration::from_millis(200),
+            "(connect to a pipe that stays busy): expected to wait out the 200 ms | received: {waited:?}"
+        );
+        let asked = pipe.waits_asked.borrow().clone();
+        assert!(
+            asked.len() > 1 && asked[0] <= 200,
+            "(waits asked): expected several, the first within 200 ms | received: {asked:?}"
+        );
+        // Each wait gets what is left, never the full time again.
+        assert!(
+            asked.windows(2).all(|pair| pair[1] < pair[0]),
+            "(waits asked): expected each shorter than the one before | received: {asked:?}"
+        );
+    }
+
+    #[test]
+    fn the_time_left_to_wait_counts_down_to_the_deadline() {
+        let start = Instant::now();
+        let at = |millis: u64| start + Duration::from_millis(millis);
+        for (deadline, now, expected) in [
+            (at(3000), at(0), Some(3000)),
+            (at(3000), at(2999), Some(1)),
+            // A remainder under a millisecond still waits one.
+            (start + Duration::from_micros(100), start, Some(1)),
+            (at(1000), at(1000), None),
+            (at(1000), at(1500), None),
+            (start + Duration::from_secs(u64::from(u32::MAX)), start, Some(u32::MAX - 1)),
+        ] {
+            assert_eq!(
+                wait_left(deadline, now),
+                expected,
+                "(wait_left of a deadline {:?} ahead): expected {expected:?}",
+                deadline.checked_duration_since(now)
+            );
+        }
+    }
+
+    #[test]
+    fn a_busy_pipe_is_waited_for_until_an_instance_frees_up() {
+        let name = test_pipe::unique_name("freed");
+        let server = test_pipe::server_instance(&name, 1).unwrap();
+        let _first = PipeStream::connect(&name, 1000).unwrap();
+        // The only instance is taken. The server lets the first client go
+        // and listens again after a while.
+        let serving = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let served = test_pipe::serve_the_next_client(&server);
+            (server, served)
+        });
+        let started = Instant::now();
+        let second = PipeStream::connect(&name, 5000);
+        let waited = started.elapsed();
+        let (mut server, served) = serving.join().unwrap();
+        assert!(served.is_ok(), "(server listening again): expected Ok | received: {served:?}");
+        let mut second = second.unwrap_or_else(|error| {
+            panic!("(connect while busy): expected to get in when the instance freed | received: {error}")
+        });
+        assert!(
+            waited >= Duration::from_millis(100) && waited < Duration::from_secs(5),
+            "(connect while busy): expected to wait for the instance | received: {waited:?}"
+        );
+        second.write_all(b"in").unwrap();
+        let mut received = [0u8; 2];
+        server.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"in", "(bytes through the second connection)");
+    }
+
+    #[test]
+    fn a_pipe_with_every_instance_taken_times_out_after_the_time_given() {
+        let name = test_pipe::unique_name("taken");
+        let _server = test_pipe::server_instance(&name, 1).unwrap();
+        let _first = PipeStream::connect(&name, 1000).unwrap();
+        let started = Instant::now();
+        let error = PipeStream::connect(&name, 300).unwrap_err();
+        let waited = started.elapsed();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::TimedOut,
+            "(connect to a pipe with every instance taken): expected TimedOut | received: {error}"
+        );
+        assert!(
+            waited >= Duration::from_millis(250) && waited < Duration::from_secs(5),
+            "(connect to a pipe with every instance taken): expected about 300 ms | received: {waited:?}"
+        );
     }
 
     /// A read into no bytes has nothing to wait for, so it must not wait for
