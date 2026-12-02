@@ -474,12 +474,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// A watched key changed: the enforcer, the power settings and the time
     /// and language settings each look at what concerns them.
     fn key_changed(&mut self, spec: WatchSpec) {
-        let power = self.core.power_watches().contains(&spec);
-        let region = self
-            .core
-            .region_watches()
-            .contains(&spec)
-            .then(|| RegionTrigger::changed_in(&spec.hive));
+        let power = self.core.power_watched(&spec);
+        let region = self.core.region_watched(&spec).then(|| RegionTrigger::changed_in(&spec.hive));
         self.trigger(&TriggerEvent::Change(spec));
         if power {
             self.power_trigger(PowerTrigger::Changed);

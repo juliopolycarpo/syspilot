@@ -213,17 +213,29 @@ fn name_failures(failures: Vec<String>, rest: &str) -> Option<String> {
 /// of failures reads as a list on the page and in `syspilot-svc status`.
 const PROBLEM_SEPARATOR: &str = "\n";
 
+/// The keys of the machine hive the power settings watch when they are kept,
+/// and whether each is watched with its subtree. [`watches`] and [`watched`]
+/// both read this, so they can't disagree.
+const WATCHED_KEYS: [(&str, bool); 3] =
+    [(POWER_SCHEMES_KEY, true), (HIBERNATION_KEY, false), (FAST_STARTUP_KEY, false)];
+
 /// The registry keys whose changes may mean the kept settings drifted.
 pub fn watches(config: &PowerConfig) -> Vec<WatchSpec> {
     if !config.enforce {
         return Vec::new();
     }
-    let watch = |key: &str, subtree| WatchSpec { hive: Hive::Machine, key: key.into(), subtree };
-    vec![
-        watch(POWER_SCHEMES_KEY, true),
-        watch(HIBERNATION_KEY, false),
-        watch(FAST_STARTUP_KEY, false),
-    ]
+    WATCHED_KEYS
+        .iter()
+        .map(|&(key, subtree)| WatchSpec { hive: Hive::Machine, key: key.into(), subtree })
+        .collect()
+}
+
+/// Whether `spec` is one of [`watches`], without building the list: the
+/// event loop asks on every registry notification.
+pub fn watched(config: &PowerConfig, spec: &WatchSpec) -> bool {
+    config.enforce
+        && spec.hive == Hive::Machine
+        && WATCHED_KEYS.iter().any(|&(key, subtree)| spec.key == key && spec.subtree == subtree)
 }
 
 impl PowerKeeper {
@@ -2513,5 +2525,31 @@ mod tests {
                 (FAST_STARTUP_KEY.to_owned(), false)
             ]
         );
+    }
+
+    #[test]
+    fn watched_agrees_with_the_list_of_watches() {
+        let spec = |hive, key: &str, subtree| WatchSpec { hive, key: key.into(), subtree };
+        let kept = PowerConfig { enforce: true, ..PowerConfig::default() };
+        let mut specs = watches(&kept);
+        // Near misses: a listed key with the other subtree flag or in
+        // another hive, and keys that aren't listed.
+        specs.push(spec(Hive::Machine, POWER_SCHEMES_KEY, false));
+        specs.push(spec(Hive::Machine, HIBERNATION_KEY, true));
+        specs.push(spec(Hive::User("S-1-5-21-1".into()), FAST_STARTUP_KEY, false));
+        specs.push(spec(Hive::Machine, r"SOFTWARE\Unrelated", false));
+        specs.push(spec(Hive::Machine, "", true));
+        for config in [&kept, &PowerConfig::default()] {
+            let listed = watches(config);
+            for spec in &specs {
+                assert_eq!(
+                    watched(config, spec),
+                    listed.contains(spec),
+                    "(watched, enforce {}): expected the answer of watches().contains | spec: {spec:?}",
+                    config.enforce
+                );
+            }
+        }
+        assert!(watched(&kept, &watches(&kept)[0]), "(kept): expected a listed key to be watched");
     }
 }
