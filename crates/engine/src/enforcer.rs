@@ -6881,6 +6881,80 @@ dc = 5
         }
     }
 
+    /// Three entries on one power source with two turned off in the same
+    /// pass, whichever of the three stays. The pass goes from the newest unit
+    /// to the oldest, so a unit that is also leaving is gone before an older
+    /// one looks for the next unit in the chain: the original reaches the one
+    /// that stays, and with everything off the plans are as they were.
+    #[test]
+    fn two_of_three_power_entries_turned_off_together_hand_the_original_to_the_one_that_stays() {
+        for staying in 0..3 {
+            let mut fixture = PowerFixture::new();
+            let ids = ["a", "b", "c"];
+            let values = [10, 20, 30];
+            let entries: Vec<Entry> = ids
+                .iter()
+                .zip(values)
+                .map(|(id, value)| power_entry_setting(id, Some(value), None))
+                .collect();
+            let all = ids.map(str::to_owned);
+            fixture.enforcer.configure(entries.clone(), all);
+            fixture.enforcer.reconcile();
+
+            let label = format!("{} stays", ids[staying]);
+            fixture.enforcer.configure(entries.clone(), [ids[staying].to_owned()]);
+            fixture.enforcer.reconcile();
+            assert_power_values(
+                &fixture,
+                BALANCED,
+                &format!("balanced, {label}"),
+                values[staying],
+                5,
+            );
+            assert_power_values(&fixture, SAVER, &format!("saver, {label}"), values[staying], 20);
+            assert_eq!(
+                unit_entries_of(&fixture.enforcer),
+                [ids[staying], ids[staying]],
+                "({label}, units left): expected one per plan"
+            );
+            assert_no_fight(&fixture.enforcer, &format!("history, {label}"));
+
+            fixture.enforcer.configure(entries, []);
+            fixture.enforcer.reconcile();
+            assert_power_values(&fixture, BALANCED, &format!("balanced, {label}, all off"), 5, 5);
+            assert_power_values(&fixture, SAVER, &format!("saver, {label}, all off"), 30, 20);
+        }
+    }
+
+    /// The unit in the middle sets both sources, the first only plugged in and
+    /// the last only on battery. Turning off the first two hands the battery
+    /// original to the last one, and the plugged in original, which no unit
+    /// that stays sets, is put back.
+    #[test]
+    fn two_power_entries_turned_off_together_hand_over_only_the_source_that_stays_set() {
+        let mut fixture = PowerFixture::new();
+        let entries = vec![
+            power_entry_setting("a", Some(10), None),
+            power_entry_setting("b", Some(20), Some(20)),
+            power_entry_setting("c", None, Some(30)),
+        ];
+        let all = ["a", "b", "c"].map(str::to_owned);
+        fixture.enforcer.configure(entries.clone(), all);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with all three applied", 20, 30);
+
+        fixture.enforcer.configure(entries.clone(), ["c".to_owned()]);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with only c on", 5, 30);
+        assert_power_values(&fixture, SAVER, "saver with only c on", 30, 30);
+        assert_no_fight(&fixture.enforcer, "history with only c on");
+
+        fixture.enforcer.configure(entries, []);
+        fixture.enforcer.reconcile();
+        assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
+        assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+    }
+
     /// Review of #333: the flag of the unit whose original is handed over was
     /// OR-ed into the receiver, so a receiver that held an unknown original
     /// and was given a known one still wrote nothing when turned off.
