@@ -16,7 +16,9 @@
 //!   an [`Event::RegionFinished`](crate::events::Event::RegionFinished)
 //!   says how they ended.
 //! - Kept, the settings are applied again when the service starts, when the
-//!   PC wakes, when the user signs in, and when their keys change.
+//!   PC wakes, when the user signs in, when their keys change and when
+//!   their last language job ends: the keys of a user whose job runs or
+//!   waits are left to the job, so what changed meanwhile is seen then.
 //!   Something that keeps changing them back gets them held back, as the
 //!   power settings are, until the next start or wake, or until the user
 //!   applies them again.
@@ -749,7 +751,8 @@ impl RegionKeeper {
 
     /// The kept users `trigger` concerns: every one on a fresh start, the
     /// one who signed in or whose key changed otherwise. A user whose job
-    /// runs or waits is left to it: their keys change while it runs.
+    /// runs or waits is left to it: their keys change while it runs, and
+    /// [`RegionKeeper::finished`] looks at them again when it ends.
     fn users_for(&self, trigger: &RegionTrigger, config: &RegionConfig) -> Vec<String> {
         let kept = config.users.iter().filter(|user| !user.is_empty()).map(|user| user.sid.clone());
         let users: Vec<String> = match trigger {
@@ -895,15 +898,33 @@ impl RegionKeeper {
         }
     }
 
-    /// Takes in how a job ended, `now` and at `unix_secs`. Returns whether
-    /// the status changed.
-    pub fn finished(&mut self, outcome: RegionOutcome, now: Instant, unix_secs: u64) -> bool {
+    /// Takes in how a job ended, `now` and at `unix_secs`, with `config`
+    /// the stored settings. Returns whether the status changed.
+    ///
+    /// A user's job that worked is followed by one look at that user, as a
+    /// change of their keys gives ([`RegionTrigger::Changed`]): what
+    /// another program changed while the job ran or waited isn't in it, and
+    /// its keys were left to it. The look starts a job only for a setting
+    /// that differs, none while the user has another job waiting, and
+    /// counts a restore toward holding the settings back as any change
+    /// does, so a writer that keeps changing them ends in a hold. The job's
+    /// own writes are in place when it ends and start nothing. A job that
+    /// failed gets no look: it would only fail again, and the hold's text
+    /// would blame another program.
+    pub fn finished(
+        &mut self,
+        outcome: RegionOutcome,
+        config: &RegionConfig,
+        now: Instant,
+        unix_secs: u64,
+    ) -> bool {
         let Some(running) = self.running.take() else { return false };
         if running.job != outcome.job {
             // Not the job this keeper started: it stays the one running.
             self.running = Some(running);
             return false;
         }
+        let mut look_at = None;
         match (&outcome.job, outcome.result) {
             (RegionJob::User { sid, settings }, Ok(())) => {
                 self.user_problems.remove(&sid.to_ascii_uppercase());
@@ -911,6 +932,7 @@ impl RegionKeeper {
                     let detail = format!("Put back {} {cause}", what_it_sets(settings));
                     self.events.push(RegionEvent { kind: HistoryKind::Restored, detail });
                 }
+                look_at = Some(RegionTrigger::Changed(Some(sid.clone())));
             }
             (RegionJob::User { sid, settings }, Err(problem)) => {
                 let text = format!("Windows didn't set {}. {problem}", what_it_sets(settings));
@@ -956,6 +978,9 @@ impl RegionKeeper {
             }
         }
         self.start_next();
+        if let Some(look) = look_at {
+            self.trigger(&look, config, now);
+        }
         true
     }
 
@@ -985,6 +1010,8 @@ mod fake {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    use syspilot_engine::fake::FakeTimeAndLanguage;
+
     use crate::events::{Event, EventQueue};
 
     #[derive(Default)]
@@ -992,18 +1019,37 @@ mod fake {
         started: Vec<RegionJob>,
         /// Where to say at once that a job worked, if anywhere.
         queue: Option<Arc<EventQueue>>,
+        /// Where a job's settings are written when it starts, if anywhere.
+        system: Option<FakeTimeAndLanguage>,
     }
 
     /// A runner that records the jobs it is given. Made with
     /// [`FakeRegionRunner::answering`], it says at once that each worked;
-    /// otherwise the test ends them.
+    /// otherwise the test ends them. Made with
+    /// [`FakeRegionRunner::writing_to`], each job also leaves its settings
+    /// in a fake machine, as the process that runs it does.
     #[derive(Clone, Default)]
     pub struct FakeRegionRunner(Arc<Mutex<State>>);
 
     impl FakeRegionRunner {
         /// A runner whose jobs all work, told through `queue`.
         pub fn answering(queue: Arc<EventQueue>) -> Self {
-            Self(Arc::new(Mutex::new(State { started: Vec::new(), queue: Some(queue) })))
+            Self(Arc::new(Mutex::new(State {
+                started: Vec::new(),
+                queue: Some(queue),
+                system: None,
+            })))
+        }
+
+        /// A runner whose user jobs set what they name in `system` the
+        /// moment they start, and which leaves the end to the test. A user
+        /// who isn't signed in in `system` gets nothing written.
+        pub fn writing_to(system: FakeTimeAndLanguage) -> Self {
+            Self(Arc::new(Mutex::new(State {
+                started: Vec::new(),
+                queue: None,
+                system: Some(system),
+            })))
         }
 
         /// Every job started so far, oldest first.
@@ -1012,10 +1058,34 @@ mod fake {
         }
     }
 
+    /// Sets the parts `settings` names for the user in `system`, as the
+    /// job's script does: the languages bring the default keyboard with
+    /// them, and a part the job doesn't name stays.
+    fn write_settings(system: &FakeTimeAndLanguage, sid: &str, settings: &UserRegion) {
+        let Some(mut user) = system.user(sid) else { return };
+        if !settings.languages.is_empty() {
+            user.languages.clone_from(&settings.languages);
+            user.default_keyboard.clone_from(&settings.default_keyboard);
+        }
+        if settings.display_language.is_some() {
+            user.display_language.clone_from(&settings.display_language);
+        }
+        if settings.format.is_some() {
+            user.format.clone_from(&settings.format);
+        }
+        if settings.location.is_some() {
+            user.location = settings.location;
+        }
+        system.set_user_externally(sid, user);
+    }
+
     impl RegionRunner for FakeRegionRunner {
         fn start(&mut self, job: RegionJob) {
             let mut state = self.0.lock().unwrap();
             state.started.push(job.clone());
+            if let (Some(system), RegionJob::User { sid, settings }) = (&state.system, &job) {
+                write_settings(system, sid, settings);
+            }
             if let Some(queue) = &state.queue {
                 queue.push(Event::RegionFinished(RegionOutcome { job, result: Ok(()) }));
             }
@@ -1026,6 +1096,7 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keeper::CONTEST_THRESHOLD;
     use syspilot_engine::fake::{FakeTimeAndLanguage, RegionPart};
 
     const SID: &str = "S-1-5-21-1-2-3-1001";
@@ -1051,7 +1122,7 @@ mod tests {
     fn keeper() -> (FakeTimeAndLanguage, FakeRegionRunner, RegionKeeper) {
         let system = FakeTimeAndLanguage::default();
         system.set_user_externally(SID, signed_in_settings());
-        let runner = FakeRegionRunner::default();
+        let runner = FakeRegionRunner::writing_to(system.clone());
         let keeper = RegionKeeper::new(Box::new(system.clone()), Box::new(runner.clone()));
         (system, runner, keeper)
     }
@@ -1067,8 +1138,31 @@ mod tests {
         RegionJob::User { sid: SID.into(), settings: UserRegion { sid: SID.into(), ..settings } }
     }
 
+    /// Ends `job` at `now` with `config` stored, as the host does.
+    fn end_at(
+        keeper: &mut RegionKeeper,
+        config: &RegionConfig,
+        job: RegionJob,
+        result: Result<(), String>,
+        now: Instant,
+    ) -> bool {
+        keeper.finished(RegionOutcome { job, result }, config, now, 1_800_000_000)
+    }
+
+    /// Ends `job` while nothing is kept, so that no look at the user follows.
     fn end(keeper: &mut RegionKeeper, job: RegionJob, result: Result<(), String>) -> bool {
-        keeper.finished(RegionOutcome { job, result }, Instant::now(), 1_800_000_000)
+        end_at(keeper, &RegionConfig::default(), job, result, Instant::now())
+    }
+
+    /// Changes the user's language settings as a program other than the
+    /// keeper's job would.
+    fn change_externally(
+        system: &FakeTimeAndLanguage,
+        change: impl FnOnce(&mut UserLanguageSettings),
+    ) {
+        let mut settings = system.user(SID).expect("(test setup): expected the user signed in");
+        change(&mut settings);
+        system.set_user_externally(SID, settings);
     }
 
     fn told(keeper: &mut RegionKeeper) -> Vec<(HistoryKind, String)> {
@@ -1402,6 +1496,291 @@ mod tests {
         );
     }
 
+    /// #297: a user whose job runs is left to it, and the job sets what
+    /// differed when it was queued. What another program changed after that
+    /// read isn't in it, so the end of the job looks at the user once more.
+    #[test]
+    fn a_setting_changed_while_a_users_job_runs_is_put_back_when_it_ends() {
+        let (system, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        let trigger = RegionTrigger::Changed(Some(SID.into()));
+        let now = Instant::now();
+        change_externally(&system, |user| user.format = Some("en-US".into()));
+        keeper.trigger(&trigger, &config, now);
+        let format_job =
+            user_job(UserRegion { format: Some("pt-BR".into()), ..UserRegion::default() });
+        assert_eq!(
+            runner.started(),
+            std::slice::from_ref(&format_job),
+            "(jobs after the format changed): expected one that sets the kept format"
+        );
+
+        // While it runs another program changes the country or region: not in
+        // the job, and the change of the key finds the user busy.
+        change_externally(&system, |user| user.location = Some(244));
+        keeper.trigger(&trigger, &config, now);
+        assert_eq!(
+            runner.started().len(),
+            1,
+            "(jobs while the first runs): expected no second | received: {:?}",
+            runner.started()
+        );
+
+        end_at(&mut keeper, &config, format_job.clone(), Ok(()), now);
+        let location_job = user_job(UserRegion { location: Some(32), ..UserRegion::default() });
+        assert_eq!(
+            runner.started(),
+            [format_job, location_job.clone()],
+            "(jobs after the first ended): expected one more, that sets the kept location"
+        );
+        end_at(&mut keeper, &config, location_job, Ok(()), now);
+        assert_eq!(
+            (runner.started().len(), system.user(SID)),
+            (2, Some(signed_in_settings())),
+            "(after both jobs ended): expected no third job and every kept setting in place"
+        );
+        assert_eq!(
+            told(&mut keeper),
+            [
+                (
+                    HistoryKind::Restored,
+                    "Put back the regional format after something else changed them".into()
+                ),
+                (
+                    HistoryKind::Restored,
+                    "Put back the country or region after something else changed them".into()
+                ),
+            ],
+            "(history): expected a restored line for each job, with the same cause"
+        );
+    }
+
+    /// The same for a job that waits: its read is older still.
+    #[test]
+    fn a_setting_changed_while_a_users_job_waits_behind_a_sync_is_put_back_after_it() {
+        let (system, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        let now = Instant::now();
+        keeper.change(RegionChange::SyncNow, &config, None).unwrap();
+        change_externally(&system, |user| user.format = Some("en-US".into()));
+        keeper.trigger(&RegionTrigger::Logon(SID.into()), &config, now);
+        assert_eq!(
+            runner.started(),
+            [RegionJob::SyncClock],
+            "(jobs): expected only the sync, with the user's job waiting behind it"
+        );
+
+        change_externally(&system, |user| user.location = Some(244));
+        keeper.trigger(&RegionTrigger::Changed(Some(SID.into())), &config, now);
+        end_at(&mut keeper, &config, RegionJob::SyncClock, Ok(()), now);
+        let format_job =
+            user_job(UserRegion { format: Some("pt-BR".into()), ..UserRegion::default() });
+        assert_eq!(
+            runner.started(),
+            [RegionJob::SyncClock, format_job.clone()],
+            "(jobs after the sync ended): expected the user's job, which read the format only"
+        );
+        end_at(&mut keeper, &config, format_job.clone(), Ok(()), now);
+        let location_job = user_job(UserRegion { location: Some(32), ..UserRegion::default() });
+        assert_eq!(
+            runner.started(),
+            [RegionJob::SyncClock, format_job, location_job],
+            "(jobs after the user's job ended): expected one more, that sets the kept location"
+        );
+    }
+
+    /// The job's own writes are what is wanted: the look at its end finds
+    /// them in place, starts nothing and counts nothing.
+    #[test]
+    fn a_users_own_job_that_worked_is_not_followed_by_another_or_counted() {
+        let (system, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        let trigger = RegionTrigger::Changed(Some(SID.into()));
+        let now = Instant::now();
+        for round in 0..CONTEST_THRESHOLD - 1 {
+            change_externally(&system, |user| user.format = Some("en-US".into()));
+            keeper.trigger(&trigger, &config, now);
+            // The job's own write changes the user's keys while it runs.
+            keeper.trigger(&trigger, &config, now);
+            let job = runner.started().last().cloned().expect("(jobs): expected one started");
+            end_at(&mut keeper, &config, job, Ok(()), now);
+            assert_eq!(
+                runner.started().len(),
+                round + 1,
+                "(jobs after round {round}'s job ended): expected no job from the look | received: {:?}",
+                runner.started()
+            );
+            assert!(
+                !keeper.status(Some(SID)).held_back,
+                "(held back after round {round}): expected no contest with its own writes"
+            );
+        }
+        // Only what other programs changed was counted, so this one is the
+        // restore that reaches the limit.
+        change_externally(&system, |user| user.format = Some("en-US".into()));
+        keeper.trigger(&trigger, &config, now);
+        assert!(
+            keeper.status(Some(SID)).held_back,
+            "(held back): expected the {CONTEST_THRESHOLD}th change by another program to hold"
+        );
+    }
+
+    /// A writer that changes a setting during every job gets a job per look
+    /// until the restores reach the limit that holds any other writer back.
+    #[test]
+    fn a_writer_that_changes_a_setting_during_every_job_ends_in_the_hold() {
+        let (system, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        let now = Instant::now();
+        change_externally(&system, |user| user.format = Some("en-US".into()));
+        keeper.trigger(&RegionTrigger::Changed(Some(SID.into())), &config, now);
+        for second in 1..=CONTEST_THRESHOLD as u64 {
+            change_externally(&system, |user| user.location = Some(244));
+            let running = runner.started().last().cloned().expect("(jobs): expected one started");
+            end_at(&mut keeper, &config, running, Ok(()), now + Duration::from_secs(second));
+        }
+        assert_eq!(
+            runner.started().len(),
+            CONTEST_THRESHOLD,
+            "(jobs): expected one per restore up to the limit, then none | received: {:?}",
+            runner.started()
+        );
+        assert!(
+            keeper.status(Some(SID)).held_back,
+            "(held back): expected after {CONTEST_THRESHOLD} restores in a minute"
+        );
+        let restored = |what: &str| {
+            (HistoryKind::Restored, format!("Put back {what} after something else changed them"))
+        };
+        assert_eq!(
+            told(&mut keeper),
+            [
+                restored("the regional format"),
+                restored("the country or region"),
+                // Said when the third job is queued, before it ends.
+                (HistoryKind::Contested, HELD_BACK_TEXT.to_owned()),
+                restored("the country or region"),
+            ],
+            "(history): expected the hold said once, when the restore that reaches the limit starts"
+        );
+        assert_eq!(
+            system.user(SID).and_then(|user| user.location),
+            Some(244),
+            "(location): expected the writer's value left alone once held"
+        );
+    }
+
+    /// A job that failed would fail again, and the hold's words would blame
+    /// another program for it.
+    #[test]
+    fn a_users_job_that_failed_is_not_followed_by_a_look() {
+        let (system, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        let now = Instant::now();
+        change_externally(&system, |user| user.format = Some("en-US".into()));
+        keeper.trigger(&RegionTrigger::Changed(Some(SID.into())), &config, now);
+        change_externally(&system, |user| user.location = Some(244));
+        let job = runner.started().last().cloned().expect("(jobs): expected one started");
+        end_at(&mut keeper, &config, job, Err("PowerShell ended with code 14.".into()), now);
+        assert_eq!(
+            runner.started().len(),
+            1,
+            "(jobs after one that failed): expected no look | received: {:?}",
+            runner.started()
+        );
+    }
+
+    #[test]
+    fn a_users_job_that_ends_after_keeping_was_turned_off_is_not_followed_by_a_look() {
+        let (system, runner, mut keeper) = keeper();
+        let config = kept(&mut keeper);
+        change_externally(&system, |user| user.format = Some("en-US".into()));
+        keeper.trigger(&RegionTrigger::Changed(Some(SID.into())), &config, Instant::now());
+        change_externally(&system, |user| user.location = Some(244));
+        let job = runner.started().last().cloned().expect("(jobs): expected one started");
+        end(&mut keeper, job, Ok(()));
+        assert_eq!(
+            runner.started().len(),
+            1,
+            "(jobs after keeping was turned off): expected no look | received: {:?}",
+            runner.started()
+        );
+    }
+
+    /// A user with a second job waiting is still busy when the first ends:
+    /// the look follows the last of their jobs, not each.
+    #[test]
+    fn the_look_follows_the_last_of_a_users_jobs_not_each() {
+        let (system, runner, mut keeper) = keeper();
+        let now = Instant::now();
+        let mut config = kept(&mut keeper);
+        // Two changes on the page, each a job of the user's own: the second
+        // waits for the first. Both are stored, so both are kept.
+        for change in [RegionChange::Format("en-US".into()), RegionChange::Location(244)] {
+            config = keeper.change(change, &config, Some(SID)).unwrap().unwrap();
+        }
+        let first = user_job(UserRegion { format: Some("en-US".into()), ..UserRegion::default() });
+        let second = user_job(UserRegion { location: Some(244), ..UserRegion::default() });
+        assert_eq!(
+            runner.started(),
+            std::slice::from_ref(&first),
+            "(jobs after two changes on the page): expected the first running, the second waiting"
+        );
+
+        // While the first runs, another program puts the kept format back to what it was.
+        change_externally(&system, |user| user.format = Some("pt-BR".into()));
+        end_at(&mut keeper, &config, first.clone(), Ok(()), now);
+        assert_eq!(
+            runner.started(),
+            [first.clone(), second.clone()],
+            "(jobs after the first ended): expected the waiting one and no look"
+        );
+        end_at(&mut keeper, &config, second.clone(), Ok(()), now);
+        assert_eq!(
+            runner.started(),
+            [first.clone(), second, first],
+            "(jobs after the last ended): expected one that sets the kept format again"
+        );
+    }
+
+    #[test]
+    fn the_fake_runner_writes_only_the_parts_a_job_names() {
+        let system = FakeTimeAndLanguage::default();
+        system.set_user_externally(
+            SID,
+            UserLanguageSettings { display_language: Some("en-US".into()), ..signed_in_settings() },
+        );
+        let mut runner = FakeRegionRunner::writing_to(system.clone());
+        let languages = vec![portuguese(&[US_INTERNATIONAL, ABNT])];
+        runner.start(user_job(UserRegion {
+            languages: languages.clone(),
+            default_keyboard: Some(ABNT.into()),
+            format: Some("en-US".into()),
+            ..UserRegion::default()
+        }));
+        assert_eq!(
+            system.user(SID),
+            Some(UserLanguageSettings {
+                languages,
+                default_keyboard: Some(ABNT.into()),
+                display_language: Some("en-US".into()),
+                format: Some("en-US".into()),
+                location: Some(32),
+            }),
+            "(settings after a job naming languages and format): expected only those changed"
+        );
+        runner.start(RegionJob::User {
+            sid: OTHER_SID.into(),
+            settings: UserRegion { format: Some("en-US".into()), ..UserRegion::default() },
+        });
+        runner.start(RegionJob::SyncClock);
+        assert_eq!(
+            (system.user(OTHER_SID), runner.started().len()),
+            (None, 3),
+            "(job for a user not signed in, and a sync): expected them recorded and nothing written"
+        );
+    }
+
     #[test]
     fn a_writer_that_insists_gets_the_settings_held_back_until_a_wake() {
         let (system, _, mut keeper) = keeper();
@@ -1645,6 +2024,7 @@ mod tests {
         for _ in 0..=SYNC_RETRIES {
             keeper.finished(
                 RegionOutcome { job: RegionJob::SyncClock, result: problem.clone() },
+                &config,
                 now,
                 0,
             );
@@ -1716,7 +2096,7 @@ mod tests {
         keeper.trigger(&RegionTrigger::Boot, &config, now);
         let refused =
             RegionOutcome { job: RegionJob::SyncClock, result: Err(CLOCK_TOO_FAR.into()) };
-        keeper.finished(refused, now, 0);
+        keeper.finished(refused, &config, now, 0);
         assert_eq!(
             keeper.next_wake(now),
             None,
@@ -1743,14 +2123,14 @@ mod tests {
             result: Err("No time server answered.".into()),
         };
         for _ in 0..=SYNC_RETRIES {
-            keeper.finished(failed(), now, 0);
+            keeper.finished(failed(), &config, now, 0);
             keeper.run_due(now + Duration::from_secs(3600));
         }
         assert_eq!(keeper.next_wake(now), None, "(given up): expected no retry due");
         // A zone put back later syncs again, on its own.
         system.set_time_externally("UTC", false, true);
         keeper.trigger(&RegionTrigger::Changed(None), &config, now);
-        keeper.finished(failed(), now, 0);
+        keeper.finished(failed(), &config, now, 0);
         assert_eq!(
             keeper.next_wake(now),
             Some(SYNC_RETRY),
@@ -1866,10 +2246,10 @@ mod tests {
             job: RegionJob::SyncClock,
             result: Err("No time server answered.".into()),
         };
-        keeper.finished(failed(), now, 0);
+        keeper.finished(failed(), &config, now, 0);
         keeper.change(RegionChange::SyncNow, &config, None).unwrap();
         assert_eq!(runner.started().len(), 2, "(sync now): expected it started");
-        keeper.finished(failed(), now, 0);
+        keeper.finished(failed(), &config, now, 0);
         assert_eq!(
             keeper.next_wake(now),
             Some(SYNC_RETRY),

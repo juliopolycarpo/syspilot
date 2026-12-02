@@ -221,7 +221,11 @@ timer. A unit that is backing off is left to its back-off. The power keeper and
 the time and language keeper get the same look at their own watches, once per
 sync (and once per user for the language keys): a setting that drifted is put
 back, a language job starts only for a user who has none running or waiting, and
-a look that finds everything in place starts nothing.
+a look that finds everything in place starts nothing. A user's language job
+that worked is followed by the same look at that user once it ends, because
+their keys are left to the job while it runs or waits (decision 55): a
+setting another program changed meanwhile is put back, counted as drift, and a
+writer that does it during every job ends in the hold.
 
 A key under a user's hive is watched only while that user is signed in. An
 open handle into a hive keeps Windows from unloading it when the user signs
