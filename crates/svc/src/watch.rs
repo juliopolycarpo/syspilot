@@ -158,17 +158,24 @@ impl WatchSet {
     /// Makes the watched keys equal to `wanted`: existing watches are kept,
     /// missing ones added, the rest removed. A key that cannot be opened is
     /// skipped; it is retried on the next call.
-    pub fn reconcile(&mut self, wanted: &[WatchSpec]) {
+    ///
+    /// Returns the watches this call armed. A watch reports only what changes
+    /// after it was armed, so whatever changed in the keys they cover since
+    /// the caller last read them has to be looked at by the caller.
+    pub fn reconcile(&mut self, wanted: &[WatchSpec]) -> Vec<WatchSpec> {
         self.active.retain(|watch| wanted.contains(&watch.spec));
+        let mut armed = Vec::new();
         for spec in wanted {
             if self.active.iter().any(|watch| watch.spec == *spec) {
                 continue;
             }
             if let Some(watch) = ActiveWatch::open(spec.clone(), self.next_id, &self.queue) {
                 self.active.push(watch);
+                armed.push(spec.clone());
             }
             self.next_id += 1;
         }
+        armed
     }
 
     /// Handles [`Event::RegistryChanged`]: re-arms the watch and returns
@@ -331,6 +338,56 @@ mod tests {
             Some(first.spec()),
             "only the kept key reports"
         );
+    }
+
+    /// The host looks again at what a new watch covers, because the watch
+    /// reports only what happens after it is armed.
+    #[test]
+    fn reconcile_returns_the_watches_it_armed_and_not_those_it_kept_or_could_not_open() {
+        let first = ScratchKey::new("armed-first");
+        let second = ScratchKey::new("armed-second");
+        let missing = WatchSpec {
+            hive: Hive::Machine,
+            key: r"SOFTWARE\SysPilot-Test\no-such-key".into(),
+            subtree: false,
+        };
+        let mut watches = WatchSet::new(EventQueue::new().unwrap());
+
+        assert_eq!(
+            watches.reconcile(&[first.spec(), missing.clone()]),
+            [first.spec()],
+            "(first call): expected the key that opened, not the missing one"
+        );
+        assert_eq!(
+            watches.reconcile(&[first.spec(), second.spec(), missing]),
+            [second.spec()],
+            "(second call): expected only the new key, not the kept one or the missing one"
+        );
+        assert_eq!(
+            watches.reconcile(&[first.spec(), second.spec()]),
+            Vec::<WatchSpec>::new(),
+            "(third call): expected nothing armed when nothing is new"
+        );
+    }
+
+    #[test]
+    fn a_watch_that_moves_down_from_an_ancestor_to_a_new_key_is_returned_as_armed() {
+        let scratch = ScratchKey::new("moves");
+        let ancestor = WatchSpec {
+            hive: scratch.hive.clone(),
+            key: r"Software\SysPilot-Test".into(),
+            subtree: false,
+        };
+        let mut watches = WatchSet::new(EventQueue::new().unwrap());
+        assert_eq!(watches.reconcile(std::slice::from_ref(&ancestor)), [ancestor]);
+
+        // The key appears and the caller wants it watched instead.
+        assert_eq!(
+            watches.reconcile(&[scratch.spec()]),
+            [scratch.spec()],
+            "(watch moved down to the key): expected it armed again"
+        );
+        assert_eq!(watches.len(), 1, "(watches after the move): expected the ancestor dropped");
     }
 
     #[test]

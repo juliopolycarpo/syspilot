@@ -165,6 +165,15 @@ three declarative kinds:
 If the key does not exist yet, the nearest existing ancestor is watched and the
 watch moves down once the key appears.
 
+A watch reports only what changes after it is armed, and the loop arms it after
+the read or write it guards: after a unit's first apply, and when a watch moves
+down to a key that was just created. Right after it arms a watch it didn't have,
+the loop evaluates the units under it once more, as if it had fired (decision
+53). A value another program wrote in the gap is restored and counted as drift;
+a value that still matches costs one read. The restore's own notification finds
+the value as wanted and writes nothing, so this ends after one pass and needs no
+timer. A unit that is backing off is left to its back-off.
+
 A key under a user's hive is watched only while that user is signed in. An
 open handle into a hive keeps Windows from unloading it when the user signs
 out: the User Profile Service logs event 1530 and unloads it by force, or
