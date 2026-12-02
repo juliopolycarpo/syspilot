@@ -173,8 +173,16 @@ mod tests {
         queue.push(request(late_reply));
 
         assert!(queue.pop().is_none());
-        assert!(pending.recv().is_err(), "a request pending at close was left waiting");
-        assert!(late.recv().is_err(), "a request after close was left waiting");
+        assert_eq!(
+            pending.recv().map(|_| ()),
+            Err(std::sync::mpsc::RecvError),
+            "(request pending at close): expected its reply channel dropped, not left waiting"
+        );
+        assert_eq!(
+            late.recv().map(|_| ()),
+            Err(std::sync::mpsc::RecvError),
+            "(request after close): expected its reply channel dropped, not left waiting"
+        );
     }
 
     #[test]

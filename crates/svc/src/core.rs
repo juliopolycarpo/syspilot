@@ -1921,9 +1921,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
                 && problems[0].contains("The saved profile can't be read right now"),
             "(problems while the profile can't be read): expected one saying so | received: {problems:?}"
         );
-        assert!(
-            held.core.enforcer().next_deadline().is_some(),
-            "(retry deadline while the profile can't be read): expected one"
+        assert_eq!(
+            held.core.enforcer().next_deadline(),
+            Some(syspilot_engine::os::Clock::monotonic(&held.fake.clock) + Duration::from_secs(30)),
+            "(retry deadline while the profile can't be read): expected one 30 s out"
         );
 
         // A change is refused before anything is done for it.
