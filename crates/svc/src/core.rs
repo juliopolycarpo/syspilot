@@ -833,12 +833,23 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         if let Err(problem) = self.store.save(PROFILE_NAME, &profile.to_toml()) {
             return error(ErrorCode::Failed, format!("The profile couldn't be saved: {problem}"));
         }
+        // `reconcile` reports what it applied, reverted or loaded. It does
+        // not report what the states show without that: which entries are
+        // on, what a custom action is, or a clash set aside (all from these
+        // two lists), and what the power and time and language settings
+        // wrote to the system, which the states read live. A change to none
+        // of these (logging, updates, tuning, fans, or a request that
+        // changes nothing) leaves the states as they were.
+        let shows_in_states = profile.enabled != self.profile.enabled
+            || profile.custom != self.profile.custom
+            || profile.power != self.profile.power
+            || profile.region != self.profile.region;
         self.profile = profile;
         self.profile_problem = None;
         self.configure_enforcer();
-        self.enforcer.reconcile();
+        let reconciled = self.enforcer.reconcile();
         effects.profile = true;
-        effects.states = true;
+        effects.states |= reconciled || shows_in_states;
         Response::Ok
     }
 
@@ -1204,6 +1215,46 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         fixture.ok(set_tweak("other.first", false));
         assert_eq!(fixture.value("First"), None, "it did not exist before");
         assert!(!fixture.status("other.first").enabled);
+    }
+
+    /// A change that touches nothing the states show must not wake every
+    /// client to read them again.
+    #[test]
+    fn a_change_that_leaves_the_states_as_they_were_does_not_tell_them_changed() {
+        let mut fixture = Fixture::new();
+        let logging = LoggingConfig { enabled: true, ..LoggingConfig::default() };
+        let setting = tuning_setting("gpu.amd-699f.bus-3", -20);
+        let unrelated = [
+            ("logging", Request::SetLogging(logging)),
+            ("updates", Request::SetUpdates(UpdateMode::Automatic)),
+            ("tuning", Request::SetTuning(vec![setting])),
+            ("fans", Request::SetFans(Vec::new())),
+            ("turning off what was never on", set_tweak("other.first", false)),
+        ];
+        for (name, request) in unrelated {
+            let effects = fixture.ok(request);
+            assert!(
+                effects.profile && !effects.states,
+                "({name}): expected the profile saved and the states not told | received: {effects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_to_what_the_states_show_tells_them_changed_though_nothing_applies() {
+        let mut fixture = Fixture::new();
+        // Reconcile has nothing to apply for an entry that is off, and the
+        // states still list it.
+        let effects = fixture.ok(Request::PutCustom(custom("custom.scratch", false)));
+        assert!(
+            effects.states,
+            "(custom action added, off): expected the states told | {effects:?}"
+        );
+
+        let effects = fixture.ok(set_tweak("other.first", true));
+        assert!(effects.states, "(tweak on): expected the states told | received: {effects:?}");
+        let effects = fixture.ok(set_tweak("other.first", false));
+        assert!(effects.states, "(tweak off): expected the states told | received: {effects:?}");
     }
 
     #[test]
