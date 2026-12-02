@@ -37,7 +37,7 @@ fn list(items: Vec<String>, selected: Option<usize>, name: &str, enabled: bool) 
 /// someone who can't read the profile, who can choose.
 fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) -> View {
     let detail = widgets::dim(region_model::keep_detail(config));
-    let Some(config) = config else { return widgets::card().content(detail) };
+    let Some(config) = config else { return widgets::card().content(detail).into() };
     let kept = app.standing(region_model::KEEP_SWITCH, config.enforce);
     let sync = app.standing(region_model::SYNC_SWITCH, config.sync_clock);
     widgets::card().content(
@@ -45,7 +45,7 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
             CheckBox::new()
                 .is_checked(kept)
                 .is_enabled(app.can_change())
-                .on_is_checked_changed(context.callback(|on| input(RegionInput::Keep(on))))
+                .on_is_checked_changed(widgets::on_checked(context, |on| input(RegionInput::Keep(on))))
                 .automation_name("Keep these settings")
                 .min_width(0.0)
                 .content("Keep these settings"),
@@ -53,9 +53,9 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
             CheckBox::new()
                 .is_checked(sync)
                 .is_enabled(app.can_change())
-                .on_is_checked_changed(
-                    context.callback(|on| input(RegionInput::SyncAfterApplying(on))),
-                )
+                .on_is_checked_changed(widgets::on_checked(context, |on| {
+                    input(RegionInput::SyncAfterApplying(on))
+                }))
                 .automation_name("Sync the clock after applying")
                 .min_width(0.0)
                 .content("Sync the clock after applying"),
@@ -63,7 +63,7 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
                 "Syncs the clock with the internet after each change here, when Windows starts, when the PC wakes up, and when settings are put back. This fixes a clock that another operating system or a BIOS reset left wrong.",
             ),
         )),
-    )
+    ).into()
 }
 
 /// A switch of the page, or "Unknown" for one the service couldn't read.
@@ -118,14 +118,13 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
         let caution = widgets::toned(widgets::body(problem), Tone::Caution, app.palette);
         clock_text.push(KeyedView::new("problem", caution));
     }
-    let sync_now: View = if app.snapshot.elevated {
+    let sync_now = app.snapshot.elevated.then(|| {
         Button::new()
             .is_enabled(app.can_change() && !region.clock.syncing)
             .on_click(context.message(input(RegionInput::SyncNow)))
             .content("Sync now")
-    } else {
-        View::empty()
-    };
+            .into()
+    });
     vec![
         KeyedView::new("time-heading", widgets::heading("Date and time")),
         KeyedView::new(
@@ -156,7 +155,7 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
         ),
         KeyedView::new(
             "sync",
-            widgets::card().content(widgets::beside(
+            widgets::card().content(widgets::beside_optional(
                 StackPanel::new().spacing(GAP_TIGHT).keyed_children(clock_text),
                 sync_now,
             )),
@@ -346,6 +345,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 .is_enabled(app.can_start(&Action::ApplyRegion))
                 .on_click(context.message(input(RegionInput::ApplyAgain)))
                 .content("Apply again")
+                .into()
         });
         content.push(KeyedView::new(
             "held-back",

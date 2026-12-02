@@ -6,8 +6,7 @@
 //! the request again. Each button here has a key instead: the request is
 //! counted as out under it from the click to its answer (see
 //! [`Settling`](super::settling::Settling)), and the button is disabled while
-//! it is. The answer, a refusal and the toolkit's rejection all end the wait,
-//! so no key stays out for good.
+//! it is. An answer or a refusal ends the wait, so no key stays out for good.
 
 /// A button whose request must not go out twice at once.
 #[derive(Debug, Clone, PartialEq, Eq)]

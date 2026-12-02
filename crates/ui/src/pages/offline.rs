@@ -8,14 +8,16 @@ use crate::model::Tone;
 use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, TEXT_SUBTITLE};
 
 /// A message in the middle of the window.
-fn centred(children: impl IntoViews) -> View {
-    Grid::new().children((StackPanel::new()
-        .spacing(GAP_MEDIUM)
-        .max_width(520.0)
-        .margin(GAP_LARGE)
-        .horizontal_alignment(HorizontalAlignment::Center)
-        .vertical_alignment(VerticalAlignment::Center)
-        .children(children),))
+fn centred(children: Vec<View>) -> View {
+    Grid::new()
+        .children((StackPanel::new()
+            .spacing(GAP_MEDIUM)
+            .max_width(520.0)
+            .margin(GAP_LARGE)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center)
+            .children(children),))
+        .into()
 }
 
 fn title(text: &str) -> TextBlock {
@@ -29,31 +31,31 @@ fn title(text: &str) -> TextBlock {
 
 /// The first load is under way.
 pub fn connecting() -> View {
-    centred((
+    centred(vec![
         ProgressRing::new()
             .is_active(true)
             .width(32.0)
             .height(32.0)
             .horizontal_alignment(HorizontalAlignment::Left)
-            .automation_name("Connecting"),
-        widgets::dim("Connecting to the SysPilot service…"),
-    ))
+            .automation_name("Connecting")
+            .into(),
+        widgets::dim("Connecting to the SysPilot service…").into(),
+    ])
 }
 
-fn notice(app: &App) -> View {
-    match &app.notice {
-        Some((tone, text)) => widgets::banner(*tone, app.palette, text.clone(), None),
-        None => View::empty(),
-    }
+fn notice(app: &App) -> Option<View> {
+    let (tone, text) = app.notice.as_ref()?;
+    Some(widgets::banner(*tone, app.palette, text, None))
 }
 
 /// The service is not installed or not started.
 pub fn not_running(app: &App, context: &ViewContext<App>) -> View {
-    centred((
-        title("The SysPilot service isn't running"),
+    let mut children: Vec<View> = vec![
+        title("The SysPilot service isn't running").into(),
         widgets::body(
             "The service is the part of SysPilot that applies your settings and reads the sensors. This window only shows what it reports.",
-        ),
+        )
+        .into(),
         StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
             Button::new()
                 .style(ButtonStyle::Accent)
@@ -64,20 +66,24 @@ pub fn not_running(app: &App, context: &ViewContext<App>) -> View {
                 .width(16.0)
                 .height(16.0)
                 .automation_name("Looking for the service"),
-        )),
+        ))
+        .into(),
         widgets::caption(
             "Windows asks for administrator rights. If the service isn't installed yet, it is installed first. SysPilot keeps looking for the service and continues by itself once it answers. You can also run \"syspilot-svc install\" in an administrator terminal.",
-        ),
-        notice(app),
-    ))
+        )
+        .into(),
+    ];
+    children.extend(notice(app));
+    centred(children)
 }
 
 /// Something unexpected stands between the app and the service.
 pub fn failed(app: &App, message: &str) -> View {
-    centred((
-        title("SysPilot can't talk to its service"),
-        widgets::banner(Tone::Bad, app.palette, message.to_owned(), None),
-        widgets::caption("SysPilot tries again every few seconds."),
-        notice(app),
-    ))
+    let mut children: Vec<View> = vec![
+        title("SysPilot can't talk to its service").into(),
+        widgets::banner(Tone::Bad, app.palette, message, None),
+        widgets::caption("SysPilot tries again every few seconds.").into(),
+    ];
+    children.extend(notice(app));
+    centred(children)
 }

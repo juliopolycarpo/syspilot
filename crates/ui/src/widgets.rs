@@ -3,6 +3,8 @@
 //! Pages do not pick sizes or colours themselves. They compose these
 //! pieces, which keeps spacing, type and state colours the same everywhere.
 
+use std::rc::Rc;
+
 use windows_reactor::*;
 
 use crate::model::{Badge, CurveShape, Tone};
@@ -170,22 +172,22 @@ impl Palette {
 }
 
 /// Running text that wraps.
-pub fn body(text: impl Into<String>) -> TextBlock {
+pub fn body(text: impl AsRef<str>) -> TextBlock {
     TextBlock::new().text(text).font_size(TEXT_BODY).text_wrapping(TextWrapping::Wrap)
 }
 
 /// Emphasised running text, e.g. the title of a row.
-pub fn strong(text: impl Into<String>) -> TextBlock {
+pub fn strong(text: impl AsRef<str>) -> TextBlock {
     body(text).font_weight(FontWeight::SEMI_BOLD)
 }
 
 /// Secondary text that wraps.
-pub fn dim(text: impl Into<String>) -> TextBlock {
+pub fn dim(text: impl AsRef<str>) -> TextBlock {
     body(text).opacity(DIM)
 }
 
 /// Small secondary text: labels and units.
-pub fn caption(text: impl Into<String>) -> TextBlock {
+pub fn caption(text: impl AsRef<str>) -> TextBlock {
     TextBlock::new()
         .text(text)
         .font_size(TEXT_CAPTION)
@@ -193,8 +195,27 @@ pub fn caption(text: impl Into<String>) -> TextBlock {
         .opacity(DIM)
 }
 
+/// The callback of a check box: the toolkit reports a check box's state as
+/// `Option<bool>` (a three-state box can be neither), and `map` gets whether
+/// it is checked.
+pub fn on_checked<C: Component>(
+    context: &ViewContext<C>,
+    map: impl Fn(bool) -> C::Message + 'static,
+) -> Callback<Option<bool>> {
+    context.callback(move |checked: Option<bool>| map(checked == Some(true)))
+}
+
+/// The callback of a text box: the toolkit reports the text as a shared
+/// string, and `map` gets it as an owned one.
+pub fn on_text<C: Component>(
+    context: &ViewContext<C>,
+    map: impl Fn(String) -> C::Message + 'static,
+) -> Callback<Rc<str>> {
+    context.callback(move |text: Rc<str>| map(text.to_string()))
+}
+
 /// A section heading inside a page.
-pub fn heading(text: impl Into<String>) -> TextBlock {
+pub fn heading(text: impl AsRef<str>) -> TextBlock {
     TextBlock::new()
         .text(text)
         .font_size(TEXT_SUBTITLE)
@@ -237,14 +258,32 @@ pub fn column(index: i32) -> Border {
     Border::new().grid_column(index).vertical_alignment(VerticalAlignment::Center)
 }
 
+/// `cell` holding `content`, or left empty when there is none. A view has no
+/// empty form, so a place that may show nothing is a [`column`] that has
+/// no content.
+pub fn filled(cell: Border, content: Option<View>) -> Border {
+    match content {
+        Some(content) => cell.content(content),
+        None => cell,
+    }
+}
+
 /// A row: `text` on the left, taking what its control leaves, and `control`
 /// on the right. For a control that is small enough to stay beside its text
 /// in a narrow window too, such as a switch or a button.
 pub fn beside(text: impl Into<View>, control: impl Into<View>) -> View {
+    beside_optional(text, Some(control.into()))
+}
+
+/// Like [`beside`], for a row that may have no control: the second column
+/// is then left empty.
+pub fn beside_optional(text: impl Into<View>, control: Option<View>) -> View {
+    let cell = filled(column(1), control);
     Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Auto])
         .column_spacing(GAP_LARGE)
-        .children((text.into(), column(1).content(control)))
+        .children((text.into(), cell))
+        .into()
 }
 
 /// Like [`beside`], but for a control that needs much of the row (a list, a
@@ -257,10 +296,17 @@ pub fn beside_or_below(narrow: bool, text: impl Into<View>, control: impl Into<V
     if !narrow {
         return beside(text, control);
     }
-    Grid::new().rows([GridLength::Auto, GridLength::Auto]).row_spacing(GAP_SMALL).children((
-        text.into(),
-        Border::new().grid_row(1).horizontal_alignment(HorizontalAlignment::Left).content(control),
-    ))
+    Grid::new()
+        .rows([GridLength::Auto, GridLength::Auto])
+        .row_spacing(GAP_SMALL)
+        .children((
+            text.into(),
+            Border::new()
+                .grid_row(1)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .content(control),
+        ))
+        .into()
 }
 
 /// A title with the badges that say where it stands, in a line. In a
@@ -273,7 +319,7 @@ pub fn title_line(narrow: bool, parts: Vec<KeyedView>) -> View {
     } else {
         (Orientation::Horizontal, GAP_SMALL)
     };
-    StackPanel::new().orientation(orientation).spacing(spacing).keyed_children(parts)
+    StackPanel::new().orientation(orientation).spacing(spacing).keyed_children(parts).into()
 }
 
 /// A short state label.
@@ -292,10 +338,11 @@ pub fn badge(badge: &Badge, palette: Palette) -> View {
         .horizontal_alignment(HorizontalAlignment::Left)
         .vertical_alignment(VerticalAlignment::Center)
         .content(toned(text, badge.tone, palette))
+        .into()
 }
 
 /// A message across the page with an optional action on the right.
-pub fn banner(tone: Tone, palette: Palette, text: impl Into<String>, action: Option<View>) -> View {
+pub fn banner(tone: Tone, palette: Palette, text: impl AsRef<str>, action: Option<View>) -> View {
     Border::new()
         .padding(Thickness::new(CARD_PADDING, GAP_MEDIUM, CARD_PADDING, GAP_MEDIUM))
         .corner_radius(CARD_RADIUS)
@@ -309,21 +356,23 @@ pub fn banner(tone: Tone, palette: Palette, text: impl Into<String>, action: Opt
                 .children((
                     dot(tone, palette, 10.0),
                     body(text).vertical_alignment(VerticalAlignment::Center).grid_column(1),
-                    column(2).content(action.unwrap_or_else(View::empty)),
+                    filled(column(2), action),
                 )),
         )
+        .into()
 }
 
 /// A label with its value on the same line, for fact tables.
-pub fn fact(label: impl Into<String>, value: impl Into<String>) -> View {
+pub fn fact(label: impl AsRef<str>, value: impl AsRef<str>) -> View {
     Grid::new()
         .columns([GridLength::Pixel(180.0), GridLength::Star(1.0)])
         .column_spacing(GAP_MEDIUM)
         .children((dim(label), body(value).is_text_selection_enabled(true).grid_column(1)))
+        .into()
 }
 
 /// A left-aligned text link whose label lines up with surrounding text.
-pub fn link(label: impl Into<String>, tooltip: impl Into<String>, on_click: Callback<()>) -> View {
+pub fn link(label: impl Into<String>, tooltip: impl AsRef<str>, on_click: Callback<()>) -> View {
     Button::new()
         .style(ButtonStyle::TextLink)
         // WinUI's text-link style has 12 px horizontal padding; pull left so
@@ -390,6 +439,7 @@ pub fn slider_with_number_box(
         .columns([slider_col, GridLength::Pixel(box_width)])
         .column_spacing(GAP_SMALL)
         .children((slider, number_box.grid_column(1)))
+        .into()
 }
 
 /// A scrolling page: title, one line about it, then its content.
@@ -401,19 +451,21 @@ pub fn page(title: &str, subtitle: &str, content: impl IntoIterator<Item = Keyed
         .automation_heading_level(AutomationHeadingLevel::Level1);
     let header = StackPanel::new().spacing(GAP_TIGHT).children((title, dim(subtitle)));
     let children = std::iter::once(KeyedView::new("page-header", header)).chain(content);
-    ScrollViewer::new().content(
-        Border::new()
-            .padding(Thickness::new(PAGE_PADDING, GAP_LARGE, PAGE_PADDING, PAGE_PADDING))
-            .content(
-                // Stretched up to the maximum, so every page has the same width
-                // whatever its content; on a wide window the column is centred.
-                StackPanel::new()
-                    .spacing(GAP_MEDIUM)
-                    .max_width(PAGE_MAX_WIDTH)
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .keyed_children(children),
-            ),
-    )
+    ScrollViewer::new()
+        .content(
+            Border::new()
+                .padding(Thickness::new(PAGE_PADDING, GAP_LARGE, PAGE_PADDING, PAGE_PADDING))
+                .content(
+                    // Stretched up to the maximum, so every page has the same width
+                    // whatever its content; on a wide window the column is centred.
+                    StackPanel::new()
+                        .spacing(GAP_MEDIUM)
+                        .max_width(PAGE_MAX_WIDTH)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .keyed_children(children),
+                ),
+        )
+        .into()
 }
 
 /// Points a chart's coordinates are counted from before they all restart,
@@ -493,7 +545,9 @@ pub fn sparkline(
     colour: Brush,
 ) -> View {
     let layout = chart_layout(first, values, slots, (width, height), scale);
-    let lines = layout.slots.into_iter().enumerate().map(|(slot, segment)| {
+    // The lines are children by position: the toolkit matches a canvas's
+    // children that way, and the slots are always in the same order.
+    let lines = layout.slots.into_iter().map(|segment| {
         let line = Line::new().stroke(colour).stroke_thickness(1.5);
         // An unused slot keeps its element, invisible, so the set of
         // elements never changes.
@@ -501,7 +555,7 @@ pub fn sparkline(
             Some(((x1, y1), (x2, y2))) => line.x1(x1).y1(y1).x2(x2).y2(y2),
             None => line.opacity(0.0),
         };
-        KeyedView::new(slot.to_string(), line)
+        View::from(line)
     });
     // The strip's right edge is always the chart's right edge, so it is
     // right-aligned and only its width changes; moving it by margin left
@@ -510,8 +564,8 @@ pub fn sparkline(
         .width(layout.strip_width)
         .height(height)
         .horizontal_alignment(HorizontalAlignment::Right)
-        .keyed_children(lines);
-    Grid::new().width(width).height(height).children((strip,))
+        .children(lines.collect::<Vec<View>>());
+    Grid::new().width(width).height(height).children((strip,)).into()
 }
 
 /// Size of the dots on a curve's points.
@@ -533,8 +587,10 @@ pub fn curve_chart(
     followed: bool,
 ) -> View {
     let strength = if followed { 1.0 } else { 0.5 };
-    let mut parts: Vec<KeyedView> = Vec::new();
-    for (index, y) in shape.grid.iter().enumerate() {
+    // A canvas's children are matched by position (it has no keyed form), so
+    // the grid, the marker, the segments and the dots keep that order.
+    let mut parts: Vec<View> = Vec::new();
+    for y in &shape.grid {
         let line = Line::new()
             .x1(0.0)
             .y1(*y)
@@ -543,7 +599,7 @@ pub fn curve_chart(
             .stroke(ThemeBrush::PrimaryText)
             .stroke_thickness(1.0)
             .opacity(CHART_GRID);
-        parts.push(KeyedView::new(format!("grid-{index}"), line));
+        parts.push(line.into());
     }
     if let Some(x) = shape.marker {
         let line = Line::new()
@@ -554,9 +610,9 @@ pub fn curve_chart(
             .stroke(ThemeBrush::PrimaryText)
             .stroke_thickness(1.0)
             .opacity(0.6);
-        parts.push(KeyedView::new("now", line));
+        parts.push(line.into());
     }
-    for (index, pair) in shape.points.windows(2).enumerate() {
+    for pair in shape.points.windows(2) {
         let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
         let line = Line::new()
             .x1(x1)
@@ -566,9 +622,9 @@ pub fn curve_chart(
             .stroke(colour)
             .stroke_thickness(2.0)
             .opacity(strength);
-        parts.push(KeyedView::new(format!("segment-{index}"), line));
+        parts.push(line.into());
     }
-    for (index, (x, y)) in shape.points.iter().enumerate() {
+    for (x, y) in &shape.points {
         let dot = Ellipse::new()
             .width(CURVE_DOT)
             .height(CURVE_DOT)
@@ -576,9 +632,9 @@ pub fn curve_chart(
             .canvas_left(x - CURVE_DOT / 2.0)
             .canvas_top(y - CURVE_DOT / 2.0)
             .opacity(strength);
-        parts.push(KeyedView::new(format!("point-{index}"), dot));
+        parts.push(dot.into());
     }
-    Canvas::new().width(width).height(height).keyed_children(parts)
+    Canvas::new().width(width).height(height).children(parts).into()
 }
 
 #[cfg(test)]
@@ -701,9 +757,19 @@ mod tests {
         }
     }
 
-    /// How many times `part` is the start of a key in the drawn `view`.
-    fn parts_named(view: &View, part: &str) -> usize {
-        format!("{view:?}").matches(&format!("\"{part}")).count()
+    /// What the canvas of a curve chart holds, told apart by what each part
+    /// is drawn with, since a canvas's children have no keys: grid lines are
+    /// the faint lines, the marker the line at 0.6, segments the lines 2 px
+    /// thick and points the ellipses.
+    fn drawn_parts(view: &View) -> (usize, usize, usize, usize) {
+        let text = format!("{view:?}");
+        let count = |needle: &str| text.matches(needle).count();
+        (
+            count(&format!("Opacity, value: F64({CHART_GRID:?})")),
+            count("Opacity, value: F64(0.6)"),
+            count("StrokeThickness, value: F64(2.0)"),
+            count("kind: Ellipse"),
+        )
     }
 
     #[test]
@@ -723,15 +789,19 @@ mod tests {
             (Vec::new(), Some(10.0), true, (3, 1, 0, 0)),
         ] {
             let chart = curve_chart(&shape(points.clone(), marker), size, colour, followed);
-            let found = (
-                parts_named(&chart, "grid-"),
-                parts_named(&chart, "now"),
-                parts_named(&chart, "segment-"),
-                parts_named(&chart, "point-"),
-            );
+            let found = drawn_parts(&chart);
             assert_eq!(
                 found, drawn,
                 "(parts of the chart of {points:?}): expected grid, marker, segments, points"
+            );
+            // The canvas matches its children by position, so the points
+            // come after every line: a segment drawn over a point would hide it.
+            let text = format!("{chart:?}");
+            let last_line = text.rfind("kind: Line");
+            let first_point = text.find("kind: Ellipse");
+            assert!(
+                last_line.zip(first_point).is_none_or(|(line, point)| line < point),
+                "(order in the chart of {points:?}): expected every line before the first point | received: line at {last_line:?}, point at {first_point:?}"
             );
         }
     }
@@ -777,10 +847,11 @@ mod tests {
     fn a_row_has_its_text_on_the_left_and_its_control_on_the_right() {
         let (text, control) = row_parts();
         // The grid every row of the app was written out as before the helper.
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Auto])
             .column_spacing(GAP_LARGE)
-            .children((text.clone(), column(1).content(control.clone())));
+            .children((text.clone(), column(1).content(control.clone())))
+            .into();
         assert_eq!(beside(text, control), expected, "(row): expected text | control");
     }
 
@@ -803,7 +874,7 @@ mod tests {
             beside(text.clone(), control.clone()),
             "(narrow window): expected the control to leave the column beside the text"
         );
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .rows([GridLength::Auto, GridLength::Auto])
             .row_spacing(GAP_SMALL)
             .children((
@@ -812,7 +883,8 @@ mod tests {
                     .grid_row(1)
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .content(control),
-            ));
+            ))
+            .into();
         assert_eq!(narrow, expected, "(narrow window): expected text over control");
     }
 
@@ -827,10 +899,11 @@ mod tests {
     #[test]
     fn a_title_line_has_the_badges_after_the_title_in_a_wide_window() {
         // The line every row had before the narrow window got its own.
-        let expected = StackPanel::new()
+        let expected: View = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(GAP_SMALL)
-            .keyed_children(title_parts());
+            .keyed_children(title_parts())
+            .into();
         assert_eq!(
             title_line(false, title_parts()),
             expected,
@@ -840,10 +913,11 @@ mod tests {
 
     #[test]
     fn a_title_line_stacks_the_badges_under_the_title_in_a_narrow_window() {
-        let expected = StackPanel::new()
+        let expected: View = StackPanel::new()
             .orientation(Orientation::Vertical)
             .spacing(GAP_TIGHT)
-            .keyed_children(title_parts());
+            .keyed_children(title_parts())
+            .into();
         assert_eq!(
             title_line(true, title_parts()),
             expected,
@@ -880,10 +954,11 @@ mod tests {
             .width(104.0)
             .vertical_alignment(VerticalAlignment::Center)
             .on_value_changed(on_box);
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .columns([GridLength::Pixel(200.0), GridLength::Pixel(104.0)])
             .column_spacing(GAP_SMALL)
-            .children((slider, number_box.grid_column(1)));
+            .children((slider, number_box.grid_column(1)))
+            .into();
         assert_eq!(view, expected, "(range -50..50): expected a slider and a number box");
     }
 
@@ -916,10 +991,11 @@ mod tests {
             .width(96.0)
             .vertical_alignment(VerticalAlignment::Center)
             .on_value_changed(on_box);
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Pixel(96.0)])
             .column_spacing(GAP_SMALL)
-            .children((slider, number_box.grid_column(1)));
+            .children((slider, number_box.grid_column(1)))
+            .into();
         assert_eq!(
             view, expected,
             "(slider with no width): expected the slider in a Star(1.0) column, then the box in Pixel(96.0)"

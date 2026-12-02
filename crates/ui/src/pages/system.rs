@@ -10,7 +10,7 @@ fn facts(rows: impl IntoIterator<Item = (String, String)>) -> View {
     let rows = rows.into_iter().filter(|(_, value)| !value.is_empty()).enumerate().map(
         |(index, (label, value))| KeyedView::new(index.to_string(), widgets::fact(label, value)),
     );
-    widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(rows))
+    widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(rows)).into()
 }
 
 /// The system page.

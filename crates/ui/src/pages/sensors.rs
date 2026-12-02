@@ -34,7 +34,9 @@ fn reading(
     let value = trends.latest(sensor.id);
     let (first, points) = trends.numbered_chart_points(sensor.id);
     let name: View = if advanced {
-        StackPanel::new().children((widgets::body(&sensor.label), widgets::caption(&sensor.key)))
+        StackPanel::new()
+            .children((widgets::body(&sensor.label), widgets::caption(&sensor.key)))
+            .into()
     } else {
         widgets::body(&sensor.label).vertical_alignment(VerticalAlignment::Center).into()
     };
@@ -61,7 +63,7 @@ fn reading(
             app.palette,
         ),
         range: widgets::caption(range),
-        hide: if advanced { hide_button(app, sensor, context) } else { View::empty() },
+        hide: advanced.then(|| hide_button(app, sensor, context)),
     };
     let stacked = model::sensor_row_stacks(app.content_width(), advanced);
     KeyedView::new(sensor.key.clone(), sensor_row(stacked, advanced, &sensor.label, parts))
@@ -75,8 +77,8 @@ struct RowParts {
     value: TextBlock,
     /// Empty at the Simple level.
     range: TextBlock,
-    /// Empty at the Simple level.
-    hide: View,
+    /// Absent at the Simple level.
+    hide: Option<View>,
 }
 
 /// The columns of a row's grid. In one line: name, chart, reading, range and
@@ -117,27 +119,32 @@ fn sensor_row(stacked: bool, advanced: bool, label: &str, parts: RowParts) -> Vi
     let grid = Grid::new()
         .columns(row_columns(stacked, advanced))
         .column_spacing(GAP_MEDIUM)
-        .automation_name(label.to_owned());
+        .automation_name(label);
     if stacked {
         // The button stands beside both lines.
-        return grid.rows([GridLength::Auto, GridLength::Auto]).row_spacing(GAP_TIGHT).children((
-            name,
-            widgets::column(0)
-                .grid_row(1)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .content(chart),
-            value.grid_column(1),
-            range.grid_row(1).grid_column(1),
-            widgets::column(2).grid_row_span(2).content(hide),
-        ));
+        return grid
+            .rows([GridLength::Auto, GridLength::Auto])
+            .row_spacing(GAP_TIGHT)
+            .children((
+                name,
+                widgets::column(0)
+                    .grid_row(1)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .content(chart),
+                value.grid_column(1),
+                range.grid_row(1).grid_column(1),
+                widgets::filled(widgets::column(2).grid_row_span(2), hide),
+            ))
+            .into();
     }
     grid.children((
         name,
         widgets::column(1).content(chart),
         value.grid_column(2),
         range.grid_column(3),
-        widgets::column(4).content(hide),
+        widgets::filled(widgets::column(4), hide),
     ))
+    .into()
 }
 
 /// The readings the user hid, each with a button to show it again. At the
@@ -175,7 +182,7 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
             ));
         KeyedView::new(sensor.key.clone(), row)
     });
-    widgets::card().content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(rows))
+    widgets::card().content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(rows)).into()
 }
 
 /// The rows of a folded group in a page column `content` wide, as wide as the
@@ -192,6 +199,7 @@ fn folded_rows(content: f64, rows: Vec<KeyedView>) -> View {
         .width(model::card_inner_width(content))
         .spacing(GAP_MEDIUM)
         .keyed_children(rows)
+        .into()
 }
 
 /// The one-per-thread and one-per-core readings of a device, folded away
@@ -223,13 +231,9 @@ fn per_unit_readings(
         .on_is_expanded_changed(context.callback(move |open| Message::Unfold(name.clone(), open)))
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .automation_name(format!("More readings of {}", device.name))
-        .slots([
-            SlotView::new(
-                ExpanderSlot::Header,
-                widgets::body(format!("More readings ({})", sensors.len())),
-            ),
-            SlotView::new(ExpanderSlot::Content, folded_rows(app.content_width(), rows)),
-        ])
+        .header(widgets::body(format!("More readings ({})", sensors.len())))
+        .content(folded_rows(app.content_width(), rows))
+        .into()
 }
 
 /// The driver's state and what depends on it. Unavailable features stay
@@ -264,10 +268,13 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
             ));
         KeyedView::new(feature.key.clone(), row)
     });
-    StackPanel::new().spacing(GAP_SMALL).children((
-        widgets::banner(tone, app.palette, text, action),
-        widgets::card().content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(features)),
-    ))
+    StackPanel::new()
+        .spacing(GAP_SMALL)
+        .children((
+            widgets::banner(tone, app.palette, text, action),
+            widgets::card().content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(features)),
+        ))
+        .into()
 }
 
 /// The sensors page.
@@ -345,7 +352,7 @@ mod tests {
             chart: TextBlock::new().text("chart").into(),
             value: TextBlock::new().text("49.2 W"),
             range: TextBlock::new().text("44.2 W to 49.2 W"),
-            hide: TextBlock::new().text("hide").into(),
+            hide: Some(TextBlock::new().text("hide").into()),
         }
     }
 
@@ -378,8 +385,9 @@ mod tests {
                     widgets::column(1).content(chart),
                     aligned(value).grid_column(2),
                     aligned(range).grid_column(3),
-                    widgets::column(4).content(hide),
-                ));
+                    widgets::filled(widgets::column(4), hide),
+                ))
+                .into();
             assert_eq!(
                 received, expected,
                 "(one line, advanced {advanced}): expected name, chart, reading, range and button in five columns"
@@ -394,8 +402,8 @@ mod tests {
         let row = || vec![KeyedView::new("cpu0.core1.load", TextBlock::new().text("Core 1"))];
         for (content, inside) in [(788.0, 754.0), (568.0, 534.0), (428.0, 394.0)] {
             let received = folded_rows(content, row());
-            let expected =
-                StackPanel::new().width(inside).spacing(GAP_MEDIUM).keyed_children(row());
+            let expected: View =
+                StackPanel::new().width(inside).spacing(GAP_MEDIUM).keyed_children(row()).into();
             assert_eq!(
                 received, expected,
                 "(page column {content}): expected the rows in a panel {inside} wide, the inside of a card"
@@ -424,8 +432,9 @@ mod tests {
                         .content(chart),
                     aligned(value).grid_column(1),
                     aligned(range).grid_row(1).grid_column(1),
-                    widgets::column(2).grid_row_span(2).content(hide),
-                ));
+                    widgets::filled(widgets::column(2).grid_row_span(2), hide),
+                ))
+                .into();
             assert_eq!(
                 received, expected,
                 "(stacked, advanced {advanced}): expected the chart under the name and the range under the reading"

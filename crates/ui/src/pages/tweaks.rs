@@ -17,10 +17,9 @@ pub fn switch(name: &str, on: bool, usable: bool, on_toggled: Callback<bool>) ->
         .automation_name(name)
         .min_width(0.0)
         .vertical_alignment(VerticalAlignment::Center)
-        .slots([
-            SlotView::new(ToggleSwitchSlot::OnContent, "On"),
-            SlotView::new(ToggleSwitchSlot::OffContent, "Off"),
-        ])
+        .on_content("On")
+        .off_content("Off")
+        .into()
 }
 
 /// Title, state and summary on the left; the switch on the right.
@@ -46,9 +45,7 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
         ));
     }
 
-    let control: View = if row.audit {
-        View::empty()
-    } else {
+    let control = (!row.audit).then(|| {
         let id = row.id.clone();
         switch(
             &row.title,
@@ -56,13 +53,14 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
             row.available && app.can_change(),
             context.callback(move |on| Message::Toggle(id.clone(), on)),
         )
-    };
+    });
     Border::new()
         .opacity(if row.available || row.audit { 1.0 } else { widgets::UNAVAILABLE })
-        .content(widgets::beside(
+        .content(widgets::beside_optional(
             StackPanel::new().spacing(GAP_TIGHT).keyed_children(text),
             control,
         ))
+        .into()
 }
 
 /// What the Advanced level adds: mechanism, risk, the exact settings with
@@ -108,7 +106,7 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
             .spacing(GAP_SMALL)
             .keyed_children(actions),
     ));
-    StackPanel::new().spacing(GAP_SMALL).keyed_children(lines)
+    StackPanel::new().spacing(GAP_SMALL).keyed_children(lines).into()
 }
 
 fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
@@ -121,28 +119,24 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
         // are closed, and a click on one sends `ShowDetails`, which draws
         // the page again with that row open and its details in place.
         let open = app.details_open.contains(&row.id);
-        let content = if open {
-            model::tweak_details(&app.snapshot, &row.id)
-                .map_or_else(View::empty, |found| details(app, row, &found, context))
-        } else {
-            View::empty()
-        };
-        Expander::new()
+        let content = open
+            .then(|| model::tweak_details(&app.snapshot, &row.id))
+            .flatten()
+            .map(|found| details(app, row, &found, context));
+        let expander = Expander::new()
             .is_expanded(open)
             .on_is_expanded_changed(
                 context.callback(move |open| Message::ShowDetails(id.clone(), open)),
             )
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .automation_name(format!("Details of {}", row.title))
-            .slots([
-                SlotView::new(
-                    ExpanderSlot::Header,
-                    Border::new().padding(Thickness::xy(0.0, GAP_MEDIUM)).content(summary),
-                ),
-                SlotView::new(ExpanderSlot::Content, content),
-            ])
+            .header(Border::new().padding(Thickness::xy(0.0, GAP_MEDIUM)).content(summary));
+        match content {
+            Some(content) => expander.content(content).into(),
+            None => View::from(expander),
+        }
     } else {
-        widgets::card().content(summary)
+        widgets::card().content(summary).into()
     };
     KeyedView::new(row.id.clone(), view)
 }
@@ -168,7 +162,7 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
             TextBox::new()
                 .text(app.filter.clone())
                 .placeholder_text("Filter by name, description or ID")
-                .on_text_changed(context.callback(Message::Filter))
+                .on_text_changed(widgets::on_text(context, Message::Filter))
                 .automation_name("Filter")
                 .width(320.0),
         )];

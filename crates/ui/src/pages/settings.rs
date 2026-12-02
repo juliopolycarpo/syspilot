@@ -23,14 +23,17 @@ pub const LOGGING_INTERVAL: &str = "settings.logging-interval";
 const PROJECT_LINK: &str = "https://github.com/juliopolycarpo/syspilot";
 
 /// What a setting is: its title and a line about it.
-fn setting_text(title: &str, detail: impl Into<String>) -> View {
-    StackPanel::new().spacing(GAP_TIGHT).children((widgets::strong(title), widgets::dim(detail)))
+fn setting_text(title: &str, detail: impl AsRef<str>) -> View {
+    StackPanel::new()
+        .spacing(GAP_TIGHT)
+        .children((widgets::strong(title), widgets::dim(detail)))
+        .into()
 }
 
 /// A setting: what it is on the left, its control on the right. For a
 /// control that is small, such as a switch; see [`setting_with_wide_control`].
-pub(crate) fn setting(title: &str, detail: impl Into<String>, control: impl Into<View>) -> View {
-    widgets::card().content(widgets::beside(setting_text(title, detail), control))
+pub(crate) fn setting(title: &str, detail: impl AsRef<str>, control: impl Into<View>) -> View {
+    widgets::card().content(widgets::beside(setting_text(title, detail), control)).into()
 }
 
 /// Like [`setting`], for a control that needs much of the row, such as a
@@ -38,16 +41,19 @@ pub(crate) fn setting(title: &str, detail: impl Into<String>, control: impl Into
 pub(crate) fn setting_with_wide_control(
     narrow: bool,
     title: &str,
-    detail: impl Into<String>,
+    detail: impl AsRef<str>,
     control: impl Into<View>,
 ) -> View {
-    widgets::card().content(widgets::beside_or_below(narrow, setting_text(title, detail), control))
+    widgets::card()
+        .content(widgets::beside_or_below(narrow, setting_text(title, detail), control))
+        .into()
 }
 
 fn logging(app: &App, context: &ViewContext<App>) -> View {
     let Some(profile) = &app.snapshot.profile else {
         return widgets::card()
-            .content(widgets::dim("Sensor logging can be set up by administrators."));
+            .content(widgets::dim("Sensor logging can be set up by administrators."))
+            .into();
     };
     let folder = app.snapshot.status.as_ref().map_or("", |status| status.log_dir.as_str());
     let on = app.standing(LOGGING_SWITCH, profile.logging.enabled);
@@ -102,7 +108,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
             .on_click(context.message(Message::OpenLogs))
             .horizontal_alignment(HorizontalAlignment::Left)
             .content("Open the sensor log folder"),
-    ))
+    )).into()
 }
 
 /// How SysPilot updates itself and where that stands.
@@ -113,7 +119,7 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
     let standing = widgets::toned(widgets::body(text), tone, app.palette);
     // A copy that does not update itself has nothing to choose or to start.
     if update.state == UpdateState::Unavailable {
-        return widgets::card().content(standing);
+        return widgets::card().content(standing).into();
     }
     let found = matches!(update.state, UpdateState::Available { .. });
     let busy = matches!(update.state, UpdateState::Checking | UpdateState::Installing);
@@ -129,22 +135,27 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
         button.on_click(context.message(Message::CheckForUpdate)).content("Check now")
     };
     let mode = UpdateMode::ALL.iter().position(|mode| *mode == update.mode);
-    StackPanel::new().spacing(GAP_SMALL).children((
-        setting_with_wide_control(
-            app.narrow(),
-            "New versions",
-            model::update_mode_detail(update.mode),
-            ComboBox::new()
-                .items_source(UpdateMode::ALL.map(model::update_mode_name))
-                .selected_index(mode)
-                .is_enabled(app.can_change())
-                .automation_name("New versions")
-                .min_width(260.0)
-                .on_selection_changed(context.callback(Message::PickUpdateMode)),
-        ),
-        widgets::card()
-            .content(widgets::beside(standing.vertical_alignment(VerticalAlignment::Center), act)),
-    ))
+    StackPanel::new()
+        .spacing(GAP_SMALL)
+        .children((
+            setting_with_wide_control(
+                app.narrow(),
+                "New versions",
+                model::update_mode_detail(update.mode),
+                ComboBox::new()
+                    .items_source(UpdateMode::ALL.map(model::update_mode_name))
+                    .selected_index(mode)
+                    .is_enabled(app.can_change())
+                    .automation_name("New versions")
+                    .min_width(260.0)
+                    .on_selection_changed(context.callback(Message::PickUpdateMode)),
+            ),
+            widgets::card().content(widgets::beside(
+                standing.vertical_alignment(VerticalAlignment::Center),
+                act,
+            )),
+        ))
+        .into()
 }
 
 fn about(app: &App, context: &ViewContext<App>) -> View {
@@ -161,14 +172,16 @@ fn about(app: &App, context: &ViewContext<App>) -> View {
     rows.push(("License", "GPL-3.0-or-later. SysPilot comes with no warranty.".to_owned()));
     let facts =
         rows.into_iter().map(|(label, value)| KeyedView::new(label, widgets::fact(label, value)));
-    widgets::card().content(StackPanel::new().spacing(GAP_SMALL).children((
-        StackPanel::new().spacing(GAP_SMALL).keyed_children(facts),
-        widgets::link(
-            "Source code, documentation and issues",
-            PROJECT_LINK,
-            context.message(Message::OpenLink(PROJECT_LINK.to_owned())),
-        ),
-    )))
+    widgets::card()
+        .content(StackPanel::new().spacing(GAP_SMALL).children((
+            StackPanel::new().spacing(GAP_SMALL).keyed_children(facts),
+            widgets::link(
+                "Source code, documentation and issues",
+                PROJECT_LINK,
+                context.message(Message::OpenLink(PROJECT_LINK.to_owned())),
+            ),
+        )))
+        .into()
 }
 
 /// The settings page.
@@ -183,7 +196,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 "Off by default; remembers your choice. Adds technical detail, fans, tuning, custom actions and history. You can also toggle this in the title bar.",
                 CheckBox::new()
                     .is_checked(app.level() == ViewLevel::Advanced)
-                    .on_is_checked_changed(context.callback(Message::ShowAdvanced))
+                    .on_is_checked_changed(widgets::on_checked(context, Message::ShowAdvanced))
                     .automation_name(model::SHOW_ADVANCED)
                     .min_width(0.0)
                     .content(model::SHOW_ADVANCED),

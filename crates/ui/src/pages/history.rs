@@ -80,12 +80,14 @@ fn history_row(narrow: bool, when: impl Into<View>, what: impl Into<View>) -> Vi
         return Grid::new()
             .rows([GridLength::Auto, GridLength::Auto])
             .row_spacing(GAP_TIGHT)
-            .children((Border::new().content(when), Border::new().grid_row(1).content(what)));
+            .children((Border::new().content(when), Border::new().grid_row(1).content(what)))
+            .into();
     }
     Grid::new()
         .columns([GridLength::Pixel(TIME_COLUMN), GridLength::Star(1.0)])
         .column_spacing(GAP_MEDIUM)
         .children((Border::new().content(when), Border::new().grid_column(1).content(what)))
+        .into()
 }
 
 #[cfg(test)]
@@ -99,13 +101,14 @@ mod tests {
     #[test]
     fn a_line_keeps_its_time_in_a_column_in_a_wide_window() {
         let (when, what) = parts();
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .columns([GridLength::Pixel(TIME_COLUMN), GridLength::Star(1.0)])
             .column_spacing(GAP_MEDIUM)
             .children((
                 Border::new().content(when.clone()),
                 Border::new().grid_column(1).content(what.clone()),
-            ));
+            ))
+            .into();
         assert_eq!(
             history_row(false, when, what),
             expected,
@@ -116,13 +119,14 @@ mod tests {
     #[test]
     fn a_line_puts_its_time_over_what_happened_in_a_narrow_window() {
         let (when, what) = parts();
-        let expected = Grid::new()
+        let expected: View = Grid::new()
             .rows([GridLength::Auto, GridLength::Auto])
             .row_spacing(GAP_TIGHT)
             .children((
                 Border::new().content(when.clone()),
                 Border::new().grid_row(1).content(what.clone()),
-            ));
+            ))
+            .into();
         assert_eq!(
             history_row(true, when, what),
             expected,
