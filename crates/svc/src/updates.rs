@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use syspilot_proto::message::{UpdateState, UpdateStatus};
 use syspilot_proto::profile::UpdateMode;
 use syspilot_proto::update::{
-    CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdaterReport, is_download_leftover,
+    CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdaterReport, clear_downloads,
 };
 
 use crate::events::{Event, EventQueue};
@@ -115,21 +115,15 @@ impl ProcessUpdater {
 }
 
 /// Removes the packages earlier installations left in `directory`, and
-/// partial downloads. The installation log stays. Best effort: a file that
-/// cannot be removed now is removed before a later look.
+/// partial downloads, with [`clear_downloads`]: what can't be removed now is
+/// removed before a later look, and a directory that isn't there is no error.
 ///
 /// The updater only clears the directory before its next download, so
 /// without this an installed package (about 20 MB) would stay until the
 /// next release. It is not done when the new service starts: Windows
 /// Installer starts it while it still reads the package.
 fn remove_installed_packages(directory: &Path) {
-    let Ok(entries) = std::fs::read_dir(directory) else { return };
-    for path in entries.flatten().map(|entry| entry.path()) {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if path.is_file() && is_download_leftover(&name) {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
+    let _ = clear_downloads(directory);
 }
 
 /// Starts the updater executable for `job`, with its output piped.

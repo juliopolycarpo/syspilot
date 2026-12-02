@@ -14,7 +14,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use syspilot_proto::update::{INSTALL_LOG, PARTIAL_SUFFIX, UpdaterReport, is_download_leftover};
+use syspilot_proto::update::{INSTALL_LOG, PARTIAL_SUFFIX, UpdaterReport, clear_downloads};
 
 use crate::sshsig::{self, FileSignature, Key, SIGNATURE_FILE_MAX};
 use crate::version::Version;
@@ -109,19 +109,6 @@ pub fn check(
         Some((version, _)) => UpdaterReport::Available(version.to_string()),
         None => UpdaterReport::Current,
     })
-}
-
-/// Removes what earlier downloads left in `directory`: packages and partial
-/// downloads. The log of the last installation stays until the next one.
-fn clear_downloads(directory: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if path.is_file() && is_download_leftover(&name) {
-            fs::remove_file(&path)?;
-        }
-    }
-    Ok(())
 }
 
 /// Downloads the package of `version` into `directory` and returns it once
@@ -402,6 +389,34 @@ mod tests {
         assert_eq!(fs::read(&package).unwrap(), PACKAGE);
         assert_eq!(*packages.installed.borrow(), [(package, scratch.0.join(INSTALL_LOG))]);
         assert_eq!(scratch.files(), ["SysPilot-0.2.1-x64.msi", INSTALL_LOG]);
+    }
+
+    #[test]
+    fn a_leftover_that_is_held_open_does_not_stop_the_download() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let signer = TestSigner::new(1);
+        let mut releases = FakeReleases::signed("v0.2.2", PACKAGE, &signer);
+        let scratch = ScratchDirectory::new("held");
+        // The partial download of an updater that was ended at its limit,
+        // still held for a moment by whatever has it open: no sharing.
+        let held = scratch.0.join("SysPilot-0.2.1-x64.msi.part");
+        let _holder = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&held)
+            .unwrap();
+        let packages = FakePackages::declaring("0.2.2");
+
+        let report =
+            install(&mut releases, &packages, &[signer.key()], version("0.2.0"), &scratch.0);
+        assert_eq!(
+            report,
+            Ok(UpdaterReport::Installing("0.2.2".into())),
+            "(install): expected a leftover held open by someone else to be skipped"
+        );
+        assert_eq!(scratch.files(), ["SysPilot-0.2.1-x64.msi.part", "SysPilot-0.2.2-x64.msi"]);
     }
 
     #[test]
