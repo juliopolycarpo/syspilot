@@ -778,7 +778,11 @@ mod tests {
         let cache = CatalogCache::default();
         load(&service, &cache).unwrap();
         service.refuse_states.store(true, Ordering::Relaxed);
-        assert!(load_without_hardware(&mut service.connect(), &cache).is_err());
+        let failure = load_without_hardware(&mut service.connect(), &cache).unwrap_err();
+        assert!(
+            matches!(&failure, ClientError::Service(error) if error.code == ErrorCode::Failed),
+            "(refused states): expected the service's refusal | received: {failure:?}"
+        );
         assert!(cache.get("1.0.0").is_none(), "(cache after a failed part): expected it empty");
     }
 
