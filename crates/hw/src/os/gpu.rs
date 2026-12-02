@@ -57,16 +57,16 @@ impl From<LUID> for Luid {
 /// A `GPU Engine` instance:
 /// `pid_<pid>_luid_0x<high>_0x<low>_phys_<n>_eng_<n>_engtype_<type>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct EngineInstance {
-    luid: Luid,
-    physical_adapter: u32,
-    engine: u32,
+pub(super) struct EngineInstance {
+    pub(super) luid: Luid,
+    pub(super) physical_adapter: u32,
+    pub(super) engine: u32,
 }
 
 /// Parses a `GPU Engine` instance name. The process ID and the engine type
 /// are deliberately dropped: engines are identified by adapter, physical
 /// node and index, and the type is a label that does not split an engine.
-fn parse_engine_instance(name: &str) -> Option<EngineInstance> {
+pub(super) fn parse_engine_instance(name: &str) -> Option<EngineInstance> {
     let rest = name.strip_prefix("pid_")?;
     let (pid, rest) = rest.split_once('_')?;
     pid.parse::<u32>().ok()?;

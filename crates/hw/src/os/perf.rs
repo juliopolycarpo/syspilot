@@ -894,7 +894,7 @@ impl Drop for Win32Reader {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, VecDeque};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -903,7 +903,7 @@ mod tests {
 
     use super::*;
     use crate::os::cpu::PERFORMANCE_COUNTER;
-    use crate::os::gpu::{ENGINE_COUNTER, MEMORY_COUNTER};
+    use crate::os::gpu::{ENGINE_COUNTER, MEMORY_COUNTER, parse_engine_instance};
     use crate::os::pdh_reference;
     use crate::os::thermal::TEMPERATURE_COUNTER;
 
@@ -2044,6 +2044,89 @@ mod tests {
             read, pdh,
             "(instances of Processor Frequency and their MHz, as read by the counter API and by PDH)"
         );
+    }
+
+    /// Every instance of a wildcard counter that has a value, by name.
+    fn values_by_instance(
+        visit_all: impl FnOnce(&mut dyn FnMut(&str, f64)) -> bool,
+    ) -> BTreeMap<String, f64> {
+        let mut found = BTreeMap::new();
+        let readable = visit_all(&mut |name, value| {
+            found.insert(name.to_owned(), value);
+        });
+        assert!(readable, "(counter instances): expected a counter that can be read");
+        found
+    }
+
+    #[test]
+    fn gpu_engine_utilization_adds_up_per_engine_to_what_pdh_adds_up_to() {
+        /// The rate is over this long, so that the few milliseconds between the
+        /// two sides collecting are a small part of it.
+        const INTERVAL: Duration = Duration::from_millis(500);
+        /// In points of utilisation, per engine. The two sides collect a few
+        /// milliseconds apart, so an engine that changes load in between can
+        /// differ by a point or two; a formula that is off by a factor of two
+        /// differs by 10 points for an engine at 20%.
+        const TOLERANCE: f64 = 5.0;
+        let mut oracle = pdh_reference::Query::open().expect("(PDH query): expected one to open");
+        let Some(expected) = oracle.add_counter(ENGINE_COUNTER) else {
+            eprintln!("(GPU engine utilization): PDH has no such counter here, nothing to compare");
+            return;
+        };
+        let mut query = Query::new();
+        let engines = query
+            .add_counter(ENGINE_COUNTER)
+            .expect("(GPU engine counter): expected it where PDH has it");
+        for round in 0..2 {
+            let (collected_pdh, collected) = (oracle.collect(), query.collect());
+            assert!(
+                collected_pdh && collected,
+                "(collections): expected both | received: pdh {collected_pdh}, counters {collected}"
+            );
+            if round == 0 {
+                std::thread::sleep(INTERVAL);
+            }
+        }
+        let pdh = values_by_instance(|visit| oracle.for_each_instance(expected, visit));
+        let read = values_by_instance(|visit| query.for_each_instance(engines, visit));
+        if pdh.is_empty() {
+            eprintln!(
+                "(GPU engine utilization): PDH has no instance with a value, nothing to compare"
+            );
+            return;
+        }
+        // A process that starts or ends between the two collections is in one
+        // side only. A few of them are expected; a side that lists far fewer
+        // instances than the other is a defect.
+        let common: Vec<&String> = pdh.keys().filter(|name| read.contains_key(*name)).collect();
+        let allowed_missing = pdh.len() / 10 + 2;
+        assert!(
+            !common.is_empty() && common.len() + allowed_missing >= pdh.len(),
+            "(GPU engine instances found by both): expected all but {allowed_missing} of PDH's {} | received: {} common, {} from the counters",
+            pdh.len(),
+            common.len(),
+            read.len()
+        );
+        // The provider sums the instances of an engine across processes.
+        let (mut pdh_engines, mut read_engines) = (BTreeMap::new(), BTreeMap::new());
+        for name in common {
+            let Some(engine) = parse_engine_instance(name) else { continue };
+            let key = (engine.luid, engine.physical_adapter, engine.engine);
+            *pdh_engines.entry(key).or_insert(0.0) += pdh[name];
+            *read_engines.entry(key).or_insert(0.0) += read[name];
+        }
+        assert!(
+            !pdh_engines.is_empty(),
+            "(GPU engines of the instances): expected at least one | received: none of {} instances parsed",
+            pdh.len()
+        );
+        for (engine, pdh_sum) in &pdh_engines {
+            let read_sum: f64 = read_engines[engine];
+            assert!(
+                (pdh_sum - read_sum).abs() <= TOLERANCE,
+                "(utilization of the GPU engine {engine:?}, in percent): expected the same within {TOLERANCE} points | received: PDH {pdh_sum}, counters {read_sum}"
+            );
+        }
     }
 
     #[test]
