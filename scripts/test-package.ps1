@@ -82,7 +82,9 @@ function Wait-AppOpen([Diagnostics.Process] $process) {
     $deadline = $started.AddSeconds(30)
     while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
         if ([SysPilot.WindowFinder]::FindMainWindow([uint32] $process.Id) -ne [IntPtr]::Zero) {
-            return 'ok  app open after {0:N1} s' -f ((Get-Date) - $started).TotalSeconds
+            # The modules of a start that went well, for a later one that
+            # shows no window to be compared with (#251).
+            return 'ok  app open after {0:N1} s ({1})' -f ((Get-Date) - $started).TotalSeconds, (Get-AppModuleSummary $process.Id)
         }
         Start-Sleep -Milliseconds 100
     }

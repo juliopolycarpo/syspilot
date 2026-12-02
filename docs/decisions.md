@@ -1268,8 +1268,10 @@ it started has not shown its window in 30 s, or ended before that. The message
 is `(app window): expected a visible SysPilot window within 30 s | received: ...`
 followed by the report of `Get-AppWindowDiagnostic` (`scripts/app-diagnostics.ps1`):
 whether the process lives and its exit code, its processor time and thread
-count a second apart (hung or busy), whether `Microsoft.UI.Xaml.dll` and the
-Windows App Runtime modules are loaded and the last modules loaded, every
+count a second apart (hung or busy) with the state of the threads and what
+the waiting ones wait for (`Wait/WrLpcReply`, ...), whether
+`Microsoft.UI.Xaml.dll` and the Windows App Runtime modules (including the
+`Microsoft.Internal.*` ones) are loaded and the last modules loaded, every
 top-level window it owns with class and visibility, the service's state, the
 last Application event log entries the instance wrote, and a minidump with the
 threads' stacks in `target\package-test`, which the job's artifact upload takes.
@@ -1304,6 +1306,12 @@ error Windows gave, and the report says when the process had ended before it
 was dumped. The package test reaches this code only when the app shows no
 window, so `scripts/test-app-diagnostics.ps1` dumps a live process in
 PowerShell 7 and in Windows PowerShell 5.1 on every push.
+
+**A start that went well** prints the module count and the last three modules
+loaded after the time it took, so the report of a start that shows no window
+can be compared with one that did. The thread state is in the report and not
+only in the dump because the dump can fail or never end; the thread start
+address is not, since Windows gives every thread the same one.
 
 ## 42. A load starts the listener with it
 
