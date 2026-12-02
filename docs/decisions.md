@@ -2360,3 +2360,45 @@ against 9, which is why the pages that show it were captured before and after
 **Alternative.** Rename the state in the protocol too. That changes a message
 and needs a `PROTOCOL_VERSION` bump for a word the user never reads there.
 
+## 62. Enter and Escape in the text boxes go through a border; the dialogs keep their own keys
+
+**Decision.** Each text box of the app sits in a plain `Border` (no padding,
+line or fill) that listens to `PreviewKeyDown`, and `crates/ui/src/keys.rs`
+decides what the press does. Enter confirms where the box has one obvious
+action; Escape cancels or clears:
+
+| Box | Enter | Escape |
+| --- | --- | --- |
+| New name of a plan being renamed | Save, when Save is enabled | Cancel |
+| Name of a new plan | Add, when Add is enabled | Empties the box |
+| Any text box of the custom action form | "Add and turn on" (an incomplete form says what is missing, as the button does) | Clears what was typed, keeps the kind of action |
+| Tweak filter | Nothing: the list follows the text as it is typed | Clears it, as "Clear" does |
+
+A held key (a repeat) and a press with Shift, Control, Alt or the Windows key
+are ignored, so one Enter adds one plan and not two. A press that does
+something is taken, so the box never sees it; any other goes on as before.
+
+The dialogs and the number boxes are left to the toolkit. A `ContentDialog`
+presses its focused button on Enter and closes on Escape. The dialogs that
+delete open on Cancel (#106), so Enter there keeps what the user has; the
+others open on their action button, so Enter does what they offer. That was
+already so, and a runner check confirmed it for all six dialogs (#326).
+
+**Why.** windows-reactor 0.101 has `KeyAccelerator`, but only on `Button` and
+`Grid`, for Enter and a few other keys and no Escape, and `on_preview_key_down`
+exists on `Border` only. A key press tunnels from the window down through
+every ancestor of the focused element, so a border around a box hears it
+before the box does and can take it. What a key does stays in pure functions
+with tests; the border is the only toolkit wiring.
+
+**Alternative.** A key accelerator on a page's `Grid`: it can't tell which box
+has the focus (Enter in a choice box or on a button must keep its meaning) and
+has no Escape.
+
+**Cost.** A border per box, and a new handler at every draw (the toolkit
+compares handlers by identity), which costs nothing on these pages because
+none draws every second. Escape in the add forms drops what was typed with no
+way back, as Clear does for the filter. The wiring can only be checked with a
+window, so Enter and Escape were pressed in every box and dialog of `--demo`
+on a runner, on main and on the change.
+

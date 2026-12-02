@@ -196,9 +196,11 @@ cargo run -p syspilot-ui -- --instance SysPilot-Test.dev --page power --level ad
   readable message. Check an edit with `./scripts/package.ps1 -SkipBuild -Instance SysPilot-Test.x`.
 - Windows Installer logs (`target\package-test\*.log`, UTF-16LE) hold a custom action's command
   line and duration, never what the program printed.
-- `windows-reactor` is exact-pinned in `crates/ui/Cargo.toml` (preview API). The app uses no key
-  handlers or keyboard accelerators (#326), though 0.101 has them; its `ContentDialog` opens
-  on Cancel for the dialogs that delete (`Dialog::default_button`, #106). A canvas has only positional children, so keep the order of
+- `windows-reactor` is exact-pinned in `crates/ui/Cargo.toml` (preview API). Only a `Border`
+  takes key events in 0.101 (`KeyAccelerator` is on `Button` and `Grid` and has no Escape), so
+  a text box goes in `widgets::with_keys` and `keys.rs` decides what Enter and Escape do
+  (decision 62). Its `ContentDialog` opens on Cancel for the dialogs that delete
+  (`Dialog::default_button`, #106). A canvas has only positional children, so keep the order of
   what a chart draws. Re-check after bumping the crate.
 - `#[implement]` from the `windows` crate needs `windows-core` as a direct dependency, and its
   object's state must be `Send + Sync`: `crates/companion/src/access.rs` shares state that is
