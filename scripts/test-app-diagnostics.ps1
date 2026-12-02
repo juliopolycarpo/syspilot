@@ -104,13 +104,23 @@ $null = (New-Object Threading.ManualResetEvent $false).WaitOne()
     }
 }
 
+# A process id nothing uses. Ids are multiples of 4: walk down from a high one.
+function Get-FreeProcessId {
+    $id = 4194300
+    while (Get-Process -Id $id -ErrorAction SilentlyContinue) { $id -= 4 }
+    $id
+}
+
 $sleeping = $null
 $hanging = $null
 try {
     New-Item -ItemType Directory -Force $scratch | Out-Null
 
     # 1. A process that is alive and has no window: every field, with a dump.
-    $sleeping = Start-Process $powershell -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 60' -WindowStyle Hidden -PassThru
+    # It serves every step below, after slow ones (a dumper stopped at its
+    # limit, children bounded at 60 s), so it sleeps for much longer than the
+    # test runs; the `finally` stops it.
+    $sleeping = Start-Process $powershell -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 600' -WindowStyle Hidden -PassThru
     $null = $sleeping.Handle
     $report = @(Get-AppWindowDiagnostic -Process $sleeping -Instance $instance -DumpFolder $scratch)
     Assert-Equal 'running: field names' ($expectedNames -join ', ') ((Get-FieldName $report) -join ', ')
@@ -183,8 +193,7 @@ try {
     Assert-Equal 'runtime modules' 'Microsoft.UI.Xaml.dll, Microsoft.WindowsAppRuntime.dll, Microsoft.Windows.ApplicationModel.dll, Microsoft.Internal.WarpPal.dll, Microsoft.Internal.FrameworkUdk.dll' ((Select-DiagnosticRuntimeModule $names) -join ', ')
     Assert-Equal 'module tail' '9 modules, last loaded: Microsoft.Internal.FrameworkUdk.dll, Microsoft.Web.dll, Internal.dll' (Format-DiagnosticModuleTail $names)
     Assert-Equal 'module tail of none' '0 modules, last loaded: ' (Format-DiagnosticModuleTail @())
-    $missingProcess = 4194300
-    while (Get-Process -Id $missingProcess -ErrorAction SilentlyContinue) { $missingProcess -= 4 }
+    $missingProcess = Get-FreeProcessId
     Assert-Equal 'module summary of a process that is gone' $true ((Get-AppModuleSummary $missingProcess) -like 'modules unavailable (*)')
     $vanishing = New-Object PSObject
     $vanishing | Add-Member ScriptProperty ThreadState { throw 'the thread ended' }
@@ -253,9 +262,7 @@ try {
 
     # 7. A process id that doesn't exist: dump-process.ps1 fails with exit code
     # 1, writes no dump, and names OpenProcess and error 87 in its reason file.
-    # Ids are multiples of 4; walk up from a high one to a free one.
-    $missing = 4194300
-    while (Get-Process -Id $missing -ErrorAction SilentlyContinue) { $missing -= 4 }
+    $missing = Get-FreeProcessId
     $missingFile = Join-Path $scratch 'missing.dmp'
     $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
     $missingCode = Invoke-BoundedProcess -What 'dump of a missing process' -FilePath $shell -Seconds 60 -Arguments '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$script:DumpScript`"", '-ProcessId', "$missing", '-Path', "`"$missingFile`""
