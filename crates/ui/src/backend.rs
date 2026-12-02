@@ -6,10 +6,13 @@
 use std::fmt;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use syspilot_proto::action::{Action, CommandAction};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::frame::FrameError;
 use syspilot_proto::message::{Event, Request};
+use syspilot_proto::profile::Profile;
 use syspilot_proto::region::RegionChoices;
 use syspilot_proto::sensor::Sample;
 use syspilot_proto::win::{PipeStream, ReadOnlySection};
@@ -191,6 +194,86 @@ fn read_snapshot<S: Read + Write>(
     Ok(Snapshot { elevated, status, catalog, states, profile, history, sensors, system })
 }
 
+/// A request that runs commands gets twice the time they can take, as
+/// `REQUEST_TIMEOUT` is twice the longest request the app means to make: room
+/// for a service loop that is busy with another command first.
+const COMMAND_WAIT_FACTOR: u64 = 2;
+
+/// Whether `request` makes the service run the commands of a custom action
+/// the profile holds, so that [`command_wait`] needs the profile. The built-in
+/// catalog has no command actions (`builtin_catalog` checks), so a tweak's
+/// request runs none of its own.
+fn names_a_stored_action(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::PutCustom(_) | Request::RemoveCustom { .. } | Request::Reapply { .. }
+    )
+}
+
+/// The seconds the commands of `action` that `runs` counts can take: the
+/// service ends each of them after the action's `timeout_secs`, and runs them
+/// one after another before it answers.
+fn command_secs(action: &Action, runs: impl FnOnce(&CommandAction) -> u64) -> u64 {
+    match action {
+        Action::Command(command) => u64::from(command.timeout_secs) * runs(command),
+        Action::Registry(_) | Action::Service(_) | Action::Power(_) => 0,
+    }
+}
+
+/// Seconds to put `action` in force: its check, then its apply.
+fn applying_secs(action: &Action) -> u64 {
+    command_secs(action, |command| 1 + u64::from(command.check.is_some()))
+}
+
+/// Seconds to take `action` out of force: its undo.
+fn undoing_secs(action: &Action) -> u64 {
+    command_secs(action, |command| u64::from(command.undo.is_some()))
+}
+
+/// How long the service gets to answer `request`, for the commands it runs,
+/// or zero when it runs none (the client's own limit then stands). `stored` is
+/// the profile the service holds now.
+///
+/// A custom action's apply, check and undo each end after its `timeout_secs`,
+/// up to an hour for an action from a profile applied with the command line;
+/// the app's own form gives 60 seconds. The request answers when they have
+/// run. Switching an action on runs its check and apply, off or removing it
+/// runs its undo, "Apply again" its check and apply, and a changed action
+/// undoes the old one first. Not counted: another entry's failed command that
+/// the same request retries, and a per-user command, which runs once for each
+/// signed-in user.
+fn command_wait(request: &Request, stored: &Profile) -> Duration {
+    // Only an enabled action has been applied, so only it has an undo to run.
+    let applied = |id: &str| stored.custom.iter().find(|custom| custom.id == id && custom.enabled);
+    let seconds = match request {
+        Request::PutCustom(custom) => {
+            let undone = applied(&custom.id).map_or(0, |old| undoing_secs(&old.action));
+            let applying = if custom.enabled { applying_secs(&custom.action) } else { 0 };
+            undone + applying
+        }
+        Request::RemoveCustom { id } => applied(id).map_or(0, |old| undoing_secs(&old.action)),
+        Request::Reapply { id } => applied(id).map_or(0, |old| applying_secs(&old.action)),
+        _ => 0,
+    };
+    Duration::from_secs(seconds * COMMAND_WAIT_FACTOR)
+}
+
+/// Sends `request` over `client`. One that runs a custom action's commands
+/// is given the time they can take ([`command_wait`]); that needs the profile,
+/// which only an administrator can read, and a request from anyone else is
+/// refused as it stands.
+fn send_request<S: Read + Write>(
+    client: &mut Client<S>,
+    request: &Request,
+) -> Result<(), ClientError> {
+    let allowed = if names_a_stored_action(request) && client.welcome().elevated {
+        command_wait(request, &client.profile()?)
+    } else {
+        Duration::ZERO
+    };
+    client.command_allowing(request, allowed)
+}
+
 /// The real service, reached over its pipe.
 #[derive(Debug)]
 pub struct ServiceBackend {
@@ -217,7 +300,7 @@ impl Backend for ServiceBackend {
     }
 
     fn send(&self, request: &Request) -> Result<(), Failure> {
-        Ok(Client::connect(&self.instance)?.command(request)?)
+        Ok(send_request(&mut Client::connect(&self.instance)?, request)?)
     }
 
     fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
@@ -296,9 +379,15 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
     use syspilot_proto::PROTOCOL_VERSION;
+    use syspilot_proto::action::{
+        CommandCheck, CommandLine, RegData, RegistryAction, RunAs, Scope,
+    };
+    use syspilot_proto::client::Limit;
     use syspilot_proto::frame::{read_frame, write_frame};
     use syspilot_proto::message::{ErrorCode, Response, ServiceError, Welcome};
+    use syspilot_proto::profile::CustomAction;
 
     use crate::demo::{DemoBackend, Scenario};
 
@@ -310,6 +399,9 @@ mod tests {
         refuse_states: AtomicBool,
         /// Sent to whoever subscribes, right after the answer to it.
         events_after_subscribe: Vec<Event>,
+        /// How long the service takes to answer a change, as it does when it
+        /// runs a command first.
+        change_takes: Duration,
         asked: Mutex<Vec<Request>>,
     }
 
@@ -325,13 +417,51 @@ mod tests {
                 snapshot,
                 refuse_states: AtomicBool::new(false),
                 events_after_subscribe: events,
+                change_takes: Duration::ZERO,
+                asked: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// A service that takes `takes` to answer a change, with `edit`
+        /// applied to the demo's data.
+        fn taking(takes: Duration, edit: impl FnOnce(&mut Snapshot)) -> Arc<Self> {
+            let mut snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
+            edit(&mut snapshot);
+            Arc::new(Self {
+                version: "1.0.0".to_owned(),
+                snapshot,
+                refuse_states: AtomicBool::new(false),
+                events_after_subscribe: Vec::new(),
+                change_takes: takes,
                 asked: Mutex::new(Vec::new()),
             })
         }
 
         fn connect(self: &Arc<Self>) -> Client<FakeTransport> {
-            let transport = FakeTransport { service: Arc::clone(self), replies: VecDeque::new() };
+            let transport = FakeTransport {
+                service: Arc::clone(self),
+                replies: VecDeque::new(),
+                wait: Duration::ZERO,
+                cancelled: None,
+            };
             Client::handshake(transport).unwrap()
+        }
+
+        /// A client with a limit of `limit` on each request, as the real one
+        /// has `REQUEST_TIMEOUT`. Its watchdog ends a wait for the answer.
+        fn connect_within(self: &Arc<Self>, limit: Duration) -> Client<FakeTransport> {
+            let (cancel, cancelled) = mpsc::channel();
+            let transport = FakeTransport {
+                service: Arc::clone(self),
+                replies: VecDeque::new(),
+                wait: Duration::ZERO,
+                cancelled: Some(cancelled),
+            };
+            let limit = Limit::new(limit, move || {
+                // Nobody waits any more once the call has returned.
+                let _ = cancel.send(());
+            });
+            Client::handshake_within(transport, limit).unwrap()
         }
 
         fn answer(&self, request: &Request) -> Response {
@@ -354,6 +484,7 @@ mod tests {
                 Request::SystemInfo => Response::SystemInfo(snapshot.system.clone()),
                 Request::Status => Response::Status(Box::new(snapshot.status.clone().unwrap())),
                 Request::Subscribe { .. } => Response::Subscribed,
+                request if is_change(request) => Response::Ok,
                 other => {
                     let message = format!("(request): the fake service has no answer to {other:?}");
                     Response::Error(ServiceError { code: ErrorCode::Invalid, message })
@@ -374,15 +505,46 @@ mod tests {
         }
     }
 
+    /// The requests the fake service answers with `Response::Ok` after
+    /// `change_takes`.
+    fn is_change(request: &Request) -> bool {
+        matches!(
+            request,
+            Request::SetTweak { .. }
+                | Request::PutCustom(_)
+                | Request::RemoveCustom { .. }
+                | Request::Reapply { .. }
+        )
+    }
+
     /// The wire to a [`FakeService`]: each frame written is a request, and its
     /// answer waits to be read.
     struct FakeTransport {
         service: Arc<FakeService>,
         replies: VecDeque<u8>,
+        /// How long the next read waits before it returns the answer to a
+        /// change.
+        wait: Duration,
+        /// Where the client's watchdog cancels that wait. A transport
+        /// without one just waits.
+        cancelled: Option<mpsc::Receiver<()>>,
     }
 
     impl Read for FakeTransport {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let wait = std::mem::take(&mut self.wait);
+            let cancelled = match &self.cancelled {
+                Some(cancelled) => !wait.is_zero() && cancelled.recv_timeout(wait).is_ok(),
+                None => {
+                    std::thread::sleep(wait);
+                    false
+                }
+            };
+            if cancelled {
+                return Err(std::io::Error::other(
+                    "(fake transport): the client cancelled the read",
+                ));
+            }
             self.replies.read(buffer)
         }
     }
@@ -393,6 +555,9 @@ mod tests {
             let request: Request = read_frame(&mut &bytes[..]).map_err(std::io::Error::other)?;
             let answer = self.service.answer(&request);
             write_frame(&mut self.replies, &answer).map_err(std::io::Error::other)?;
+            if is_change(&request) {
+                self.wait = self.service.change_takes;
+            }
             if matches!(request, Request::Subscribe { .. }) {
                 for event in &self.service.events_after_subscribe {
                     write_frame(&mut self.replies, &Response::Event(*event))
@@ -596,5 +761,222 @@ mod tests {
                 "(failure text): expected a sentence | received: {text:?}"
             );
         }
+    }
+
+    /// The limit of a client in the tests that wait: what `REQUEST_TIMEOUT`
+    /// is for the real one.
+    const LIMIT: Duration = Duration::from_millis(200);
+
+    /// How long a fake service takes over a change: more than [`LIMIT`], and
+    /// less than the two seconds that a command with a timeout of one second
+    /// is given.
+    const CHANGE_TAKES: Duration = Duration::from_millis(700);
+
+    fn line(program: &str) -> CommandLine {
+        CommandLine { program: format!(r"C:\{program}.exe"), args: Vec::new() }
+    }
+
+    /// A command action whose commands each end after `timeout_secs`.
+    fn command(timeout_secs: u32, check: bool, undo: bool) -> Action {
+        Action::Command(CommandAction {
+            apply: line("apply"),
+            run_as: RunAs::System,
+            timeout_secs,
+            check: check.then(|| CommandCheck { command: line("check"), expect_exit: 0 }),
+            undo: undo.then(|| line("undo")),
+        })
+    }
+
+    fn registry_action() -> Action {
+        Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: r"SOFTWARE\SysPilot-Test\Backend".to_owned(),
+            name: "Value".to_owned(),
+            data: RegData::Dword(1),
+        })
+    }
+
+    fn custom(id: &str, enabled: bool, action: Action) -> CustomAction {
+        CustomAction {
+            id: id.to_owned(),
+            title: "Scratch".to_owned(),
+            enabled,
+            action,
+            triggers: Vec::new(),
+        }
+    }
+
+    fn holding(custom: &[CustomAction]) -> Profile {
+        Profile { custom: custom.to_vec(), ..Profile::default() }
+    }
+
+    fn seconds(request: &Request, stored: &[CustomAction]) -> u64 {
+        command_wait(request, &holding(stored)).as_secs()
+    }
+
+    #[test]
+    fn a_request_that_runs_no_command_is_given_no_extra_time() {
+        let stored = [custom("custom.kept", true, command(600, true, true))];
+        let requests = [
+            Request::PutCustom(custom("custom.new", true, registry_action())),
+            // New and off: there is nothing to apply, and nothing to undo.
+            Request::PutCustom(custom("custom.new", false, command(600, true, true))),
+            Request::RemoveCustom { id: "custom.none".to_owned() },
+            Request::Reapply { id: "other.tweak".to_owned() },
+            Request::SetTweak { id: "other.tweak".to_owned(), enabled: true },
+            Request::ClearHistory,
+        ];
+        for request in requests {
+            let received = seconds(&request, &stored);
+            assert_eq!(
+                received, 0,
+                "(seconds allowed for {request:?}): expected 0 | received: {received}"
+            );
+        }
+    }
+
+    #[test]
+    fn switching_a_command_on_allows_twice_the_time_of_its_check_and_apply() {
+        let on = |action| Request::PutCustom(custom("custom.new", true, action));
+        // Apply alone: 600 s, twice over.
+        assert_eq!(seconds(&on(command(600, false, false)), &[]), 1_200);
+        // Check and apply: 1200 s, twice over. An undo doesn't run.
+        assert_eq!(seconds(&on(command(600, true, true)), &[]), 2_400);
+    }
+
+    #[test]
+    fn switching_a_command_off_or_removing_it_allows_twice_the_time_of_its_undo() {
+        let stored = [custom("custom.kept", true, command(600, true, true))];
+        let off = Request::PutCustom(custom("custom.kept", false, command(600, true, true)));
+        assert_eq!(seconds(&off, &stored), 1_200, "(switched off)");
+        let remove = Request::RemoveCustom { id: "custom.kept".to_owned() };
+        assert_eq!(seconds(&remove, &stored), 1_200, "(removed)");
+        let without_undo = [custom("custom.kept", true, command(600, true, false))];
+        assert_eq!(seconds(&remove, &without_undo), 0, "(removed, with no undo)");
+    }
+
+    #[test]
+    fn a_changed_command_undoes_the_old_one_before_it_applies_the_new_one() {
+        let stored = [custom("custom.kept", true, command(300, false, true))];
+        let changed = Request::PutCustom(custom("custom.kept", true, command(100, true, false)));
+        // 300 s of undo at the old timeout, then 200 s of check and apply at
+        // the new one, twice over.
+        assert_eq!(seconds(&changed, &stored), 1_000);
+    }
+
+    #[test]
+    fn an_action_that_is_off_has_no_undo_to_run() {
+        let stored = [custom("custom.kept", false, command(600, true, true))];
+        let on = Request::PutCustom(custom("custom.kept", true, command(100, false, false)));
+        assert_eq!(seconds(&on, &stored), 200, "(switched on)");
+        let again = Request::Reapply { id: "custom.kept".to_owned() };
+        assert_eq!(seconds(&again, &stored), 0, "(applied again, off)");
+        let remove = Request::RemoveCustom { id: "custom.kept".to_owned() };
+        assert_eq!(seconds(&remove, &stored), 0, "(removed, off)");
+    }
+
+    #[test]
+    fn applying_a_stored_command_again_allows_twice_the_time_of_its_check_and_apply() {
+        let stored = [custom("custom.kept", true, command(600, true, true))];
+        let again = Request::Reapply { id: "custom.kept".to_owned() };
+        assert_eq!(seconds(&again, &stored), 2_400);
+    }
+
+    #[test]
+    fn only_the_requests_that_name_a_stored_action_ask_for_the_profile() {
+        let stored = [custom("custom.kept", true, command(600, true, true))];
+        let naming = [
+            Request::PutCustom(custom("custom.kept", false, command(600, true, true))),
+            Request::RemoveCustom { id: "custom.kept".to_owned() },
+            Request::Reapply { id: "custom.kept".to_owned() },
+        ];
+        for request in naming {
+            assert!(names_a_stored_action(&request), "(request that runs commands): {request:?}");
+            assert!(
+                seconds(&request, &stored) > 0,
+                "(seconds allowed for {request:?}): expected more than 0"
+            );
+        }
+        let others = [
+            Request::SetTweak { id: "custom.kept".to_owned(), enabled: false },
+            Request::ClearHistory,
+            Request::ApplyPower,
+            Request::ApplyRegion,
+        ];
+        for request in others {
+            assert!(
+                !names_a_stored_action(&request),
+                "(request that reads no profile): {request:?}"
+            );
+            assert_eq!(
+                seconds(&request, &stored),
+                0,
+                "(seconds allowed for {request:?}): expected 0"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_that_runs_a_long_command_is_not_cut_off_at_the_limit() {
+        // The command may run for a second, so the service gets two to answer
+        // (twice its time): more than it takes here, and more than the limit.
+        let service = FakeService::taking(CHANGE_TAKES, |_| {});
+        let request = Request::PutCustom(custom("custom.slow", true, command(1, false, false)));
+        let sent = send_request(&mut service.connect_within(LIMIT), &request);
+        assert!(
+            sent.is_ok(),
+            "(PutCustom of a command of 1 s, answered after {CHANGE_TAKES:?} on a {LIMIT:?} limit): expected Ok | received: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn removing_a_stored_command_waits_for_its_undo() {
+        let stored = [custom("custom.slow", true, command(1, false, true))];
+        let service =
+            FakeService::taking(CHANGE_TAKES, |snapshot| snapshot.profile = Some(holding(&stored)));
+        let request = Request::RemoveCustom { id: "custom.slow".to_owned() };
+        let sent = send_request(&mut service.connect_within(LIMIT), &request);
+        assert!(
+            sent.is_ok(),
+            "(RemoveCustom of a command with an undo of 1 s, answered after {CHANGE_TAKES:?} on a {LIMIT:?} limit): expected Ok | received: {sent:?}"
+        );
+        assert_eq!(
+            service.requests_for(|request| matches!(request, Request::Profile)),
+            1,
+            "(profile reads before the request): expected 1"
+        );
+    }
+
+    #[test]
+    fn a_change_that_runs_no_command_keeps_the_limit_and_reads_no_profile() {
+        let service = FakeService::taking(CHANGE_TAKES, |_| {});
+        let request = Request::SetTweak { id: "other.tweak".to_owned(), enabled: true };
+        let sent = send_request(&mut service.connect_within(LIMIT), &request);
+        assert!(
+            matches!(sent, Err(ClientError::TimedOut { after }) if after == LIMIT),
+            "(SetTweak answered after {CHANGE_TAKES:?} on a {LIMIT:?} limit): expected TimedOut after {LIMIT:?} | received: {sent:?}"
+        );
+        assert_eq!(
+            service.requests_for(|request| matches!(request, Request::Profile)),
+            0,
+            "(profile reads before a request that runs no command): expected 0"
+        );
+    }
+
+    #[test]
+    fn a_request_from_a_client_that_can_change_nothing_is_sent_without_reading_the_profile() {
+        let service = FakeService::taking(Duration::ZERO, |snapshot| snapshot.elevated = false);
+        let request = Request::PutCustom(custom("custom.slow", true, command(1, false, false)));
+        send_request(&mut service.connect_within(LIMIT), &request).unwrap();
+        assert_eq!(
+            service.requests_for(|request| matches!(request, Request::Profile)),
+            0,
+            "(profile reads for an app that isn't elevated): expected 0"
+        );
+        assert_eq!(
+            service.requests_for(|request| matches!(request, Request::PutCustom(_))),
+            1,
+            "(PutCustom requests the service received): expected 1"
+        );
     }
 }

@@ -2062,7 +2062,14 @@ returns, as the service's handshake watch does (decision 30). After a timeout
 the client answers every later request with the same error and does not touch
 the pipe, since a late answer would be read as the next one's.
 `EventStream::next_event` has no limit. `Client::without_limit` lifts it, which
-the command line does for `enable`, `disable`, `reapply` and `apply`.
+the command line does for `enable`, `disable`, `reapply` and `apply`. The app
+asks for more time for one request instead (`Client::request_allowing`, which
+never shortens the limit): `ServiceBackend::send` gives a request that names a
+custom action, which is `PutCustom`, `RemoveCustom` and `Reapply`, twice the
+time its commands can take, and 120 seconds when that is less. The commands are
+the action's check and apply to switch it on or apply it again and its undo to
+switch it off or remove it, each ended after the action's `timeout_secs`; a
+changed action undoes the old one first.
 
 **Why.** The pipe's reads and writes had no deadline, only the connect did. A
 service that kept the connection open and stopped answering left
@@ -2083,7 +2090,12 @@ handshake gets 10.
 **Alternatives.** One limit that fits every request: a profile may give a
 command a timeout of up to an hour, and the request that applies it answers when
 it ends. The command line, which a person watches, takes no limit for those
-requests; the app's own commands fit in 120 seconds. A limit on each read and
+requests. The app's own commands fit in 120 seconds, but one from a profile
+applied with the command line doesn't: its switch in the app sent `PutCustom`,
+which failed as "The service didn't answer in time." at 120 seconds while the
+service went on and applied it (#310). No limit for those requests in the app
+either: a service that stopped answering would then block the request for as
+long as a command can run. A limit on each read and
 write rather than on the call: a service that sent a byte every few seconds
 would never time out. Overlapped I/O with a wait on an event: the handle would
 have to be opened that way, and the service uses the same stream type on its own
@@ -2092,5 +2104,10 @@ handle, where a thread that is joined before the call returns can't outlive it.
 
 **Cost.** A thread is started and joined for each call: a request over a local
 pipe took 45 µs without it and 189 µs with it in a release build (3000 requests
-each), and a load of the app makes up to eight. The service is unchanged.
+each), and a load of the app makes up to eight. The service is unchanged. A
+request that names a custom action costs the app one more request first, for
+the profile, which an administrator reads anyway at each load. What the limit
+doesn't count: another entry's failed command that the same request retries
+when the service reconciles, and a per-user command, which runs once for each
+signed-in user. Either can still outlast the limit.
 
