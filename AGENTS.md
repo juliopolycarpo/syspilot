@@ -209,7 +209,9 @@ cargo run -p syspilot-ui -- --instance SysPilot-Test.dev --page power --level ad
 - `windows-sys` 0.101 types a `BOOLEAN` as `u8`, where 0.61 had `bool`: read one with `!= 0`
   and write `0` or `1`, as `engine/src/win/power.rs` does. `cargo tree -d` still lists
   `windows-sys` 0.61 and `windows-link` 0.2: `embed-resource`, a build dependency of every
-  executable, brings them through `winreg`. Nothing links them.
+  executable, brings them through `winreg`. Nothing links them. It also lists `syn` 2 and 3:
+  `serde_derive` uses 3, `windows-implement` and `windows-interface` (the companion's
+  `#[implement]`) use 2. Both are proc-macro inputs only, so neither reaches a binary.
 - In a multi-command CI pwsh `run:` step, only the last native command's exit code counts. Use
   one command per step or check `$LASTEXITCODE`.
 - A chart change in the app needs a capture after more than 60 s of samples; unit tests do not
