@@ -119,6 +119,15 @@ impl RegionTrigger {
     fn is_fresh_start(&self) -> bool {
         matches!(self, Self::Boot | Self::Resume | Self::ApplyAgain)
     }
+
+    /// What a change under `hive` is: a machine key, or a key of the user
+    /// whose hive it is.
+    pub fn changed_in(hive: &Hive) -> Self {
+        match hive {
+            Hive::Machine => Self::Changed(None),
+            Hive::User(sid) => Self::Changed(Some(sid.clone())),
+        }
+    }
 }
 
 /// Work done by a process, outside the event loop.
@@ -1307,6 +1316,20 @@ mod tests {
             "(other user): expected no problem"
         );
         assert_eq!(told(&mut keeper), [], "(history): expected nothing for a change on the page");
+    }
+
+    #[test]
+    fn a_change_is_the_machines_or_that_of_the_user_whose_hive_it_is_in() {
+        assert_eq!(
+            RegionTrigger::changed_in(&Hive::Machine),
+            RegionTrigger::Changed(None),
+            "(change under the machine hive): expected the machine's"
+        );
+        assert_eq!(
+            RegionTrigger::changed_in(&Hive::User(SID.into())),
+            RegionTrigger::Changed(Some(SID.into())),
+            "(change under the hive of {SID}): expected theirs"
+        );
     }
 
     #[test]

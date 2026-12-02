@@ -13,7 +13,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use syspilot_engine::enforcer::{StateStore, TriggerEvent};
 use syspilot_engine::ops::WatchSpec;
-use syspilot_engine::os::Hive;
 use syspilot_hw::Hub;
 use syspilot_proto::Instance;
 use syspilot_proto::message::{
@@ -298,7 +297,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             Event::RegionFinished(outcome) => {
                 let effects =
                     self.core.region_finished(outcome, Instant::now(), unix_millis() / 1000);
-                self.after_region(effects);
+                self.after_keeper(effects);
                 self.sync_watches();
             }
             Event::SessionLogon(session) => {
@@ -420,25 +419,20 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// they show changed, or the history has a new line about what they did.
     fn power_trigger(&mut self, trigger: PowerTrigger) {
         let effects = self.core.power_trigger(trigger, Instant::now());
-        if effects.power || effects.region {
-            self.broadcast(ClientEvent::StatusChanged, false);
-        }
-        if effects.states {
-            self.broadcast(ClientEvent::StatesChanged, false);
-        }
+        self.after_keeper(effects);
     }
 
     /// Lets the time and language settings react, and tells subscribers
     /// what changed. The caller syncs the watches, as for [`Self::trigger`].
     fn region_trigger(&mut self, trigger: &RegionTrigger) {
         let effects = self.core.region_trigger(trigger, Instant::now());
-        self.after_region(effects);
+        self.after_keeper(effects);
     }
 
-    /// Tells subscribers what the time and language settings changed. The
-    /// caller syncs the watches to what they now keep.
-    fn after_region(&mut self, effects: Effects) {
-        if effects.region {
+    /// Tells subscribers what the power settings or the time and language
+    /// settings changed. The caller syncs the watches to what they now keep.
+    fn after_keeper(&mut self, effects: Effects) {
+        if effects.power || effects.region {
             self.broadcast(ClientEvent::StatusChanged, false);
         }
         if effects.states {
@@ -450,10 +444,11 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// and language settings each look at what concerns them.
     fn key_changed(&mut self, spec: WatchSpec) {
         let power = self.core.power_watches().contains(&spec);
-        let region = self.core.region_watches().contains(&spec).then(|| match &spec.hive {
-            Hive::Machine => RegionTrigger::Changed(None),
-            Hive::User(sid) => RegionTrigger::Changed(Some(sid.clone())),
-        });
+        let region = self
+            .core
+            .region_watches()
+            .contains(&spec)
+            .then(|| RegionTrigger::changed_in(&spec.hive));
         self.trigger(&TriggerEvent::Change(spec));
         if power {
             self.power_trigger(PowerTrigger::Changed);
@@ -471,7 +466,9 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     ///
     /// A watch that is new here (the first for a key, or the one that moved
     /// down to a key just created) reports only what happens after it is
-    /// armed, so the enforcer looks at its units once more right after.
+    /// armed, so the enforcer looks at its units once more right after, and
+    /// the power settings and the time and language settings at what they
+    /// keep (decision 53).
     fn sync_watches(&mut self) {
         let mut wanted = self.core.enforcer().watches();
         wanted.extend(self.core.power_watches());
@@ -483,6 +480,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         if self.core.enforcer().recheck_armed(&armed) {
             self.broadcast(ClientEvent::StatesChanged, false);
         }
+        // The restore a keeper makes here doesn't sync the watches again:
+        // none is new, and a notification of its own finds nothing to do.
+        let effects = self.core.recheck_keepers(&armed, Instant::now());
+        self.after_keeper(effects);
     }
 
     /// Lets `step` act on the updates and tells subscribers when what they
@@ -782,7 +783,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.tuning.run_due(now);
         let effects = self.core.region_run_due(now);
         if effects != Effects::default() {
-            self.after_region(effects);
+            self.after_keeper(effects);
             self.sync_watches();
         }
     }
@@ -875,7 +876,7 @@ mod tests {
     use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
     use syspilot_proto::message::{HistoryKind, POWER_HISTORY_ID};
     use syspilot_proto::message::{UpdateState, UpdateStatus};
-    use syspilot_proto::power::BALANCED_PLAN;
+    use syspilot_proto::power::{BALANCED_PLAN, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, Profile};
     use syspilot_proto::region::RegionChange;
     use syspilot_proto::tuning::{
@@ -2214,6 +2215,60 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
             value(),
             Some(RegValue::from_dword(6)),
             "(sync with no new watch): expected no look at the value"
+        );
+    }
+
+    /// #293: the same gap for the power keeper. Its evaluation is the boot,
+    /// and its watches are armed by the first sync after it, so a setting
+    /// another program wrote in between stayed until the next start, sign-in,
+    /// wake or "Apply again".
+    #[test]
+    fn a_power_setting_changed_between_the_boot_and_the_arming_of_its_watches_is_put_back() {
+        let fake = FakeOs::default();
+        fake.power.add_plan(BALANCED_PLAN, "Balanced");
+        fake.power.set_switches_externally(true, true);
+        let kept = PowerConfig {
+            enforce: true,
+            hibernation: Some(true),
+            fast_startup: Some(true),
+            ..PowerConfig::default()
+        };
+        let store = MemoryStateStore::default();
+        let profile = Profile { power: kept, ..Profile::default() };
+        store.save(crate::core::PROFILE_NAME, &profile.to_toml()).unwrap();
+        let mut stepped = SteppedHost::with_store(&fake, CATALOG, store);
+        // What `Host::run` does first: the keeper evaluates before any
+        // watch is armed.
+        stepped.host.core.boot();
+        // Another program writes before the first sync arms the watches.
+        fake.power.set_switches_externally(false, false);
+
+        stepped.host.sync_watches();
+
+        let power_watches = stepped.host.core.power_watches();
+        let armed = stepped.host.watches.specs();
+        assert!(
+            power_watches.iter().all(|watch| armed.contains(watch)),
+            "(sync): expected the power watches armed | received: {armed:?}"
+        );
+        let switches = |stepped: &SteppedHost| {
+            let status = stepped.host.core.power_status();
+            (status.hibernation, status.fast_startup)
+        };
+        assert_eq!(
+            switches(&stepped),
+            (Some(true), Some(true)),
+            "(hibernation and fast startup written before the watches were armed): expected both put back"
+        );
+
+        // The look is for watches that are new. One armed before is the
+        // notification's to report, and none is polled for.
+        fake.power.set_switches_externally(false, false);
+        stepped.host.sync_watches();
+        assert_eq!(
+            switches(&stepped),
+            (Some(false), Some(false)),
+            "(sync with no new watch): expected no look at the power settings"
         );
     }
 

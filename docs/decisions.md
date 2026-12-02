@@ -1856,6 +1856,17 @@ does for a watch that fired. A unit that is backing off is skipped, as at any
 evaluation. A watch that was armed before isn't evaluated, and neither is one
 whose key couldn't be opened: the next sync tries it again.
 
+It passes them to `Core::recheck_keepers` too, which gives each keeper the
+trigger one of its own watches gives it when it fires (`Changed`), at most once
+per call: the power keeper once, however many of its three watches are new; the
+time and language keeper once for the machine's time keys and once for each user
+with a new language key (their International key and the key of their display
+language are one look). The keeper's own rules decide what that starts. It
+starts a language job as a user only for a setting that differs from what is
+kept, and none for a user who has a job running or waiting, which includes the
+one the sign-in started. A look that finds everything in place starts no job and
+writes no line.
+
 **Why.** `RegNotifyChangeKeyValue` reports what changes after the call, and the
 loop makes it in the `sync_watches` that follows the read or write the watch
 guards: after a unit's first apply, and when a watch moves from an ancestor down
@@ -1864,6 +1875,12 @@ watch fires, the enforcer restores the value, and the installer writes its own
 before the watch on the new key is armed: the value stayed until the next start,
 sign-in or "Apply again" (#284). Arming first and reading after is the order a
 fired watch already has (`WatchSet::fired` re-arms before the caller reads).
+
+The keepers had the same gap in another form. `Core::boot` runs the power and
+the time and language triggers, the first `settle` after it arms their watches,
+and a sign-in runs its trigger before its own sync does. A power setting another
+program wrote while the service started, or a language key written as a user
+signed in, was seen at the next start, sign-in, wake or "Apply again" (#293).
 
 **Alternatives.** Arm before the write: a unit's keys are listed from the
 applied units, so the first apply comes first, and a key that doesn't exist yet
@@ -1875,9 +1892,20 @@ missing.
 start and a sign-in, because its watch is armed after the first evaluation: a
 registry, service or power read, and nothing is written when the value matches.
 A command isn't watched, so none runs twice. A restore in this look queues one
-notification, which finds the value as wanted. The power keeper's and the time
-and language keeper's watches are armed after their own first look in the same
-way and aren't evaluated again (#293).
+notification, which finds the value as wanted.
+
+The power keeper reads every setting it keeps once more at a start, and when
+keeping is turned on. The time and language keeper reads the three time
+settings and each user's language settings. Nothing is written when they match.
+A drift this finds is put back as a fired watch's would be, with a history line
+"after something else changed them", and counts as one restore toward holding
+the settings back. Neither keeper has a new timer, and `sync_watches` isn't
+called again from the look.
+
+**Left open, in #297.** A user whose language job runs or waits is left to it, as
+for a watch that fired: a setting another program changes after the job read the
+user's settings is seen at the next start, sign-in or wake. The keeper doesn't
+look again when the job ends.
 
 ## 54. A profile or a history that can't be read is not replaced
 
