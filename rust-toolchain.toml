@@ -1,5 +1,7 @@
 [toolchain]
 channel = "1.100.0"
-components = ["rustfmt", "clippy"]
+# rust-analyzer too: an editor that starts it through rustup gets this
+# pinned toolchain, and without the component the server exits at start.
+components = ["rustfmt", "clippy", "rust-analyzer"]
 targets = ["x86_64-pc-windows-msvc"]
 profile = "minimal"
