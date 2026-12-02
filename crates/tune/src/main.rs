@@ -25,7 +25,8 @@ use syspilot_proto::tuning::TuneJob;
 /// One job: read it, do it, report.
 ///
 /// The job is read before `backends` loads anything. The service writes the
-/// job before it starts counting the time the tuner gets, so a vendor
+/// job from a thread of its own while it counts the time the tuner gets, so
+/// a tuner that is slow to take the job spends its own time. A vendor
 /// library that hangs while loading must not keep the job from being taken.
 fn serve(
     mut job: impl Read,
