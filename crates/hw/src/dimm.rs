@@ -1075,7 +1075,11 @@ mod tests {
         let survey = survey(&mut bus);
         assert_eq!(survey.stopped, None);
         let [module] = survey.modules.as_slice() else { panic!("{:?}", survey.modules) };
-        assert!(module.sensor.is_some());
+        assert_eq!(
+            module.sensor,
+            Some(Sensor::Ddr4 { address: 0x18 }),
+            "(DDR4 slot 0 sensor): expected the TSE2004 at 0x18"
+        );
         let rows: std::collections::BTreeMap<_, _> = module.section.rows.iter().cloned().collect();
         assert_eq!(rows["Capacity"], "8 GiB");
         assert_eq!(rows["Speed"], "DDR4-2400");
@@ -1101,7 +1105,11 @@ mod tests {
         assert_eq!(survey.stopped, None);
         let [module] = survey.modules.as_slice() else { panic!("{:?}", survey.modules) };
         assert_eq!(module.generation, Generation::Ddr4);
-        assert!(module.sensor.is_some());
+        assert_eq!(
+            module.sensor,
+            Some(Sensor::Ddr4 { address: 0x18 }),
+            "(DDR4 slot 0 sensor): expected the TSE2004 at 0x18"
+        );
         let rows: std::collections::BTreeMap<_, _> = module.section.rows.iter().cloned().collect();
         assert_eq!(module.section.title, "DIMM 0");
         assert_eq!(rows["Type"], "DDR4 SDRAM");
@@ -1158,7 +1166,15 @@ mod tests {
         let mut bus = ReplaySmbus::new(fixture);
         let log = bus.page_select_log();
         let survey = survey(&mut bus);
-        assert!(survey.stopped.is_some(), "the scan reports why it stopped");
+        let key = smbus_byte_key(address, 1, 80);
+        assert_eq!(
+            survey.stopped,
+            Some(format!(
+                "(replay smbus read): expected a recorded value for `{key}` | received: no \
+                 recording"
+            )),
+            "(survey of a module missing page 1 byte 80): expected the scan to name the missing key"
+        );
         assert_eq!(*log.lock().unwrap(), [0, 1, 0], "page 0 is restored after the failed read");
         // The module's page-0 facts were read before the failure and are kept.
         assert_eq!(survey.modules.len(), 1);
@@ -1185,7 +1201,11 @@ mod tests {
         let [module] = survey.modules.as_slice() else { panic!("{:?}", survey.modules) };
         assert_eq!(module.generation, Generation::Ddr5);
         assert_eq!(module.slot, 1);
-        assert!(module.sensor.is_some());
+        assert_eq!(
+            module.sensor,
+            Some(Sensor::Spd5118 { address: 0x51 }),
+            "(DDR5 slot 1 sensor): expected the SPD5118 hub at 0x51"
+        );
         let rows: std::collections::BTreeMap<_, _> = module.section.rows.iter().cloned().collect();
         assert_eq!(rows["Type"], "DDR5 SDRAM, SPD5118 hub");
         assert_eq!(rows["Hub manufacturer"], "Samsung");
@@ -1205,7 +1225,11 @@ mod tests {
             fixture.set(smbus_byte_key(FIRST_ADDRESS, 0, 0x05), capability);
             fixture.set(smbus_byte_key(FIRST_ADDRESS, 0, 0x1A), configuration);
             let survey = survey(&mut ReplaySmbus::new(fixture));
-            assert!(!survey.modules[0].sensor.is_some());
+            assert_eq!(
+                survey.modules[0].sensor, None,
+                "(DDR5 hub, capability {capability:#04x}, configuration {configuration:#04x}): \
+                 expected no sensor"
+            );
             assert!(
                 survey.modules[0]
                     .section
@@ -1227,7 +1251,7 @@ mod tests {
         let survey = survey(&mut ReplaySmbus::new(fixture));
         let [module] = survey.modules.as_slice() else { panic!("{:?}", survey.modules) };
         assert_eq!(module.generation, Generation::Unknown(0x7E));
-        assert!(!module.sensor.is_some());
+        assert_eq!(module.sensor, None, "(non-module at 0x52): expected no sensor");
         assert_eq!(module.section.rows[0].1, "not a memory module (SPD byte 2 reads 0x7e)");
     }
 
@@ -1240,7 +1264,7 @@ mod tests {
         let survey = survey(&mut ReplaySmbus::new(fixture));
         assert_eq!(survey.modules[0].generation, Generation::Ddr3);
         assert_eq!(survey.modules[0].section.rows[0], ("Type".into(), "DDR3 SDRAM".into()));
-        assert!(!survey.modules[0].sensor.is_some());
+        assert_eq!(survey.modules[0].sensor, None, "(DDR3 module): expected no sensor");
     }
 
     #[test]
