@@ -304,6 +304,25 @@ impl Updates {
         self.install_if_wanted(clients);
     }
 
+    /// Takes the mode of a profile that couldn't be read when the service
+    /// started at `started`, and was held as Off until then. Like
+    /// [`Updates::set_mode`], except for the first look: nobody switched
+    /// updates on, so it is due when a start with this mode would have made
+    /// it, [`FIRST_CHECK_DELAY`] after `started`, and not at once.
+    pub fn set_mode_read_late(
+        &mut self,
+        mode: UpdateMode,
+        clients: usize,
+        started: Instant,
+        now: Instant,
+    ) {
+        let was_off = self.mode == UpdateMode::Off;
+        self.set_mode(mode, clients, now);
+        if was_off && mode != UpdateMode::Off && self.updater.is_some() {
+            self.next_check = Some((started + FIRST_CHECK_DELAY).max(now));
+        }
+    }
+
     /// Looks for a new version now, whatever the mode: the user asked.
     pub fn check_now(&mut self) -> Result<(), &'static str> {
         if self.updater.is_none() {
@@ -628,6 +647,44 @@ mod tests {
         assert_eq!(fixture.updates.status().mode, UpdateMode::Off);
 
         // Switching on again looks at once.
+        fixture.updates.set_mode(UpdateMode::Notify, 0, fixture.start);
+        assert_eq!(fixture.updates.next_wake(fixture.start), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_mode_read_late_is_looked_for_when_a_start_with_it_would_have_looked() {
+        // Read 30 seconds after the start: the look keeps its place.
+        let mut fixture = Fixture::new(UpdateMode::Off);
+        let read = fixture.start + Duration::from_secs(30);
+        fixture.updates.set_mode_read_late(UpdateMode::Notify, 0, fixture.start, read);
+        assert_eq!(
+            fixture.updates.next_wake(read),
+            Some(FIRST_CHECK_DELAY - Duration::from_secs(30)),
+            "(first look of a mode read after 30 s): expected it ten minutes after the start"
+        );
+        assert_eq!(fixture.updates.status().mode, UpdateMode::Notify);
+
+        // Read after that time has passed: due at once.
+        let mut fixture = Fixture::new(UpdateMode::Off);
+        let read = fixture.start + FIRST_CHECK_DELAY + Duration::from_secs(1);
+        fixture.updates.set_mode_read_late(UpdateMode::Automatic, 0, fixture.start, read);
+        assert_eq!(
+            fixture.updates.next_wake(read),
+            Some(Duration::ZERO),
+            "(first look of a mode read after ten minutes): expected it due"
+        );
+
+        // A mode that is off schedules nothing.
+        let mut fixture = Fixture::new(UpdateMode::Off);
+        fixture.updates.set_mode_read_late(UpdateMode::Off, 0, fixture.start, fixture.start);
+        assert_eq!(
+            fixture.updates.next_wake(fixture.start),
+            None,
+            "(off read late): expected no look"
+        );
+
+        // The user switching updates on is the case that looks at once.
+        let mut fixture = Fixture::new(UpdateMode::Off);
         fixture.updates.set_mode(UpdateMode::Notify, 0, fixture.start);
         assert_eq!(fixture.updates.next_wake(fixture.start), Some(Duration::ZERO));
     }

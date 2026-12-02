@@ -256,7 +256,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             states: states || power.states || region.states,
             profile: true,
             logging: self.profile.logging != before.logging,
-            updates: self.profile.updates != before.updates,
+            // The host holds updates as Off while the profile is unread,
+            // whatever the default says, so it takes the mode in every time.
+            updates: true,
             tuning: self.profile.tuning != before.tuning,
             power: power.power,
             region: region.region,
@@ -404,9 +406,16 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         &mut self.enforcer
     }
 
-    /// The current profile.
+    /// The current profile. While [`Core::profile_unread`] it is the default,
+    /// not what is stored.
     pub fn profile(&self) -> &Profile {
         &self.profile
+    }
+
+    /// Whether the stored profile couldn't be read, so that
+    /// [`Core::profile`] is the default standing in for it.
+    pub fn profile_unread(&self) -> bool {
+        self.profile_unread.is_some()
     }
 
     /// Whether this build accepts fan curves.
@@ -1434,6 +1443,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         let mut held = first.restarted();
 
+        assert!(held.core.profile_unread(), "(profile while it can't be read): expected unread");
         assert_eq!(
             held.value("First"),
             Some(RegValue::from_dword(1)),
@@ -1484,6 +1494,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let effects = held.core.trigger(&TriggerEvent::Timer);
 
         assert!(effects.profile, "(effects of the read): expected the profile told changed");
+        assert!(
+            effects.updates,
+            "(effects of the read): expected the update mode handed over, as the host held it off"
+        );
+        assert!(!held.core.profile_unread(), "(profile once read): expected it read");
         assert_eq!(held.core.profile().enabled, ["other.first"], "(profile once read)");
         assert_eq!(held.value("First"), Some(RegValue::from_dword(1)), "(value once read)");
         assert_eq!(first.store.bytes(PROFILE_NAME), saved, "(profile.toml once read)");

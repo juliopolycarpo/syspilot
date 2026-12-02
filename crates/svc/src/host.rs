@@ -20,7 +20,7 @@ use syspilot_proto::message::{
     DriverState, ErrorCode, Event as ClientEvent, FanAvailability, Request, Response, ServiceError,
     ServiceStatus, tuning_history_id,
 };
-use syspilot_proto::profile::FanCurve;
+use syspilot_proto::profile::{FanCurve, UpdateMode};
 use syspilot_proto::sensor::{SectionWriter, SensorList};
 use syspilot_proto::win::{MappedSection, SecurityDescriptor};
 use syspilot_proto::worker::FanPlan;
@@ -169,9 +169,14 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     pub fn new(core: Core<S>, queue: Arc<EventQueue>, mut parts: HostParts) -> io::Result<Self> {
         let security = SecurityDescriptor::from_sddl(SECTION_SDDL)?;
         let section = MappedSection::create(&parts.instance.sensor_section_name(), &security)?;
+        // A profile that couldn't be read stands in as the default, whose
+        // mode looks for updates. Whoever turned them off must not get a
+        // network look because a file was held: Off until it is read.
+        let update_mode =
+            if core.profile_unread() { UpdateMode::Off } else { core.profile().updates };
         let updates = Updates::new(
             parts.updater.take(),
-            core.profile().updates,
+            update_mode,
             std::mem::take(&mut parts.update_log),
             Instant::now(),
         );
@@ -392,10 +397,19 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// watches afterwards is up to the caller ([`Self::sync_watches`], once
     /// at the end of the handler): listing the keys opens each of them.
     fn trigger(&mut self, event: &TriggerEvent) {
-        let effects = self.core.trigger(event);
+        let mut effects = self.core.trigger(event);
         if effects.profile {
             // A profile that couldn't be read at start was read now: the
             // parts that keep a copy of it take it in, as after a change.
+            // The update mode takes its own way in: its first look is the
+            // one a start would have made, not one at once.
+            if std::mem::take(&mut effects.updates) {
+                let (mode, clients) = (self.core.profile().updates, self.subscribers.len());
+                let started = self.started;
+                self.update_step(|updates| {
+                    updates.set_mode_read_late(mode, clients, started, Instant::now());
+                });
+            }
             self.after_effects(effects);
         } else if effects.states {
             self.broadcast(ClientEvent::StatesChanged, false);
@@ -862,7 +876,6 @@ mod tests {
     use syspilot_proto::message::{HistoryKind, POWER_HISTORY_ID};
     use syspilot_proto::message::{UpdateState, UpdateStatus};
     use syspilot_proto::power::BALANCED_PLAN;
-    use syspilot_proto::profile::UpdateMode;
     use syspilot_proto::profile::{LoggingConfig, Profile};
     use syspilot_proto::region::RegionChange;
     use syspilot_proto::tuning::{
@@ -1932,15 +1945,32 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         /// A host whose enforcer reaches the machine through `os`, which a
         /// test has changed from `fake.os()`; the rest is `fake`'s.
         fn over(os: Os, fake: &FakeOs, catalog: &str) -> Self {
-            Self::build(os, fake, catalog, MemoryStateStore::default())
+            Self::build(os, fake, catalog, MemoryStateStore::default(), None)
         }
 
         /// [`SteppedHost::new`] over a store the test keeps a handle to.
         fn with_store(fake: &FakeOs, catalog: &str, store: MemoryStateStore) -> Self {
-            Self::build(fake.os(), fake, catalog, store)
+            Self::build(fake.os(), fake, catalog, store, None)
         }
 
-        fn build(os: Os, fake: &FakeOs, catalog: &str, store: MemoryStateStore) -> Self {
+        /// [`SteppedHost::with_store`] with an updater, whose jobs the test
+        /// reads back from the clone it keeps.
+        fn with_updater(
+            fake: &FakeOs,
+            catalog: &str,
+            store: MemoryStateStore,
+            updater: &FakeUpdater,
+        ) -> Self {
+            Self::build(fake.os(), fake, catalog, store, Some(Box::new(updater.clone())))
+        }
+
+        fn build(
+            os: Os,
+            fake: &FakeOs,
+            catalog: &str,
+            store: MemoryStateStore,
+            updater: Option<Box<dyn Updater>>,
+        ) -> Self {
             assert!(
                 is_process_elevated(),
                 "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
@@ -1963,7 +1993,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 logger: SensorLogger::new(log_dir.clone(), LoggingConfig::default()),
                 log_dir: log_dir.display().to_string(),
                 fan_store_directory: FAN_STORE.into(),
-                updater: None,
+                updater,
                 update_log: UPDATE_LOG.into(),
                 tuner: None,
                 tuning_mark: None,
@@ -2313,6 +2343,71 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
             stepped.host.parts.logger.is_enabled(),
             "(logging after a wake read the profile): expected the profile's setting, on"
         );
+    }
+
+    /// The default stands in for a profile that can't be read, and its mode
+    /// looks for updates: a user who turned them off got a network look
+    /// ten minutes after a start that held the file.
+    #[test]
+    fn a_profile_held_at_start_gets_no_update_look_from_a_user_who_turned_updates_off() {
+        let profile = Profile { updates: UpdateMode::Off, ..Profile::default() };
+        let store = MemoryStateStore::default();
+        store.save(crate::core::PROFILE_NAME, &profile.to_toml()).unwrap();
+        store.make_unreadable(crate::core::PROFILE_NAME, true);
+        let updater = FakeUpdater::default();
+        let mut stepped =
+            SteppedHost::with_updater(&FakeOs::default(), CATALOG, store.clone(), &updater);
+
+        let held =
+            (stepped.host.updates.status().mode, stepped.host.updates.next_wake(Instant::now()));
+        assert_eq!(
+            held,
+            (UpdateMode::Off, None),
+            "(update mode and next look while the profile can't be read): expected off, none due"
+        );
+
+        store.make_unreadable(crate::core::PROFILE_NAME, false);
+        stepped.host.handle(Event::Resume);
+
+        let read =
+            (stepped.host.updates.status().mode, stepped.host.updates.next_wake(Instant::now()));
+        assert_eq!(
+            read,
+            (UpdateMode::Off, None),
+            "(update mode and next look once the profile is read): expected the profile's off, none due"
+        );
+    }
+
+    /// Nobody switched updates on when the profile was read, so the first look
+    /// is the one a start with that mode would have made, not one at once.
+    #[test]
+    fn a_mode_read_late_gets_the_first_look_a_start_would_have_made() {
+        let store = MemoryStateStore::default();
+        store.save(crate::core::PROFILE_NAME, &Profile::default().to_toml()).unwrap();
+        store.make_unreadable(crate::core::PROFILE_NAME, true);
+        let updater = FakeUpdater::default();
+        let mut stepped =
+            SteppedHost::with_updater(&FakeOs::default(), CATALOG, store.clone(), &updater);
+        assert_eq!(
+            stepped.host.updates.status().mode,
+            UpdateMode::Off,
+            "(update mode while the profile can't be read): expected off"
+        );
+
+        store.make_unreadable(crate::core::PROFILE_NAME, false);
+        stepped.host.handle(Event::Resume);
+
+        let mode = stepped.host.updates.status().mode;
+        assert_eq!(mode, UpdateMode::Notify, "(update mode once the profile is read)");
+        // FIRST_CHECK_DELAY is ten minutes from the start a moment ago.
+        let wake = stepped.host.updates.next_wake(Instant::now());
+        assert!(
+            wake.is_some_and(
+                |wait| wait > Duration::from_secs(9 * 60) && wait <= Duration::from_secs(10 * 60)
+            ),
+            "(next update look once the profile is read): expected about ten minutes | received: {wake:?}"
+        );
+        assert!(updater.jobs().is_empty(), "(update jobs): expected none started yet");
     }
 
     #[test]

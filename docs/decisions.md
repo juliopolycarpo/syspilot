@@ -1907,9 +1907,14 @@ differs.
   language. A start, a sign-in, a wake and "Apply again" read the profile again,
   and so does the retry deadline (`Core::trigger`, which the host calls in place
   of the enforcer's). A read that works is a start for the profile: the enforcer
-  reconciles, the power and the time and language settings react as at a boot,
-  and the host hands what it keeps a copy of (the logger, the update mode, the
-  tuning) the new profile, as after a change.
+  reconciles, the power and the time and language settings react as at a boot
+  (the power keeper forgets the power source it saw over the default settings,
+  so the plan for the source is switched on if the other one is), and the host
+  hands what it keeps a copy of (the logger, the update mode, the tuning) the
+  new profile, as after a change. The updates are held as Off while the profile
+  is unread. The read gives them its mode, and the first look is the one a
+  start with that mode would have made, ten minutes after the start, not one at
+  once.
 
 **Why.** Both went through `load`, which turns a file it can't read into a
 sentence, and the sentence didn't parse. A profile counted as damaged: its
@@ -1933,16 +1938,20 @@ with the profile as the default and let the first reconcile revert, which is the
 bug; keep the profile as a default the user can change and merge it with the
 file at the read, a merge of a profile nobody has seen; have the service refuse
 to start when the profile is held, which turns a second's scan into a stopped
-service until the recovery action restarts it. A second timer for the profile: the
+service until the recovery action restarts it. Leave the update mode at the
+default's, which looks for updates: a user who turned them off would get a
+network look ten minutes after a start that held the file, and a wake the
+service wouldn't have made with updates off. A second timer for the profile: the
 enforcer's retry deadline already exists and its events are the right ones.
 
 **Cost.** Lines recorded while the history is held are lost if the service stops
 before a read works, and at most as many as the cap are kept. "Clear history"
 answers with an error until it is read. While the profile is held, `Profile`
 returns the default, so the app shows nothing turned on, with the problem saying
-why, and a change fails with the reason. The logging, the update mode, the
-tuning and the fans start from their defaults and take the profile in at the
-read. Uninstalling while the profile is held fails with the reason where it
+why, and a change fails with the reason. The logging, the tuning and the fans
+start from their defaults and take the profile in at the read. The update mode
+starts as Off, so the app shows updates off until then, and a user who asks for
+a look still gets it. Uninstalling while the profile is held fails with the reason where it
 used to revert everything, since it goes through `SetProfile`: run it again
 once the file can be read. Left open, in #295: `Tuning::new` finds no setting in
 effect and clears the mark of an apply that Windows didn't survive, so a profile
