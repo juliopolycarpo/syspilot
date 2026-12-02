@@ -56,7 +56,9 @@ fn open_manager() -> Result<ScHandle, String> {
     let manager = unsafe {
         OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)
     };
-    ScHandle::new(manager)
+    // SAFETY: `manager` is what `OpenSCManagerW` just returned and nothing
+    // else holds it.
+    unsafe { ScHandle::new(manager) }
         .ok_or_else(|| failure("open the service control manager", last_error_code()))
 }
 
@@ -65,7 +67,9 @@ fn open_service(manager: &ScHandle, instance: &Instance) -> Result<Option<ScHand
     let name = wide(instance.name());
     // SAFETY: `manager` is valid and `name` NUL-terminated.
     let service = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), SERVICE_ALL_ACCESS) };
-    if let Some(service) = ScHandle::new(service) {
+    // SAFETY: `service` is what `OpenServiceW` just returned and nothing else
+    // holds it.
+    if let Some(service) = unsafe { ScHandle::new(service) } {
         return Ok(Some(service));
     }
     match last_error_code() {
@@ -245,7 +249,9 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
             ptr::null(),
         )
     };
-    let (service, verb) = if let Some(created) = ScHandle::new(created) {
+    // SAFETY: `created` is what `CreateServiceW` just returned and nothing
+    // else holds it.
+    let (service, verb) = if let Some(created) = unsafe { ScHandle::new(created) } {
         (created, "installed")
     } else {
         match last_error_code() {

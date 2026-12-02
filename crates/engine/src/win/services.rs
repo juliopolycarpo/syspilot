@@ -29,7 +29,18 @@ impl ScHandle {
     /// Takes ownership of `handle`, which `OpenSCManagerW`, `OpenServiceW` or
     /// `CreateServiceW` returned. `None` when it is null, which means the
     /// call failed: the thread's last error still says why.
-    pub fn new(handle: SC_HANDLE) -> Option<Self> {
+    ///
+    /// # Safety
+    ///
+    /// `handle` must be null or an open handle returned by one of those calls
+    /// that nothing else owns or closes: the returned value closes it on
+    /// drop, so a second owner would close it twice.
+    ///
+    /// ```compile_fail,E0133
+    /// // Wrapping a handle is unsafe: nothing stops a second owner.
+    /// let _ = syspilot_engine::win::ScHandle::new(std::ptr::null_mut());
+    /// ```
+    pub unsafe fn new(handle: SC_HANDLE) -> Option<Self> {
         // Lazy on purpose: a `Self` built for a null handle would be dropped
         // at once, and closing a null handle sets the last error to
         // `ERROR_INVALID_HANDLE`, hiding the failure of the call that
@@ -57,13 +68,17 @@ fn open_service(service: &str, access: u32) -> Result<Option<ScHandle>, OsError>
     // SAFETY: null machine and database names select the local active
     // database.
     let manager = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
-    let Some(manager) = ScHandle::new(manager) else {
+    // SAFETY: `manager` is what `OpenSCManagerW` just returned and nothing
+    // else holds it.
+    let Some(manager) = (unsafe { ScHandle::new(manager) }) else {
         return Err(last_error("open the service control manager"));
     };
     let name = wide(service);
     // SAFETY: `manager` is open; `name` is NUL-terminated.
     let handle = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), access) };
-    if let Some(handle) = ScHandle::new(handle) {
+    // SAFETY: `handle` is what `OpenServiceW` just returned and nothing else
+    // holds it.
+    if let Some(handle) = unsafe { ScHandle::new(handle) } {
         return Ok(Some(handle));
     }
     match last_error_code() {
@@ -252,10 +267,9 @@ mod tests {
 
     #[test]
     fn a_null_handle_is_no_handle() {
-        assert!(
-            ScHandle::new(ptr::null_mut()).is_none(),
-            "(null service handle): expected no handle | received: one"
-        );
+        // SAFETY: a null handle is owned by no one and closed by no one.
+        let wrapped = unsafe { ScHandle::new(ptr::null_mut()) };
+        assert!(wrapped.is_none(), "(null service handle): expected no handle | received: one");
     }
 
     /// Regression test: a null handle used to be wrapped and dropped, and
@@ -267,12 +281,16 @@ mod tests {
         let name = wide(MISSING);
         // SAFETY: null machine and database names select the local active
         // database.
-        let manager =
-            ScHandle::new(unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) })
-                .expect("(service control manager): expected to open it");
+        let opened = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+        // SAFETY: `opened` is what `OpenSCManagerW` just returned and nothing
+        // else holds it.
+        let manager = unsafe { ScHandle::new(opened) }
+            .expect("(service control manager): expected to open it");
         // SAFETY: `manager` is open; `name` is NUL-terminated.
         let service = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), SERVICE_QUERY_STATUS) };
-        assert!(ScHandle::new(service).is_none(), "(missing service): expected no handle");
+        // SAFETY: a null handle (the service does not exist) is owned by no one.
+        let wrapped = unsafe { ScHandle::new(service) };
+        assert!(wrapped.is_none(), "(missing service): expected no handle");
         let code = last_error_code();
         assert_eq!(
             code, ERROR_SERVICE_DOES_NOT_EXIST,
@@ -285,7 +303,9 @@ mod tests {
         // SAFETY: null machine and database names select the local active
         // database.
         let opened = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
-        let manager = ScHandle::new(opened);
+        // SAFETY: `opened` is what `OpenSCManagerW` just returned and nothing
+        // else holds it.
+        let manager = unsafe { ScHandle::new(opened) };
         let given_out = manager.as_ref().map(ScHandle::raw);
         assert_eq!(
             given_out,
