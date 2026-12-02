@@ -2682,7 +2682,7 @@ readings is unchanged (decision 63).
 A page that needs them (`Page::needs_hardware`: Power, Time and language,
 Sensors, Fans, Tuning, System, Settings) shows a ring and "Loading from the
 service..." until they are in. Home and the tweak pages show at once. Home
-says "Loading the sensors..." under "Right now" and leaves out the driver card
+says "Loading the sensors…" under "Right now" and leaves out the driver card
 and the update and problem banners, which arrive with the status. The demo has
 a `slow-hardware` scenario that delays the second part by 1.2 s, and the tests
 hold it with a named fake.
@@ -2697,10 +2697,15 @@ behind the probe the sensors request starts (median Home 1,554 ms against
 the three apart the first screen no longer depends on the probe
 (`docs/architecture/overhead.md` has the runs).
 
-**Alternatives.** Splitting the answer in the protocol would change the
-messages. Letting the service answer the status before the probe ends would
-need a timer or a second state in the worker handle, in an executable that is
-close to its size budget. Keeping the pages that need the status on the
+**Alternatives.** Having the service answer `Status` and `SystemInfo` while
+the probe runs does not replace the split in the app. The driver state, the
+features, the fan layout and the whole system inventory are the probe's
+output, so an answer without it needs a "still looking" value in the messages
+(a new `DriverState`, a pending flag on `SystemInfo`, a protocol bump) and a
+status change to tell clients when the look ends. And the app's load asks for
+`Sensors` in the same sequence, which waits for the probe by design, so the
+first screen would still wait for it unless the app takes the list apart, which
+is the split this entry makes. Keeping the pages that need the status on the
 "Connecting" page was dropped: it says the service isn't reached, and it is.
 
 **Cost.** The gain exists only where the probe is slow. On this machine the

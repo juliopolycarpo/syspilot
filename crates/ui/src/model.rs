@@ -140,17 +140,11 @@ pub enum Link {
 
 /// What a page says in place of the sensors while the service is still
 /// listing them (decision 69).
-pub const SENSORS_LOADING: &str = "Loading the sensors...";
+pub const SENSORS_LOADING: &str = "Loading the sensors…";
 
 /// What a page that needs the service's hardware answers says in place of its
 /// content while they are on their way (decision 69).
-pub const HARDWARE_LOADING: &str = "Loading from the service...";
-
-/// What the Sensors page says when it has no sensor to list: that the list is
-/// on its way, or that the service reports none.
-pub fn no_sensors_text(loading: bool) -> &'static str {
-    if loading { SENSORS_LOADING } else { "The service reports no sensors on this PC." }
-}
+pub const HARDWARE_LOADING: &str = "Loading from the service…";
 
 /// Which answers of the load under way are still out.
 ///
@@ -2443,17 +2437,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
-    fn a_page_without_hardware_says_loading_while_the_list_is_on_its_way_and_none_after() {
-        assert_eq!(
-            no_sensors_text(true),
-            "Loading the sensors...",
-            "(list on its way): expected the loading line, not the empty one"
-        );
-        assert_eq!(
-            no_sensors_text(false),
-            "The service reports no sensors on this PC.",
-            "(list in, no sensors): expected the empty line, not the loading one"
-        );
+    fn the_loading_lines_use_the_ellipsis_character_like_the_connecting_page() {
+        for (line, text) in [("sensors", SENSORS_LOADING), ("hardware", HARDWARE_LOADING)] {
+            assert!(
+                text.ends_with('…') && !text.contains("..."),
+                "({line} loading line): expected it to end in the ellipsis character … | received: {text}"
+            );
+        }
     }
 
     #[test]
