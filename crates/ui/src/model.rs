@@ -894,6 +894,12 @@ pub struct Trends {
 }
 
 impl Trends {
+    /// Forgets every reading, as when the service goes away: what comes
+    /// after is not a continuation, and its sensor set may reuse the IDs.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     /// Adds one sample. A new sensor set starts the history over, because
     /// its IDs mean other sensors.
     pub fn push(&mut self, generation: u32, samples: &[Sample]) {
@@ -2722,6 +2728,21 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
         trends.push(2, &[Sample { id: 0, value: Some(1.0) }]);
         assert_eq!(trends.series(0), [Some(1.0)], "IDs of a new set mean other sensors");
+    }
+
+    #[test]
+    fn cleared_trends_hold_nothing_and_count_from_the_start() {
+        let mut trends = Trends::default();
+        for second in 0..7 {
+            trends.push(1, &[Sample { id: 0, value: Some(f64::from(second)) }]);
+        }
+        trends.clear();
+        assert_eq!(trends, Trends::default(), "(cleared trends): expected the empty state");
+
+        // The same generation again, as from a restarted service.
+        trends.push(1, &[Sample { id: 0, value: Some(9.0) }]);
+        assert_eq!(trends.series(0), [Some(9.0)]);
+        assert_eq!(trends.numbered_chart_points(0), (0, Vec::new()), "buckets count from 0 again");
     }
 
     /// The points of a trend line, without their numbers.
