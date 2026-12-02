@@ -39,6 +39,16 @@ function Get-InstallerFolderFinding([Parameter(Mandatory)] [string] $Log) {
     @($counts.Keys | ForEach-Object { "$($counts[$_]) x $_" })
 }
 
+# The paths, relative to $Folder, of every file and folder under it whose name
+# starts with a dot, at any depth: what a build leaves, such as cargo's
+# `.cargo-lock`. None when there is none.
+function Get-DotNamedItem([Parameter(Mandatory)] [string] $Folder) {
+    $root = (Get-Item -LiteralPath $Folder).FullName.TrimEnd('\')
+    @(Get-ChildItem -LiteralPath $Folder -Recurse -Force |
+        Where-Object { $_.Name -like '.*' } |
+        ForEach-Object { $_.FullName.Substring($root.Length + 1) })
+}
+
 # The names of everything under $Folder, hidden items included; none when
 # $Folder does not exist, and its own name when it is a file. A folder that
 # cannot be read is named as "unreadable: <path>", so that a check built on

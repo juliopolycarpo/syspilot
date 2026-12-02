@@ -44,6 +44,17 @@ try {
     Set-Content -LiteralPath (Join-Path $bracketed.FullName 'b.txt') 'b'
     Assert-Equal 'folder with wildcard characters' 'b.txt' ((Get-LeftoverName $bracketed.FullName) -join ', ')
 
+    # Items named with a leading dot, at any depth: the top level of a package
+    # stage was checked, a folder inside it was not. A dot inside a name
+    # (`a.dot`, `x.d`) doesn't count.
+    $stage = New-Item -ItemType Directory -Force (Join-Path $root 'with [dots]')
+    New-Item -ItemType Directory -Force (Join-Path $stage.FullName 'runtime\.cache'), (Join-Path $stage.FullName 'runtime\plain.d') | Out-Null
+    Set-Content -LiteralPath (Join-Path $stage.FullName 'runtime\plain.d\a.dot') 'a'
+    Set-Content -LiteralPath (Join-Path $stage.FullName 'runtime\.lock') 'x'
+    Set-Content -LiteralPath (Join-Path $stage.FullName '.cargo-lock') 'x'
+    Assert-Equal 'dot-named items at any depth' '.cargo-lock, runtime\.cache, runtime\.lock' ((Get-DotNamedItem $stage.FullName | Sort-Object) -join ', ')
+    Assert-Equal 'dot-named items in a folder without any' '' ((Get-DotNamedItem $kept) -join ', ')
+
     # A subfolder this user may not list, as one a running service holds:
     # named, not skipped, and not a failure of its own.
     New-Item -ItemType Directory -Force $closed | Out-Null

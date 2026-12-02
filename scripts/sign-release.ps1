@@ -47,7 +47,7 @@ $signers = Join-Path $repository 'installer\update-signers'
 $namespace = 'syspilot-update'
 # Windows' own OpenSSH: it is the one that talks to the agent's pipe.
 $keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
-if (-not (Test-Path $keygen)) {
+if (-not (Test-Path -LiteralPath $keygen)) {
     throw "(ssh-keygen): expected the OpenSSH client of Windows | received: no $keygen"
 }
 
@@ -58,7 +58,7 @@ if ($Tag) {
     if ($LASTEXITCODE -ne 0) {
         throw "(release $Tag): expected gh to download its package | received: exit code $LASTEXITCODE"
     }
-    $found = @(Get-ChildItem $downloads -Filter '*.msi')
+    $found = @(Get-ChildItem -LiteralPath $downloads -Filter '*.msi')
     if ($found.Count -ne 1) {
         throw "(release $Tag): expected one .msi | received: $($found.Count)"
     }
@@ -67,29 +67,29 @@ if ($Tag) {
     # package that declares the tag's version, and nothing is signed if not.
     Assert-ReleasePackage -Package $Package -Tag $Tag
 }
-$Package = (Resolve-Path $Package).Path
+$Package = (Resolve-Path -LiteralPath $Package).Path
 
 # The public key to sign with, from the list the updater is built with: a
 # signature from any other key would be refused by every installed copy.
-$line = Get-Content $signers | Where-Object { $_ -match "^$([regex]::Escape($Signer))\s" } | Select-Object -First 1
+$line = Get-Content -LiteralPath $signers | Where-Object { $_ -match "^$([regex]::Escape($Signer))\s" } | Select-Object -First 1
 if ($line -notmatch '(ssh-ed25519 \S+)') {
     throw "(signer): expected a line for $Signer with an ssh-ed25519 key in $signers | received: none"
 }
 $publicKey = Join-Path ([IO.Path]::GetTempPath()) "syspilot-release-key-$PID.pub"
-Set-Content -Encoding ascii -Path $publicKey -Value $Matches[1]
+Set-Content -Encoding ascii -LiteralPath $publicKey -Value $Matches[1]
 
 $signature = "$Package.sig"
-if (Test-Path $signature) {
-    Remove-Item -Force $signature
+if (Test-Path -LiteralPath $signature) {
+    Remove-Item -Force -LiteralPath $signature
 }
 try {
     # With a public key, ssh-keygen asks the agent for the private half.
     & $keygen -Y sign -f $publicKey -n $namespace -O hashalg=sha512 $Package
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $signature)) {
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $signature)) {
         throw "(signing): expected the agent to sign with the key $Signer | received: exit code $LASTEXITCODE. Is the agent running and the key in it?"
     }
 } finally {
-    Remove-Item -Force $publicKey
+    Remove-Item -Force -LiteralPath $publicKey
 }
 
 # Check it the way a user can, with OpenSSH and the list in the repository.
@@ -103,7 +103,7 @@ if ($verify.ExitCode -ne 0) {
 # And the way an installed copy will, with the updater itself when it has
 # been built: the same code, the same compiled-in keys.
 $updater = Join-Path $repository 'target\x86_64-pc-windows-msvc\release\syspilot-update.exe'
-if (Test-Path $updater) {
+if (Test-Path -LiteralPath $updater) {
     & $updater verify $Package $signature
     if ($LASTEXITCODE -ne 0) {
         throw "(signature): expected the updater to accept $signature | received: exit code $LASTEXITCODE"

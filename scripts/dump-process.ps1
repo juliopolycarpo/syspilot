@@ -86,9 +86,11 @@ public static string Write(uint processId, string path) {
             }
             return Describe("MiniDumpWriteDump", Marshal.GetLastWin32Error());
         }
-    } catch (IOException e) {
-        return "creating " + path + " failed: " + e.Message;
-    } catch (UnauthorizedAccessException e) {
+    } catch (Exception e) {
+        // Any failure to create the file, not only IOException and
+        // UnauthorizedAccessException: a path Windows PowerShell 5.1's .NET
+        // can't take throws NotSupportedException or ArgumentException, and
+        // the process would end without a reason file.
         return "creating " + path + " failed: " + e.Message;
     } finally {
         CloseHandle(process);

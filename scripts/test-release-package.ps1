@@ -41,10 +41,25 @@ function New-PropertyPackage([string] $Path, [hashtable] $Property) {
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
 }
 
-# The message of what `$Action` throws, or 'nothing thrown'.
-function Get-ThrownMessage([scriptblock] $Action) {
-    try { & $Action } catch { return $_.Exception.Message }
-    'nothing thrown'
+# The text of each command in `$Script` that deletes recursively: Remove-Item
+# or one of its aliases with a -Recurse parameter, however it is abbreviated
+# (-Rec, -r) and wherever it stands among the arguments. Found in the syntax
+# tree, so it sees `Remove-Item -LiteralPath $x -Force -Recurse`, which a
+# search for the text "Remove-Item -Recurse" does not, and skips a comment or
+# a string that only mentions one.
+function Get-RecursiveRemoval([string] $Script) {
+    $tree = [Management.Automation.Language.Parser]::ParseInput($Script, [ref] $null, [ref] $null)
+    $removers = 'Remove-Item', 'ri', 'rm', 'rmdir', 'rd', 'del', 'erase'
+    $commands = $tree.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true)
+    foreach ($command in $commands) {
+        if ($removers -notcontains $command.GetCommandName()) { continue }
+        foreach ($element in $command.CommandElements) {
+            if ($element -is [Management.Automation.Language.CommandParameterAst] -and 'Recurse'.StartsWith($element.ParameterName, [StringComparison]::OrdinalIgnoreCase)) {
+                $command.Extent.Text
+                break
+            }
+        }
+    }
 }
 
 $root = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-release-package-$PID"
@@ -95,8 +110,10 @@ try {
     # A file that is not a package has no properties to compare.
     $notPackage = Join-Path $root 'not-a-package.msi'
     Set-Content -LiteralPath $notPackage 'plain text'
+    # The refusal is Windows Installer's own, on opening the database: the
+    # call's description, after the wrapper's text, which is localized.
     $thrown = Get-ThrownMessage { Assert-ReleasePackage -Package $notPackage -Tag 'v0.4.0' }
-    Assert-Equal 'a file that is not a package is not signed' $true ($thrown -ne 'nothing thrown')
+    Assert-Equal 'a file that is not a package is not signed' 'OpenDatabase,DatabasePath,OpenMode' ($thrown -replace '^.*: "(.*)"$', '$1')
 
     # The download folder is emptied only for a real tag. A scratch repository
     # sits beside a `docs` folder that a tag with `..` in it would reach.
@@ -123,6 +140,16 @@ try {
     Assert-Equal 'another release''s download stays' $true (Test-Path -LiteralPath (Join-Path $otherDownload 'other.msi'))
     Assert-Equal 'a tag with no download folder yet' $oldDownload (Reset-ReleaseDownloadFolder -Repository $scratchRepository -Tag 'v1.2.3')
 
+    # The search for a recursive removal, on made-up scripts.
+    Assert-Equal 'recursive removal: -Recurse first' 'Remove-Item -Recurse $x' ((Get-RecursiveRemoval 'Remove-Item -Recurse $x') -join '; ')
+    Assert-Equal 'recursive removal: -LiteralPath before -Recurse' 'Remove-Item -LiteralPath $x -Recurse' ((Get-RecursiveRemoval 'Remove-Item -LiteralPath $x -Recurse') -join '; ')
+    Assert-Equal 'recursive removal: alias and short parameter' 'rm -r $x' ((Get-RecursiveRemoval 'rm -r $x') -join '; ')
+    Assert-Equal 'recursive removal: inside a block' 'Remove-Item $x -Rec -Force' ((Get-RecursiveRemoval 'if ($y) { Remove-Item $x -Rec -Force }') -join '; ')
+    Assert-Equal 'recursive removal: two commands' 'Remove-Item $a -Recurse; del $b -Recurse' ((Get-RecursiveRemoval "Remove-Item `$a -Recurse`ndel `$b -Recurse") -join '; ')
+    Assert-Equal 'removal without -Recurse' '' ((Get-RecursiveRemoval 'Remove-Item -Force $x') -join '; ')
+    Assert-Equal 'another command with -Recurse' '' ((Get-RecursiveRemoval 'Get-ChildItem -Recurse $x') -join '; ')
+    Assert-Equal 'a comment and a string that mention it' '' ((Get-RecursiveRemoval "# Remove-Item -Recurse `$x`n'Remove-Item -Recurse `$x'") -join '; ')
+
     # sign-release.ps1 itself is not run here (it needs the agent and GitHub),
     # so check its wiring in the source: it loads the helper, checks the tag
     # before it deletes or downloads anything, and calls the check for a tag's
@@ -134,7 +161,7 @@ try {
     $signAt = $signScript.IndexOf('& $keygen -Y sign')
     Assert-Equal 'sign-release.ps1 loads the helper' $true $signScript.Contains("'release-package.ps1'")
     Assert-Equal 'sign-release.ps1 checks the tag before it deletes and downloads' $true ($resetAt -ge 0 -and $downloadAt -gt $resetAt)
-    Assert-Equal 'sign-release.ps1 deletes no folder of its own' $false $signScript.Contains('Remove-Item -Recurse')
+    Assert-Equal 'sign-release.ps1 deletes no folder of its own' '' ((Get-RecursiveRemoval $signScript) -join '; ')
     Assert-Equal 'sign-release.ps1 checks the package before signing' $true ($checkAt -ge 0 -and $signAt -gt $checkAt)
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

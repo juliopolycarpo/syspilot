@@ -104,13 +104,23 @@ $null = (New-Object Threading.ManualResetEvent $false).WaitOne()
     }
 }
 
+# A process id nothing uses. Ids are multiples of 4: walk down from a high one.
+function Get-FreeProcessId {
+    $id = 4194300
+    while (Get-Process -Id $id -ErrorAction SilentlyContinue) { $id -= 4 }
+    $id
+}
+
 $sleeping = $null
 $hanging = $null
 try {
     New-Item -ItemType Directory -Force $scratch | Out-Null
 
     # 1. A process that is alive and has no window: every field, with a dump.
-    $sleeping = Start-Process $powershell -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 60' -WindowStyle Hidden -PassThru
+    # It serves every step below, after slow ones (a dumper stopped at its
+    # limit, children bounded at 60 s), so it sleeps for much longer than the
+    # test runs; the `finally` stops it.
+    $sleeping = Start-Process $powershell -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 600' -WindowStyle Hidden -PassThru
     $null = $sleeping.Handle
     $report = @(Get-AppWindowDiagnostic -Process $sleeping -Instance $instance -DumpFolder $scratch)
     Assert-Equal 'running: field names' ($expectedNames -join ', ') ((Get-FieldName $report) -join ', ')
@@ -183,8 +193,7 @@ try {
     Assert-Equal 'runtime modules' 'Microsoft.UI.Xaml.dll, Microsoft.WindowsAppRuntime.dll, Microsoft.Windows.ApplicationModel.dll, Microsoft.Internal.WarpPal.dll, Microsoft.Internal.FrameworkUdk.dll' ((Select-DiagnosticRuntimeModule $names) -join ', ')
     Assert-Equal 'module tail' '9 modules, last loaded: Microsoft.Internal.FrameworkUdk.dll, Microsoft.Web.dll, Internal.dll' (Format-DiagnosticModuleTail $names)
     Assert-Equal 'module tail of none' '0 modules, last loaded: ' (Format-DiagnosticModuleTail @())
-    $missingProcess = 4194300
-    while (Get-Process -Id $missingProcess -ErrorAction SilentlyContinue) { $missingProcess -= 4 }
+    $missingProcess = Get-FreeProcessId
     Assert-Equal 'module summary of a process that is gone' $true ((Get-AppModuleSummary $missingProcess) -like 'modules unavailable (*)')
     $vanishing = New-Object PSObject
     $vanishing | Add-Member ScriptProperty ThreadState { throw 'the thread ended' }
@@ -253,9 +262,7 @@ try {
 
     # 7. A process id that doesn't exist: dump-process.ps1 fails with exit code
     # 1, writes no dump, and names OpenProcess and error 87 in its reason file.
-    # Ids are multiples of 4; walk up from a high one to a free one.
-    $missing = 4194300
-    while (Get-Process -Id $missing -ErrorAction SilentlyContinue) { $missing -= 4 }
+    $missing = Get-FreeProcessId
     $missingFile = Join-Path $scratch 'missing.dmp'
     $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
     $missingCode = Invoke-BoundedProcess -What 'dump of a missing process' -FilePath $shell -Seconds 60 -Arguments '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$script:DumpScript`"", '-ProcessId', "$missing", '-Path', "`"$missingFile`""
@@ -280,6 +287,20 @@ try {
     if (Test-Path -LiteralPath $inLocation) {
         Assert-Equal 'relative path: dump file signature' 'MDMP' ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($inLocation), 0, 4))
     }
+
+    # 9. A path the file API refuses, with any exception type: Windows
+    # PowerShell 5.1's .NET throws NotSupportedException for a name ending in a
+    # colon (PowerShell 7's, IOException). dump-process.ps1 caught only
+    # IOException and UnauthorizedAccessException, so the other one ended it
+    # with no reason file. The reason file, "<name>.error", is a valid name: a
+    # stream called ".error" of the file "unsupported".
+    $unsupportedFile = Join-Path $scratch 'unsupported:'
+    $unsupportedCode = Invoke-BoundedProcess -What 'dump to a path the file API refuses' -FilePath $shell -Seconds 60 -Arguments '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$script:DumpScript`"", '-ProcessId', "$($sleeping.Id)", '-Path', "`"$unsupportedFile`""
+    Assert-Equal 'unsupported path: exit code' 1 $unsupportedCode
+    # Test-Path and the other cmdlets of 5.1 refuse the name of a stream, but
+    # Get-Content reads it as -Stream of the file.
+    $unsupportedReason = try { (Get-Content -LiteralPath (Join-Path $scratch 'unsupported') -Stream '.error' -Raw).Trim() } catch { 'no reason file' }
+    Assert-Equal 'unsupported path: reason' "creating $unsupportedFile failed" ($unsupportedReason -replace '(?s)^(creating .+ failed): .+$', '$1')
 } finally {
     foreach ($fixture in $sleeping, $hanging) {
         if ($fixture -and -not $fixture.HasExited) {
