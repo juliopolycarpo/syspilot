@@ -144,7 +144,12 @@ LocalSystem on every machine that has it. What a release must get past:
   it when the companion starts. Both folders stay open, shared for reading
   and writing but not for renaming or deleting, until the copy has started,
   so nothing along the path can be swapped between the check, the copy and
-  the start; the copy and the start still name the file by path. What the
+  the start; the copy and the start still name the file by path. That is
+  safe because only SYSTEM and Administrators can open either folder for
+  writing (the data directory's access list and the one set on `companion`),
+  so nobody else can turn one into a mount point while it is held, unlike the
+  user's folders in "The app's preferences" below, where the file is opened
+  relative to the held handle. What the
   app reads of the data directory is its owner, volume and type, not its
   access list: it trusts the service's setup of that. The companion is
   linked with `/DEPENDENTLOADFLAG:0x800`, so its static imports, which
