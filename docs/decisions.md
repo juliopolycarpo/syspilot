@@ -2394,7 +2394,9 @@ two is refused, its change is not written back while a unit that stays sets the
 same target (the same registry value, start type or power source, for the same
 user or plan). The unit after it takes over its saved original, as a link leaves a
 list, so the tweak's 9 becomes the 7; the units that stay write their own data
-again if the value isn't theirs, with no history line. Turning every entry off
+again if the value is the refused unit's, with no history line. A kept unit that
+is contested is left to its own retry, and a value that is neither one's is a
+change from outside, counted as drift like any other. Turning every entry off
 then restores the 7 whatever order the units were applied in: after a late read of
 `applied.toml` (decision 54), for an entry whose units were applied apart, per
 user, and for three entries in a chain with the one in the middle refused. The

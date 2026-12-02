@@ -1206,8 +1206,10 @@ impl Enforcer {
         if staying.is_empty() {
             return Handover::None;
         }
-        // What of the unit is left to revert afterwards.
+        // What of the unit is left to revert afterwards, and what of it a unit
+        // that stays writes too.
         let mut rest = unit.action.clone();
+        let mut shared = unit.action.clone();
         match (&unit.action, &unit.snapshot, &mut rest) {
             (Action::Power(mine), Snapshot::Power(saved), Action::Power(rest)) => {
                 let stays_set = |pick: fn(&PowerAction) -> Option<u32>| {
@@ -1218,6 +1220,11 @@ impl Enforcer {
                 };
                 let (ac_stays, dc_stays) =
                     (stays_set(|power| power.ac), stays_set(|power| power.dc));
+                shared = Action::Power(PowerAction {
+                    ac: mine.ac.filter(|_| ac_stays),
+                    dc: mine.dc.filter(|_| dc_stays),
+                    ..mine.clone()
+                });
                 if ac_stays {
                     rest.ac = None;
                     self.hand_over_source(
@@ -1247,8 +1254,21 @@ impl Enforcer {
                 }
             }
         }
+        // The unit written last leaves its value in the state, and that is
+        // the expected reason for a unit that stays to find it different. Any
+        // other value is a change from outside, which the unit's own
+        // enforcement counts and tells, as it does for any drift.
+        let leaves_its_value = matches!(
+            ops::detect(&self.os, &shared, &unit.target()),
+            Ok(Detection::Compliant { .. })
+        );
         for other in staying {
-            self.write_again_if_different(other);
+            if leaves_its_value {
+                self.write_again_if_different(other);
+            } else {
+                let key = self.applied[other].key();
+                self.enforce(&key, false);
+            }
         }
         let nothing_left = match &rest {
             Action::Power(power) => power.ac.is_none() && power.dc.is_none(),
@@ -1303,9 +1323,19 @@ impl Enforcer {
 
     /// Writes a unit's desired state again when the state isn't it, with no
     /// history line: the unit didn't drift, another unit's revert was
-    /// skipped.
+    /// skipped. A unit that is contested is left alone: its own retry writes
+    /// at the end of the back-off, and writing now would break it.
     fn write_again_if_different(&mut self, position: usize) {
         let unit = self.applied[position].clone();
+        let now = self.os.clock.monotonic();
+        let backing_off = self
+            .runtime
+            .get(&unit.key())
+            .and_then(|runtime| runtime.contested_until)
+            .is_some_and(|until| now < until);
+        if backing_off {
+            return;
+        }
         let outcome = match ops::detect(&self.os, &unit.action, &unit.target()) {
             Ok(Detection::Different { .. }) => ops::apply(&self.os, &unit.action, &unit.target()),
             Ok(_) => return,
@@ -6233,6 +6263,68 @@ dc = 5
         fixture.enforcer.reconcile();
         assert_power_values(&fixture, BALANCED, "balanced with everything off", 5, 5);
         assert_power_values(&fixture, SAVER, "saver with everything off", 30, 20);
+    }
+
+    /// Review of #333: the unit that stays was written again at once, also
+    /// while it was contested and backing off, which is the one thing a
+    /// contested unit must not get.
+    #[test]
+    fn a_contested_unit_that_stays_is_not_written_during_its_back_off_on_a_handover() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.reconcile();
+        let now = fixture.fake.clock.monotonic();
+        let back_off = Duration::from_secs(60);
+        let first = fixture.enforcer.applied[0].key();
+        fixture.enforcer.runtime.entry(first).or_default().contested_until = Some(now + back_off);
+        let writes = fixture.fake.registry.engine_writes();
+
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(2)),
+            "(value during the back-off after the handover): expected it left for the retry"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            writes,
+            "(writes during the back-off): expected none"
+        );
+        fixture.fake.clock.advance(back_off);
+        fixture.enforcer.trigger(&TriggerEvent::Timer);
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the back-off): expected the retry to write the unit's data"
+        );
+    }
+
+    /// Review of #333: when the state held neither value of the pair, the
+    /// handover wrote the unit's data quietly and hid the outside change.
+    #[test]
+    fn an_outside_change_found_on_a_handover_is_counted_as_drift() {
+        let mut fixture = fixture_with_two_entries_on_one_value();
+        fixture.enforcer.reconcile();
+        fixture.set_external_value(9);
+
+        fixture.enforcer.set_refused(second_is_refused());
+        fixture.enforcer.reconcile();
+
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value after the handover): expected the kept entry's data"
+        );
+        assert_eq!(
+            fixture.enforcer.status()[0].drift_count,
+            1,
+            "(drift of the kept entry): expected the outside change counted"
+        );
+        assert!(
+            kinds_of(&fixture.enforcer).contains(&HistoryKind::Restored),
+            "(history): expected a Restored line for the outside change"
+        );
     }
 
     /// Marks every stored unit of `id` as one whose saved original is not the
