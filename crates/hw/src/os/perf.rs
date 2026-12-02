@@ -898,6 +898,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+
     use super::*;
     use crate::os::cpu::PERFORMANCE_COUNTER;
     use crate::os::gpu::{ENGINE_COUNTER, MEMORY_COUNTER};
@@ -2063,19 +2066,64 @@ mod tests {
         }
     }
 
+    /// The CPU time the calling thread has used so far, kernel and user.
+    fn thread_cpu_time() -> Duration {
+        let (mut created, mut exited) = (FILETIME::default(), FILETIME::default());
+        let (mut kernel, mut user) = (FILETIME::default(), FILETIME::default());
+        // SAFETY: `GetCurrentThread` has no preconditions; it returns a pseudo
+        // handle for the calling thread that needs no closing.
+        let thread = unsafe { GetCurrentThread() };
+        // SAFETY: `thread` is the pseudo handle of this thread, which has the
+        // query right, and the four out-pointers are valid for a write.
+        let read =
+            unsafe { GetThreadTimes(thread, &mut created, &mut exited, &mut kernel, &mut user) };
+        assert!(
+            read != 0,
+            "(thread times): expected the CPU time of this thread | received: failure"
+        );
+        let hundred_ns =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        Duration::from_nanos((hundred_ns(kernel) + hundred_ns(user)) * 100)
+    }
+
+    #[test]
+    fn thread_cpu_time_counts_spinning_and_not_sleeping() {
+        let start = thread_cpu_time();
+        std::thread::sleep(Duration::from_millis(200));
+        let slept = thread_cpu_time() - start;
+        assert!(
+            slept < Duration::from_millis(100),
+            "(CPU time of a thread that slept 200 ms): expected under 100 ms | received: {slept:?}"
+        );
+        // Spins until the CPU time shows it, however long a loaded machine
+        // takes to give the thread that much.
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while thread_cpu_time() - start < Duration::from_millis(100) && Instant::now() < give_up {
+            std::hint::spin_loop();
+        }
+        let spun = thread_cpu_time() - start;
+        assert!(
+            spun >= Duration::from_millis(100),
+            "(CPU time of a thread that spun): expected at least 100 ms within 30 s | received: {spun:?}"
+        );
+    }
+
     #[test]
     fn first_counter_is_added_in_a_fraction_of_the_time_pdh_takes() {
-        // PDH takes about a second to add the first counter of a process, and
-        // nextest starts each test in a process of its own. The budget is
-        // half of that: the API's first call costs about 30 ms.
-        const BUDGET: Duration = Duration::from_millis(500);
-        let started = Instant::now();
+        // PDH spends about a second of one thread's CPU on the first counter of
+        // a process, building the counter name tables, and nextest starts each
+        // test in a process of its own. The API's first call costs about 30 ms.
+        // CPU time and not wall time: a loaded runner stretches a wall clock
+        // and leaves the work as it was.
+        const BUDGET: Duration = Duration::from_millis(250);
         let mut query = Query::new();
-        let _ = query.add_counter(PERFORMANCE_COUNTER);
-        let took = started.elapsed();
+        let before = thread_cpu_time();
+        let added = query.add_counter(PERFORMANCE_COUNTER);
+        let took = thread_cpu_time() - before;
+        added.expect("(first counter): expected % Processor Performance added | received: none");
         assert!(
             took < BUDGET,
-            "(first counter added in a fresh process): expected under {BUDGET:?} | received: {took:?}"
+            "(CPU time to add the first counter in a fresh process): expected under {BUDGET:?} | received: {took:?}"
         );
     }
 }
