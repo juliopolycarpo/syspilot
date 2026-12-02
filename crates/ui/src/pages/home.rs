@@ -11,8 +11,16 @@ use crate::widgets::{
     self, CARD_PADDING, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_FIGURE, TEXT_SUBTITLE,
 };
 
+/// What the headline says while the hardware answers are on their way.
+const HEADLINE_LOADING: &str = "Checking your PC";
+
 /// The sentence at the top and the colour of its dot.
-fn headline(overview: &Overview, attention: usize) -> (String, String, Tone) {
+///
+/// While the hardware answers are `loading`, the tuning and power problems
+/// aren't known yet, so a count of zero isn't a verdict: the headline says it
+/// is checking, in the neutral tone, and still counts the tweaks. A problem
+/// that is already known is still reported.
+fn headline(overview: &Overview, attention: usize, loading: bool) -> (String, String, Tone) {
     let tweaks = match overview.enabled {
         0 => "No tweaks are turned on yet.".to_owned(),
         1 if overview.applied == 1 => "1 tweak is on and in place.".to_owned(),
@@ -22,6 +30,7 @@ fn headline(overview: &Overview, attention: usize) -> (String, String, Tone) {
         count => format!("{} of {count} tweaks you turned on are in place.", overview.applied),
     };
     match attention {
+        0 if loading => (HEADLINE_LOADING.to_owned(), tweaks, Tone::Neutral),
         0 if overview.enabled == 0 => (
             "SysPilot is ready".to_owned(),
             "Pick a category to see what you can change.".to_owned(),
@@ -218,7 +227,7 @@ fn categories(app: &App, context: &ViewContext<App>) -> View {
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let overview = &app.home.overview;
     let attention_count = app.home.attention.len();
-    let (title, detail, tone) = headline(overview, attention_count);
+    let (title, detail, tone) = headline(overview, attention_count, app.hardware_loading());
     let hero = widgets::card().content(
         Grid::new()
             .columns([GridLength::Auto, GridLength::Star(1.0)])
@@ -289,27 +298,56 @@ mod tests {
 
     #[test]
     fn headline_counts_what_needs_attention() {
-        assert_eq!(headline(&overview(0, 0), 0).0, "SysPilot is ready");
-        assert_eq!(headline(&overview(0, 0), 0).2, Tone::Neutral);
+        assert_eq!(headline(&overview(0, 0), 0, false).0, "SysPilot is ready");
+        assert_eq!(headline(&overview(0, 0), 0, false).2, Tone::Neutral);
 
-        let calm = headline(&overview(9, 9), 0);
+        let calm = headline(&overview(9, 9), 0, false);
         assert_eq!((calm.0.as_str(), calm.2), ("Everything is in place", Tone::Good));
         assert_eq!(calm.1, "All 9 tweaks you turned on are in place.");
 
-        let one = headline(&overview(1, 1), 1);
+        let one = headline(&overview(1, 1), 1, false);
         assert_eq!((one.0.as_str(), one.2), ("1 thing needs your attention", Tone::Caution));
         assert_eq!(one.1, "1 tweak is on and in place.");
 
-        let several = headline(&overview(11, 9), 3);
+        let several = headline(&overview(11, 9), 3, false);
         assert_eq!(several.0, "3 things need your attention");
         assert_eq!(several.1, "9 of 11 tweaks you turned on are in place.");
     }
 
     #[test]
     fn a_failed_check_alone_still_asks_for_attention() {
-        let lone = headline(&overview(0, 0), 1);
+        let lone = headline(&overview(0, 0), 1, false);
         assert_eq!(lone.0, "1 thing needs your attention");
         assert_eq!(lone.1, "No tweaks are turned on yet.");
+    }
+
+    #[test]
+    fn the_headline_makes_no_verdict_while_the_hardware_answers_are_loading() {
+        // Tuning and power problems come with the hardware answers, so zero
+        // items to attend to says nothing yet.
+        for (enabled, applied) in [(3, 3), (0, 0)] {
+            let (title, _, tone) = headline(&overview(enabled, applied), 0, true);
+            assert_eq!(
+                (title.as_str(), tone),
+                (HEADLINE_LOADING, Tone::Neutral),
+                "(headline, {enabled} tweaks on, loading): expected a neutral Checking your PC | received: {title:?} in {tone:?}"
+            );
+        }
+        let (_, detail, _) = headline(&overview(3, 3), 0, true);
+        assert_eq!(
+            detail, "All 3 tweaks you turned on are in place.",
+            "(headline detail, loading): expected the tweak count kept"
+        );
+    }
+
+    #[test]
+    fn a_problem_already_known_is_still_reported_while_loading() {
+        let (title, _, tone) = headline(&overview(3, 2), 1, true);
+        assert_eq!(
+            (title.as_str(), tone),
+            ("1 thing needs your attention", Tone::Caution),
+            "(headline, one known problem, loading): expected it reported | received: {title:?}"
+        );
     }
 
     /// A category tile with the parts spelled out. It has no width, height or

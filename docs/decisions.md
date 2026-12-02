@@ -2683,7 +2683,9 @@ A page that needs them (`Page::needs_hardware`: Power, Time and language,
 Sensors, Fans, Tuning, System, Settings) shows a ring and "Loading from the
 service..." until they are in. Home and the tweak pages show at once. Home
 says "Loading the sensors…" under "Right now" and leaves out the driver card
-and the update and problem banners, which arrive with the status. The demo has
+and the update and problem banners, which arrive with the status, and its
+headline says "Checking your PC" in the neutral tone instead of "Everything is
+in place", since the tuning and power problems arrive with the status too. The demo has
 a `slow-hardware` scenario that delays the second part by 1.2 s, and the tests
 hold it with a named fake.
 
