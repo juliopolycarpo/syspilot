@@ -2426,9 +2426,11 @@ kept unit sets are reverted as usual. The hand-off needs the same exact target. 
 registry `Start` value and a service action on that service clash, but their
 originals are a number and a start type, so a refused one of them is reverted
 with its own saved original and a kept one's original can be lost; that pair is not
-covered. Names are compared with
-both sides lower-cased, which matches Windows' case folding for the names a
-person types, not for every Unicode edge. A registry action on
+covered. Names are compared one character at a time after mapping each to
+upper case when that is one character, as `RtlUpcaseUnicodeChar` does, so the
+Greek final sigma is the same name as the other and the Kelvin sign is not a `k`.
+Windows' table and Rust's may differ for a character added to Unicode recently,
+which no name a person types has. A registry action on
 `SYSTEM\CurrentControlSet\Services\<name>\Start` and a service action on the same
 service are one target (a delayed automatic start counts as `2`, as the `Start`
 value holds). Two entries that set different keys that Windows ties together

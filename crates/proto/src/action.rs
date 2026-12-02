@@ -365,10 +365,28 @@ impl fmt::Display for CommandLine {
 }
 
 /// Whether two registry or service names are the same to Windows, which
-/// folds case beyond ASCII. Lower-casing both is the approximation that
-/// matches for every name a person types.
+/// compares them one character at a time after mapping each to upper case
+/// (`RtlUpcaseUnicodeChar`): a simple mapping to one character, so a
+/// character whose upper case is longer (`ß` is `SS`) stays as it is. Final
+/// and medial sigma (`ς`, `σ`) are the same name; the Kelvin sign and `k`
+/// are not, since the Kelvin sign is already upper case.
 fn same_name(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+    let fold = |c: char| {
+        let mut upper = c.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(single), None) => single,
+            _ => c,
+        }
+    };
+    let mut left = a.chars().map(fold);
+    let mut right = b.chars().map(fold);
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x == y => {}
+            _ => return false,
+        }
+    }
 }
 
 /// Where every service's own key is, under `HKEY_LOCAL_MACHINE`.
@@ -908,6 +926,23 @@ mod tests {
             service_a.conflict_target(&service_b).is_some(),
             "(services DÏAG and dïag, other start): expected a conflict"
         );
+    }
+
+    /// Windows maps each character to upper case alone, so the Greek final
+    /// sigma is the same name as the medial one, and the Kelvin sign is not
+    /// a `k` (lower-casing both would say it is).
+    #[test]
+    fn names_are_folded_one_character_at_a_time_as_windows_does() {
+        let clash = |a: &str, b: &str| {
+            registry(&format!(r"SOFTWARE\{a}"), RegData::Dword(0))
+                .conflict_target(&registry(&format!(r"SOFTWARE\{b}"), RegData::Dword(1)))
+                .is_some()
+        };
+        assert!(clash("ΟΔΥΣΣΕΑΣ", "οδυσσεας"), "(final sigma ς against Σ): expected the same name");
+        assert!(clash("σ", "ς"), "(sigma σ against final sigma ς): expected the same name");
+        assert!(!clash("\u{212A}ey", "key"), "(Kelvin sign against k): expected different names");
+        assert!(!clash("Straße", "STRASSE"), "(ß against SS): expected different names");
+        assert!(!clash("Key", "Keys"), "(a longer name): expected different names");
     }
 
     fn start_value(service_name: &str, data: RegData) -> Action {
