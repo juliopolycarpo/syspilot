@@ -2,29 +2,27 @@
 //! installer, a web page, a folder.
 
 use std::io;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::IntoRawHandle;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 
+use crate::folder_checks::{open_real_directory, require_volume, windows_volume_serial};
 use syspilot_proto::Instance;
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
 use syspilot_proto::win::{
     OwnedHandle, SecurityDescriptor, create_dir_with, current_process_token,
     is_owned_by_system_or_administrators, last_error_code, program_data_directory,
-    token_is_elevated, wide, windows_directory,
+    token_is_elevated, wide,
 };
-use windows_sys::Win32::Foundation::{HANDLE, SetLastError};
+use windows_sys::Win32::Foundation::SetLastError;
 use windows_sys::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, WRITE_DAC,
 };
 use windows_sys::Win32::UI::Shell::{
     SE_ERR_ACCESSDENIED, SE_ERR_ASSOCINCOMPLETE, SE_ERR_DDEBUSY, SE_ERR_DDEFAIL, SE_ERR_DDETIMEOUT,
@@ -253,34 +251,6 @@ fn data_directory(instance: &Instance) -> io::Result<PathBuf> {
     Ok(program_data_directory()?.join(instance.name()))
 }
 
-/// The serial number of the volume the open directory `handle` is on.
-fn volume_serial(handle: &OwnedHandle) -> io::Result<u32> {
-    let mut serial = 0u32;
-    // SAFETY: `handle` is an open directory handle; `serial` is a valid
-    // out-pointer; the name and file-system buffers are null with length 0, so
-    // those outputs are not asked for.
-    let read = unsafe {
-        GetVolumeInformationByHandleW(
-            handle.raw(),
-            null_mut(),
-            0,
-            &mut serial,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            0,
-        )
-    };
-    if read == 0 { Err(io::Error::last_os_error()) } else { Ok(serial) }
-}
-
-/// The serial number of the volume that holds the Windows directory, which
-/// the kernel names.
-fn windows_volume_serial() -> io::Result<u32> {
-    let windows = windows_directory()?;
-    volume_serial(&open_real_directory(&windows, "Windows directory", 0)?)
-}
-
 /// Opens the directory at `directory` itself, and refuses it unless it is a
 /// real directory that SYSTEM or Administrators own. `what` names it in the
 /// message. The returned handle keeps it in place.
@@ -288,15 +258,10 @@ fn windows_volume_serial() -> io::Result<u32> {
 /// Existing is not enough. Any user can make folders in `%ProgramData%`, and
 /// can put a junction there whose target is a folder that SYSTEM owns; an
 /// elevated companion run from a folder the user can write would run whatever
-/// the user swapped in, or a DLL they put beside it. So the path is opened
-/// as what it is, not as what it points at (`FILE_FLAG_OPEN_REPARSE_POINT`),
-/// a link or a file is refused, and the owner is read from that same handle.
-/// The service gives its directory the Administrators owner, and only an
-/// elevated process can.
-///
-/// The handle shares reading and writing but not deleting or renaming, so
-/// while it is held nobody can swap the directory, or one of its parents,
-/// for something else.
+/// the user swapped in, or a DLL they put beside it. So the directory is
+/// opened by [`open_real_directory`], which follows no link and holds it, and
+/// the owner is read from that same handle. The service gives its directory
+/// the Administrators owner, and only an elevated process can.
 fn open_privileged_directory(
     directory: &Path,
     what: &str,
@@ -321,40 +286,6 @@ fn foreign_owner(directory: &Path, what: &str) -> io::Error {
     )
 }
 
-/// The first half of [`open_privileged_directory`]: opens `directory`
-/// itself, held as described there, and refuses a link or a file. Whose it is
-/// is left to the caller. `extra_access` is asked for on top of what looking
-/// needs, such as `WRITE_DAC` to set the access list through the handle.
-fn open_real_directory(directory: &Path, what: &str, extra_access: u32) -> io::Result<OwnedHandle> {
-    // A directory opens only with backup semantics; reading its owner needs
-    // READ_CONTROL, and its attributes FILE_READ_ATTRIBUTES. FILE_LIST_DIRECTORY
-    // is there for the share mode: Windows holds an open to its sharing rules
-    // only when it asks for data access, and without them nothing would stop
-    // another process from renaming the directory away.
-    let opened = std::fs::OpenOptions::new()
-        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | extra_access)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(directory)?;
-    let attributes = opened.metadata()?.file_attributes();
-    let found = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        Some("a link")
-    } else if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-        Some("a file")
-    } else {
-        None
-    };
-    if let Some(found) = found {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("({what} {}): expected a directory | received: {found}", directory.display()),
-        ));
-    }
-    // SAFETY: `into_raw_handle` gave up the file's ownership of the handle, so
-    // the wrapper is its only owner.
-    unsafe { OwnedHandle::new(opened.into_raw_handle() as HANDLE) }
-}
-
 /// The companion's folder, checked and held open together with the data
 /// directory around it, so that neither can be replaced while they are held.
 #[derive(Debug)]
@@ -362,23 +293,6 @@ struct CompanionFolder {
     path: PathBuf,
     _data_directory: OwnedHandle,
     _folder: OwnedHandle,
-}
-
-/// Refuses the open directory `handle` unless it is on the volume with serial
-/// number `volume`. `what` and `path` name it in the message.
-fn require_volume(handle: &OwnedHandle, volume: u32, what: &str, path: &Path) -> io::Result<()> {
-    let found = volume_serial(handle)?;
-    if found == volume {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "({what} {}): expected the volume of the Windows directory, serial {volume:08x} | received: serial {found:08x}",
-                path.display()
-            ),
-        ))
-    }
 }
 
 /// Opens the companion's folder in `data_directory`, making it when it is not
@@ -629,8 +543,11 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scratch::ScratchDirectory;
+    use crate::folder_checks::volume_serial;
+    use crate::scratch::{ScratchDirectory, make_junction};
+    use std::os::windows::fs::OpenOptionsExt;
     use syspilot_proto::win::LocalMemory;
+    use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -874,18 +791,6 @@ mod tests {
                 planted.path().display()
             );
         }
-    }
-
-    /// A junction named `link` to `target`, made the way a standard user
-    /// can: no privilege is needed to make one.
-    fn make_junction(link: &Path, target: &Path) {
-        let made = Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .unwrap_or_else(|error| panic!("(mklink): expected it to run | received: {error}"));
-        assert!(made.status.success(), "(mklink /J): expected a junction | received: {made:?}");
     }
 
     /// Makes `path` the way a standard user does, owned by their own account.

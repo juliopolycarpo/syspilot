@@ -144,7 +144,12 @@ LocalSystem on every machine that has it. What a release must get past:
   it when the companion starts. Both folders stay open, shared for reading
   and writing but not for renaming or deleting, until the copy has started,
   so nothing along the path can be swapped between the check, the copy and
-  the start; the copy and the start still name the file by path. What the
+  the start; the copy and the start still name the file by path. That is
+  safe because only SYSTEM and Administrators can open either folder for
+  writing (the data directory's access list and the one set on `companion`),
+  so nobody else can turn one into a mount point while it is held, unlike the
+  user's folders in "The app's preferences" below, where the file is opened
+  relative to the held handle. What the
   app reads of the data directory is its owner, volume and type, not its
   access list: it trusts the service's setup of that. The companion is
   linked with `/DEPENDENTLOADFLAG:0x800`, so its static imports, which
@@ -238,6 +243,34 @@ standard user can hold a handle in `logs`, which they may read, and that stops
 the directory from being deleted. The removal then reports what is left and
 finishes, because failing at that point would leave the service gone with no
 way to retry.
+
+### The app's preferences
+
+The app keeps its preferences in the user's own folder, and when an
+administrator's credentials elevated the app for a standard user, it keeps
+those of the user signed in to the session, not the administrator's
+(decision 70). The standard user owns the folders on the way, so a process
+with an administrator's rights must not trust the path:
+
+- Each folder from the profile folder to the instance's is opened without
+  following a link, checked on the open handle (a real directory, on the
+  volume of the Windows directory, owned by the signed-in user, SYSTEM or
+  Administrators) and held open until the read or write ends. Nobody can
+  rename or delete a held folder, or one that contains it.
+- The profile folder comes from the profile list in `HKLM`, which only
+  administrators write, read unexpanded. It never comes from `%USERPROFILE%` or
+  `%LOCALAPPDATA%`.
+- The file is never named by path. It is opened, made, removed and renamed by
+  name inside the instance folder's handle, so a mount point the user sets on
+  that folder after the check (they may, while it is empty) can't redirect it:
+  the system refuses to resolve a name in it, so the read or write fails.
+- The file is read without following a link. It is written to a new sibling
+  that is renamed over it, after removing what stood at the sibling's name, so
+  a link or hard link planted there is never written through.
+- A failed check sends the read and write to the running account's own file,
+  silently, and both choose by the same walk. A write that fails after the
+  checks pass is an error the app shows, not a fallback. The preferences hold
+  no secret and change nothing in the system.
 
 ### Commands
 
