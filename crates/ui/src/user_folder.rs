@@ -23,15 +23,17 @@
 //! and then renamed over it. Neither step writes through a link or a hard link
 //! someone planted at the file's name.
 
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use syspilot_proto::win::{
     ADMINISTRATORS_SID, LOCAL_SYSTEM_SID, OwnedHandle, SecurityDescriptor, object_owner_sid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    GetFileInformationByHandle,
 };
 
 use crate::folder_checks::{held_real_directory, open_real_directory, require_volume};
@@ -141,6 +143,17 @@ fn administrators_owner() -> io::Result<SecurityDescriptor> {
     SecurityDescriptor::from_sddl("O:BA")
 }
 
+/// The attributes of the open `file` and how many names (hard links) it has.
+fn attributes_and_links(file: &File) -> io::Result<(u32, u32)> {
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` is an open handle; `information` is a live out-pointer of
+    // the type the call writes.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((information.dwFileAttributes, information.nNumberOfLinks))
+}
+
 impl CheckedFolder {
     /// Whether the last folder of the chain was there.
     #[cfg(test)]
@@ -163,12 +176,21 @@ impl CheckedFolder {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             other => other?,
         };
-        let attributes = file.metadata()?.file_attributes();
-        if attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        let (attributes, links) = attributes_and_links(&file)?;
+        // A second name means the data is also somewhere else, maybe in a file
+        // the user could only make a link to and not read.
+        let found = if attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            Some("a link or a directory".to_owned())
+        } else if links != 1 {
+            Some(format!("a file with {links} names"))
+        } else {
+            None
+        };
+        if let Some(found) = found {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "(file {}): expected a plain file | received: a link or a directory",
+                    "(file {}): expected a plain file with one name | received: {found}",
                     self.path.join(name).display()
                 ),
             ));
@@ -535,6 +557,30 @@ mod tests {
         folder.replace("app.toml", "app.1.tmp", "theme = \"dark\"\n").unwrap();
 
         assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched", "(hard-linked file)");
+        assert_eq!(folder.read("app.toml").unwrap().as_deref(), Some("theme = \"dark\"\n"));
+    }
+
+    #[test]
+    fn a_file_with_a_second_name_is_not_read_and_a_replace_leaves_the_other_name_alone() {
+        let profile = ProfileScratch::new("linked-file");
+        fs::create_dir(profile.instance()).unwrap();
+        let victim = profile.beside().join("victim.toml");
+        fs::write(&victim, "level = \"advanced\"\n").unwrap();
+        make_hard_link(&profile.instance().join("app.toml"), &victim);
+
+        let folder = profile.open(&own_sid(), false).unwrap();
+        let read = folder.read("app.toml");
+        assert!(
+            read.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied),
+            "(app.toml with a second name): expected PermissionDenied | received: {read:?}"
+        );
+
+        folder.replace("app.toml", "app.1.tmp", "theme = \"dark\"\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(&victim).unwrap(),
+            "level = \"advanced\"\n",
+            "(the other name after a replace): expected its content untouched"
+        );
         assert_eq!(folder.read("app.toml").unwrap().as_deref(), Some("theme = \"dark\"\n"));
     }
 

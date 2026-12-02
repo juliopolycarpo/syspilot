@@ -2750,7 +2750,8 @@ Administrators, and stays open until the read or write ends, so that none can
 be swapped meanwhile. The file is never named by path: it is read, made,
 removed and renamed by name inside the instance folder's handle
 (`crates/ui/src/relative_file.rs`, `NtCreateFile` with a root directory). It is
-read without following a link, and written as a new sibling renamed over it,
+read without following a link, and only when it has one name (a hard link
+would let the user point it at a file they can't read, #358), and written as a new sibling renamed over it,
 after removing whatever stood at the sibling's name. The checks that open a directory without following links, hold
 it and compare volumes are the ones the update companion's placement uses
 (`crates/ui/src/folder_checks.rs`). If the instance's folder is missing, the
