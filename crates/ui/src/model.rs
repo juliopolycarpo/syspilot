@@ -41,7 +41,8 @@ pub const CHART_POINTS: usize = TREND_LEN / CHART_BUCKET;
 pub struct Snapshot {
     /// Whether the service treats this app as an elevated administrator.
     pub elevated: bool,
-    /// Service, driver and feature status.
+    /// Service, driver and feature status. `None` until
+    /// [`Self::hardware_loaded`].
     pub status: Option<ServiceStatus>,
     /// The built-in tweaks. Shared: the catalog is compiled into the service
     /// and does not change while it runs, so each load hands out the copy
@@ -53,13 +54,70 @@ pub struct Snapshot {
     pub profile: Option<Profile>,
     /// Recent enforcement events. Only readable when elevated.
     pub history: Vec<HistoryEvent>,
-    /// Sensor metadata.
+    /// Sensor metadata. Empty until [`Self::hardware_loaded`].
     pub sensors: SensorList,
+    /// Hardware and software inventory. Empty until [`Self::hardware_loaded`].
+    pub system: SystemInfo,
+    /// Whether [`Self::status`], [`Self::system`] and [`Self::sensors`] are
+    /// the service's answers. The service answers those three when its sensor
+    /// worker has looked at the machine, which took 1.2 s where this was
+    /// measured, and the rest is ready long before. A load delivers them apart
+    /// from the rest (decision 69). A page that shows them says so while this
+    /// is `false`, and not that there are none.
+    pub hardware_loaded: bool,
+}
+
+/// What the service answers once its sensor worker has looked at the machine:
+/// the part of a load that can take a second or more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hardware {
+    /// Service, driver and feature status.
+    pub status: ServiceStatus,
     /// Hardware and software inventory.
     pub system: SystemInfo,
+    /// Sensor metadata.
+    pub sensors: SensorList,
 }
 
 impl Snapshot {
+    /// This snapshot with the part that waits for the worker in it.
+    pub fn with_hardware(self, hardware: Hardware) -> Self {
+        let Hardware { status, system, sensors } = hardware;
+        Self { status: Some(status), system, sensors, hardware_loaded: true, ..self }
+    }
+
+    /// The part of this snapshot that waits for the worker, if it has it.
+    pub fn hardware(&self) -> Option<Hardware> {
+        let status = self.status.clone().filter(|_| self.hardware_loaded)?;
+        Some(Hardware { status, system: self.system.clone(), sensors: self.sensors.clone() })
+    }
+
+    /// This snapshot, which a load has just answered, put over `previous`.
+    ///
+    /// A load that asks for the part that waits for the worker apart from the
+    /// rest (decision 69) may have had it answered first; what `previous`
+    /// holds of it is then kept. Otherwise the snapshot comes as it is: it has
+    /// that part, or the part is still on its way.
+    pub fn over(self, previous: &Self) -> Self {
+        match previous.hardware() {
+            Some(hardware) if !self.hardware_loaded => self.with_hardware(hardware),
+            _ => self,
+        }
+    }
+
+    /// This snapshot as it stands while the service is out of reach: what it
+    /// holds of the part that waits for the worker belongs to a service that
+    /// may be gone, and the next load asks for it again apart from the rest.
+    pub fn without_hardware(self) -> Self {
+        Self {
+            status: None,
+            system: SystemInfo::default(),
+            sensors: SensorList::default(),
+            hardware_loaded: false,
+            ..self
+        }
+    }
+
     /// The custom action with this ID. `None` when there is none, and when
     /// the profile isn't readable (not elevated).
     pub fn custom_action(&self, id: &str) -> Option<&CustomAction> {
@@ -78,6 +136,76 @@ pub enum Link {
     NotRunning,
     /// Something else went wrong; the text says what.
     Failed(String),
+}
+
+/// What a page says in place of the sensors while the service is still
+/// listing them (decision 69).
+pub const SENSORS_LOADING: &str = "Loading the sensors...";
+
+/// What a page that needs the service's hardware answers says in place of its
+/// content while they are on their way (decision 69).
+pub const HARDWARE_LOADING: &str = "Loading from the service...";
+
+/// What the Sensors page says when it has no sensor to list: that the list is
+/// on its way, or that the service reports none.
+pub fn no_sensors_text(loading: bool) -> &'static str {
+    if loading { SENSORS_LOADING } else { "The service reports no sensors on this PC." }
+}
+
+/// Which answers of the load under way are still out.
+///
+/// A load asks for the hardware answers apart from the rest while the app
+/// doesn't have them (decision 69), so it ends when both parts are in, and the
+/// next one may not start before. An answer that comes after another one
+/// failed still counts: it is the load's own, and the one of the next must not
+/// be taken for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LoadProgress {
+    /// The snapshot, or the part of it that doesn't wait for the worker.
+    snapshot_out: bool,
+    /// The hardware answers, asked for apart from the snapshot.
+    hardware_out: bool,
+    /// An answer failed.
+    failed: bool,
+}
+
+impl LoadProgress {
+    /// A load that asks for everything in one request.
+    pub fn whole() -> Self {
+        Self { snapshot_out: true, ..Self::default() }
+    }
+
+    /// A load that asks for the hardware answers apart from the rest.
+    pub fn in_two_parts() -> Self {
+        Self { snapshot_out: true, hardware_out: true, failed: false }
+    }
+
+    /// Whether an answer is still out.
+    pub fn running(self) -> bool {
+        self.snapshot_out || self.hardware_out
+    }
+
+    /// Whether an answer of this load failed.
+    pub fn failed(self) -> bool {
+        self.failed
+    }
+
+    /// Whether the load ended and every answer was good.
+    pub fn succeeded(self) -> bool {
+        !self.running() && !self.failed
+    }
+
+    /// The snapshot, or its first part, came back.
+    pub fn snapshot_in(&mut self, answered: bool) {
+        self.snapshot_out = false;
+        self.failed |= !answered;
+    }
+
+    /// The hardware answers came back.
+    pub fn hardware_in(&mut self, answered: bool) {
+        self.hardware_out = false;
+        self.failed |= !answered;
+    }
 }
 
 /// How much of the product is shown.
@@ -2170,6 +2298,162 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             states,
             ..Snapshot::default()
         }
+    }
+
+    /// A list of one sensor, which a default list is not.
+    fn listed_sensors(generation: u32) -> SensorList {
+        SensorList {
+            generation,
+            devices: vec![DeviceInfo { name: "CPU".into(), class: DeviceClass::Cpu }],
+            sensors: vec![SensorInfo {
+                id: 0,
+                device: 0,
+                key: "cpu.temp".into(),
+                label: "Temperature".into(),
+                kind: SensorKind::Temperature,
+                driver: false,
+            }],
+        }
+    }
+
+    /// What the service answers after its worker looked at the machine, with
+    /// a list of one sensor of `generation`.
+    fn hardware_of(generation: u32) -> Hardware {
+        Hardware {
+            status: status_with_fans(DriverState::Missing, FanAvailability::NotInBuild),
+            system: SystemInfo::default(),
+            sensors: listed_sensors(generation),
+        }
+    }
+
+    #[test]
+    fn a_snapshot_holds_no_hardware_answers_until_the_service_gives_them() {
+        let first_part = snapshot(Vec::new());
+        assert!(
+            !first_part.hardware_loaded
+                && first_part.status.is_none()
+                && first_part.sensors.sensors.is_empty(),
+            "(first part of a load): expected the hardware answers marked as on their way and empty"
+        );
+        let whole = first_part.with_hardware(hardware_of(3));
+        assert!(
+            whole.hardware_loaded && whole.status.is_some() && whole.sensors.sensors.len() == 1,
+            "(with the hardware answers): expected them marked as loaded and held | received: {:?}",
+            whole.sensors
+        );
+    }
+
+    #[test]
+    fn a_first_part_put_over_a_snapshot_keeps_the_hardware_answers_that_came_before_it() {
+        // The hardware answers came first, as when the rest takes longer.
+        let hardware_first = Snapshot::default().with_hardware(hardware_of(2));
+        let merged = snapshot(Vec::new()).over(&hardware_first);
+        assert_eq!(
+            (merged.hardware_loaded, merged.status.is_some(), merged.sensors.generation),
+            (true, true, 2),
+            "(first part after the hardware answers): expected the status and the list kept"
+        );
+        assert!(
+            !merged.catalog.tweaks.is_empty(),
+            "(first part after the hardware answers): expected its data"
+        );
+    }
+
+    #[test]
+    fn a_first_part_put_over_a_snapshot_without_hardware_answers_has_none() {
+        let merged = snapshot(Vec::new()).over(&Snapshot::default());
+        assert!(
+            !merged.hardware_loaded && merged.status.is_none(),
+            "(no hardware answers yet): expected them still on their way"
+        );
+    }
+
+    #[test]
+    fn a_whole_snapshot_replaces_the_hardware_answers_it_is_put_over() {
+        let old = Snapshot::default().with_hardware(hardware_of(1));
+        let whole = snapshot(Vec::new()).with_hardware(hardware_of(5));
+        let merged = whole.over(&old);
+        assert_eq!(merged.sensors.generation, 5, "(whole snapshot): expected its own list");
+    }
+
+    #[test]
+    fn a_snapshot_of_a_service_out_of_reach_has_no_hardware_answers_to_show() {
+        let lost = snapshot(Vec::new()).with_hardware(hardware_of(1)).without_hardware();
+        assert!(
+            !lost.hardware_loaded && lost.status.is_none() && lost.sensors.sensors.is_empty(),
+            "(service out of reach): expected the answers dropped and marked as on their way"
+        );
+        assert!(!lost.catalog.tweaks.is_empty(), "(service out of reach): expected the rest kept");
+    }
+
+    #[test]
+    fn the_hardware_answers_of_a_snapshot_are_given_back_only_when_loaded() {
+        assert_eq!(
+            snapshot(Vec::new()).hardware(),
+            None,
+            "(not loaded): expected no hardware answers"
+        );
+        let held = snapshot(Vec::new()).with_hardware(hardware_of(4));
+        assert_eq!(
+            held.hardware(),
+            Some(hardware_of(4)),
+            "(loaded): expected the answers the snapshot was given"
+        );
+    }
+
+    #[test]
+    fn a_load_in_two_parts_ends_when_both_answers_are_in_in_either_order() {
+        let mut snapshot_first = LoadProgress::in_two_parts();
+        snapshot_first.snapshot_in(true);
+        assert!(snapshot_first.running(), "(snapshot in, list out): expected the load running");
+        assert!(!snapshot_first.succeeded(), "(snapshot in, list out): expected no success yet");
+        snapshot_first.hardware_in(true);
+        assert!(snapshot_first.succeeded(), "(both in): expected the load ended well");
+
+        let mut sensors_first = LoadProgress::in_two_parts();
+        sensors_first.hardware_in(true);
+        assert!(sensors_first.running(), "(list in, snapshot out): expected the load running");
+        sensors_first.snapshot_in(true);
+        assert!(sensors_first.succeeded(), "(both in): expected the load ended well");
+    }
+
+    #[test]
+    fn a_whole_load_ends_with_its_one_answer() {
+        let mut load = LoadProgress::whole();
+        assert!(load.running(), "(asked): expected the load running");
+        load.snapshot_in(true);
+        assert!(load.succeeded(), "(answered): expected the load ended well");
+        assert!(!LoadProgress::default().running(), "(nothing asked): expected no load running");
+    }
+
+    #[test]
+    fn a_failed_part_ends_the_load_badly_only_after_the_other_one_is_in() {
+        let mut load = LoadProgress::in_two_parts();
+        load.snapshot_in(false);
+        assert!(
+            load.failed() && load.running(),
+            "(snapshot failed, list out): expected it failed and still running, so that the \
+             list's answer is not taken for the next load's"
+        );
+        load.hardware_in(true);
+        assert!(
+            !load.running() && !load.succeeded(),
+            "(both in, one failed): expected the load ended without success"
+        );
+    }
+
+    #[test]
+    fn a_page_without_hardware_says_loading_while_the_list_is_on_its_way_and_none_after() {
+        assert_eq!(
+            no_sensors_text(true),
+            "Loading the sensors...",
+            "(list on its way): expected the loading line, not the empty one"
+        );
+        assert_eq!(
+            no_sensors_text(false),
+            "The service reports no sensors on this PC.",
+            "(list in, no sensors): expected the empty line, not the loading one"
+        );
     }
 
     #[test]

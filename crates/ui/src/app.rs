@@ -20,7 +20,8 @@ use windows_reactor::*;
 use crate::backend::{Backend, BackendHandle, Change, Failure, Listener};
 use crate::form::{Choice, CustomForm, Field};
 use crate::model::{
-    self, HomeSummary, Link, Snapshot, Tone, Trends, TuningAction, TuningDrafts, ViewLevel,
+    self, Hardware, HomeSummary, Link, LoadProgress, Snapshot, Tone, Trends, TuningAction,
+    TuningDrafts, ViewLevel,
 };
 use crate::preferences::{self, Preferences, Theme};
 use crate::widgets::{self, Palette, glyph};
@@ -218,6 +219,25 @@ impl Page {
     fn loads_on_arrival(self) -> bool {
         matches!(self, Self::Tuning | Self::Power | Self::Region)
     }
+
+    /// Whether the page has nothing to show without the service's status, its
+    /// system information or its sensors, which the service answers when its
+    /// sensor worker has looked at the machine (decision 69). The page says it
+    /// is loading until they are in. The others show their content from the
+    /// rest of the load: Home leaves out what these hold and adds it on
+    /// arrival.
+    pub fn needs_hardware(self) -> bool {
+        matches!(
+            self,
+            Self::Power
+                | Self::Region
+                | Self::Sensors
+                | Self::Fans
+                | Self::Tuning
+                | Self::System
+                | Self::Settings
+        )
+    }
 }
 
 /// A question the app is asking before it acts.
@@ -330,8 +350,12 @@ fn tuning_save(
 /// Everything that can happen to the app.
 #[derive(Clone)]
 pub enum Message {
-    /// A load finished.
+    /// A load finished, or the part of it that doesn't wait for the service's
+    /// sensor worker: see [`Message::HardwareLoaded`].
     Loaded(Result<Box<Snapshot>, Failure>),
+    /// The status, the system information and the sensors of a load that asked
+    /// for them apart from the rest (decision 69) came in.
+    HardwareLoaded(Result<Box<Hardware>, Failure>),
     /// The listener reported something, or broke.
     Signal(Result<Signal, Failure>),
     /// Time to try the service again.
@@ -471,7 +495,8 @@ pub struct App {
     trends: Arc<Mutex<Trends>>,
     /// The callbacks of the buttons on pages that draw every second.
     presses: Presses,
-    loading: bool,
+    /// What the load under way still waits for, if one runs.
+    progress: LoadProgress,
     reload_wanted: bool,
     listening: bool,
     retrying: bool,
@@ -557,8 +582,10 @@ fn settle_wait(since: Duration) -> Option<Duration> {
 /// fake of the tests tells them apart by it.
 #[derive(Debug, Clone, Copy)]
 enum Work {
-    /// Loading the snapshot.
+    /// Loading the snapshot, or all of it but the hardware answers.
     Load,
+    /// Loading the hardware answers, beside [`Work::Load`].
+    Hardware,
     /// Waiting for the next change.
     Listen,
     /// Waiting to try the service again.
@@ -593,6 +620,12 @@ struct LoadStart {
     /// another 1.2 s later. One made together with the load shares the single
     /// opening (decision 42).
     listen: bool,
+    /// Ask for the status, the system information and the sensors on a
+    /// connection of their own, beside the rest, because the app has none yet
+    /// (decision 69). The service answers those three when its sensor worker
+    /// has looked at the machine and nothing else waits for the worker, so
+    /// what the pages show doesn't wait for them.
+    hardware_apart: bool,
 }
 
 /// Whether arriving at `page` from `before` loads the data again: when the
@@ -785,17 +818,36 @@ impl App {
     /// Records that a load starts and what goes with it, or, when one is
     /// already running, that another is wanted when it ends.
     fn begin_load(&mut self) -> Option<LoadStart> {
-        if self.loading {
+        if self.progress.running() {
             self.reload_wanted = true;
             return None;
         }
-        self.loading = true;
+        // Without the hardware answers the load asks for them apart; with
+        // them, the worker is up (or its look is quick) and one connection
+        // does for all.
+        let hardware_apart = !self.snapshot.hardware_loaded;
+        self.progress =
+            if hardware_apart { LoadProgress::in_two_parts() } else { LoadProgress::whole() };
         self.settling.load_started();
         // A listener that is open, or on its way, is kept; one that ended
         // (the service went away, or the toolkit refused it) is replaced
         // here, so a reconnect has the same order as the first start.
         let listen = !std::mem::replace(&mut self.listening, true);
-        Some(LoadStart { refresh: self.page.refreshes_tuning(), listen })
+        Some(LoadStart { refresh: self.page.refreshes_tuning(), listen, hardware_apart })
+    }
+
+    /// Whether the status, the system information and the sensors are still
+    /// on their way, so that a page that shows them says it is loading and not
+    /// that there is nothing.
+    pub fn hardware_loading(&self) -> bool {
+        !self.snapshot.hardware_loaded
+    }
+
+    /// Whether the page shown has to wait for the hardware answers: it has
+    /// nothing to show without them, and the `Loading` it shows instead says
+    /// so (see [`Page::needs_hardware`]).
+    fn page_is_waiting_for_hardware(&self) -> bool {
+        self.hardware_loading() && self.page.needs_hardware()
     }
 
     fn load(&mut self, background: &impl Background) {
@@ -807,6 +859,15 @@ impl App {
             self.listen(background);
         }
         let backend = Arc::clone(&self.backend);
+        // The hardware answers first: they are the requests that take long,
+        // so they should reach the service before the rest of the load keeps
+        // it busy.
+        if start.hardware_apart {
+            let backend = Arc::clone(&backend);
+            background.run(Work::Hardware, move || {
+                Message::HardwareLoaded(backend.load_hardware().map(Box::new))
+            });
+        }
         background.run(Work::Load, move || {
             if start.refresh {
                 // The service looks at the devices again unless it did
@@ -814,7 +875,9 @@ impl App {
                 // refused refresh only leaves the last look on the page.
                 let _ = backend.send(&Request::RefreshTuning);
             }
-            Message::Loaded(backend.load().map(Box::new))
+            let snapshot =
+                if start.hardware_apart { backend.load_without_hardware() } else { backend.load() };
+            Message::Loaded(snapshot.map(Box::new))
         });
     }
 
@@ -823,7 +886,7 @@ impl App {
     fn open(&mut self, page: Page, context: &ComponentContext<Self>) {
         let before = self.page;
         self.go(page);
-        let on_its_way = self.loading || self.retrying;
+        let on_its_way = self.progress.running() || self.retrying;
         if arrival_loads(before, self.page, &self.link, on_its_way) {
             self.load(context);
         }
@@ -880,6 +943,9 @@ impl App {
             Failure::NotRunning => Link::NotRunning,
             Failure::Other(message) => Link::Failed(message),
         };
+        // The list belongs to the service that is gone, and the next one to
+        // answer may list others: it is asked for again, apart from the rest.
+        self.snapshot = std::mem::take(&mut self.snapshot).without_hardware();
         self.pending.clear();
         self.logging_interval_draft = None;
         self.dialog = None;
@@ -1036,7 +1102,7 @@ impl App {
             unseen_lookup: unseen::Lookup::START,
             trends: Arc::default(),
             presses: Presses::default(),
-            loading: false,
+            progress: LoadProgress::default(),
             reload_wanted: false,
             listening: false,
             retrying: false,
@@ -1326,11 +1392,18 @@ impl App {
         });
     }
 
+    /// The snapshot, or all of it but the hardware answers, came in.
     fn loaded(&mut self, result: Result<Box<Snapshot>, Failure>, background: &impl Background) {
-        self.loading = false;
+        let failed_before = self.progress.failed();
+        self.progress.snapshot_in(result.is_ok());
         match result {
+            // The hardware answers of this load failed first: the service is
+            // out of reach, and the link is down already.
+            _ if failed_before => {}
             Ok(snapshot) => {
-                self.snapshot = *snapshot;
+                // The hardware answers may have come in first (see
+                // `Snapshot::over`).
+                self.snapshot = (*snapshot).over(&self.snapshot);
                 self.refresh_home();
                 self.link = Link::Ready;
                 // Show the settings of a plan just added: it was made to be changed.
@@ -1346,19 +1419,58 @@ impl App {
                 {
                     self.logging_interval_draft = None;
                 }
-                // A load starts the listener with it, so it is missing here
-                // only when it ended while the load ran.
-                if !self.listening {
-                    self.listen(background);
-                }
-                if std::mem::take(&mut self.reload_wanted) {
-                    self.load(background);
-                }
             }
             Err(failure) => {
                 self.reload_wanted = false;
                 self.disconnected(failure, background);
             }
+        }
+        self.load_part_in(background);
+    }
+
+    /// The status, the system information and the sensors of a load that asked
+    /// for them apart came in. They are kept only if the rest of the load
+    /// hasn't failed: that load is over, and they would be put into a snapshot
+    /// that was never answered.
+    fn hardware_arrived(
+        &mut self,
+        result: Result<Box<Hardware>, Failure>,
+        background: &impl Background,
+    ) {
+        let failed_before = self.progress.failed();
+        self.progress.hardware_in(result.is_ok());
+        match result {
+            Ok(hardware) if !failed_before => {
+                self.snapshot = std::mem::take(&mut self.snapshot).with_hardware(*hardware);
+                self.refresh_home();
+            }
+            Ok(_) => {}
+            // The first failure of the load is the one told; a second one is
+            // the same service being out of reach.
+            Err(failure) if !failed_before => {
+                self.reload_wanted = false;
+                self.disconnected(failure, background);
+            }
+            Err(_) => {}
+        }
+        self.load_part_in(background);
+    }
+
+    /// Does what the end of a load asks for, once the answers of all its
+    /// parts are in: the listener, if it ended meanwhile, starts again, and a
+    /// load that was wanted meanwhile starts. A retry that came while the
+    /// answer of a part of a failed load was still out is such a load.
+    fn load_part_in(&mut self, background: &impl Background) {
+        if self.progress.running() {
+            return;
+        }
+        // A load starts the listener with it, so it is missing here only
+        // when it ended while the load ran.
+        if self.progress.succeeded() && !self.listening {
+            self.listen(background);
+        }
+        if std::mem::take(&mut self.reload_wanted) {
+            self.load(background);
         }
     }
 }
@@ -1386,6 +1498,7 @@ impl Component for App {
         }
         match message {
             Message::Loaded(result) => self.loaded(result, context),
+            Message::HardwareLoaded(result) => self.hardware_arrived(result, context),
             Message::Signal(Ok(signal)) => self.signalled(signal, context),
             Message::Signal(Err(failure)) => self.listener_ended(failure, context),
             Message::Retry => self.retried(context),
@@ -1717,6 +1830,7 @@ impl App {
         }
 
         let page = match self.page {
+            _ if self.page_is_waiting_for_hardware() => pages::offline::loading_hardware(),
             Page::Home => pages::home::view(self, context),
             Page::Tweaks(category) => pages::tweaks::view(self, category, context),
             Page::Power => pages::power::view(self, context),
@@ -2031,6 +2145,14 @@ mod tests {
             Ok(Snapshot::default())
         }
 
+        fn load_without_hardware(&self) -> Result<Snapshot, Failure> {
+            Ok(Snapshot::default())
+        }
+
+        fn load_hardware(&self) -> Result<Hardware, Failure> {
+            Err(Failure::NotRunning)
+        }
+
         fn send(&self, _request: &Request) -> Result<(), Failure> {
             Ok(())
         }
@@ -2207,6 +2329,7 @@ mod tests {
         fn run(&self, work: Work, task: impl FnOnce() -> Message + Send + 'static) {
             let name = match work {
                 Work::Load => "load",
+                Work::Hardware => "hardware",
                 Work::Listen => "listen",
                 Work::Retry => "retry",
             };
@@ -2241,8 +2364,9 @@ mod tests {
             Message::Signal(Ok(signal)) => app.signalled(signal, background),
             Message::Signal(Err(failure)) => app.listener_ended(failure, background),
             Message::Loaded(result) => app.loaded(result, background),
+            Message::HardwareLoaded(result) => app.hardware_arrived(result, background),
             other => panic!(
-                "(message to deliver): expected Loaded or Signal | received: {}",
+                "(message to deliver): expected Loaded, HardwareLoaded or Signal | received: {}",
                 describe(&other)
             ),
         }
@@ -2259,8 +2383,8 @@ mod tests {
     }
 
     /// A service that records what the app asks of it and holds back the
-    /// answer to the load until the test lets it go, as the real one does
-    /// while it opens its sensor providers.
+    /// list of sensors until the test lets it go, as the real one does while
+    /// it opens its sensor providers. It answers the rest at once.
     struct HeldBackend {
         calls: Mutex<Vec<&'static str>>,
         release_load: Mutex<std::sync::mpsc::Receiver<()>>,
@@ -2269,8 +2393,8 @@ mod tests {
     }
 
     impl HeldBackend {
-        /// The backend, the sender that lets the load go and the one that
-        /// feeds the listener.
+        /// The backend, the sender that lets the list of sensors go and the
+        /// one that feeds the listener.
         fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Sender<Change>) {
             use crate::demo::{DemoBackend, Scenario};
             let (release, release_load) = std::sync::mpsc::channel();
@@ -2300,11 +2424,21 @@ mod tests {
 
     impl Backend for HeldBackend {
         fn load(&self) -> Result<Snapshot, Failure> {
-            lock(&self.calls).push("list asked");
-            // A dropped sender (the test ended or failed) lets the load go.
+            let rest = self.load_without_hardware()?;
+            Ok(rest.with_hardware(self.load_hardware()?))
+        }
+
+        fn load_without_hardware(&self) -> Result<Snapshot, Failure> {
+            lock(&self.calls).push("rest answered");
+            Ok(self.snapshot.clone().without_hardware())
+        }
+
+        fn load_hardware(&self) -> Result<Hardware, Failure> {
+            lock(&self.calls).push("hardware asked");
+            // A dropped sender (the test ended or failed) lets the answers go.
             let _ = lock(&self.release_load).recv();
-            lock(&self.calls).push("list answered");
-            Ok(self.snapshot.clone())
+            lock(&self.calls).push("hardware answered");
+            Ok(self.snapshot.hardware().expect("the demo's snapshot has its hardware answers"))
         }
 
         fn send(&self, _request: &Request) -> Result<(), Failure> {
@@ -2354,17 +2488,18 @@ mod tests {
         app.load(&background);
         assert_eq!(
             background.names(),
-            ["listen", "load"],
-            "(first load): expected the listener started with it, ahead of it"
+            ["listen", "hardware", "load"],
+            "(first load): expected the listener started with it, ahead of the list and the rest"
         );
 
-        // Both run, and the list is not answered until the test says so, as
+        // All run, and the list is not answered until the test says so, as
         // while the service opens its providers.
         let mut running = background.run_waiting();
         let calls = backend.wait_for("subscribed");
+        let calls_with_list = backend.wait_for("hardware asked");
         assert!(
-            calls.contains(&"subscribed") && !calls.contains(&"list answered"),
-            "(subscription while the list is asked for): expected it before the list answered | received: {calls:?}"
+            calls.contains(&"subscribed") && !calls_with_list.contains(&"hardware answered"),
+            "(subscription while the list is asked for): expected it before the list answered | received: {calls_with_list:?}"
         );
 
         // A reading arrives before the list does, and the Sensors page asks
@@ -2393,12 +2528,27 @@ mod tests {
         );
         deliver(&mut app, signal, &background);
 
+        // The rest of the load answers while the list is still out: the data
+        // is shown, and the Sensors page says its list is loading.
+        let (_, rest) = running.remove(1);
+        deliver(&mut app, rest.join().unwrap(), &background);
+        assert_eq!(app.link, Link::Ready, "(rest answered, list out): expected the data shown");
+        assert!(
+            app.hardware_loading() && app.snapshot.sensors.sensors.is_empty(),
+            "(rest answered, list out): expected the sensors marked as loading and none listed"
+        );
+        assert_eq!(
+            background.names(),
+            ["listen", "hardware", "load", "listen"],
+            "(rest answered, list out): expected no new load before the list is in"
+        );
+
         // The list answers; the page that shows it has the reading already,
         // and no second listener is started.
         release_load.send(()).unwrap();
-        let (_, loading) = running.remove(0);
-        deliver(&mut app, loading.join().unwrap(), &background);
-        assert_eq!(app.link, Link::Ready, "(after the list): expected the data shown");
+        let (_, listing) = running.remove(0);
+        deliver(&mut app, listing.join().unwrap(), &background);
+        assert!(!app.hardware_loading(), "(after the list): expected the sensors loaded");
         assert!(
             !app.snapshot.sensors.sensors.is_empty(),
             "(after the list): expected the sensors of the load"
@@ -2410,8 +2560,227 @@ mod tests {
         );
         assert_eq!(
             background.names(),
-            ["listen", "load", "listen"],
+            ["listen", "hardware", "load", "listen"],
             "(after the list): expected only the listener's next wait started"
+        );
+    }
+
+    #[test]
+    fn the_rest_of_the_first_load_is_shown_without_waiting_for_the_sensors() {
+        let (backend, _release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend.clone(), Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+        assert_eq!(app.link, Link::Connecting, "(before any answer): expected Connecting");
+
+        // Only the task of the rest runs; the list is never let go.
+        let mut waiting = background.take_waiting();
+        let (_, rest) =
+            waiting.remove(waiting.iter().position(|(name, _)| *name == "load").unwrap());
+        deliver(&mut app, rest(), &background);
+
+        assert_eq!(
+            app.link,
+            Link::Ready,
+            "(rest in, list never answered): expected the pages shown"
+        );
+        assert!(
+            !app.home.categories.is_empty(),
+            "(rest in, list never answered): expected the Home page's tweak categories"
+        );
+        assert!(
+            app.hardware_loading() && app.home.vitals.is_empty() && app.snapshot.status.is_none(),
+            "(rest in, list never answered): expected the hardware answers loading, and no readings or status"
+        );
+        assert!(
+            !app.page_is_waiting_for_hardware(),
+            "(Home, rest in, hardware out): expected Home shown, as it needs none of them"
+        );
+        assert_eq!(
+            backend.calls(),
+            ["rest answered"],
+            "(rest in, list never answered): expected nothing asked of the service but the rest"
+        );
+    }
+
+    #[test]
+    fn a_page_that_needs_the_hardware_answers_waits_for_them_and_the_others_do_not() {
+        let waiting = [
+            Page::Power,
+            Page::Region,
+            Page::Sensors,
+            Page::Fans,
+            Page::Tuning,
+            Page::System,
+            Page::Settings,
+        ];
+        let not_waiting = [
+            Page::Home,
+            Page::Tweaks(Category::Privacy),
+            Page::Tweaks(Category::Security),
+            Page::Custom,
+            Page::History,
+        ];
+        for page in waiting {
+            assert!(page.needs_hardware(), "({page:?}): expected it to need the hardware answers");
+        }
+        for page in not_waiting {
+            assert!(
+                !page.needs_hardware(),
+                "({page:?}): expected it to show without the hardware answers"
+            );
+        }
+    }
+
+    #[test]
+    fn the_page_that_needs_the_hardware_answers_waits_until_they_are_in() {
+        let (backend, release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend.clone(), Page::Power);
+        let background = RecordingBackground::default();
+        app.load(&background);
+        let mut waiting = background.take_waiting();
+        let (_, rest) =
+            waiting.remove(waiting.iter().position(|(name, _)| *name == "load").unwrap());
+        deliver(&mut app, rest(), &background);
+        assert!(
+            app.link == Link::Ready && app.page_is_waiting_for_hardware(),
+            "(Power, rest in, hardware out): expected the page to wait for the status | received: link {:?}",
+            app.link
+        );
+
+        release.send(()).unwrap();
+        let (_, hardware) =
+            waiting.remove(waiting.iter().position(|(name, _)| *name == "hardware").unwrap());
+        deliver(&mut app, hardware(), &background);
+        assert!(
+            !app.page_is_waiting_for_hardware() && app.snapshot.status.is_some(),
+            "(Power, hardware in): expected the page shown with the service's status"
+        );
+    }
+
+    #[test]
+    fn the_list_that_answers_first_is_kept_when_the_rest_comes_in_after_it() {
+        let (backend, release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend, Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+        release.send(()).unwrap();
+        let mut waiting = background.take_waiting();
+        let mut take =
+            |name: &str| waiting.remove(waiting.iter().position(|(n, _)| *n == name).unwrap()).1;
+
+        deliver(&mut app, take("hardware")(), &background);
+        assert_eq!(
+            app.link,
+            Link::Connecting,
+            "(list in, rest out): expected the page waiting for the rest, which holds the data"
+        );
+        assert!(!app.hardware_loading(), "(list in, rest out): expected the list held");
+
+        deliver(&mut app, take("load")(), &background);
+        assert_eq!(app.link, Link::Ready, "(both in): expected the pages shown");
+        assert!(
+            !app.hardware_loading() && !app.home.vitals.is_empty(),
+            "(both in): expected the list of the first answer kept, with its readings on Home"
+        );
+    }
+
+    #[test]
+    fn a_failure_of_the_list_takes_the_link_down_and_the_rest_that_follows_does_not_bring_it_up() {
+        let (backend, _release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend.clone(), Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+
+        app.hardware_arrived(Err(Failure::NotRunning), &background);
+        assert_eq!(app.link, Link::NotRunning, "(list failed): expected the offline page");
+
+        // The rest answers well afterwards: it belongs to the load that failed.
+        app.loaded(Ok(Box::new(backend.snapshot.clone().without_hardware())), &background);
+        assert_eq!(
+            app.link,
+            Link::NotRunning,
+            "(rest after a failed list): expected the offline page still"
+        );
+        assert!(
+            !app.progress.running(),
+            "(both answers in): expected the load over, so that the retry can start one"
+        );
+        app.retried(&background);
+        assert_eq!(
+            background.names().iter().filter(|name| **name == "load").count(),
+            2,
+            "(retry after the failed load): expected a second load | received: {:?}",
+            background.names()
+        );
+    }
+
+    #[test]
+    fn a_retry_that_comes_while_the_list_of_a_failed_load_is_out_starts_its_load_afterwards() {
+        let (backend, _release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend, Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+
+        // The rest fails; the list hangs. The retry comes first.
+        app.loaded(Err(Failure::NotRunning), &background);
+        app.retried(&background);
+        assert_eq!(
+            background.names().iter().filter(|name| **name == "load").count(),
+            1,
+            "(retry with the list of the failed load out): expected no second load yet"
+        );
+        app.hardware_arrived(Err(Failure::NotRunning), &background);
+        assert_eq!(
+            background.names().iter().filter(|name| **name == "load").count(),
+            2,
+            "(list of the failed load in): expected the load the retry asked for | received: {:?}",
+            background.names()
+        );
+    }
+
+    #[test]
+    fn a_lost_service_drops_the_list_so_that_the_next_load_asks_for_it_apart() {
+        let (backend, release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend, Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+        release.send(()).unwrap();
+        for (_, task) in background.take_waiting().into_iter().filter(|(name, _)| *name != "listen")
+        {
+            deliver(&mut app, task(), &background);
+        }
+        assert!(!app.hardware_loading(), "(first load done): expected the list held");
+
+        app.listener_ended(Failure::NotRunning, &background);
+        assert!(app.hardware_loading(), "(service lost): expected the list dropped");
+        let before = background.names().len();
+        app.retried(&background);
+        let started: Vec<_> = background.names().split_off(before);
+        assert_eq!(
+            started,
+            ["listen", "hardware", "load"],
+            "(retry after the service was lost): expected the list asked for apart, as the first time"
+        );
+    }
+
+    #[test]
+    fn a_load_with_the_list_in_hand_asks_for_everything_at_once() {
+        let (backend, release, _feed) = HeldBackend::new();
+        let mut app = launched_on(backend, Page::Home);
+        let background = RecordingBackground::default();
+        app.load(&background);
+        release.send(()).unwrap();
+        for (_, task) in background.take_waiting().into_iter().filter(|(name, _)| *name != "listen")
+        {
+            deliver(&mut app, task(), &background);
+        }
+        let before = background.names().len();
+        app.load(&background);
+        assert_eq!(
+            background.names().split_off(before),
+            ["load"],
+            "(second load, list held): expected one request for all, on one connection"
         );
     }
 
@@ -2422,20 +2791,22 @@ mod tests {
         let background = RecordingBackground::default();
         app.load(&background);
 
-        // The service goes away: the load fails, and so does the listener.
+        // The service goes away: both parts of the load fail, and so does
+        // the listener.
         app.loaded(Err(Failure::NotRunning), &background);
+        app.hardware_arrived(Err(Failure::NotRunning), &background);
         app.listener_ended(Failure::NotRunning, &background);
         assert_eq!(app.link, Link::NotRunning, "(service gone): expected the offline page");
         assert_eq!(
             background.names(),
-            ["listen", "load", "retry"],
+            ["listen", "hardware", "load", "retry"],
             "(service gone): expected one wait to try again, not one per failure"
         );
 
         app.retried(&background);
         assert_eq!(
             background.names(),
-            ["listen", "load", "retry", "listen", "load"],
+            ["listen", "hardware", "load", "retry", "listen", "hardware", "load"],
             "(retry): expected the listener started with the load, as the first time"
         );
     }
@@ -2443,16 +2814,18 @@ mod tests {
     #[test]
     fn a_retry_keeps_a_listener_that_is_still_open() {
         let (backend, _release, _feed) = HeldBackend::new();
+        let hardware = backend.snapshot.hardware().unwrap();
         let mut app = launched_on(backend, Page::Home);
         let background = RecordingBackground::default();
         app.load(&background);
 
         // Only the load failed (the service answered the subscription).
         app.loaded(Err(Failure::Other("The service is busy.".to_owned())), &background);
+        app.hardware_arrived(Ok(Box::new(hardware)), &background);
         app.retried(&background);
         assert_eq!(
             background.names(),
-            ["listen", "load", "retry", "load"],
+            ["listen", "hardware", "load", "retry", "hardware", "load"],
             "(retry with a listener open): expected no second subscription"
         );
     }
@@ -2469,14 +2842,24 @@ mod tests {
         app.signalled(Signal::Reload, &background);
         assert_eq!(
             background.names(),
-            ["listen", "load", "listen"],
+            ["listen", "hardware", "load", "listen"],
             "(change during the load): expected the wait for the next change, and no second load yet"
         );
 
-        app.loaded(Ok(Box::new(snapshot)), &background);
+        // The rest is in, and the list still is out: the load goes on.
+        app.loaded(Ok(Box::new(snapshot.clone().without_hardware())), &background);
         assert_eq!(
             background.names(),
-            ["listen", "load", "listen", "load"],
+            ["listen", "hardware", "load", "listen"],
+            "(rest in, list out): expected no second load while the first one waits"
+        );
+
+        // The list is in: the load is over. The list is held now, so the load
+        // that was wanted asks for all at once.
+        app.hardware_arrived(Ok(Box::new(snapshot.hardware().unwrap())), &background);
+        assert_eq!(
+            background.names(),
+            ["listen", "hardware", "load", "listen", "load"],
             "(load ended): expected exactly one more load and no second listener"
         );
     }
@@ -2504,13 +2887,24 @@ mod tests {
 
     impl QuietDemo {
         fn playing(scenario: crate::demo::Scenario) -> Arc<Self> {
-            Arc::new(Self(crate::demo::DemoBackend::new(scenario).sampling_every(Duration::ZERO)))
+            let demo = crate::demo::DemoBackend::new(scenario)
+                .sampling_every(Duration::ZERO)
+                .reading_hardware_after(Duration::ZERO);
+            Arc::new(Self(demo))
         }
     }
 
     impl Backend for QuietDemo {
         fn load(&self) -> Result<Snapshot, Failure> {
             self.0.load()
+        }
+
+        fn load_without_hardware(&self) -> Result<Snapshot, Failure> {
+            self.0.load_without_hardware()
+        }
+
+        fn load_hardware(&self) -> Result<Hardware, Failure> {
+            self.0.load_hardware()
         }
 
         fn send(&self, request: &Request) -> Result<(), Failure> {
@@ -2578,8 +2972,8 @@ mod tests {
                     work.into_iter().partition(|(name, _)| *name == "listen");
                 for (name, task) in others.into_iter().chain(listens) {
                     assert!(
-                        matches!(name, "load" | "listen"),
-                        "(work the app started): expected loads and listens only | received: {name}"
+                        matches!(name, "load" | "hardware" | "listen"),
+                        "(work the app started): expected loads, sensor lists and listens only | received: {name}"
                     );
                     match task() {
                         // Nothing was announced: the listener waits here, so
@@ -2689,6 +3083,7 @@ mod tests {
     fn describe(message: &Message) -> &'static str {
         match message {
             Message::Loaded(_) => "Loaded",
+            Message::HardwareLoaded(_) => "HardwareLoaded",
             Message::Signal(_) => "Signal",
             Message::Sent(..) => "Sent",
             Message::TuningSent(..) => "TuningSent",

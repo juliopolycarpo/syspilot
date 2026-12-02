@@ -395,6 +395,52 @@ within their spread. The first reading now arrives with the load: the
 sensors' list is 1.2 s of the 1.5 s (with PDH; the next section has what
 replaced it).
 
+#### The first screen without the hardware answers
+
+The first load asks for the sensors, the system information and the status on
+a second connection, beside the rest (decision 69), so the first screen
+doesn't wait for the service's sensor worker. Same method as above: release
+builds, `syspilot --instance SysPilot-Test.ttfv` against a console run of
+`syspilot-svc` for that instance, 10 counted runs per build after one that is
+left out, the two builds alternating and swapping who goes first, all times
+counted from just before `CreateProcess` with UI Automation polled in a loop
+(each figure is late by one pass). "Home" is the first Button named "Privacy"
+(a category tile, which needs the catalog and the states); "sensors" is the
+Button named "All sensors" of the "Right now" row, which needs the list.
+Before is `main` at 78aadcb; after is this change. Both use the same service
+build; the service of the second table has a sensor worker that sleeps 1.1 s
+before it probes, which stands for a machine whose providers are slow (the
+list then takes 1.2 to 1.3 s, as it did with PDH). Medians, with the range in
+parentheses:
+
+| Service | | Before | After |
+| --- | --- | --- | --- |
+| This machine (list 0.12 s, status 35 ms) | Window | 467 ms (431 to 524) | 451 ms (417 to 492) |
+| | Home | 834 ms (769 to 887) | 798 ms (768 to 851) |
+| | Sensors | 868 ms (805 to 920) | 830 ms (802 to 883) |
+| Worker held 1.1 s | Window | 486 ms (464 to 523) | 465 ms (452 to 510) |
+| | Home | 1,568 ms (1,505 to 1,609) | 798 ms (759 to 862) |
+| | Sensors | 1,563 ms (1,525 to 1,625) | 1,489 ms (1,449 to 1,557) |
+
+With the list at 0.12 s the first screen moves by 36 ms, inside the spread:
+the load ends about 0.3 s after the process starts, and the app handles no
+message before the toolkit's start-up is over (see "What applies to the real
+service" above). With the worker held, Home shows 770 ms earlier, at the time
+it shows when the service answers at once, and the sensors 75 ms earlier,
+which fits the status and the system information no longer following the
+others on one connection.
+
+A first attempt kept the status and the system information in the first part.
+It measured no gain (Home 1,554 ms against 1,550 ms with the worker held, 10
+runs each): the service parks `Status` and `SystemInfo` while any probe is
+under way, so they waited for the one the list started.
+
+The first frame in light mode (`--demo --theme light`, 5 runs of 50 frames
+taken with `PrintWindow` as fast as it returns, about 25 ms apart) showed no
+frame with the dark scheme's state colour, so the dark palette the app starts
+with is replaced before the first page is built. A single frame between two
+captures would not show.
+
 #### Why the sensors' list took 1.2 s, and what it takes now
 
 Nearly all of it was one call. In a fresh process (the worker is one every

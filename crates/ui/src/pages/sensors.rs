@@ -283,7 +283,7 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
     if sensors.sensors.is_empty() {
         content.push(KeyedView::new(
             "empty",
-            widgets::dim("The service reports no sensors on this PC."),
+            widgets::dim(model::no_sensors_text(app.hardware_loading())),
         ));
     }
     let hidden_keys = &app.preferences.hidden_sensors;

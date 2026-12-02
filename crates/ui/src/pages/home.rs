@@ -244,7 +244,12 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         content.push(KeyedView::new("attention-heading", widgets::heading("Needs attention")));
         content.push(KeyedView::new("attention", attention(app, context)));
     }
-    if !app.snapshot.sensors.sensors.is_empty() {
+    if app.hardware_loading() {
+        // The row keeps its place while the list is on its way, so the
+        // tweaks below don't move when the readings arrive.
+        content.push(KeyedView::new("readings-loading-heading", widgets::heading("Right now")));
+        content.push(KeyedView::new("readings-loading", widgets::dim(model::SENSORS_LOADING)));
+    } else if !app.snapshot.sensors.sensors.is_empty() {
         content.push(KeyedView::new(
             "readings-heading",
             Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).children((

@@ -11,14 +11,14 @@ use std::time::Duration;
 use syspilot_proto::action::{Action, CommandAction};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::frame::FrameError;
-use syspilot_proto::message::{Event, Request};
+use syspilot_proto::message::{Event, Request, SystemInfo};
 use syspilot_proto::profile::Profile;
 use syspilot_proto::region::RegionChoices;
-use syspilot_proto::sensor::Sample;
+use syspilot_proto::sensor::{Sample, SensorList};
 use syspilot_proto::win::{PipeStream, ReadOnlySection};
 use syspilot_proto::{Client, ClientError, EventStream, Instance};
 
-use crate::model::Snapshot;
+use crate::model::{Hardware, Snapshot};
 
 /// Enforcement events shown in the history page.
 const HISTORY_LIMIT: u32 = 200;
@@ -89,8 +89,18 @@ pub enum Change {
 
 /// The app's source of data and its way to change things.
 pub trait Backend: Send + Sync {
-    /// Reads everything the views show.
+    /// Reads everything the views show, in one request after the other.
     fn load(&self) -> Result<Snapshot, Failure>;
+    /// Reads everything but the hardware answers (the status, the system
+    /// information and the list of sensors), which leaves
+    /// [`Snapshot::hardware_loaded`] `false`. The app runs this beside
+    /// [`Backend::load_hardware`] when it has no such answers yet, so that
+    /// what the service answers at once is not held back by them: the service
+    /// answers them when its sensor worker has looked at the machine, which
+    /// takes it 1.2 s where this was measured (decision 69).
+    fn load_without_hardware(&self) -> Result<Snapshot, Failure>;
+    /// Reads the hardware answers, the other part of the load.
+    fn load_hardware(&self) -> Result<Hardware, Failure>;
     /// Asks for a change. Refused unless the app is elevated.
     fn send(&self, request: &Request) -> Result<(), Failure>;
     /// Starts listening for changes. While a listener exists, sensors are
@@ -164,7 +174,54 @@ fn load_snapshot<S: Read + Write>(
     result
 }
 
+/// [`load_snapshot`] without the hardware answers, which a second connection
+/// asks for ([`load_hardware`]): the first part of a load in two (decision 69).
+fn load_without_hardware<S: Read + Write>(
+    client: &mut Client<S>,
+    cache: &CatalogCache,
+) -> Result<Snapshot, ClientError> {
+    let result = read_without_hardware(client, cache);
+    if result.is_err() {
+        cache.clear();
+    }
+    result
+}
+
+/// The hardware answers over `client`: the second part of a load in two. The
+/// service answers all three when its sensor worker has looked at the machine,
+/// so this part takes as long as that look, and every request before it in a
+/// load takes a few milliseconds.
+fn load_hardware<S: Read + Write>(
+    client: &mut Client<S>,
+    cache: &CatalogCache,
+) -> Result<Hardware, ClientError> {
+    let result = read_hardware(client);
+    if result.is_err() {
+        // The service may be gone or replaced, as for any failed load.
+        cache.clear();
+    }
+    result
+}
+
 fn read_snapshot<S: Read + Write>(
+    client: &mut Client<S>,
+    cache: &CatalogCache,
+) -> Result<Snapshot, ClientError> {
+    Ok(read_without_hardware(client, cache)?.with_hardware(read_hardware(client)?))
+}
+
+/// The sensors, the system information and the status, in that order: the
+/// list of sensors is asked for first, so that the subscription the app starts
+/// with the load reaches the service while it waits for its worker and shares
+/// the worker's one start (decision 42).
+fn read_hardware<S: Read + Write>(client: &mut Client<S>) -> Result<Hardware, ClientError> {
+    let sensors = client.sensors()?;
+    let system = client.system_info()?;
+    let status = client.status()?;
+    Ok(Hardware { status, system, sensors })
+}
+
+fn read_without_hardware<S: Read + Write>(
     client: &mut Client<S>,
     cache: &CatalogCache,
 ) -> Result<Snapshot, ClientError> {
@@ -186,12 +243,17 @@ fn read_snapshot<S: Read + Write>(
         }
     };
     let states = client.states()?;
-    // The sensors come before the status: listing them is what makes
-    // the service look at the hardware, and the status reports what
-    // that look found.
-    let (sensors, system) = (client.sensors()?, client.system_info()?);
-    let status = Some(client.status()?);
-    Ok(Snapshot { elevated, status, catalog, states, profile, history, sensors, system })
+    Ok(Snapshot {
+        elevated,
+        status: None,
+        catalog,
+        states,
+        profile,
+        history,
+        sensors: SensorList::default(),
+        hardware_loaded: false,
+        system: SystemInfo::default(),
+    })
 }
 
 /// A request that runs commands gets twice the time they can take, as
@@ -287,16 +349,28 @@ impl ServiceBackend {
     pub fn new(instance: Instance) -> Self {
         Self { instance, catalog: Arc::default() }
     }
+
+    /// A connection for a load. A service that can't be reached is not known
+    /// to be the one whose catalog was kept, so the catalog goes.
+    fn connect_forgetting_catalog(&self) -> Result<Client<PipeStream>, ClientError> {
+        Client::connect(&self.instance).inspect_err(|_| self.catalog.clear())
+    }
 }
 
 impl Backend for ServiceBackend {
     fn load(&self) -> Result<Snapshot, Failure> {
-        let mut client = Client::connect(&self.instance).inspect_err(|_| {
-            // A service that can't be reached is not known to be the one
-            // whose catalog was kept.
-            self.catalog.clear();
-        })?;
+        let mut client = self.connect_forgetting_catalog()?;
         Ok(load_snapshot(&mut client, &self.catalog)?)
+    }
+
+    fn load_without_hardware(&self) -> Result<Snapshot, Failure> {
+        let mut client = self.connect_forgetting_catalog()?;
+        Ok(load_without_hardware(&mut client, &self.catalog)?)
+    }
+
+    fn load_hardware(&self) -> Result<Hardware, Failure> {
+        let mut client = self.connect_forgetting_catalog()?;
+        Ok(load_hardware(&mut client, &self.catalog)?)
     }
 
     fn send(&self, request: &Request) -> Result<(), Failure> {
@@ -397,6 +471,7 @@ mod tests {
         version: String,
         snapshot: Snapshot,
         refuse_states: AtomicBool,
+        refuse_sensors: AtomicBool,
         /// Sent to whoever subscribes, right after the answer to it.
         events_after_subscribe: Vec<Event>,
         /// How long the service takes to answer a change, as it does when it
@@ -416,6 +491,7 @@ mod tests {
                 version: version.to_owned(),
                 snapshot,
                 refuse_states: AtomicBool::new(false),
+                refuse_sensors: AtomicBool::new(false),
                 events_after_subscribe: events,
                 change_takes: Duration::ZERO,
                 asked: Mutex::new(Vec::new()),
@@ -431,6 +507,7 @@ mod tests {
                 version: "1.0.0".to_owned(),
                 snapshot,
                 refuse_states: AtomicBool::new(false),
+                refuse_sensors: AtomicBool::new(false),
                 events_after_subscribe: Vec::new(),
                 change_takes: takes,
                 asked: Mutex::new(Vec::new()),
@@ -480,6 +557,10 @@ mod tests {
                     Response::Error(ServiceError { code: ErrorCode::Failed, message })
                 }
                 Request::States => Response::States(snapshot.states.clone()),
+                Request::Sensors if self.refuse_sensors.load(Ordering::Relaxed) => {
+                    let message = "(sensors): the fake service refuses them".to_owned();
+                    Response::Error(ServiceError { code: ErrorCode::Failed, message })
+                }
                 Request::Sensors => Response::Sensors(snapshot.sensors.clone()),
                 Request::SystemInfo => Response::SystemInfo(snapshot.system.clone()),
                 Request::Status => Response::Status(Box::new(snapshot.status.clone().unwrap())),
@@ -629,6 +710,89 @@ mod tests {
             2,
             "(catalog requests after the failure): expected 2"
         );
+    }
+
+    #[test]
+    fn the_part_without_hardware_never_asks_for_what_waits_for_the_worker() {
+        let service = FakeService::of_version("1.0.0");
+        let cache = CatalogCache::default();
+        let part = load_without_hardware(&mut service.connect(), &cache).unwrap();
+        let waiting = service.requests_for(|request| {
+            matches!(request, Request::Sensors | Request::SystemInfo | Request::Status)
+        });
+        assert_eq!(
+            waiting, 0,
+            "(requests of the part without hardware): expected no sensors, system information or status request"
+        );
+        assert!(
+            !part.hardware_loaded && part.status.is_none() && part.sensors.sensors.is_empty(),
+            "(part without hardware): expected the hardware answers marked as on their way and empty"
+        );
+        // The rest is what the whole load reads: only the hardware answers differ.
+        let whole = load(&service, &cache).unwrap();
+        let hardware = whole.hardware().unwrap();
+        assert_eq!(
+            part.with_hardware(hardware),
+            whole,
+            "(part without hardware, then the hardware answers): expected the whole load's snapshot"
+        );
+    }
+
+    #[test]
+    fn the_part_with_the_hardware_asks_for_sensors_then_system_then_status_and_nothing_else() {
+        let service = FakeService::of_version("1.0.0");
+        let hardware = load_hardware(&mut service.connect(), &CatalogCache::default()).unwrap();
+        assert_eq!(
+            Some(hardware),
+            service.snapshot.hardware(),
+            "(hardware from the part): expected the service's"
+        );
+        let asked = service.asked.lock().unwrap().clone();
+        let asked: Vec<_> =
+            asked.iter().filter(|request| !matches!(request, Request::Hello { .. })).collect();
+        assert!(
+            matches!(asked.as_slice(), [Request::Sensors, Request::SystemInfo, Request::Status]),
+            "(requests of the hardware part): expected sensors, system information, status | received: {asked:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_hardware_part_drops_the_catalog_that_was_kept_as_a_failed_load_does() {
+        let service = FakeService::of_version("1.0.0");
+        let cache = CatalogCache::default();
+        load(&service, &cache).unwrap();
+        assert!(cache.get("1.0.0").is_some(), "(cache after a load): expected the catalog kept");
+
+        service.refuse_sensors.store(true, Ordering::Relaxed);
+        let failure = load_hardware(&mut service.connect(), &cache).unwrap_err();
+        assert!(
+            matches!(&failure, ClientError::Service(error) if error.code == ErrorCode::Failed),
+            "(refused list): expected the service's refusal | received: {failure:?}"
+        );
+        assert!(cache.get("1.0.0").is_none(), "(cache after a refused list): expected it empty");
+    }
+
+    #[test]
+    fn a_failed_part_without_hardware_drops_the_catalog_that_was_kept() {
+        let service = FakeService::of_version("1.0.0");
+        let cache = CatalogCache::default();
+        load(&service, &cache).unwrap();
+        service.refuse_states.store(true, Ordering::Relaxed);
+        assert!(load_without_hardware(&mut service.connect(), &cache).is_err());
+        assert!(cache.get("1.0.0").is_none(), "(cache after a failed part): expected it empty");
+    }
+
+    #[test]
+    fn a_missing_service_fails_both_parts_of_a_load_the_same_way() {
+        let instance = Instance::named("SysPilot-Test.ui-absent-parts").unwrap();
+        let backend = ServiceBackend::new(instance);
+        backend.catalog.keep("1.0.0", &Arc::new(Catalog::default()));
+        assert_eq!(backend.load_without_hardware(), Err(Failure::NotRunning));
+        assert!(
+            backend.catalog.get("1.0.0").is_none(),
+            "(cache after the service was not found): expected it empty"
+        );
+        assert_eq!(backend.load_hardware(), Err(Failure::NotRunning));
     }
 
     #[test]
