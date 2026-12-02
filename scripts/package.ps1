@@ -46,6 +46,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'checksum.ps1')
+. (Join-Path $PSScriptRoot 'leftovers.ps1')
 . (Join-Path $PSScriptRoot 'pawnio-modules.ps1')
 . (Join-Path $PSScriptRoot 'service-version.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
@@ -109,10 +110,11 @@ Get-ChildItem -Force $release | Where-Object {
         -not ($cargoFiles | Where-Object { $item.Name -like $_ })
     }
 } | Copy-Item -Recurse -Destination $stage
-# Refuse to package build leftovers, whatever a future cargo calls them.
-$leftovers = Get-ChildItem -LiteralPath $stage -Force -File | Where-Object { $_.Name -like '.*' }
+# Refuse to package build leftovers, whatever a future cargo calls them, at
+# the top or in a copied folder: the copy above is recursive, and so is this.
+$leftovers = @(Get-DotNamedItem $stage)
 if ($leftovers) {
-    throw "(package): expected no hidden build files in the package | received: $($leftovers.Name -join ', ')"
+    throw "(package): expected no hidden build files or folders in the package | received: $($leftovers -join ', ')"
 }
 foreach ($executable in $executables) {
     Copy-Item (Join-Path $release $executable) $stage
