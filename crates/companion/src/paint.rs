@@ -428,8 +428,9 @@ impl Painter {
         Ok(())
     }
 
-    /// Draws `frame` into `window`. When it says [`Drawn::Again`] the
-    /// caller must have the window painted once more: the frame is lost.
+    /// Draws `frame` into `window`. When it says [`Drawn::Again`] or
+    /// [`Drawn::GaveUp`] the caller must have the window painted once more
+    /// (at once, or after a pause): the frame is lost.
     pub fn paint(&mut self, window: HWND, frame: &Frame<'_>) -> Result<Drawn> {
         self.prepare(window)?;
         let Some(target) = &self.target else { return Ok(Drawn::Done) };
@@ -471,16 +472,21 @@ pub enum Drawn {
     /// The frame did not reach the window and must be drawn again. Painting
     /// validates the window's region, so nothing else asks for it.
     Again,
+    /// The device went away too many times in a row for drawing again at
+    /// once: the frame is still missing, and the caller must have it drawn
+    /// later, not now.
+    GaveUp,
 }
 
 /// Frames in a row that may be lost with the device and drawn again at
 /// once. A device that keeps going away would otherwise have the window
-/// paint without pause; past this the next tick or input draws.
+/// paint without pause; past this the frame is drawn later
+/// ([`Drawn::GaveUp`]).
 const LOST_FRAME_REDRAWS: u32 = 3;
 
 /// What to do after `lost` frames in a row went with the device.
 fn after_lost_frames(lost: u32) -> Drawn {
-    if lost <= LOST_FRAME_REDRAWS { Drawn::Again } else { Drawn::Done }
+    if lost <= LOST_FRAME_REDRAWS { Drawn::Again } else { Drawn::GaveUp }
 }
 
 /// What the result of `EndDraw` means for the frame.
@@ -959,7 +965,7 @@ mod tests {
         let asked: Vec<Drawn> = (1..=5).map(after_lost_frames).collect();
         assert_eq!(
             asked,
-            [Drawn::Again, Drawn::Again, Drawn::Again, Drawn::Done, Drawn::Done],
+            [Drawn::Again, Drawn::Again, Drawn::Again, Drawn::GaveUp, Drawn::GaveUp],
             "(after 1 to 5 lost frames in a row)"
         );
     }
