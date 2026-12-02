@@ -233,10 +233,12 @@ impl Action {
     /// other. Names compare as Windows does for the registry and service
     /// names (ignoring case, Unicode letters included); a power setting is
     /// told by its GUIDs, and its plugged in and on battery values clash
-    /// separately. A registry action on a service's own `Start` value
-    /// (`SYSTEM\CurrentControlSet\Services\<name>`) and a service action on
-    /// the same service set one thing, and are compared as one. The service
-    /// action names the target then.
+    /// separately. A registry action on a service's own `Start` or
+    /// `DelayedAutostart` value (`SYSTEM\CurrentControlSet\Services\<name>`)
+    /// and a service action on the same service set one thing, and are
+    /// compared as one: the service action writes `DelayedAutostart` too, for
+    /// an automatic start. The service action names the target then. The same
+    /// key through `ControlSet001` is another path and isn't recognised.
     pub fn conflict_target(&self, other: &Action) -> Option<String> {
         match (self, other) {
             (Self::Registry(a), Self::Registry(b)) => {
@@ -406,19 +408,31 @@ impl StartType {
 
 impl RegistryAction {
     /// The clash of this action with a service action, when this one writes
-    /// the `Start` value of that service's key to something the service
-    /// action's start type doesn't hold.
+    /// the `Start` or `DelayedAutostart` value of that service's key to
+    /// something the service action's start type doesn't hold. The service
+    /// action writes `DelayedAutostart` too, but only for an automatic start.
     fn start_clashes_with(&self, service: &ServiceAction) -> Option<String> {
         let name = self.key.get(SERVICES_KEY_PREFIX.len()..).filter(|_| {
             self.key
                 .get(..SERVICES_KEY_PREFIX.len())
                 .is_some_and(|prefix| same_name(prefix, SERVICES_KEY_PREFIX))
         })?;
-        let sets_start = self.scope == Scope::Machine
-            && self.name.eq_ignore_ascii_case("Start")
-            && same_name(name, &service.service);
-        let agrees = self.data == RegData::Dword(service.start.registry_start());
-        (sets_start && !agrees).then(|| format!("Service {} start type", service.service))
+        if self.scope != Scope::Machine || !same_name(name, &service.service) {
+            return None;
+        }
+        let agrees = if self.name.eq_ignore_ascii_case("Start") {
+            self.data == RegData::Dword(service.start.registry_start())
+        } else if self.name.eq_ignore_ascii_case("DelayedAutostart") {
+            match service.start {
+                StartType::Automatic => self.data == RegData::Dword(0),
+                StartType::AutomaticDelayed => self.data == RegData::Dword(1),
+                // The service action leaves the value alone for these.
+                StartType::Manual | StartType::Disabled => true,
+            }
+        } else {
+            return None;
+        };
+        (!agrees).then(|| format!("Service {} start type", service.service))
     }
 
     /// The value without its data, e.g. `HKLM\SOFTWARE\Policies\…\AllowTelemetry`.
@@ -996,6 +1010,41 @@ mod tests {
         for other in elsewhere {
             let received = disabled.conflict_target(&other);
             assert!(received.is_none(), "({other:?}): expected no clash | received: {received:?}");
+        }
+    }
+
+    /// The service action writes `DelayedAutostart` for an automatic start
+    /// (`1` for a delayed one, else `0`), which a registry action can set too.
+    #[test]
+    fn a_services_delayed_autostart_value_and_its_start_type_are_one_target() {
+        let delayed_value = |data: RegData| {
+            Action::Registry(RegistryAction {
+                scope: Scope::Machine,
+                key: r"SYSTEM\CurrentControlSet\Services\DiagTrack".into(),
+                name: "delayedautostart".into(),
+                data,
+            })
+        };
+        let cases = [
+            ("delayed service, value 0", StartType::AutomaticDelayed, RegData::Dword(0), true),
+            ("delayed service, value 1", StartType::AutomaticDelayed, RegData::Dword(1), false),
+            ("automatic service, value 1", StartType::Automatic, RegData::Dword(1), true),
+            ("automatic service, value 0", StartType::Automatic, RegData::Dword(0), false),
+            ("automatic service, value removed", StartType::Automatic, RegData::Absent, true),
+            // The service action writes no delay for these.
+            ("manual service, value 1", StartType::Manual, RegData::Dword(1), false),
+            ("disabled service, value 1", StartType::Disabled, RegData::Dword(1), false),
+        ];
+        for (label, start, data, clashes) in cases {
+            let service_action = service("DiagTrack", start);
+            let received = delayed_value(data).conflict_target(&service_action).is_some();
+            assert_eq!(
+                received,
+                clashes,
+                "({label}): expected {} | received: {}",
+                if clashes { "a clash" } else { "no clash" },
+                if received { "a clash" } else { "no clash" }
+            );
         }
     }
 

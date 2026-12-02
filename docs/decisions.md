@@ -2431,9 +2431,12 @@ upper case when that is one character, as `RtlUpcaseUnicodeChar` does, so the
 Greek final sigma is the same name as the other and the Kelvin sign is not a `k`.
 Windows' table and Rust's may differ for a character added to Unicode recently,
 which no name a person types has. A registry action on
-`SYSTEM\CurrentControlSet\Services\<name>\Start` and a service action on the same
-service are one target (a delayed automatic start counts as `2`, as the `Start`
-value holds). Two entries that set different keys that Windows ties together
+`SYSTEM\CurrentControlSet\Services\<name>\Start` or `\DelayedAutostart` and a
+service action on the same service are one target (a delayed automatic start counts
+as `Start` `2` and `DelayedAutostart` `1`, an automatic one as `2` and `0`; the
+service action writes the second only for an automatic start, as
+`win/services.rs` does). The same key through `ControlSet001` or another control
+set is another path and isn't recognised. Two entries that set different keys that Windows ties together
 (a policy and the setting it overrides) aren't found: that needs knowledge of the
 catalog, which the catalog's own one-owner-per-target test covers for built-in
 tweaks.
