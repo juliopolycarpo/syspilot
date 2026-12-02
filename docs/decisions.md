@@ -2821,3 +2821,50 @@ Uninstalling already removes the file from every profile
 (`remove_user_preferences`). Not checked on a machine with a standard user and
 a separate administrator: the tests use a fake session and scratch folders.
 The manual check is on #43.
+
+## 71. With only the log reading, the service samples at its interval
+
+**Decision.** The service asks the sensor worker for a sample every second
+while a sensor client is connected or a fan curve is followed. While only the
+log reads (logging on, no sensor client, no curve) it asks once per log
+interval, 5 s by default and at most 30 s (`sample_period` and
+`LOG_SAMPLE_CAP` in `host.rs`). `settle` pulls the next sample in to one
+second after the last when a client or a curve appears, so nobody waits for
+the log's pace, and the sample that finds the last client gone is the one that
+slows the pace again. The first row is still written at once, when logging
+is turned on.
+
+The pieces that depend on the pace changed with it:
+
+- The worker told its hub that one second passed per request, which keeps a
+  provider with a period of 2 or 5 s (volumes, DIMM temperatures, chipset) in
+  phase. At one request per 5 s that would read a 5 s provider every 25 s.
+  `syspilot-sensors` now counts the whole seconds since its last read
+  (`seconds_between`), also after a stall. The protocol is unchanged.
+- The logger decides whether a row is due on the instant the sample was
+  scheduled for, on the monotonic clock, and uses the wall clock only for the
+  row's timestamp. When the pace is the interval, the samples sit exactly one
+  interval apart on that schedule, while the wall times of their reads differ
+  by how long the worker took to answer (400 ms for one, 50 ms for the next)
+  and by the steps of the clock the service itself makes. Deciding on those
+  lost the row: the next one came a whole interval later, up to 30 s with the
+  cap. A tolerance on the wall-clock gap (a fixed 250 ms first, then half a
+  period) was dropped: it has to be sized to the jitter and to the steps, and
+  the schedule needs no size.
+
+**Why.** `SensorLogger::record` dropped every sample before the row was due,
+so with the default interval four of five samples cost a round trip to the
+worker and a read of every due provider for nothing, for as long as logging
+stayed on with the app closed. That is the state of a service that logs.
+
+**Alternatives.** Sampling at the interval with no cap was dropped: the
+processor's energy meter (`EnergyMeter::watts`) starts over when more than 60 s
+have passed, so a row at an interval of an hour would carry no power. The cap
+is half of that limit. Sending the elapsed seconds to the worker in the request
+was dropped to keep the worker's protocol as it is; the worker measures them.
+
+**Cost.** A rate or an average in a row now covers the interval, not the last
+second: the power and the network and storage rates of a row at 5 s are the
+mean over those 5 s, which is closer to what a log wants. A row can be up to one
+interval late once, when the last client leaves between two rows. With an
+interval of an hour the service wakes every 30 s for the log, 120 times a row.
