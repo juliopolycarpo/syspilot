@@ -287,6 +287,20 @@ try {
     if (Test-Path -LiteralPath $inLocation) {
         Assert-Equal 'relative path: dump file signature' 'MDMP' ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($inLocation), 0, 4))
     }
+
+    # 9. A path the file API refuses, with any exception type: Windows
+    # PowerShell 5.1's .NET throws NotSupportedException for a name ending in a
+    # colon (PowerShell 7's, IOException). dump-process.ps1 caught only
+    # IOException and UnauthorizedAccessException, so the other one ended it
+    # with no reason file. The reason file, "<name>.error", is a valid name: a
+    # stream called ".error" of the file "unsupported".
+    $unsupportedFile = Join-Path $scratch 'unsupported:'
+    $unsupportedCode = Invoke-BoundedProcess -What 'dump to a path the file API refuses' -FilePath $shell -Seconds 60 -Arguments '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$script:DumpScript`"", '-ProcessId', "$($sleeping.Id)", '-Path', "`"$unsupportedFile`""
+    Assert-Equal 'unsupported path: exit code' 1 $unsupportedCode
+    # Test-Path and the other cmdlets of 5.1 refuse the name of a stream, but
+    # Get-Content reads it as -Stream of the file.
+    $unsupportedReason = try { (Get-Content -LiteralPath (Join-Path $scratch 'unsupported') -Stream '.error' -Raw).Trim() } catch { 'no reason file' }
+    Assert-Equal 'unsupported path: reason' "creating $unsupportedFile failed" ($unsupportedReason -replace '(?s)^(creating .+ failed): .+$', '$1')
 } finally {
     foreach ($fixture in $sleeping, $hanging) {
         if ($fixture -and -not $fixture.HasExited) {
