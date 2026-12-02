@@ -3,7 +3,9 @@
 //!
 //! It is one window for the whole update: the progress, then, in the same
 //! place, a failure with the step it stopped at. A timer in the window's
-//! thread ticks the [`Follower`] and redraws when something changed.
+//! thread ticks the [`Follower`] and redraws when something changed. A frame
+//! that could not be drawn is retried by a second, slow, one-shot timer,
+//! since the failure screen has no tick.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -70,6 +72,34 @@ const TICK_TIMER: usize = 1;
 const TICK_MS: u32 = 33;
 /// One turn of the spinner, in seconds.
 const SPIN_SECONDS: f32 = 1.2;
+/// The one-shot timer that draws a frame that could not be drawn: the
+/// failure screen has no tick to do it.
+const RETRY_TIMER: usize = 2;
+/// Slow, so that a device that stays broken costs a draw a second.
+const RETRY_MS: u32 = 1000;
+
+/// When the window draws again after a paint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Redraw {
+    /// Never: the frame is on the window.
+    Never,
+    /// At once: the device was lost, and a new target is likely to work.
+    Now,
+    /// After [`RETRY_MS`]: drawing failed or gave up, and drawing at once
+    /// would only fail again.
+    Later,
+}
+
+/// What a paint that came out as `drawn` leaves to do. Nothing else may
+/// ask: painting validates the window, and no timer ticks on the failure
+/// screen, so a frame left undrawn would stay blank.
+fn redraw_after(drawn: &Result<Drawn>) -> Redraw {
+    match drawn {
+        Ok(Drawn::Done) => Redraw::Never,
+        Ok(Drawn::Again) => Redraw::Now,
+        Ok(Drawn::GaveUp) | Err(_) => Redraw::Later,
+    }
+}
 
 /// What the window is doing.
 enum Mode {
@@ -142,6 +172,8 @@ struct State {
     /// What to tell them once the state is free again: raising an event
     /// can call back into the providers.
     pending: Vec<Event>,
+    /// Whether the [`RETRY_TIMER`] runs.
+    retry_pending: bool,
 }
 
 /// See the module documentation.
@@ -293,9 +325,9 @@ impl State {
         }
     }
 
-    /// Draws the window, and says whether it must be drawn again.
-    fn paint(&mut self, window: HWND) -> bool {
-        let Some(screen) = &self.screen else { return false };
+    /// Draws the window, and says when it must be drawn again.
+    fn paint(&mut self, window: HWND) -> Redraw {
+        let Some(screen) = &self.screen else { return Redraw::Never };
         let spin = if self.animate {
             (self.started.elapsed().as_secs_f32() / SPIN_SECONDS).fract()
         } else {
@@ -311,7 +343,30 @@ impl State {
             focus: self.focus_visible.then_some(self.focus),
             spin,
         };
-        matches!(self.painter.paint(window, &frame), Ok(Drawn::Again))
+        redraw_after(&self.painter.paint(window, &frame))
+    }
+
+    /// Does what `redraw` says: asks for a paint now, starts the slow retry
+    /// timer (once, until it fires or a frame is drawn), or stops that timer
+    /// because the frame is on the window.
+    fn schedule(&mut self, window: HWND, redraw: Redraw) {
+        match redraw {
+            Redraw::Now => invalidate(window),
+            Redraw::Later => {
+                if !self.retry_pending {
+                    self.retry_pending = WindowHandle(window).start_timer(RETRY_TIMER, RETRY_MS);
+                }
+            }
+            Redraw::Never => self.stop_retry(window),
+        }
+    }
+
+    /// Stops the retry timer, if it runs.
+    fn stop_retry(&mut self, window: HWND) {
+        if self.retry_pending {
+            WindowHandle(window).stop_timer(RETRY_TIMER);
+            self.retry_pending = false;
+        }
     }
 
     /// The user pressed the button at `index`.
@@ -436,14 +491,13 @@ impl State {
                 let mut paint = PAINTSTRUCT::default();
                 // SAFETY: a live window, inside WM_PAINT.
                 unsafe { BeginPaint(window, &mut paint) };
-                let again = self.paint(window);
+                let redraw = self.paint(window);
                 // SAFETY: matches BeginPaint.
                 _ = unsafe { EndPaint(window, &paint) };
-                // A frame lost with the device: no tick may be left to
-                // ask, as on the failure screen, so ask here.
-                if again {
-                    invalidate(window);
-                }
+                // A frame lost with the device, or not drawn at all: no
+                // tick may be left to ask, as on the failure screen, so ask
+                // here.
+                self.schedule(window, redraw);
             }
             // Everything is drawn in WM_PAINT; erasing would flash.
             WM_ERASEBKGND => return Some(LRESULT(1)),
@@ -469,6 +523,11 @@ impl State {
                 invalidate(window);
             }
             WM_TIMER if wparam.0 == TICK_TIMER => self.tick(window),
+            // One shot: a paint that fails again starts it again.
+            WM_TIMER if wparam.0 == RETRY_TIMER => {
+                self.stop_retry(window);
+                invalidate(window);
+            }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => self.mouse(window, message, lparam),
             // The capture went elsewhere (Alt+Tab, a UAC prompt, WM_CANCELMODE
             // through `DefWindowProc`) before the button came up: the
@@ -650,6 +709,7 @@ impl Window {
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) },
             access: Access::new(),
             pending: Vec::new(),
+            retry_pending: false,
         }));
         let first = lay_out(&Screen::working(None, Step::Preparing, 0), &state.borrow().painter);
         let (x, y, width, height) = placement(&first);
@@ -992,6 +1052,69 @@ mod tests {
                 "({ended:?} before the first tick): expected no screen drawn | received: {screen:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_paint_that_failed_or_gave_up_is_drawn_later_and_a_lost_frame_at_once() {
+        use windows::Win32::Foundation::E_FAIL;
+        let failed: Result<Drawn> = Err(windows::core::Error::from(E_FAIL));
+        for (what, drawn, expected) in [
+            ("drawn", Ok(Drawn::Done), Redraw::Never),
+            ("lost with the device", Ok(Drawn::Again), Redraw::Now),
+            ("lost too often", Ok(Drawn::GaveUp), Redraw::Later),
+            ("EndDraw or the new target failed", failed, Redraw::Later),
+        ] {
+            assert_eq!(redraw_after(&drawn), expected, "(paint {what}): expected the redraw");
+        }
+    }
+
+    #[test]
+    fn a_window_with_no_tick_timer_starts_a_retry_when_a_paint_gives_up_or_fails() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let mut state = window.state.borrow_mut();
+        // The failure screen runs no tick timer: only the retry can draw.
+        assert!(!state.retry_pending, "(new window): expected no retry waiting");
+        state.schedule(window.handle, Redraw::Later);
+        assert!(state.retry_pending, "(paint gave up): expected a retry waiting | received: none");
+        assert!(
+            WindowHandle(window.handle).stop_timer(RETRY_TIMER),
+            "(paint gave up): expected the retry timer to run | received: none"
+        );
+    }
+
+    #[test]
+    fn the_retry_is_spent_when_it_fires_so_that_a_failing_paint_can_start_it_again() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        window.state.borrow_mut().schedule(window.handle, Redraw::Later);
+        // SAFETY: a live window of this thread; the timer id is the only
+        // argument, and the message carries no pointer.
+        unsafe {
+            SendMessageW(window.handle, WM_TIMER, Some(WPARAM(RETRY_TIMER)), Some(LPARAM(0)))
+        };
+        assert!(
+            !window.state.borrow().retry_pending,
+            "(retry fired): expected the timer spent | received: still waiting"
+        );
+        assert!(
+            !WindowHandle(window.handle).stop_timer(RETRY_TIMER),
+            "(retry fired): expected no timer left | received: one running"
+        );
+        let mut state = window.state.borrow_mut();
+        state.schedule(window.handle, Redraw::Later);
+        assert!(state.retry_pending, "(paint failed again): expected a new retry waiting");
+    }
+
+    #[test]
+    fn a_good_frame_stops_the_retry() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let mut state = window.state.borrow_mut();
+        state.schedule(window.handle, Redraw::Later);
+        state.schedule(window.handle, Redraw::Never);
+        assert!(!state.retry_pending, "(good frame): expected no retry waiting");
+        assert!(
+            !WindowHandle(window.handle).stop_timer(RETRY_TIMER),
+            "(good frame): expected the retry timer stopped | received: one running"
+        );
     }
 
     #[test]
