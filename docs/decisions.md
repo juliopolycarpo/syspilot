@@ -1942,7 +1942,16 @@ differs.
   new profile, as after a change. The updates are held as Off while the profile
   is unread. The read gives them its mode, and the first look is the one a
   start with that mode would have made, ten minutes after the start, not one at
-  once.
+  once. The tuning starts with its settings unknown, not empty: the mark of an
+  apply that Windows didn't survive stays, and with it the hold
+  (`Tuning::new`), because whether it still has anything to hold back depends on
+  settings nobody has read. "Apply again" for the tuning does nothing until
+  then. The read gives it its settings as a start would
+  (`Tuning::set_settings_read_late`, not the user's `set_settings`, which lifts
+  the hold): held when the mark is there, a first round when it isn't, the mark
+  cleared when no setting is in effect. The lines the tuning already told stay
+  in their file until the read, which takes them back for the settings that are
+  unchanged.
 
 **Why.** Both went through `load`, which turns a file it can't read into a
 sentence, and the sentence didn't parse. A profile counted as damaged: its
@@ -1981,7 +1990,6 @@ start from their defaults and take the profile in at the read. The update mode
 starts as Off, so the app shows updates off until then, and a user who asks for
 a look still gets it. Uninstalling while the profile is held fails with the reason where it
 used to revert everything, since it goes through `SetProfile`: run it again
-once the file can be read. Left open, in #295: `Tuning::new` finds no setting in
-effect and clears the mark of an apply that Windows didn't survive, so a profile
-that reads late sets its tuning values as a user's change, without the hold that
-mark would have put on them.
+once the file can be read. A service that stops before the profile is read
+leaves the tuning's mark, so the next start holds the values back again, though
+none were set in between (#295).

@@ -112,7 +112,9 @@ read, or can't be set aside, has unknown content and is never replaced:
   power and time and language settings react as at a boot (the power keeper
   looks at the power source again, so the plan for it is switched on), and the
   logger, the update mode and the tuning are given the profile as after a
-  change.
+  change. The tuning takes it as a start would: the mark of an apply Windows
+  didn't survive is kept until then and holds the values back (see
+  [tuning](../tuning.md#if-windows-stops)).
 - Updates are off until the profile is read, whatever the default says: no look
   is scheduled, so a user who turned them off gets none. The read gives them
   the profile's mode and the first look a start would have made, ten minutes

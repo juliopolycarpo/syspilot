@@ -181,7 +181,11 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         );
         let tuner = parts.tuner.take().unwrap_or_else(|| Box::new(NoTuner(queue.clone())));
         let mark = parts.tuning_mark.take().unwrap_or_else(|| Box::new(NoMark));
-        let tuning = Tuning::new(tuner, mark, core.profile().tuning.clone(), Instant::now());
+        // Nothing is known of the settings while the profile can't be read:
+        // the default's none must not clear the mark of an apply that
+        // Windows didn't survive (decision 54).
+        let settings = (!core.profile_unread()).then(|| core.profile().tuning.clone());
+        let tuning = Tuning::new(tuner, mark, settings, Instant::now());
         let for_hardware = queue.clone();
         parts.hardware.notify_when_look_ends(Arc::new(move || for_hardware.push(Event::LookEnded)));
         Ok(Self {
@@ -595,7 +599,14 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             let (mode, clients) = (self.core.profile().updates, self.subscribers.len());
             self.update_step(|updates| updates.set_mode(mode, clients, Instant::now()));
         }
-        if effects.tuning {
+        // Whether or not they differ from the default's: a start that held
+        // the profile has to learn that they are known now, which also ends
+        // its hold when no setting is in effect.
+        let read_late = self.tuning.settings_unread() && !self.core.profile_unread();
+        if read_late {
+            let settings = self.core.profile().tuning.clone();
+            self.tuning_step(|tuning| tuning.set_settings_read_late(settings, Instant::now()));
+        } else if effects.tuning {
             let settings = self.core.profile().tuning.clone();
             self.tuning_step(|tuning| tuning.set_settings(settings, Instant::now()));
         }
@@ -1946,12 +1957,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         /// A host whose enforcer reaches the machine through `os`, which a
         /// test has changed from `fake.os()`; the rest is `fake`'s.
         fn over(os: Os, fake: &FakeOs, catalog: &str) -> Self {
-            Self::build(os, fake, catalog, MemoryStateStore::default(), None)
+            Self::build(os, fake, catalog, MemoryStateStore::default(), None, None)
         }
 
         /// [`SteppedHost::new`] over a store the test keeps a handle to.
         fn with_store(fake: &FakeOs, catalog: &str, store: MemoryStateStore) -> Self {
-            Self::build(fake.os(), fake, catalog, store, None)
+            Self::build(fake.os(), fake, catalog, store, None, None)
         }
 
         /// [`SteppedHost::with_store`] with an updater, whose jobs the test
@@ -1962,7 +1973,22 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             store: MemoryStateStore,
             updater: &FakeUpdater,
         ) -> Self {
-            Self::build(fake.os(), fake, catalog, store, Some(Box::new(updater.clone())))
+            Self::build(fake.os(), fake, catalog, store, Some(Box::new(updater.clone())), None)
+        }
+
+        /// [`SteppedHost::with_store`] with a tuner and the mark of its
+        /// applies, which the test keeps clones of. The tuner answers only
+        /// when [`SteppedHost::run_tuning_jobs`] says so.
+        fn with_tuning(
+            fake: &FakeOs,
+            catalog: &str,
+            store: MemoryStateStore,
+            tuner: &FakeTuner,
+            mark: &FakeApplyMark,
+        ) -> Self {
+            let tuning: (Box<dyn Tuner>, Box<dyn ApplyMark>) =
+                (Box::new(tuner.clone()), Box::new(mark.clone()));
+            Self::build(fake.os(), fake, catalog, store, None, Some(tuning))
         }
 
         fn build(
@@ -1971,6 +1997,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             catalog: &str,
             store: MemoryStateStore,
             updater: Option<Box<dyn Updater>>,
+            tuning: Option<(Box<dyn Tuner>, Box<dyn ApplyMark>)>,
         ) -> Self {
             assert!(
                 is_process_elevated(),
@@ -1986,6 +2013,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 Core::new(os, Box::new(fake.power.clone()), keeper, store, catalog, 26100, true);
             let log_dir = std::env::temp_dir().join(&name);
             std::fs::create_dir_all(&log_dir).unwrap();
+            let (tuner, tuning_mark) = match tuning {
+                Some((tuner, mark)) => (Some(tuner), Some(mark)),
+                None => (None, None),
+            };
             let parts = HostParts {
                 instance: Instance::named(&name).unwrap(),
                 console: true,
@@ -1996,8 +2027,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 fan_store_directory: FAN_STORE.into(),
                 updater,
                 update_log: UPDATE_LOG.into(),
-                tuner: None,
-                tuning_mark: None,
+                tuner,
+                tuning_mark,
             };
             Self { host: Host::new(core, queue, parts).unwrap(), region, log_dir }
         }
@@ -2017,6 +2048,18 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 "(request): expected the loop to go on | received: stop"
             );
             answer.recv().unwrap()
+        }
+
+        /// Runs the look that is due and answers every job the tuning starts
+        /// from `tuner`, until it starts no more. What the loop would do on
+        /// its own when a look is due, without waiting for the clock.
+        fn run_tuning_jobs(&mut self, tuner: &FakeTuner) {
+            self.host.tuning.run_due(Instant::now());
+            let mut answered = 0;
+            while tuner.jobs().len() > answered {
+                answered = tuner.jobs().len();
+                self.host.handle(Event::TuningFinished(tuner.outcome_of_last()));
+            }
         }
 
         /// The keys the host holds a watch on in the hive of the user `sid`.
@@ -2463,6 +2506,167 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
             "(next update look once the profile is read): expected about ten minutes | received: {wake:?}"
         );
         assert!(updater.jobs().is_empty(), "(update jobs): expected none started yet");
+    }
+
+    /// A saved profile that asks for a power limit, held at the next start
+    /// (an antivirus scan, a backup).
+    fn held_profile_with_a_power_limit(tuning: Vec<TuningSetting>) -> MemoryStateStore {
+        let store = MemoryStateStore::default();
+        let profile = Profile { tuning, ..Profile::default() };
+        store.save(crate::core::PROFILE_NAME, &profile.to_toml()).unwrap();
+        store.make_unreadable(crate::core::PROFILE_NAME, true);
+        store
+    }
+
+    /// A tuner whose card is the one of [`tunable_card`].
+    fn tuner_with_the_card() -> FakeTuner {
+        let tuner = FakeTuner::default();
+        tuner.state().backend.devices = vec![tunable_card()];
+        tuner
+    }
+
+    /// What the card has as its power limit now.
+    fn power_limit_on_the_card(tuner: &FakeTuner) -> i32 {
+        tuner.state().backend.devices[0].controls[0].current
+    }
+
+    /// Something that makes the host read a profile it held at start.
+    type ReadsTheProfile = fn(&mut SteppedHost);
+
+    /// The ways a profile held at start gets read that reach the tuning:
+    /// a wake, an event of the host, and a tweak's "Apply again", which comes
+    /// as a request.
+    fn ways_to_read_a_profile_late() -> [(&'static str, ReadsTheProfile); 2] {
+        [
+            ("a wake", |stepped| {
+                stepped.host.handle(Event::Resume);
+            }),
+            ("apply again", |stepped| {
+                let answer = stepped.ask(Request::Reapply { id: "other.scratch".into() }, None);
+                assert!(
+                    matches!(answer, Response::Ok),
+                    "(apply again of a tweak): expected Ok | received: {answer:?}"
+                );
+            }),
+        ]
+    }
+
+    /// #295: a start that held the profile cleared the mark of an apply that
+    /// Windows didn't survive, and the profile read later set the values as a
+    /// user's change, which lifts the hold.
+    #[test]
+    fn a_profile_read_late_after_values_the_machine_did_not_survive_is_held_back() {
+        for (way, read_late) in ways_to_read_a_profile_late() {
+            let store = held_profile_with_a_power_limit(vec![power_limit(-20)]);
+            let (tuner, mark) = (tuner_with_the_card(), FakeApplyMark::left_behind());
+            let mut stepped =
+                SteppedHost::with_tuning(&FakeOs::default(), CATALOG, store.clone(), &tuner, &mark);
+            stepped.host.core.boot();
+            assert!(
+                mark.is_set(),
+                "(mark after a start that can't read the profile, read by {way}): expected it kept | received: cleared"
+            );
+
+            store.make_unreadable(crate::core::PROFILE_NAME, false);
+            read_late(&mut stepped);
+            // What the first status does: looks at the card.
+            stepped.host.tuning.first_look_pending(Instant::now());
+            stepped.run_tuning_jobs(&tuner);
+
+            let jobs = tuner.jobs();
+            assert!(
+                !jobs.is_empty() && jobs.iter().all(|job| job.apply.is_empty()),
+                "(tuner jobs after the profile was read by {way}): expected looks only | received: {jobs:?}"
+            );
+            assert_eq!(
+                power_limit_on_the_card(&tuner),
+                0,
+                "(power limit after the profile was read by {way}): expected the driver's default"
+            );
+            assert!(
+                mark.is_set(),
+                "(mark after the profile was read by {way}): expected it kept | received: cleared"
+            );
+            let states: Vec<_> =
+                stepped.host.tuning.status().devices.into_iter().map(|d| d.state).collect();
+            assert_eq!(
+                states,
+                [TuningState::Held],
+                "(card state after the profile was read by {way})"
+            );
+        }
+    }
+
+    /// The profile read late gets what a start would have given it when the
+    /// last stop was orderly: the values are set.
+    #[test]
+    fn a_profile_read_late_sets_the_tuning_as_a_start_would_after_an_orderly_stop() {
+        for (way, read_late) in ways_to_read_a_profile_late() {
+            let store = held_profile_with_a_power_limit(vec![power_limit(-20)]);
+            let (tuner, mark) = (tuner_with_the_card(), FakeApplyMark::default());
+            let mut stepped =
+                SteppedHost::with_tuning(&FakeOs::default(), CATALOG, store.clone(), &tuner, &mark);
+            stepped.host.core.boot();
+            stepped.run_tuning_jobs(&tuner);
+            assert_eq!(
+                tuner.jobs(),
+                Vec::new(),
+                "(tuner jobs while the profile can't be read, {way}): expected none"
+            );
+
+            store.make_unreadable(crate::core::PROFILE_NAME, false);
+            read_late(&mut stepped);
+            stepped.run_tuning_jobs(&tuner);
+
+            assert_eq!(
+                power_limit_on_the_card(&tuner),
+                -20,
+                "(power limit after the profile was read by {way}): expected the profile's"
+            );
+            // Nobody asked for the values: the history says what set them,
+            // which it doesn't for a user's saved change.
+            let answer = stepped.ask(Request::History { limit: 10 }, None);
+            let Response::History(events) = answer else {
+                panic!("(history): expected a History response | received: {answer:?}")
+            };
+            let id = tuning_history_id(CARD);
+            let lines: Vec<_> = events
+                .into_iter()
+                .filter(|event| event.id == id)
+                .map(|event| (event.kind, event.detail))
+                .collect();
+            assert!(
+                matches!(
+                    lines.as_slice(),
+                    [(HistoryKind::Restored, detail)] if detail.starts_with("Set 1 value again after ")
+                ),
+                "(history of the card after the profile was read by {way}): expected one line for the values set again | received: {lines:?}"
+            );
+        }
+    }
+
+    /// A profile that asks for no tuning ends the hold: the read has to reach
+    /// the tuning although its settings equal the default's.
+    #[test]
+    fn a_profile_read_late_without_tuning_clears_the_mark_a_held_start_kept() {
+        let store = held_profile_with_a_power_limit(Vec::new());
+        let (tuner, mark) = (tuner_with_the_card(), FakeApplyMark::left_behind());
+        let mut stepped =
+            SteppedHost::with_tuning(&FakeOs::default(), CATALOG, store.clone(), &tuner, &mark);
+        stepped.host.core.boot();
+        assert!(mark.is_set(), "(mark while the profile can't be read): expected it kept");
+
+        store.make_unreadable(crate::core::PROFILE_NAME, false);
+        stepped.host.handle(Event::Resume);
+
+        assert!(
+            !mark.is_set(),
+            "(mark once a profile with no tuning is read): expected it cleared | received: kept"
+        );
+        assert!(
+            !stepped.host.tuning.settings_unread(),
+            "(tuning settings once the profile is read): expected them known"
+        );
     }
 
     #[test]
