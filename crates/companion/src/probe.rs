@@ -121,10 +121,12 @@ impl Probe for MachineProbe {
 }
 
 #[cfg(test)]
-pub use fake::ScriptedProbe;
+pub use fake::{PanickingProbe, ScriptedProbe, StuckProbe};
 
 #[cfg(test)]
 mod fake {
+    use std::sync::mpsc::{self, Receiver, Sender};
+
     use super::*;
 
     /// A probe that plays back a list of looks, then repeats the last one.
@@ -133,6 +135,37 @@ mod fake {
     impl Probe for ScriptedProbe {
         fn observe(&mut self) -> Observation {
             if self.0.len() > 1 { self.0.remove(0) } else { self.0[0].clone() }
+        }
+    }
+
+    /// A probe whose look does not return: a service that took the
+    /// connection and never answers. The look returns once the [`Sender`]
+    /// from [`StuckProbe::new`] is dropped, with a new version and an idle
+    /// Windows Installer, which ends the watch and the thread.
+    pub struct StuckProbe(Receiver<()>);
+
+    impl StuckProbe {
+        /// A probe that is stuck, and what lets it go by being dropped.
+        pub fn new() -> (Self, Sender<()>) {
+            let (release, stuck) = mpsc::channel();
+            (Self(stuck), release)
+        }
+    }
+
+    impl Probe for StuckProbe {
+        fn observe(&mut self) -> Observation {
+            // Nothing is ever sent: this waits for the sender to be dropped.
+            _ = self.0.recv();
+            Observation { service: Service::OtherProtocol, installer_busy: false }
+        }
+    }
+
+    /// A probe whose look panics, as a thread that died would.
+    pub struct PanickingProbe;
+
+    impl Probe for PanickingProbe {
+        fn observe(&mut self) -> Observation {
+            panic!("(PanickingProbe): panics on purpose, as a watch thread that died would")
         }
     }
 }
