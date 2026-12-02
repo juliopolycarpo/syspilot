@@ -5340,9 +5340,10 @@ dc = 5
             Some(RegValue::from_dword(1)),
             "(Alice's value after she signs in again): expected it put back"
         );
-        assert!(
-            restarted.next_deadline().is_some(),
-            "(deadline after she signs in again): expected her interval scheduled"
+        assert_eq!(
+            restarted.next_deadline(),
+            Some(fake.clock.monotonic() + Duration::from_secs(60)),
+            "(deadline after she signs in again): expected her 60 s interval scheduled from now"
         );
     }
 
@@ -5595,8 +5596,12 @@ dc = 5
     fn a_history_that_cannot_be_read_is_not_replaced_and_gets_the_new_lines_after_its_own() {
         let mut fixture = Fixture::new();
         fixture.enforcer.note("test.old", HistoryKind::Applied, "an old line");
+        assert_eq!(
+            stored_history_details(&fixture.store),
+            ["an old line"],
+            "(history.toml after a line): expected it saved with that line"
+        );
         let stored = fixture.store.bytes(HISTORY_STATE_NAME);
-        assert!(stored.is_some(), "(history.toml after a line): expected it saved");
         fixture.store.make_unreadable(HISTORY_STATE_NAME, true);
 
         let mut restarted = fixture.restarted();
