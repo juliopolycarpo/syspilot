@@ -186,9 +186,11 @@ fn image_of(process: &OwnedHandle) -> Option<PathBuf> {
 /// Opens process `pid` with `rights`, or `None` when it can't be: there is no
 /// such process, or the caller may not have these rights to it.
 fn open_process(pid: u32, rights: u32) -> Option<OwnedHandle> {
-    // SAFETY: no pointers are passed; a failed open returns null, which
-    // `OwnedHandle::new` rejects.
-    OwnedHandle::new(unsafe { OpenProcess(rights, 0, pid) }).ok()
+    // SAFETY: no pointers are passed.
+    let process = unsafe { OpenProcess(rights, 0, pid) };
+    // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
+    // on failure, which `new` refuses.
+    unsafe { OwnedHandle::new(process) }.ok()
 }
 
 /// Whether `process`, opened with at least `PROCESS_QUERY_LIMITED_INFORMATION`,
@@ -224,9 +226,12 @@ impl ProcessTable for SystemProcesses {
             format!("(process list): expected the running processes | received: {error}")
         };
         // SAFETY: a process snapshot takes no process id and has no
-        // preconditions; failure is checked by `OwnedHandle::new`.
-        let snapshot = OwnedHandle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
-            .map_err(failed)?;
+        // preconditions.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        // SAFETY: `CreateToolhelp32Snapshot` returned `snapshot` to this
+        // caller alone, or `INVALID_HANDLE_VALUE` on failure, which `new`
+        // refuses.
+        let snapshot = unsafe { OwnedHandle::new(snapshot) }.map_err(failed)?;
         let mut entry =
             PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         // SAFETY: `snapshot` is a valid snapshot handle and `entry` a live

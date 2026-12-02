@@ -60,12 +60,11 @@ impl BootId {
 /// The creation time of the System process as a `FILETIME` value, or `None`
 /// when it can't be read or isn't a time.
 fn system_process_creation_time() -> Option<i64> {
-    // SAFETY: no pointers are passed; a failed open returns null, which
-    // `OwnedHandle::new` rejects.
-    let process = OwnedHandle::new(unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, SYSTEM_PROCESS_ID)
-    })
-    .ok()?;
+    // SAFETY: no pointers are passed.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, SYSTEM_PROCESS_ID) };
+    // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
+    // on failure, which `new` refuses.
+    let process = unsafe { OwnedHandle::new(process) }.ok()?;
     let unset = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     let (mut creation, mut exit, mut kernel, mut user) = (unset(), unset(), unset(), unset());
     // SAFETY: `process` was opened with the right the call needs, and the four

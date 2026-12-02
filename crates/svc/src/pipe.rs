@@ -375,7 +375,9 @@ fn create_instance(
             &attributes,
         )
     };
-    OwnedHandle::new(handle)
+    // SAFETY: `CreateNamedPipeW` returned `handle` to this caller alone, or
+    // `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
+    unsafe { OwnedHandle::new(handle) }
 }
 
 /// Creates the pipe and starts serving it. Fails if the name is already
@@ -1333,7 +1335,9 @@ mod tests {
                 ptr::null_mut(),
             )
         };
-        let handle = OwnedHandle::new(handle).unwrap_or_else(|error| {
+        // SAFETY: `CreateFileW` returned `handle` to this caller alone, or
+        // `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
+        let handle = unsafe { OwnedHandle::new(handle) }.unwrap_or_else(|error| {
             panic!("(connect with dynamic tracking): expected a pipe handle | received: {error}")
         });
         PipeStream::from_handle(handle)

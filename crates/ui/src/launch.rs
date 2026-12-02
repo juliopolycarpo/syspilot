@@ -125,7 +125,9 @@ pub fn is_elevated() -> bool {
         return false;
     }
     // Closed when it goes out of scope, whichever way this returns.
-    let Ok(token) = OwnedHandle::new(token) else { return false };
+    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
+    // handle in `token` that nothing else owns.
+    let Ok(token) = (unsafe { OwnedHandle::new(token) }) else { return false };
     token_is_elevated(&token).unwrap_or(false)
 }
 
@@ -321,7 +323,9 @@ fn open_real_directory(directory: &Path, what: &str, extra_access: u32) -> io::R
             format!("({what} {}): expected a directory | received: {found}", directory.display()),
         ));
     }
-    OwnedHandle::new(opened.into_raw_handle() as HANDLE)
+    // SAFETY: `into_raw_handle` gave up the file's ownership of the handle, so
+    // the wrapper is its only owner.
+    unsafe { OwnedHandle::new(opened.into_raw_handle() as HANDLE) }
 }
 
 /// The companion's folder, checked and held open together with the data

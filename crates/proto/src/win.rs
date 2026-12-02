@@ -116,18 +116,47 @@ pub struct OwnedHandle(std::os::windows::io::OwnedHandle);
 
 impl OwnedHandle {
     /// Takes ownership of `handle`, or returns the last OS error when it is
-    /// null or `INVALID_HANDLE_VALUE`.
-    #[expect(
-        clippy::not_unsafe_ptr_arg_deref,
-        reason = "taking ownership of a handle the caller just created has always been safe here; \
-                  making it `unsafe` would touch every caller in the workspace"
-    )]
-    pub fn new(handle: HANDLE) -> io::Result<Self> {
+    /// null or `INVALID_HANDLE_VALUE`, in which case nothing is owned.
+    ///
+    /// Std's `HandleOrNull` and `HandleOrInvalid` each refuse only one of
+    /// those two values and report no OS error, and a Win32 call returns one
+    /// or the other, so this checks both itself.
+    ///
+    /// # Safety
+    ///
+    /// A `handle` that is neither null nor `INVALID_HANDLE_VALUE` must be an
+    /// open handle that the caller owns and that nothing else closes. The
+    /// result closes it on drop, so the caller must not use or close the raw
+    /// value afterwards. A handle a Win32 call just returned to the caller, or
+    /// one given up with `into_raw_handle`, meets this.
+    ///
+    /// # Examples
+    ///
+    /// Safe code can't call it:
+    ///
+    /// ```compile_fail,E0133
+    /// use syspilot_proto::win::OwnedHandle;
+    ///
+    /// let _ = OwnedHandle::new(std::ptr::null_mut());
+    /// ```
+    ///
+    /// The same call in an `unsafe` block compiles, and a null handle is
+    /// refused:
+    ///
+    /// ```
+    /// use syspilot_proto::win::OwnedHandle;
+    ///
+    /// // SAFETY: null is the refused case; nothing is owned or closed.
+    /// let refused = unsafe { OwnedHandle::new(std::ptr::null_mut()) };
+    /// assert!(refused.is_err(), "(OwnedHandle::new(null)): expected an error");
+    /// ```
+    pub unsafe fn new(handle: HANDLE) -> io::Result<Self> {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             Err(io::Error::last_os_error())
         } else {
             // SAFETY: `handle` is neither null nor invalid, and the caller
-            // hands over its sole ownership, so std may close it on drop.
+            // promises it is open, owned and closed by nothing else, so std
+            // may close it on drop.
             Ok(Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) }))
         }
     }
@@ -619,7 +648,9 @@ impl MappedSection {
         // Read before any other API call: it reports an existing section
         // even when the call succeeded.
         let already_exists = last_error_code() == ERROR_ALREADY_EXISTS;
-        let handle = OwnedHandle::new(handle)?;
+        // SAFETY: `CreateFileMappingW` returned `handle` to this caller alone,
+        // or null on failure, which `new` refuses.
+        let handle = unsafe { OwnedHandle::new(handle) }?;
         if already_exists {
             return Err(io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS as i32));
         }
@@ -647,7 +678,10 @@ impl ReadOnlySection {
         let name = wide(name);
         // SAFETY: `name` is NUL-terminated and outlives the call.
         let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
-        Ok(Self { view: SectionView::map(OwnedHandle::new(handle)?, FILE_MAP_READ)? })
+        // SAFETY: `OpenFileMappingW` returned `handle` to this caller alone,
+        // or null on failure, which `new` refuses.
+        let handle = unsafe { OwnedHandle::new(handle) }?;
+        Ok(Self { view: SectionView::map(handle, FILE_MAP_READ)? })
     }
 
     /// A reader of the section, or why it is not one this build can read.
@@ -988,7 +1022,9 @@ mod tests {
         {
             // SAFETY: trivially safe; sets the calling thread's last error.
             unsafe { SetLastError(ERROR_INVALID_HANDLE) };
-            let error = OwnedHandle::new(handle).unwrap_err();
+            // SAFETY: null and `INVALID_HANDLE_VALUE` are the refused cases;
+            // nothing is owned or closed.
+            let error = unsafe { OwnedHandle::new(handle) }.unwrap_err();
             assert_eq!(
                 error.raw_os_error(),
                 Some(ERROR_INVALID_HANDLE as i32),
@@ -1018,7 +1054,9 @@ mod tests {
                 .open(&path)
         };
         let raw = unshared().unwrap().into_raw_handle();
-        let owned = OwnedHandle::new(raw).unwrap();
+        // SAFETY: `into_raw_handle` gave up the file's ownership of `raw`, so
+        // `owned` is its only owner.
+        let owned = unsafe { OwnedHandle::new(raw) }.unwrap();
         assert_eq!(owned.raw(), raw, "(OwnedHandle::raw): expected the wrapped handle");
         let while_held = unshared().map(drop).map_err(|error| error.raw_os_error());
         drop(owned);
@@ -1110,14 +1148,19 @@ mod tests {
         // out-pointer.
         let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
         assert_ne!(opened, 0, "(OpenProcessToken): {}", io::Error::last_os_error());
-        OwnedHandle::new(token).expect("(process token): expected a handle")
+        // SAFETY: on success `OpenProcessToken` returned `token` to this
+        // caller alone; on failure the assert above has already stopped the
+        // test.
+        unsafe { OwnedHandle::new(token) }.expect("(process token): expected a handle")
     }
 
     /// A handle that is not a token: an open file.
     fn file_handle() -> OwnedHandle {
         use std::os::windows::io::IntoRawHandle;
         let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
-        OwnedHandle::new(file.into_raw_handle()).unwrap()
+        // SAFETY: `into_raw_handle` gave up the file's ownership of the
+        // handle, so the wrapper is its only owner.
+        unsafe { OwnedHandle::new(file.into_raw_handle()) }.unwrap()
     }
 
     /// What `whoami` prints for `arguments`, which no code of ours produced.

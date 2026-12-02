@@ -44,7 +44,10 @@ pub(crate) fn server_instance(name: &str, max_instances: u32) -> io::Result<Pipe
             ptr::null(),
         )
     };
-    Ok(PipeStream::from_handle(OwnedHandle::new(handle)?))
+    // SAFETY: `CreateNamedPipeW` returned `handle` to this caller alone, or
+    // `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
+    let handle = unsafe { OwnedHandle::new(handle) }?;
+    Ok(PipeStream::from_handle(handle))
 }
 
 /// Drops the client of `server` and waits for the next one, so that the

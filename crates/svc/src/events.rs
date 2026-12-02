@@ -85,7 +85,10 @@ impl EventQueue {
     pub fn new() -> io::Result<Arc<Self>> {
         // SAFETY: null attributes and name create an anonymous event;
         // auto-reset, initially not signalled.
-        let signal = OwnedHandle::new(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) })?;
+        let signal = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+        // SAFETY: `CreateEventW` returned `signal` to this caller alone, or
+        // null on failure, which `new` refuses.
+        let signal = unsafe { OwnedHandle::new(signal) }?;
         Ok(Arc::new(Self { events: Mutex::new(Some(VecDeque::new())), signal }))
     }
 

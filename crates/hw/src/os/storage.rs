@@ -644,7 +644,9 @@ impl DriveOpener for WindowsDrives {
                 ptr::null_mut(),
             )
         };
-        let handle = OwnedHandle::new(handle).ok()?;
+        // SAFETY: `CreateFileW` returned `handle` to this caller alone, or
+        // `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
+        let handle = unsafe { OwnedHandle::new(handle) }.ok()?;
         let identity = read_identity(&handle, index);
         let is_nvme = identity.bus == "NVMe";
         Some((

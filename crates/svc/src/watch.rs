@@ -74,8 +74,10 @@ impl ActiveWatch {
         let key = open_key(&spec.hive, &spec.key, KEY_NOTIFY).ok().flatten()?;
         // SAFETY: null attributes and name create an anonymous auto-reset
         // event, initially not signalled.
-        let event =
-            OwnedHandle::new(unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) }).ok()?;
+        let event = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+        // SAFETY: `CreateEventW` returned `event` to this caller alone, or
+        // null on failure, which `new` refuses.
+        let event = unsafe { OwnedHandle::new(event) }.ok()?;
         let context = Box::into_raw(Box::new(CallbackContext { queue: queue.clone(), id }));
         // SAFETY: the callback matches the required signature; `context`
         // stays valid until `drop` has waited for outstanding callbacks.

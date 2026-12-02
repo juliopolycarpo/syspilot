@@ -206,7 +206,9 @@ pub(crate) fn open_itself(path_w: &[u16], access: u32) -> Result<OwnedHandle, u3
         )
     };
     let code = last_error_code();
-    OwnedHandle::new(raw).map_err(|_| code)
+    // SAFETY: `CreateFileW` returned `raw` to this caller alone, or
+    // `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
+    unsafe { OwnedHandle::new(raw) }.map_err(|_| code)
 }
 
 /// The file attributes of an open file or directory.

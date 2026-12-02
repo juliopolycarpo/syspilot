@@ -126,7 +126,9 @@ fn user_token(sid: Option<&str>) -> Result<Option<OwnedHandle>, OsError> {
         let mut token: HANDLE = ptr::null_mut();
         // SAFETY: `token` is a valid out-pointer.
         if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
-            let token = OwnedHandle::new(token).map_err(|error| {
+            // SAFETY: the call succeeded, so `WTSQueryUserToken` stored a new
+            // token handle in `token` that nothing else owns.
+            let token = unsafe { OwnedHandle::new(token) }.map_err(|error| {
                 os_error("query the user token", error.raw_os_error().unwrap_or(0) as u32)
             })?;
             let wanted = sid.is_none_or(|sid| {
@@ -202,7 +204,10 @@ pub fn process_user_sid() -> Option<String> {
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return None;
     }
-    token_user_sid(&OwnedHandle::new(token).ok()?)
+    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
+    // handle in `token` that nothing else owns.
+    let token = unsafe { OwnedHandle::new(token) }.ok()?;
+    token_user_sid(&token)
 }
 
 /// The SID of the user the calling thread impersonates, if it does.
@@ -217,7 +222,10 @@ pub fn thread_user_sid() -> Option<String> {
     if unsafe { OpenThreadToken(thread, TOKEN_QUERY, 1, &mut token) } == 0 {
         return None;
     }
-    token_user_sid(&OwnedHandle::new(token).ok()?)
+    // SAFETY: the call succeeded, so `OpenThreadToken` stored a new token
+    // handle in `token` that nothing else owns.
+    let token = unsafe { OwnedHandle::new(token) }.ok()?;
+    token_user_sid(&token)
 }
 
 /// The SID of the user logged on to `session`, if any.
@@ -229,7 +237,10 @@ pub fn session_user_sid(session: u32) -> Option<String> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: `token` is a valid out-pointer.
     if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
-        return token_user_sid(&OwnedHandle::new(token).ok()?);
+        // SAFETY: the call succeeded, so `WTSQueryUserToken` stored a new
+        // token handle in `token` that nothing else owns.
+        let token = unsafe { OwnedHandle::new(token) }.ok()?;
+        return token_user_sid(&token);
     }
     if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
         return process_user_sid();
@@ -296,8 +307,10 @@ fn run_with_token(
     // in time after starting something meant to keep running (`cmd /c
     // start ...`, a script that launches a helper), which ends with it.
     // SAFETY: null attributes and name create an anonymous job.
-    let job = OwnedHandle::new(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })
-        .map_err(|_| last_error(context()))?;
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    // SAFETY: `CreateJobObjectW` returned `job` to this caller alone, or null
+    // on failure, which `new` refuses.
+    let job = unsafe { OwnedHandle::new(job) }.map_err(|_| last_error(context()))?;
     // SAFETY: the structure is plain data for which all-zero is valid.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -371,8 +384,13 @@ fn run_with_token(
     if created == 0 {
         return Err(last_error(context()));
     }
-    let process_handle = OwnedHandle::new(process.hProcess).map_err(|_| last_error(context()))?;
-    let thread_handle = OwnedHandle::new(process.hThread).map_err(|_| last_error(context()))?;
+    // SAFETY: `created` is non-zero, so the process creation call stored a
+    // new process handle in `process` that nothing else owns.
+    let process_handle =
+        unsafe { OwnedHandle::new(process.hProcess) }.map_err(|_| last_error(context()))?;
+    // SAFETY: as above, for the primary thread's handle.
+    let thread_handle =
+        unsafe { OwnedHandle::new(process.hThread) }.map_err(|_| last_error(context()))?;
 
     // The process is still suspended, so it cannot spawn a child that
     // escapes the job. If assignment fails the process itself is still

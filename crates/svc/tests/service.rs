@@ -228,8 +228,10 @@ impl StandardUser {
             unsafe { OpenProcessToken(current_process, TOKEN_ALL_ACCESS, &mut process_token) };
         assert_ne!(opened, 0, "open the process token: {}", std::io::Error::last_os_error());
         // Closed when it goes out of scope, on a failed assertion as well.
+        // SAFETY: the assert above passed, so `OpenProcessToken` stored a new
+        // token handle in `process_token` that nothing else owns.
         let process_token =
-            OwnedHandle::new(process_token).expect("(process token): expected a handle");
+            unsafe { OwnedHandle::new(process_token) }.expect("(process token): expected a handle");
         // SAFETY: `process_token` is valid; no SIDs or privileges are
         // listed explicitly; the flag asks for the standard-user variant.
         let created = unsafe {
@@ -246,7 +248,10 @@ impl StandardUser {
             )
         };
         assert_ne!(created, 0, "create the filtered token: {}", std::io::Error::last_os_error());
-        let filtered = OwnedHandle::new(filtered).expect("(filtered token): expected a handle");
+        // SAFETY: the assert above passed, so `CreateRestrictedToken` stored a
+        // new token handle in `filtered` that nothing else owns.
+        let filtered =
+            unsafe { OwnedHandle::new(filtered) }.expect("(filtered token): expected a handle");
         // SAFETY: `filtered` is a valid token, created by the call above.
         let impersonating = unsafe { ImpersonateLoggedOnUser(filtered.raw()) };
         assert_ne!(impersonating, 0, "impersonate: {}", std::io::Error::last_os_error());
