@@ -2202,11 +2202,12 @@ has times and no frequency. D3DKMT would change what the GPU load means. Opening
 the counter on a thread of its own (decision 46) moved the wait to the next
 probe.
 
-**Cost.** Windows 10 version 1607 or later: the functions are documented from
-there and the worker imports them from `advapi32`, so on an older build it
-wouldn't start and the service would show no sensors. The README says Windows
-10 or 11. The module reads the answer buffers by hand and has a formula for
-three counter types (raw counts, 100 ns timers, averages over a base), so a
+**Cost.** No new limit on the Windows version: the functions are documented
+from Windows 10 version 1607, and the worker imports them from `advapi32`, so a
+build older than that wouldn't start the worker. The app already needs Windows
+10 1809 (the minimum of windows-reactor, in `docs/research/ui-toolkits.md`),
+which is later. The module reads the answer buffers by hand and has a formula
+for three counter types (raw counts, 100 ns timers, averages over a base), so a
 counter of another type needs a formula and a comparison with PDH before it can
 be added. Only sets registered with the v2 API are found, which these four are,
 and a path with no instance (a set of a single instance) is refused, because no
