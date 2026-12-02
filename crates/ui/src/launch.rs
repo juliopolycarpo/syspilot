@@ -13,9 +13,9 @@ use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::update::{COMPANION_EXECUTABLE, CompanionTheme};
 use syspilot_proto::win::{
     OwnedHandle, SecurityDescriptor, create_dir_with, is_owned_by_system_or_administrators,
-    program_data_directory, token_is_elevated, wide, windows_directory,
+    last_error_code, program_data_directory, token_is_elevated, wide, windows_directory,
 };
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::{HANDLE, SetLastError};
 use windows_sys::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
@@ -27,7 +27,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{
+    SE_ERR_ACCESSDENIED, SE_ERR_ASSOCINCOMPLETE, SE_ERR_DDEBUSY, SE_ERR_DDEFAIL, SE_ERR_DDETIMEOUT,
+    SE_ERR_DLLNOTFOUND, SE_ERR_FNF, SE_ERR_NOASSOC, SE_ERR_OOM, SE_ERR_PNF, SE_ERR_SHARE,
+    ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// Argument [`relaunch_elevated`] adds, so the copy it starts knows it was
@@ -96,6 +100,9 @@ fn is_web_link(link: &str) -> bool {
 
 fn shell_execute(verb: &str, file: &str, parameters: &str) -> io::Result<()> {
     let (verb, file, parameters) = (wide(verb), wide(file), wide(parameters));
+    // SAFETY: trivially safe; it only sets this thread's last error. Cleared so
+    // that what is read after the call is the call's own and not an older one.
+    unsafe { SetLastError(0) };
     // SAFETY: the three strings are NUL-terminated buffers that outlive the
     // call; the remaining pointers are optional and null.
     let result = unsafe {
@@ -108,8 +115,42 @@ fn shell_execute(verb: &str, file: &str, parameters: &str) -> io::Result<()> {
             SW_SHOWNORMAL,
         )
     };
-    // ShellExecute reports success as a value above 32.
-    if result as usize > 32 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    // Read at once, before anything else can replace it.
+    shell_execute_outcome(result as usize, last_error_code())
+}
+
+/// What `ShellExecuteW` returned and the last error it left, as a result.
+///
+/// It reports success as a value above 32 and failure as a code of 32 or
+/// less (`SE_ERR_*`, some of them also Win32 error numbers). It does not
+/// always set the last error: the value can be 0 (nothing was set) or left
+/// over from an earlier call, so the code is the answer unless Windows says
+/// more. A refused consent prompt is the case that does set one: the code is
+/// `SE_ERR_ACCESSDENIED` and the last error `ERROR_CANCELLED`, which says
+/// "canceled by the user" where the code says "access denied".
+fn shell_execute_outcome(code: usize, last_error: u32) -> io::Result<()> {
+    if code > 32 {
+        return Ok(());
+    }
+    if last_error != 0 {
+        return Err(io::Error::from_raw_os_error(last_error as i32));
+    }
+    let reason = match code as u32 {
+        // These three are Win32 error numbers as well: Windows words them.
+        SE_ERR_FNF | SE_ERR_PNF | SE_ERR_ACCESSDENIED => {
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        0 | SE_ERR_OOM => "Windows ran out of memory.",
+        SE_ERR_SHARE => "The file is in use by another program.",
+        SE_ERR_NOASSOC => "No program is set to open this kind of file.",
+        SE_ERR_ASSOCINCOMPLETE => "The program for this kind of file isn't set up correctly.",
+        SE_ERR_DDEBUSY | SE_ERR_DDEFAIL | SE_ERR_DDETIMEOUT => {
+            "The program for this kind of file didn't answer."
+        }
+        SE_ERR_DLLNOTFOUND => "A library the program needs wasn't found.",
+        _ => "Windows couldn't start it.",
+    };
+    Err(io::Error::other(format!("{reason} (ShellExecute result {code})")))
 }
 
 /// Whether this process runs with an elevated (full administrator) token.
@@ -650,6 +691,75 @@ mod tests {
         let groups = std::process::Command::new("whoami").arg("/groups").output().unwrap();
         let high = String::from_utf8_lossy(&groups.stdout).contains("S-1-16-12288");
         assert_eq!(is_elevated(), high, "(elevation): whoami says high integrity: {high}");
+    }
+
+    #[test]
+    fn a_result_above_32_is_success_whatever_the_last_error_says() {
+        for (code, last_error) in [(33, 0), (42, 0), (33, 5), (usize::MAX, 1223)] {
+            let outcome = shell_execute_outcome(code, last_error);
+            assert!(
+                outcome.is_ok(),
+                "(ShellExecute result {code}, last error {last_error}): expected success | received: {outcome:?}"
+            );
+        }
+    }
+
+    /// `ShellExecuteW` reports most failures by the code alone and leaves the
+    /// last error at 0, which reads as "The operation completed successfully.
+    /// (os error 0)".
+    #[test]
+    fn a_failure_code_with_no_last_error_says_what_failed() {
+        let no_program = shell_execute_outcome(31, 0).unwrap_err();
+        assert_eq!(
+            no_program.to_string(),
+            "No program is set to open this kind of file. (ShellExecute result 31)",
+            "(SE_ERR_NOASSOC, last error 0)"
+        );
+        assert_ne!(no_program.raw_os_error(), Some(0), "(SE_ERR_NOASSOC): expected no os error 0");
+
+        let missing = shell_execute_outcome(2, 0).unwrap_err();
+        assert_eq!(
+            missing.raw_os_error(),
+            Some(2),
+            "(SE_ERR_FNF, last error 0): expected os error 2 | received: {missing}"
+        );
+        let denied = shell_execute_outcome(5, 0).unwrap_err();
+        assert_eq!(
+            denied.raw_os_error(),
+            Some(5),
+            "(SE_ERR_ACCESSDENIED, last error 0): expected os error 5 | received: {denied}"
+        );
+
+        let nothing = shell_execute_outcome(0, 0).unwrap_err();
+        assert_eq!(
+            nothing.to_string(),
+            "Windows ran out of memory. (ShellExecute result 0)",
+            "(result 0, last error 0)"
+        );
+        let unknown = shell_execute_outcome(17, 0).unwrap_err();
+        assert_eq!(
+            unknown.to_string(),
+            "Windows couldn't start it. (ShellExecute result 17)",
+            "(result 17, last error 0)"
+        );
+    }
+
+    /// Declining the consent prompt: the code is "access denied", the last
+    /// error is what names it.
+    #[test]
+    fn a_last_error_wins_over_the_code() {
+        let refused = shell_execute_outcome(0, 1223).unwrap_err();
+        assert_eq!(
+            refused.raw_os_error(),
+            Some(1223),
+            "(result 0, ERROR_CANCELLED): expected os error 1223 | received: {refused}"
+        );
+        let canceled = shell_execute_outcome(5, 1223).unwrap_err();
+        assert_eq!(
+            canceled.raw_os_error(),
+            Some(1223),
+            "(SE_ERR_ACCESSDENIED, ERROR_CANCELLED): expected os error 1223 | received: {canceled}"
+        );
     }
 
     #[test]
