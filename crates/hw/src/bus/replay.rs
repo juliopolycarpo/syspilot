@@ -1067,10 +1067,10 @@ mod tests {
         assert_eq!(out.len(), 4, "(batch results): expected the old entry and three more");
         assert_eq!(out[0], Ok(99));
         assert_eq!(out[1], Ok(5));
-        assert!(
-            out[2].is_err(),
-            "(result 2): expected the unrecorded register to fail | received: {:?}",
-            out[2]
+        assert_eq!(
+            out[2],
+            Err(unrecorded_msr(CPU0, 0x10)),
+            "(result 2): expected the unrecorded register to fail"
         );
         assert_eq!(out[3], Ok(6));
         let recorded = fixture.lock().unwrap().clone();

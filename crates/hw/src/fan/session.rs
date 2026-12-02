@@ -650,7 +650,12 @@ may-stop = false
         let grant = rig.catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let channel = grant.channel(1).unwrap();
         let good = curve("board.pwm1");
-        assert!(good.validate().is_ok() && plan_for(&good, channel).is_ok(), "setup: a good curve");
+        assert_eq!(good.validate(), Ok(()), "setup: a good curve for the profile");
+        assert_eq!(
+            plan_for(&good, channel).map(|_| ()),
+            Ok(()),
+            "setup: a good curve for the engine"
+        );
 
         let mut too_hot = curve("board.pwm1");
         too_hot.points = vec![ProfilePoint(40, 30), ProfilePoint(126, 100)];
@@ -658,18 +663,41 @@ may-stop = false
         falling.points = vec![ProfilePoint(40, 60), ProfilePoint(60, 30), ProfilePoint(80, 100)];
         let mut repeated = curve("board.pwm1");
         repeated.sources = vec![CPU.into(), CPU.into()];
-        for (name, bad) in [
-            ("a point above 125 °C", too_hot),
-            ("falling duty", falling),
-            ("a repeated source", repeated),
+        for (name, bad, engine_message, profile_message) in [
+            (
+                "a point above 125 °C",
+                too_hot,
+                "(fan curve): expected point 1 temperature within -20..=125 °C | received: 126 °C",
+                "(profile.fan[board.pwm1].points): expected temperatures of 125 °C or less | \
+                 received: \"126\"",
+            ),
+            (
+                "falling duty",
+                falling,
+                "(fan curve): expected point 1 duty not below point 0 (60 %) | received: 30 %",
+                "(profile.fan[board.pwm1].points): expected duty that never decreases as the \
+                 temperature rises | received: \"60 % then 30 %\"",
+            ),
+            (
+                "a repeated source",
+                repeated,
+                "(temperature source): expected each sensor listed once | \
+                 received: `cpu.package.temp` twice",
+                "(profile.fan[board.pwm1].sources): expected each sensor listed once | \
+                 received: \"cpu.package.temp again at position 2\"",
+            ),
         ] {
-            assert!(
-                plan_for(&bad, channel).is_err(),
-                "({name}): expected the engine to refuse the curve | received a plan"
+            let planned = plan_for(&bad, channel).map(|_| ());
+            assert_eq!(
+                planned,
+                Err(engine_message.to_owned()),
+                "({name}): expected the engine to refuse the curve"
             );
-            assert!(
-                bad.validate().is_err(),
-                "({name}): expected the profile to refuse what the engine refuses | received: valid"
+            let validated = bad.validate().map_err(|error| error.to_string());
+            assert_eq!(
+                validated,
+                Err(profile_message.to_owned()),
+                "({name}): expected the profile to refuse what the engine refuses"
             );
         }
     }
@@ -753,7 +781,14 @@ may-stop = false
             "(stop with the ISA mutex held): expected a channel not handed back to say so | \
              received: {runtime:?}"
         );
-        assert!(runtime[0].problem.is_some(), "the reason is reported: {runtime:?}");
+        assert_eq!(
+            runtime[0].problem.as_deref(),
+            Some(
+                "pwm1: restoring the BIOS registers: (isa bus): expected the shared bus mutex \
+                 within the wait limit | received: held by another program"
+            ),
+            "(problem of the pending release): expected the reason reported"
+        );
         assert!(session.has_work(), "a stopped session with a pending release is not done");
         assert!(rig.store.0.lock().unwrap().len() == 1, "the saved original is kept");
         assert_eq!(rig.register(0x102), BIOS_MODE & 0x0F, "still manual: nothing could be written");

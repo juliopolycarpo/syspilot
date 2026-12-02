@@ -954,7 +954,11 @@ mod tests {
                 "(smbios): expected structure length >= 4 at offset {bad_offset} | received: 2"
             )
         );
-        assert!(parsed.tables.board.is_some(), "structures before the damage are kept");
+        assert_eq!(
+            parsed.tables.board.and_then(|board| board.manufacturer).as_deref(),
+            Some("Board"),
+            "(board before the damage): expected it kept"
+        );
     }
 
     #[test]

@@ -1497,7 +1497,12 @@ mod tests {
             let monitored = chip.read_battery_monitor(&mut io).unwrap();
             let volts = chip.read_voltages(&mut io, monitored).unwrap();
             assert_eq!(volts[8].is_some(), present, "monitor register {enable:#x}");
-            assert!(volts[7].is_some(), "other inputs do not depend on it");
+            let divider = if DIVIDED_INPUTS.contains(&7) { 2.0 } else { 1.0 };
+            assert_eq!(
+                volts[7],
+                Some(f64::from(0x10u8) * VOLTS_PER_COUNT * divider),
+                "(input 7, monitor register {enable:#x}): expected it not to depend on the monitor"
+            );
         }
     }
 
