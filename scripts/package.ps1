@@ -204,10 +204,15 @@ $package = Join-Path $repository "dist\$name.msi"
 if (Test-Path -LiteralPath $package) {
     Remove-Item -LiteralPath $package -Force
 }
+# The compressed cabinet is most of a build's time, and the two test packages
+# of test-package.ps1 differ in the version alone: WiX reuses a cabinet from
+# its cache when every file in it has the same content, so the second package
+# takes seconds. A package for release is always built from scratch.
+$cabinetCache = if ($Instance -ne 'SysPilot') { '-cabcache', (Join-Path $repository 'target\wix-cabinet-cache') } else { @() }
 & $wix build (Join-Path $repository 'installer\syspilot.wxs') `
     -arch x64 -ext WixToolset.Util.wixext -pdbtype none `
     -d "Stage=$stage" -d "Version=$version" -d "Instance=$Instance" `
-    -o $package
+    @cabinetCache -o $package
 if ($LASTEXITCODE -ne 0) {
     throw "(installer): expected wix to build the package | received: exit code $LASTEXITCODE"
 }
