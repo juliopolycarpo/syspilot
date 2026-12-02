@@ -149,7 +149,7 @@ fn d2d_rect(rect: &Rect) -> D2D_RECT_F {
 }
 
 fn point(x: f32, y: f32) -> Vector2 {
-    Vector2 { X: x, Y: y }
+    Vector2 { x, y }
 }
 
 /// Where the arc of [`Painter::arc_geometry`] goes: turned clockwise by
@@ -157,7 +157,7 @@ fn point(x: f32, y: f32) -> Vector2 {
 fn arc_transform(center: Vector2, turn: f32) -> Matrix3x2 {
     let (sin, cos) = (turn * 2.0 * PI).sin_cos();
     // Row vectors, y down: a clockwise turn on screen.
-    Matrix3x2 { M11: cos, M12: sin, M21: -sin, M22: cos, M31: center.X, M32: center.Y }
+    Matrix3x2 { m11: cos, m12: sin, m21: -sin, m22: cos, m31: center.x, m32: center.y }
 }
 
 fn utf16(text: &str) -> Vec<u16> {
@@ -704,8 +704,8 @@ impl Canvas<'_> {
                 let arm = 5.0;
                 let cross = |dx: f32| {
                     self.line(
-                        point(center.X - dx, center.Y - arm),
-                        point(center.X + dx, center.Y + arm),
+                        point(center.x - dx, center.y - arm),
+                        point(center.x + dx, center.y + arm),
                         2.0,
                         palette.on_critical,
                     );
@@ -866,7 +866,7 @@ mod tests {
             for step in 0..=300 {
                 let turn = start + sweep * step as f32 / 300.0;
                 let angle = turn * 2.0 * PI;
-                let (x, y) = (center.X + radius * angle.sin(), center.Y - radius * angle.cos());
+                let (x, y) = (center.x + radius * angle.sin(), center.y - radius * angle.cos());
                 (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
             }
             let transform = arc_transform(center, start);

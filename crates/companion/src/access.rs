@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
@@ -16,12 +16,12 @@ use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
-    HeadingLevel1, IInvokeProvider_Impl, IRangeValueProvider_Impl, IRawElementProviderFragment,
-    IRawElementProviderFragment_Impl, IRawElementProviderFragmentRoot,
-    IRawElementProviderFragmentRoot_Impl, IRawElementProviderSimple,
-    IRawElementProviderSimple_Impl, NavigateDirection, NavigateDirection_FirstChild,
-    NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
-    NavigateDirection_PreviousSibling, NotificationKind_ActionCompleted,
+    HeadingLevel1, IInvokeProvider, IInvokeProvider_Impl, IRangeValueProvider,
+    IRangeValueProvider_Impl, IRawElementProviderFragment, IRawElementProviderFragment_Impl,
+    IRawElementProviderFragmentRoot, IRawElementProviderFragmentRoot_Impl,
+    IRawElementProviderSimple, IRawElementProviderSimple_Impl, NavigateDirection,
+    NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
+    NavigateDirection_Parent, NavigateDirection_PreviousSibling, NotificationKind_ActionCompleted,
     NotificationProcessing_ImportantMostRecent, ProviderOptions,
     ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
     StructureChangeType_ChildrenInvalidated, UIA_AutomationFocusChangedEventId,
@@ -35,7 +35,7 @@ use windows::Win32::UI::Accessibility::{
     UiaRaiseStructureChangedEvent, UiaRect, UiaReturnRawElementProvider,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
-use windows::core::{BOOL, BSTR, Error, IUnknown, Interface, Result};
+use windows::core::{BOOL, BSTR, Error, IUnknown, Interface, Result, implement};
 
 use crate::layout::{Layout, Rect};
 use crate::progress::BAR_END;
@@ -65,6 +65,16 @@ pub struct Shared {
     view: RefCell<Option<View>>,
     root: RefCell<Option<IRawElementProviderSimple>>,
 }
+
+// SAFETY: the `RefCell`s and the interface pointer inside are only touched on
+// the window's thread: the providers ask UI Automation for `UseComThreading`
+// and the thread is a single-threaded apartment (see `Element`), so COM calls
+// into them there and nowhere else. The toolkit that makes COM objects
+// require `Send + Sync` of their state, which this is not by type.
+unsafe impl Send for Shared {}
+
+// SAFETY: as for `Send` above: no second thread ever holds a reference.
+unsafe impl Sync for Shared {}
 
 /// A part of the window a screen reader can land on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,44 +202,26 @@ fn runtime_number(part: Part) -> i32 {
     }
 }
 
-/// The COM object, alone in its module: the code `implement` writes casts
-/// its tables in a way the workspace lints refuse.
-mod provider {
-    #![expect(trivial_casts, reason = "in the COM tables the implement macro writes")]
-
-    use std::rc::Rc;
-
-    use windows::Win32::UI::Accessibility::{
-        IInvokeProvider, IRangeValueProvider, IRawElementProviderFragment,
-        IRawElementProviderFragmentRoot, IRawElementProviderSimple,
-    };
-    use windows::core::implement;
-
-    use super::{Part, Shared};
-
-    /// A provider for one part. One type for all, with the patterns each
-    /// part has offered through `GetPatternProvider`.
-    ///
-    /// The `Rc` makes this sound only when every call arrives on the window's
-    /// thread. That holds because `ProviderOptions` asks for
-    /// `UseComThreading` AND the thread is a single-threaded apartment:
-    /// `Window::open` fails unless `initialise_com` made it one. On a
-    /// multithreaded thread UI Automation would call from its own threads
-    /// and race the reference counts.
-    #[implement(
-        IRawElementProviderSimple,
-        IRawElementProviderFragment,
-        IRawElementProviderFragmentRoot,
-        IInvokeProvider,
-        IRangeValueProvider
-    )]
-    pub struct Element {
-        pub shared: Rc<Shared>,
-        pub part: Part,
-    }
+/// A provider for one part. One type for all, with the patterns each
+/// part has offered through `GetPatternProvider`.
+///
+/// The state is sound to share only when every call arrives on the
+/// window's thread. That holds because `ProviderOptions` asks for
+/// `UseComThreading` AND the thread is a single-threaded apartment:
+/// `Window::open` fails unless `initialise_com` made it one. On a
+/// multithreaded thread UI Automation would call from its own threads
+/// and race the state.
+#[implement(
+    IRawElementProviderSimple,
+    IRawElementProviderFragment,
+    IRawElementProviderFragmentRoot,
+    IInvokeProvider,
+    IRangeValueProvider
+)]
+struct Element {
+    shared: Arc<Shared>,
+    part: Part,
 }
-
-use provider::{Element, Element_Impl};
 
 /// A SAFEARRAY of 32-bit integers that is destroyed unless it is handed
 /// on, so that a failure halfway through filling it does not leak it.
@@ -273,12 +265,12 @@ fn none<T>() -> Result<T> {
     Err(Error::empty())
 }
 
-fn element(shared: &Rc<Shared>, part: Part) -> IRawElementProviderFragment {
-    Element { shared: Rc::clone(shared), part }.into()
+fn element(shared: &Arc<Shared>, part: Part) -> IRawElementProviderFragment {
+    Element { shared: Arc::clone(shared), part }.into()
 }
 
-fn simple(shared: &Rc<Shared>, part: Part) -> IRawElementProviderSimple {
-    Element { shared: Rc::clone(shared), part }.into()
+fn simple(shared: &Arc<Shared>, part: Part) -> IRawElementProviderSimple {
+    Element { shared: Arc::clone(shared), part }.into()
 }
 
 impl Element {
@@ -495,13 +487,13 @@ impl IRangeValueProvider_Impl for Element_Impl {
 /// The window's side of it.
 #[derive(Clone)]
 pub struct Access {
-    shared: Rc<Shared>,
+    shared: Arc<Shared>,
 }
 
 impl Access {
     /// Nothing on show yet.
     pub fn new() -> Self {
-        Self { shared: Rc::new(Shared::default()) }
+        Self { shared: Arc::new(Shared::default()) }
     }
 
     /// The window now shows `view`.
@@ -732,7 +724,7 @@ mod tests {
 
     #[test]
     fn an_element_has_the_runtime_id_of_its_part() {
-        let shared = Rc::new(Shared::default());
+        let shared = Arc::new(Shared::default());
         let bar = element(&shared, Part::Bar);
         // SAFETY: a live provider, asked as UI Automation does.
         let array = unsafe { bar.GetRuntimeId() }.expect("a runtime ID");
