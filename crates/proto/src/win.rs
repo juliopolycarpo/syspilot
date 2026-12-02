@@ -663,7 +663,7 @@ impl ReadOnlySection {
 ///
 /// `text` must point at a string that is NUL-terminated and stays alive
 /// and unchanged during the call.
-pub unsafe fn text_at(text: *const u16) -> String {
+unsafe fn text_at(text: *const u16) -> String {
     let length = (0..)
         .take_while(|&index| {
             // SAFETY: `take_while` only reaches `index` after every earlier
