@@ -647,6 +647,32 @@ impl Enforcer {
         watches
     }
 
+    /// Looks once more at the units under `armed`, watches that were just
+    /// armed, as if each had fired. Returns whether any state visible to
+    /// clients changed.
+    ///
+    /// A watch reports only what changes after it is armed, and it is armed
+    /// after the read or write that put the unit in its state: the unit's
+    /// first apply, or the restore that created the key a watch moves down to
+    /// from its ancestor. A program that wrote the value in between would
+    /// stay unseen until the next start, sign-in or "Apply again". The caller
+    /// arms first and calls this after, the order the loop uses when a watch
+    /// fires, so a change after this read is reported by the watch.
+    ///
+    /// Call it after [`Enforcer::watches`], which says what is under each
+    /// watch, with specs that it returned. A restore here queues a
+    /// notification like any other; that one finds the value as wanted and
+    /// writes nothing.
+    pub fn recheck_armed(&mut self, armed: &[WatchSpec]) -> bool {
+        let covered: Vec<&WatchSpec> =
+            armed.iter().filter(|spec| self.watch_map.contains_key(spec)).collect();
+        let mut changed = false;
+        for spec in covered {
+            changed |= self.trigger(&TriggerEvent::Change(spec.clone()));
+        }
+        changed
+    }
+
     /// Monotonic time of the next contested retry or interval run, if any.
     /// The caller arms a timer for it and sends [`TriggerEvent::Timer`].
     ///
@@ -3155,12 +3181,12 @@ dc = 5
         assert_eq!(fixture.enforcer.pending_reverts(), 0);
     }
 
-    #[test]
-    fn watch_moves_from_an_ancestor_to_the_key_once_it_exists() {
-        let fake = FakeOs::default();
+    /// An enforcer on `fake`, which has `SOFTWARE` and not [`KEY`], keeping
+    /// the value at [`KEY`] absent. Its watch is on `SOFTWARE`, the nearest
+    /// key that exists.
+    fn enforcer_keeping_a_value_absent_under_a_missing_key(fake: &FakeOs) -> Enforcer {
         fake.registry.create_key(&Hive::Machine, "SOFTWARE");
-        let mut enforcer = fresh_enforcer(&fake);
-        // Desired state: the value is absent, and its key does not exist.
+        let mut enforcer = fresh_enforcer(fake);
         let action = Action::Registry(RegistryAction {
             scope: Scope::Machine,
             key: KEY.into(),
@@ -3176,6 +3202,13 @@ dc = 5
         };
         enforcer.configure(vec![entry], ["test.absent".to_owned()]);
         enforcer.reconcile();
+        enforcer
+    }
+
+    #[test]
+    fn watch_moves_from_an_ancestor_to_the_key_once_it_exists() {
+        let fake = FakeOs::default();
+        let mut enforcer = enforcer_keeping_a_value_absent_under_a_missing_key(&fake);
 
         let ancestor = WatchSpec { hive: Hive::Machine, key: "SOFTWARE".into(), subtree: false };
         assert_eq!(enforcer.watches(), std::slice::from_ref(&ancestor));
@@ -3186,6 +3219,158 @@ dc = 5
         assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), None);
         let exact = WatchSpec { hive: Hive::Machine, key: KEY.into(), subtree: false };
         assert_eq!(enforcer.watches(), [exact]);
+    }
+
+    /// #284, the case of the issue: an installer creates the key, the watch
+    /// on the ancestor fires and the value is restored, and the installer
+    /// writes its own value before the watch on the new key is armed.
+    #[test]
+    fn a_value_written_while_the_watch_moved_down_to_a_new_key_is_restored() {
+        let fake = FakeOs::default();
+        let mut enforcer = enforcer_keeping_a_value_absent_under_a_missing_key(&fake);
+        let ancestor = WatchSpec { hive: Hive::Machine, key: "SOFTWARE".into(), subtree: false };
+        assert_eq!(enforcer.watches(), std::slice::from_ref(&ancestor));
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(1)));
+        enforcer.trigger(&TriggerEvent::Change(ancestor));
+        assert_eq!(fake.registry.value(&Hive::Machine, KEY, "Value"), None);
+
+        // The write that no watch was armed to see.
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(2)));
+        let exact = WatchSpec { hive: Hive::Machine, key: KEY.into(), subtree: false };
+        let armed = enforcer.watches();
+        assert_eq!(armed, [exact], "(watch after the key exists)");
+
+        assert!(
+            enforcer.recheck_armed(&armed),
+            "(recheck of the watch on the new key): expected a restore | received: nothing changed"
+        );
+        assert_eq!(
+            fake.registry.value(&Hive::Machine, KEY, "Value"),
+            None,
+            "(value the installer wrote before the watch was armed): expected it deleted"
+        );
+    }
+
+    /// #284: a watch reports what changes after it is armed, and it is armed
+    /// after the unit's first apply. A write in between stayed until the next
+    /// start, sign-in or "Apply again".
+    #[test]
+    fn a_value_changed_before_its_watch_was_armed_is_restored_and_counted_once() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        // Another program writes after the apply. No watch is armed to
+        // queue a notification for it.
+        fixture.set_external_value(3);
+        fixture.fake.registry.clear_notifications();
+        let armed = fixture.enforcer.watches();
+        assert_eq!(armed, [watch_on_key_in(Hive::Machine)], "(watches after the first apply)");
+
+        assert!(
+            fixture.enforcer.recheck_armed(&armed),
+            "(recheck of the new watch): expected a restore | received: nothing changed"
+        );
+        assert_eq!(
+            fixture.value(),
+            Some(RegValue::from_dword(1)),
+            "(value changed before the watch was armed): expected it restored"
+        );
+        assert_eq!(fixture.enforcer.status()[0].drift_count, 1, "(drift of the other program)");
+        assert_eq!(fixture.kinds(), [HistoryKind::Applied, HistoryKind::Restored]);
+
+        // The restore queued a notification of its own. Delivered, it finds
+        // the value as wanted: no second write, no second drift.
+        let writes = fixture.fake.registry.engine_writes();
+        assert_eq!(fixture.pump_changes(), 1, "(notifications of the restore)");
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            writes,
+            "(writes after the restore's notification): expected none"
+        );
+        assert_eq!(
+            fixture.enforcer.status()[0].drift_count,
+            1,
+            "(drift after the restore's notification): the service's own write isn't another program's"
+        );
+    }
+
+    #[test]
+    fn rechecking_a_value_that_still_matches_writes_and_counts_nothing() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        let writes = fixture.fake.registry.engine_writes();
+        let armed = fixture.enforcer.watches();
+
+        assert!(
+            !fixture.enforcer.recheck_armed(&armed),
+            "(recheck of a unit that matches): expected nothing to change"
+        );
+        assert_eq!(fixture.fake.registry.engine_writes(), writes, "(writes by the recheck)");
+        assert_eq!(fixture.enforcer.status()[0].drift_count, 0, "(drift counted by the recheck)");
+        assert_eq!(fixture.kinds(), [HistoryKind::Applied]);
+    }
+
+    #[test]
+    fn a_recheck_looks_only_at_the_units_under_the_watches_that_were_armed() {
+        let mut fixture = Fixture::new();
+        let other_key = format!(r"{KEY}\Other");
+        let entries = vec![
+            registry_entry("test.value", Scope::Machine, "Value", 1),
+            registry_entry_in("test.other", Scope::Machine, &other_key, "Value", 1),
+        ];
+        let ids = ["test.value".to_owned(), "test.other".to_owned()];
+        fixture.enforcer.configure(entries, ids);
+        fixture.enforcer.reconcile();
+        let registry = &fixture.fake.registry;
+        for key in [KEY, other_key.as_str()] {
+            registry.set_external(&Hive::Machine, key, "Value", Some(RegValue::from_dword(3)));
+        }
+        let all = fixture.enforcer.watches();
+        assert_eq!(all.len(), 2, "(watches of two keys): expected one each | received: {all:?}");
+
+        let unrelated = WatchSpec {
+            hive: Hive::Machine,
+            key: r"SOFTWARE\SysPilot-Test\Unrelated".into(),
+            subtree: false,
+        };
+        let writes = fixture.fake.registry.engine_writes();
+        assert!(
+            !fixture.enforcer.recheck_armed(&[unrelated]),
+            "(recheck of a watch with no unit under it): expected nothing to change"
+        );
+        assert_eq!(
+            fixture.fake.registry.engine_writes(),
+            writes,
+            "(writes for an unrelated watch)"
+        );
+
+        assert!(fixture.enforcer.recheck_armed(&[watch_on_key_in(Hive::Machine)]));
+        let read = |key: &str| fixture.fake.registry.value(&Hive::Machine, key, "Value");
+        assert_eq!(read(KEY), Some(RegValue::from_dword(1)), "(key of the armed watch)");
+        assert_eq!(
+            read(&other_key),
+            Some(RegValue::from_dword(3)),
+            "(key of a watch that wasn't armed): expected it left as it is"
+        );
+    }
+
+    /// A unit that is backing off is not looked at before its retry, so a
+    /// recheck cannot undo the pause that ends a fight with another program.
+    #[test]
+    fn a_recheck_leaves_a_contested_unit_to_its_back_off() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.fake.registry.clear_notifications();
+        fixture.contest_with_nine();
+        assert_eq!(fixture.state(), ActionState::Contested { retry_in_secs: 60 });
+        let writes = fixture.fake.registry.engine_writes();
+        let armed = fixture.enforcer.watches();
+
+        assert!(
+            !fixture.enforcer.recheck_armed(&armed),
+            "(recheck of a contested unit): expected nothing to change"
+        );
+        assert_eq!(fixture.fake.registry.engine_writes(), writes, "(writes during the back-off)");
+        assert_eq!(fixture.state(), ActionState::Contested { retry_in_secs: 60 });
     }
 
     #[test]

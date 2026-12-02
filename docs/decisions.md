@@ -1846,3 +1846,34 @@ object stays readable while anything holds a handle to it. That path ends in the
 same 4 seats as the locked token. Two accounts working together can still fill
 the slots. Slots kept back for elevated administrators would close that; that
 choice is not made here.
+
+## 53. A watch that was just armed is evaluated once
+
+**Decision.** `sync_watches` passes the watches the set just armed to
+`Enforcer::recheck_armed`, which evaluates the units under each as a `Change`
+does for a watch that fired. A unit that is backing off is skipped, as at any
+evaluation. A watch that was armed before isn't evaluated, and neither is one
+whose key couldn't be opened: the next sync tries it again.
+
+**Why.** `RegNotifyChangeKeyValue` reports what changes after the call, and the
+loop makes it in the `sync_watches` that follows the read or write the watch
+guards: after a unit's first apply, and when a watch moves from an ancestor down
+to a key that was just created. An installer creates the key, the ancestor's
+watch fires, the enforcer restores the value, and the installer writes its own
+before the watch on the new key is armed: the value stayed until the next start,
+sign-in or "Apply again" (#284). Arming first and reading after is the order a
+fired watch already has (`WatchSet::fired` re-arms before the caller reads).
+
+**Alternatives.** Arm before the write: a unit's keys are listed from the
+applied units, so the first apply comes first, and a key that doesn't exist yet
+has only its ancestor to arm. A timer or a poll for the keys that are new: the
+idle rule has no place for one, and one look per new watch is all that is
+missing.
+
+**Cost.** Each unit with a `change` trigger is evaluated a second time at a
+start and a sign-in, because its watch is armed after the first evaluation: a
+registry, service or power read, and nothing is written when the value matches.
+A command isn't watched, so none runs twice. A restore in this look queues one
+notification, which finds the value as wanted. The power keeper's and the time
+and language keeper's watches are armed after their own first look in the same
+way and aren't evaluated again (#293).

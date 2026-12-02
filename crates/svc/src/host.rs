@@ -449,6 +449,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// settings and the time and language settings keep now. Each handler
     /// that can change that calls it once, when it is done: it opens every
     /// applied unit's keys.
+    ///
+    /// A watch that is new here (the first for a key, or the one that moved
+    /// down to a key just created) reports only what happens after it is
+    /// armed, so the enforcer looks at its units once more right after.
     fn sync_watches(&mut self) {
         let mut wanted = self.core.enforcer().watches();
         wanted.extend(self.core.power_watches());
@@ -456,7 +460,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         // The enforcer's power tweaks watch the same plans key.
         wanted.sort();
         wanted.dedup();
-        self.watches.reconcile(&wanted);
+        let armed = self.watches.reconcile(&wanted);
+        if self.core.enforcer().recheck_armed(&armed) {
+            self.broadcast(ClientEvent::StatesChanged, false);
+        }
     }
 
     /// Lets `step` act on the updates and tells subscribers when what they
@@ -839,10 +846,10 @@ mod tests {
     use crate::tuning::{FakeApplyMark, FakeTuner};
     use crate::updates::{FakeUpdater, Job};
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::JoinHandle;
     use syspilot_engine::fake::{FakeOs, FakePowerOptions, FakeRegistry, FakeTimeAndLanguage};
-    use syspilot_engine::os::{Hive, OsError, RegValue, Registry, UserLanguageSettings};
+    use syspilot_engine::os::{Hive, Os, OsError, RegValue, Registry, UserLanguageSettings};
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_engine::win::WinRegistry;
     use syspilot_proto::catalog::Catalog;
@@ -1914,6 +1921,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
 
     impl SteppedHost {
         fn new(fake: &FakeOs, catalog: &str) -> Self {
+            Self::over(fake.os(), fake, catalog)
+        }
+
+        /// A host whose enforcer reaches the machine through `os`, which a
+        /// test has changed from `fake.os()`; the rest is `fake`'s.
+        fn over(os: Os, fake: &FakeOs, catalog: &str) -> Self {
             assert!(
                 is_process_elevated(),
                 "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
@@ -1925,7 +1938,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 RegionKeeper::new(Box::new(region.clone()), Box::new(FakeRegionRunner::default()));
             let catalog = Catalog::parse(catalog).unwrap();
             let core = Core::new(
-                fake.os(),
+                os,
                 Box::new(fake.power.clone()),
                 keeper,
                 MemoryStateStore::default(),
@@ -2031,6 +2044,139 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
         assert!(
             matches!(answer, Response::Ok),
             "(turn the tweak on): expected Ok | received: {answer:?}"
+        );
+    }
+
+    /// The fake registry with another program that writes once, in the gap
+    /// between the service's write of a value and the arming of the watch
+    /// that follows it. The gap ends at the next look at which keys exist,
+    /// which is how the service lists what to watch.
+    struct RacingRegistry {
+        inner: FakeRegistry,
+        hive: Hive,
+        key: String,
+        name: String,
+        /// What the other program writes.
+        written: RegValue,
+        /// Set by the service's write of the value, taken by the next lookup.
+        service_wrote: AtomicBool,
+        /// Whether the other program has written; shared with the test.
+        raced: Arc<AtomicBool>,
+    }
+
+    impl RacingRegistry {
+        fn new(inner: FakeRegistry, hive: Hive, key: &str, name: &str, written: RegValue) -> Self {
+            Self {
+                inner,
+                hive,
+                key: key.to_owned(),
+                name: name.to_owned(),
+                written,
+                service_wrote: AtomicBool::new(false),
+                raced: Arc::new(AtomicBool::new(false)),
+            }
+        }
+    }
+
+    impl Registry for RacingRegistry {
+        fn read(&self, hive: &Hive, key: &str, name: &str) -> Result<Option<RegValue>, OsError> {
+            self.inner.read(hive, key, name)
+        }
+
+        fn write(
+            &self,
+            hive: &Hive,
+            key: &str,
+            name: &str,
+            value: &RegValue,
+        ) -> Result<(), OsError> {
+            self.inner.write(hive, key, name, value)?;
+            let is_the_value = *hive == self.hive
+                && key.eq_ignore_ascii_case(&self.key)
+                && name.eq_ignore_ascii_case(&self.name);
+            // Once: the service's own restore must not set it off again.
+            if is_the_value && !self.raced.load(Ordering::Relaxed) {
+                self.service_wrote.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+
+        fn delete_value(&self, hive: &Hive, key: &str, name: &str) -> Result<(), OsError> {
+            self.inner.delete_value(hive, key, name)
+        }
+
+        fn key_exists(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
+            if self.service_wrote.swap(false, Ordering::Relaxed) {
+                self.inner.set_external(
+                    &self.hive,
+                    &self.key,
+                    &self.name,
+                    Some(self.written.clone()),
+                );
+                self.raced.store(true, Ordering::Relaxed);
+            }
+            self.inner.key_exists(hive, key)
+        }
+
+        fn delete_key_if_empty(&self, hive: &Hive, key: &str) -> Result<bool, OsError> {
+            self.inner.delete_key_if_empty(hive, key)
+        }
+    }
+
+    /// #284: a watch reports what changes after it is armed, and the first
+    /// one on a key is armed after the apply that makes the service keep the
+    /// value. A program that wrote the value in the gap was never seen, and
+    /// its value stayed until the next start, sign-in or "Apply again".
+    #[test]
+    fn a_value_written_between_the_apply_and_the_arming_of_its_watch_is_restored() {
+        let sid = syspilot_engine::win::process_user_sid()
+            .expect("(test environment): expected this process to have a user SID");
+        let scratch = HiveKey::new("recheck", &sid);
+        let fake = FakeOs::default();
+        fake.sessions.open(3, &sid);
+        let other_program = RacingRegistry::new(
+            fake.registry.clone(),
+            scratch.hive.clone(),
+            &scratch.key,
+            "Value",
+            RegValue::from_dword(5),
+        );
+        let raced = other_program.raced.clone();
+        let mut os = fake.os();
+        os.registry = Box::new(other_program);
+        let mut stepped = SteppedHost::over(os, &fake, &per_user_tweak_catalog(&scratch.key));
+
+        turn_the_per_user_tweak_on(&mut stepped);
+
+        assert!(
+            raced.load(Ordering::Relaxed),
+            "(test setup): expected the other program to write after the service's write | received: it never did"
+        );
+        assert_eq!(
+            stepped.watched_in_hive_of(&sid),
+            [scratch.key.as_str()],
+            "(tweak on): expected the key watched"
+        );
+        let value = || fake.registry.value(&scratch.hive, &scratch.key, "Value");
+        assert_eq!(
+            value(),
+            Some(RegValue::from_dword(1)),
+            "(value the other program wrote before the watch was armed): expected it restored"
+        );
+
+        // The look is for a watch that is new. One that was armed before is
+        // the notification's to report, and none is polled for.
+        fake.registry.set_external(
+            &scratch.hive,
+            &scratch.key,
+            "Value",
+            Some(RegValue::from_dword(6)),
+        );
+        stepped.host.sync_watches();
+        assert_eq!(
+            value(),
+            Some(RegValue::from_dword(6)),
+            "(sync with no new watch): expected no look at the value"
         );
     }
 
