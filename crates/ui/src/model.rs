@@ -94,6 +94,11 @@ pub enum ViewLevel {
 /// and in Settings, and the button of the question that comes before it.
 pub const SHOW_ADVANCED: &str = "Show advanced settings";
 
+/// The badge of an entry, a tuning device, a power setting or a history line
+/// that something keeps changing. The service, the protocol and the command
+/// line call the state "contested"; that is a developer's word, not a user's.
+pub const KEEPS_CHANGING: &str = "Keeps changing";
+
 /// Client width of the window, in device-independent pixels, under which the
 /// rows that put a list or a slider beside their title put it under the title
 /// instead.
@@ -279,7 +284,7 @@ pub fn entry_badge(status: &EntryStatus, audit: bool) -> Option<Badge> {
         (ActionState::Compliant, false, _) => badge("Already set", Tone::Neutral),
         (_, false, _) => None,
         (ActionState::Different, true, _) => badge("Not applied yet", Tone::Caution),
-        (ActionState::Contested { .. }, true, _) => badge("Contested", Tone::Caution),
+        (ActionState::Contested { .. }, true, _) => badge(KEEPS_CHANGING, Tone::Caution),
         (ActionState::NotEnforceable { .. }, true, _) => badge("Blocked by Windows", Tone::Bad),
         (ActionState::Unknown, true, _) => badge("Can't check", Tone::Neutral),
         (ActionState::Failed { .. }, true, _) => badge("Failed", Tone::Bad),
@@ -776,9 +781,9 @@ fn power_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
     };
     let mut items = Vec::new();
     if power.held_back {
-        // "Contested", as for an entry that something keeps changing: the
+        // "Keeps changing", as for an entry that something keeps changing: the
         // glossary's "Held back" is a tuning word for something else.
-        items.push(item("Contested", Tone::Caution, power::HELD_BACK_TEXT.to_owned()));
+        items.push(item(KEEPS_CHANGING, Tone::Caution, power::HELD_BACK_TEXT.to_owned()));
     }
     if let Some(problem) = &power.problem {
         items.push(item("Failed", Tone::Bad, sentence(problem)));
@@ -1038,7 +1043,7 @@ pub fn history_badge(kind: HistoryKind) -> Badge {
         HistoryKind::Applied => ("Applied", Tone::Good),
         HistoryKind::Restored => ("Restored", Tone::Good),
         HistoryKind::Reverted => ("Turned off", Tone::Neutral),
-        HistoryKind::Contested => ("Contested", Tone::Caution),
+        HistoryKind::Contested => (KEEPS_CHANGING, Tone::Caution),
         HistoryKind::Refused => ("Blocked by Windows", Tone::Bad),
         HistoryKind::Failed => ("Failed", Tone::Bad),
     };
@@ -1521,7 +1526,7 @@ pub fn tuning_badge(state: &TuningState) -> Option<Badge> {
         TuningState::Unmanaged => None,
         TuningState::Applied => badge("Applied", Tone::Good),
         TuningState::Different => badge("Not applied yet", Tone::Caution),
-        TuningState::Contested => badge("Contested", Tone::Caution),
+        TuningState::Contested => badge(KEEPS_CHANGING, Tone::Caution),
         TuningState::Held => badge("Held back", Tone::Caution),
         TuningState::Failed { .. } => badge("Failed", Tone::Bad),
         TuningState::Missing => badge("Not found", Tone::Neutral),
@@ -2178,7 +2183,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             (text(true, ActionState::Different, false), Some("Not applied yet"), "on, different"),
             (
                 text(true, ActionState::Contested { retry_in_secs: 5 }, false),
-                Some("Contested"),
+                Some("Keeps changing"),
                 "on, contested",
             ),
             (
@@ -2230,6 +2235,27 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 "({name}): expected the label {quoted} | received: not found"
             );
         }
+    }
+
+    #[test]
+    fn the_badge_for_something_that_keeps_changing_is_a_glossary_row_and_not_the_developer_word() {
+        let row = format!("| {KEEPS_CHANGING} |");
+        let glossary = include_str!("../../../docs/ui-glossary.md");
+        assert_eq!(
+            glossary.matches(&row).count(),
+            2,
+            "(docs/ui-glossary.md): expected the row {row:?} in the tweak and the tuning tables | received: {} rows",
+            glossary.matches(&row).count()
+        );
+        assert!(
+            !glossary.contains("| Contested |"),
+            "(docs/ui-glossary.md): expected no badge row called Contested | received: one"
+        );
+        let tuning_doc = include_str!("../../../docs/tuning.md");
+        assert!(
+            tuning_doc.contains(&row),
+            "(docs/tuning.md): expected the badge row {row:?} | received: not found"
+        );
     }
 
     /// Words the glossary lists under "Not", with the word to use, as they
@@ -2544,7 +2570,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let attention = attention(&snapshot, &tweak_index(&snapshot));
         assert_eq!(attention.len(), 1);
         assert_eq!(attention[0].title, "Turn off mitigations");
-        assert_eq!(attention[0].badge.text, "Contested");
+        assert_eq!(attention[0].badge.text, "Keeps changing");
         assert_eq!(attention[0].place, AttentionPlace::Category(Category::Security));
     }
 
@@ -2567,7 +2593,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(
             seen,
             [
-                ("Power settings", "Contested", Tone::Caution, power),
+                ("Power settings", "Keeps changing", Tone::Caution, power),
                 ("Power settings", "Failed", Tone::Bad, power),
             ],
             "(power attention): expected one contested and one failed item, both opening Power"
@@ -2624,7 +2650,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(
             seen,
             [
-                ("Card contested", "Contested", AttentionPlace::Tuning),
+                ("Card contested", "Keeps changing", AttentionPlace::Tuning),
                 ("Card held", "Held back", AttentionPlace::Tuning),
                 ("Card failed", "Failed", AttentionPlace::Tuning),
             ],
@@ -2935,7 +2961,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(text(HistoryKind::Applied), "Applied");
         assert_eq!(text(HistoryKind::Restored), "Restored");
         assert_eq!(text(HistoryKind::Reverted), "Turned off");
-        assert_eq!(text(HistoryKind::Contested), "Contested");
+        assert_eq!(text(HistoryKind::Contested), "Keeps changing");
         assert_eq!(text(HistoryKind::Refused), "Blocked by Windows");
         assert_eq!(text(HistoryKind::Failed), "Failed");
         assert_eq!(history_badge(HistoryKind::Refused).tone, Tone::Bad);
@@ -3465,7 +3491,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(badge_text(&TuningState::Applied), Some("Applied"));
         assert_eq!(tuning_note(&TuningState::Applied), None);
         assert_eq!(badge_text(&TuningState::Different), Some("Not applied yet"));
-        assert_eq!(badge_text(&TuningState::Contested), Some("Contested"));
+        assert_eq!(badge_text(&TuningState::Contested), Some("Keeps changing"));
         assert_eq!(badge_text(&TuningState::Held), Some("Held back"));
         assert_eq!(badge_text(&failed), Some("Failed"));
         assert_eq!(badge_text(&TuningState::Missing), Some("Not found"));
