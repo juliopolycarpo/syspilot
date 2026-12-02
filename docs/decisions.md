@@ -1582,12 +1582,19 @@ blocked, one the BIOS runs is left alone. The next write leaves the record out
 of the file. A record with no boot (a file an earlier build wrote, or a store
 that couldn't read the boot) is kept and restored as before.
 
-The boot is the creation time of the System process (process 4), a `FILETIME`
-read with `OpenProcess` and `GetProcessTimes` once when the store is made. The
+The boot is two readings. The first is the creation time of the System process
+(process 4), a `FILETIME` read with `OpenProcess` and `GetProcessTimes`. The
 kernel creates that process while it starts, so every reading in one kernel
 session gives the same number and a cold start gives another. A Fast Startup
-shutdown and a hibernation keep the session, so they keep the number: they are
-not covered (see Cost).
+shutdown and a hibernation keep the session, so they keep the number. The
+second is the time the machine has been asleep or hibernated since the kernel
+started: `QueryInterruptTime` minus `QueryUnbiasedInterruptTime`. A record
+carries both as saved (`boot` and `asleep`), and is from before a power-on when
+`boot` differs from the current one or the current time asleep is more than 1 s
+above the record's. The store reads both when it opens and judges records
+against that reading. A save stamps a fresh one: a record saved after a wake by
+a store that opened before it must not look, to the next restart, as if it was
+saved before the sleep. See "Fast Startup and hibernation" below.
 
 **Why.** The saved registers are what the BIOS had set up in the boot that saved
 them. A reboot has the BIOS program the chip again, and the user can change the
@@ -1621,21 +1628,78 @@ process, but no test here has stepped a clock. A record of an earlier boot
 stays in the file, unseen, until the next write. When process 4 can't be opened
 the store has no boot, saves none and keeps every record, as before.
 
-**Not covered: Fast Startup and hibernation.** Fast Startup is on by default.
+**Fast Startup and hibernation (issue 277).** Fast Startup is on by default.
 Microsoft documents it as a hibernation of the kernel session at shutdown, with
 the user sessions logged off, and a resume from hibernation restores that
-session. The System process is in it, so the creation time is the same after
-both, although the firmware runs at power-on and the BIOS programs the chip
-again. A record still in the file at such a shutdown counts as the next start's
-and is restored, as it was before this change. A normal shutdown hands the fans
-back and clears the record, so that takes a restore that failed at the shutdown
-or a worker that crashed just before it. An identity that changes on a hybrid
-boot wasn't found: none could be measured without hibernating a machine, and
-the documentation of the candidates (the kernel's boot counter, the last wake
-time, the sleep time that `QueryInterruptTime` counts and
-`QueryUnbiasedInterruptTime` leaves out) doesn't say they change on one. Issue
-277 lists them and what to measure; until then the code and the research
-notes say this isn't covered.
+session ([Delivering a great startup and shutdown experience][startup],
+[Distinguishing Fast Startup from Wake-from-Hibernation][distinguish]). The
+System process is in it, so the creation time is the same after both, although
+the firmware runs at power-on and the BIOS programs the chip again. That is
+why the boot has a second reading. A normal shutdown hands the fans back and
+clears the record, so a record is still there only after a restore that failed
+at the shutdown or a worker that crashed just before it.
+
+The time asleep is chosen because Microsoft documents what it is made of: the
+unbiased interrupt-time count "does not include time the system spends in sleep
+or hibernation", the interrupt-time count is "not subject to adjustments by
+users or the Windows time service" ([QueryUnbiasedInterruptTime][unbiased],
+[Interrupt Time][interrupt]), and the system "uses biased interrupt time for
+some operations, such as ensuring that relative timers that would have expired
+during sleep expire immediately upon waking". So the difference is a total that
+grows by the time asleep and by nothing else, and no step of the clock moves it.
+A tolerance of 1 s (`SLEEP_TOLERANCE`) covers the two reads not being atomic;
+unlike the clock-based identity above, no power-off with a POST in between fits
+in it.
+
+An ordinary sleep also grows it, so a record from before one counts as old too.
+The controller restores every channel and clears its record at a suspend
+(decision 47), so only a restore that failed leaves one, and the firmware has as
+much reason to have programmed the chip again at an S3 resume. The two outcomes
+aren't alike (see the alternatives above): a record dropped by mistake is raised
+to its minimum and blocked, a stale one restored by mistake puts the old mode
+over the new.
+
+**Verified by documentation only.** No machine was hibernated and no Fast
+Startup boot was run for this change. What the documents state: the unbiased
+count leaves out sleep and hibernation, the interrupt-time count ignores the
+clock, Fast Startup is a hibernate whose resume restores the kernel session.
+What they don't: that the time a Fast Startup shutdown spends powered off is
+added to the difference. It follows if that shutdown's resume adds its time off
+as any hibernation's does, which is the reading of the documents here. Microsoft
+doesn't agree with itself on a neighbour of it: the Interrupt Time page says
+`GetTickCount` "accounts for sleep or hibernation" and a 2015 post by a
+Microsoft engineer says the tick count counts only the time the computer is on
+([The Old New Thing][oldnewthing]). If a Fast Startup resume doesn't grow the
+difference, the second reading never changes at one and the case of a hybrid
+boot stays as it was before this change: a record from before it is restored. A
+resume from hibernation and an S3 sleep rest on the same assumption. The
+fake-clock tests show the logic, not Windows' behaviour. Checking is one
+measurement: read `QueryInterruptTime` minus `QueryUnbiasedInterruptTime`, shut
+down with Fast Startup on, power on, read again, and expect the second to be
+larger by about the time off.
+
+**Rejected readings.** All are in issue 277.
+
+- `KUSER_SHARED_DATA.BootId`, and the registry copy under `PrefetchParameters`:
+  undocumented by Microsoft, and the community headers (phnt) describe it as
+  advanced "for each boot attempt by the OS loader". On the machine issue 277
+  looked at it was 28, with 28 Kernel-General start events and one Kernel-Boot
+  event 27 of type 0x1 with no start event of its own, which doesn't settle
+  whether a resume counts.
+- `Microsoft-Windows-Kernel-Boot` event 27 (`BootType` 0x0, 0x1, 0x2): the
+  values are known from community pages only, whether every boot logs it is
+  disputed there, and the log can be cleared or wrapped. It also needs the
+  event log API, a larger surface than two clock reads.
+- `CallNtPowerInformation` `LastWakeTime`: changes on every wake, as the time
+  asleep does, and has no documented guarantee for a Fast Startup either.
+- `SYSTEM_TIMEOFDAY_INFORMATION.BootTime`: undocumented, and a clock reading,
+  which the first alternative above rules out.
+
+[startup]: https://learn.microsoft.com/windows-hardware/test/weg/delivering-a-great-startup-and-shutdown-experience
+[distinguish]: https://learn.microsoft.com/windows-hardware/drivers/kernel/distinguishing-fast-startup-from-wake-from-hibernation
+[unbiased]: https://learn.microsoft.com/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime
+[interrupt]: https://learn.microsoft.com/windows/win32/sysinfo/interrupt-time
+[oldnewthing]: https://devblogs.microsoft.com/oldnewthing/20150512-00/?p=44884
 
 ## 49. The saved originals are replaced only when they are known
 
