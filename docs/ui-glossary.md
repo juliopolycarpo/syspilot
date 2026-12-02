@@ -54,7 +54,7 @@ Shown as a badge next to a tweak, a check or a history row.
 | Not applied yet | Turned on, but the setting currently has another value. |
 | Already set | Turned off in SysPilot, but the setting has the tweak's value anyway. |
 | Restored | Something changed the setting and SysPilot put it back. |
-| Contested | Something keeps changing the setting. SysPilot stopped restoring it and tries again later. |
+| Keeps changing | Something keeps changing the setting. SysPilot stopped restoring it and tries again later. Also the badge of a history line that says so, and of the Power settings item when something keeps changing a plan or a setting. The engine, the protocol and the command line call this state *contested*. |
 | Blocked by Windows | Windows doesn't allow the change. SysPilot doesn't work around it. |
 | Failed | The change was attempted and didn't work; the reason is shown. |
 | Turned off | The user turned the tweak off and the previous value was put back. |
@@ -81,7 +81,7 @@ driver has none.
 | ----- | ----- |
 | Applied | Tuning is on and the device has the saved values. |
 | Not applied yet | Tuning is on, but the device has other values right now. SysPilot is setting the saved ones. |
-| Contested | Something else keeps changing the values. SysPilot stopped setting them until it is asked again or the PC restarts, wakes or is signed in to. |
+| Keeps changing | Something else keeps changing the values. SysPilot stopped setting them until it is asked again or the PC restarts, wakes or is signed in to. |
 | Held back | Windows didn't shut down normally after the values were last set, so SysPilot hasn't set them again. |
 | Failed | The values couldn't be set; the reason is shown. |
 | Not found | Values are saved for a device that isn't in the PC now. |
@@ -96,7 +96,7 @@ information.
 | Verb | For | Not |
 | ---- | --- | --- |
 | Turn on, turn off | A tweak, a custom action, sensor recording, tuning of a device. | Enable, disable, activate, apply |
-| Apply again | Trying again with a tweak that isn't in place, tuning values that are contested, held back or failed, or power settings SysPilot stopped putting back. | Reapply, retry, force |
+| Apply again | Trying again with a tweak that isn't in place, tuning values that keep changing, are held back or failed, or power settings SysPilot stopped putting back. | Reapply, retry, force |
 | Keep these settings | The check box on the Power page: SysPilot applies the plans, their settings, hibernation and fast startup again and puts them back. Unticked, a change is made once. The Time and language page has one too, for the time zone, the clock settings and your language settings. | Enforce, lock |
 | Sync the clock | Setting the clock from a time server on the internet, as Windows' own "Sync now" does. *Sync the clock after applying* does it when Windows starts, the PC wakes up, a setting on the page is changed or put back, and the settings are applied again. | Resync, NTP update |
 | Keyboard | A keyboard layout used for a language, as Windows Settings calls it. The default keyboard is the one every app starts with. | Input method, layout, IME, input locale |

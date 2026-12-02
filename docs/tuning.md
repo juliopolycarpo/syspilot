@@ -69,7 +69,7 @@ Changing anything needs the app to run as administrator.
 | --- | --- |
 | Applied | Tuning is on and the device has your values. |
 | Not applied yet | Tuning is on and the device has other values right now. SysPilot is setting yours. |
-| Contested | Something else keeps changing the values. SysPilot set them three times and stopped. **Apply again** starts over. |
+| Keeps changing | Something else keeps changing the values. SysPilot set them three times and stopped. **Apply again** starts over. |
 | Held back | Windows didn't shut down normally after the values were last set, so SysPilot hasn't set them again. Change them, or choose **Apply again** if they weren't the cause. A card that has your values anyway says **Applied**. |
 | Failed | The values couldn't be set; the card says why. |
 | Not found | The profile has values for a device that isn't in this PC now. They are kept until you choose **Remove**. |
@@ -140,7 +140,7 @@ sets the values if they differ:
   app may set its values shortly after sign-in;
 - one minute after every time it set values.
 
-After the third time in one such round, the device is **Contested** and left
+After the third time in one such round, the device shows **Keeps changing** and is left
 alone until the next of the moments above. Between rounds nothing runs. A
 value that another tool sets later stays until then. The Tuning page shows
 it: while the page is open, SysPilot looks at the devices again each time the
@@ -156,7 +156,7 @@ What SysPilot does to a card on its own is a line on the History page, titled
 
 - **Restored**: values set again after a restart, a wake or a sign-in, or
   because something else changed them. The line says how many.
-- **Contested**: SysPilot stopped setting the values, because something else
+- **Keeps changing**: SysPilot stopped setting the values, because something else
   keeps changing them or because Windows did not shut down normally after
   they were last set (**Held back**). A held-back card is listed when the app
   first asks about the cards: after a start like that the service looks at
@@ -182,7 +182,7 @@ after the page was answered.
 
 AMD Software keeps its own tuning profile and sets it when you sign in and
 when the driver restarts. If both it and SysPilot hold values for the same
-card, they overwrite each other, and SysPilot gives up first (**Contested**).
+card, they overwrite each other, and SysPilot gives up first (**Keeps changing**).
 Keep the tuning in one of the two: reset the card's tuning in AMD Software
 (Performance, Tuning, Reset) when SysPilot holds the values.
 

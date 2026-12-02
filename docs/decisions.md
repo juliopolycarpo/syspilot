@@ -2341,3 +2341,22 @@ queue-full refusal, and a message sent after the window closed is dropped,
 which is the app ending anyway. The refusal messages, their wording and the
 retry paths they needed are gone.
 
+## 60. The app calls a contested setting "Keeps changing"
+
+**Decision.** The badge of a tweak, a tuning device, a history line and the
+Power item that something keeps changing reads **Keeps changing**, not
+"Contested". The engine, the protocol (`ActionState::Contested`,
+`TuningState::Contested`, `HistoryKind::Contested`), the command line's output
+and the docs about the enforcement state machine keep "contested": it names a
+state of the machine, and the command line's words are an interface for
+scripts (the glossary's last paragraph).
+
+**Why.** "Contested" is a developer's word, and the Simple level shows it to
+people who haven't read the enforcement document. The badge says what the
+user can see: something keeps changing the setting. It is 14 characters
+against 9, which is why the pages that show it were captured before and after
+(#79).
+
+**Alternative.** Rename the state in the protocol too. That changes a message
+and needs a `PROTOCOL_VERSION` bump for a word the user never reads there.
+
