@@ -75,8 +75,7 @@ fn open_service(manager: &ScHandle, instance: &Instance) -> Result<Option<ScHand
 }
 
 fn current_status(service: &ScHandle) -> Result<SERVICE_STATUS, String> {
-    // SAFETY: all-zero is a valid `SERVICE_STATUS`.
-    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    let mut status = SERVICE_STATUS::default();
     // SAFETY: `service` is valid and `status` a valid out-pointer.
     if unsafe { QueryServiceStatus(service.raw(), &mut status) } == 0 {
         return Err(failure("query the service", last_error_code()));
@@ -296,8 +295,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
 
 /// Stops the service of `instance` if it is installed and running.
 fn stop(service: &ScHandle) -> Result<(), String> {
-    // SAFETY: all-zero is a valid `SERVICE_STATUS`.
-    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    let mut status = SERVICE_STATUS::default();
     // SAFETY: `service` is valid and `status` a valid out-pointer.
     if unsafe { ControlService(service.raw(), SERVICE_CONTROL_STOP, &mut status) } == 0 {
         match last_error_code() {
