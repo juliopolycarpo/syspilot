@@ -372,7 +372,7 @@ fn create_instance(
             BUFFER_BYTES,
             BUFFER_BYTES,
             0,
-            &attributes,
+            attributes.as_ptr(),
         )
     };
     // SAFETY: `CreateNamedPipeW` returned `handle` to this caller alone, or

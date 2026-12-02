@@ -5,6 +5,7 @@
 use std::ffi::{OsString, c_void};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -18,6 +19,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_PIPE_BUSY,
     ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
+use windows_sys::Win32::Globalization::{EnumUILanguagesW, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -40,6 +42,9 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Time::{
+    DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation,
+};
 use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::sensor::{SECTION_BYTES, SECTION_WORDS, SectionError, SectionReader};
@@ -264,18 +269,61 @@ impl SecurityDescriptor {
     }
 
     /// `SECURITY_ATTRIBUTES` referring to this descriptor, for `Create…`
-    /// calls. The result borrows `self`.
-    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.raw(),
-            bInheritHandle: 0,
+    /// calls. The result borrows `self`, so it can't outlive the descriptor.
+    ///
+    /// # Examples
+    ///
+    /// The descriptor must live as long as the attributes. A temporary
+    /// descriptor is freed at the end of its statement, and the compiler
+    /// refuses the attributes that would point at it:
+    ///
+    /// ```compile_fail,E0716
+    /// use syspilot_proto::win::SecurityDescriptor;
+    ///
+    /// let attributes = SecurityDescriptor::from_sddl("D:").unwrap().attributes();
+    /// let _ = attributes.as_ptr();
+    /// ```
+    ///
+    /// With the descriptor kept in a binding it compiles:
+    ///
+    /// ```
+    /// use syspilot_proto::win::SecurityDescriptor;
+    ///
+    /// let descriptor = SecurityDescriptor::from_sddl("D:").unwrap();
+    /// let attributes = descriptor.attributes();
+    /// assert!(!attributes.as_ptr().is_null(), "(attributes): expected a pointer");
+    /// ```
+    pub fn attributes(&self) -> SecurityAttributes<'_> {
+        SecurityAttributes {
+            raw: SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.raw(),
+                bInheritHandle: 0,
+            },
+            descriptor: PhantomData,
         }
     }
 
     /// The raw descriptor, valid for as long as `self` lives.
     pub fn raw(&self) -> PSECURITY_DESCRIPTOR {
         self.0.as_ptr()
+    }
+}
+
+/// A `SECURITY_ATTRIBUTES` that points at a [`SecurityDescriptor`] and keeps
+/// it borrowed, so the pointer inside can't outlive the descriptor. Made by
+/// [`SecurityDescriptor::attributes`]; the handle isn't inheritable.
+pub struct SecurityAttributes<'descriptor> {
+    raw: SECURITY_ATTRIBUTES,
+    descriptor: PhantomData<&'descriptor SecurityDescriptor>,
+}
+
+impl SecurityAttributes<'_> {
+    /// The structure to pass as a `Create…` call's `lpSecurityAttributes`,
+    /// valid for as long as `self` lives. That is also as long as the
+    /// descriptor it points at.
+    pub fn as_ptr(&self) -> *const SECURITY_ATTRIBUTES {
+        &self.raw
     }
 }
 
@@ -288,9 +336,10 @@ impl SecurityDescriptor {
 /// takes an existing directory and inspects it reads the code itself.
 pub fn create_dir_with(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<()> {
     let path_w = wide(&path.to_string_lossy());
-    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`,
-    // which outlives the call.
-    if unsafe { CreateDirectoryW(path_w.as_ptr(), &descriptor.attributes()) } == 0 {
+    // SAFETY: `path_w` is NUL-terminated; the attributes borrow `descriptor`
+    // and live to the end of this statement, so the pointer is valid for the
+    // call.
+    if unsafe { CreateDirectoryW(path_w.as_ptr(), descriptor.attributes().as_ptr()) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -746,12 +795,13 @@ impl MappedSection {
     pub fn create(name: &str, security: &SecurityDescriptor) -> io::Result<Self> {
         let name = wide(name);
         let attributes = security.attributes();
-        // SAFETY: `attributes` and `name` outlive the call; the size is a
-        // constant; `INVALID_HANDLE_VALUE` requests a pagefile-backed section.
+        // SAFETY: `attributes` (which borrows `security`) and `name` outlive
+        // the call; the size is a constant; `INVALID_HANDLE_VALUE` requests a
+        // pagefile-backed section.
         let handle = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
-                &attributes,
+                attributes.as_ptr(),
                 PAGE_READWRITE,
                 0,
                 SECTION_BYTES as u32,
@@ -842,6 +892,38 @@ pub unsafe extern "system" fn collect_name(name: PCWSTR, lparam: isize) -> BOOL 
     let names = unsafe { &mut *(lparam as *mut Vec<String>) };
     names.push(text);
     1
+}
+
+/// The tags of the display languages installed (`EnumUILanguagesW`), as
+/// Windows spells them (`en-US`), in the order it lists them. Not checked
+/// against [`crate::region::validate_tag`]: a caller that passes a tag on
+/// does that.
+pub fn ui_languages() -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    // SAFETY: `tags` outlives the call and is used by nothing else during
+    // it; the callback matches `UILANGUAGE_ENUMPROCW`.
+    unsafe {
+        EnumUILanguagesW(Some(collect_name), MUI_LANGUAGE_NAME, ptr::from_mut(&mut tags) as isize)
+    };
+    tags
+}
+
+/// Every time zone, in the order Windows lists them
+/// (`EnumDynamicTimeZoneInformation`). `TimeZoneKeyName` is a zone's ID, the
+/// name of its registry key; `Bias` is its offset in minutes.
+pub fn time_zones() -> Vec<DYNAMIC_TIME_ZONE_INFORMATION> {
+    let mut found = Vec::new();
+    for index in 0.. {
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        // SAFETY: `zone` is writable and the size the call expects.
+        if unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } != 0 {
+            // `ERROR_NO_MORE_ITEMS` ends the list; any other failure ends
+            // what can be listed.
+            break;
+        }
+        found.push(zone);
+    }
+    found
 }
 
 /// The units [`machine_text`] first reads into: 512 bytes hold nearly every
@@ -1429,6 +1511,19 @@ mod tests {
     }
 
     #[test]
+    fn attributes_point_at_their_descriptor_and_are_not_inheritable() {
+        let descriptor = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+        let attributes = descriptor.attributes();
+        // SAFETY: `as_ptr` points at the structure inside `attributes`, alive here.
+        let raw = unsafe { *attributes.as_ptr() };
+        assert_eq!(
+            (raw.nLength as usize, raw.lpSecurityDescriptor, raw.bInheritHandle),
+            (size_of::<SECURITY_ATTRIBUTES>(), descriptor.raw(), 0),
+            "(SecurityDescriptor::attributes): expected its own size, the descriptor, not inheritable"
+        );
+    }
+
+    #[test]
     fn invalid_sddl_is_an_error() {
         let error = SecurityDescriptor::from_sddl("not sddl").err().unwrap();
         assert_eq!(
@@ -1994,6 +2089,36 @@ mod tests {
             // SAFETY: `units` is NUL-terminated and alive for the call.
             let received = unsafe { text_at(units.as_ptr()) };
             assert_eq!(received, expected, "(string at a pointer): expected {expected:?}");
+        }
+    }
+
+    #[test]
+    fn the_installed_display_languages_are_named_tags() {
+        let tags = ui_languages();
+        assert!(
+            !tags.is_empty() && tags.iter().all(|tag| !tag.is_empty() && !tag.contains('\0')),
+            "(display languages): expected one or more non-empty tags | received: {tags:?}"
+        );
+    }
+
+    #[test]
+    fn the_time_zones_are_listed_once_each_with_the_ones_every_windows_has() {
+        let ids: Vec<String> =
+            time_zones().iter().map(|zone| from_wide(&zone.TimeZoneKeyName)).collect();
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "(time zones): expected each ID once | received: {ids:?}"
+        );
+        for expected in ["UTC", "Tokyo Standard Time", "Hawaiian Standard Time"] {
+            assert!(
+                ids.iter().any(|id| id == expected),
+                "(time zones): expected {expected} listed | received {} zones",
+                ids.len()
+            );
         }
     }
 

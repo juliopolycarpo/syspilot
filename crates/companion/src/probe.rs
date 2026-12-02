@@ -223,9 +223,9 @@ mod tests {
         let descriptor = SecurityDescriptor::from_sddl("D:P(A;;0x20000;;;WD)").unwrap();
         let attributes = descriptor.attributes();
         let wide_name = wide(&name);
-        // SAFETY: `wide_name` is NUL-terminated and `attributes` points at
+        // SAFETY: `wide_name` is NUL-terminated and `attributes` borrows
         // `descriptor`, both alive for the call; not owned on creation.
-        let created = unsafe { CreateMutexW(&attributes, 0, wide_name.as_ptr()) };
+        let created = unsafe { CreateMutexW(attributes.as_ptr(), 0, wide_name.as_ptr()) };
         // SAFETY: `CreateMutexW` returned `created` to this caller alone.
         let _mutex = unsafe { OwnedHandle::new(created) }.unwrap();
         assert!(mutex_exists(&name), "(mutex without wait right): expected busy | received: idle");

@@ -11,15 +11,14 @@ use std::ptr;
 use syspilot_proto::region::{
     LanguageChoice, LocationChoice, NamedChoice, RegionChoices, validate_tag,
 };
-use syspilot_proto::win::{collect_name, from_wide, machine_subkeys, machine_text, wide};
+use syspilot_proto::win::{
+    collect_name, from_wide, machine_subkeys, machine_text, time_zones as time_zones_listed,
+    ui_languages, wide,
+};
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Globalization::{
-    EnumSystemGeoID, EnumSystemLocalesEx, EnumUILanguagesW, GEO_FRIENDLYNAME, GEOCLASS_NATION,
-    GetGeoInfoW, GetLocaleInfoEx, LOCALE_SENGLISHDISPLAYNAME, LOCALE_SPECIFICDATA,
-    LocaleNameToLCID, MUI_LANGUAGE_NAME,
-};
-use windows_sys::Win32::System::Time::{
-    DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation,
+    EnumSystemGeoID, EnumSystemLocalesEx, GEO_FRIENDLYNAME, GEOCLASS_NATION, GetGeoInfoW,
+    GetLocaleInfoEx, LOCALE_SENGLISHDISPLAYNAME, LOCALE_SPECIFICDATA, LocaleNameToLCID,
 };
 use windows_sys::core::{BOOL, PCWSTR};
 
@@ -117,12 +116,7 @@ fn languages() -> Vec<LanguageChoice> {
 
 /// The tags of the display languages installed.
 fn display_languages() -> Vec<String> {
-    let mut tags: Vec<String> = Vec::new();
-    // SAFETY: `tags` outlives the call and is used by nothing else during
-    // it; the callback matches `UILANGUAGE_ENUMPROCW`.
-    unsafe {
-        EnumUILanguagesW(Some(collect_name), MUI_LANGUAGE_NAME, ptr::from_mut(&mut tags) as isize)
-    };
+    let mut tags = ui_languages();
     tags.retain(|tag| validate_tag("display-language", tag).is_ok());
     tags
 }
@@ -167,22 +161,17 @@ fn locations() -> Vec<LocationChoice> {
 
 /// Every time zone, west to east, with the name Windows shows.
 fn time_zones() -> Vec<NamedChoice> {
-    let mut zones: Vec<(i32, NamedChoice)> = Vec::new();
-    for index in 0.. {
-        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
-        // SAFETY: `zone` is writable and the size the call expects.
-        if unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } != 0 {
-            // `ERROR_NO_MORE_ITEMS` ends the list; any other failure ends
-            // what can be listed.
-            break;
-        }
-        let id = from_wide(&zone.TimeZoneKeyName);
-        let name = machine_text(&format!(r"{TIME_ZONES_KEY}\{id}"), "Display")
-            .unwrap_or_else(|| id.clone());
-        // The bias is minutes to add to local time for UTC, so the west
-        // has the largest.
-        zones.push((-zone.Bias, NamedChoice { id, name }));
-    }
+    let mut zones: Vec<(i32, NamedChoice)> = time_zones_listed()
+        .into_iter()
+        .map(|zone| {
+            let id = from_wide(&zone.TimeZoneKeyName);
+            let name = machine_text(&format!(r"{TIME_ZONES_KEY}\{id}"), "Display")
+                .unwrap_or_else(|| id.clone());
+            // The bias is minutes to add to local time for UTC, so the west
+            // has the largest.
+            (-zone.Bias, NamedChoice { id, name })
+        })
+        .collect();
     zones.sort_by(|(a_bias, a), (b_bias, b)| a_bias.cmp(b_bias).then_with(|| a.name.cmp(&b.name)));
     zones.into_iter().map(|(_, zone)| zone).collect()
 }

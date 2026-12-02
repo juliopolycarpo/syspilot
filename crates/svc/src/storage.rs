@@ -122,7 +122,7 @@ fn secure_directory(path: &Path, sddl: &str) -> Result<(), String> {
     // inspected and secured below, so the error code is read by this caller.
     // SAFETY: `path_w` is NUL-terminated; `attributes` borrows `descriptor`,
     // which outlives the call.
-    if unsafe { CreateDirectoryW(path_w.as_ptr(), &attributes) } != 0 {
+    if unsafe { CreateDirectoryW(path_w.as_ptr(), attributes.as_ptr()) } != 0 {
         return Ok(());
     }
     let code = last_error_code();

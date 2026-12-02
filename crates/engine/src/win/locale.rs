@@ -10,19 +10,16 @@
 //! sets them through the user's own International cmdlets, which the
 //! service runs as that user.
 
-use std::ptr;
-
 use syspilot_proto::region::{validate_tag, validate_tip};
-use syspilot_proto::win::{collect_name, from_wide, last_error_code, wide};
+use syspilot_proto::win::{from_wide, last_error_code, time_zones, ui_languages, wide};
 use windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS;
-use windows_sys::Win32::Globalization::{EnumUILanguagesW, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Security::SE_TIME_ZONE_NAME;
 use windows_sys::Win32::System::EventLog::{
     EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection,
 };
 use windows_sys::Win32::System::Time::{
-    DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, GetDynamicTimeZoneInformation,
-    SetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
+    DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation, SetDynamicTimeZoneInformation,
+    TIME_ZONE_ID_INVALID,
 };
 
 use super::registry::value_names;
@@ -142,22 +139,6 @@ fn allow_daylight_saving(zone: &mut DYNAMIC_TIME_ZONE_INFORMATION) {
     zone.DynamicDaylightTimeDisabled = 0;
 }
 
-/// Every time zone, in the order Windows lists them.
-fn zones() -> Vec<DYNAMIC_TIME_ZONE_INFORMATION> {
-    let mut found = Vec::new();
-    for index in 0.. {
-        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
-        // SAFETY: `zone` is writable and the size the call expects.
-        if unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } != 0 {
-            // `ERROR_NO_MORE_ITEMS` ends the list; any other failure ends
-            // what can be listed.
-            break;
-        }
-        found.push(zone);
-    }
-    found
-}
-
 /// The keyboards of a language from its key's values, in the order their
 /// numbers give: tips are the value names, and other values (the language's
 /// cached name) are not keyboards.
@@ -200,12 +181,7 @@ fn chosen_display_language(
 
 /// The tags of the display languages installed.
 fn display_languages() -> Vec<String> {
-    let mut tags: Vec<String> = Vec::new();
-    // SAFETY: `tags` outlives the call and is used by nothing else during
-    // it; the callback matches `UILANGUAGE_ENUMPROCW`.
-    unsafe {
-        EnumUILanguagesW(Some(collect_name), MUI_LANGUAGE_NAME, ptr::from_mut(&mut tags) as isize)
-    };
+    let mut tags = ui_languages();
     tags.retain(|tag| validate_tag("display-language", tag).is_ok());
     tags
 }
@@ -222,7 +198,7 @@ impl TimeAndLanguage for WinTimeAndLanguage {
 
     fn set_time_zone(&self, id: &str) -> Result<(), OsError> {
         let context = format!("set the time zone to {id}");
-        let Some(mut zone) = zones().into_iter().find(|zone| zone_id(zone) == id) else {
+        let Some(mut zone) = time_zones().into_iter().find(|zone| zone_id(zone) == id) else {
             return Err(OsError::new(OsErrorKind::NotFound, context, ERROR_NO_MORE_ITEMS));
         };
         // Daylight saving time as the zone has it, not as an older setting
@@ -403,7 +379,7 @@ mod tests {
         let zone = WinTimeAndLanguage.time_zone().unwrap();
         assert!(!zone.is_empty(), "(time zone): expected an ID");
         assert!(
-            zones().iter().any(|listed| zone_id(listed) == zone),
+            time_zones().iter().any(|listed| zone_id(listed) == zone),
             "(time zones): expected the current zone {zone:?} among those Windows lists"
         );
         assert!(

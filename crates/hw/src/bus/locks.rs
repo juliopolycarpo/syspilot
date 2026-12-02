@@ -152,9 +152,9 @@ impl SystemBusLocks {
         let descriptor = SecurityDescriptor::from_sddl(EVERYONE_SDDL)
             .map_err(|error| lock_error(error.raw_os_error().unwrap_or(0) as u32))?;
         let attributes = descriptor.attributes();
-        // SAFETY: `attributes` points at `descriptor`, which outlives the
+        // SAFETY: `attributes` borrows `descriptor`, and both outlive the
         // call; `name` is NUL-terminated.
-        let created = unsafe { CreateMutexW(&attributes, 0, name.as_ptr()) };
+        let created = unsafe { CreateMutexW(attributes.as_ptr(), 0, name.as_ptr()) };
         // On failure `OwnedHandle::new` reads the last error right after the
         // call above, with no system call in between, so its error is the
         // one `CreateMutexW` set.
