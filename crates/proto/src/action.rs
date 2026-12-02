@@ -244,8 +244,9 @@ impl Action {
     pub fn conflict_target(&self, other: &Action) -> Option<String> {
         match (self, other) {
             (Self::Registry(a), Self::Registry(b)) => {
-                let same_value =
-                    a.scope == b.scope && same_key(&a.key, &b.key) && same_name(&a.name, &b.name);
+                let same_value = a.scope == b.scope
+                    && same_key(a.scope, &a.key, &b.key)
+                    && same_name(&a.name, &b.name);
                 (same_value && a.data != b.data).then(|| a.target_path())
             }
             (Self::Service(a), Self::Service(b)) => (same_name(&a.service, &b.service)
@@ -321,7 +322,7 @@ impl Action {
         match (self, other) {
             (Self::Registry(a), Self::Registry(b)) => {
                 a.scope == b.scope
-                    && same_key(&a.key, &b.key)
+                    && same_key(a.scope, &a.key, &b.key)
                     && same_name(&a.name, &b.name)
                     && !self.shares_state_with(other)
             }
@@ -439,11 +440,13 @@ const FIRST_CONTROL_SET: &str = r"SYSTEM\ControlSet001\";
 /// started normally; one that fell back to the last known good
 /// configuration has 2. Reading that number needs the registry, which this
 /// crate doesn't touch, so the alias is assumed: it can refuse two entries
-/// that don't clash on such a machine, never admit two that do.
-fn same_key(a: &str, b: &str) -> bool {
+/// that don't clash on such a machine, never admit two that do. Only the
+/// machine hive has a `SYSTEM` tree: in a user's hive `ControlSet001` is a
+/// key like any other.
+fn same_key(scope: Scope, a: &str, b: &str) -> bool {
     let current = |key: &str| -> String {
         match key.get(..FIRST_CONTROL_SET.len()) {
-            Some(head) if same_name(head, FIRST_CONTROL_SET) => {
+            Some(head) if scope == Scope::Machine && same_name(head, FIRST_CONTROL_SET) => {
                 format!("{CURRENT_CONTROL_SET}{}", key.get(FIRST_CONTROL_SET.len()..).unwrap_or(""))
             }
             _ => key.to_owned(),
@@ -1219,6 +1222,34 @@ mod tests {
             current.conflict_target(&other_set).is_none(),
             "(ControlSet002): expected another path, no clash"
         );
+    }
+
+    /// Only the machine hive has a `SYSTEM` tree; `ControlSet001` in a user's
+    /// hive is a key like any other.
+    #[test]
+    fn control_set_001_is_an_alias_in_the_machine_hive_only() {
+        let in_hive = |scope: Scope, key: &str, data: u32| {
+            Action::Registry(RegistryAction {
+                scope,
+                key: key.into(),
+                name: "Value".into(),
+                data: RegData::Dword(data),
+            })
+        };
+        for (scope, aliased) in [(Scope::Machine, true), (Scope::User, false)] {
+            let current = in_hive(scope, r"SYSTEM\CurrentControlSet\Control\X", 1);
+            let first = in_hive(scope, r"SYSTEM\ControlSet001\Control\X", 2);
+            assert_eq!(
+                current.conflict_target(&first).is_some(),
+                aliased,
+                "({scope:?}, conflict): expected the alias: {aliased}"
+            );
+            assert_eq!(
+                current.overlaps_state_with(&first),
+                aliased,
+                "({scope:?}, overlap): expected the alias: {aliased}"
+            );
+        }
     }
 
     #[test]
