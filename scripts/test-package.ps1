@@ -25,6 +25,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'assert.ps1')
 . (Join-Path $PSScriptRoot 'leftovers.ps1')
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
 . (Join-Path $PSScriptRoot 'bounded-process.ps1')
@@ -60,11 +61,11 @@ if (-not ([Security.Principal.WindowsPrincipal] $identity).IsInRole($administrat
 # that is run only on a failure, and what it returns is added to the message:
 # for the things that are expensive or only worth saying when they went wrong.
 function Assert-Same([string] $what, $expected, $received, [scriptblock] $detail = $null) {
-    if ($expected -ne $received) {
-        # An empty string is how the checks below say "nothing left".
-        $shown = foreach ($value in $expected, $received) { if ("$value" -eq '') { 'nothing' } else { $value } }
+    # The comparison is assert.ps1's: it checks the types and refuses a list.
+    $failure = Get-EqualityFailure $what $expected $received
+    if ($failure) {
         $more = if ($detail) { " ($(& $detail))" } else { '' }
-        throw "($what): expected $($shown[0]) | received: $($shown[1])$more"
+        throw "$failure$more"
     }
     "ok  $what"
 }

@@ -9,7 +9,8 @@
     test and then reads $LASTEXITCODE. A script with every case passing has to
     leave 0 there, not the code of that command; one with a failed case has to
     leave 1 and list each failure. Values that PowerShell calls equal but
-    that have two types, such as 0 and '', have to fail. Needs nothing else,
+    that have two types, such as 0 and '', have to fail, and a list on either
+    side has to throw, not be filtered by -ne. Needs nothing else,
     so CI runs it, in PowerShell 7 and in Windows PowerShell 5.1.
 
 .EXAMPLE
@@ -58,6 +59,21 @@ function Assert-Output([string] $Case, [string] $Output, [string] $Expected) {
 
 try {
     New-Item -ItemType Directory -Force $scratch | Out-Null
+
+    # 0. A list on either side is refused, not compared: `@() -ne @(1, 2)` is an
+    # empty list, which reads as equal. A string is not a list, and an equal
+    # pair has no failure to report.
+    $listMessage = '(list): expected a single value to compare | received: a list [Object[]], join it into a string first'
+    Assert-Equal 'list expected, empty' $listMessage (Get-ThrownMessage { Get-EqualityFailure 'list' @() @(1, 2) })
+    Assert-Equal 'list expected, items' $listMessage (Get-ThrownMessage { Get-EqualityFailure 'list' @(1, 2) @(1, 2) })
+    Assert-Equal 'list received' $listMessage (Get-ThrownMessage { Get-EqualityFailure 'list' 1 @(1, 2) })
+    Assert-Equal 'list received, empty' $listMessage (Get-ThrownMessage { Get-EqualityFailure 'list' 'x' @() })
+    Assert-Equal 'a list is refused by Assert-Equal' $listMessage (Get-ThrownMessage { Assert-Equal 'list' @() @(1, 2) })
+    Assert-Equal 'a refused list records no failure' 0 $script:failures.Count
+    Assert-Equal 'equal strings have no failure' $null (Get-EqualityFailure 'text' 'a, b' 'a, b')
+    Assert-Equal 'different strings fail' '(text): expected a | received: b' (Get-EqualityFailure 'text' 'a' 'b')
+    Assert-Equal 'a thrown message' 'boom' (Get-ThrownMessage { throw 'boom' })
+    Assert-Equal 'nothing thrown' 'nothing thrown' (Get-ThrownMessage { 1 + 1 })
 
     # 1. Every case passes, whatever the type of the equal values: exit code 0
     # although the command before it failed.

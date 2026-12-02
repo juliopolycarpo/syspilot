@@ -16,20 +16,43 @@
 
 $script:failures = @()
 
-# Records a failure unless `$Received` is `$Expected`, as
-# "(case): expected X | received: Y". An empty string is shown as "nothing",
-# which is how a check that joins what is left says that none is. The types
-# must match too: -ne converts the right operand to the type of the left one,
-# so 0 equals '' and $true equals 'True'. A pair that differs in type is shown
-# with its types, as "expected 0 [Int32] | received: nothing [String]".
-function Assert-Equal($Case, $Expected, $Received) {
+# The failure message when `$Received` is not `$Expected`, as
+# "(case): expected X | received: Y", or $null when they are equal. An empty
+# string is shown as "nothing", which is how a check that joins what is left
+# says that none is. The types must match too: -ne converts the right operand
+# to the type of the left one, so 0 equals '' and $true equals 'True'. A pair
+# that differs in type is shown with its types, as
+# "expected 0 [Int32] | received: nothing [String]". A list on either side
+# throws: with a list on the left, -ne filters the list instead of comparing,
+# so `@() -ne @(1, 2)` is empty and reads as a pass. Join a list into a string
+# first.
+function Get-EqualityFailure($Case, $Expected, $Received) {
+    foreach ($value in $Expected, $Received) {
+        if ($value -is [Collections.IEnumerable] -and $value -isnot [string]) {
+            throw "($Case): expected a single value to compare | received: a list [$($value.GetType().Name)], join it into a string first"
+        }
+    }
     $types = foreach ($value in $Expected, $Received) { if ($null -eq $value) { 'null' } else { $value.GetType().Name } }
     $sameType = $types[0] -eq $types[1]
     if (-not $sameType -or $Expected -ne $Received) {
         $shown = foreach ($value in $Expected, $Received) { if ("$value" -eq '') { 'nothing' } else { $value } }
         $tags = if ($sameType) { '', '' } else { " [$($types[0])]", " [$($types[1])]" }
-        Add-AssertionFailure "($Case): expected $($shown[0])$($tags[0]) | received: $($shown[1])$($tags[1])"
+        "($Case): expected $($shown[0])$($tags[0]) | received: $($shown[1])$($tags[1])"
     }
+}
+
+# Records a failure unless `$Received` is `$Expected`, as described at
+# Get-EqualityFailure.
+function Assert-Equal($Case, $Expected, $Received) {
+    $failure = Get-EqualityFailure $Case $Expected $Received
+    if ($failure) { Add-AssertionFailure $failure }
+}
+
+# The message of what `$Action` throws, or 'nothing thrown'. What the action
+# outputs is dropped: it would join the message in a list.
+function Get-ThrownMessage([scriptblock] $Action) {
+    try { $null = & $Action } catch { return $_.Exception.Message }
+    'nothing thrown'
 }
 
 # Records a failure that is not a comparison, with its whole message.

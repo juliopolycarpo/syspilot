@@ -41,12 +41,6 @@ function New-PropertyPackage([string] $Path, [hashtable] $Property) {
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
 }
 
-# The message of what `$Action` throws, or 'nothing thrown'.
-function Get-ThrownMessage([scriptblock] $Action) {
-    try { & $Action } catch { return $_.Exception.Message }
-    'nothing thrown'
-}
-
 $root = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-release-package-$PID"
 try {
     New-Item -ItemType Directory -Force $root | Out-Null

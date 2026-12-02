@@ -26,12 +26,6 @@ function New-FakeService([string] $Folder, [string] $Name, [string[]] $Body) {
     $path
 }
 
-# The message of what `$Action` throws, or 'nothing thrown'.
-function Get-ThrownMessage([scriptblock] $Action) {
-    try { & $Action } catch { return $_.Exception.Message }
-    'nothing thrown'
-}
-
 $root = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-service-version-$PID"
 try {
     New-Item -ItemType Directory -Force $root | Out-Null
