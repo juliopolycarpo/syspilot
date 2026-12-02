@@ -74,7 +74,16 @@ fn english_name(tag: &str) -> Option<String> {
             buffer.len() as i32,
         )
     };
-    (written > 0).then(|| from_wide(&buffer))
+    name_written(written, &buffer)
+}
+
+/// The name a `GetLocaleInfoEx` or `GetGeoInfoW` call left in `buffer`, given
+/// the count of characters it reported writing, its terminator included.
+/// `None` when the call failed: it reports 0 then, as it does for a name
+/// longer than the buffer, and what is in the buffer is not a name.
+fn name_written(written: i32, buffer: &[u16]) -> Option<String> {
+    let used = usize::try_from(written).ok().filter(|used| *used > 0)?;
+    Some(from_wide(buffer.get(..used)?))
 }
 
 /// Every specific locale, by name, with its language ID.
@@ -149,7 +158,7 @@ fn locations() -> Vec<LocationChoice> {
                 GetGeoInfoW(id, GEO_FRIENDLYNAME, buffer.as_mut_ptr(), buffer.len() as i32, 0)
             };
             let id = u32::try_from(id).ok().filter(|id| *id != 0)?;
-            (written > 0).then(|| LocationChoice { id, name: from_wide(&buffer) })
+            Some(LocationChoice { id, name: name_written(written, &buffer)? })
         })
         .collect();
     locations.sort_by(|a, b| a.name.cmp(&b.name));
@@ -234,6 +243,54 @@ mod tests {
             zones.iter().any(|zone| zone == "Tokyo Standard Time"),
             "(subkeys of the time zones): expected Tokyo Standard Time | received {} names",
             zones.len()
+        );
+    }
+
+    #[test]
+    fn a_name_the_call_wrote_is_read_up_to_its_terminator() {
+        let mut buffer = [0u16; 8];
+        for (slot, unit) in buffer.iter_mut().zip("Peru".encode_utf16()) {
+            *slot = unit;
+        }
+        // Four characters and the terminator.
+        assert_eq!(name_written(5, &buffer).as_deref(), Some("Peru"), "(written 5)");
+        // Leftovers past the terminator are not part of the name.
+        buffer[5] = u16::from(b'x');
+        assert_eq!(name_written(5, &buffer).as_deref(), Some("Peru"), "(written 5, junk after)");
+    }
+
+    /// A call whose name doesn't fit reports 0 and may leave the start of it
+    /// in the buffer: that is a failure, not a short name.
+    #[test]
+    fn a_call_that_wrote_nothing_has_no_name() {
+        let mut buffer = [u16::from(b'a'); 8];
+        assert_eq!(name_written(0, &buffer), None, "(written 0, buffer holding a partial name)");
+        assert_eq!(name_written(-1, &buffer), None, "(written -1)");
+        // A count past the buffer can't be true; it is no name either.
+        assert_eq!(name_written(9, &buffer), None, "(written 9 of a buffer of 8)");
+        buffer.fill(0);
+        assert_eq!(name_written(0, &buffer), None, "(written 0, empty buffer)");
+    }
+
+    /// The real failure: a buffer too small for the name.
+    #[test]
+    fn a_name_longer_than_the_buffer_has_no_name() {
+        let tag = wide("en-US");
+        let mut buffer = [0u16; 4];
+        // SAFETY: `tag` is NUL-terminated; `buffer` is valid for writes of the
+        // length passed.
+        let written = unsafe {
+            GetLocaleInfoEx(
+                tag.as_ptr(),
+                LOCALE_SENGLISHDISPLAYNAME,
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+            )
+        };
+        assert_eq!(
+            (written, name_written(written, &buffer)),
+            (0, None),
+            "(en-US English name in 4 characters): expected Windows to report 0 and no name"
         );
     }
 
