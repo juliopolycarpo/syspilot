@@ -24,8 +24,8 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, IsWellKnownSid, LookupAccountNameW, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
-    TokenElevation, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SidTypeUser, TOKEN_ELEVATION, TOKEN_QUERY,
+    TOKEN_USER, TokenElevation, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, SECURITY_IDENTIFICATION};
 use windows_sys::Win32::System::IO::CancelIoEx;
@@ -357,12 +357,27 @@ fn owner_of(handle: HANDLE) -> io::Result<(PSID, LocalMemory<c_void>)> {
         // Null after success can't happen; see `SecurityDescriptor::from_sddl`.
         return Err(io::ErrorKind::InvalidData.into());
     };
-    Ok((owner, descriptor))
+    Ok((present_owner(owner)?, descriptor))
 }
 
-/// The string SID of the account named `account` (`DOMAIN\name`, or a bare
-/// name for the local machine), from `LookupAccountNameW`. The error is why
-/// the name didn't resolve.
+/// `owner` when it is a SID. A descriptor may have no owner (a file system
+/// without security, such as FAT, gives one), and the call still succeeds
+/// with a null owner, which no SID function may be handed.
+fn present_owner(owner: PSID) -> io::Result<PSID> {
+    if owner.is_null() {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "(object owner): expected an owner SID | received: none",
+        ))
+    } else {
+        Ok(owner)
+    }
+}
+
+/// The string SID of the user account named `account` (`DOMAIN\name`, or a
+/// bare name for the local machine), from `LookupAccountNameW`. The error is
+/// why the name didn't resolve, or that it names a group or another kind of
+/// account.
 pub fn account_sid(account: &str) -> io::Result<String> {
     let name = wide(account);
     let (mut sid_bytes, mut domain_units) = (0u32, 0u32);
@@ -401,6 +416,14 @@ pub fn account_sid(account: &str) -> io::Result<String> {
     };
     if looked_up == 0 {
         return Err(io::Error::last_os_error());
+    }
+    // A bare name is looked up among well-known, built-in, local and trusted
+    // domain names in turn, so it may name a group; only a user is wanted.
+    if kind != SidTypeUser {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("(account {account}): expected a user account | received: SID type {kind}"),
+        ));
     }
     // SAFETY: the call succeeded, so `sid` starts with a valid SID, and it
     // is alive for the call.
@@ -1852,15 +1875,29 @@ mod tests {
     }
 
     #[test]
-    fn well_known_accounts_resolve_to_their_sids() {
-        // Most well-known names are translated; SYSTEM's is the same in
-        // every language.
+    fn an_account_that_is_not_a_user_is_refused() {
+        // A well-known group. Most well-known names are translated; SYSTEM's
+        // is the same in every language.
         let account = r"NT AUTHORITY\SYSTEM";
-        assert_eq!(
-            account_sid(account).as_deref().ok(),
-            Some(LOCAL_SYSTEM_SID),
-            "(account_sid({account})): expected {LOCAL_SYSTEM_SID}"
+        let refused = account_sid(account);
+        assert!(
+            refused.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::InvalidInput),
+            "(account_sid({account})): expected InvalidInput, not a user | received: {refused:?}"
         );
+    }
+
+    #[test]
+    fn a_missing_owner_is_an_error_and_a_present_one_passes() {
+        let refused = present_owner(ptr::null_mut()).unwrap_err();
+        assert_eq!(
+            (refused.kind(), refused.to_string()),
+            (
+                io::ErrorKind::InvalidData,
+                "(object owner): expected an owner SID | received: none".to_owned()
+            ),
+        );
+        let sid = 8usize as PSID;
+        assert_eq!(present_owner(sid).ok(), Some(sid), "(a non-null owner)");
     }
 
     #[test]
