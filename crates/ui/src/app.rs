@@ -661,6 +661,12 @@ fn watch_unseen(sender: &LocalSender<Message>) {
 
 /// Waits for the next thing worth telling the app. Readings are stored on
 /// the way and reported only while a page shows them.
+///
+/// When the stream ends or can't be opened, the stored readings go: the
+/// service numbers its sensor sets from 0 in every process, so after a
+/// restart the first set has the generation the old one had, and
+/// [`Trends::push`] would keep the old readings under whatever sensors the
+/// new set puts at those IDs.
 fn listen(
     backend: &dyn Backend,
     slot: &ListenerSlot,
@@ -670,7 +676,13 @@ fn listen(
     let mut slot = lock(slot);
     let listener = match &mut *slot {
         Some(listener) => listener,
-        empty => empty.insert(backend.listen()?),
+        empty => match backend.listen() {
+            Ok(listener) => empty.insert(listener),
+            Err(failure) => {
+                lock(trends).clear();
+                return Err(failure);
+            }
+        },
     };
     loop {
         match listener.next_change() {
@@ -683,6 +695,7 @@ fn listen(
             }
             Err(failure) => {
                 *slot = None;
+                lock(trends).clear();
                 return Err(failure);
             }
         }
@@ -747,8 +760,11 @@ impl App {
     /// draw is most of what it would cost. The listener waits for the lock
     /// meanwhile, so `draw` builds a view and does nothing slower, and must
     /// not call this again (the lock is not reentrant).
+    ///
+    /// Only readings of the sensor set the snapshot lists are lent; see
+    /// [`Trends::of_set`].
     pub fn with_trends<R>(&self, draw: impl FnOnce(&Trends) -> R) -> R {
-        draw(&lock(&self.trends))
+        draw(lock(&self.trends).of_set(self.snapshot.sensors.generation))
     }
 
     /// The logging interval shown in Settings: the active draft while
@@ -2121,6 +2137,49 @@ mod tests {
         assert_eq!(listen(&backend, &slot, &trends, &wants_readings), Err(Failure::NotRunning));
     }
 
+    #[test]
+    fn readings_from_before_a_lost_stream_do_not_come_back_with_a_restarted_service() {
+        // The first stream ends after two readings, as when the service stops.
+        let backend = ScriptedBackend(Mutex::new(Some(vec![reading(40.0), reading(41.0)])));
+        let (slot, trends) = (ListenerSlot::default(), Mutex::new(Trends::default()));
+        let wants_readings = AtomicBool::new(false);
+
+        assert_eq!(listen(&backend, &slot, &trends, &wants_readings), Err(Failure::NotRunning));
+        let kept = lock(&trends).series(0);
+        assert!(
+            kept.is_empty(),
+            "(trends after the stream ended): expected none | received: {kept:?}"
+        );
+
+        // The restarted service numbers its first sensor set 1 again (the
+        // generation of `reading`), and ID 0 may be another sensor.
+        *lock(&backend.0) = Some(vec![reading(3000.0), Change::Data]);
+        assert_eq!(listen(&backend, &slot, &trends, &wants_readings), Ok(Signal::Reload));
+        let received = lock(&trends).series(0);
+        assert_eq!(
+            received,
+            [Some(3000.0)],
+            "(first reading after a restart): expected only the new reading | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn readings_are_dropped_when_the_stream_cannot_be_opened() {
+        let backend = ScriptedBackend(Mutex::new(None));
+        let (slot, trends) = (ListenerSlot::default(), Mutex::new(Trends::default()));
+        lock(&trends).push(1, &[syspilot_proto::sensor::Sample { id: 0, value: Some(40.0) }]);
+
+        assert_eq!(
+            listen(&backend, &slot, &trends, &AtomicBool::new(false)),
+            Err(Failure::NotRunning)
+        );
+        let kept = lock(&trends).series(0);
+        assert!(
+            kept.is_empty(),
+            "(trends after a refused stream): expected none | received: {kept:?}"
+        );
+    }
+
     /// Work a [`RecordingBackground`] was given.
     type Task = Box<dyn FnOnce() -> Message + Send>;
 
@@ -2313,9 +2372,14 @@ mod tests {
             describe(&signal)
         );
         assert_eq!(
-            app.with_trends(|trends| trends.latest(0)),
+            lock(&app.trends).latest(0),
             Some(41.0),
             "(reading before the list): expected it kept in the trends"
+        );
+        assert_eq!(
+            app.with_trends(|trends| trends.latest(0)),
+            None,
+            "(reading before the list): expected pages not to show it for a list they don't have"
         );
         deliver(&mut app, signal, &background);
 
