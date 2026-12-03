@@ -204,13 +204,16 @@ The hold survives a restart. To end it:
   or a voltage would change, as it does for any apply.
 - Or put the cards back: when the keys are as they were, the hold ends by itself.
 
-A single card, identical cards on the keys they had, and cards of a kind no
-setting in effect names are not held. A card that shows late at start doesn't
-change what the service knows: the next start with both is no renumbering. A
-single card on a key that none of two or more known cards had is held, since it
-may be either. The first look on a PC that has no file yet, or one that can't be
-read, takes the cards as they are. Decision 78 in
-[decisions](decisions.md) has the reasons.
+The same goes for fewer cards than the service knows, when a setting in effect
+names one of them: a card that shows late at start, or one that was taken out,
+leaves the card seen held, since it may be either. A late card ends the hold by
+itself when it shows on the keys that were known; a card taken out for good is
+one question, and **Apply again** answers it. What the service knows doesn't
+change until then. A single card of a kind with one known card, identical cards
+on the keys they had, and cards of a kind no setting in effect names are not
+held. The first look on a PC that has no file yet, or one that can't be read,
+takes the cards as they are. Decision 78 in [decisions](decisions.md) has the
+reasons.
 
 ## With the driver's own app
 
