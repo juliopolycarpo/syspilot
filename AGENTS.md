@@ -32,7 +32,8 @@ cargo build --workspace
 - Lint one crate with an extra lint: add `--no-deps`. Without it cargo stops at a finding in a
   path dependency and never lints the crate you named.
 - Script tests: `./scripts/test-assert.ps1`, `./scripts/test-leftovers.ps1`,
-  `./scripts/test-checksum.ps1`, `./scripts/test-bounded-process.ps1`,
+  `./scripts/test-checksum.ps1`, `./scripts/test-ci-consistency.ps1`,
+  `./scripts/test-bounded-process.ps1`,
   `./scripts/test-app-diagnostics.ps1`, `./scripts/test-make-icon.ps1`,
   `./scripts/test-pawnio-modules.ps1`, `./scripts/test-release-package.ps1`,
   `./scripts/test-service-version.ps1`, `./scripts/test-package-output.ps1`,
