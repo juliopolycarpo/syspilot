@@ -333,6 +333,14 @@ the real chip behaves as the Linux driver describes.
   misses a sample and replaces it, and the replaced worker is killed if it
   does not leave in two seconds; its registers are then restored by the next
   session, not at once.
+- A reading that freezes on a plausible value. The sensor fail-safe catches
+  a reading that is missing, not finite or outside -20 to 125 degrees C, not
+  one that keeps returning, say, 38 degrees C while the part heats up; the fan
+  then stays where the curve puts 38 degrees C for as long as it lasts.
+  Checking for a value unchanged for minutes would trip on a steady idle
+  temperature, and cross-checking against another reading of the same part
+  needs a second sensor every curve can't name, so this is left as a limit
+  (#404). A curve on a sensor that has frozen before should follow another.
 - Chips of other families (ITE IT87xx, other Nuvoton parts). They have no
   write path, and the board catalog refuses a validated entry for them.
 
