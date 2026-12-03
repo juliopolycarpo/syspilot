@@ -112,6 +112,13 @@ fn expand_environment(text: &str) -> Result<String, OsError> {
             // `needed` counts the terminating NUL.
             return Ok(String::from_utf16_lossy(&buffer[..needed - 1]));
         }
+        // The same cap as the user version, so a variable that expands to
+        // something enormous fails instead of growing the buffer without end.
+        if needed > MAX_EXPANSION_UNITS {
+            return Err(OsError::stated(format!(
+                "expand {text}: expected at most {MAX_EXPANSION_UNITS} UTF-16 units | received: {needed}"
+            )));
+        }
         buffer.resize(needed, 0);
     }
 }
@@ -643,6 +650,48 @@ mod tests {
         // that calls this reads it, so no other thread reads or writes it.
         unsafe { std::env::set_var(NAME, value) };
         NAME
+    }
+
+    /// Regression test: an expansion needing more than `MAX_EXPANSION_UNITS`
+    /// units was allocated whatever its size; only the user version had a cap.
+    #[test]
+    fn an_expansion_larger_than_the_cap_fails_naming_its_size() {
+        const NAME: &str = "SYSPILOT_TEST_HUGE_EXPANSION_VARIABLE";
+        // Under the 32767-unit limit of one variable, but three of them
+        // together pass the cap.
+        let value = "a".repeat(30_000);
+        // SAFETY: the name is unique to this test, which is the only code
+        // that reads or writes it.
+        unsafe { std::env::set_var(NAME, &value) };
+        let text = format!("%{NAME}%%{NAME}%%{NAME}%");
+        let result = expand_environment(&text);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(NAME) };
+        let received = result.map_err(|error| error.to_string());
+        assert_eq!(
+            received,
+            Err(format!(
+                "expand {text}: expected at most {MAX_EXPANSION_UNITS} UTF-16 units | received: 90001"
+            )),
+            "(expansion of 90000 units): expected the cap to refuse it"
+        );
+    }
+
+    #[test]
+    fn an_expansion_within_the_cap_still_succeeds() {
+        const NAME: &str = "SYSPILOT_TEST_LARGE_EXPANSION_VARIABLE";
+        let value = "b".repeat(30_000);
+        // SAFETY: the name is unique to this test, which is the only code
+        // that reads or writes it.
+        unsafe { std::env::set_var(NAME, &value) };
+        let result = expand_environment(&format!("%{NAME}%x"));
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(NAME) };
+        assert_eq!(
+            result.map(|text| text.len()),
+            Ok(30_001),
+            "(expansion of 30001 units): expected it in full"
+        );
     }
 
     #[test]
