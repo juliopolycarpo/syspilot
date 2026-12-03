@@ -2111,6 +2111,10 @@ mod tests {
         fixture.assert_state(&failed, "after the failure of the round's own apply");
     }
 
+    /// How many times [`ProcessTreeJob::descendants`] asks Windows for a
+    /// listing before it gives up.
+    const MAX_JOB_QUERIES: u32 = 5;
+
     /// A job that ends every process in it when the test drops it, so that
     /// what a test starts does not outlive the test.
     struct ProcessTreeJob {
@@ -2169,14 +2173,25 @@ mod tests {
             self.descendants_with_room_for(16)
         }
 
-        /// [`Self::descendants`], asking Windows with room for `room` ids
-        /// first and for twice as many each time the job holds more.
-        fn descendants_with_room_for(&self, mut room: usize) -> Vec<u32> {
+        /// [`Self::descendants`], asking Windows with room for `room` ids.
+        fn descendants_with_room_for(&self, room: usize) -> Vec<u32> {
+            self.descendants_and_queries(room).0
+        }
+
+        /// The listing of [`Self::descendants`] and how many times Windows
+        /// was asked for it. A job that holds more than `room` ids answers
+        /// ERROR_MORE_DATA with the number of processes it holds, and the
+        /// next ask has room for that many and some more, for processes that
+        /// start meanwhile. It fails after [`MAX_JOB_QUERIES`] asks, which a
+        /// job that grows faster than the test reads it would need.
+        fn descendants_and_queries(&self, mut room: usize) -> (Vec<u32>, u32) {
             use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
             use windows_sys::Win32::System::JobObjects::{
                 JobObjectBasicProcessIdList, QueryInformationJobObject,
             };
-            loop {
+            /// Ids asked for beyond the count Windows reported.
+            const SLACK: usize = 8;
+            for query in 1..=MAX_JOB_QUERIES {
                 // `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for `room` ids:
                 // two `u32` counts (one slot here, as a pointer is 8 bytes
                 // wide) and then the ids, in pointer-sized slots.
@@ -2200,15 +2215,22 @@ mod tests {
                         Some(ERROR_MORE_DATA as i32),
                         "(job): expected its process ids or ERROR_MORE_DATA | received: {error}"
                     );
-                    room *= 2;
+                    // The first count, the low half of the first slot: how
+                    // many processes the job holds.
+                    room = (list[0] & 0xFFFF_FFFF) + SLACK;
                     continue;
                 }
                 // The second count, the high half of the first slot.
                 let listed = list[0] >> 32;
                 // Process ids are 32-bit; the list holds them in pointer-sized slots.
                 let ids = list[1..].iter().take(listed).filter_map(|&id| u32::try_from(id).ok());
-                return ids.filter(|&id| Some(id) != self.assigned.get()).collect();
+                let ids = ids.filter(|&id| Some(id) != self.assigned.get()).collect();
+                return (ids, query);
             }
+            panic!(
+                "(job): expected its process ids within {MAX_JOB_QUERIES} queries | received: \
+                 ERROR_MORE_DATA each time, the last with room for {room}"
+            );
         }
 
         /// Whether a process the assigned one started runs `image` (a file
@@ -2370,20 +2392,20 @@ mod tests {
     fn the_job_is_listed_whole_when_it_holds_more_than_the_first_buffer() {
         let tree = ProcessTreeJob::new().unwrap();
         let _child = spawn_stuck_child(&tree).unwrap();
-        let whole = tree.descendants();
+        // Room for one id is short of the assigned process plus `ping`, so
+        // the first ask fails with ERROR_MORE_DATA. Processes may join or
+        // leave the job between asks (the console host joins before
+        // `ping`), so two listings are not compared: what matters is that
+        // the retry happened and the process that was started is in it.
+        let (ids, queries) = tree.descendants_and_queries(1);
+        let images: Vec<String> = ids.iter().copied().filter_map(image_name).collect();
         assert!(
-            whole.len() >= 2,
-            "(test setup): expected cmd's descendants, ping and more, in the job | received: {whole:?}"
+            queries >= 2,
+            "(queries for a listing from room for one id): expected the retry after ERROR_MORE_DATA | received: {queries}"
         );
-        // Room for one id is short of the assigned process plus its
-        // descendants, whatever the machine starts for cmd.
-        let mut grown = tree.descendants_with_room_for(1);
-        let mut expected = whole;
-        grown.sort_unstable();
-        expected.sort_unstable();
-        assert_eq!(
-            grown, expected,
-            "(descendants listed from a buffer for one id): expected the same as from the full one"
+        assert!(
+            images.iter().any(|name| name.eq_ignore_ascii_case("PING.EXE")),
+            "(descendants listed from room for one id): expected PING.EXE | received: {images:?}"
         );
     }
 
