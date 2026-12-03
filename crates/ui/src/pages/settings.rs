@@ -20,6 +20,17 @@ pub const LOGGING_INTERVAL: &str = "settings.logging-interval";
 /// Where the project lives.
 const PROJECT_LINK: &str = "https://github.com/juliopolycarpo/syspilot";
 
+/// Width of the slider for the seconds between log rows.
+const INTERVAL_SLIDER_WIDTH: f64 = 180.0;
+/// Width of the number box beside that slider.
+const INTERVAL_BOX_WIDTH: f64 = 96.0;
+/// Width kept for the "s" after that number box.
+const UNIT_LABEL_WIDTH: f64 = 16.0;
+/// The least width of the list of update modes, so the longest one fits.
+const UPDATE_MODE_MIN_WIDTH: f64 = 260.0;
+/// The least width of the list of colour themes.
+const THEME_MIN_WIDTH: f64 = 200.0;
+
 /// What a setting is: its title and a line about it.
 fn setting_text(title: &str, detail: impl AsRef<str>) -> View {
     StackPanel::new()
@@ -97,8 +108,8 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                                 ),
                             },
                             app.can_change(),
-                            Some(180.0),
-                            96.0,
+                            Some(INTERVAL_SLIDER_WIDTH),
+                            INTERVAL_BOX_WIDTH,
                             (
                                 "Seconds between rows slider".to_owned(),
                                 "Seconds between rows".to_owned(),
@@ -109,7 +120,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                             ),
                         ),
                         widgets::dim("s")
-                            .min_width(16.0)
+                            .min_width(UNIT_LABEL_WIDTH)
                             .vertical_alignment(VerticalAlignment::Center)
                             .grid_column(1),
                     )),
@@ -157,7 +168,7 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
                     .selected_index(mode)
                     .is_enabled(app.can_change())
                     .automation_name("New versions")
-                    .min_width(260.0)
+                    .min_width(UPDATE_MODE_MIN_WIDTH)
                     .on_selection_changed(context.callback(Message::PickUpdateMode)),
             ),
             widgets::card().content(widgets::beside(
@@ -222,7 +233,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     .items_source(Theme::ALL.map(Theme::name))
                     .selected_index(theme)
                     .automation_name("Colors")
-                    .min_width(200.0)
+                    .min_width(THEME_MIN_WIDTH)
                     .on_selection_changed(context.callback(Message::PickTheme)),
             ),
         ),

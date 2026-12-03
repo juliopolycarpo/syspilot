@@ -143,6 +143,9 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
     KeyedView::new(row.id.clone(), view)
 }
 
+/// Width of the filter box over a long list.
+const FILTER_WIDTH: f64 = 320.0;
+
 /// The tweaks and checks of one category as they are listed on a page: a
 /// filter on a long list, then the tweaks, then the checks under their own
 /// heading. The Power page lists its category's tweaks with this too.
@@ -169,7 +172,7 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
                     .placeholder_text("Filter by name, description or ID")
                     .on_text_changed(widgets::on_text(context, Message::Filter))
                     .automation_name("Filter")
-                    .width(320.0),
+                    .width(FILTER_WIDTH),
                 widgets::on_enter_escape(
                     context,
                     keys::filter(&app.filter),
