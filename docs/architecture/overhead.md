@@ -186,7 +186,66 @@ minutes on Home stayed at 86 MB. The pages' memory is kept after
 a visit rather than lost: no structure of the app grows with time (the trends
 hold one minute per sensor, the sparklines a fixed set of slots, the press
 cache one entry per thing pressed), so what stays is the toolkit's and
-WinUI's, which wasn't broken down further.
+WinUI's.
+
+#### Many page switches
+
+Measured again to tell a plateau from a leak, at `273b90a` (release,
+`--demo --level advanced`, one run each, this machine). UI Automation moved
+between the 16 pages in pane order, one every 0.25 s plus the call (about 0.27
+s a switch), through each navigation item's selection pattern, found once at
+the start so that the loop never searched the window:
+
+| Switches | Private memory | Handles | GDI | USER |
+| --- | --- | --- | --- | --- |
+| 0 | 53.9 MB | 828 | 49 | 35 |
+| 200 | 104.5 MB | 940 | 42 | 42 |
+| 400 | 97.8 MB | 937 | 42 | 41 |
+| 1,000 | 98.2 MB | 940 | 42 | 41 |
+| 2,000 | 98.7 MB | 929 | 42 | 40 |
+| 3,000 | 105.0 MB | 956 | 42 | 40 |
+| 4,000 | 103.7 MB | 969 | 42 | 42 |
+
+It is a plateau. The memory is there within the first 100 to 200 switches
+(six to twelve rounds; 90.9 and 94 MB at 100 and 300 in a second run of
+1,000 switches). From 400 to 2,400 switches it stays at 98 to 100 MB, and
+from 2,600 to 4,000 at 103 to 107 MB: a creep of about 1.5 KB a switch, level
+with what the driving itself adds (below), and nothing like the 10 to 20 KB a
+switch a page's elements would cost if they stayed. Handles, GDI and USER
+objects don't grow. The 13 pages without readings (Home, Sensors and Fans
+left out) behave like all 16: 2,000 switches ended at 111.8 MB against 114.7
+MB, both driven by the name lookup described below. A run left on Home for
+as long (509 s) went from 51.9 to 53.4 MB.
+
+How the app is driven changes the answer. Looking a navigation item up by
+name for every switch walks the window's tree, which has the app create an
+automation object for each element it passes; that adds about 6 KB a switch
+without end. The same walk with no page change (selecting the item Home
+already had, 1,000 times) took the app from 54.9 to 60.5 MB, and the first
+run of 2,000 switches that did it climbed from 94 to 117 MB and looked like
+a leak. Selecting an item through a pattern found once adds about 2 KB a
+switch on a page that doesn't change (52.8 to 54.6 MB over 1,000). So a
+measurement that repeats `FindAll` or a lookup by name measures UI
+Automation, not the app, and `scripts/drive-app.ps1` does exactly that for
+each call.
+
+What holds the memory: `!address -summary` of the process fresh, and after 160
+switches (10 rounds), taken with the debugger's non-invasive attach:
+
+| Region | Fresh | After 160 switches |
+| --- | --- | --- |
+| Heap | 32.6 MB | 64.2 MB |
+| Write-combined read-write (GPU-visible surfaces) | 17.4 MB | 33.0 MB |
+| Images (loaded libraries) | 190.0 MB | 194.9 MB |
+| Mapped files | 99.9 MB | 101.2 MB |
+
+Private memory went from 52.1 to 90.3 MB in that run. The native heap and
+the write-combined mappings double, the rest doesn't move. What is in the
+heap wasn't listed. It is the toolkit's and WinUI's, which keep the
+controls, templates and composition surfaces of a page after the visit, and
+the app's own structures are bounded (see above). The size is set by
+the 16 pages, not by the number of visits. Nothing in the app or in
+windows-reactor grew with the switches in these runs.
 
 #### Every page, five minutes
 
