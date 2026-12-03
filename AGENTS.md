@@ -129,8 +129,8 @@ Libraries: `proto` (contract, pipe client and the Win32 helpers both sides share
   using the words of `docs/ui-glossary.md`. Registry paths and GUIDs belong in the Advanced level
   and in `detail` fields.
 - UI pages take colours, typography and spacing from `crates/ui/src/widgets.rs` (high contrast
-  defers via `contrast.rs`), never hardcoded values; `./scripts/drive-app.ps1 -ProcessId <pid>
-  -Unnamed` must print nothing on touched pages.
+  defers to the system colours through `Palette`), never hardcoded values;
+  `./scripts/drive-app.ps1 -ProcessId <pid> -Unnamed` must print nothing on touched pages.
 - `syspilot-svc.exe` has a budget (`docs/architecture/overhead.md`): 1.5 MB (CI checks it), 5 MB
   private memory, at most one wake-up a day while idle (none with updates off). A new dependency
   in `crates/svc` needs an entry in `docs/decisions.md` with its size.

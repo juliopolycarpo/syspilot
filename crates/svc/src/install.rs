@@ -13,7 +13,7 @@ use syspilot_engine::win::{self, ScHandle};
 use syspilot_proto::message::{Request, Response};
 use syspilot_proto::profile::Profile;
 use syspilot_proto::tuning::TuneJob;
-use syspilot_proto::win::{OwnedHandle, last_error_code, wide};
+use syspilot_proto::win::{OwnedHandle, last_error_code, os_build, wide};
 use syspilot_proto::{APP_PREFERENCES_FILE, Client, Instance};
 use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
@@ -39,7 +39,7 @@ use crate::core::Core;
 use crate::privilege::is_process_elevated;
 use crate::processes;
 use crate::region::{NoRegionRunner, RegionKeeper};
-use crate::runtime::{NEEDS_ELEVATION, os_build};
+use crate::runtime::NEEDS_ELEVATION;
 use crate::storage::{DataDir, FileStore, attributes_of, open_itself};
 
 const DESCRIPTION: &str = "Keeps the settings you chose in SysPilot applied and serves hardware \

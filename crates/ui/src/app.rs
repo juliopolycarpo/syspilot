@@ -14,6 +14,7 @@ use syspilot_proto::power::PowerChange;
 use syspilot_proto::profile::{CustomAction, LoggingConfig, UpdateMode};
 use syspilot_proto::region::RegionChoices;
 use syspilot_proto::tuning::{TuningDevice, TuningSetting};
+use syspilot_proto::win::high_contrast;
 use windows_reactor::*;
 
 use crate::backend::{Backend, BackendHandle, Change, Failure, Listener};
@@ -24,7 +25,7 @@ use crate::model::{
 };
 use crate::preferences::{Preferences, Store, Theme};
 use crate::widgets::{self, Palette, glyph};
-use crate::{contrast, launch, pages, unseen};
+use crate::{launch, pages, unseen};
 
 mod actions;
 mod logging;
@@ -1114,7 +1115,7 @@ impl App {
             link: Link::Connecting,
             snapshot: Snapshot::default(),
             home: HomeSummary::default(),
-            palette: Palette::new(ColorScheme::Dark, contrast::high_contrast_on()),
+            palette: Palette::new(ColorScheme::Dark, high_contrast()),
             page: Page::Home,
             preferences,
             filter: String::new(),
@@ -1515,7 +1516,7 @@ impl Component for App {
             // A contrast theme comes and goes with a theme change, so it is
             // asked about again here.
             Message::Scheme(scheme) => {
-                self.palette = Palette::new(scheme, contrast::high_contrast_on());
+                self.palette = Palette::new(scheme, high_contrast());
             }
             Message::Resized(size) => {
                 self.narrow = model::is_narrow(size.width);
