@@ -229,12 +229,42 @@ pub struct FileStore {
     dir: DataDir,
     /// The time between two tries to read a file that can't be read yet.
     read_pause: Duration,
+    /// What a test runs after each try that failed, before the pause.
+    #[cfg(test)]
+    after_failed_try: Option<TryHook>,
+}
+
+/// A test's callback for [`FileStore`], with the `Debug` the store derives.
+#[cfg(test)]
+#[derive(Clone)]
+struct TryHook(std::sync::Arc<dyn Fn() + Send + Sync>);
+
+#[cfg(test)]
+impl std::fmt::Debug for TryHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TryHook")
+    }
 }
 
 impl FileStore {
     /// A store on a directory prepared with [`DataDir::secure`].
     pub fn new(dir: DataDir) -> Self {
-        Self { dir, read_pause: READ_RETRY }
+        Self {
+            dir,
+            read_pause: READ_RETRY,
+            #[cfg(test)]
+            after_failed_try: None,
+        }
+    }
+
+    /// The same store running `hook` after each failed try to read a file,
+    /// so that a test releases a held file at a known point between two
+    /// tries, not after a sleep it has to hope is long enough. The service
+    /// never calls it.
+    #[cfg(test)]
+    fn after_each_failed_try(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.after_failed_try = Some(TryHook(std::sync::Arc::new(hook)));
+        self
     }
 
     /// The same store with `pause` between two tries to read a file that
@@ -275,6 +305,10 @@ impl StateStore for FileStore {
                     return Err(format!("{name} couldn't be read: {error}"));
                 }
                 Err(_) => {
+                    #[cfg(test)]
+                    if let Some(hook) = &self.after_failed_try {
+                        (hook.0)();
+                    }
                     tried += 1;
                     std::thread::sleep(self.read_pause);
                 }
@@ -325,6 +359,8 @@ mod tests {
     use crate::privilege::is_process_elevated;
     use crate::region::RegionKeeper;
     use crate::testing::{TempDir, make_junction};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Instant;
     use syspilot_engine::enforcer::{REJECTED_APPLIED_STATE_NAME, TriggerEvent};
     use syspilot_proto::catalog::Catalog;
@@ -574,18 +610,27 @@ mod tests {
         let temp = TempDir::new("storage", "released");
         let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
-        let store = FileStore::new(dir.clone());
         let path = dir.state().join("applied.toml");
         fs::write(&path, "units = []\n").unwrap();
-        let held = hold_exclusively(&path);
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(READ_RETRY * 2);
-            drop(held);
-        });
+        // The file is released after the first try that finds it held, so the
+        // second try reads it whatever the machine's load: no sleep is raced.
+        let held = Mutex::new(Some(hold_exclusively(&path)));
+        let failed_tries = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&failed_tries);
+        let store = FileStore::new(dir.clone()).retrying_every(HELD_RETRY).after_each_failed_try(
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                held.lock().unwrap_or_else(PoisonError::into_inner).take();
+            },
+        );
 
         let text = store.load("applied.toml");
-        release.join().unwrap();
         assert_eq!(text.as_deref(), Some("units = []\n"), "(file held briefly): expected its text");
+        assert_eq!(
+            failed_tries.load(Ordering::SeqCst),
+            1,
+            "(tries that found the file held): expected exactly the first"
+        );
     }
 
     /// A [`Core`] over `store` and a fake machine, with nothing in the catalog.
