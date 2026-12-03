@@ -586,6 +586,74 @@ frame with the dark scheme's state colour, so the dark palette the app starts
 with is replaced before the first page is built. A single frame between two
 captures would not show.
 
+#### Start-up again at `7cb9dc6`, and what the processor does
+
+A check that the figures above still hold, and a look at which module the
+processor time of a start belongs to. Release build, this machine (an AMD
+graphics driver), the method of
+[Where the start-up time goes](#where-the-start-up-time-goes): the time from
+just before `CreateProcess` to the first visible "SysPilot" window, and to a
+Button named "Privacy" (a category tile) and one named "All sensors" (the
+"Right now" row, which needs the sensors' list), found with UI Automation in
+a loop. Home, 7 counted runs after one that is left out (the first start
+after the build), medians with the range in parentheses. The service is a
+console run of `syspilot-svc` for a `SysPilot-Test` instance, answering at
+once as it does here (list about 0.1 s):
+
+| | Window | "Privacy" | "All sensors" | Processor time, 0.5 s after the last mark |
+| --- | --- | --- | --- | --- |
+| `--demo` | 475 ms (443 to 575) | 769 ms (738 to 876) | 811 ms (783 to 920) | 1,047 ms (984 to 1,125) |
+| Console service | 438 ms (423 to 492) | 732 ms (710 to 821) | 776 ms (748 to 861) | 1,016 ms (953 to 1,141) |
+| First start, demo | 639 ms | 1,015 ms | 1,060 ms | 1,234 ms |
+| First start, service | 638 ms | 932 ms | 970 ms | 938 ms |
+
+- The figures are higher than the 373 to 392 ms window and 670 to 702 ms
+  elements of `35caa6e`, and match the 451 to 467 ms and about 800 ms of the
+  "This machine" rows of the previous section, measured in a later session,
+  so the machine's state moves them by about 80 ms between sessions. The
+  first start after a build is 150 to
+  250 ms slower to the elements, as the note on files just copied above
+  says; it is one run each, not a median.
+- The hardware part does not show later against a service that answers at
+  once: "All sensors" comes 44 ms after "Privacy" with the service and 42 ms
+  with the demo, which is one pass of the probe. The loads of decision 69
+  end before the app handles its first message, so the Home page is built
+  once with everything in it. Against a slow worker the earlier table shows
+  the cost.
+- A capture with `PrintWindow` every 25 ms (3 runs, `--demo`) found the
+  window blank (two colours on a grid of its pixels) from the first capture
+  until the whole page showed at once, at 837, 929 and 1,039 ms, with no
+  frame of the Connecting page in between. The first capture takes about
+  200 ms by itself, so these are later than the UI Automation figures; the
+  point is that no partial page is drawn, so the time to the first paint is
+  the time to the full page, and the two columns above are the one figure.
+- Where the processor goes: a 4 s run on `--demo` recorded with `wpr -start
+  CPU`, the samples of the process summed by the module the instruction
+  pointer was in (all threads; `xperf -a profile -detail`). The total is
+  1.20 s, as in the table:
+
+  | Module | Time | Share |
+  | --- | --- | --- |
+  | `ntoskrnl.exe` | 492 ms | 41% |
+  | `ntdll.dll` | 140 ms | 12% |
+  | `Microsoft.ui.xaml.dll` | 116 ms | 10% |
+  | `D3DCompiler_47.dll` | 56 ms | 5% |
+  | `atidxx64.dll` (the card's driver) | 35 ms | 3% |
+  | `win32kbase.sys`, `dwmcorei.dll`, `win32kfull.sys` | 33, 31 and 28 ms | 8% |
+  | `syspilot.exe` (the app, the standard library and every crate linked into it) | 9.8 ms | 0.8% |
+
+  The rest is under 25 ms a module (`ucrtbase`, `d3d11`, `DWrite`, `d2d1`,
+  `combase` and the like). The app's own code is under one percent of the
+  processor time of a start, so no change to it can move a start-up figure by
+  more than a few milliseconds, which agrees with the 3 ms the phases above
+  found by timestamps. The kernel's share is the largest and is not split:
+  decoding symbols for it from the symbol server did not finish in 20
+  minutes, and the profile has no function names for it.
+- No change was made. The candidates in this repository's code (a lookup
+  before the window, the load, the first view) are in the milliseconds, and
+  the blank wait before the page is the toolkit creating its window, device
+  and first layout (the phases above), which the app can't reorder.
+
 #### Why the sensors' list took 1.2 s, and what it takes now
 
 Nearly all of it was one call. In a fresh process (the worker is one every
