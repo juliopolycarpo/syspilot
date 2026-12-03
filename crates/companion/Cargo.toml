@@ -61,6 +61,12 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # Reading the built executable's version resource.
 syspilot-resource.workspace = true
+# Marshalling a provider to another apartment, as UI Automation's threads
+# would receive it (the `access` tests).
+windows = { version = "0.101", features = [
+    "Win32_System_Com_Marshal",
+    "Win32_System_Com_StructuredStorage",
+] }
 
 [build-dependencies]
 syspilot-resource = { workspace = true, features = ["write"] }

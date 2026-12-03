@@ -3,7 +3,8 @@
 //!
 //! It is one window for the whole update: the progress, then, in the same
 //! place, a failure with the step it stopped at. A timer in the window's
-//! thread ticks the [`Follower`] and redraws when something changed. A frame
+//! thread ticks the [`Follower`] and redraws when something changed, at frame
+//! rate while Windows animates and twice a second when it doesn't. A frame
 //! that could not be drawn is retried by a second, slow, one-shot timer,
 //! since the failure screen has no tick.
 
@@ -71,6 +72,10 @@ const TICK_TIMER: usize = 1;
 /// About 30 frames a second: smooth for a bar and a spinner, light on the
 /// processor.
 const TICK_MS: u32 = 33;
+/// The tick when nothing turns: the watch looks that often, so a faster
+/// tick would only rebuild the screen it already has. See
+/// [`State::tick_interval`].
+const SLOW_TICK_MS: u32 = crate::LOOK_INTERVAL.as_millis() as u32;
 /// One turn of the spinner, in seconds.
 const SPIN_SECONDS: f32 = 1.2;
 /// The one-shot timer that draws a frame that could not be drawn: the
@@ -153,6 +158,8 @@ struct State {
     backdrop: Backdrop,
     /// Whether Windows animates; the spinner stands still when it does not.
     animate: bool,
+    /// The period the [`TICK_TIMER`] runs at, in milliseconds.
+    tick_ms: u32,
     /// What is on show; `None` before anything was.
     screen: Option<Screen>,
     layout: Layout,
@@ -232,6 +239,30 @@ impl State {
         self.palette = Palette::new(look);
         self.animate = system::animations_on();
         self.style_window(window, look);
+        self.retime(window);
+    }
+
+    /// How often the follower is ticked. The spinner needs a frame every
+    /// [`TICK_MS`] while Windows animates; when it doesn't, only the bar
+    /// creeps and the watch itself looks every [`SLOW_TICK_MS`], so a faster
+    /// tick would only rebuild the same screen for nothing.
+    ///
+    /// A bar that has stopped moving is no reason to slow down while the
+    /// spinner turns, so the bar's position does not come into it.
+    fn tick_interval(&self) -> u32 {
+        if self.animate { TICK_MS } else { SLOW_TICK_MS }
+    }
+
+    /// Moves a running [`TICK_TIMER`] to the period it should have now: the
+    /// setting changed while the window followed the update.
+    fn retime(&mut self, window: HWND) {
+        let wanted = self.tick_interval();
+        if matches!(self.mode, Mode::Following { .. })
+            && wanted != self.tick_ms
+            && WindowHandle(window).start_timer(TICK_TIMER, wanted)
+        {
+            self.tick_ms = wanted;
+        }
     }
 
     /// Gives `window` the title bar and backdrop that go with `look`, the
@@ -695,6 +726,7 @@ impl Window {
             palette: Palette::new(look),
             backdrop: Backdrop::Solid,
             animate: system::animations_on(),
+            tick_ms: TICK_MS,
             screen: None,
             // A first layout, for the window's first size.
             layout: Layout::default(),
@@ -810,7 +842,11 @@ impl Surface for Window {
         if !ended {
             self.show();
             // Stopped below, before the window goes.
-            WindowHandle(self.handle).start_timer(TICK_TIMER, TICK_MS);
+            {
+                let mut state = self.state.borrow_mut();
+                state.tick_ms = state.tick_interval();
+                WindowHandle(self.handle).start_timer(TICK_TIMER, state.tick_ms);
+            }
             self.run_until(State::follow_ended);
             WindowHandle(self.handle).stop_timer(TICK_TIMER);
         }
@@ -1053,6 +1089,57 @@ mod tests {
                 "({ended:?} before the first tick): expected no screen drawn | received: {screen:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_follower_ticks_at_frame_rate_only_while_windows_animates() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let mut state = window.state.borrow_mut();
+        for (animate, expected) in [(true, TICK_MS), (false, SLOW_TICK_MS)] {
+            state.animate = animate;
+            assert_eq!(
+                state.tick_interval(),
+                expected,
+                "(tick with animations {}): expected the period in milliseconds",
+                if animate { "on" } else { "off" }
+            );
+        }
+        assert_eq!(
+            SLOW_TICK_MS, 500,
+            "(slow tick): expected the watch's 500 ms look interval, in milliseconds"
+        );
+    }
+
+    #[test]
+    fn a_tick_timer_that_runs_moves_to_the_period_the_setting_now_asks_for() {
+        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let mut state = window.state.borrow_mut();
+        state.animate = false;
+        // Not following: no timer to move, and none is started.
+        state.retime(window.handle);
+        assert_eq!(
+            state.tick_ms, TICK_MS,
+            "(animations off while not following): expected the period left alone"
+        );
+        assert!(
+            !WindowHandle(window.handle).stop_timer(TICK_TIMER),
+            "(animations off while not following): expected no tick timer | received: one running"
+        );
+        let give_up = GiveUp::new(Duration::from_secs(60), Phase::Failed("stuck".into()));
+        state.mode = Mode::Following {
+            shared: Arc::new(Mutex::new(Phase::Working(Step::Preparing))),
+            follower: Follower::new(None, give_up),
+            end: None,
+        };
+        state.retime(window.handle);
+        assert_eq!(
+            state.tick_ms, SLOW_TICK_MS,
+            "(animations off while following): expected the slow period"
+        );
+        assert!(
+            WindowHandle(window.handle).stop_timer(TICK_TIMER),
+            "(animations off while following): expected the tick timer running | received: none"
+        );
     }
 
     #[test]
