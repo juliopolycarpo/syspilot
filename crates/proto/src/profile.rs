@@ -575,6 +575,20 @@ core-p7-voltage = 1000
         assert_eq!(postcard::from_bytes::<Profile>(&wire).unwrap(), profile);
     }
 
+    /// Notepad and Windows PowerShell 5.1 (`Set-Content -Encoding utf8`)
+    /// start a UTF-8 file with a byte order mark; `apply <file>` reads it
+    /// as the same profile.
+    #[test]
+    fn a_profile_that_starts_with_a_byte_order_mark_reads_as_without_one() {
+        let expected = Profile::parse(SAMPLE).unwrap();
+        let marked = format!("\u{feff}{SAMPLE}");
+        let received = Profile::parse(&marked);
+        assert!(
+            received.as_ref() == Ok(&expected),
+            "(profile with a byte order mark): expected the sample profile | received: {received:?}"
+        );
+    }
+
     #[test]
     fn default_profile_is_valid_and_round_trips() {
         let profile = Profile::default();
