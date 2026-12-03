@@ -3337,3 +3337,35 @@ out for the reason in decision 50: `msiexec` joins its parent's job.
 **Cost.** One job handle for the life of the service and 1,024 bytes in
 `syspilot-svc.exe` (1,486,336 to 1,487,360 in a local release build). A job doesn't give the worker its grace to leave buses
 tidy: a service that ends hard gets no tidy exit from its worker either way.
+
+## 83. No tuner starts while the one ended at its timeout still runs
+
+**Decision.** When a tuner doesn't report within 15 s the service ends it, tells
+the event loop the job failed, and keeps the process handle. The next job, on
+its own thread, first waits up to 2 s for that process to be gone. If it still
+runs, the job fails without starting a tuner: "(tuner): expected the last tuner
+ended before another starts | received: it is still running 2 s after it was
+told to end". The failure is a failed look or apply like any other, so the
+rounds of looks try again later.
+
+**Why.** `Tuning` counts a job as over when the failure arrives, which is at the
+timeout, so it starts the next look or apply without knowing whether the first
+process ended. `Child::kill` is `TerminateProcess`, which is asynchronous, and
+a tuner stuck in a driver call may not leave while its kernel request is
+pending. A second tuner would then open its own ADL context on the same card
+while the first still held one, and their Overdrive writes could interleave.
+
+**Alternatives.** Making `Tuning` hold the job until the process is gone was
+dropped: the state machine would need a second end event and a timer for it,
+and the event loop has no other timers to add (AGENTS.md). Waiting without a
+bound on the job's thread was dropped too: one stuck tuner would hold every
+later job for good, with no failure to show. A job object for the tuner would not help: ending the job is
+the same `TerminateProcess` on the same stuck process (decision 82 keeps the
+sensor worker as the only process in the service's job).
+
+**Cost.** One handle kept until the next job, and 1,536 bytes in
+`syspilot-svc.exe` (1,487,360 to 1,488,896 in a local release build, after
+decision 82). The wait is on a thread that already exists and uses no timer. A tuner that never ends makes every job
+after it fail until it ends or the service restarts; the card is held by a
+process the service can't end, and no job could have used it. The command line (`uninstall`) runs
+one tuner and has none before it.

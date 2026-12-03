@@ -244,9 +244,10 @@ lower them, or turn tuning off, after the restart.
 
 The service loads no vendor code. For each look and each change it starts
 `syspilot-tune.exe`, which sits next to it, hands it one job and reads one
-report; a tuner that does not answer within 15 seconds is terminated. The
-tuner checks every value of a setting against the driver's ranges before it
-writes the first one, and writes only what differs from what the device has.
+report; a tuner that does not answer within 15 seconds is terminated, and no
+other tuner starts until that one is gone (decision 83). The tuner checks
+every value of a setting against the driver's ranges before it writes the
+first one, and writes only what differs from what the device has.
 The messages are in [protocol](protocol.md#tuner) and what protects the
 feature in the [security model](security-model.md#tuning).
 
