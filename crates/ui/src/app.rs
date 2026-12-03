@@ -965,20 +965,20 @@ impl App {
     /// when the event only echoes where the switch stands, when the user may
     /// not change things, or when the service could not read the switch
     /// (`reported` is `None`), as there is then no value to flip from.
-    pub(super) fn flip_switch(
+    fn flip_switch(
         &mut self,
         key: &str,
         reported: Option<bool>,
         on: bool,
         request: Request,
-        context: &ComponentContext<Self>,
+        background: &impl Background,
     ) {
         let Some(reported) = reported else { return };
         if self.standing(key, reported) == on || !self.can_change() {
             return;
         }
         self.pending.insert(key.to_owned(), on);
-        self.send(Some(key.to_owned()), request, context);
+        self.send(Some(key.to_owned()), request, background);
     }
 
     /// Sends the request of a button, unless it can't start (see
@@ -2410,6 +2410,11 @@ mod tests {
         pub(super) fn received(&self) -> Vec<Request> {
             lock(&self.received).clone()
         }
+
+        /// What the service reports from now on.
+        pub(super) fn report(&self, snapshot: Snapshot) {
+            *lock(&self.snapshot) = snapshot;
+        }
     }
 
     impl Backend for RecordingService {
@@ -2463,6 +2468,13 @@ mod tests {
     /// the answers start stay waiting.
     pub(super) fn answer_sent(app: &mut App, background: &RecordingBackground) {
         for message in background.run_named("send") {
+            deliver(app, message, background);
+        }
+    }
+
+    /// The loads the app started run and their results are handed over.
+    pub(super) fn finish_loads(app: &mut App, background: &RecordingBackground) {
+        for message in background.run_named("load") {
             deliver(app, message, background);
         }
     }

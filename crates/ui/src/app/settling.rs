@@ -38,6 +38,15 @@ impl Settling {
         self.in_flight.contains_key(key)
     }
 
+    /// Whether `key` has nothing left to wait for: no request for it is out,
+    /// and the last one the service took has been shown by a load. What a
+    /// request builds on the reported state (an edit of a list, from the list
+    /// as last read) must not be sent before then: the report would still
+    /// lack the answer's effect.
+    pub(super) fn is_settled(&self, key: &str) -> bool {
+        !self.in_flight.contains_key(key) && !self.answered.contains_key(key)
+    }
+
     /// The request for `key` was answered, `accepted` or not. A refusal puts
     /// the switch back, unless another request for it is still out: that one
     /// decides where the switch ends up.
@@ -307,6 +316,47 @@ mod tests {
         assert!(out(&settling), "(sent): expected a request out | received: none out");
         settling.answered("interval", true, &mut pending);
         assert!(!out(&settling), "(answered): expected no request out | received: out");
+    }
+
+    #[test]
+    fn a_key_is_settled_once_its_answer_has_been_shown_by_a_load() {
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        let settled = |settling: &Settling| settling.is_settled("languages");
+        assert!(settled(&settling), "(nothing sent): expected settled | received: waiting");
+
+        settling.sent("languages");
+        assert!(!settled(&settling), "(sent): expected waiting | received: settled");
+
+        // A load that began before the answer may not show it.
+        settling.load_started();
+        settling.answered("languages", true, &mut pending);
+        assert!(
+            !settled(&settling),
+            "(answered, no load yet): expected waiting | received: settled"
+        );
+        settling.load_finished(&mut pending, None);
+        assert!(
+            !settled(&settling),
+            "(load that started before the answer finished): expected waiting | received: settled"
+        );
+
+        settling.load_started();
+        settling.load_finished(&mut pending, None);
+        assert!(
+            settled(&settling),
+            "(load after the answer finished): expected settled | received: waiting"
+        );
+    }
+
+    #[test]
+    fn a_refused_key_is_settled_at_once() {
+        let (mut settling, mut pending) = (Settling::default(), HashMap::new());
+        settling.sent("languages");
+        settling.answered("languages", false, &mut pending);
+        assert!(
+            settling.is_settled("languages"),
+            "(refused): expected settled, nothing changed to wait for | received: waiting"
+        );
     }
 
     #[test]

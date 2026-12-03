@@ -221,7 +221,9 @@ fn language_and_keyboard(
     choices: &RegionChoices,
     context: &ViewContext<App>,
 ) -> Vec<KeyedView> {
-    let usable = app.can_change() && !user.applying;
+    // Off while the last edit of the languages is applied or not shown yet:
+    // the next one is built from the list as reported.
+    let usable = app.can_edit_languages();
     let mut content = Vec::new();
     if user.applying {
         content.push(KeyedView::new(
