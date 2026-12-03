@@ -31,6 +31,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'bounded-process.ps1')
 . (Join-Path $PSScriptRoot 'app-diagnostics.ps1')
 . (Join-Path $PSScriptRoot 'service-version.ps1')
+. (Join-Path $PSScriptRoot 'package-output.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $instance = 'SysPilot-Test.msi'
 $folder = Join-Path $env:ProgramFiles $instance
@@ -162,7 +163,7 @@ function New-TestPackage([string] $version) {
         $arguments.PackageVersion = $version
     }
     $output = & (Join-Path $PSScriptRoot 'package.ps1') @arguments
-    $package = ($output | Where-Object { $_ -match '\.msi \(' } | Select-Object -Last 1) -replace ' \(.*$'
+    $package = Get-PackagePath $output
     if (-not $package -or -not (Test-Path -LiteralPath $package)) {
         throw "(package): expected package.ps1 to name the package it built | received: $($output -join '; ')"
     }
