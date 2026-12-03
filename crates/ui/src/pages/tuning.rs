@@ -267,6 +267,7 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
         widgets::caption(standing)
     };
     let key = || device.key.clone();
+    let [save_name, discard_name, defaults_name] = model::tuning_action_names(&device.name);
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(GAP_SMALL)
@@ -275,14 +276,17 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
                 .style(ButtonStyle::Accent)
                 .is_enabled(entered && app.can_change())
                 .on_click(context.message(Message::SaveTuning(key())))
+                .automation_name(save_name)
                 .content("Save"),
             Button::new()
                 .is_enabled(entered)
                 .on_click(context.message(Message::DiscardTuning(key())))
+                .automation_name(discard_name)
                 .content("Discard"),
             Button::new()
                 .is_enabled(off_default && app.can_change())
                 .on_click(context.message(Message::DefaultTuning(key())))
+                .automation_name(defaults_name)
                 .content("Use defaults")
                 .tooltip(
                     "Enters the driver's default for every value. Nothing changes until you save.",

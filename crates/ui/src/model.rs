@@ -1702,6 +1702,17 @@ pub fn tuning_note(state: &TuningState) -> Option<(String, bool)> {
     }
 }
 
+/// What a screen reader calls the Save, Discard and Use defaults buttons of
+/// the device named `device`. Each device has its own three, so the name
+/// says whose they are.
+pub fn tuning_action_names(device: &str) -> [String; 3] {
+    [
+        format!("Save the values of {device}"),
+        format!("Discard the values entered for {device}"),
+        format!("Use the defaults of {device}"),
+    ]
+}
+
 /// The name of a control. State tables name their columns instead.
 pub fn tuning_control_name(kind: TuningKind) -> &'static str {
     match kind {
@@ -3812,6 +3823,20 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     fn draft(values: &[(&str, i32)]) -> BTreeMap<String, i32> {
         values.iter().map(|(key, value)| ((*key).to_owned(), *value)).collect()
+    }
+
+    #[test]
+    fn each_devices_tuning_buttons_are_named_after_it() {
+        let names = tuning_action_names("Radeon RX 7800 XT");
+        assert!(
+            names.iter().all(|name| name.contains("Radeon RX 7800 XT")),
+            "(tuning button names): expected each to name the device | received: {names:?}"
+        );
+        let other = tuning_action_names("Ryzen 7 7700X");
+        assert!(
+            names.iter().zip(&other).all(|(one, two)| one != two),
+            "(two devices): expected different names | received: {names:?} and {other:?}"
+        );
     }
 
     #[test]
