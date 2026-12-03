@@ -286,6 +286,11 @@ pub fn revert(
             let hive = hive_for(action, target);
             match value {
                 Some(value) => os.registry.write(&hive, &action.key, &action.name, value)?,
+                // A value that is absent already is the original: nothing to
+                // delete. Asking Windows anyway fails when the key can't be
+                // opened for writing, and an apply that created the key and
+                // was refused its value (decision 77) would never revert.
+                None if os.registry.read(&hive, &action.key, &action.name)?.is_none() => {}
                 None => os.registry.delete_value(&hive, &action.key, &action.name)?,
             }
             if let Some(root) = first_missing_key {
@@ -540,6 +545,25 @@ mod tests {
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
         assert!(!fake.registry.has_key(&Hive::Machine, r"SOFTWARE\SysPilot-Test"));
         assert!(fake.registry.has_key(&Hive::Machine, "SOFTWARE"), "pre-existing parent stays");
+    }
+
+    #[test]
+    fn revert_of_a_value_that_is_absent_already_deletes_nothing() {
+        let fake = FakeOs::default();
+        let os = fake.os();
+        let action = registry_action(Scope::Machine, RegData::Dword(1));
+        let snapshot = Snapshot::Registry { value: None, first_missing_key: None };
+        fake.registry.create_key(&Hive::Machine, KEY);
+        fake.registry.refuse_deletes(&Hive::Machine, KEY);
+
+        revert(&os, &action, &Target::Machine, &snapshot).unwrap();
+        assert_eq!(fake.registry.engine_writes(), 0, "(value absent): expected no delete");
+
+        // A value that is there is still deleted, and a refusal is an error.
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(1)));
+        let error = revert(&os, &action, &Target::Machine, &snapshot)
+            .expect_err("(value present, deletes refused): expected the refusal");
+        assert_eq!(error.kind, crate::os::OsErrorKind::AccessDenied, "(refused delete): {error}");
     }
 
     #[test]

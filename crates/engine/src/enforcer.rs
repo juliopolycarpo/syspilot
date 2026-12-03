@@ -2912,6 +2912,36 @@ mod tests {
         assert_eq!(fixture.enforcer.pending_reverts(), 1, "(revert failing again): still owed");
     }
 
+    /// A unit kept after an apply that created its key and was refused the
+    /// value (decision 77) has an original that is absent, and the value is
+    /// absent still. Asking Windows to delete it fails when the key can't be
+    /// opened for writing, so the revert stayed pending at every reconcile.
+    #[test]
+    fn a_revert_of_a_value_that_is_absent_already_is_done_though_deletes_are_refused() {
+        let fake = FakeOs::default();
+        let mut enforcer = fresh_enforcer(&fake);
+        let entries = vec![registry_entry("test.value", Scope::Machine, "Value", 1)];
+        enforcer.configure(entries.clone(), ["test.value".to_owned()]);
+        enforcer.reconcile();
+        // The state that apply leaves when the key was made and the value
+        // refused: the key is there, empty, and nothing can be deleted in it.
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", None);
+        fake.registry.refuse_deletes(&Hive::Machine, KEY);
+
+        enforcer.configure(entries, Vec::<String>::new());
+        assert!(enforcer.reconcile(), "(entry turned off): expected a change");
+        assert_eq!(
+            enforcer.pending_reverts(),
+            0,
+            "(value absent already): expected no revert owed"
+        );
+        assert!(enforcer.applied.is_empty(), "(units): expected none left");
+        assert!(
+            !fake.registry.has_key(&Hive::Machine, KEY),
+            "(created key): expected it removed | received: {KEY} left"
+        );
+    }
+
     #[test]
     fn state_survives_a_restart_and_still_reverts_exactly() {
         let mut fixture = Fixture::new();

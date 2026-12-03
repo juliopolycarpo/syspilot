@@ -31,6 +31,8 @@ struct RegistryState {
     /// Existing keys and their values, by lowercased path and value name.
     keys: BTreeMap<KeyId, BTreeMap<String, RegValue>>,
     read_only: BTreeSet<KeyId>,
+    /// Keys whose values can't be deleted, though they can be written.
+    delete_refused: BTreeSet<KeyId>,
     /// Values another writer forces back after every write.
     contested: HashMap<(KeyId, String), Option<RegValue>>,
     notifications: VecDeque<(Hive, String)>,
@@ -67,15 +69,20 @@ impl RegistryState {
         self.notifications.push_back((hive.clone(), key.to_ascii_lowercase()));
     }
 
-    /// Whether `key` is a protected key or lies under one, in the same hive.
-    fn is_protected(&self, hive: &Hive, key: &str) -> bool {
+    /// Whether `key` is one of `roots` or lies under one, in the same hive.
+    fn is_under(roots: &BTreeSet<KeyId>, hive: &Hive, key: &str) -> bool {
         let (_, path) = key_id(hive, key);
-        self.read_only.iter().any(|(protected_hive, root)| {
-            protected_hive == hive
+        roots.iter().any(|(root_hive, root)| {
+            root_hive == hive
                 && path
                     .strip_prefix(root.as_str())
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
         })
+    }
+
+    /// Whether `key` is a protected key or lies under one, in the same hive.
+    fn is_protected(&self, hive: &Hive, key: &str) -> bool {
+        Self::is_under(&self.read_only, hive, key)
     }
 
     /// Access denied, worded by `context`, if `key` is protected.
@@ -122,6 +129,13 @@ impl FakeRegistry {
     /// `key` fail with access denied, as Windows does for protected settings.
     pub fn protect(&self, hive: &Hive, key: &str) {
         lock(&self.0).read_only.insert(key_id(hive, key));
+    }
+
+    /// Makes every delete of a value at or under `key` fail with access
+    /// denied, even of a value that isn't there, as Windows does when the
+    /// key can't be opened for writing; writes still work.
+    pub fn refuse_deletes(&self, hive: &Hive, key: &str) {
+        lock(&self.0).delete_refused.insert(key_id(hive, key));
     }
 
     /// Simulates another writer that forces `value` back immediately after
@@ -185,6 +199,13 @@ impl Registry for FakeRegistry {
     fn delete_value(&self, hive: &Hive, key: &str, name: &str) -> Result<(), OsError> {
         let mut state = lock(&self.0);
         state.check_writable(hive, key, || format!(r"delete {hive}\{key}\{name}"))?;
+        if RegistryState::is_under(&state.delete_refused, hive, key) {
+            return Err(OsError::new(
+                OsErrorKind::AccessDenied,
+                format!(r"delete {hive}\{key}\{name}"),
+                5,
+            ));
+        }
         state.engine_store(hive, key, name, None);
         Ok(())
     }

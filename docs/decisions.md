@@ -3048,7 +3048,11 @@ original again. Any other state, or one that can't be read, keeps the unit with
 its snapshot and the failure as its problem, so that turning the entry off
 writes the original back. A command holds no state and is always dropped:
 running its `undo` for an `apply` that failed would undo something that never
-worked.
+worked. A registry revert whose original is an absent value reads the value
+first and deletes nothing when it is absent already: an apply that made the
+key and was refused the value leaves exactly that, and deleting what isn't
+there fails when the key can't be opened for writing, which would keep the
+revert pending for good.
 
 **Why.** The Windows backends make several writes. A power plan gets its AC
 value, then its DC value, then `PowerSetActiveScheme` for the active plan; a
