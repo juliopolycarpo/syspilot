@@ -359,8 +359,7 @@ fn run_with_token(
     // SAFETY: `CreateJobObjectW` returned `job` to this caller alone, or null
     // on failure, which `new` refuses.
     let job = unsafe { OwnedHandle::new(job) }.map_err(|_| last_error(context()))?;
-    // SAFETY: the structure is plain data for which all-zero is valid.
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: `limits` matches the information class and outlives the
     // call; the size passed is its size.
@@ -377,15 +376,13 @@ fn run_with_token(
     }
 
     let mut desktop = wide(r"winsta0\default");
-    // SAFETY: the structure is plain data for which all-zero is valid.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = size_of::<STARTUPINFOW>() as u32;
+    let mut startup =
+        STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..STARTUPINFOW::default() };
     if user_token.is_some() {
         // The interactive desktop of the user's session.
         startup.lpDesktop = desktop.as_mut_ptr();
     }
-    // SAFETY: the structure is plain data for which all-zero is valid.
-    let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut process = PROCESS_INFORMATION::default();
     let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
     let environment_pointer =
         environment.as_ref().map_or(ptr::null(), |block| block.0.cast_const());

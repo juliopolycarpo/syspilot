@@ -239,8 +239,7 @@ fn write_plan_name(scheme: &GUID, name: &str) -> Result<(), OsError> {
 }
 
 fn capabilities() -> Option<SYSTEM_POWER_CAPABILITIES> {
-    // SAFETY: all-zero bytes are a valid value of this plain C structure.
-    let mut capabilities: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
+    let mut capabilities = SYSTEM_POWER_CAPABILITIES::default();
     // SAFETY: `capabilities` is a valid out-pointer.
     let read = unsafe { GetPwrCapabilities(&mut capabilities) } != 0;
     // The result is a BOOLEAN byte: any non-zero value is success.
@@ -433,8 +432,7 @@ impl PowerOptions for WinPowerOptions {
     }
 
     fn on_battery(&self) -> bool {
-        // SAFETY: all-zero bytes are a valid value of this plain C structure.
-        let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        let mut status = SYSTEM_POWER_STATUS::default();
         // SAFETY: `status` is a valid out-pointer.
         let read = unsafe { GetSystemPowerStatus(&mut status) } != 0;
         // 0 is offline; 1 online and 255 unknown, which reads as plugged in.

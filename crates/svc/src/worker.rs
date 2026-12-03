@@ -92,8 +92,7 @@ impl KillOnCloseJob {
         // SAFETY: `CreateJobObjectW` returned `job` to this caller alone, or null
         // on failure, which `new` refuses.
         let job = unsafe { OwnedHandle::new(job) }?;
-        // SAFETY: the structure is plain data for which all-zero is valid.
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         // SAFETY: `limits` matches the information class and outlives the
         // call; the size passed is its size.

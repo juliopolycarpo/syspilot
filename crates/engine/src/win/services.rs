@@ -192,8 +192,7 @@ pub fn start_service(service: &str, timeout: std::time::Duration) -> Result<(), 
     }
     let started = std::time::Instant::now();
     loop {
-        // SAFETY: the structure is plain data for which all-zero is valid.
-        let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+        let mut status = SERVICE_STATUS::default();
         // SAFETY: `handle` is open with query access; `status` is writable.
         if unsafe { QueryServiceStatus(handle.0, &mut status) } == 0 {
             return Err(last_error(context()));
@@ -215,8 +214,7 @@ pub fn start_service(service: &str, timeout: std::time::Duration) -> Result<(), 
 /// that is fine too.
 pub(super) fn notify_parameters_changed(service: &str) -> Result<(), OsError> {
     let Some(handle) = open_service(service, SERVICE_PAUSE_CONTINUE)? else { return Ok(()) };
-    // SAFETY: the structure is plain data for which all-zero is valid.
-    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    let mut status = SERVICE_STATUS::default();
     // SAFETY: `handle` is open with the access this control needs; `status`
     // is writable.
     if unsafe { ControlService(handle.0, SERVICE_CONTROL_PARAMCHANGE, &mut status) } == 0 {
