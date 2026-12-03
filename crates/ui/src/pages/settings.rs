@@ -1,7 +1,5 @@
 //! Settings of the app and the service, and what this installation is.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::profile::UpdateMode;
 use windows_reactor::*;
@@ -127,8 +125,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
 /// How SysPilot updates itself and where that stands.
 fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let update = &status.update;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-    let (text, tone) = model::update_text(update, now);
+    let (text, tone) = model::update_text(update, model::unix_now());
     let standing = widgets::toned(widgets::body(text), tone, app.palette);
     // A copy that does not update itself has nothing to choose or to start.
     if update.state == UpdateState::Unavailable {

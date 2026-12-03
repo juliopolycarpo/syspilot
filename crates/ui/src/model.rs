@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
@@ -1170,6 +1171,13 @@ pub fn chart_scale(kind: SensorKind) -> (Option<f64>, Option<f64>) {
         SensorKind::Temperature => (Some(20.0), Some(100.0)),
         _ => (Some(0.0), None),
     }
+}
+
+/// Now, in seconds since the Unix epoch: the `now` the page hands to
+/// [`ago_text`] and the other functions here that take one, so that they stay
+/// pure. A clock before the epoch reads as 0.
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// `41 s ago`, `2 h 5 min ago`.
@@ -3347,6 +3355,18 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(ago_text(1000, 1003), "Just now", "a clock slightly behind is not the future");
         assert_eq!(ago_text(1000, 959), "41 s ago");
         assert_eq!(ago_text(100_000, 100_000 - 7500), "2 h 5 min ago");
+    }
+
+    #[test]
+    fn the_clock_reads_unix_seconds_that_do_not_go_back() {
+        // 2024-01-01: any real clock is past it, a clock stuck at the epoch is not.
+        const START_OF_2024: u64 = 1_704_067_200;
+        let first = unix_now();
+        let second = unix_now();
+        assert!(
+            first >= START_OF_2024 && second >= first,
+            "(unix_now): expected seconds since 1970, not going back | received: {first} then {second}"
+        );
     }
 
     #[test]

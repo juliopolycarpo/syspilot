@@ -1,7 +1,5 @@
 //! What the service did, newest first.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use windows_reactor::*;
 
 use crate::app::{App, Message};
@@ -10,7 +8,7 @@ use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
 
 /// The history page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let now = model::unix_now();
     let mut content: Vec<KeyedView> = Vec::new();
 
     if !app.snapshot.elevated {

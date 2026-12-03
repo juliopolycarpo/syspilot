@@ -1,8 +1,6 @@
 //! Time and language: the time zone and the clock, the user's languages,
 //! keyboards and formats, and the region tweaks (clock and spelling).
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use syspilot_proto::catalog::Category;
 use syspilot_proto::region::{
     Language, RegionChoices, RegionConfig, RegionStatus, UserRegionStatus,
@@ -109,7 +107,7 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
     } else {
         "The zone the clock shows the time of."
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let now = model::unix_now();
     let mut clock_text = vec![
         KeyedView::new("title", widgets::strong("Sync the clock")),
         KeyedView::new("detail", widgets::dim(region_model::clock_text(&region.clock, now))),
