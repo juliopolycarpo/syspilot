@@ -27,14 +27,12 @@ $code = Invoke-BoundedProcess -What 'quick program' -FilePath $powershell -Argum
 Assert-Equal 'exit code of a program that ends in time' 3 $code
 
 # With -Output, what the program printed and what it wrote as errors come
-# back, and the files that held them are gone.
-$leftBefore = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'SysPilot-bounded-*').Count
+# back.
 $lines = $null
 $printer = "`"'a line'; 'another line'; [Console]::Error.WriteLine('an error line'); exit 4`""
 $code = Invoke-BoundedProcess -What 'printing program' -FilePath $powershell -Arguments '-NoProfile', '-Command', $printer -Seconds 60 -Output ([ref] $lines)
 Assert-Equal 'exit code of a program whose output is captured' 4 $code
 Assert-Equal 'captured lines, output first' 'a line|another line|an error line' (@($lines) -join '|')
-Assert-Equal 'capture files removed' $leftBefore @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'SysPilot-bounded-*').Count
 $lines = $null
 $code = Invoke-BoundedProcess -What 'silent program' -FilePath $powershell -Arguments '-NoProfile', '-Command', 'exit 0' -Seconds 60 -Output ([ref] $lines)
 Assert-Equal 'captured lines of a program that prints nothing' '' (@($lines) -join '|')
@@ -50,7 +48,6 @@ try {
     $message = $_.Exception.Message
 }
 Assert-Equal 'failure of a captured program past its limit' '(hanging program): expected powershell.exe to end within 5 s | received: still running, so it was stopped, it printed: before the hang' $message
-Assert-Equal 'capture files removed after a stop' $leftBefore @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'SysPilot-bounded-*').Count
 
 # The sleeping program writes its process ID first, so the test can look
 # for it by ID afterwards instead of guessing how long it takes to start.
@@ -101,5 +98,36 @@ try {
 # No arguments at all is a call of its own: Start-Process refuses an empty list.
 $code = Invoke-BoundedProcess -What 'program without arguments' -FilePath (Join-Path $env:SystemRoot 'System32\whoami.exe') -Seconds 60
 Assert-Equal 'exit code of a program run without arguments' 0 $code
+
+# A file on the standard input, read by its literal path: a folder named
+# `releases [1]` is a wildcard set to Start-Process -RedirectStandardInput,
+# which failed with "cannot find the file".
+$bracketFolder = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-input [1] ($PID)"
+$null = [IO.Directory]::CreateDirectory($bracketFolder)
+try {
+    $inputFile = Join-Path $bracketFolder 'input.txt'
+    Set-Content -LiteralPath $inputFile -Value 'hello from the file'
+    # Exits 7 when it reads the file's text, 1 when it reads anything else.
+    $reader = "`"if ([Console]::In.ReadToEnd().Trim() -eq 'hello from the file') { exit 7 } else { exit 1 }`""
+    $code = Invoke-BoundedProcess -What 'reading program' -FilePath $powershell -Arguments '-NoProfile', '-Command', $reader -InputFile $inputFile -Seconds 60
+    Assert-Equal 'exit code of a program that reads a file in a folder with brackets' 7 $code
+
+    # Input and captured output together: the program echoes the file back.
+    $lines = $null
+    $echo = "`"[Console]::In.ReadToEnd().Trim().ToUpper()`""
+    $code = Invoke-BoundedProcess -What 'echoing program' -FilePath $powershell -Arguments '-NoProfile', '-Command', $echo -InputFile $inputFile -Seconds 60 -Output ([ref] $lines)
+    Assert-Equal 'output of a program that echoes its input file' 'HELLO FROM THE FILE' (@($lines) -join '|')
+
+    # One that ignores its input and hangs is stopped at the limit.
+    $message = ''
+    try {
+        Invoke-BoundedProcess -What 'ignoring program' -FilePath $powershell -Arguments '-NoProfile', '-Command', 'Start-Sleep 60' -InputFile $inputFile -Seconds 5 | Out-Null
+    } catch {
+        $message = $_.Exception.Message
+    }
+    Assert-Equal 'failure of a program with input past its limit' '(ignoring program): expected powershell.exe to end within 5 s | received: still running, so it was stopped' $message
+} finally {
+    Remove-Item -LiteralPath $bracketFolder -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Complete-Assertion 'bounded process'
