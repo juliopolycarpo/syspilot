@@ -8,7 +8,8 @@
     does not change that directory, so the script has to make the path
     absolute itself. This sets the two apart, in a scratch folder, and draws
     the icon to a relative path with a folder in it, to a bare file name and
-    to a folder with brackets in its name.
+    to a folder with brackets in its name. A fake writer that fails after the
+    file exists checks that the failed run leaves the folder removable.
     Needs nothing else, so CI runs it, in PowerShell 7 and in Windows
     PowerShell 5.1.
 
@@ -53,6 +54,21 @@ function Test-IconPath([string] $Case, [string] $Relative) {
     }
 }
 
+# The script's own New-Object calls resolve to a function of the caller's scope
+# before the cmdlet, so this fake fails the one that wraps the .ico file in a
+# writer, as a disk error half way through the file would, and passes every
+# other call on. The images are drawn before that point, so what the failure
+# leaves open is the file.
+function Invoke-IconWithFailingFileWriter([string] $Target) {
+    function New-Object {
+        if ($args[0] -eq 'System.IO.BinaryWriter' -and $args[1] -is [IO.FileStream]) {
+            throw 'FailingFileWriter: the writer over the icon file failed'
+        }
+        Microsoft.PowerShell.Utility\New-Object @args
+    }
+    & (Join-Path $PSScriptRoot 'make-icon.ps1') -Path $Target | Out-Null
+}
+
 New-Item -ItemType Directory -Force $locationFolder, $directoryFolder | Out-Null
 $directoryBefore = [Environment]::CurrentDirectory
 Push-Location -LiteralPath $locationFolder
@@ -63,6 +79,17 @@ try {
     # Brackets are wildcards to -Path; the size line at the end of the script
     # looked the file up that way and failed for a name like this one.
     Test-IconPath 'folder with brackets' 'icons [1]\bracketed.ico'
+
+    # A failure after the file was created must not leave it open: the folder
+    # holding it can still be removed. The failure is the fake's, not an
+    # incidental one, so its message is what the call must end with.
+    $failing = Join-Path $scratch 'failing'
+    $failureMessage = Get-ThrownMessage { Invoke-IconWithFailingFileWriter (Join-Path $failing 'failing.ico') }
+    Assert-Equal 'failure while writing the icon file' 'FailingFileWriter: the writer over the icon file failed' $failureMessage
+    $removeError = ''
+    try { Remove-Item -LiteralPath $failing -Recurse -Force } catch { $removeError = $_.Exception.Message }
+    Assert-Equal 'removing the folder of a failed icon' '' $removeError
+    Assert-Equal 'folder of a failed icon is gone' $false (Test-Path -LiteralPath $failing)
 } finally {
     [Environment]::CurrentDirectory = $directoryBefore
     Pop-Location
