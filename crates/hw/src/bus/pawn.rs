@@ -620,8 +620,10 @@ mod tests {
         RecordedCall { function: function.into(), input: input.to_vec(), output_cells }
     }
 
-    /// The first logical processor the test thread may run on.
-    fn allowed_cpu() -> LogicalCpu {
+    /// The affinity of the calling thread. A failed call fails the test: a
+    /// zeroed mask would make "the previous affinity is back" pass without
+    /// reading anything.
+    fn thread_affinity() -> GROUP_AFFINITY {
         let mut affinity = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
         // SAFETY: `GetCurrentThread` has no preconditions.
         let thread = unsafe { GetCurrentThread() };
@@ -630,19 +632,24 @@ mod tests {
         let ok = unsafe {
             windows_sys::Win32::System::Threading::GetThreadGroupAffinity(thread, &mut affinity)
         };
-        assert_ne!(ok, 0, "GetThreadGroupAffinity failed");
+        assert_ne!(
+            ok,
+            0,
+            "(GetThreadGroupAffinity): expected success | received: {}",
+            std::io::Error::last_os_error()
+        );
+        affinity
+    }
+
+    /// The first logical processor the test thread may run on.
+    fn allowed_cpu() -> LogicalCpu {
+        let affinity = thread_affinity();
         LogicalCpu { group: affinity.Group, index: affinity.Mask.trailing_zeros() as u8 }
     }
 
     fn current_processor() -> (u16, u32) {
-        let mut number = windows_sys::Win32::System::Kernel::PROCESSOR_NUMBER {
-            Group: 0,
-            Number: 0,
-            Reserved: 0,
-        };
-        // SAFETY: valid out-pointer.
-        unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumberEx(&mut number) };
-        (number.Group, u32::from(number.Number))
+        let cpu = SystemProcessorScheduler.current_processor();
+        (cpu.group, u32::from(cpu.index))
     }
 
     /// Where the thread lands after one affinity call of the fake scheduler.
@@ -912,17 +919,7 @@ mod tests {
     #[test]
     fn msr_read_runs_on_the_requested_processor_and_restores_affinity() {
         let cpu = allowed_cpu();
-        // SAFETY: `GetCurrentThread` has no preconditions.
-        let thread = unsafe { GetCurrentThread() };
-        let before = {
-            let mut affinity = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
-            // SAFETY: `thread` is a valid pseudo handle and `affinity` a live
-            // out-pointer.
-            unsafe {
-                windows_sys::Win32::System::Threading::GetThreadGroupAffinity(thread, &mut affinity)
-            };
-            affinity.Mask
-        };
+        let before = thread_affinity_mask();
         let mut scheduler = SystemProcessorScheduler;
         let pin = ThreadPin::to(&mut scheduler, cpu).unwrap();
         // `to` already checked the processor once; sample a few more times to
@@ -940,13 +937,11 @@ mod tests {
             cpu.index
         );
         pin.release(&mut scheduler).unwrap();
-        let mut after = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
-        // SAFETY: `thread` is still the valid pseudo handle of this thread and
-        // `after` a live out-pointer.
-        unsafe {
-            windows_sys::Win32::System::Threading::GetThreadGroupAffinity(thread, &mut after)
-        };
-        assert_eq!(after.Mask, before, "(thread pin): expected the previous affinity back");
+        assert_eq!(
+            thread_affinity_mask(),
+            before,
+            "(thread pin): expected the previous affinity back"
+        );
     }
 
     #[test]
@@ -962,15 +957,7 @@ mod tests {
     }
 
     fn thread_affinity_mask() -> usize {
-        let mut affinity = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
-        // SAFETY: `GetCurrentThread` has no preconditions.
-        let thread = unsafe { GetCurrentThread() };
-        // SAFETY: `thread` is a valid pseudo handle and `affinity` a live
-        // out-pointer.
-        unsafe {
-            windows_sys::Win32::System::Threading::GetThreadGroupAffinity(thread, &mut affinity)
-        };
-        affinity.Mask
+        thread_affinity().Mask
     }
 
     #[test]
