@@ -29,8 +29,8 @@ use windows::Win32::UI::Accessibility::UiaRootObjectId;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+    GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_LEFT, VK_RETURN,
+    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::Shell::{
     ITaskbarList3, TBPF_ERROR, TBPF_NOPROGRESS, TBPF_NORMAL, TaskbarList,
@@ -492,16 +492,15 @@ impl State {
             }
             WM_LBUTTONDOWN => {
                 self.pressed = at;
-                // SAFETY: this window takes the mouse until the button is up.
-                unsafe { SetCapture(window) };
+                // This window takes the mouse until the button is up.
+                WindowHandle(window).capture();
                 invalidate(window);
             }
             WM_LBUTTONUP => {
                 // Taken before the capture is released: releasing it sends
                 // WM_CAPTURECHANGED, which forgets a button still pressed.
                 let pressed = self.pressed.take();
-                // SAFETY: releases the capture taken on the button's press.
-                _ = unsafe { ReleaseCapture() };
+                WindowHandle::release_capture();
                 invalidate(window);
                 if let Some(index) = pressed.filter(|&index| Some(index) == at) {
                     self.press(index);
@@ -1029,8 +1028,7 @@ mod tests {
         send(&window, WM_LBUTTONDOWN, at);
         assert_eq!(pressed(&window), Some(0), "(mouse down on the first button): expected it held");
         // Alt+Tab or a UAC prompt takes the capture: no button-up comes.
-        // SAFETY: releases the capture the press took, on this thread.
-        _ = unsafe { ReleaseCapture() };
+        WindowHandle::release_capture();
         assert_eq!(
             pressed(&window),
             None,

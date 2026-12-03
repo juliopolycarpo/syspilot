@@ -11,7 +11,6 @@ use std::mem::ManuallyDrop;
 use std::sync::Arc;
 
 use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
@@ -40,7 +39,7 @@ use windows::core::{BOOL, BSTR, Error, IUnknown, Interface, Result, implement};
 use crate::layout::{Layout, Rect};
 use crate::progress::BAR_END;
 use crate::screen::{Bar, Command, Mark, Screen};
-use crate::win32::dpi_of;
+use crate::win32::{WindowHandle, dpi_of};
 
 /// What the window posts itself when a screen reader presses a button;
 /// `wparam` is the button's index.
@@ -409,9 +408,8 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
         let found =
             self.with_view(|view| rect_of(&view.layout, part).map(|rect| (view.window, rect)));
         let Some(Some((window, rect))) = found else { return Ok(UiaRect::default()) };
-        let mut origin = POINT::default();
-        // SAFETY: a live window and a valid point.
-        _ = unsafe { ClientToScreen(window, &mut origin) };
+        // A window that is gone puts the origin at 0, 0.
+        let origin = WindowHandle(window).client_to_screen(POINT::default()).unwrap_or_default();
         let scale = f64::from(dpi_of(window)) / 96.0;
         Ok(UiaRect {
             left: f64::from(origin.x) + f64::from(rect.x) * scale,
@@ -437,9 +435,9 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
 impl IRawElementProviderFragmentRoot_Impl for Element_Impl {
     fn ElementProviderFromPoint(&self, x: f64, y: f64) -> Result<IRawElementProviderFragment> {
         let found = self.with_view(|view| {
-            let mut point = POINT { x: x as i32, y: y as i32 };
-            // SAFETY: a live window and a valid point.
-            _ = unsafe { ScreenToClient(view.window, &mut point) };
+            let screen = POINT { x: x as i32, y: y as i32 };
+            // A window that is gone leaves the point as it was.
+            let point = WindowHandle(view.window).screen_to_client(screen).unwrap_or(screen);
             let scale = 96.0 / dpi_of(view.window) as f32;
             part_at(&view.screen, &view.layout, point.x as f32 * scale, point.y as f32 * scale)
         });
