@@ -20,12 +20,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-Add-Type -Namespace SysPilot -Name Native -MemberDefinition @'
+# Guarded as window-finder.ps1 is: capture-pages.ps1 runs this script once per
+# page in one session, and each Add-Type would compile the type again.
+if (-not ('SysPilot.Native' -as [type])) {
+    Add-Type -Namespace SysPilot -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 '@
+}
 . (Join-Path $PSScriptRoot 'window-finder.ps1')
 
 # Per-monitor aware (-4), so the rectangle is in physical pixels.
