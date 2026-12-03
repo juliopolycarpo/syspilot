@@ -1239,20 +1239,30 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     /// between two ticks don't leave a sensor subscriber behind its backlog.
     const FAST_TICK: Duration = Duration::from_millis(50);
 
-    /// Reads a value every 20 ms, for five seconds at most, until `reached`
-    /// accepts it. Returns the last value read, so that a test can name it
-    /// when it was never reached. For what nothing announces: a count the
-    /// fake hardware keeps is waited for with `FakeHardware::wait_until`.
+    /// Reads a value every 20 ms, for [`LOOP_PATIENCE`] at most, until
+    /// `reached` accepts it. Returns the last value read, so that a test can
+    /// name it when it was never reached. For what nothing announces: a count
+    /// the fake hardware keeps is waited for with `FakeHardware::wait_until`.
     fn settled<T>(mut read: impl FnMut() -> T, reached: impl Fn(&T) -> bool) -> T {
+        let deadline = Instant::now() + LOOP_PATIENCE;
         let mut value = read();
-        for _ in 0..250 {
-            if reached(&value) {
-                break;
-            }
+        while !reached(&value) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             value = read();
         }
         value
+    }
+
+    /// Waits for what a request thread sent on its channel, for
+    /// [`LOOP_PATIENCE`] at most, so that an unanswered request fails the
+    /// test with a message instead of waiting for nextest to kill it.
+    fn answer_within_patience<T>(answers: &std::sync::mpsc::Receiver<T>, request: &str) -> T {
+        match answers.recv_timeout(LOOP_PATIENCE) {
+            Ok(answer) => answer,
+            Err(error) => panic!(
+                "({request}): expected an answer within {LOOP_PATIENCE:?} | received: {error}"
+            ),
+        }
     }
 
     fn enable_scratch(client: &mut Client) {
@@ -1284,15 +1294,51 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     fn status_describes_the_service() {
         let host = RunningHost::start();
         let status = host.client().status().unwrap();
-        assert_eq!(status.instance, host.instance.name());
-        assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
-        assert!(status.console);
-        assert_eq!(status.driver, DriverState::Missing);
-        assert_eq!(status.driver_url, "https://pawnio.eu/");
-        assert_eq!(status.features.len(), 1);
-        assert!(!status.features[0].available, "driver features are off without the driver");
-        assert!(!status.sampling, "nobody asked for sensor values");
-        assert_eq!(status.problems, Vec::<String>::new());
+        assert_eq!(
+            status.instance,
+            host.instance.name(),
+            "(status instance): expected the host's instance name | received: {}",
+            status.instance
+        );
+        assert_eq!(
+            status.version,
+            env!("CARGO_PKG_VERSION"),
+            "(status version): expected the package version | received: {}",
+            status.version
+        );
+        assert!(status.console, "(status console): expected a console run | received: a service");
+        assert_eq!(
+            status.driver,
+            DriverState::Missing,
+            "(status driver): expected Missing | received: {:?}",
+            status.driver
+        );
+        assert_eq!(
+            status.driver_url, "https://pawnio.eu/",
+            "(status driver URL): expected the PawnIO site | received: {}",
+            status.driver_url
+        );
+        assert_eq!(
+            status.features.len(),
+            1,
+            "(status features): expected 1 | received: {:?}",
+            status.features
+        );
+        assert!(
+            !status.features[0].available,
+            "(driver feature without the driver): expected it unavailable | received: available"
+        );
+        assert!(
+            !status.sampling,
+            "(status sampling): expected none, nobody asked for sensor values | received: \
+             sampling"
+        );
+        assert_eq!(
+            status.problems,
+            Vec::<String>::new(),
+            "(status problems): expected none | received: {:?}",
+            status.problems
+        );
     }
 
     #[test]
@@ -1301,11 +1347,20 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let mut events = host.subscribe(false);
         let mut client = host.client();
         enable_scratch(&mut client);
-        assert_eq!(host.value(), Some(RegValue::from_dword(1)));
+        assert_eq!(
+            host.value(),
+            Some(RegValue::from_dword(1)),
+            "(scratch value after enabling): expected DWORD 1 | received: {:?}",
+            host.value()
+        );
         wait_for(&mut events, ClientEvent::ProfileChanged);
         wait_for(&mut events, ClientEvent::StatesChanged);
         let states = client.states().unwrap();
-        assert!(states[0].enabled);
+        assert!(
+            states[0].enabled,
+            "(state of other.scratch): expected enabled | received: {:?}",
+            states[0]
+        );
     }
 
     #[test]
@@ -1313,24 +1368,53 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         // The tick after the client left is what notices it.
         let host = RunningHost::start_sampling_every(false, FAST_TICK);
         let mut observer = host.subscribe(false);
-        assert!(!host.client().status().unwrap().sampling);
-        assert_eq!(host.hardware.probes(), 0, "no provider is opened for a plain subscriber");
+        assert!(
+            !host.client().status().unwrap().sampling,
+            "(sampling with a plain subscriber): expected none | received: sampling"
+        );
+        assert_eq!(
+            host.hardware.probes(),
+            0,
+            "(providers opened for a plain subscriber): expected none | received: {}",
+            host.hardware.probes()
+        );
 
         let mut sensors = host.subscribe(true);
         wait_for(&mut sensors, ClientEvent::Sampled);
         let mut client = host.client();
-        assert!(client.status().unwrap().sampling);
+        assert!(
+            client.status().unwrap().sampling,
+            "(sampling with a sensor subscriber): expected sampling | received: none"
+        );
         let list = client.sensors().unwrap();
-        assert_eq!(list.sensors.len(), 1);
-        assert_eq!(list.sensors[0].key, "cpu.temp");
+        assert_eq!(
+            list.sensors.len(),
+            1,
+            "(sensor list): expected 1 sensor | received: {:?}",
+            list.sensors
+        );
+        assert_eq!(
+            list.sensors[0].key, "cpu.temp",
+            "(sensor key): expected cpu.temp | received: {}",
+            list.sensors[0].key
+        );
 
         let section = ReadOnlySection::open(&host.instance.sensor_section_name()).unwrap();
         let reader = section.reader().unwrap();
         let mut samples = Vec::new();
         let header = reader.read(&mut samples).unwrap();
-        assert_eq!(header.generation, list.generation);
-        assert_eq!(samples.len(), 1);
-        assert_eq!(samples[0].value, Some(42.5));
+        assert_eq!(
+            header.generation, list.generation,
+            "(section generation): expected the list's | received: {}",
+            header.generation
+        );
+        assert_eq!(samples.len(), 1, "(section samples): expected 1 | received: {}", samples.len());
+        assert_eq!(
+            samples[0].value,
+            Some(42.5),
+            "(section cpu.temp): expected 42.5 | received: {:?}",
+            samples[0].value
+        );
 
         // The sensor client leaves: the next tick notices and stops.
         drop(sensors);
@@ -1340,9 +1424,21 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             "(sampling after the sensor client left): expected it stopped | received: still sampling"
         );
         let header = reader.read(&mut samples).unwrap();
-        assert!(samples.is_empty(), "stale values were left in the section");
-        assert_eq!(header.timestamp_ms, 0);
-        assert_eq!(host.hardware.probes(), 1);
+        assert!(
+            samples.is_empty(),
+            "(section after sampling stopped): expected no values | received: {samples:?}"
+        );
+        assert_eq!(
+            header.timestamp_ms, 0,
+            "(section timestamp after sampling stopped): expected 0 | received: {}",
+            header.timestamp_ms
+        );
+        assert_eq!(
+            host.hardware.probes(),
+            1,
+            "(providers opened over the test): expected 1 | received: {}",
+            host.hardware.probes()
+        );
         // The plain subscriber saw none of the sensor ticks.
         drop(client);
         enable_scratch(&mut host.client());
@@ -1352,7 +1448,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             .take(2)
             .filter(|event| *event != ClientEvent::StatusChanged)
             .collect();
-        assert_eq!(seen.first(), Some(&ClientEvent::ProfileChanged), "{seen:?}");
+        assert_eq!(
+            seen.first(),
+            Some(&ClientEvent::ProfileChanged),
+            "(plain subscriber's first event): expected ProfileChanged, no sensor tick | \
+             received: {seen:?}"
+        );
     }
 
     #[test]
@@ -1392,22 +1493,48 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let _sensors = host.subscribe(true);
         let mut client = host.client();
         enable_scratch(&mut client);
-        assert_eq!(host.value(), Some(RegValue::from_dword(1)));
-        assert!(client.states().unwrap()[0].enabled);
+        assert_eq!(
+            host.value(),
+            Some(RegValue::from_dword(1)),
+            "(scratch value enforced during the look): expected DWORD 1 | received: {:?}",
+            host.value()
+        );
+        assert!(
+            client.states().unwrap()[0].enabled,
+            "(state of other.scratch during the look): expected enabled | received: disabled"
+        );
         assert_eq!(
             answers.try_recv().ok(),
             None,
             "(host): expected hardware requests to wait for the look | received: an answer"
         );
-        assert_eq!(host.hardware.probes(), 0, "no provider is opened during the look");
+        assert_eq!(
+            host.hardware.probes(),
+            0,
+            "(providers opened during the look): expected none | received: {}",
+            host.hardware.probes()
+        );
 
         host.hardware.set_looking(false);
+        // Each request thread sends before it ends, so a request the look's
+        // end never answers fails here by name, not by a join that waits.
+        for name in ["Status", "Sensors", "SystemInfo"] {
+            answer_within_patience(&answers, &format!("parked {name} request after the look"));
+        }
         for thread in asking {
             thread.join().unwrap();
         }
-        assert_eq!(answers.try_iter().count(), 3, "every parked request was answered");
+        assert_eq!(
+            answers.try_iter().count(),
+            0,
+            "(parked requests): expected exactly 3 answers | received: more than 3"
+        );
         let status = client.status().unwrap();
-        assert!(status.sampling, "the subscriber's sampling started once the look ended");
+        assert!(
+            status.sampling,
+            "(sampling after the look ended): expected the subscriber's sampling started | \
+             received: not sampling"
+        );
     }
 
     /// What the app's first load relies on (decision 42): a sensor subscriber
@@ -1419,7 +1546,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let host = RunningHost::start();
         host.hardware.set_looking(true);
         let mut asking = host.client();
-        let listing = std::thread::spawn(move || asking.sensors());
+        let (listed, listing) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = listed.send(asking.sensors());
+        });
         let parked =
             host.hardware.wait_until(LOOP_PATIENCE, |hardware| hardware.questions_asked() >= 1);
         assert!(
@@ -1430,7 +1560,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
 
         let mut sensors = host.subscribe(true);
         host.hardware.set_looking(false);
-        let list = listing.join().unwrap().unwrap();
+        let list = answer_within_patience(&listing, "parked sensor list").unwrap();
         wait_for(&mut sensors, ClientEvent::Sampled);
 
         assert_eq!(
@@ -1485,7 +1615,10 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let host = RunningHost::start();
         host.hardware.set_looking(true);
         let mut client = host.client();
-        let asking = std::thread::spawn(move || client.request(&Request::SystemInfo));
+        let (answered, answers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answered.send(client.request(&Request::SystemInfo));
+        });
         let parked =
             host.hardware.wait_until(LOOP_PATIENCE, |hardware| hardware.questions_asked() >= 1);
         assert!(
@@ -1509,13 +1642,14 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             "(questions while the look was over but not announced): expected none | received: {} after the first, a timer woke the loop",
             host.hardware.questions_asked() - asked
         );
+        let early = answers.try_recv().ok();
         assert!(
-            !asking.is_finished(),
-            "(request parked for a look): expected it waiting for the call | received: answered"
+            early.is_none(),
+            "(request parked for a look): expected it waiting for the call | received: {early:?}"
         );
 
         host.hardware.set_looking(false);
-        let response = asking.join().unwrap().unwrap();
+        let response = answer_within_patience(&answers, "parked system info request").unwrap();
         assert!(
             matches!(response, Response::SystemInfo(_)),
             "(answer after the call): expected SystemInfo | received: {response:?}"
@@ -1585,19 +1719,39 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         wait_for(&mut sensors, ClientEvent::Sampled);
         let mut client = host.client();
         let before = client.sensors().unwrap();
-        assert_eq!(before.sensors.len(), 1);
+        assert_eq!(
+            before.sensors.len(),
+            1,
+            "(sensors before the driver): expected 1 | received: {:?}",
+            before.sensors
+        );
 
         host.hardware.set_driver(DriverState::Ready { version: "2.2.0".into() });
         let status = client.status().unwrap();
-        assert!(status.features[0].available);
+        assert!(
+            status.features[0].available,
+            "(driver feature after the driver appeared): expected available | received: \
+             unavailable"
+        );
         wait_for(&mut sensors, ClientEvent::SensorsChanged);
         let after = client.sensors().unwrap();
-        assert_eq!(after.sensors.len(), 2);
+        assert_eq!(
+            after.sensors.len(),
+            2,
+            "(sensors after the driver appeared): expected 2 | received: {:?}",
+            after.sensors
+        );
         assert_eq!(
             after.sensors[1].key, "board.fan1",
-            "(second sensor after the driver appeared): expected the fan"
+            "(second sensor after the driver appeared): expected board.fan1 | received: {}",
+            after.sensors[1].key
         );
-        assert_ne!(after.generation, before.generation, "a new sensor set has a new generation");
+        assert_ne!(
+            after.generation, before.generation,
+            "(sensor set generation): expected a new one after the driver appeared | received: \
+             {} again",
+            after.generation
+        );
     }
 
     #[test]
@@ -1606,27 +1760,66 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let logging = LoggingConfig { enabled: true, interval_secs: 1, ..LoggingConfig::default() };
         let mut client = host.client();
         client.command(&Request::SetLogging(logging)).unwrap();
-        assert!(client.status().unwrap().sampling);
+        assert!(
+            client.status().unwrap().sampling,
+            "(sampling with logging on): expected sampling without a client | received: none"
+        );
         client.command(&Request::SetLogging(LoggingConfig::default())).unwrap();
-        assert!(!client.status().unwrap().sampling);
+        assert!(
+            !client.status().unwrap().sampling,
+            "(sampling with logging off): expected none | received: sampling"
+        );
 
         let logs: Vec<_> = std::fs::read_dir(&host.log_dir).unwrap().flatten().collect();
-        assert_eq!(logs.len(), 1, "one log file was written");
+        assert_eq!(
+            logs.len(),
+            1,
+            "(log files written): expected 1 | received: {:?}",
+            logs.iter().map(|log| log.path()).collect::<Vec<_>>()
+        );
         let text = std::fs::read_to_string(logs[0].path()).unwrap();
-        assert!(text.starts_with("time,cpu.temp\n"), "{text}");
-        assert!(text.trim_end().ends_with(",42.5"), "{text}");
+        assert!(
+            text.starts_with("time,cpu.temp\n"),
+            "(log header): expected it to start with time,cpu.temp | received: {text:?}"
+        );
+        assert!(
+            text.trim_end().ends_with(",42.5"),
+            "(log last row): expected a cpu.temp of 42.5 | received: {text:?}"
+        );
     }
 
     #[test]
     fn the_first_status_waits_for_a_look_at_the_tunable_devices() {
         let host = RunningHost::start();
-        assert_eq!(host.tuner.jobs(), Vec::new(), "nothing is looked at before somebody asks");
+        assert_eq!(
+            host.tuner.jobs(),
+            Vec::new(),
+            "(tuner jobs before any status): expected none | received: {:?}",
+            host.tuner.jobs()
+        );
         let status = host.client().status().unwrap();
-        assert_eq!(host.tuner.jobs().len(), 1);
-        assert_eq!(status.tuning.problem, None);
+        assert_eq!(
+            host.tuner.jobs().len(),
+            1,
+            "(tuner jobs after the first status): expected 1 | received: {:?}",
+            host.tuner.jobs()
+        );
+        assert_eq!(
+            status.tuning.problem, None,
+            "(tuning problem): expected none | received: {:?}",
+            status.tuning.problem
+        );
         let device = &status.tuning.devices[0];
-        assert_eq!((device.key.as_str(), &device.state), (CARD, &TuningState::Unmanaged));
-        assert_eq!(device.controls[0].current, 0);
+        assert_eq!(
+            (device.key.as_str(), &device.state),
+            (CARD, &TuningState::Unmanaged),
+            "(first device): expected the card, unmanaged | received: {device:?}"
+        );
+        assert_eq!(
+            device.controls[0].current, 0,
+            "(power limit before any setting): expected 0 | received: {}",
+            device.controls[0].current
+        );
     }
 
     #[test]
@@ -1645,13 +1838,23 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert_eq!(
             state,
             TuningState::Applied,
-            "(tuning state within 2 s): expected Applied | received: {state:?}"
+            "(tuning state within {LOOP_PATIENCE:?}): expected Applied | received: {state:?}"
         );
         wait_for(&mut events, ClientEvent::StatusChanged);
         let status = client.status().unwrap();
         let control = &status.tuning.devices[0].controls[0];
-        assert_eq!((control.current, control.wanted), (-20, Some(-20)));
-        assert_eq!(client.profile().unwrap().tuning, [power_limit(-20)]);
+        assert_eq!(
+            (control.current, control.wanted),
+            (-20, Some(-20)),
+            "(power limit after applying): expected current and wanted -20 | received: \
+             {control:?}"
+        );
+        let stored = client.profile().unwrap().tuning;
+        assert_eq!(
+            stored,
+            [power_limit(-20)],
+            "(stored tuning): expected the one setting | received: {stored:?}"
+        );
 
         // Turned off: the driver's default comes back.
         let off = TuningSetting { enabled: false, ..power_limit(-20) };
@@ -1662,7 +1865,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         );
         assert_eq!(
             current, 0,
-            "(power-limit within 2 s of turning off): expected 0 | received: {current}"
+            "(power-limit within {LOOP_PATIENCE:?} of turning off): expected 0 | received: \
+             {current}"
         );
     }
 
@@ -1687,8 +1891,17 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 other => panic!("(response): expected a service error | received: {other:?}"),
             }
         }
-        assert!(client.profile().unwrap().tuning.is_empty());
-        assert_eq!(host.tuner.jobs().len(), 1, "only the look for the status");
+        let stored = client.profile().unwrap().tuning;
+        assert!(
+            stored.is_empty(),
+            "(stored tuning after refusals): expected none | received: {stored:?}"
+        );
+        assert_eq!(
+            host.tuner.jobs().len(),
+            1,
+            "(tuner jobs): expected only the look for the status | received: {:?}",
+            host.tuner.jobs()
+        );
     }
 
     #[test]
@@ -1724,7 +1937,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         );
         assert_eq!(
             current, -20,
-            "(power-limit within 2 s of asking again): expected -20 | received: {current}"
+            "(power-limit within {LOOP_PATIENCE:?} of asking again): expected -20 | received: \
+             {current}"
         );
     }
 
@@ -1744,9 +1958,17 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             || client.status().unwrap().tuning.devices[0].state.clone(),
             |state| *state == TuningState::Applied,
         );
-        assert_eq!(state, TuningState::Applied, "(tuning state within 2 s): expected Applied");
+        assert_eq!(
+            state,
+            TuningState::Applied,
+            "(tuning state within {LOOP_PATIENCE:?}): expected Applied | received: {state:?}"
+        );
         let saved = history_lines(&mut client);
-        assert_eq!(saved, [], "(values saved by the user): expected no line");
+        assert_eq!(
+            saved,
+            [],
+            "(history after values saved by the user): expected no line | received: {saved:?}"
+        );
 
         // The driver forgets its values while the PC sleeps.
         host.tuner.state().backend.devices[0].controls[0].current = 0;
@@ -1760,7 +1982,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 HistoryKind::Restored,
                 "Set 1 value again after the PC woke up".to_owned()
             )],
-            "(values lost in sleep): expected one line under the card's ID within 2 s"
+            "(values lost in sleep): expected one line under the card's ID within \
+             {LOOP_PATIENCE:?} | received: {lines:?}"
         );
         // The history is told about apart from the status: it is what the
         // History page reads again.
@@ -1786,7 +2009,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 HistoryKind::Failed,
                 format!("The values couldn't be set: {reason}")
             )],
-            "(apply refused by the driver): expected one failure under the card's ID within 2 s"
+            "(apply refused by the driver): expected one failure under the card's ID within \
+             {LOOP_PATIENCE:?} | received: {lines:?}"
         );
         wait_for(&mut events, ClientEvent::StatesChanged);
     }
@@ -1826,9 +2050,21 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     fn standard_requests_reach_the_core() {
         let host = RunningHost::start();
         let mut client = host.client();
-        assert_eq!(client.catalog().unwrap().tweaks.len(), 1);
-        assert_eq!(client.system_info().unwrap().summary.computer, "FAKE-PC");
-        assert_eq!(client.profile().unwrap().enabled, Vec::<String>::new());
+        let catalog = client.catalog().unwrap();
+        assert_eq!(
+            catalog.tweaks.len(),
+            1,
+            "(catalog tweaks): expected 1 | received: {}",
+            catalog.tweaks.len()
+        );
+        let computer = client.system_info().unwrap().summary.computer;
+        assert_eq!(computer, "FAKE-PC", "(computer name): expected FAKE-PC | received: {computer}");
+        let enabled = client.profile().unwrap().enabled;
+        assert_eq!(
+            enabled,
+            Vec::<String>::new(),
+            "(enabled tweaks in a new profile): expected none | received: {enabled:?}"
+        );
     }
 
     fn curve_on(pwm: u8) -> FanCurve {
@@ -1879,15 +2115,26 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         host.hardware.set_fan_layout(board_layout(FanAvailability::Controllable));
         let mut client = host.client();
         enable_scratch(&mut client);
-        assert!(!client.status().unwrap().sampling, "no worker is kept for the fans");
+        assert!(
+            !client.status().unwrap().sampling,
+            "(sampling without curves or subscribers): expected no worker kept for the fans | \
+             received: sampling"
+        );
         let _sensors = host.subscribe(true);
-        assert!(client.status().unwrap().sampling);
+        assert!(
+            client.status().unwrap().sampling,
+            "(sampling with a sensor subscriber): expected sampling | received: none"
+        );
         assert_eq!(
             host.hardware.fan_plans(),
             [plan_of(Vec::new())],
-            "(fan plan): expected one plan with no curve, which names the store | received"
+            "(fan plan): expected one plan with no curve, which names the store | received: {:?}",
+            host.hardware.fan_plans()
         );
-        assert!(!client.status().unwrap().fans.channels[0].active);
+        assert!(
+            !client.status().unwrap().fans.channels[0].active,
+            "(fan channel without curves): expected inactive | received: active"
+        );
     }
 
     // A build with the feature always accepts curves, so only a default build
@@ -1900,8 +2147,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let mut client = host.client();
         enable_scratch(&mut client);
         let _sensors = host.subscribe(true);
-        assert!(client.status().unwrap().sampling);
-        assert_eq!(host.hardware.fan_plans(), Vec::<FanPlan>::new());
+        assert!(
+            client.status().unwrap().sampling,
+            "(sampling with a sensor subscriber): expected sampling | received: none"
+        );
+        assert_eq!(
+            host.hardware.fan_plans(),
+            Vec::<FanPlan>::new(),
+            "(fan plans for a service that accepts no curves): expected none | received: {:?}",
+            host.hardware.fan_plans()
+        );
     }
 
     #[test]
@@ -1911,20 +2166,39 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let mut client = host.client();
         client.command(&Request::SetFans(vec![curve_on(1)])).unwrap();
         // No sensor client at all, and still the worker is kept running.
-        assert!(client.status().unwrap().sampling, "a curve needs sensor values");
+        assert!(
+            client.status().unwrap().sampling,
+            "(sampling with a curve): expected sampling, a curve needs sensor values | \
+             received: none"
+        );
         assert_eq!(
             host.hardware.fan_plans(),
             [plan_of(Vec::new()), plan_of(vec![curve_on(1)])],
-            "the empty first plan, then the curves"
+            "(fan plans): expected the empty first plan, then the curves | received: {:?}",
+            host.hardware.fan_plans()
         );
 
         // An unrelated change does not repeat the plan.
         enable_scratch(&mut client);
-        assert_eq!(host.hardware.fan_plans().len(), 2, "the same curves are not sent again");
+        assert_eq!(
+            host.hardware.fan_plans().len(),
+            2,
+            "(fan plans after an unrelated change): expected the same curves not sent again | \
+             received: {:?}",
+            host.hardware.fan_plans()
+        );
 
         let channel = &client.status().unwrap().fans.channels[0];
-        assert!(channel.active);
-        assert_eq!(channel.curve.len(), 2);
+        assert!(
+            channel.active,
+            "(fan channel with a curve): expected active | received: {channel:?}"
+        );
+        assert_eq!(
+            channel.curve.len(),
+            2,
+            "(curve points shown): expected 2 | received: {:?}",
+            channel.curve
+        );
 
         // No curves: the hardware is told to let go and sampling ends.
         client.command(&Request::SetFans(Vec::new())).unwrap();
@@ -1932,9 +2206,16 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         // is served after the settling.
         let sampling = client.status().unwrap().sampling;
         let plans = host.hardware.fan_plans();
-        assert_eq!(plans.len(), 3);
-        assert!(plans[2].curves.is_empty(), "{plans:?}");
-        assert!(!sampling, "nothing needs values any more");
+        assert_eq!(
+            plans.len(),
+            3,
+            "(fan plans after the curves were removed): expected 3 | received: {plans:?}"
+        );
+        assert!(
+            plans[2].curves.is_empty(),
+            "(last fan plan): expected no curve | received: {plans:?}"
+        );
+        assert!(!sampling, "(sampling without curves): expected none | received: sampling");
     }
 
     #[test]
@@ -1946,17 +2227,41 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let mut client = host.client();
         client.command(&Request::SetFans(vec![curve_on(1)])).unwrap();
         let status = client.status().unwrap();
-        assert!(!status.sampling, "a board that cannot follow curves needs no worker");
+        assert!(
+            !status.sampling,
+            "(sampling on a board that cannot follow curves): expected no worker | received: \
+             sampling"
+        );
         assert_eq!(
             host.hardware.fan_plans(),
             [plan_of(Vec::new())],
-            "(fan plan): expected no curve to reach a board that cannot follow them"
+            "(fan plan): expected no curve to reach a board that cannot follow them | received: \
+             {:?}",
+            host.hardware.fan_plans()
         );
-        assert_eq!(status.fans.availability, FanAvailability::ReadOnly { reason });
+        assert_eq!(
+            status.fans.availability,
+            FanAvailability::ReadOnly { reason },
+            "(fan availability): expected read-only with the reason | received: {:?}",
+            status.fans.availability
+        );
         let channel = &status.fans.channels[0];
-        assert!(!channel.active);
-        assert_eq!(channel.curve.len(), 2, "the curve is still shown");
-        assert_eq!(channel.phase, FanPhase::Bios);
+        assert!(
+            !channel.active,
+            "(fan channel on a read-only board): expected inactive | received: {channel:?}"
+        );
+        assert_eq!(
+            channel.curve.len(),
+            2,
+            "(curve points shown): expected the curve still shown | received: {:?}",
+            channel.curve
+        );
+        assert_eq!(
+            channel.phase,
+            FanPhase::Bios,
+            "(fan phase on a read-only board): expected Bios | received: {:?}",
+            channel.phase
+        );
     }
 
     #[test]
@@ -1972,7 +2277,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         // The next sample polls the controller.
         wait_for(&mut events, ClientEvent::StatusChanged);
         let channel = &client.status().unwrap().fans.channels[0];
-        assert_eq!((channel.phase, channel.target_duty_pct), (FanPhase::Manual, Some(40)));
+        assert_eq!(
+            (channel.phase, channel.target_duty_pct),
+            (FanPhase::Manual, Some(40)),
+            "(reported fan state): expected Manual at 40 % | received: {channel:?}"
+        );
 
         // A source that fails: full speed, with the reason.
         let failing = FanRuntime {
@@ -1984,8 +2293,17 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         host.hardware.set_fan_runtime(vec![failing]);
         wait_for(&mut events, ClientEvent::StatusChanged);
         let channel = &client.status().unwrap().fans.channels[0];
-        assert_eq!(channel.phase, FanPhase::FailSafe);
-        assert_eq!(channel.problem.as_deref(), Some("cpu.temp has no reading"));
+        assert_eq!(
+            channel.phase,
+            FanPhase::FailSafe,
+            "(reported fan phase on a failing source): expected FailSafe | received: {channel:?}"
+        );
+        assert_eq!(
+            channel.problem.as_deref(),
+            Some("cpu.temp has no reading"),
+            "(reported fan problem): expected the source's reason | received: {:?}",
+            channel.problem
+        );
     }
 
     /// What the fake updater reports back, as the real one does through the
@@ -2000,7 +2318,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         let mut events = host.subscribe(false);
         let mut client = host.client();
         let fresh = client.status().unwrap().update;
-        assert_eq!(fresh, UpdateStatus::default(), "(update status): expected a quiet start");
+        assert_eq!(
+            fresh,
+            UpdateStatus::default(),
+            "(update status): expected a quiet start | received: {fresh:?}"
+        );
 
         client.command(&Request::CheckForUpdate).unwrap();
         wait_for(&mut events, ClientEvent::StatusChanged);
@@ -2109,6 +2431,17 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         log_dir: PathBuf,
     }
 
+    /// What a [`SteppedHost`] gets besides the machine, the catalog and the
+    /// store: each is absent unless the test supplies it.
+    #[derive(Default)]
+    struct Wiring {
+        updater: Option<Box<dyn Updater>>,
+        tuning: Option<(Box<dyn Tuner>, Box<dyn ApplyMark>)>,
+        /// The hardware the host is built over, so that it has the callback
+        /// the host registers with its hardware when it is made.
+        hardware: FakeHardware,
+    }
+
     impl SteppedHost {
         fn new(fake: &FakeOs, catalog: &str) -> Self {
             Self::over(fake.os(), fake, catalog)
@@ -2117,12 +2450,19 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         /// A host whose enforcer reaches the machine through `os`, which a
         /// test has changed from `fake.os()`; the rest is `fake`'s.
         fn over(os: Os, fake: &FakeOs, catalog: &str) -> Self {
-            Self::build(os, fake, catalog, MemoryStateStore::default(), None, None)
+            Self::build(os, fake, catalog, MemoryStateStore::default(), Wiring::default())
         }
 
         /// [`SteppedHost::new`] over a store the test keeps a handle to.
         fn with_store(fake: &FakeOs, catalog: &str, store: MemoryStateStore) -> Self {
-            Self::build(fake.os(), fake, catalog, store, None, None)
+            Self::build(fake.os(), fake, catalog, store, Wiring::default())
+        }
+
+        /// [`SteppedHost::new`] over hardware the test scripted before the
+        /// host was made.
+        fn with_hardware(fake: &FakeOs, catalog: &str, hardware: &FakeHardware) -> Self {
+            let wiring = Wiring { hardware: hardware.clone(), ..Wiring::default() };
+            Self::build(fake.os(), fake, catalog, MemoryStateStore::default(), wiring)
         }
 
         /// [`SteppedHost::with_store`] with an updater, whose jobs the test
@@ -2133,7 +2473,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             store: MemoryStateStore,
             updater: &FakeUpdater,
         ) -> Self {
-            Self::build(fake.os(), fake, catalog, store, Some(Box::new(updater.clone())), None)
+            let wiring = Wiring { updater: Some(Box::new(updater.clone())), ..Wiring::default() };
+            Self::build(fake.os(), fake, catalog, store, wiring)
         }
 
         /// [`SteppedHost::with_store`] with a tuner and the mark of its
@@ -2148,13 +2489,21 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         ) -> Self {
             let tuning: (Box<dyn Tuner>, Box<dyn ApplyMark>) =
                 (Box::new(tuner.clone()), Box::new(mark.clone()));
-            Self::build(fake.os(), fake, catalog, store, None, Some(tuning))
+            let wiring = Wiring { tuning: Some(tuning), ..Wiring::default() };
+            Self::build(fake.os(), fake, catalog, store, wiring)
         }
 
         /// A host of the instance `name`, which the test chooses to start the
         /// service again over the sensor section of one that stopped.
         fn named(name: &str, fake: &FakeOs, catalog: &str) -> Self {
-            Self::build_as(name, fake.os(), fake, catalog, MemoryStateStore::default(), None, None)
+            Self::build_as(
+                name,
+                fake.os(),
+                fake,
+                catalog,
+                MemoryStateStore::default(),
+                Wiring::default(),
+            )
         }
 
         fn build(
@@ -2162,10 +2511,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             fake: &FakeOs,
             catalog: &str,
             store: MemoryStateStore,
-            updater: Option<Box<dyn Updater>>,
-            tuning: Option<(Box<dyn Tuner>, Box<dyn ApplyMark>)>,
+            wiring: Wiring,
         ) -> Self {
-            Self::build_as(&unique_instance_name(), os, fake, catalog, store, updater, tuning)
+            Self::build_as(&unique_instance_name(), os, fake, catalog, store, wiring)
         }
 
         fn build_as(
@@ -2174,9 +2522,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             fake: &FakeOs,
             catalog: &str,
             store: MemoryStateStore,
-            updater: Option<Box<dyn Updater>>,
-            tuning: Option<(Box<dyn Tuner>, Box<dyn ApplyMark>)>,
+            wiring: Wiring,
         ) -> Self {
+            let Wiring { updater, tuning, hardware } = wiring;
             assert!(
                 is_process_elevated(),
                 "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
@@ -2194,7 +2542,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 Some((tuner, mark)) => (Some(tuner), Some(mark)),
                 None => (None, None),
             };
-            let hardware = FakeHardware::default();
             let parts = HostParts {
                 instance: Instance::named(name).unwrap(),
                 console: true,
@@ -2483,9 +2830,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     fn a_fan_curve_keeps_the_second_while_the_log_is_on() {
         let hardware = FakeHardware::default();
         hardware.set_fan_layout(board_layout(FanAvailability::Controllable));
-        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        let mut stepped = SteppedHost::with_hardware(&FakeOs::default(), CATALOG, &hardware);
         stepped.host.core.accept_fan_curves_in_tests();
-        stepped.host.parts.hardware = Box::new(hardware);
         start_logging(&mut stepped, 5);
         assert_eq!(
             wait_after_the_due_sample(&mut stepped.host),
@@ -2889,7 +3235,7 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
         let mut stepped = SteppedHost::with_store(&FakeOs::default(), CATALOG, store.clone());
         assert!(
             !stepped.host.parts.logger.is_enabled(),
-            "(logging while the profile can't be read): expected the default, off"
+            "(logging while the profile can't be read): expected the default, off | received: on"
         );
 
         store.make_unreadable(crate::core::PROFILE_NAME, false);
@@ -2897,7 +3243,8 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
 
         assert!(
             stepped.host.parts.logger.is_enabled(),
-            "(logging after a wake read the profile): expected the profile's setting, on"
+            "(logging after a wake read the profile): expected the profile's setting, on | \
+             received: off"
         );
     }
 
