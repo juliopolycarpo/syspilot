@@ -11,7 +11,7 @@ mod services;
 use std::ptr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use syspilot_proto::win::{current_process_token_with, last_error_code};
+use syspilot_proto::win::{current_process_token_with, last_error_code, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NOT_ALL_ASSIGNED, ERROR_PATH_NOT_FOUND,
     ERROR_PRIVILEGE_NOT_HELD, ERROR_SERVICE_DOES_NOT_EXIST, LUID,
@@ -20,7 +20,6 @@ use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
 };
-use windows_sys::core::PCWSTR;
 
 pub use locale::WinTimeAndLanguage;
 pub use power::WinPowerOptions;
@@ -58,18 +57,27 @@ fn io_error(context: impl Into<String>, error: &std::io::Error) -> OsError {
 /// privileges turned off. `context` is what an error says was being done.
 ///
 /// A privilege the token doesn't hold is a refusal like any other, and
-/// `action` is not run.
+/// `action` is not run. `name` is the privilege's name, such as
+/// `SeTimeZonePrivilege`; one with a NUL in it is refused too, as the system
+/// would read only the part before it.
 fn with_privilege<T>(
-    name: PCWSTR,
+    name: &str,
     context: &str,
     action: impl FnOnce() -> Result<T, OsError>,
 ) -> Result<T, OsError> {
+    if name.contains('\0') {
+        return Err(OsError::stated(format!(
+            "{context}: expected a privilege name without NUL | received: {name:?}"
+        )));
+    }
+    let name = wide(name);
     let token = current_process_token_with(TOKEN_ADJUST_PRIVILEGES)
         .map_err(|error| io_error(context, &error))?;
     let mut luid = LUID { LowPart: 0, HighPart: 0 };
     // SAFETY: a null system name is the local one; `name` is a
-    // NUL-terminated string; `luid` is a valid out-pointer.
-    if unsafe { LookupPrivilegeValueW(ptr::null(), name, &mut luid) } == 0 {
+    // NUL-terminated string that outlives the call; `luid` is a valid
+    // out-pointer.
+    if unsafe { LookupPrivilegeValueW(ptr::null(), name.as_ptr(), &mut luid) } == 0 {
         return Err(last_error(context));
     }
     let set = |attributes: u32| -> Result<(), OsError> {
@@ -157,12 +165,11 @@ mod tests {
 
     #[test]
     fn an_action_runs_with_its_privilege_and_its_result_is_returned() {
-        use windows_sys::Win32::Security::SE_TIME_ZONE_NAME;
         // Every user holds this one, turned off.
-        let ran = with_privilege(SE_TIME_ZONE_NAME, "turn the privilege on", || Ok(7));
+        let ran = with_privilege("SeTimeZonePrivilege", "turn the privilege on", || Ok(7));
         assert_eq!(ran, Ok(7), "(privilege the token holds): expected the action's result");
         let failed: Result<(), OsError> =
-            with_privilege(SE_TIME_ZONE_NAME, "turn the privilege on", || {
+            with_privilege("SeTimeZonePrivilege", "turn the privilege on", || {
                 Err(os_error("the action", 87))
             });
         assert_eq!(
@@ -174,12 +181,15 @@ mod tests {
 
     #[test]
     fn an_action_is_not_run_without_its_privilege() {
-        let name = syspilot_proto::win::wide("SeSysPilotTestNoSuchPrivilege");
         let mut ran = false;
-        let result = with_privilege(name.as_ptr(), "turn on a privilege nobody has", || {
-            ran = true;
-            Ok(())
-        });
+        let result = with_privilege(
+            "SeSysPilotTestNoSuchPrivilege",
+            "turn on a privilege nobody has",
+            || {
+                ran = true;
+                Ok(())
+            },
+        );
         // ERROR_NO_SUCH_PRIVILEGE.
         assert_eq!(
             result.map_err(|error| error.to_string()),
@@ -187,6 +197,40 @@ mod tests {
             "(unknown privilege): expected the lookup's error"
         );
         assert!(!ran, "(unknown privilege): expected the action not to run");
+    }
+
+    /// The names the engine passes are real privileges: a misspelling would
+    /// fail the lookup with ERROR_NO_SUCH_PRIVILEGE (1313), where a token
+    /// that doesn't hold one is refused with access denied.
+    #[test]
+    fn the_privilege_names_the_engine_uses_exist() {
+        for name in ["SeTimeZonePrivilege", "SeCreatePagefilePrivilege"] {
+            let result = with_privilege(name, "look the privilege up", || Ok(()));
+            let received = result.err().map(|error| error.to_string());
+            assert!(
+                received.as_deref().is_none_or(|text| !text.contains("error 1313")),
+                "({name}): expected the privilege to exist | received: {received:?}"
+            );
+        }
+    }
+
+    /// The system reads a name up to its first NUL, so `SeTimeZonePrivilege`
+    /// followed by a NUL and more text would turn on the privilege the first
+    /// part names, not what was asked for.
+    #[test]
+    fn a_privilege_name_with_a_nul_is_refused_and_the_action_is_not_run() {
+        let mut ran = false;
+        let result = with_privilege("SeTimeZonePrivilege\0Extra", "turn the privilege on", || {
+            ran = true;
+            Ok(())
+        });
+        let message = result.map_err(|error| error.to_string());
+        assert_eq!(
+            message,
+            Err("turn the privilege on: expected a privilege name without NUL | received: \"SeTimeZonePrivilege\\0Extra\"".to_owned()),
+            "(privilege name with a NUL): expected a refusal naming the value"
+        );
+        assert!(!ran, "(privilege name with a NUL): expected the action not to run");
     }
 
     #[test]

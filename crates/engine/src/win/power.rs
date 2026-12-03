@@ -7,7 +7,6 @@ use syspilot_proto::action::parse_guid;
 use syspilot_proto::power::PowerHardware;
 use syspilot_proto::win::{LocalMemory, from_wide, wide};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
-use windows_sys::Win32::Security::SE_CREATE_PAGEFILE_NAME;
 use windows_sys::Win32::System::Power::{
     ACCESS_SCHEME, CallNtPowerInformation, GetPwrCapabilities, GetSystemPowerStatus,
     PowerDeleteScheme, PowerDuplicateScheme, PowerEnumerate, PowerGetActiveScheme,
@@ -456,7 +455,7 @@ impl PowerOptions for WinPowerOptions {
         // remove it.
         let reserve = u8::from(on);
         let context = format!("enable the privilege to {what}");
-        let status = with_privilege(SE_CREATE_PAGEFILE_NAME, &context, || {
+        let status = with_privilege("SeCreatePagefilePrivilege", &context, || {
             // SAFETY: the input is one byte that outlives the call, as its
             // length says; this level returns no output.
             Ok(unsafe {

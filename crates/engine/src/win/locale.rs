@@ -13,7 +13,6 @@
 use syspilot_proto::region::{validate_tag, validate_tip};
 use syspilot_proto::win::{from_wide, last_error_code, time_zones, ui_languages, wide};
 use windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS;
-use windows_sys::Win32::Security::SE_TIME_ZONE_NAME;
 use windows_sys::Win32::System::EventLog::{
     EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection,
 };
@@ -204,7 +203,7 @@ impl TimeAndLanguage for WinTimeAndLanguage {
         // Daylight saving time as the zone has it, not as an older setting
         // of a static zone may have left it.
         allow_daylight_saving(&mut zone);
-        with_privilege(SE_TIME_ZONE_NAME, "turn on the time zone privilege", || {
+        with_privilege("SeTimeZonePrivilege", "turn on the time zone privilege", || {
             // SAFETY: `zone` is a complete zone as Windows listed it.
             if unsafe { SetDynamicTimeZoneInformation(&zone) } == 0 {
                 return Err(last_error(context.clone()));
