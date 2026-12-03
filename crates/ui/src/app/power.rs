@@ -37,7 +37,7 @@ fn sleep_standing(
 }
 
 /// Something the user did on the Power page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PowerInput {
     /// "Keep these settings" was ticked or unticked.
     Keep(bool),

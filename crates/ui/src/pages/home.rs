@@ -104,7 +104,7 @@ fn readings(app: &App) -> View {
                 let chart = widgets::sparkline(
                     (first, &points),
                     CHART_POINTS,
-                    (layout.tile_width - 2.0 * CARD_PADDING, 36.0),
+                    (layout.tile_width - 2.0 * CARD_PADDING, widgets::SPARKLINE_HEIGHT),
                     model::chart_scale(vital.sensor.kind),
                     app.palette.chart(),
                 );
@@ -153,24 +153,17 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
                 .content(format!("Open {}", destination.label()))
                 .into()
         });
-        let row = widgets::card().content(
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(GAP_MEDIUM)
-                .children((
-                    StackPanel::new().spacing(GAP_TIGHT).children((
-                        widgets::title_line(
-                            app.narrow(),
-                            vec![
-                                KeyedView::new("title", widgets::strong(&item.title)),
-                                KeyedView::new("badge", widgets::badge(&item.badge, app.palette)),
-                            ],
-                        ),
-                        widgets::dim(&item.note),
-                    )),
-                    widgets::filled(widgets::column(1), action),
-                )),
-        );
+        let text = StackPanel::new().spacing(GAP_TIGHT).children((
+            widgets::title_line(
+                app.narrow(),
+                vec![
+                    KeyedView::new("title", widgets::strong(&item.title)),
+                    KeyedView::new("badge", widgets::badge(&item.badge, app.palette)),
+                ],
+            ),
+            widgets::dim(&item.note),
+        ));
+        let row = widgets::card().content(widgets::beside_spaced(GAP_MEDIUM, text, action));
         KeyedView::new(index.to_string(), row)
     });
     StackPanel::new().spacing(GAP_SMALL).keyed_children(rows).into()

@@ -3,14 +3,20 @@
 use syspilot_proto::profile::CustomAction;
 use windows_reactor::*;
 
-use crate::app::{App, Message};
+use crate::app::{App, Flip, Message, Press};
 use crate::form::{self, Choice, Field};
 use crate::keys;
 use crate::model::{self, Tone};
 use crate::pages::tweaks::switch;
 use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
 
-fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> KeyedView {
+/// One custom action as a card: what it does and where it stands, with
+/// Remove and its switch, which send what `remove` and `toggle` carry.
+fn action_row(
+    app: &App,
+    custom: &CustomAction,
+    (remove, toggle): (Callback<()>, Callback<bool>),
+) -> KeyedView {
     let status = app.snapshot.states.iter().find(|status| status.id == custom.id);
     let badge = status.and_then(|status| model::entry_badge(status, false));
     let mut title_line = vec![KeyedView::new("title", widgets::strong(&custom.title))];
@@ -29,20 +35,14 @@ fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> K
     }
     text.push(KeyedView::new("id", widgets::caption(&custom.id)));
 
-    let (toggle_id, remove_id) = (custom.id.clone(), custom.id.clone());
     let controls =
         StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_MEDIUM).children((
             Button::new()
                 .is_enabled(app.can_change())
-                .on_click(context.callback(move |()| Message::AskRemoveCustom(remove_id.clone())))
+                .on_click(remove)
                 .automation_name(model::custom_remove_name(&custom.title))
                 .content("Remove"),
-            switch(
-                &custom.title,
-                app.switch_position(&custom.id),
-                app.can_change(),
-                context.callback(move |on| Message::ToggleCustom(toggle_id.clone(), on)),
-            ),
+            switch(&custom.title, app.switch_position(&custom.id), app.can_change(), toggle),
         ));
     let row = widgets::beside(StackPanel::new().spacing(GAP_TIGHT).keyed_children(text), controls);
     KeyedView::new(custom.id.clone(), widgets::card().content(row))
@@ -239,7 +239,11 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             if profile.custom.is_empty() {
                 content.push(KeyedView::new("empty", widgets::dim("You have no custom actions yet.")));
             }
-            content.extend(profile.custom.iter().map(|custom| action_row(app, custom, context)));
+            content.extend(profile.custom.iter().map(|custom| {
+                let remove = app.press(Press::AskRemoveCustom(custom.id.clone()), context);
+                let toggle = app.flip(Flip::ToggleCustom(custom.id.clone()), context);
+                action_row(app, custom, (remove, toggle))
+            }));
             content.push(KeyedView::new("add-heading", widgets::heading("Add a custom action")));
             content.push(KeyedView::new("add-form", add_form(app, context)));
         }
@@ -253,7 +257,143 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
 
 #[cfg(test)]
 mod tests {
+    use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
+    use syspilot_proto::message::{ActionState, EntryStatus};
+
     use super::*;
+    use crate::model::{Badge, Snapshot};
+
+    fn numlock() -> CustomAction {
+        CustomAction {
+            id: "custom.keep-numlock".into(),
+            title: "Keep Num Lock on".into(),
+            enabled: true,
+            action: Action::Registry(RegistryAction {
+                scope: Scope::User,
+                key: r"Control Panel\Keyboard".into(),
+                name: "InitialKeyboardIndicators".into(),
+                data: RegData::Sz("2".into()),
+            }),
+            triggers: Vec::new(),
+        }
+    }
+
+    /// The card of `numlock()` as it is written out: `title_line` holds the
+    /// title and the badge, if any, and `notes` come between the description
+    /// and the ID.
+    fn expected_row(
+        title_line: Vec<KeyedView>,
+        notes: Option<KeyedView>,
+        on: bool,
+        (remove, toggle): (Callback<()>, Callback<bool>),
+    ) -> KeyedView {
+        let custom = numlock();
+        let mut text = vec![
+            KeyedView::new("title-line", widgets::title_line(false, title_line)),
+            KeyedView::new(
+                "what",
+                widgets::dim(custom.action.describe()).is_text_selection_enabled(true),
+            ),
+        ];
+        text.extend(notes);
+        text.push(KeyedView::new("id", widgets::caption("custom.keep-numlock")));
+        let controls =
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_MEDIUM).children((
+                Button::new()
+                    .is_enabled(true)
+                    .on_click(remove)
+                    .automation_name(model::custom_remove_name("Keep Num Lock on"))
+                    .content("Remove"),
+                switch("Keep Num Lock on", on, true, toggle),
+            ));
+        let row =
+            widgets::beside(StackPanel::new().spacing(GAP_TIGHT).keyed_children(text), controls);
+        KeyedView::new("custom.keep-numlock", widgets::card().content(row))
+    }
+
+    fn callbacks() -> (Callback<()>, Callback<bool>) {
+        (Callback::new(|()| {}), Callback::new(|_: bool| {}))
+    }
+
+    #[test]
+    fn an_action_the_service_has_not_reported_on_shows_no_badge_and_a_switch_that_is_off() {
+        let app = App::showing(Snapshot::default());
+        let pair = callbacks();
+        let received = action_row(&app, &numlock(), pair.clone());
+        let expected = expected_row(
+            vec![KeyedView::new("title", widgets::strong("Keep Num Lock on"))],
+            None,
+            false,
+            pair,
+        );
+        assert_eq!(
+            received, expected,
+            "(row with no status): expected the title alone and the switch off | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn an_applied_action_shows_its_badge_and_a_switch_that_is_on() {
+        let status = EntryStatus {
+            id: "custom.keep-numlock".into(),
+            enabled: true,
+            state: ActionState::Compliant,
+            actions: Vec::new(),
+            drift_count: 0,
+            last_drift_unix: None,
+        };
+        let app = App::showing(Snapshot { states: vec![status], ..Snapshot::default() });
+        let pair = callbacks();
+        let received = action_row(&app, &numlock(), pair.clone());
+        let applied = Badge { text: "Applied", tone: Tone::Good };
+        let expected = expected_row(
+            vec![
+                KeyedView::new("title", widgets::strong("Keep Num Lock on")),
+                KeyedView::new("badge", widgets::badge(&applied, app.palette)),
+            ],
+            None,
+            true,
+            pair,
+        );
+        assert_eq!(
+            received, expected,
+            "(row of an applied action): expected an Applied badge and the switch on | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn a_contested_action_says_why_in_the_tone_of_its_badge() {
+        let status = EntryStatus {
+            id: "custom.keep-numlock".into(),
+            enabled: true,
+            state: ActionState::Contested { retry_in_secs: 600 },
+            actions: Vec::new(),
+            drift_count: 3,
+            last_drift_unix: None,
+        };
+        let note = model::entry_note(&status)
+            .unwrap_or_else(|| panic!("(contested status): expected a note"));
+        let app = App::showing(Snapshot { states: vec![status], ..Snapshot::default() });
+        let pair = callbacks();
+        let received = action_row(&app, &numlock(), pair.clone());
+        let badge = Badge { text: model::KEEPS_CHANGING, tone: Tone::Caution };
+        let expected = expected_row(
+            vec![
+                KeyedView::new("title", widgets::strong("Keep Num Lock on")),
+                KeyedView::new("badge", widgets::badge(&badge, app.palette)),
+            ],
+            Some(KeyedView::new(
+                "note",
+                widgets::toned(widgets::body(note), Tone::Caution, app.palette),
+            )),
+            true,
+            pair,
+        );
+        assert_eq!(
+            received, expected,
+            "(row of a contested action): expected the badge and the note in the Caution tone | received: {received:?}"
+        );
+    }
 
     #[test]
     fn the_form_takes_what_its_card_leaves_up_to_room_for_a_registry_path() {

@@ -36,8 +36,8 @@ mod settling;
 
 pub use actions::Action;
 pub use power::PowerInput;
-pub use press::Press;
 use press::Presses;
+pub use press::{Flip, Press};
 pub use region::RegionInput;
 use settling::Settling;
 
@@ -541,7 +541,7 @@ pub struct App {
     /// The box a plan's new name is entered in, while one is renamed.
     pub rename_box: ElementRef<TextBox>,
     /// What the Time and language page offers to pick from, once loaded.
-    pub region_choices: Option<RegionChoices>,
+    pub region_choices: Option<model::region::LoadedChoices>,
     /// Whether the lists of the Time and language page are being asked for.
     region_choices_loading: bool,
     /// Whether the window is narrow enough for [`model::is_narrow`]. The
@@ -780,12 +780,46 @@ impl App {
         self.presses.callback(press, |message| context.message(message))
     }
 
-    /// The callback of the expander that folds the further readings of the
-    /// device `device`, the same one on every draw, as [`Self::press`] does
-    /// for buttons.
-    pub fn unfold(&self, device: &str, context: &ViewContext<Self>) -> Callback<bool> {
-        self.presses.unfold(device, |name| {
-            context.callback(move |open| Message::Unfold(name.clone(), open))
+    /// The callback of a switch or an expander, the same one on every draw
+    /// for the same `flip`, as [`Self::press`] does for buttons.
+    pub fn flip(&self, flip: Flip, context: &ViewContext<Self>) -> Callback<bool> {
+        self.presses.flip(flip, |flip| context.callback(move |on| flip.message(on)))
+    }
+
+    /// The callbacks of the slider and the number box of a tuning value, the
+    /// same ones on every draw: a drag draws the page for every step, and
+    /// the other values' controls stay as they were.
+    pub fn tuned(
+        &self,
+        device: &str,
+        control: &str,
+        context: &ViewContext<Self>,
+    ) -> (Callback<f64>, Callback<Option<f64>>) {
+        self.presses.tuned(device, control, |device, control| {
+            let (slider_device, slider_control) = (device.to_owned(), control.to_owned());
+            let (box_device, box_control) = (device.to_owned(), control.to_owned());
+            (
+                context.callback(move |entered| {
+                    Message::TuningValue(
+                        slider_device.clone(),
+                        slider_control.clone(),
+                        Some(entered),
+                    )
+                }),
+                context.callback(move |entered| {
+                    Message::TuningValue(box_device.clone(), box_control.clone(), entered)
+                }),
+            )
+        })
+    }
+
+    /// The callback of the list that adds a keyboard to the language with
+    /// `tag`, the same one on every draw.
+    pub fn add_keyboard(&self, tag: &str, context: &ViewContext<Self>) -> Callback<Option<usize>> {
+        self.presses.add_keyboard(tag, |tag| {
+            context.callback(move |index| {
+                Message::Region(RegionInput::AddKeyboard(tag.clone(), index))
+            })
         })
     }
 
@@ -1080,6 +1114,30 @@ impl App {
             self.filter.clear();
             self.sync_wants_readings();
         }
+    }
+
+    /// An app that has loaded `snapshot` and may change things, for the tests
+    /// of the pages, which draw a page without a window or a service. The
+    /// backend is the demo's: the page tests never ask it for anything.
+    #[cfg(test)]
+    pub(crate) fn showing(mut snapshot: Snapshot) -> Self {
+        let launch = Launch {
+            backend: BackendHandle(Arc::new(crate::demo::DemoBackend::new(
+                crate::demo::Scenario::Healthy,
+            ))),
+            preferences_store: None,
+            page: Page::Home,
+            level: None,
+            theme: None,
+            arguments: Vec::new(),
+            install_arguments: Vec::new(),
+            companion_instance: None,
+        };
+        let mut app = Self::opened(&launch);
+        snapshot.elevated = true;
+        app.snapshot = snapshot;
+        app.link = Link::Ready;
+        app
     }
 
     /// The app as a launch leaves it before anything is loaded or shown.

@@ -8,7 +8,7 @@
 use syspilot_proto::tuning::{TuningControl, TuningDevice, TuningState, TuningStatus};
 use windows_reactor::*;
 
-use crate::app::{Action, App, Message};
+use crate::app::{Action, App, Flip, Message, Press};
 use crate::model::{self, Badge, Tone, TuningStateRow};
 use crate::pages::tweaks::switch;
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
@@ -45,8 +45,6 @@ fn value_input(
     names: (String, String),
     context: &ViewContext<App>,
 ) -> View {
-    let (slider_device, slider_control) = (device.key.clone(), control.key.clone());
-    let (box_device, box_control) = (device.key.clone(), control.key.clone());
     widgets::slider_with_number_box(
         widgets::NumericRange {
             min: f64::from(control.min),
@@ -57,14 +55,7 @@ fn value_input(
         slider_width,
         box_width,
         names,
-        (
-            context.callback(move |entered| {
-                Message::TuningValue(slider_device.clone(), slider_control.clone(), Some(entered))
-            }),
-            context.callback(move |entered| {
-                Message::TuningValue(box_device.clone(), box_control.clone(), entered)
-            }),
-        ),
+        app.tuned(&device.key, &control.key, context),
     )
 }
 
@@ -344,11 +335,10 @@ fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<Vi
 /// One device as a card: its switch, then every value the driver offers.
 fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View {
     let mut parts: Vec<KeyedView> = Vec::new();
-    let key = device.key.clone();
     let control: View = if device.state == TuningState::Missing {
         Button::new()
             .is_enabled(app.can_change())
-            .on_click(context.message(Message::RemoveTuning(key)))
+            .on_click(app.press(Press::RemoveTuning(device.key.clone()), context))
             .automation_name(model::tuning_remove_name(&device.name))
             .content("Remove")
             .into()
@@ -357,7 +347,7 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             &format!("Tuning of {}", device.name),
             app.tuning_switch_position(device),
             app.can_change(),
-            context.callback(move |on| Message::TuningEnabled(key.clone(), on)),
+            app.flip(Flip::TuningEnabled(device.key.clone()), context),
         )
     };
     parts.push(KeyedView::new("title", widgets::beside(title(app, device), control)));

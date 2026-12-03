@@ -24,6 +24,14 @@ pub const CARD_PADDING: f64 = 16.0;
 pub const CARD_BORDER: f64 = 1.0;
 /// Corner radius of cards.
 pub const CARD_RADIUS: f64 = 8.0;
+/// Corner radius of a state badge.
+const BADGE_RADIUS: f64 = 4.0;
+/// Padding above a badge's text.
+const BADGE_TOP: f64 = 2.0;
+/// Padding below a badge's text, a pixel more than above it.
+const BADGE_BOTTOM: f64 = 3.0;
+/// Height of a sparkline on a Home tile.
+pub const SPARKLINE_HEIGHT: f64 = 36.0;
 /// Widest a page's content gets; beyond this, lines become hard to read.
 pub const PAGE_MAX_WIDTH: f64 = 1000.0;
 /// Space at the sides and the bottom of a page, and at the sides of the
@@ -351,10 +359,17 @@ pub fn beside(text: impl Into<View>, control: impl Into<View>) -> View {
 /// Like [`beside`], for a row that may have no control: the second column
 /// is then left empty.
 pub fn beside_optional(text: impl Into<View>, control: Option<View>) -> View {
+    beside_spaced(GAP_LARGE, text, control)
+}
+
+/// Like [`beside_optional`], with `gap` between the text and the control: the
+/// rows that sit close together in a card keep it tighter than a row of a
+/// page does.
+pub fn beside_spaced(gap: f64, text: impl Into<View>, control: Option<View>) -> View {
     let cell = filled(column(1), control);
     Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Auto])
-        .column_spacing(GAP_LARGE)
+        .column_spacing(gap)
         .children((text.into(), cell))
         .into()
 }
@@ -403,8 +418,8 @@ pub fn badge(badge: &Badge, palette: Palette) -> View {
         .font_weight(FontWeight::SEMI_BOLD);
     let (outline, outline_brush) = palette.outline();
     Border::new()
-        .padding(Thickness::new(GAP_SMALL, 2.0, GAP_SMALL, 3.0))
-        .corner_radius(4.0)
+        .padding(Thickness::new(GAP_SMALL, BADGE_TOP, GAP_SMALL, BADGE_BOTTOM))
+        .corner_radius(BADGE_RADIUS)
         .border_thickness(outline)
         .border_brush(outline_brush)
         .background(palette.wash(badge.tone))
@@ -419,7 +434,7 @@ pub fn banner(tone: Tone, palette: Palette, text: impl AsRef<str>, action: Optio
     Border::new()
         .padding(Thickness::new(CARD_PADDING, GAP_MEDIUM, CARD_PADDING, GAP_MEDIUM))
         .corner_radius(CARD_RADIUS)
-        .border_thickness(1.0)
+        .border_thickness(CARD_BORDER)
         .border_brush(ThemeBrush::CardStroke)
         .background(palette.wash(tone))
         .content(
@@ -643,8 +658,10 @@ pub fn sparkline(
 
 /// Size of the dots on a curve's points.
 const CURVE_DOT: f64 = 8.0;
-/// Opacity of the grid lines and of the marker line: quieter than the data.
+/// Opacity of the grid lines: quieter than the data.
 const CHART_GRID: f64 = 0.18;
+/// Opacity of the marker line at the current temperature on a curve.
+const CHART_MARKER: f64 = 0.6;
 
 /// A fan curve as a line chart: the points joined, a faint grid at 0, 50
 /// and 100 %, and a vertical line at the current temperature. `followed`
@@ -682,7 +699,7 @@ pub fn curve_chart(
             .y2(height)
             .stroke(ThemeBrush::PrimaryText)
             .stroke_thickness(1.0)
-            .opacity(0.6);
+            .opacity(CHART_MARKER);
         parts.push(line.into());
     }
     for pair in shape.points.windows(2) {
@@ -809,15 +826,33 @@ mod tests {
     fn states_have_their_own_colours_in_both_schemes() {
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
             let palette = Palette::new(scheme, false);
-            assert_eq!(palette.ink(Tone::Neutral), None, "{scheme:?}");
+            let neutral = palette.ink(Tone::Neutral);
+            assert_eq!(
+                neutral, None,
+                "(ink of Neutral, {scheme:?}): expected none, so the text keeps the system colour | received: {neutral:?}"
+            );
             let inks: Vec<_> = TONES[1..].iter().map(|&tone| palette.ink(tone)).collect();
-            assert!(inks.iter().all(|ink| matches!(ink, Some(Brush::Solid(_)))), "{inks:?}");
-            assert!(inks[0] != inks[1] && inks[1] != inks[2] && inks[0] != inks[2], "{inks:?}");
-            assert_eq!(palette.outline().0, 0.0);
+            assert!(
+                inks.iter().all(|ink| matches!(ink, Some(Brush::Solid(_)))),
+                "(inks of the other tones, {scheme:?}): expected a solid colour each | received: {inks:?}"
+            );
+            assert!(
+                inks[0] != inks[1] && inks[1] != inks[2] && inks[0] != inks[2],
+                "(inks of the other tones, {scheme:?}): expected three different colours | received: {inks:?}"
+            );
+            let outline = palette.outline().0;
+            assert_eq!(
+                outline, 0.0,
+                "(badge outline, {scheme:?}): expected none outside a contrast theme | received: {outline}"
+            );
         }
-        assert_ne!(
+        let (light, dark) = (
             Palette::new(ColorScheme::Light, false).chart(),
-            Palette::new(ColorScheme::Dark, false).chart()
+            Palette::new(ColorScheme::Dark, false).chart(),
+        );
+        assert_ne!(
+            light, dark,
+            "(chart colour): expected light and dark to differ | received: {light:?} for both"
         );
     }
 
@@ -853,19 +888,70 @@ mod tests {
         }
     }
 
-    /// What the canvas of a curve chart holds, told apart by what each part
-    /// is drawn with, since a canvas's children have no keys: grid lines are
-    /// the faint lines, the marker the line at 0.6, segments the lines 2 px
-    /// thick and points the ellipses.
-    fn drawn_parts(view: &View) -> (usize, usize, usize, usize) {
-        let text = format!("{view:?}");
-        let count = |needle: &str| text.matches(needle).count();
-        (
-            count(&format!("Opacity, value: F64({CHART_GRID:?})")),
-            count("Opacity, value: F64(0.6)"),
-            count("StrokeThickness, value: F64(2.0)"),
-            count("kind: Ellipse"),
-        )
+    /// A curve chart written out part by part, with the numbers spelled out
+    /// (grid at 0.18, marker at 0.6, segments 2 px thick, dots 8 px): a
+    /// canvas's children have no keys, so the order is part of what is
+    /// drawn, and a segment drawn over a dot would hide it.
+    fn expected_curve(
+        shape: &CurveShape,
+        (width, height): (f64, f64),
+        colour: Brush,
+        strength: f64,
+    ) -> View {
+        let mut parts: Vec<View> = Vec::new();
+        for y in &shape.grid {
+            parts.push(
+                Line::new()
+                    .x1(0.0)
+                    .y1(*y)
+                    .x2(width)
+                    .y2(*y)
+                    .stroke(ThemeBrush::PrimaryText)
+                    .stroke_thickness(1.0)
+                    .opacity(0.18)
+                    .into(),
+            );
+        }
+        if let Some(x) = shape.marker {
+            parts.push(
+                Line::new()
+                    .x1(x)
+                    .y1(0.0)
+                    .x2(x)
+                    .y2(height)
+                    .stroke(ThemeBrush::PrimaryText)
+                    .stroke_thickness(1.0)
+                    .opacity(0.6)
+                    .into(),
+            );
+        }
+        for pair in shape.points.windows(2) {
+            let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
+            parts.push(
+                Line::new()
+                    .x1(x1)
+                    .y1(y1)
+                    .x2(x2)
+                    .y2(y2)
+                    .stroke(colour)
+                    .stroke_thickness(2.0)
+                    .opacity(strength)
+                    .into(),
+            );
+        }
+        for (x, y) in &shape.points {
+            parts.push(
+                Ellipse::new()
+                    .width(8.0)
+                    .height(8.0)
+                    .fill(colour)
+                    .canvas_left(x - 4.0)
+                    .canvas_top(y - 4.0)
+                    .opacity(strength)
+                    .into(),
+            );
+        }
+        Canvas::new().width(width).height(height).children(parts).into()
     }
 
     #[test]
@@ -878,26 +964,18 @@ mod tests {
         };
         let colour = Palette::new(ColorScheme::Dark, false).chart();
         let size = (280.0, 100.0);
-        // (shape, followed, what is drawn: grid lines, marker, segments, points)
-        for (points, marker, followed, drawn) in [
-            (vec![(5.0, 90.0), (100.0, 50.0), (270.0, 5.0)], Some(120.0), true, (3, 1, 2, 3)),
-            (vec![(5.0, 90.0)], None, false, (3, 0, 0, 1)),
-            (Vec::new(), Some(10.0), true, (3, 1, 0, 0)),
+        // (points, marker, followed, strength of the curve)
+        for (points, marker, followed, strength) in [
+            (vec![(5.0, 90.0), (100.0, 50.0), (270.0, 5.0)], Some(120.0), true, 1.0),
+            (vec![(5.0, 90.0)], None, false, 0.5),
+            (Vec::new(), Some(10.0), true, 1.0),
         ] {
-            let chart = curve_chart(&shape(points.clone(), marker), size, colour, followed);
-            let found = drawn_parts(&chart);
+            let shape = shape(points.clone(), marker);
+            let received = curve_chart(&shape, size, colour, followed);
             assert_eq!(
-                found, drawn,
-                "(parts of the chart of {points:?}): expected grid, marker, segments, points"
-            );
-            // The canvas matches its children by position, so the points
-            // come after every line: a segment drawn over a point would hide it.
-            let text = format!("{chart:?}");
-            let last_line = text.rfind("kind: Line");
-            let first_point = text.find("kind: Ellipse");
-            assert!(
-                last_line.zip(first_point).is_none_or(|(line, point)| line < point),
-                "(order in the chart of {points:?}): expected every line before the first point | received: line at {last_line:?}, point at {first_point:?}"
+                received,
+                expected_curve(&shape, size, colour, strength),
+                "(chart of {points:?}, followed {followed}): expected the grid, the marker, the segments and then the points, in that order | received: {received:?}"
             );
         }
     }
@@ -926,7 +1004,11 @@ mod tests {
             for tone in TONES {
                 assert_eq!(palette.ink(tone), None, "(ink of {tone:?}): expected the system text");
                 assert_eq!(palette.shape(tone), text, "(shape of {tone:?})");
-                assert_eq!(palette.wash(tone), Brush::Solid(Color::transparent()), "{tone:?}");
+                assert_eq!(
+                    palette.wash(tone),
+                    Brush::Solid(Color::transparent()),
+                    "(wash of {tone:?}): expected a transparent fill in a contrast theme"
+                );
             }
             assert_eq!(palette.chart(), text);
             // Without a wash a badge needs a line around it to read as one.
@@ -949,6 +1031,36 @@ mod tests {
             .children((text.clone(), column(1).content(control.clone())))
             .into();
         assert_eq!(beside(text, control), expected, "(row): expected text | control");
+    }
+
+    #[test]
+    fn a_row_spaced_by_a_gap_is_the_row_with_that_gap_and_may_have_no_control() {
+        let (text, control) = row_parts();
+        let expected: View = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(GAP_MEDIUM)
+            .children((text.clone(), column(1).content(control.clone())))
+            .into();
+        assert_eq!(
+            beside_spaced(GAP_MEDIUM, text.clone(), Some(control.clone())),
+            expected,
+            "(row spaced by GAP_MEDIUM): expected the row with a gap of 12"
+        );
+        assert_eq!(
+            beside_spaced(GAP_LARGE, text.clone(), Some(control.clone())),
+            beside(text.clone(), control),
+            "(row spaced by GAP_LARGE): expected the usual row"
+        );
+        let alone: View = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(GAP_MEDIUM)
+            .children((text.clone(), column(1)))
+            .into();
+        assert_eq!(
+            beside_spaced(GAP_MEDIUM, text, None),
+            alone,
+            "(row with no control): expected an empty second column"
+        );
     }
 
     #[test]

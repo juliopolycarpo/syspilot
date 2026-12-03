@@ -6,6 +6,8 @@
 //! status says: a list that is filled in again raises the same event as a
 //! click, and its echo must not send anything.
 
+use std::rc::Rc;
+
 use syspilot_proto::region::{
     ClockStatus, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange, RegionChoices, RegionConfig,
     RegionStatus, UserRegionStatus, input_tip, same_language_tag,
@@ -35,6 +37,53 @@ pub const APPLYING_LANGUAGES: &str = "Applying your language settings…";
 pub const LANGUAGES_LOADING: &str = "Loading the languages Windows has…";
 /// The clock line while the time is synced.
 const CLOCK_SYNCING: &str = "Syncing the clock with the internet…";
+
+/// The text of a list's items, shared between draws: the list takes the
+/// handles, not a copy of every name.
+pub type Names = Rc<[Rc<str>]>;
+
+fn shared_names(names: Vec<String>) -> Names {
+    names.into_iter().map(Rc::from).collect()
+}
+
+/// The [`RegionChoices`] the app read, with the lists the page shows built
+/// once. The page draws on every resize tick, and the lists hold hundreds of
+/// names, so it hands out these instead of building them again.
+#[derive(Debug, Clone)]
+pub struct LoadedChoices {
+    choices: RegionChoices,
+    /// See [`time_zone_names`].
+    pub time_zone_list: Names,
+    /// See [`display_language_names`].
+    pub display_language_list: Names,
+    /// See [`all_language_names`].
+    pub language_list: Names,
+    /// See [`location_names`].
+    pub location_list: Names,
+    /// See [`keyboard_names`].
+    pub keyboard_list: Names,
+}
+
+impl From<RegionChoices> for LoadedChoices {
+    fn from(choices: RegionChoices) -> Self {
+        Self {
+            time_zone_list: shared_names(time_zone_names(&choices)),
+            display_language_list: shared_names(display_language_names(&choices)),
+            language_list: shared_names(all_language_names(&choices)),
+            location_list: shared_names(location_names(&choices)),
+            keyboard_list: shared_names(keyboard_names(&choices)),
+            choices,
+        }
+    }
+}
+
+impl std::ops::Deref for LoadedChoices {
+    type Target = RegionChoices;
+
+    fn deref(&self) -> &RegionChoices {
+        &self.choices
+    }
+}
 
 /// The line under "Keep these settings", or for someone who can't read the
 /// profile, who can choose.
@@ -768,6 +817,59 @@ mod tests {
             clock_text(&clock, 0),
             "Syncing the clock with the internet…",
             "(sync in progress): expected the line to say it is syncing"
+        );
+    }
+
+    fn texts(names: &Names) -> Vec<&str> {
+        names.iter().map(|name| &**name).collect()
+    }
+
+    #[test]
+    fn loaded_choices_hold_each_list_once_and_a_copy_shares_it() {
+        let loaded = LoadedChoices::from(choices());
+        let again = loaded.clone();
+        for (list, shared, expected) in [
+            (
+                "time zones",
+                (&loaded.time_zone_list, &again.time_zone_list),
+                time_zone_names(&choices()),
+            ),
+            (
+                "display languages",
+                (&loaded.display_language_list, &again.display_language_list),
+                display_language_names(&choices()),
+            ),
+            (
+                "languages",
+                (&loaded.language_list, &again.language_list),
+                all_language_names(&choices()),
+            ),
+            (
+                "locations",
+                (&loaded.location_list, &again.location_list),
+                location_names(&choices()),
+            ),
+            (
+                "keyboards",
+                (&loaded.keyboard_list, &again.keyboard_list),
+                keyboard_names(&choices()),
+            ),
+        ] {
+            assert_eq!(
+                texts(shared.0),
+                expected,
+                "({list}): expected the names the *_names function gives | received: {:?}",
+                texts(shared.0)
+            );
+            assert!(
+                Rc::ptr_eq(shared.0, shared.1),
+                "({list}): expected a copy to share the one list, not build another"
+            );
+        }
+        assert_eq!(
+            loaded.keyboard_name("0409:00000409"),
+            choices().keyboard_name("0409:00000409"),
+            "(choices behind the lists): expected them to read through"
         );
     }
 
