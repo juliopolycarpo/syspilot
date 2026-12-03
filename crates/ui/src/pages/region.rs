@@ -232,7 +232,7 @@ fn language_and_keyboard(
     if user.applying {
         content.push(KeyedView::new(
             "applying",
-            widgets::banner(Tone::Neutral, app.palette, "Applying your language settings...", None),
+            widgets::banner(Tone::Neutral, app.palette, region_model::APPLYING_LANGUAGES, None),
         ));
     }
     content.push(KeyedView::new(
@@ -362,7 +362,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     content.push(KeyedView::new("language-heading", widgets::heading("Language and keyboard")));
     match (&app.region_choices, &region.user) {
         (Some(choices), Some(user)) => content.extend(language_and_keyboard(app, user, choices, context)),
-        (None, Some(_)) => content.push(KeyedView::new("loading", widgets::dim("Loading the languages Windows has..."))),
+        (None, Some(_)) => content.push(KeyedView::new("loading", widgets::dim(region_model::LANGUAGES_LOADING))),
         (_, None) => content.push(KeyedView::new(
             "no-user",
             widgets::dim(

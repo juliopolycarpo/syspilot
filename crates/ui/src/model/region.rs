@@ -23,6 +23,13 @@ pub const AUTO_TIME_ZONE_SWITCH: &str = "region.auto-time-zone";
 pub const AUTO_TIME_SWITCH: &str = "region.auto-time";
 /// The first item of the default keyboard list: no override.
 pub const FIRST_KEYBOARD: &str = "The first keyboard of the first language";
+/// The banner while the service writes the user's language settings.
+pub const APPLYING_LANGUAGES: &str = "Applying your language settings…";
+/// What the page says in place of the language lists while Windows' lists are
+/// read.
+pub const LANGUAGES_LOADING: &str = "Loading the languages Windows has…";
+/// The clock line while the time is synced.
+const CLOCK_SYNCING: &str = "Syncing the clock with the internet…";
 
 /// The line under "Keep these settings", or for someone who can't read the
 /// profile, who can choose.
@@ -323,7 +330,7 @@ pub fn edit_languages(
 /// What the clock line says: syncing, when it last synced, or nothing yet.
 pub fn clock_text(clock: &ClockStatus, now_unix: u64) -> String {
     if clock.syncing {
-        return "Syncing the clock with the internet...".to_owned();
+        return CLOCK_SYNCING.to_owned();
     }
     match clock.synced_unix {
         Some(synced) => {
@@ -754,8 +761,22 @@ mod tests {
         clock.syncing = true;
         assert_eq!(
             clock_text(&clock, 0),
-            "Syncing the clock with the internet...",
+            "Syncing the clock with the internet…",
             "(sync in progress): expected the line to say it is syncing"
         );
+    }
+
+    #[test]
+    fn the_progress_lines_use_the_ellipsis_character_like_the_other_pages() {
+        for (line, text) in [
+            ("applying languages", APPLYING_LANGUAGES),
+            ("loading languages", LANGUAGES_LOADING),
+            ("syncing the clock", CLOCK_SYNCING),
+        ] {
+            assert!(
+                text.ends_with('…') && !text.contains("..."),
+                "({line} line): expected it to end in the ellipsis character … | received: {text}"
+            );
+        }
     }
 }
