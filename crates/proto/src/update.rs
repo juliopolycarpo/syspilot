@@ -13,6 +13,10 @@
 //!
 //! A failure is a non-zero exit code and a sentence on standard error.
 
+use std::fs;
+use std::io;
+use std::path::Path;
+
 /// File name of the updater executable, next to the service's.
 pub const UPDATER_EXECUTABLE: &str = "syspilot-update.exe";
 /// The updater's command that looks for a new version.
@@ -32,11 +36,35 @@ pub const PARTIAL_SUFFIX: &str = ".part";
 /// left: a package (`.msi`) or a partial download ([`PARTIAL_SUFFIX`]), in any
 /// letter case. The installation log and anything else are not.
 ///
-/// The updater clears these before its next download and the service after an
-/// installation, so both decide with this one rule.
+/// The updater clears these before its next download and the service before
+/// a look, both through [`clear_downloads`], so both decide with this one
+/// rule.
 pub fn is_download_leftover(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.ends_with(".msi") || name.ends_with(PARTIAL_SUFFIX)
+}
+
+/// Removes what earlier downloads left in `directory`, by the rule of
+/// [`is_download_leftover`]: the log of the last installation and anything
+/// else stay.
+///
+/// Best effort: a leftover that can't be removed now (something still holds
+/// it open, such as a virus scanner or an updater that was just ended) is
+/// skipped, so one stuck file never keeps a download from starting. A skipped
+/// leftover is removed by a later call, and never read in the meantime: the
+/// updater installs the package it has just verified, by its own name, and
+/// creates that file over any leftover of the same name or fails there with
+/// a message that names it.
+///
+/// Fails only when `directory` can't be listed.
+pub fn clear_downloads(directory: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(directory)?.flatten() {
+        let path = entry.path();
+        if path.is_file() && is_download_leftover(&entry.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    Ok(())
 }
 
 /// The colours the app hands to the update companion with `--theme`, so
@@ -184,6 +212,90 @@ mod tests {
                 "(update directory): expected {name:?} to stay | received: a leftover"
             );
         }
+    }
+
+    /// A directory under the system temp directory, removed on drop.
+    struct ScratchDirectory(std::path::PathBuf);
+
+    impl ScratchDirectory {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("SysPilot-Test.proto-update-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn files(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for ScratchDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn clearing_removes_leftovers_and_keeps_the_log_and_folders() {
+        let scratch = ScratchDirectory::new("clear");
+        fs::create_dir_all(scratch.0.join("folder.msi")).unwrap();
+        for name in ["SysPilot-0.2.0-x64.MSI", "SysPilot-0.2.1-x64.msi.part", INSTALL_LOG] {
+            fs::write(scratch.0.join(name), b"x").unwrap();
+        }
+        assert!(clear_downloads(&scratch.0).is_ok());
+        assert_eq!(
+            scratch.files(),
+            ["folder.msi", INSTALL_LOG],
+            "(update directory): expected only the log and the folder to stay"
+        );
+    }
+
+    #[test]
+    fn a_leftover_that_is_held_open_is_skipped_and_the_others_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let scratch = ScratchDirectory::new("held");
+        // Held as a virus scanner or an updater that was just ended holds
+        // it: no sharing at all, so no delete either.
+        let held = scratch.0.join("SysPilot-0.2.1-x64.msi.part");
+        let _holder = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&held)
+            .unwrap();
+        for name in ["SysPilot-0.2.0-x64.msi", "SysPilot-0.2.2-x64.msi.part", INSTALL_LOG] {
+            fs::write(scratch.0.join(name), b"x").unwrap();
+        }
+        let cleared = clear_downloads(&scratch.0);
+        assert!(
+            cleared.is_ok(),
+            "(update directory): expected a file held open to be skipped | received: {cleared:?}"
+        );
+        assert_eq!(
+            scratch.files(),
+            ["SysPilot-0.2.1-x64.msi.part", INSTALL_LOG],
+            "(update directory): expected the held file and the log to stay"
+        );
+    }
+
+    #[test]
+    fn clearing_a_directory_that_is_not_there_fails() {
+        let scratch = ScratchDirectory::new("missing");
+        let missing = scratch.0.join("nothing-here");
+        let cleared = clear_downloads(&missing);
+        assert_eq!(
+            cleared.map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound),
+            "(update directory): expected a directory that can't be listed to be an error"
+        );
     }
 
     #[test]

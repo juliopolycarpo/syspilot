@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 use syspilot_proto::message::{UpdateState, UpdateStatus};
 use syspilot_proto::profile::UpdateMode;
 use syspilot_proto::update::{
-    CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdaterReport, is_download_leftover,
+    CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdaterReport, clear_downloads,
 };
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::events::{Event, EventQueue};
 use crate::worker::ended_within;
@@ -41,8 +42,6 @@ const CHECK_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long Windows Installer gets to stop this service once it has been
 /// started. A service that is still running after that was not updated.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// `CREATE_NO_WINDOW`: a console service must not flash a window.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Longest reason kept from the updater, in characters.
 const REASON_MAX: usize = 300;
 /// How long a look gets. It makes two requests, and WinHTTP lets each wait
@@ -115,21 +114,15 @@ impl ProcessUpdater {
 }
 
 /// Removes the packages earlier installations left in `directory`, and
-/// partial downloads. The installation log stays. Best effort: a file that
-/// cannot be removed now is removed before a later look.
+/// partial downloads, with [`clear_downloads`]: what can't be removed now is
+/// removed before a later look, and a directory that isn't there is no error.
 ///
 /// The updater only clears the directory before its next download, so
 /// without this an installed package (about 20 MB) would stay until the
 /// next release. It is not done when the new service starts: Windows
 /// Installer starts it while it still reads the package.
 fn remove_installed_packages(directory: &Path) {
-    let Ok(entries) = std::fs::read_dir(directory) else { return };
-    for path in entries.flatten().map(|entry| entry.path()) {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if path.is_file() && is_download_leftover(&name) {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
+    let _ = clear_downloads(directory);
 }
 
 /// Starts the updater executable for `job`, with its output piped.
@@ -145,6 +138,7 @@ fn spawn_updater(job: Job, directory: &Path) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // A console service must not flash a window.
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
 }

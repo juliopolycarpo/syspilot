@@ -17,11 +17,10 @@ use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     MsiRecordGetStringW, MsiViewExecute, MsiViewFetch,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::release::Packages;
 
-/// `CREATE_NO_WINDOW`: the installer runs from a service and shows nothing.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Longest version text read from a package, in UTF-16 units.
 const VERSION_MAX: usize = 64;
 const VERSION_QUERY: &str = "SELECT `Value` FROM `Property` WHERE `Property` = 'ProductVersion'";
@@ -149,6 +148,7 @@ fn start_detached(program: &Path, arguments: &[&OsStr]) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        // The installer runs from a service and shows nothing.
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
 }
