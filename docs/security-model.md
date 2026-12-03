@@ -164,7 +164,11 @@ LocalSystem on every machine that has it. What a release must get past:
 - **The download lands where only LocalSystem and Administrators can write**:
   `updates\` in the data directory, with the same protected ACL as the
   profile. Between verification and installation nobody else can replace the
-  file.
+  file. The download is one open file from its creation to its rename to the
+  package's name, shared for reading only, and the hash is read through that
+  handle: a second updater in the same directory (decision 50 lets the first
+  outlive a service restart) can't write, delete or rename it, and the package's
+  name only ever comes from that rename (decision 74).
 - **A signature from a pinned key, over the whole package.** The keys are in
   `installer/update-signers` and compiled into the updater. The signature is
   an OpenSSH file signature; the updater accepts only Ed25519, SHA-512 and the

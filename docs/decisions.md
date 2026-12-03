@@ -2919,3 +2919,44 @@ usually accepts a little later.
 
 **Cost.** Up to three more looks, each followed by a reset, after a reset that
 never works, in the minutes after the setting was turned off.
+
+## 74. A download is one open file until it has its package's name
+
+**Decision.** The updater creates `<package>.part` with `CREATE_NEW`, asking
+for read, write and `DELETE` access and sharing only reading
+(`PartialDownload`, `crates/update/src/partial.rs`). It writes the download
+through that handle, seeks back to the start and hashes through it, and renames
+it to the package's name through it too (`SetFileInformationByHandle` with
+`FileRenameInfo`, replacing a file that nobody holds). Only then does it close
+the handle. A file that is already there, or that another updater holds, is not
+touched: the install fails with "Another update is already being downloaded.
+Try again in a few minutes." and the first updater finishes. A hash that
+doesn't match, or a rename that fails, closes the handle and deletes the file.
+
+**Why.** The updater created the file, closed it, opened it again by path to
+hash it and renamed it by path, and a default open shares reading, writing and
+deleting. Decision 50 leaves an updater running when the service stops, so after
+a restart a user's "Install now" starts a second updater in the same directory
+while the first downloads. Its `clear_downloads` could delete the `.part` and
+its `File::create` could truncate it, so the first updater could hash complete
+bytes and then rename a file the second had rewritten: Windows Installer would
+run bytes no one had hashed. With the one handle, no step between the hash and
+the rename can be reached by anyone else. The name of the package is only ever
+given by that rename, so what it holds is always a file that was verified, even
+if another verified package replaces it later.
+
+**Alternatives.** A name made of the process id, so that two updaters never meet
+on the `.part`: they would meet at the rename instead, and each would download
+30 MiB to find out. Keeping the handle open until Windows Installer has the
+package: `install` returns once `msiexec` is started and the updater exits, so
+nothing waits for the installer's open; and a handle with write access that
+shares only reading may refuse the installer's own read-only open of the file.
+Closing the handle before the rename and renaming by path, as `fs::rename` does,
+which is the window this closes.
+
+**Cost.** A leftover `.part` of the same version that something holds open (a
+virus scanner, an updater that is still running) stops the next installation
+until it lets go, where `File::create` used to truncate it. One more feature of
+`windows-sys` (`Win32_Storage_FileSystem`) and one module with `unsafe` for the
+rename request. The updater is not `syspilot-svc.exe`, so the size budget isn't
+touched.

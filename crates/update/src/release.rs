@@ -11,16 +11,22 @@
 //! and every byte that arrives before that point are hints, never facts.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use syspilot_proto::update::{INSTALL_LOG, PARTIAL_SUFFIX, UpdaterReport, clear_downloads};
 
+use crate::partial::{self, PartialDownload};
 use crate::sshsig::{self, FileSignature, Key, SIGNATURE_FILE_MAX};
 use crate::version::Version;
 
 /// Largest package downloaded. A release is about 30 MiB.
 const PACKAGE_MAX: u64 = 512 * 1024 * 1024;
+
+/// What the user reads when another updater has the download's file: one
+/// started earlier, which a restart of the service doesn't end (decision 50).
+const DOWNLOAD_BUSY: &str =
+    "Another update is already being downloaded. Try again in a few minutes.";
 
 /// File name of the package of `version` in a release.
 pub fn package_name(version: Version) -> String {
@@ -114,6 +120,12 @@ pub fn check(
 /// Downloads the package of `version` into `directory` and returns it once
 /// `signature` has been verified over it. A package that does not verify is
 /// deleted.
+///
+/// The download is one open file ([`PartialDownload`]) from its creation to
+/// its rename, so a second updater for the same directory, which a restart of
+/// the service can start while the first still runs, can neither rewrite the
+/// bytes that were hashed nor take the file from under the rename: it fails
+/// with [`DOWNLOAD_BUSY`] and the first finishes.
 fn download_verified(
     releases: &mut dyn Releases,
     trusted: &[Key],
@@ -127,11 +139,19 @@ fn download_verified(
     let failure =
         |action: &str, error: io::Error| format!("{action} {}: {error}", partial.display());
 
-    let file = File::create(&partial).map_err(|error| failure("create", error))?;
-    let mut sink = Limited { inner: file, left: PACKAGE_MAX };
+    // One handle from the creation of the file to its rename: nobody else
+    // can write, delete or rename it meanwhile, so the bytes that are hashed
+    // below are the bytes that get the package's name.
+    let partial_file = PartialDownload::create(&partial).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists || partial::is_in_use(&error) {
+            DOWNLOAD_BUSY.to_owned()
+        } else {
+            failure("create", error)
+        }
+    })?;
+    let mut sink = Limited { inner: partial_file.file(), left: PACKAGE_MAX };
     let found = releases.fetch(&version.tag(), &name, &mut sink);
-    let synced = sink.inner.sync_all();
-    drop(sink);
+    let synced = partial_file.file().sync_all();
     let verified = (|| {
         if !found? {
             return Err(format!(
@@ -139,15 +159,23 @@ fn download_verified(
             ));
         }
         synced.map_err(|error| failure("write", error))?;
-        let content = File::open(&partial).map_err(|error| failure("open", error))?;
+        let mut content = partial_file.file();
+        content.seek(SeekFrom::Start(0)).map_err(|error| failure("read", error))?;
         let digest = sshsig::digest_of(content).map_err(|error| failure("read", error))?;
         signature.verify(trusted, &digest)
     })();
     if let Err(problem) = verified {
-        let _ = fs::remove_file(&partial);
+        partial_file.discard();
         return Err(problem);
     }
-    fs::rename(&partial, &package).map_err(|error| failure("rename", error))?;
+    if let Err(error) = partial_file.rename_over(&package) {
+        partial_file.discard();
+        return Err(failure("rename", error));
+    }
+    // The file now has the package's name and the handle goes. From here on
+    // the name holds only what was verified: it is only ever given by this
+    // rename, so whatever replaces it is another verified package.
+    drop(partial_file);
     Ok(package)
 }
 
@@ -194,6 +222,7 @@ pub fn verify_file(file: &Path, signature_file: &Path, trusted: &[Key]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDirectory;
     use crate::sshsig::fixtures::TestSigner;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -205,6 +234,11 @@ mod tests {
         assets: HashMap<(String, String), Vec<u8>>,
         /// Every asset asked for, in order.
         fetched: Vec<String>,
+        /// What another process does while a package is being downloaded: it
+        /// runs once all the package's bytes are written and before the
+        /// fetch returns, the moment the download file is complete and not
+        /// yet verified.
+        while_downloading: Option<Box<dyn FnMut()>>,
     }
 
     impl FakeReleases {
@@ -240,6 +274,11 @@ mod tests {
                     for piece in content.chunks(7) {
                         sink.write_all(piece).map_err(|error| error.to_string())?;
                     }
+                    if asset.ends_with(".msi")
+                        && let Some(rival) = self.while_downloading.as_mut()
+                    {
+                        rival();
+                    }
                     Ok(true)
                 }
             }
@@ -267,34 +306,6 @@ mod tests {
         fn install(&self, package: &Path, log: &Path) -> Result<(), String> {
             self.installed.borrow_mut().push((package.to_owned(), log.to_owned()));
             Ok(())
-        }
-    }
-
-    /// A directory under the system temp directory, removed on drop.
-    struct ScratchDirectory(PathBuf);
-
-    impl ScratchDirectory {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("SysPilot-Test.update-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn files(&self) -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(&self.0)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
-        }
-    }
-
-    impl Drop for ScratchDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -393,20 +404,14 @@ mod tests {
 
     #[test]
     fn a_leftover_that_is_held_open_does_not_stop_the_download() {
-        use std::os::windows::fs::OpenOptionsExt;
         let signer = TestSigner::new(1);
         let mut releases = FakeReleases::signed("v0.2.2", PACKAGE, &signer);
         let scratch = ScratchDirectory::new("held");
-        // The partial download of an updater that was ended at its limit,
-        // still held for a moment by whatever has it open: no sharing.
+        // The partial download of an updater that is still running, held the
+        // way every updater holds its file. It is for another version, so it
+        // is not in this download's way.
         let held = scratch.0.join("SysPilot-0.2.1-x64.msi.part");
-        let _holder = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .share_mode(0)
-            .open(&held)
-            .unwrap();
+        let _holder = PartialDownload::create(&held).unwrap();
         let packages = FakePackages::declaring("0.2.2");
 
         let report =
@@ -417,6 +422,89 @@ mod tests {
             "(install): expected a leftover held open by someone else to be skipped"
         );
         assert_eq!(scratch.files(), ["SysPilot-0.2.1-x64.msi.part", "SysPilot-0.2.2-x64.msi"]);
+    }
+
+    #[test]
+    fn a_second_install_into_the_same_directory_leaves_the_first_download_alone() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        // The service restarted while an updater downloaded (decision 50
+        // leaves it running) and the user asked to install: a second updater
+        // starts in the same directory. It runs here at the worst moment for
+        // the first, once the file is complete and before it is verified.
+        let signer = TestSigner::new(1);
+        let scratch = ScratchDirectory::new("two-updaters");
+        let mut first = FakeReleases::signed("v0.2.2", PACKAGE, &signer);
+        let rival_report = Rc::new(RefCell::new(None));
+        let rival_installed = Rc::new(Cell::new(0));
+        first.while_downloading = Some(Box::new({
+            let (directory, key) = (scratch.0.clone(), signer.key());
+            let (report, installed) = (rival_report.clone(), rival_installed.clone());
+            move || {
+                // A different package of the same release, signed by the
+                // same key: what a rival that overwrites the file would leave.
+                let mut releases = FakeReleases::signed(
+                    "v0.2.2",
+                    b"bytes of the second updater",
+                    &TestSigner::new(1),
+                );
+                let packages = FakePackages::declaring("0.2.2");
+                let outcome =
+                    install(&mut releases, &packages, &[key], version("0.2.0"), &directory);
+                installed.set(packages.installed.borrow().len());
+                *report.borrow_mut() = Some(outcome);
+            }
+        }));
+        let packages = FakePackages::declaring("0.2.2");
+
+        let report = install(&mut first, &packages, &[signer.key()], version("0.2.0"), &scratch.0);
+
+        assert_eq!(
+            report,
+            Ok(UpdaterReport::Installing("0.2.2".into())),
+            "(first install): expected it to finish with its own download"
+        );
+        let package = scratch.0.join("SysPilot-0.2.2-x64.msi");
+        assert_eq!(
+            fs::read(&package).unwrap(),
+            PACKAGE,
+            "(package): expected the bytes the first updater verified"
+        );
+        assert_eq!(*packages.installed.borrow(), [(package, scratch.0.join(INSTALL_LOG))]);
+        assert_eq!(
+            *rival_report.borrow(),
+            Some(Err(DOWNLOAD_BUSY.to_owned())),
+            "(second install): expected it to stop at the file the first holds"
+        );
+        assert_eq!(rival_installed.get(), 0, "(second install): expected nothing installed");
+        assert_eq!(scratch.files(), ["SysPilot-0.2.2-x64.msi"]);
+    }
+
+    #[test]
+    fn a_download_file_another_updater_holds_is_neither_truncated_nor_taken() {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let signer = TestSigner::new(1);
+        let mut releases = FakeReleases::signed("v0.2.2", PACKAGE, &signer);
+        let scratch = ScratchDirectory::new("holder");
+        let name = format!("SysPilot-0.2.2-x64.msi{PARTIAL_SUFFIX}");
+        let holder = PartialDownload::create(&scratch.0.join(&name)).unwrap();
+        holder.file().write_all(b"half of a download").unwrap();
+        let packages = FakePackages::declaring("0.2.2");
+
+        let problem =
+            install(&mut releases, &packages, &[signer.key()], version("0.2.0"), &scratch.0)
+                .unwrap_err();
+
+        assert_eq!(problem, DOWNLOAD_BUSY);
+        assert_eq!(releases.fetched, ["SysPilot-0.2.2-x64.msi.sig"], "no package was fetched");
+        let mut kept = String::new();
+        let mut file = holder.file();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.read_to_string(&mut kept).unwrap();
+        assert_eq!(kept, "half of a download", "(held file): expected it untouched");
+        assert_eq!(scratch.files(), [name]);
     }
 
     #[test]
