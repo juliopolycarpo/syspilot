@@ -53,6 +53,49 @@ impl ScHandle {
     pub fn raw(&self) -> SC_HANDLE {
         self.0
     }
+
+    /// Opens the local service control manager with `access` (a combination
+    /// of the `SC_MANAGER_*` rights). The error is the Win32 code of why it
+    /// was refused.
+    pub fn open_manager(access: u32) -> Result<Self, u32> {
+        // SAFETY: null machine and database names select the local active
+        // database.
+        let manager = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), access) };
+        // SAFETY: `manager` is what `OpenSCManagerW` just returned and
+        // nothing else holds it.
+        unsafe { Self::new(manager) }.ok_or_else(last_error_code)
+    }
+
+    /// Opens the service called `name`, with `access` (a combination of the
+    /// `SERVICE_*` rights), through this manager handle. `Ok(None)` when
+    /// there is no such service; the error is the Win32 code of any other
+    /// refusal.
+    pub fn open_service(&self, name: &str, access: u32) -> Result<Option<Self>, u32> {
+        let name = wide(name);
+        // SAFETY: `self` is an open manager handle and `name` is
+        // NUL-terminated.
+        let service = unsafe { OpenServiceW(self.0, name.as_ptr(), access) };
+        // SAFETY: `service` is what `OpenServiceW` just returned and nothing
+        // else holds it.
+        match unsafe { Self::new(service) } {
+            Some(service) => Ok(Some(service)),
+            None => match last_error_code() {
+                ERROR_SERVICE_DOES_NOT_EXIST => Ok(None),
+                code => Err(code),
+            },
+        }
+    }
+
+    /// The status of the service, which needs `SERVICE_QUERY_STATUS` access.
+    /// The error is the Win32 code of why it was refused.
+    pub fn status(&self) -> Result<SERVICE_STATUS, u32> {
+        let mut status = SERVICE_STATUS::default();
+        // SAFETY: `self` is an open handle and `status` a valid out-pointer.
+        if unsafe { QueryServiceStatus(self.0, &mut status) } == 0 {
+            return Err(last_error_code());
+        }
+        Ok(status)
+    }
 }
 
 impl Drop for ScHandle {
@@ -65,26 +108,11 @@ impl Drop for ScHandle {
 
 /// Opens `service` with `access`. `Ok(None)` when it does not exist.
 fn open_service(service: &str, access: u32) -> Result<Option<ScHandle>, OsError> {
-    // SAFETY: null machine and database names select the local active
-    // database.
-    let manager = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
-    // SAFETY: `manager` is what `OpenSCManagerW` just returned and nothing
-    // else holds it.
-    let Some(manager) = (unsafe { ScHandle::new(manager) }) else {
-        return Err(last_error("open the service control manager"));
-    };
-    let name = wide(service);
-    // SAFETY: `manager` is open; `name` is NUL-terminated.
-    let handle = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), access) };
-    // SAFETY: `handle` is what `OpenServiceW` just returned and nothing else
-    // holds it.
-    if let Some(handle) = unsafe { ScHandle::new(handle) } {
-        return Ok(Some(handle));
-    }
-    match last_error_code() {
-        ERROR_SERVICE_DOES_NOT_EXIST => Ok(None),
-        code => Err(os_error(format!("open service {service}"), code)),
-    }
+    let manager = ScHandle::open_manager(SC_MANAGER_CONNECT)
+        .map_err(|code| os_error("open the service control manager", code))?;
+    manager
+        .open_service(service, access)
+        .map_err(|code| os_error(format!("open service {service}"), code))
 }
 
 impl Services for WinServices {
@@ -192,12 +220,7 @@ pub fn start_service(service: &str, timeout: std::time::Duration) -> Result<(), 
     }
     let started = std::time::Instant::now();
     loop {
-        // SAFETY: the structure is plain data for which all-zero is valid.
-        let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
-        // SAFETY: `handle` is open with query access; `status` is writable.
-        if unsafe { QueryServiceStatus(handle.0, &mut status) } == 0 {
-            return Err(last_error(context()));
-        }
+        let status = handle.status().map_err(|code| os_error(context(), code))?;
         match status.dwCurrentState {
             SERVICE_RUNNING => return Ok(()),
             SERVICE_START_PENDING if started.elapsed() < timeout => {
@@ -215,8 +238,7 @@ pub fn start_service(service: &str, timeout: std::time::Duration) -> Result<(), 
 /// that is fine too.
 pub(super) fn notify_parameters_changed(service: &str) -> Result<(), OsError> {
     let Some(handle) = open_service(service, SERVICE_PAUSE_CONTINUE)? else { return Ok(()) };
-    // SAFETY: the structure is plain data for which all-zero is valid.
-    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    let mut status = SERVICE_STATUS::default();
     // SAFETY: `handle` is open with the access this control needs; `status`
     // is writable.
     if unsafe { ControlService(handle.0, SERVICE_CONTROL_PARAMCHANGE, &mut status) } == 0 {
@@ -312,6 +334,51 @@ mod tests {
             Some(opened),
             "(manager handle): expected the handle that was opened | received: {given_out:?}"
         );
+    }
+
+    #[test]
+    fn the_manager_opens_and_a_service_that_does_not_exist_is_none() {
+        let manager = ScHandle::open_manager(SC_MANAGER_CONNECT).unwrap_or_else(|code| {
+            panic!("(open_manager): expected the manager to open | received: error {code}")
+        });
+        let missing = manager.open_service(MISSING, SERVICE_QUERY_STATUS).map(|s| s.is_some());
+        assert_eq!(missing, Ok(false), "(open_service {MISSING}): expected Ok(None)");
+    }
+
+    #[test]
+    fn a_running_system_service_reports_its_status() {
+        let manager = ScHandle::open_manager(SC_MANAGER_CONNECT).unwrap_or_else(|code| {
+            panic!("(open_manager): expected the manager to open | received: error {code}")
+        });
+        // The RPC service runs on every Windows, and anyone may query it.
+        let service = manager
+            .open_service("RpcSs", SERVICE_QUERY_STATUS)
+            .unwrap_or_else(|code| {
+                panic!("(open_service RpcSs): expected a handle | received: error {code}")
+            })
+            .expect("(open_service RpcSs): expected the service to exist");
+        let state = service.status().map(|status| status.dwCurrentState);
+        assert_eq!(state, Ok(SERVICE_RUNNING), "(status of RpcSs): expected the running state");
+    }
+
+    #[test]
+    fn a_manager_handle_is_no_service_and_its_status_is_refused() {
+        let manager = ScHandle::open_manager(SC_MANAGER_CONNECT).unwrap_or_else(|code| {
+            panic!("(open_manager): expected the manager to open | received: error {code}")
+        });
+        let status = manager.status().map(|status| status.dwCurrentState);
+        // ERROR_INVALID_HANDLE.
+        assert_eq!(status, Err(6), "(status of a manager handle): expected the system's error");
+    }
+
+    #[test]
+    fn a_refused_service_name_returns_the_system_error_not_none() {
+        let manager = ScHandle::open_manager(SC_MANAGER_CONNECT).unwrap_or_else(|code| {
+            panic!("(open_manager): expected the manager to open | received: error {code}")
+        });
+        let opened = manager.open_service("", SERVICE_QUERY_STATUS).map(|s| s.is_some());
+        // ERROR_INVALID_NAME.
+        assert_eq!(opened, Err(123), "(open_service with an empty name): expected the error");
     }
 
     #[test]

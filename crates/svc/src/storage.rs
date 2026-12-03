@@ -213,8 +213,7 @@ pub(crate) fn open_itself(path_w: &[u16], access: u32) -> Result<OwnedHandle, u3
 
 /// The file attributes of an open file or directory.
 pub(crate) fn attributes_of(file: &OwnedHandle) -> Result<u32, u32> {
-    // SAFETY: all-zero bytes are a valid value of this plain C structure.
-    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `file` is an open handle; `information` is a valid out-pointer.
     if unsafe { GetFileInformationByHandle(file.raw(), &mut information) } == 0 {
         return Err(last_error_code());

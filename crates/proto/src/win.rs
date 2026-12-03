@@ -560,12 +560,33 @@ pub fn token_user_sid(token: &OwnedHandle) -> Option<String> {
 /// [`token_user_sid`] and [`token_is_elevated`]. The error is why Windows
 /// refused it.
 pub fn current_process_token() -> io::Result<OwnedHandle> {
-    let mut token: HANDLE = ptr::null_mut();
+    current_process_token_with(TOKEN_QUERY)
+}
+
+/// This process's own token, open with `access` (a combination of the
+/// `TOKEN_*` rights, such as `TOKEN_ADJUST_PRIVILEGES`). The error is why
+/// Windows refused it.
+pub fn current_process_token_with(access: u32) -> io::Result<OwnedHandle> {
     // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
     // pseudo-handle that is always valid and needs no closing.
     let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is that pseudo-handle; `token` is a valid out-pointer.
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+    open_process_token(process, access)
+}
+
+/// The token of the process `process` refers to, open with `access`. The
+/// handle needs the right to query information (`PROCESS_QUERY_LIMITED_INFORMATION`
+/// is enough for `TOKEN_QUERY`). The error is why Windows refused it.
+pub fn process_token(process: &OwnedHandle, access: u32) -> io::Result<OwnedHandle> {
+    open_process_token(process.raw(), access)
+}
+
+/// Opens the token of `process`, a handle or the current-process
+/// pseudo-handle.
+fn open_process_token(process: HANDLE, access: u32) -> io::Result<OwnedHandle> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the callers pass a valid process handle or the pseudo-handle;
+    // `token` is a valid out-pointer.
+    if unsafe { OpenProcessToken(process, access, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
@@ -1539,6 +1560,57 @@ mod tests {
         let line = whoami(&["/user", "/fo", "csv", "/nh"]);
         let reported = line.trim().rsplit(',').next().unwrap_or_default().trim_matches('"');
         assert_eq!(sid.as_deref(), Some(reported), "(token user): expected the SID whoami reports");
+    }
+
+    /// The access given is the access the handle has: a token opened for
+    /// adjusting privileges only can't be asked for its user.
+    #[test]
+    fn the_token_is_open_with_the_access_asked_for() {
+        use windows_sys::Win32::Security::TOKEN_ADJUST_PRIVILEGES;
+        let adjust_only =
+            current_process_token_with(TOKEN_ADJUST_PRIVILEGES).unwrap_or_else(|error| {
+                panic!("(current_process_token_with): expected a token | received: {error}")
+            });
+        let refused = token_user_sid(&adjust_only);
+        assert_eq!(
+            refused, None,
+            "(token opened without TOKEN_QUERY): expected no user SID | received: {refused:?}"
+        );
+        let queried = current_process_token_with(TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES)
+            .ok()
+            .and_then(|token| token_user_sid(&token));
+        assert!(
+            queried.is_some(),
+            "(token opened with TOKEN_QUERY): expected the user SID | received: {queried:?}"
+        );
+    }
+
+    /// The token of a process opened by ID is the same user's, and a handle
+    /// that is not a process is refused with the system's error.
+    #[test]
+    fn the_token_of_a_process_handle_is_that_processes_and_a_file_is_refused() {
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: no pointers are passed.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, std::process::id()) };
+        // SAFETY: `OpenProcess` returned `raw` to this caller alone, or null
+        // on failure, which `new` refuses.
+        let process = unsafe { OwnedHandle::new(raw) }
+            .unwrap_or_else(|error| panic!("(OpenProcess): expected a handle | received: {error}"));
+        let token = process_token(&process, TOKEN_QUERY).unwrap_or_else(|error| {
+            panic!("(process_token): expected a token | received: {error}")
+        });
+        assert_eq!(
+            token_user_sid(&token),
+            token_user_sid(&own_token()),
+            "(process_token of this process): expected this process's user"
+        );
+        let refused = process_token(&file_handle(), TOKEN_QUERY);
+        assert!(
+            refused.is_err(),
+            "(process_token of a file handle): expected an error | received: a token"
+        );
     }
 
     /// A handle that is not a token: an open file.

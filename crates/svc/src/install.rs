@@ -16,8 +16,8 @@ use syspilot_proto::tuning::TuneJob;
 use syspilot_proto::win::{OwnedHandle, last_error_code, os_build, wide};
 use syspilot_proto::{APP_PREFERENCES_FILE, Client, Instance};
 use windows_sys::Win32::Foundation::{
-    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
-    ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
+    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE,
+    ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
@@ -26,12 +26,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, ControlService, CreateServiceW, DeleteService,
-    OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_ACTION, SC_ACTION_NONE, SC_ACTION_RESTART,
-    SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
-    SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_STOP,
-    SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_NO_CHANGE,
-    SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED,
-    SERVICE_WIN32_OWN_PROCESS, StartServiceW,
+    SC_ACTION, SC_ACTION_NONE, SC_ACTION_RESTART, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE,
+    SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
+    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
+    SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_NO_CHANGE, SERVICE_RUNNING,
+    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS,
+    StartServiceW,
 };
 
 use crate::catalog;
@@ -52,39 +52,19 @@ fn failure(action: &str, code: u32) -> String {
 }
 
 fn open_manager() -> Result<ScHandle, String> {
-    // SAFETY: null names select the local machine and the active database.
-    let manager = unsafe {
-        OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)
-    };
-    // SAFETY: `manager` is what `OpenSCManagerW` just returned and nothing
-    // else holds it.
-    unsafe { ScHandle::new(manager) }
-        .ok_or_else(|| failure("open the service control manager", last_error_code()))
+    ScHandle::open_manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)
+        .map_err(|code| failure("open the service control manager", code))
 }
 
 /// Opens the service of `instance`, or `None` when it is not installed.
 fn open_service(manager: &ScHandle, instance: &Instance) -> Result<Option<ScHandle>, String> {
-    let name = wide(instance.name());
-    // SAFETY: `manager` is valid and `name` NUL-terminated.
-    let service = unsafe { OpenServiceW(manager.raw(), name.as_ptr(), SERVICE_ALL_ACCESS) };
-    // SAFETY: `service` is what `OpenServiceW` just returned and nothing else
-    // holds it.
-    if let Some(service) = unsafe { ScHandle::new(service) } {
-        return Ok(Some(service));
-    }
-    match last_error_code() {
-        ERROR_SERVICE_DOES_NOT_EXIST => Ok(None),
-        code => Err(failure("open the service", code)),
-    }
+    manager
+        .open_service(instance.name(), SERVICE_ALL_ACCESS)
+        .map_err(|code| failure("open the service", code))
 }
 
 fn current_status(service: &ScHandle) -> Result<SERVICE_STATUS, String> {
-    let mut status = SERVICE_STATUS::default();
-    // SAFETY: `service` is valid and `status` a valid out-pointer.
-    if unsafe { QueryServiceStatus(service.raw(), &mut status) } == 0 {
-        return Err(failure("query the service", last_error_code()));
-    }
-    Ok(status)
+    service.status().map_err(|code| failure("query the service", code))
 }
 
 /// What the command says when a service that was asked to start is stopped

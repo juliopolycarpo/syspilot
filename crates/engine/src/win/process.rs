@@ -5,7 +5,9 @@ use std::ptr;
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
-use syspilot_proto::win::{OwnedHandle, last_error_code, token_user_sid, wide};
+use syspilot_proto::win::{
+    OwnedHandle, current_process_token, last_error_code, token_user_sid, wide,
+};
 use windows_sys::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
@@ -25,12 +27,11 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
-    CreateProcessW, GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
-    WaitForSingleObject,
+    CreateProcessW, GetCurrentThread, GetExitCodeProcess, OpenThreadToken, PROCESS_INFORMATION,
+    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
-use super::{last_error, os_error};
+use super::last_error;
 use crate::os::{Launcher, OsError, OsErrorKind, Sessions};
 
 /// Runs commands with `CreateProcess`, as the service account or as the
@@ -111,6 +112,13 @@ fn expand_environment(text: &str) -> Result<String, OsError> {
             // `needed` counts the terminating NUL.
             return Ok(String::from_utf16_lossy(&buffer[..needed - 1]));
         }
+        // The same cap as the user version, so a variable that expands to
+        // something enormous fails instead of growing the buffer without end.
+        if needed > MAX_EXPANSION_UNITS {
+            return Err(OsError::stated(format!(
+                "expand {text}: expected at most {MAX_EXPANSION_UNITS} UTF-16 units | received: {needed}"
+            )));
+        }
         buffer.resize(needed, 0);
     }
 }
@@ -169,30 +177,26 @@ fn user_token(sid: Option<&str>) -> Result<Option<OwnedHandle>, OsError> {
     // Active sessions first: that is the user in front of the machine.
     sessions.sort_by_key(|(_, active)| !active);
     for (session, _) in sessions {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: `token` is a valid out-pointer.
-        if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
-            // SAFETY: the call succeeded, so `WTSQueryUserToken` stored a new
-            // token handle in `token` that nothing else owns.
-            let token = unsafe { OwnedHandle::new(token) }.map_err(|error| {
-                os_error("query the user token", error.raw_os_error().unwrap_or(0) as u32)
-            })?;
-            let wanted = sid.is_none_or(|sid| {
-                token_user_sid(&token).is_some_and(|owner| owner.eq_ignore_ascii_case(sid))
-            });
-            if wanted {
-                return Ok(Some(token));
+        match query_user_token(session) {
+            Ok(token) => {
+                let wanted = sid.is_none_or(|sid| {
+                    token_user_sid(&token).is_some_and(|owner| owner.eq_ignore_ascii_case(sid))
+                });
+                if wanted {
+                    return Ok(Some(token));
+                }
             }
-            continue;
-        }
-        if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
-            let stands_in = sid.is_none_or(|sid| {
-                process_user_sid().is_some_and(|own| own.eq_ignore_ascii_case(sid))
-            });
-            if stands_in {
-                return Ok(None);
+            Err(ERROR_PRIVILEGE_NOT_HELD) => {
+                let stands_in = sid.is_none_or(|sid| {
+                    process_user_sid().is_some_and(|own| own.eq_ignore_ascii_case(sid))
+                });
+                if stands_in {
+                    return Ok(None);
+                }
+                break;
             }
-            break;
+            // A session nobody is logged on to: try the next one.
+            Err(_) => {}
         }
     }
     let context = match sid {
@@ -241,19 +245,7 @@ fn session_ids() -> Vec<(u32, bool)> {
 
 /// The SID of the user this process runs as.
 pub fn process_user_sid() -> Option<String> {
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
-    // pseudo-handle that is always valid and needs no closing.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is the always-valid pseudo-handle from above; `token`
-    // is a valid out-pointer.
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-        return None;
-    }
-    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
-    // handle in `token` that nothing else owns.
-    let token = unsafe { OwnedHandle::new(token) }.ok()?;
-    token_user_sid(&token)
+    current_process_token().ok().and_then(|token| token_user_sid(&token))
 }
 
 /// The SID of the user the calling thread impersonates, if it does.
@@ -280,18 +272,25 @@ pub fn thread_user_sid() -> Option<String> {
 /// user running this process stands in, so development runs behave like a
 /// service with exactly one logged-on user.
 pub fn session_user_sid(session: u32) -> Option<String> {
+    match query_user_token(session) {
+        Ok(token) => token_user_sid(&token),
+        Err(ERROR_PRIVILEGE_NOT_HELD) => process_user_sid(),
+        Err(_) => None,
+    }
+}
+
+/// The primary token of the user logged on to `session`. The error is the
+/// Win32 code of why it wasn't given: `ERROR_PRIVILEGE_NOT_HELD` outside
+/// LocalSystem, `ERROR_NO_TOKEN` for a session nobody is logged on to.
+fn query_user_token(session: u32) -> Result<OwnedHandle, u32> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: `token` is a valid out-pointer.
-    if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
-        // SAFETY: the call succeeded, so `WTSQueryUserToken` stored a new
-        // token handle in `token` that nothing else owns.
-        let token = unsafe { OwnedHandle::new(token) }.ok()?;
-        return token_user_sid(&token);
+    if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
+        return Err(last_error_code());
     }
-    if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
-        return process_user_sid();
-    }
-    None
+    // SAFETY: the call succeeded, so `WTSQueryUserToken` stored a new token
+    // handle in `token` that nothing else owns.
+    unsafe { OwnedHandle::new(token) }.map_err(|error| error.raw_os_error().unwrap_or(0) as u32)
 }
 
 impl Sessions for WinSessions {
@@ -359,8 +358,7 @@ fn run_with_token(
     // SAFETY: `CreateJobObjectW` returned `job` to this caller alone, or null
     // on failure, which `new` refuses.
     let job = unsafe { OwnedHandle::new(job) }.map_err(|_| last_error(context()))?;
-    // SAFETY: the structure is plain data for which all-zero is valid.
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: `limits` matches the information class and outlives the
     // call; the size passed is its size.
@@ -377,15 +375,13 @@ fn run_with_token(
     }
 
     let mut desktop = wide(r"winsta0\default");
-    // SAFETY: the structure is plain data for which all-zero is valid.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = size_of::<STARTUPINFOW>() as u32;
+    let mut startup =
+        STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..STARTUPINFOW::default() };
     if user_token.is_some() {
         // The interactive desktop of the user's session.
         startup.lpDesktop = desktop.as_mut_ptr();
     }
-    // SAFETY: the structure is plain data for which all-zero is valid.
-    let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut process = PROCESS_INFORMATION::default();
     let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
     let environment_pointer =
         environment.as_ref().map_or(ptr::null(), |block| block.0.cast_const());
@@ -533,6 +529,7 @@ fn start_inside_job(
 
 #[cfg(test)]
 mod tests {
+    use syspilot_proto::win::current_process_token_with;
     use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE};
 
     use super::*;
@@ -558,6 +555,23 @@ mod tests {
         assert!(
             none.is_empty(),
             "(2 values, count 0): expected an empty slice | received: {none:?}"
+        );
+    }
+
+    /// A session that doesn't exist has no user token. Tests don't run as
+    /// LocalSystem, so the call is refused for lack of the privilege; as
+    /// LocalSystem it fails because nobody is logged on.
+    #[test]
+    fn a_session_that_does_not_exist_gives_a_win32_code_and_no_token() {
+        let received = query_user_token(0xFFFF_FFF0).err();
+        assert!(
+            matches!(received, Some(ERROR_PRIVILEGE_NOT_HELD | ERROR_NO_TOKEN)),
+            "(query_user_token of session 0xFFFFFFF0): expected error 1314 or 1008 | received: {received:?}"
+        );
+        assert_eq!(
+            session_user_sid(0xFFFF_FFF0).is_some(),
+            process_user_sid().is_some() && received == Some(ERROR_PRIVILEGE_NOT_HELD),
+            "(session_user_sid of a missing session): expected the process's user only when the token is refused for lack of the privilege"
         );
     }
 
@@ -619,17 +633,13 @@ mod tests {
     /// A primary token of this process's user, with the rights the user
     /// environment calls need. No elevation or other user is involved.
     fn own_token() -> OwnedHandle {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: `GetCurrentProcess` has no preconditions.
-        let process = unsafe { GetCurrentProcess() };
-        // SAFETY: `process` is the always-valid pseudo-handle; `token` is a
-        // valid out-pointer.
-        let opened = unsafe {
-            OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &mut token)
-        };
-        assert_ne!(opened, 0, "(OpenProcessToken): expected the process token to open");
-        // SAFETY: the call succeeded, so `token` is a new handle nothing else owns.
-        unsafe { OwnedHandle::new(token) }.unwrap()
+        current_process_token_with(TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE).unwrap_or_else(
+            |error| {
+                panic!(
+                    "(current_process_token_with): expected the process token to open | received: {error}"
+                )
+            },
+        )
     }
 
     /// Sets a variable in this process's environment only, under a name no
@@ -640,6 +650,48 @@ mod tests {
         // that calls this reads it, so no other thread reads or writes it.
         unsafe { std::env::set_var(NAME, value) };
         NAME
+    }
+
+    /// Regression test: an expansion needing more than `MAX_EXPANSION_UNITS`
+    /// units was allocated whatever its size; only the user version had a cap.
+    #[test]
+    fn an_expansion_larger_than_the_cap_fails_naming_its_size() {
+        const NAME: &str = "SYSPILOT_TEST_HUGE_EXPANSION_VARIABLE";
+        // Under the 32767-unit limit of one variable, but three of them
+        // together pass the cap.
+        let value = "a".repeat(30_000);
+        // SAFETY: the name is unique to this test, which is the only code
+        // that reads or writes it.
+        unsafe { std::env::set_var(NAME, &value) };
+        let text = format!("%{NAME}%%{NAME}%%{NAME}%");
+        let result = expand_environment(&text);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(NAME) };
+        let received = result.map_err(|error| error.to_string());
+        assert_eq!(
+            received,
+            Err(format!(
+                "expand {text}: expected at most {MAX_EXPANSION_UNITS} UTF-16 units | received: 90001"
+            )),
+            "(expansion of 90000 units): expected the cap to refuse it"
+        );
+    }
+
+    #[test]
+    fn an_expansion_within_the_cap_still_succeeds() {
+        const NAME: &str = "SYSPILOT_TEST_LARGE_EXPANSION_VARIABLE";
+        let value = "b".repeat(30_000);
+        // SAFETY: the name is unique to this test, which is the only code
+        // that reads or writes it.
+        unsafe { std::env::set_var(NAME, &value) };
+        let result = expand_environment(&format!("%{NAME}%x"));
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(NAME) };
+        assert_eq!(
+            result.map(|text| text.len()),
+            Ok(30_001),
+            "(expansion of 30001 units): expected it in full"
+        );
     }
 
     #[test]

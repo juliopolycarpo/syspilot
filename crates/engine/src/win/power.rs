@@ -7,7 +7,6 @@ use syspilot_proto::action::parse_guid;
 use syspilot_proto::power::PowerHardware;
 use syspilot_proto::win::{LocalMemory, from_wide, wide};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
-use windows_sys::Win32::Security::SE_CREATE_PAGEFILE_NAME;
 use windows_sys::Win32::System::Power::{
     ACCESS_SCHEME, CallNtPowerInformation, GetPwrCapabilities, GetSystemPowerStatus,
     PowerDeleteScheme, PowerDuplicateScheme, PowerEnumerate, PowerGetActiveScheme,
@@ -239,8 +238,7 @@ fn write_plan_name(scheme: &GUID, name: &str) -> Result<(), OsError> {
 }
 
 fn capabilities() -> Option<SYSTEM_POWER_CAPABILITIES> {
-    // SAFETY: all-zero bytes are a valid value of this plain C structure.
-    let mut capabilities: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
+    let mut capabilities = SYSTEM_POWER_CAPABILITIES::default();
     // SAFETY: `capabilities` is a valid out-pointer.
     let read = unsafe { GetPwrCapabilities(&mut capabilities) } != 0;
     // The result is a BOOLEAN byte: any non-zero value is success.
@@ -433,8 +431,7 @@ impl PowerOptions for WinPowerOptions {
     }
 
     fn on_battery(&self) -> bool {
-        // SAFETY: all-zero bytes are a valid value of this plain C structure.
-        let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        let mut status = SYSTEM_POWER_STATUS::default();
         // SAFETY: `status` is a valid out-pointer.
         let read = unsafe { GetSystemPowerStatus(&mut status) } != 0;
         // 0 is offline; 1 online and 255 unknown, which reads as plugged in.
@@ -458,7 +455,7 @@ impl PowerOptions for WinPowerOptions {
         // remove it.
         let reserve = u8::from(on);
         let context = format!("enable the privilege to {what}");
-        let status = with_privilege(SE_CREATE_PAGEFILE_NAME, &context, || {
+        let status = with_privilege("SeCreatePagefilePrivilege", &context, || {
             // SAFETY: the input is one byte that outlives the call, as its
             // length says; this level returns no output.
             Ok(unsafe {
@@ -756,6 +753,27 @@ mod tests {
             given,
             [(6, 6)],
             "(size passed with the buffer): expected the buffer's bytes, 6 for a size call of 5 | received: {given:?}"
+        );
+    }
+
+    /// A size call that reports no bytes gets an empty buffer and a size of
+    /// 0, and a read that then succeeds is an empty name, not an error.
+    #[test]
+    fn a_name_whose_size_call_reports_zero_bytes_reads_as_empty() {
+        let mut given = Vec::new();
+        let name = read_utf16_name(|buffer, size| {
+            let Some(buffer) = buffer else {
+                *size = 0;
+                return 0;
+            };
+            given.push((*size, buffer.len()));
+            0
+        });
+        assert_eq!(name.as_deref(), Ok(""), "(size call of 0 bytes): expected an empty name");
+        assert_eq!(
+            given,
+            [(0, 0)],
+            "(size and length passed with the buffer): expected 0 bytes and 0 units | received: {given:?}"
         );
     }
 
