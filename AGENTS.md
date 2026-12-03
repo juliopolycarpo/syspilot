@@ -149,7 +149,9 @@ Libraries: `proto` (contract, pipe client and the Win32 helpers both sides share
 `crates/engine/tests/os.rs` and `crates/svc/src/watch.rs` write scratch registry values;
 `crates/svc/src/host.rs` creates a `Global\` sensor section and `crates/svc/tests/service.rs`
 installs a real service. Those last two need an elevated terminal and fail with a message that
-says so without one (`crates/engine/tests/os.rs` skips its HKLM test when not elevated).
+says so without one (`crates/engine/tests/os.rs` skips its HKLM write and the write half of its
+power setting test when not elevated, and prints `skipped: ...`; nextest shows that line only
+with `--no-capture`. CI is elevated, so both run there).
 
 - Registry writes go only under `HKLM\Software\SysPilot-Test` and `HKCU\Software\SysPilot-Test`.
 - Service, pipe and directory names come from an instance named `SysPilot-Test*`, never the
