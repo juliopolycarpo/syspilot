@@ -8,9 +8,15 @@
 use syspilot_proto::message::{FanAvailability, FanChannelStatus, FanPhase, FanRuntime, FanStatus};
 use syspilot_proto::profile::{FanCurve, Profile};
 
-/// The curves the controller is to follow: the enabled ones.
+/// The curves the controller is to follow: the enabled ones, in place.
+/// Compare with these and copy ([`enabled_curves`]) only when they differ.
+pub fn enabled(profile: &Profile) -> impl Iterator<Item = &FanCurve> + Clone {
+    profile.fans.iter().filter(|curve| curve.enabled)
+}
+
+/// A copy of [`enabled`], for a plan that is handed over.
 pub fn enabled_curves(profile: &Profile) -> Vec<FanCurve> {
-    profile.fans.iter().filter(|curve| curve.enabled).cloned().collect()
+    enabled(profile).cloned().collect()
 }
 
 /// Joins the board's `layout`, the profile's `curves` and the controller's
@@ -302,6 +308,10 @@ mod tests {
         let enabled = enabled_curves(&profile);
         assert_eq!(enabled.len(), 1);
         assert_eq!(enabled[0].channel, "board.pwm1");
+        assert!(
+            super::enabled(&profile).eq(enabled.iter()),
+            "(enabled): expected the same curves in place as copied"
+        );
     }
 
     #[test]

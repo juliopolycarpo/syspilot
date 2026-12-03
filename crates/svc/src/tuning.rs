@@ -239,7 +239,7 @@ impl ProcessTuner {
 
 /// Runs one job in the tuner process and waits for its report, at most
 /// [`JOB_TIMEOUT_MS`].
-fn run_tuner_process(job: &TuneJob) -> Outcome {
+fn run_tuner_process(job: TuneJob) -> Outcome {
     run_tuner(job, || spawn_sibling(TUNER_EXECUTABLE), JOB_TIMEOUT_MS, PIPE_GRACE)
 }
 
@@ -256,7 +256,7 @@ type Spawned = (Child, ChildStdin, ChildStdout);
 /// [`run_tuner_process`] with the child and the times it gets given, so
 /// that a test can run it against a child that never reports.
 fn run_tuner(
-    job: &TuneJob,
+    job: TuneJob,
     spawn: impl FnOnce() -> io::Result<Spawned>,
     timeout_ms: u32,
     pipe_grace: Duration,
@@ -271,7 +271,6 @@ fn run_tuner(
     // Both threads answer through a channel and are never joined: a pipe a
     // program the tuner started still holds stays open after the tuner, and
     // a join would wait for that program.
-    let job = job.clone();
     let (sent, was_sent) = mpsc::channel();
     std::thread::spawn(move || {
         let outcome = write_frame(&mut input, &job).and_then(|()| Ok(input.flush()?));
@@ -321,7 +320,7 @@ impl Tuner for ProcessTuner {
     fn start(&mut self, job: TuneJob) {
         let queue = self.queue.clone();
         // The event loop must not wait for a driver.
-        std::thread::spawn(move || queue.push(Event::TuningFinished(run_tuner_process(&job))));
+        std::thread::spawn(move || queue.push(Event::TuningFinished(run_tuner_process(job))));
     }
 }
 
@@ -339,7 +338,7 @@ pub fn reset_job(settings: &[TuningSetting]) -> Option<TuneJob> {
 
 /// Runs `job` and waits for it; for the command line, which has no event
 /// loop. Returns the first problem a device or the tuner reported.
-pub fn run_and_wait(job: &TuneJob) -> Result<(), String> {
+pub fn run_and_wait(job: TuneJob) -> Result<(), String> {
     first_problem(run_tuner_process(job)?)
 }
 
@@ -2112,6 +2111,10 @@ mod tests {
         fixture.assert_state(&failed, "after the failure of the round's own apply");
     }
 
+    /// How many times [`ProcessTreeJob::descendants`] asks Windows for a
+    /// listing before it gives up.
+    const MAX_JOB_QUERIES: u32 = 5;
+
     /// A job that ends every process in it when the test drops it, so that
     /// what a test starts does not outlive the test.
     struct ProcessTreeJob {
@@ -2167,39 +2170,67 @@ mod tests {
         /// The ids of the processes in the job that [`Self::assign`] did
         /// not put there: those the assigned one started.
         fn descendants(&self) -> Vec<u32> {
+            self.descendants_with_room_for(16)
+        }
+
+        /// [`Self::descendants`], asking Windows with room for `room` ids.
+        fn descendants_with_room_for(&self, room: usize) -> Vec<u32> {
+            self.descendants_and_queries(room).0
+        }
+
+        /// The listing of [`Self::descendants`] and how many times Windows
+        /// was asked for it. A job that holds more than `room` ids answers
+        /// ERROR_MORE_DATA with the number of processes it holds, and the
+        /// next ask has room for that many and some more, for processes that
+        /// start meanwhile. It fails after [`MAX_JOB_QUERIES`] asks, which a
+        /// job that grows faster than the test reads it would need.
+        fn descendants_and_queries(&self, mut room: usize) -> (Vec<u32>, u32) {
+            use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
             use windows_sys::Win32::System::JobObjects::{
                 JobObjectBasicProcessIdList, QueryInformationJobObject,
             };
-            /// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for more than the
-            /// one id the Windows header declares.
-            #[repr(C)]
-            struct ProcessIdList {
-                assigned: u32,
-                listed: u32,
-                ids: [usize; 16],
+            /// Ids asked for beyond the count Windows reported.
+            const SLACK: usize = 8;
+            for query in 1..=MAX_JOB_QUERIES {
+                // `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for `room` ids:
+                // two `u32` counts (one slot here, as a pointer is 8 bytes
+                // wide) and then the ids, in pointer-sized slots.
+                let mut list = vec![0usize; 1 + room];
+                // SAFETY: `list` is aligned for the information class, has the
+                // layout of it with `room` ids, outlives the call, and the size
+                // passed is its size.
+                let queried = unsafe {
+                    QueryInformationJobObject(
+                        self.job.raw(),
+                        JobObjectBasicProcessIdList,
+                        list.as_mut_ptr().cast(),
+                        (list.len() * size_of::<usize>()) as u32,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if queried == 0 {
+                    let error = io::Error::last_os_error();
+                    assert_eq!(
+                        error.raw_os_error(),
+                        Some(ERROR_MORE_DATA as i32),
+                        "(job): expected its process ids or ERROR_MORE_DATA | received: {error}"
+                    );
+                    // The first count, the low half of the first slot: how
+                    // many processes the job holds.
+                    room = (list[0] & 0xFFFF_FFFF) + SLACK;
+                    continue;
+                }
+                // The second count, the high half of the first slot.
+                let listed = list[0] >> 32;
+                // Process ids are 32-bit; the list holds them in pointer-sized slots.
+                let ids = list[1..].iter().take(listed).filter_map(|&id| u32::try_from(id).ok());
+                let ids = ids.filter(|&id| Some(id) != self.assigned.get()).collect();
+                return (ids, query);
             }
-            let mut list = ProcessIdList { assigned: 0, listed: 0, ids: [0; 16] };
-            // SAFETY: `list` has the layout of the information class with a
-            // longer array, outlives the call, and the size passed is its size.
-            let queried = unsafe {
-                QueryInformationJobObject(
-                    self.job.raw(),
-                    JobObjectBasicProcessIdList,
-                    std::ptr::from_mut(&mut list).cast(),
-                    size_of::<ProcessIdList>() as u32,
-                    std::ptr::null_mut(),
-                )
-            };
-            assert_ne!(
-                queried,
-                0,
-                "(job): expected its process ids | received: {}",
-                io::Error::last_os_error()
+            panic!(
+                "(job): expected its process ids within {MAX_JOB_QUERIES} queries | received: \
+                 ERROR_MORE_DATA each time, the last with room for {room}"
             );
-            let listed = list.ids.iter().take(list.listed as usize);
-            // Process ids are 32-bit; the list holds them in pointer-sized slots.
-            let ids = listed.filter_map(|&id| u32::try_from(id).ok());
-            ids.filter(|&id| Some(id) != self.assigned.get()).collect()
         }
 
         /// Whether a process the assigned one started runs `image` (a file
@@ -2354,6 +2385,30 @@ mod tests {
             .ok_or_else(|| io::Error::other("the child has no standard streams"))
     }
 
+    /// A job with more processes than the first buffer holds is still listed
+    /// whole: Windows answers ERROR_MORE_DATA and the list is asked for again
+    /// with more room, instead of the test failing for a reason of its own.
+    #[test]
+    fn the_job_is_listed_whole_when_it_holds_more_than_the_first_buffer() {
+        let tree = ProcessTreeJob::new().unwrap();
+        let _child = spawn_stuck_child(&tree).unwrap();
+        // Room for one id is short of the assigned process plus `ping`, so
+        // the first ask fails with ERROR_MORE_DATA. Processes may join or
+        // leave the job between asks (the console host joins before
+        // `ping`), so two listings are not compared: what matters is that
+        // the retry happened and the process that was started is in it.
+        let (ids, queries) = tree.descendants_and_queries(1);
+        let images: Vec<String> = ids.iter().copied().filter_map(image_name).collect();
+        assert!(
+            queries >= 2,
+            "(queries for a listing from room for one id): expected the retry after ERROR_MORE_DATA | received: {queries}"
+        );
+        assert!(
+            images.iter().any(|name| name.eq_ignore_ascii_case("PING.EXE")),
+            "(descendants listed from room for one id): expected PING.EXE | received: {images:?}"
+        );
+    }
+
     /// The time, in milliseconds, a tuner that never reports gets in the
     /// tests below. It starts when the stand-in child runs, and the only
     /// thing it waits for is itself, so it is as short as can be felt.
@@ -2382,7 +2437,7 @@ mod tests {
                 started.set(Instant::now());
                 spawned
             };
-            let outcome = run_tuner(&job, spawn, STUCK_TUNER_LIMIT_MS, PIPE_GRACE);
+            let outcome = run_tuner(job, spawn, STUCK_TUNER_LIMIT_MS, PIPE_GRACE);
             let took = started.get().elapsed();
             // `ping` outlived the kill with the pipes, or the test would not
             // show that nothing waits for them. Looked for by name: `cmd`
@@ -2417,7 +2472,7 @@ mod tests {
             started.set(Instant::now());
             spawned
         };
-        let outcome = run_tuner(&TuneJob::default(), spawn, 5000, Duration::from_millis(200));
+        let outcome = run_tuner(TuneJob::default(), spawn, 5000, Duration::from_millis(200));
         let took = started.get().elapsed();
         assert!(
             tree.runs("PING.EXE"),

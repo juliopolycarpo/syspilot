@@ -367,6 +367,10 @@ fn keeps_time(config: &RegionConfig) -> bool {
     config.time_zone.is_some() || config.auto_time_zone.is_some() || config.auto_time.is_some()
 }
 
+/// Where the services are in the machine hive: the key of the automatic time
+/// zone service is this and its name.
+const SERVICES_KEY_PREFIX: &str = r"SYSTEM\CurrentControlSet\Services\";
+
 /// The registry keys whose changes the kept settings react to: the time
 /// settings' keys and, for each user in `signed_in` with settings kept, the
 /// key their language settings are under, and the one their display
@@ -379,8 +383,7 @@ pub fn watches(config: &RegionConfig, signed_in: &BTreeSet<String>) -> Vec<Watch
     if keeps_time(config) {
         let machine = |key: String| WatchSpec { hive: Hive::Machine, key, subtree: false };
         watches.push(machine(TIME_ZONE_KEY.into()));
-        watches
-            .push(machine(format!(r"SYSTEM\CurrentControlSet\Services\{AUTO_TIME_ZONE_SERVICE}")));
+        watches.push(machine(format!("{SERVICES_KEY_PREFIX}{AUTO_TIME_ZONE_SERVICE}")));
         watches.push(machine(TIME_SERVICE_PARAMETERS_KEY.into()));
     }
     for user in config.users.iter().filter(|user| !user.is_empty()) {
@@ -401,6 +404,32 @@ pub fn watches(config: &RegionConfig, signed_in: &BTreeSet<String>) -> Vec<Watch
         }
     }
     watches
+}
+
+/// Whether `spec` is one of [`watches`], without building the list: the
+/// event loop asks on every registry notification. `signed_in` holds SIDs in
+/// capitals, so a SID matches whatever its case.
+pub fn watched(config: &RegionConfig, signed_in: &BTreeSet<String>, spec: &WatchSpec) -> bool {
+    if !config.enforce {
+        return false;
+    }
+    match &spec.hive {
+        Hive::Machine => {
+            keeps_time(config)
+                && !spec.subtree
+                && (spec.key == TIME_ZONE_KEY
+                    || spec.key == TIME_SERVICE_PARAMETERS_KEY
+                    || spec.key.strip_prefix(SERVICES_KEY_PREFIX) == Some(AUTO_TIME_ZONE_SERVICE))
+        }
+        Hive::User(sid) => config.users.iter().filter(|user| !user.is_empty()).any(|user| {
+            user.sid == *sid
+                && signed_in.iter().any(|on| on.eq_ignore_ascii_case(&user.sid))
+                && ((spec.key == USER_INTERNATIONAL_KEY && spec.subtree)
+                    || (spec.key == USER_DESKTOP_KEY
+                        && !spec.subtree
+                        && user.display_language.is_some()))
+        }),
+    }
 }
 
 impl RegionKeeper {
@@ -432,6 +461,12 @@ impl RegionKeeper {
     /// The registry keys to watch for `config`; see [`watches`].
     pub fn watches(&self, config: &RegionConfig) -> Vec<WatchSpec> {
         watches(config, &self.signed_in)
+    }
+
+    /// Whether `spec` is one of [`Self::watches`] for `config`; see
+    /// [`watched`].
+    pub fn watched(&self, config: &RegionConfig, spec: &WatchSpec) -> bool {
+        watched(config, &self.signed_in, spec)
     }
 
     /// Whether a job for the user with `sid` runs or waits.
@@ -1978,6 +2013,80 @@ mod tests {
             !watches.contains(&desktop_watch),
             "(no display language kept): expected no {desktop_watch:?} | received: {watches:?}"
         );
+    }
+
+    #[test]
+    fn watched_agrees_with_the_list_of_watches() {
+        let user = |sid: &str, display_language: Option<&str>| UserRegion {
+            sid: sid.into(),
+            format: Some("en-US".into()),
+            display_language: display_language.map(Into::into),
+            ..UserRegion::default()
+        };
+        let enforcing = RegionConfig { enforce: true, ..RegionConfig::default() };
+        let configs = [
+            RegionConfig::default(),
+            RegionConfig { time_zone: Some("UTC".into()), ..RegionConfig::default() },
+            RegionConfig { time_zone: Some("UTC".into()), ..enforcing.clone() },
+            RegionConfig { auto_time: Some(true), ..enforcing.clone() },
+            RegionConfig {
+                users: vec![user(SID, None), user(OTHER_SID, Some("en-US"))],
+                ..enforcing.clone()
+            },
+            RegionConfig {
+                time_zone: Some("UTC".into()),
+                users: vec![user(SID, Some("pt-BR")), UserRegion::default()],
+                ..enforcing
+            },
+        ];
+        // `signed_in` holds SIDs in capitals; the config's may not.
+        let signed_in_sets: [BTreeSet<String>; 3] = [
+            BTreeSet::new(),
+            BTreeSet::from([SID.to_ascii_uppercase()]),
+            BTreeSet::from([SID.to_ascii_uppercase(), OTHER_SID.to_ascii_uppercase()]),
+        ];
+        let spec = |hive, key: &str, subtree| WatchSpec { hive, key: key.into(), subtree };
+        for config in &configs {
+            for signed_in in &signed_in_sets {
+                let listed = watches(config, signed_in);
+                // Everything listed, and the near misses of each: the other
+                // subtree flag, the other hive, and keys that aren't kept.
+                let mut specs = listed.clone();
+                for watch in &listed {
+                    specs.push(WatchSpec { subtree: !watch.subtree, ..watch.clone() });
+                    let hive = match &watch.hive {
+                        Hive::Machine => Hive::User(SID.into()),
+                        Hive::User(_) => Hive::Machine,
+                    };
+                    specs.push(WatchSpec { hive, ..watch.clone() });
+                }
+                for hive in [Hive::Machine, Hive::User(SID.into()), Hive::User(OTHER_SID.into())] {
+                    for subtree in [false, true] {
+                        for key in [
+                            TIME_ZONE_KEY,
+                            TIME_SERVICE_PARAMETERS_KEY,
+                            USER_INTERNATIONAL_KEY,
+                            USER_DESKTOP_KEY,
+                            r"SYSTEM\CurrentControlSet\Services\tzautoupdate",
+                            r"SYSTEM\CurrentControlSet\Services\tzautoupdate\Parameters",
+                            r"SYSTEM\CurrentControlSet\Services\w32time",
+                            r"SOFTWARE\Unrelated",
+                            "",
+                        ] {
+                            specs.push(spec(hive.clone(), key, subtree));
+                        }
+                    }
+                }
+                for probe in &specs {
+                    assert_eq!(
+                        watched(config, signed_in, probe),
+                        listed.contains(probe),
+                        "(watched): expected the answer of watches().contains | spec: {probe:?} \
+                         | config: {config:?} | signed in: {signed_in:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -89,10 +89,21 @@ pub trait Hardware {
     /// next sample request, and again with any worker that replaces it.
     fn set_fan_plan(&mut self, _plan: FanPlan) {}
 
-    /// What the fan controller last reported for each channel. Empty when
-    /// no worker is running, which means the BIOS holds every channel.
+    /// Shows `visit` what the fan controller last reported for each
+    /// channel, in place. Empty when no worker is running, which means the
+    /// BIOS holds every channel. The event loop looks after every sample and
+    /// finds the same report almost every time, so this makes no copy; `visit`
+    /// must not call back into the hardware.
+    fn with_fan_runtime(&mut self, visit: &mut dyn FnMut(&[FanRuntime])) {
+        visit(&[]);
+    }
+
+    /// A copy of what [`Hardware::with_fan_runtime`] shows, for a caller
+    /// that keeps it.
     fn fan_runtime(&mut self) -> Vec<FanRuntime> {
-        Vec::new()
+        let mut copy = Vec::new();
+        self.with_fan_runtime(&mut |runtime| copy = runtime.to_vec());
+        copy
     }
 
     /// Tells the controller the machine sleeps (`true`) or woke (`false`).
@@ -118,6 +129,8 @@ mod fake {
         runtime: Vec<FanRuntime>,
         plans: Vec<FanPlan>,
         suspensions: Vec<bool>,
+        /// How many times the service asked for a copy of the report.
+        runtime_copies: u32,
     }
 
     /// Scripted hardware: one CPU temperature sensor, plus a fan sensor
@@ -213,6 +226,12 @@ mod fake {
         /// What the fake controller reports from now on.
         pub fn set_fan_runtime(&self, runtime: Vec<FanRuntime>) {
             self.fans().runtime = runtime;
+        }
+
+        /// How many copies of the controller's report the service asked for,
+        /// as opposed to looking at it in place.
+        pub fn fan_runtime_copies(&self) -> u32 {
+            self.fans().runtime_copies
         }
 
         /// Every plan the service handed over, oldest first.
@@ -374,8 +393,14 @@ mod fake {
             self.fans().plans.push(plan);
         }
 
+        fn with_fan_runtime(&mut self, visit: &mut dyn FnMut(&[FanRuntime])) {
+            visit(&self.fans().runtime);
+        }
+
         fn fan_runtime(&mut self) -> Vec<FanRuntime> {
-            self.fans().runtime.clone()
+            let mut fans = self.fans();
+            fans.runtime_copies += 1;
+            fans.runtime.clone()
         }
 
         fn set_fans_suspended(&mut self, suspended: bool) {

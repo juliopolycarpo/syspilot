@@ -503,7 +503,7 @@ pub fn uninstall(
                 let (pending, tuning) = revert_everything(instance, &data)?;
                 // The values would otherwise stay until the next restart of
                 // the machine or the driver.
-                if let Some(Err(problem)) = tuning.as_ref().map(crate::tuning::run_and_wait) {
+                if let Some(Err(problem)) = tuning.map(crate::tuning::run_and_wait) {
                     notes.push(format!(
                         "Tuning values weren't put back to their defaults ({problem}). \
                          They last until the machine restarts."

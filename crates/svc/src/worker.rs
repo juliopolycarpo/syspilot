@@ -676,8 +676,10 @@ impl Hardware for WorkerHardware {
         self.push_to(pipe);
     }
 
-    fn fan_runtime(&mut self) -> Vec<FanRuntime> {
-        fans_of(&self.fans).runtime.clone()
+    fn with_fan_runtime(&mut self, visit: &mut dyn FnMut(&[FanRuntime])) {
+        // Under the link's lock, which the worker's reader takes to store a
+        // report: `visit` only compares.
+        visit(&fans_of(&self.fans).runtime);
     }
 
     fn set_fans_suspended(&mut self, suspended: bool) {

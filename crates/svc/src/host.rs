@@ -474,12 +474,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// A watched key changed: the enforcer, the power settings and the time
     /// and language settings each look at what concerns them.
     fn key_changed(&mut self, spec: WatchSpec) {
-        let power = self.core.power_watches().contains(&spec);
-        let region = self
-            .core
-            .region_watches()
-            .contains(&spec)
-            .then(|| RegionTrigger::changed_in(&spec.hive));
+        let power = self.core.power_watched(&spec);
+        let region = self.core.region_watched(&spec).then(|| RegionTrigger::changed_in(&spec.hive));
         self.trigger(&TriggerEvent::Change(spec));
         if power {
             self.power_trigger(PowerTrigger::Changed);
@@ -712,10 +708,9 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// is currently needed. Cheap when nothing changed.
     fn settle(&mut self) {
         self.sync_watches();
-        let curves = self.fan_curves_to_follow();
-        let follows_curves = !curves.is_empty();
+        let follows_curves = self.fan_curves_to_follow();
         self.follows_curves = follows_curves;
-        self.sync_fan_plan(curves);
+        self.sync_fan_plan(follows_curves);
         // A curve needs the worker and its sensors even when nobody looks.
         let wants_values = self.parts.logger.is_enabled()
             || self.subscribers.iter().any(|subscriber| subscriber.sensors)
@@ -756,29 +751,39 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         self.poll_fans();
     }
 
-    /// The enabled curves, when this service accepts them and the board may
-    /// follow them. Empty is the idle state: no worker is kept for the fans.
-    /// Before the first look at the machine the board is not known, and the
-    /// curves count, so that the look happens.
-    fn fan_curves_to_follow(&mut self) -> Vec<FanCurve> {
-        let curves = fans::enabled_curves(self.core.profile());
-        if curves.is_empty() || !self.core.fan_control() {
-            return Vec::new();
+    /// Whether the enabled curves are to be followed: this service accepts
+    /// them, there is one, and the board may follow them. `false` is the
+    /// idle state: no worker is kept for the fans. Before the first look at
+    /// the machine the board is not known, and the curves count, so that the
+    /// look happens.
+    fn fan_curves_to_follow(&mut self) -> bool {
+        if fans::enabled(self.core.profile()).next().is_none() || !self.core.fan_control() {
+            return false;
         }
         match self.parts.hardware.known_fan_layout() {
-            Some(layout) if layout.availability != FanAvailability::Controllable => Vec::new(),
-            _ => curves,
+            Some(layout) => layout.availability == FanAvailability::Controllable,
+            None => true,
         }
     }
 
-    /// Hands the hardware the curves when they differ from the last ones.
+    /// Hands the hardware the curves to follow (the enabled ones when
+    /// `follows_curves`, none otherwise) when they differ from the last ones.
     /// The first plan goes out even when it has no curve: the worker that
     /// receives it hands back any channel a crashed worker left in manual
     /// mode, and a plan with no curve is how it learns where the record is.
-    fn sync_fan_plan(&mut self, curves: Vec<FanCurve>) {
-        if !self.core.fan_control() || self.fan_plan.as_deref() == Some(curves.as_slice()) {
+    ///
+    /// Every settle comes here, and nearly every one finds the same curves:
+    /// they are compared in place and copied only when the plan changes.
+    fn sync_fan_plan(&mut self, follows_curves: bool) {
+        if !self.core.fan_control() {
             return;
         }
+        let wanted = fans::enabled(self.core.profile()).filter(|_| follows_curves);
+        if self.fan_plan.as_ref().is_some_and(|plan| plan.iter().eq(wanted)) {
+            return;
+        }
+        let curves =
+            if follows_curves { fans::enabled_curves(self.core.profile()) } else { Vec::new() };
         // One copy is kept to compare with the next look; the plan takes the
         // curves themselves.
         self.fan_plan = Some(curves.clone());
@@ -789,8 +794,12 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// Looks at what the controller reports and tells subscribers when
     /// something they show has changed.
     fn poll_fans(&mut self) {
-        let runtime = self.parts.hardware.fan_runtime();
-        if self.fan_watch.changed(&runtime) {
+        // Compared where the report is kept: this runs after every sample
+        // and almost always finds the same report.
+        let mut changed = false;
+        let watch = &mut self.fan_watch;
+        self.parts.hardware.with_fan_runtime(&mut |runtime| changed = watch.changed(runtime));
+        if changed {
             self.broadcast(ClientEvent::StatusChanged, false);
         }
     }
@@ -1762,9 +1771,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         host.tuner.state().backend.failing.insert(CARD.into(), reason.into());
         let mut events = host.subscribe(false);
         client.command(&Request::SetTuning(vec![power_limit(-20)])).unwrap();
-        // Saving the profile tells subscribers on its own; only a second
-        // change is the line's.
-        wait_for(&mut events, ClientEvent::StatesChanged);
+        // Saving the profile changes nothing the states show and does not
+        // tell subscribers; the line is what does.
         let lines = settled(|| history_lines(&mut client), |lines| !lines.is_empty());
         assert_eq!(
             lines,
@@ -2091,6 +2099,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         host: Host<MemoryStateStore>,
         /// The machine the time and language keeper reaches.
         region: FakeTimeAndLanguage,
+        /// The hardware the host samples, to script and to read back.
+        hardware: FakeHardware,
         log_dir: PathBuf,
     }
 
@@ -2162,11 +2172,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 Some((tuner, mark)) => (Some(tuner), Some(mark)),
                 None => (None, None),
             };
+            let hardware = FakeHardware::default();
             let parts = HostParts {
                 instance: Instance::named(&name).unwrap(),
                 console: true,
                 os_build: 26100,
-                hardware: Box::new(FakeHardware::default()),
+                hardware: Box::new(hardware.clone()),
                 logger: SensorLogger::new(log_dir.clone(), LoggingConfig::default()),
                 log_dir: log_dir.display().to_string(),
                 fan_store_directory: FAN_STORE.into(),
@@ -2175,7 +2186,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 tuner,
                 tuning_mark,
             };
-            Self { host: Host::new(core, queue, parts).unwrap(), region, log_dir }
+            Self { host: Host::new(core, queue, parts).unwrap(), region, hardware, log_dir }
         }
 
         /// Sends `request` as an elevated administrator, `sid` being who
@@ -2336,6 +2347,47 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         assert!(
             seen.contains(&ClientEvent::Sampled),
             "(events of the client that connected): expected a sample | received: {seen:?}"
+        );
+    }
+
+    /// The controller reports the same thing sample after sample. Looking at
+    /// it must not cost a copy or wake the clients.
+    #[test]
+    fn a_report_that_stays_the_same_is_neither_copied_nor_broadcast_at_each_sample() {
+        let mut stepped = SteppedHost::new(&FakeOs::default(), CATALOG);
+        start_logging(&mut stepped, 5);
+        let events = connect_sensor_client(&mut stepped, 7);
+        let status_changes = |events: &std::sync::mpsc::Receiver<ClientEvent>| {
+            events.try_iter().filter(|event| *event == ClientEvent::StatusChanged).count()
+        };
+        status_changes(&events);
+        stepped.hardware.set_fan_runtime(manual_at(40));
+        wait_after_the_due_sample(&mut stepped.host);
+        assert_eq!(
+            status_changes(&events),
+            1,
+            "(first report): expected one StatusChanged for the new report"
+        );
+        for sample in 1..=2 {
+            wait_after_the_due_sample(&mut stepped.host);
+            assert_eq!(
+                status_changes(&events),
+                0,
+                "(StatusChanged after sample {sample} of the same report): expected none"
+            );
+        }
+        assert_eq!(
+            stepped.hardware.fan_runtime_copies(),
+            0,
+            "(copies of the controller's report in two samples of the same report): expected none"
+        );
+
+        stepped.hardware.set_fan_runtime(manual_at(80));
+        wait_after_the_due_sample(&mut stepped.host);
+        assert_eq!(
+            status_changes(&events),
+            1,
+            "(StatusChanged after the target moved by more than a step): expected one"
         );
     }
 

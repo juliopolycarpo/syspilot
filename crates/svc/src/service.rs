@@ -231,12 +231,28 @@ unsafe extern "system" fn on_console_control(_kind: u32) -> i32 {
     1
 }
 
+/// What `SetConsoleCtrlHandler` returned (`registered` is its non-zero
+/// result) as the console run takes it. Without the handler Ctrl+C ends the
+/// process outright, before the loop has put back what it applied and
+/// closed its pipe, so a run that could not register it does not start.
+fn console_handler_result(registered: bool, error_code: u32) -> Result<(), String> {
+    if registered {
+        Ok(())
+    } else {
+        Err(format!(
+            "(Ctrl+C handler): expected the console run to be able to catch it | received: \
+             SetConsoleCtrlHandler failed with error {error_code}"
+        ))
+    }
+}
+
 /// Runs in the console until Ctrl+C or a `Shutdown` request.
 pub fn run_in_console(instance: &Instance) -> Result<(), String> {
     let shared = share(instance)?;
     // SAFETY: the handler has the required signature and lives for the
     // whole process.
-    unsafe { SetConsoleCtrlHandler(Some(on_console_control), 1) };
+    let registered = unsafe { SetConsoleCtrlHandler(Some(on_console_control), 1) } != 0;
+    console_handler_result(registered, last_error_code())?;
     runtime::serve(&shared.instance, true, shared.queue.clone(), || {
         println!("{} is running. Press Ctrl+C to stop.", shared.instance.name());
     })
@@ -247,6 +263,16 @@ mod tests {
     use super::*;
 
     const UNRELATED_CONTROL: u32 = 0x80;
+
+    #[test]
+    fn a_console_run_that_could_not_register_its_ctrl_c_handler_does_not_start() {
+        assert_eq!(console_handler_result(true, 0), Ok(()));
+        let refused = console_handler_result(false, 87).unwrap_err();
+        assert!(
+            refused.contains("(Ctrl+C handler)") && refused.contains("error 87"),
+            "(failed registration, error 87): expected the handler and the code named | received: {refused:?}"
+        );
+    }
 
     #[test]
     fn stop_and_shutdown_stop_the_loop() {

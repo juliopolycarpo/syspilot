@@ -2762,6 +2762,33 @@ mod tests {
         assert_eq!(fixture.state(), ActionState::Compliant);
     }
 
+    /// The service's loop waits for `next_deadline` and sleeps for good when
+    /// it is `None`. A contested entry that is turned off has no retry left:
+    /// its unit is reverted and forgotten, so the loop must idle, with the
+    /// other writer still at it.
+    #[test]
+    fn turning_off_a_contested_entry_leaves_no_deadline() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        fixture.contest_with_nine();
+        assert_eq!(
+            fixture.enforcer.next_deadline(),
+            Some(Duration::from_secs(60)),
+            "(test setup): expected a pending contested retry"
+        );
+
+        fixture.configure(&[]);
+        assert!(fixture.enforcer.reconcile());
+
+        assert_eq!(
+            fixture.enforcer.next_deadline(),
+            None,
+            "(contested entry turned off): expected no deadline, so that the loop idles"
+        );
+        assert_eq!(fixture.enforcer.time_until_deadline(), None);
+        assert_eq!(fixture.kinds().last(), Some(&HistoryKind::Reverted));
+    }
+
     #[test]
     fn reapply_retries_a_contested_entry_immediately() {
         let mut fixture = Fixture::new();

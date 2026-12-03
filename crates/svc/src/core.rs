@@ -339,6 +339,13 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         watches
     }
 
+    /// Whether `spec` is one of [`Self::region_watches`], without building
+    /// the list.
+    pub fn region_watched(&self, spec: &WatchSpec) -> bool {
+        self.region.watched(&self.profile.region, spec)
+            && !matches!(&spec.hive, Hive::User(sid) if self.enforcer.has_signed_out(sid))
+    }
+
     /// What a time and language step changed: `region` as the keeper
     /// reported it, and `states` when it queued history lines, which this
     /// writes.
@@ -405,6 +412,12 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         power::watches(&self.profile.power)
     }
 
+    /// Whether `spec` is one of [`Self::power_watches`], without building
+    /// the list.
+    pub fn power_watched(&self, spec: &WatchSpec) -> bool {
+        power::watched(&self.profile.power, spec)
+    }
+
     /// Lets the power settings and the time and language settings look once
     /// at what they keep, for the `armed` watches the host just opened.
     ///
@@ -433,13 +446,11 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             effects.region |= step.region;
             effects.states |= step.states;
         };
-        let power = self.power_watches();
-        if armed.iter().any(|spec| power.contains(spec)) {
+        if armed.iter().any(|spec| self.power_watched(spec)) {
             note(self.power_trigger(PowerTrigger::Changed, now));
         }
-        let region = self.region_watches();
         let mut triggers: Vec<RegionTrigger> = Vec::new();
-        for spec in armed.iter().filter(|spec| region.contains(spec)) {
+        for spec in armed.iter().filter(|spec| self.region_watched(spec)) {
             let trigger = RegionTrigger::changed_in(&spec.hive);
             if !triggers.contains(&trigger) {
                 triggers.push(trigger);
@@ -822,12 +833,26 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         if let Err(problem) = self.store.save(PROFILE_NAME, &profile.to_toml()) {
             return error(ErrorCode::Failed, format!("The profile couldn't be saved: {problem}"));
         }
+        // `reconcile` reports what it applied, reverted or loaded. It does
+        // not report what the states show without that: which entries are
+        // on, what a custom action is, or a clash set aside (all from
+        // `enabled` and `custom`). The `power` and `region` terms are a
+        // conservative broadcast, kept as before: `Enforcer::status` doesn't
+        // read what the power and time and language keepers wrote, so
+        // nothing proves these changes leave the states alone, and an extra
+        // refresh costs less than a missed one. A change to none of these
+        // (logging, updates, tuning, fans, or a request that changes
+        // nothing) leaves the states as they were.
+        let shows_in_states = profile.enabled != self.profile.enabled
+            || profile.custom != self.profile.custom
+            || profile.power != self.profile.power
+            || profile.region != self.profile.region;
         self.profile = profile;
         self.profile_problem = None;
         self.configure_enforcer();
-        self.enforcer.reconcile();
+        let reconciled = self.enforcer.reconcile();
         effects.profile = true;
-        effects.states = true;
+        effects.states |= reconciled || shows_in_states;
         Response::Ok
     }
 
@@ -975,7 +1000,9 @@ mod tests {
     use syspilot_engine::enforcer::{APPLIED_STATE_NAME, HISTORY_STATE_NAME};
     use syspilot_engine::fake::FakeOs;
     use syspilot_engine::fake::{FakePowerOptions, FakeTimeAndLanguage};
-    use syspilot_engine::os::{Hive, PowerValues, RegValue, UserLanguageSettings};
+    use syspilot_engine::os::{
+        Hive, PowerValues, RegValue, USER_INTERNATIONAL_KEY, UserLanguageSettings,
+    };
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope, Trigger};
     use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind};
@@ -1191,6 +1218,46 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         fixture.ok(set_tweak("other.first", false));
         assert_eq!(fixture.value("First"), None, "it did not exist before");
         assert!(!fixture.status("other.first").enabled);
+    }
+
+    /// A change that touches nothing the states show must not wake every
+    /// client to read them again.
+    #[test]
+    fn a_change_that_leaves_the_states_as_they_were_does_not_tell_them_changed() {
+        let mut fixture = Fixture::new();
+        let logging = LoggingConfig { enabled: true, ..LoggingConfig::default() };
+        let setting = tuning_setting("gpu.amd-699f.bus-3", -20);
+        let unrelated = [
+            ("logging", Request::SetLogging(logging)),
+            ("updates", Request::SetUpdates(UpdateMode::Automatic)),
+            ("tuning", Request::SetTuning(vec![setting])),
+            ("fans", Request::SetFans(Vec::new())),
+            ("turning off what was never on", set_tweak("other.first", false)),
+        ];
+        for (name, request) in unrelated {
+            let effects = fixture.ok(request);
+            assert!(
+                effects.profile && !effects.states,
+                "({name}): expected the profile saved and the states not told | received: {effects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_to_what_the_states_show_tells_them_changed_though_nothing_applies() {
+        let mut fixture = Fixture::new();
+        // Reconcile has nothing to apply for an entry that is off, and the
+        // states still list it.
+        let effects = fixture.ok(Request::PutCustom(custom("custom.scratch", false)));
+        assert!(
+            effects.states,
+            "(custom action added, off): expected the states told | {effects:?}"
+        );
+
+        let effects = fixture.ok(set_tweak("other.first", true));
+        assert!(effects.states, "(tweak on): expected the states told | received: {effects:?}");
+        let effects = fixture.ok(set_tweak("other.first", false));
+        assert!(effects.states, "(tweak off): expected the states told | received: {effects:?}");
     }
 
     #[test]
@@ -2159,6 +2226,15 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(effects.power && !effects.profile, "(plain change): {effects:?}");
         assert_eq!(fixture.core.power_status().hibernation, Some(false), "(turned off)");
         assert!(fixture.core.power_watches().is_empty());
+        let unwatched = WatchSpec {
+            hive: Hive::Machine,
+            key: syspilot_engine::os::HIBERNATION_KEY.into(),
+            subtree: false,
+        };
+        assert!(
+            !fixture.core.power_watched(&unwatched),
+            "(not kept): expected {unwatched:?} not watched"
+        );
 
         let effects = fixture.ok(Request::ChangePower(PowerChange::Enforce(true)));
         assert!(effects.power && effects.profile, "(keeping): {effects:?}");
@@ -2166,6 +2242,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(saved.power.enforce);
         assert_eq!(saved.power.hibernation, Some(false));
         assert_eq!(fixture.core.power_watches().len(), 3);
+        assert!(fixture.core.power_watched(&unwatched), "(kept): expected {unwatched:?} watched");
 
         // Something turns fast startup off; the service starts again.
         fixture.power.set_switches_externally(false, false);
@@ -2451,7 +2528,21 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert_eq!(response, Response::Ok, "(keep): expected Ok | received: {response:?}");
         let user_hive = Hive::User(SID.into());
         let in_user_hive = |watches: Vec<WatchSpec>| watches.iter().any(|w| w.hive == user_hive);
-        let watched = |core: &Core<MemoryStateStore>| in_user_hive(core.region_watches());
+        let language_key = WatchSpec {
+            hive: user_hive.clone(),
+            key: USER_INTERNATIONAL_KEY.into(),
+            subtree: true,
+        };
+        let watched = |core: &Core<MemoryStateStore>| {
+            let listed = in_user_hive(core.region_watches());
+            // The event loop asks `region_watched` instead of the list.
+            assert_eq!(
+                core.region_watched(&language_key),
+                listed,
+                "(region_watched): expected the answer of region_watches() for {language_key:?}"
+            );
+            listed
+        };
         assert!(watched(&fixture.core), "(signed in): expected the user's language key watched");
 
         // The session logs off and is still listed, and the keeper still
