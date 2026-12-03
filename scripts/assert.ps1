@@ -14,7 +14,7 @@
     Complete-Assertion 'arithmetic'
 #>
 
-$script:failures = @()
+$script:AssertionFailures = @()
 
 # The failure message when `$Received` is not `$Expected`, as
 # "(case): expected X | received: Y", or $null when they are equal. An empty
@@ -61,7 +61,7 @@ function Get-ThrownMessage([scriptblock] $Action) {
 
 # Records a failure that is not a comparison, with its whole message.
 function Add-AssertionFailure([string] $Message) {
-    $script:failures += $Message
+    $script:AssertionFailures += $Message
 }
 
 # Ends the script: prints "<name>: all cases passed" and exits with 0, or
@@ -69,8 +69,8 @@ function Add-AssertionFailure([string] $Message) {
 # that reads $LASTEXITCODE after running the script in its own session would
 # otherwise see the code of the last native command the script ran.
 function Complete-Assertion([string] $Name) {
-    if ($script:failures) {
-        $script:failures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
+    if ($script:AssertionFailures) {
+        $script:AssertionFailures | ForEach-Object { Write-Error $_ -ErrorAction Continue }
         exit 1
     }
     "${Name}: all cases passed"

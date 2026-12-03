@@ -39,13 +39,14 @@ function Get-WorkflowLine([string] $Text) {
 
 # The permissions the key at `$Lines[$Index]` grants, as "scope: value" text:
 # an inline value (`permissions: write-all`, `permissions: { contents: write }`)
-# as it is written, or the `scope: value` lines indented below it.
+# as it is written, or the `scope: value` lines indented below it. Quotes are
+# dropped, as YAML reads `contents: "write"` as `contents: write`.
 function Get-PermissionGrant($Lines, [int] $Index) {
     $inline = ($Lines[$Index].Text -replace '^permissions:\s*', '')
-    if ($inline -ne '') { return @($inline) }
+    if ($inline -ne '') { return @($inline -replace '[''"]', '') }
     $grants = @()
     for ($next = $Index + 1; $next -lt $Lines.Count -and $Lines[$next].Indent -gt $Lines[$Index].Indent; $next++) {
-        $grants += $Lines[$next].Text
+        $grants += $Lines[$next].Text -replace '[''"]', ''
     }
     $grants
 }
@@ -92,10 +93,12 @@ function Get-WorkflowPermissionFailure([string] $Name, [string] $Text) {
         while ($end -lt $lines.Count -and $lines[$end].Indent -gt $jobIndent) { $end++ }
         $body = @($lines[($start + 1)..($end - 1)])
 
+        # The job's own keys sit at its first line's indent, whatever the file's
+        # indent step.
         $writes = @()
         $contentsWrite = $false
         foreach ($i in 0..($body.Count - 1)) {
-            if ($body[$i].Indent -eq $jobIndent + 2 -and $body[$i].Text -match '^permissions:') {
+            if ($body[$i].Indent -eq $body[0].Indent -and $body[$i].Text -match '^permissions:') {
                 foreach ($grant in Get-PermissionGrant $body $i) {
                     if (Test-WriteGrant $grant) { $writes += $grant }
                     if ($grant -match '^contents:\s*write\s*$') { $contentsWrite = $true }
@@ -124,6 +127,11 @@ function Get-WorkflowPermissionFailure([string] $Name, [string] $Text) {
         $failures += "($Name jobs): expected one job to run gh release | received: $($releasers -join ', ')"
     }
     $failures
+}
+
+# The workflow files of a folder: GitHub reads both .yml and .yaml.
+function Get-WorkflowFile([string] $Folder) {
+    @(Get-ChildItem -LiteralPath $Folder -File | Where-Object { $_.Extension -in '.yml', '.yaml' })
 }
 
 function Join-Failure($Failures) { (@($Failures) | Where-Object { $_ }) -join "`n" }
@@ -202,17 +210,39 @@ Assert-Equal 'two jobs that run gh release' ("(bad package permissions): expecte
     "(bad jobs): expected one job to run gh release | received: package, publish") `
     (Join-Failure (Get-WorkflowPermissionFailure 'bad' $twoReleasers))
 
+$quotedWrite = $good -replace '(?m)^  package:\r?\n', "  package:`n    permissions:`n      packages: `"write`"`n"
+Assert-Equal 'a quoted write on a build job' "(bad package permissions): expected a read-only job, as it doesn't run gh release | received: packages: write" `
+    (Join-Failure (Get-WorkflowPermissionFailure 'bad' $quotedWrite))
+
+$quotedInline = $good -replace '(?m)^  package:\r?\n', "  package:`n    permissions: { contents: 'write' }`n"
+Assert-Equal 'a quoted inline write on a build job' "(bad package permissions): expected a read-only job, as it doesn't run gh release | received: { contents: write }" `
+    (Join-Failure (Get-WorkflowPermissionFailure 'bad' $quotedInline))
+
+# Indented four spaces a level: the job's permissions are still found.
+$fourSpaces = (($otherJobWrites -split "\r?\n") | ForEach-Object { $_ -replace '^( +)', '$1$1' }) -join "`n"
+Assert-Equal 'a build job with write, four-space indent' "(bad package permissions): expected a read-only job, as it doesn't run gh release | received: packages: write" `
+    (Join-Failure (Get-WorkflowPermissionFailure 'bad' $fourSpaces))
+
+$scratch = Join-Path ([IO.Path]::GetTempPath()) "syspilot-workflow-permissions-$PID"
+New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+try {
+    foreach ($name in 'a.yml', 'b.yaml', 'c.txt') { Set-Content -LiteralPath (Join-Path $scratch $name) -Value '' }
+    Assert-Equal 'workflow files' 'a.yml, b.yaml' ((Get-WorkflowFile $scratch | ForEach-Object Name | Sort-Object) -join ', ')
+} finally {
+    Remove-Item -LiteralPath $scratch -Recurse -Force
+}
+
 # --- The repository's workflows ----------------------------------------------
 
 if ($Path) {
     $workflows = @(Get-Item -LiteralPath $Path)
 } else {
-    $workflows = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '..\.github\workflows') -Filter '*.yml')
+    $workflows = @(Get-WorkflowFile (Join-Path $PSScriptRoot '..\.github\workflows'))
 }
 Assert-Equal 'workflows found' $true ($workflows.Count -gt 0)
 foreach ($workflow in $workflows) {
-    $failures = Get-WorkflowPermissionFailure $workflow.Name (Get-Content -LiteralPath $workflow.FullName -Raw)
-    Assert-Equal "$($workflow.Name) permissions" '' (Join-Failure $failures)
+    $text = Get-Content -LiteralPath $workflow.FullName -Raw
+    Assert-Equal "$($workflow.Name) permissions" '' (Join-Failure (Get-WorkflowPermissionFailure $workflow.Name $text))
 }
 
 Complete-Assertion 'workflow permissions'
