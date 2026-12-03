@@ -597,14 +597,24 @@ impl RegionKeeper {
                 return Ok(None);
             }
             RegionChange::TimeZone(id) => {
-                if self.system.auto_time_zone().unwrap_or(false) {
+                let turned_off = self.system.auto_time_zone().unwrap_or(false);
+                if turned_off {
                     self.system.set_auto_time_zone(false).map_err(|error| {
                         failed("turn off setting the time zone automatically", &error)
                     })?;
                 }
-                self.system
-                    .set_time_zone(&id)
-                    .map_err(|error| failed("set the time zone", &error))?;
+                if let Err(error) = self.system.set_time_zone(&id) {
+                    let mut problem = failed("set the time zone", &error);
+                    // The pick is all or nothing: what this call turned off
+                    // goes back on, or Windows would stop following the
+                    // location for a zone that was never set.
+                    if turned_off && let Err(restore) = self.system.set_auto_time_zone(true) {
+                        problem.message.push_str(&format!(
+                            " It also couldn't turn setting the time zone automatically back on, so that is still off. {restore}"
+                        ));
+                    }
+                    return Err(problem);
+                }
                 next.time_zone = Some(id);
                 next.auto_time_zone = Some(false);
             }
@@ -1277,6 +1287,81 @@ mod tests {
             (next.time_zone.as_deref(), next.auto_time_zone),
             (Some(BRASILIA), Some(false)),
             "(kept time zone): expected the one picked, with the automatic one off"
+        );
+    }
+
+    #[test]
+    fn a_time_zone_that_fails_to_set_turns_the_automatic_one_back_on() {
+        let (system, _, mut keeper) = keeper();
+        system.set_time_externally("UTC", true, true);
+        system.fail(RegionPart::TimeZone);
+        let config = RegionConfig { enforce: true, ..RegionConfig::default() };
+
+        let error =
+            keeper.change(RegionChange::TimeZone(BRASILIA.into()), &config, Some(SID)).unwrap_err();
+
+        assert!(
+            error.message.starts_with("Windows didn't set the time zone."),
+            "(error of a time zone that failed to set): expected it to say what didn't happen | received: {}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("back on"),
+            "(error of a time zone that failed to set): expected nothing about the restore, which worked | received: {}",
+            error.message
+        );
+        assert_eq!(
+            system.auto_time_zone(),
+            Ok(true),
+            "(automatic time zone after a pick that failed): expected it back on"
+        );
+    }
+
+    #[test]
+    fn a_time_zone_that_fails_to_set_while_the_automatic_one_cannot_come_back_says_both() {
+        let (system, _, mut keeper) = keeper();
+        system.set_time_externally("UTC", true, true);
+        system.fail(RegionPart::TimeZone);
+        // The turn off works; the turn back on does not.
+        system.fail_auto_time_zone_writes_after(1);
+
+        let error = keeper
+            .change(RegionChange::TimeZone(BRASILIA.into()), &RegionConfig::default(), None)
+            .unwrap_err();
+
+        assert!(
+            error.message.contains("Windows didn't set the time zone.")
+                && error
+                    .message
+                    .contains("couldn't turn setting the time zone automatically back on"),
+            "(error when the pick and the restore both failed): expected both to be named | received: {}",
+            error.message
+        );
+        assert_eq!(
+            system.auto_time_zone(),
+            Ok(false),
+            "(automatic time zone when it couldn't be turned back on): expected it still off"
+        );
+    }
+
+    #[test]
+    fn a_time_zone_windows_does_not_list_leaves_the_automatic_one_on() {
+        let (system, _, mut keeper) = keeper();
+        system.set_time_externally("UTC", true, true);
+
+        let error = keeper
+            .change(
+                RegionChange::TimeZone("Mars Standard Time".into()),
+                &RegionConfig::default(),
+                None,
+            )
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::NotFound, "(unlisted zone): expected NotFound");
+        assert_eq!(
+            system.auto_time_zone(),
+            Ok(true),
+            "(automatic time zone after an unlisted zone was refused): expected it still on"
         );
     }
 

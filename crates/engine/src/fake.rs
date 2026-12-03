@@ -855,6 +855,9 @@ struct TimeAndLanguageState {
     /// Whether a sync is refused as too large a correction.
     refusing_corrections: bool,
     failing: std::collections::HashSet<RegionPart>,
+    /// How many more writes of the automatic time zone succeed before they
+    /// fail, while reads keep working. `None` for no limit.
+    auto_time_zone_writes_left: Option<usize>,
     writes: usize,
 }
 
@@ -887,6 +890,7 @@ impl Default for FakeTimeAndLanguage {
             display_languages: vec!["en-US".into(), "pt-BR".into()],
             refusing_corrections: false,
             failing: std::collections::HashSet::new(),
+            auto_time_zone_writes_left: None,
             writes: 0,
         })))
     }
@@ -932,6 +936,13 @@ impl FakeTimeAndLanguage {
         lock(&self.0).failing.remove(&part);
     }
 
+    /// Lets `allowed` more writes of the automatic time zone succeed and
+    /// fails the ones after, while reading it keeps working: the setting that
+    /// turned off and can't be turned back on.
+    pub fn fail_auto_time_zone_writes_after(&self, allowed: usize) {
+        lock(&self.0).auto_time_zone_writes_left = Some(allowed);
+    }
+
     /// How many time settings were written through the trait.
     pub fn writes(&self) -> usize {
         lock(&self.0).writes
@@ -972,6 +983,12 @@ impl TimeAndLanguage for FakeTimeAndLanguage {
     fn set_auto_time_zone(&self, on: bool) -> Result<(), OsError> {
         let mut state = lock(&self.0);
         state.check(RegionPart::AutoTimeZone, "configure service tzautoupdate")?;
+        if let Some(left) = state.auto_time_zone_writes_left.as_mut() {
+            if *left == 0 {
+                return Err(OsError::new(OsErrorKind::Other, "configure service tzautoupdate", 1));
+            }
+            *left -= 1;
+        }
         state.auto_time_zone = on;
         state.writes += 1;
         Ok(())
@@ -1180,6 +1197,25 @@ mod tests {
             system.display_languages(),
             ["en-US", "pt-BR"],
             "(display languages): expected the installed ones"
+        );
+    }
+
+    #[test]
+    fn automatic_time_zone_writes_fail_after_the_allowed_ones_and_reads_keep_working() {
+        let system = FakeTimeAndLanguage::default();
+        system.fail_auto_time_zone_writes_after(1);
+
+        system.set_auto_time_zone(true).unwrap();
+        let second = system.set_auto_time_zone(false).map_err(|error| error.kind);
+        assert_eq!(
+            second,
+            Err(OsErrorKind::Other),
+            "(second write of the automatic time zone): expected it to fail"
+        );
+        assert_eq!(
+            (system.auto_time_zone(), system.writes()),
+            (Ok(true), 1),
+            "(automatic time zone and writes): expected the first write kept, read still working"
         );
     }
 
