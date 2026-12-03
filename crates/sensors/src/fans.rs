@@ -442,9 +442,17 @@ mod active {
             // The sample is empty: the curve's source has no value in it.
             fans.tick(&Sample { values: &[], at: Instant::now() });
             let runtime = fans.take_changes().unwrap();
-            assert_eq!(runtime[0].phase, FanPhase::FailSafe);
-            assert_eq!(runtime[0].target_duty_pct, Some(100));
-            assert_eq!(handles.fan_writes().last(), Some(&(0x109, 0xFF)));
+            assert_eq!(
+                (runtime[0].phase, runtime[0].target_duty_pct),
+                (FanPhase::FailSafe, Some(100)),
+                "(uncovered source): expected the fail-safe phase at 100 % | received: {runtime:?}"
+            );
+            assert_eq!(
+                handles.fan_writes().last(),
+                Some(&(0x109, 0xFF)),
+                "(uncovered source): expected full duty written last | received: {:?}",
+                handles.fan_writes()
+            );
         }
 
         #[test]
@@ -454,10 +462,25 @@ mod active {
             fans.set_plan(plan(vec![curve(true)]));
             step(&mut fans, Some(45.0), 5);
             let writes = handles.fan_writes();
+            // 102 is both BIOS_DUTY and the curve's 40 % at 45 C, so checking
+            // for that one write would also pass after a fail-safe (0xFF) or
+            // any other write: the whole list has to be empty.
             assert!(
-                !writes.contains(&(0x109, 102)),
-                "(missing source): expected no manual duty from a source the hub lacks | \
+                writes.is_empty(),
+                "(missing source): expected no register written for a source the hub lacks | \
                  received: {writes:?}"
+            );
+            assert!(
+                fans.needs_steps(),
+                "(missing source): expected the session kept open and waiting for a reading | \
+                 received: no session to step"
+            );
+            let runtime = fans.take_changes();
+            assert_eq!(
+                runtime,
+                Some(pwm1_in(FanPhase::Bios)),
+                "(missing source): expected pwm1 reported once, still in the BIOS phase | \
+                 received: {runtime:?}"
             );
         }
 
@@ -467,17 +490,40 @@ mod active {
             fans.set_plan(plan(vec![curve(true)]));
             step(&mut fans, Some(45.0), 3);
             fans.suspend();
-            assert_eq!(handles.fan_writes().last(), Some(&(0x102, BIOS_MODE)));
+            assert_eq!(
+                handles.fan_writes().last(),
+                Some(&(0x102, BIOS_MODE)),
+                "(suspend): expected the BIOS mode written back | received: {:?}",
+                handles.fan_writes()
+            );
 
             fans.resume();
             step(&mut fans, Some(45.0), 3);
-            assert_eq!(fans.take_changes().unwrap()[0].phase, FanPhase::Manual);
+            let resumed = fans.take_changes();
+            assert_eq!(
+                resumed.as_ref().map(|runtime| runtime[0].phase),
+                Some(FanPhase::Manual),
+                "(resume): expected manual control after 3 good readings | received: {resumed:?}"
+            );
             fans.stop();
-            assert_eq!(handles.fan_writes().last(), Some(&(0x102, BIOS_MODE)));
-            assert!(!fans.needs_steps());
+            assert_eq!(
+                handles.fan_writes().last(),
+                Some(&(0x102, BIOS_MODE)),
+                "(stop): expected the BIOS mode written back | received: {:?}",
+                handles.fan_writes()
+            );
+            assert!(
+                !fans.needs_steps(),
+                "(stop): expected no session left to step | received: one still open"
+            );
             let writes = handles.fan_writes().len();
             step(&mut fans, Some(45.0), 3);
-            assert_eq!(handles.fan_writes().len(), writes, "nothing is written after a stop");
+            assert_eq!(
+                handles.fan_writes().len(),
+                writes,
+                "(steps after a stop): expected no register written | received: {:?}",
+                handles.fan_writes()
+            );
         }
 
         #[test]
@@ -502,7 +548,11 @@ mod active {
             // A plan that leaves no session (nothing to follow) closes it too.
             fans.set_plan(plan(vec![curve(true)]));
             fans.set_plan(plan(Vec::new()));
-            assert_eq!(handles.buses_still_open(), 0);
+            assert_eq!(
+                handles.buses_still_open(),
+                0,
+                "(plan without curves): expected the session's bus closed | received one still open"
+            );
         }
 
         #[test]
@@ -525,9 +575,23 @@ mod active {
             step(&mut fans, Some(45.0), 3);
             fans.take_changes();
             fans.set_plan(plan(vec![curve(false)]));
-            assert_eq!(handles.fan_writes().last(), Some(&(0x102, BIOS_MODE)));
-            assert_eq!(fans.take_changes(), Some(Vec::new()));
-            assert!(!fans.needs_steps());
+            assert_eq!(
+                handles.fan_writes().last(),
+                Some(&(0x102, BIOS_MODE)),
+                "(disabled curve): expected the BIOS mode written back | received: {:?}",
+                handles.fan_writes()
+            );
+            let runtime = fans.take_changes();
+            assert_eq!(
+                runtime,
+                Some(Vec::new()),
+                "(disabled curve): expected an empty report, nothing to follow | received: \
+                 {runtime:?}"
+            );
+            assert!(
+                !fans.needs_steps(),
+                "(disabled curve): expected no session left to step | received: one still open"
+            );
         }
 
         fn crashed_fans() -> (Fans, ReplayHandles) {
@@ -555,36 +619,89 @@ mod active {
                 "(recovery): expected pwm1's BIOS mode written back | received: {:?}",
                 handles.fan_writes()
             );
-            assert_eq!(handles.stored_channels(), Vec::<String>::new(), "the record is cleared");
-            assert_eq!(fans.take_changes(), Some(pwm1_in(FanPhase::Bios)));
-            assert!(!fans.needs_steps(), "nothing is left to follow, so no session is kept");
+            assert_eq!(
+                handles.stored_channels(),
+                Vec::<String>::new(),
+                "(recovery): expected the record cleared | received: {:?}",
+                handles.stored_channels()
+            );
+            let runtime = fans.take_changes();
+            assert_eq!(
+                runtime,
+                Some(pwm1_in(FanPhase::Bios)),
+                "(recovery): expected pwm1 reported in the BIOS phase | received: {runtime:?}"
+            );
+            assert!(
+                !fans.needs_steps(),
+                "(recovery): expected no session kept, nothing to follow | received: one open"
+            );
         }
 
         #[test]
         fn a_plan_whose_only_curve_is_disabled_still_hands_the_crashed_channel_back() {
             let (mut fans, handles) = crashed_fans();
             fans.set_plan(plan(vec![curve(false)]));
-            assert_eq!(handles.fan_writes().last(), Some(&(0x102, BIOS_MODE)));
-            assert_eq!(handles.stored_channels(), Vec::<String>::new());
-            assert!(!fans.needs_steps());
+            assert_eq!(
+                handles.fan_writes().last(),
+                Some(&(0x102, BIOS_MODE)),
+                "(recovery, disabled curve): expected the BIOS mode written back | received: {:?}",
+                handles.fan_writes()
+            );
+            assert_eq!(
+                handles.stored_channels(),
+                Vec::<String>::new(),
+                "(recovery, disabled curve): expected the record cleared | received: {:?}",
+                handles.stored_channels()
+            );
+            assert!(
+                !fans.needs_steps(),
+                "(recovery, disabled curve): expected no session kept | received: one open"
+            );
         }
 
         #[test]
         fn a_plan_with_nothing_to_follow_and_nothing_to_hand_back_writes_nothing() {
             let (mut fans, handles) = fans_on_replay();
             fans.set_plan(plan(Vec::new()));
-            assert!(handles.fan_writes().is_empty());
-            assert_eq!(fans.take_changes(), None, "an idle worker says nothing");
-            assert!(!fans.needs_steps());
+            assert!(
+                handles.fan_writes().is_empty(),
+                "(idle plan): expected no register written | received: {:?}",
+                handles.fan_writes()
+            );
+            let runtime = fans.take_changes();
+            assert_eq!(
+                runtime, None,
+                "(idle plan): expected nothing to report from an idle worker | received: \
+                 {runtime:?}"
+            );
+            assert!(
+                !fans.needs_steps(),
+                "(idle plan): expected no session to step | received: one open"
+            );
         }
 
         #[test]
         fn a_crashed_channel_is_handed_back_before_its_curve_takes_it() {
             let (mut fans, handles) = crashed_fans();
             fans.set_plan(plan(vec![curve(true)]));
-            assert_eq!(handles.fan_writes().last(), Some(&(0x102, BIOS_MODE)), "recovery first");
-            assert_eq!(handles.stored_channels(), Vec::<String>::new());
-            assert!(fans.needs_steps(), "the curve is followed from here");
+            assert_eq!(
+                handles.fan_writes().last(),
+                Some(&(0x102, BIOS_MODE)),
+                "(recovery before the curve): expected the BIOS mode written back first | \
+                 received: {:?}",
+                handles.fan_writes()
+            );
+            assert_eq!(
+                handles.stored_channels(),
+                Vec::<String>::new(),
+                "(recovery before the curve): expected the record cleared | received: {:?}",
+                handles.stored_channels()
+            );
+            assert!(
+                fans.needs_steps(),
+                "(recovery before the curve): expected the curve followed from here | \
+                 received: no session to step"
+            );
         }
 
         #[test]
@@ -594,18 +711,36 @@ mod active {
             let mut fans = Fans::new(Some(access), vec![CPU.to_owned()]);
             fans.set_plan(plan(vec![curve(true)]));
             let runtime = fans.take_changes().unwrap();
-            assert_eq!(runtime[0].phase, FanPhase::Bios);
-            assert_eq!(runtime[0].problem.as_deref(), Some(REFUSAL), "{runtime:?}");
-            assert!(!fans.needs_steps());
-            assert!(handles.fan_writes().is_empty());
+            assert_eq!(
+                (runtime[0].phase, runtime[0].problem.as_deref()),
+                (FanPhase::Bios, Some(REFUSAL)),
+                "(refused session): expected the BIOS phase with the refusal | received: \
+                 {runtime:?}"
+            );
+            assert!(
+                !fans.needs_steps(),
+                "(refused session): expected no session to step | received: one open"
+            );
+            assert!(
+                handles.fan_writes().is_empty(),
+                "(refused session): expected no register written | received: {:?}",
+                handles.fan_writes()
+            );
         }
 
         #[test]
         fn a_board_without_access_opens_nothing_for_any_plan() {
             let mut fans = Fans::new(None, vec![CPU.to_owned()]);
             fans.set_plan(plan(vec![curve(true)]));
-            assert!(!fans.needs_steps());
-            assert!(fans.take_changes().is_none());
+            assert!(
+                !fans.needs_steps(),
+                "(board without access): expected no session to step | received: one open"
+            );
+            let runtime = fans.take_changes();
+            assert!(
+                runtime.is_none(),
+                "(board without access): expected nothing to report | received: {runtime:?}"
+            );
         }
 
         #[test]
@@ -713,8 +848,19 @@ mod active {
             fans.stop();
 
             let runtime = fans.take_changes().unwrap();
-            assert_eq!(runtime[0].phase, FanPhase::ReleasePending, "{runtime:?}");
-            assert_eq!(handles.stored_channels(), ["pwm1"], "the next start recovers it");
+            assert_eq!(
+                runtime[0].phase,
+                FanPhase::ReleasePending,
+                "(last stop on a held bus): expected ReleasePending, not Bios | received: \
+                 {runtime:?}"
+            );
+            assert_eq!(
+                handles.stored_channels(),
+                ["pwm1"],
+                "(last stop on a held bus): expected the record kept for the next start | \
+                 received: {:?}",
+                handles.stored_channels()
+            );
         }
 
         #[test]
