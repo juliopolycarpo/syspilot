@@ -3038,3 +3038,36 @@ other two dialogs the same way was not asked for: showing a level changes no
 setting, and the tuning dialog is about unstable clocks, not about protection.
 
 **Cost.** One more key press for someone who turns such a tweak on on purpose.
+
+## 77. An apply that failed keeps its unit when the state isn't the snapshot
+
+**Decision.** When the first write of a unit fails, the engine reads the state
+again (`ops::holds_snapshot`). A state that still equals the saved original
+drops the unit, as before: nothing changed, the next reconcile captures the
+original again. Any other state, or one that can't be read, keeps the unit with
+its snapshot and the failure as its problem, so that turning the entry off
+writes the original back. A command holds no state and is always dropped:
+running its `undo` for an `apply` that failed would undo something that never
+worked.
+
+**Why.** The Windows backends make several writes. A power plan gets its AC
+value, then its DC value, then `PowerSetActiveScheme` for the active plan; a
+service gets its start type from `ChangeServiceConfigW` and then its delayed-start
+flag from `ChangeServiceConfig2W`; a registry write can create keys before
+`RegSetValueExW` fails. A failure after the first of these leaves the value
+changed. The unit and its snapshot were dropped on the belief that nothing was
+written, so the next reconcile read the tweaked value as the original, the
+failure repeated, and turning the entry off reverted nothing: the system kept
+the tweak for good.
+
+**Alternatives.** Keeping every unit whose apply failed was dropped: a refusal
+that changed nothing (a protected key) would leave a unit that reverts by
+writing the value it already has, and a history line for a revert nobody needed.
+Having each backend undo its own partial work was dropped because an undo can
+fail the same way as the write.
+
+**Cost.** A kept unit is not captured again, so it is tried again only by its
+triggers (boot, change, an interval, "Apply again") and no longer by every
+reconcile. Its state reads as the value it holds: after a refused activation the
+active plan's values are in place and show Compliant though they take effect
+only at the next activation.

@@ -216,6 +216,8 @@ impl Registry for FakeRegistry {
 struct ServicesState {
     start: BTreeMap<String, ServiceStart>,
     protected: BTreeSet<String>,
+    /// Services whose delayed-start flag can't be set.
+    delay_refused: BTreeSet<String>,
     changes: usize,
     /// The registry the services' `Start` and `DelayedAutostart` values live
     /// in, when linked. Their start types are then those values and `start`
@@ -309,6 +311,15 @@ impl FakeServices {
         lock(&self.0).protected.insert(service.to_ascii_lowercase());
     }
 
+    /// Makes `set_start_type` fail partway for `service` when it sets an
+    /// automatic start: the start type is stored and then the call answers
+    /// access denied, as Windows does when `ChangeServiceConfig2W` refuses
+    /// the delayed-start flag after `ChangeServiceConfigW` has changed the
+    /// start type.
+    pub fn refuse_delayed_start(&self, service: &str) {
+        lock(&self.0).delay_refused.insert(service.to_ascii_lowercase());
+    }
+
     /// Number of configuration changes the engine made.
     pub fn engine_changes(&self) -> usize {
         lock(&self.0).changes
@@ -331,19 +342,24 @@ impl Services for FakeServices {
         if state.protected.contains(&name) {
             return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
         }
+        // The delayed-start flag is set after the start type, and only for an
+        // automatic one: the refusal comes with the change already made.
+        let delay_refused = state.delay_refused.contains(&name)
+            && matches!(start, ServiceStart::Automatic | ServiceStart::AutomaticDelayed);
+        let refusal = || OsError::new(OsErrorKind::AccessDenied, context.clone(), 5);
         if let Some(registry) = state.registry.clone() {
             if read_start(&registry, service)?.is_none() {
                 return Err(OsError::new(OsErrorKind::NotFound, context, 1060));
             }
             store_start(&registry, service, start);
             state.changes += 1;
-            return Ok(());
+            return if delay_refused { Err(refusal()) } else { Ok(()) };
         }
         match state.start.get_mut(&name) {
             Some(current) => {
                 *current = start;
                 state.changes += 1;
-                Ok(())
+                if delay_refused { Err(refusal()) } else { Ok(()) }
             }
             None => Err(OsError::new(OsErrorKind::NotFound, context, 1060)),
         }
@@ -391,6 +407,8 @@ struct PowerOptionsState {
     failing: Vec<PowerRead>,
     /// The (plan, subgroup, setting) whose [`PowerOptions::read_value`] fails.
     failing_values: Vec<(String, String, String)>,
+    /// Whether activating a plan is refused.
+    activation_refused: bool,
 }
 
 impl PowerOptionsState {
@@ -483,6 +501,20 @@ impl FakePowerOptions {
         lock(&self.0).failing.retain(|failing| *failing != read);
     }
 
+    /// Makes activating a plan fail from now on, with access denied. A
+    /// [`PowerOptions::write_value`] to the active plan stores its values and
+    /// then fails, as Windows does when `PowerSetActiveScheme` refuses after
+    /// the indexes were written; [`PowerOptions::set_active_plan`] changes
+    /// nothing.
+    pub fn fail_activation(&self) {
+        lock(&self.0).activation_refused = true;
+    }
+
+    /// Lets plans be activated again after [`Self::fail_activation`].
+    pub fn stop_failing_activation(&self) {
+        lock(&self.0).activation_refused = false;
+    }
+
     /// Makes reading one setting of one plan fail from now on, with access
     /// denied, while the same setting of other plans and every other read
     /// answer as before. [`PowerRead`] can't say this: it fails a whole
@@ -534,6 +566,13 @@ impl PowerOptions for FakePowerOptions {
     fn set_active_plan(&self, plan: &str) -> Result<(), OsError> {
         let mut state = lock(&self.0);
         state.plan_mut(plan, || format!("activate power plan {plan}"))?;
+        if state.activation_refused {
+            return Err(OsError::new(
+                OsErrorKind::AccessDenied,
+                format!("activate power plan {plan}"),
+                5,
+            ));
+        }
         state.active = plan.to_owned();
         state.writes += 1;
         Ok(())
@@ -573,6 +612,11 @@ impl PowerOptions for FakePowerOptions {
         values.ac = ac.unwrap_or(values.ac);
         values.dc = dc.unwrap_or(values.dc);
         state.writes += 1;
+        // Activation comes last and only the active plan needs it, so a
+        // refusal leaves the values written.
+        if state.activation_refused && state.active == plan {
+            return Err(OsError::new(OsErrorKind::AccessDenied, context(), 5));
+        }
         Ok(())
     }
 
@@ -1497,6 +1541,62 @@ mod tests {
             Some(PowerValues { ac: 600, dc: 300 }),
             "(failing value read): expected the stored value untouched"
         );
+    }
+
+    #[test]
+    fn a_refused_activation_fails_a_write_to_the_active_plan_after_storing_its_values() {
+        const OTHER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+        let options = FakePowerOptions::default();
+        for plan in [PLAN, OTHER] {
+            options.add_plan(plan, "A plan");
+            options.define(plan, "sub", "set", PowerValues { ac: 600, dc: 300 });
+        }
+        options.fail_activation();
+
+        // The active plan is the first one added.
+        let error = options
+            .write_value(PLAN, "sub", "set", Some(1), None)
+            .expect_err("(write to the active plan): expected the activation refused");
+        assert_eq!(error.kind, OsErrorKind::AccessDenied, "(refused activation): {error}");
+        assert_eq!(
+            options.value(PLAN, "sub", "set"),
+            Some(PowerValues { ac: 1, dc: 300 }),
+            "(refused activation): expected the values written before it"
+        );
+        assert_eq!(options.write_value(OTHER, "sub", "set", Some(2), None), Ok(()));
+        assert_eq!(
+            options.set_active_plan(OTHER).map_err(|error| error.kind),
+            Err(OsErrorKind::AccessDenied),
+            "(activating a plan): expected it refused"
+        );
+        assert_eq!(options.active_plan().ok().as_deref(), Some(PLAN), "(refused): active plan");
+
+        options.stop_failing_activation();
+        assert_eq!(options.write_value(PLAN, "sub", "set", Some(3), None), Ok(()));
+        assert_eq!(options.set_active_plan(OTHER), Ok(()));
+    }
+
+    #[test]
+    fn a_refused_delayed_start_leaves_the_start_type_changed_for_an_automatic_start_only() {
+        let services = FakeServices::default();
+        services.install("Svc", ServiceStart::Disabled);
+        services.refuse_delayed_start("Svc");
+
+        assert_eq!(
+            services.set_start_type("Svc", ServiceStart::Manual),
+            Ok(()),
+            "(manual start): expected no delayed-start flag to refuse"
+        );
+        let error = services
+            .set_start_type("Svc", ServiceStart::AutomaticDelayed)
+            .expect_err("(automatic start): expected the delayed-start flag refused");
+        assert_eq!(error.kind, OsErrorKind::AccessDenied, "(refused delayed start): {error}");
+        assert_eq!(
+            services.start_type("Svc"),
+            Ok(Some(ServiceStart::AutomaticDelayed)),
+            "(refused delayed start): expected the start type already changed"
+        );
+        assert_eq!(services.engine_changes(), 2);
     }
 
     #[test]
