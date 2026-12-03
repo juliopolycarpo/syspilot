@@ -1955,7 +1955,12 @@ mod tests {
         log.lock().unwrap().clear();
         chip.discover(&mut io).unwrap();
         chip.read(&mut io).unwrap();
-        for write in log.lock().unwrap().iter() {
+        let writes = log.lock().unwrap();
+        assert!(
+            !writes.is_empty(),
+            "(it87xx read): expected index writes to check | received: none"
+        );
+        for write in writes.iter() {
             assert!(
                 matches!(write, SuperIoWrite::HwmIndex { .. }),
                 "(it87xx read): expected only index writes | received: {write:?}"

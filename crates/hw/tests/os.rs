@@ -78,10 +78,26 @@ fn probing_twice_gives_the_same_sensor_set() {
 
 #[test]
 fn os_probe_builds_every_module_provider() {
-    let all: usize = os::probe().iter().map(|provider| provider.sensors().len()).sum();
-    let per_module: usize = probe_everything().iter().map(|p| p.specs.len()).sum();
-    assert_eq!(all, per_module, "os::probe sensors vs sum of module probes");
-    assert!(all > 0, "os::probe: expected at least the CPU and memory sensors | received none");
+    let keys_of = |specs: Vec<SensorSpec>| -> Vec<String> {
+        let mut keys: Vec<String> = specs.into_iter().map(|spec| spec.key).collect();
+        keys.sort();
+        keys
+    };
+    let all: Vec<SensorSpec> = os::probe().iter().flat_map(|provider| provider.sensors()).collect();
+    for expected in [DeviceClass::Cpu, DeviceClass::Memory] {
+        assert!(
+            all.iter().any(|spec| spec.class == expected),
+            "(os::probe device class {expected:?}): expected a sensor on every Windows machine | received none of {} sensors",
+            all.len()
+        );
+    }
+    let per_module: Vec<SensorSpec> =
+        probe_everything().into_iter().flat_map(|probed| probed.specs).collect();
+    assert_eq!(
+        keys_of(all),
+        keys_of(per_module),
+        "(os::probe sensor keys): expected the union of the module probes"
+    );
 }
 
 #[test]

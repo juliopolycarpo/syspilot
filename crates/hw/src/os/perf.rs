@@ -2551,7 +2551,9 @@ mod tests {
             );
             Some((oracle.value(expected)?, query.value(clock)?))
         });
-        let Some((pdh, read)) = both else { return };
+        let (pdh, read) = both.expect(
+            "(% Processor Performance): expected a value from both within 10 s | received: none",
+        );
         // Both read the same provider over the same interval, a few microseconds apart.
         assert!(
             (pdh - read).abs() <= 0.25 * pdh.max(read),
@@ -2684,9 +2686,9 @@ mod tests {
             control.collect();
             control.value(control_clock)
         });
-        if read_here.is_none() {
-            return;
-        }
+        read_here.expect(
+            "(% Processor Performance on the opening thread): expected a value within 10 s | received: none",
+        );
 
         let mut query = Query::new();
         let clock = query

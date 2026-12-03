@@ -328,7 +328,12 @@ mod tests {
 
     #[test]
     fn two_readings_in_one_boot_are_the_same_boot() {
-        assert_eq!(BootId::current(), BootId::current(), "(boot id of two readings)");
+        let read = || {
+            BootId::current().expect(
+                "(boot id): expected the System process's creation time to be readable | received: none",
+            )
+        };
+        assert_eq!(read(), read(), "(boot id of two readings)");
     }
 
     #[test]
