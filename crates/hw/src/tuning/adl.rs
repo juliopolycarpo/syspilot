@@ -101,10 +101,13 @@ type MainDestroy = unsafe extern "C" fn(Context) -> i32;
 type AdapterCount = unsafe extern "C" fn(Context, *mut i32) -> i32;
 type AdapterInfoGet = unsafe extern "C" fn(Context, *mut AdapterInfo, i32) -> i32;
 type OverdriveCaps = unsafe extern "C" fn(Context, i32, *mut i32, *mut i32, *mut i32) -> i32;
-type CapabilitiesGet = unsafe extern "C" fn(Context, i32, *mut OdnCapabilities) -> i32;
+/// A function that takes the context, an adapter index and one structure `T`
+/// to fill or read, which [`AdlLibrary::adapter_call`] calls.
+type AdapterCall<T> = unsafe extern "C" fn(Context, i32, *mut T) -> i32;
+type CapabilitiesGet = AdapterCall<OdnCapabilities>;
 type LevelsCall = unsafe extern "C" fn(Context, i32, *mut LevelsHeader) -> i32;
-type FanCall = unsafe extern "C" fn(Context, i32, *mut OdnFan) -> i32;
-type PowerCall = unsafe extern "C" fn(Context, i32, *mut OdnPower) -> i32;
+type FanCall = AdapterCall<OdnFan>;
+type PowerCall = AdapterCall<OdnPower>;
 
 /// Memory for the library's own allocations. None of the functions bound
 /// here allocates through it; it exists because creating a context requires
@@ -431,6 +434,27 @@ fn write_levels(
     checked(function, code)
 }
 
+impl AdlLibrary {
+    /// Calls `call`, one of the library's per-adapter functions bound as
+    /// `AdapterCall<T>`, with the open context, `adapter` and `value`, and
+    /// turns its code into a result named after `function`.
+    fn adapter_call<T>(
+        &self,
+        function: &'static str,
+        call: AdapterCall<T>,
+        adapter: i32,
+        value: &mut T,
+    ) -> Result<(), AdlError> {
+        // SAFETY: `call` was bound by `open` with the signature the SDK
+        // declares, and `export`'s contract fixes the structure it takes as
+        // `T`, whose layout is that of the SDK's structure. `value` is an
+        // exclusive reference, valid for the reads and writes of one `T`, and
+        // the context is open until `self` drops.
+        let code = unsafe { call(self.context, adapter, value) };
+        checked(function, code)
+    }
+}
+
 impl Drop for AdlLibrary {
     fn drop(&mut self) {
         // SAFETY: the context was created by this library and is destroyed
@@ -486,11 +510,8 @@ impl AdlApi for AdlLibrary {
 
     fn capabilities(&mut self, adapter: i32) -> Result<OdnCapabilities, AdlError> {
         let mut capabilities = OdnCapabilities::default();
-        // SAFETY: `OdnCapabilities` has the layout of `ADLODNCapabilitiesX2`
-        // and is valid for the write.
-        let code =
-            unsafe { (self.functions.capabilities)(self.context, adapter, &mut capabilities) };
-        checked("ADL2_OverdriveN_CapabilitiesX2_Get", code)?;
+        let call = self.functions.capabilities;
+        self.adapter_call("ADL2_OverdriveN_CapabilitiesX2_Get", call, adapter, &mut capabilities)?;
         Ok(capabilities)
     }
 
@@ -526,32 +547,30 @@ impl AdlApi for AdlLibrary {
 
     fn fan(&mut self, adapter: i32) -> Result<OdnFan, AdlError> {
         let mut fan = OdnFan::default();
-        // SAFETY: `OdnFan` has the layout of `ADLODNFanControl`.
-        let code = unsafe { (self.functions.fan_get)(self.context, adapter, &mut fan) };
-        checked("ADL2_OverdriveN_FanControl_Get", code)?;
+        let call = self.functions.fan_get;
+        self.adapter_call("ADL2_OverdriveN_FanControl_Get", call, adapter, &mut fan)?;
         Ok(fan)
     }
 
     fn set_fan(&mut self, adapter: i32, fan: &OdnFan) -> Result<(), AdlError> {
+        // A copy: the library takes a mutable pointer, though it only reads.
         let mut fan = *fan;
-        // SAFETY: as in `fan`; the library reads the structure.
-        let code = unsafe { (self.functions.fan_set)(self.context, adapter, &mut fan) };
-        checked("ADL2_OverdriveN_FanControl_Set", code)
+        let call = self.functions.fan_set;
+        self.adapter_call("ADL2_OverdriveN_FanControl_Set", call, adapter, &mut fan)
     }
 
     fn power(&mut self, adapter: i32) -> Result<OdnPower, AdlError> {
         let mut power = OdnPower::default();
-        // SAFETY: `OdnPower` has the layout of `ADLODNPowerLimitSetting`.
-        let code = unsafe { (self.functions.power_get)(self.context, adapter, &mut power) };
-        checked("ADL2_OverdriveN_PowerLimit_Get", code)?;
+        let call = self.functions.power_get;
+        self.adapter_call("ADL2_OverdriveN_PowerLimit_Get", call, adapter, &mut power)?;
         Ok(power)
     }
 
     fn set_power(&mut self, adapter: i32, power: &OdnPower) -> Result<(), AdlError> {
+        // A copy, as in `set_fan`.
         let mut power = *power;
-        // SAFETY: as in `power`; the library reads the structure.
-        let code = unsafe { (self.functions.power_set)(self.context, adapter, &mut power) };
-        checked("ADL2_OverdriveN_PowerLimit_Set", code)
+        let call = self.functions.power_set;
+        self.adapter_call("ADL2_OverdriveN_PowerLimit_Set", call, adapter, &mut power)
     }
 }
 
@@ -960,15 +979,23 @@ mod tests {
             })
         }
 
-        fn write_to<T>(out: *mut T, value: T) {
-            // SAFETY: every caller passes the pointer its own library call
-            // was given for that value, which is valid for a write.
+        /// Writes `value` through `out`, a pointer the library was given.
+        ///
+        /// # Safety
+        ///
+        /// `out` must be valid for a write of one `T`.
+        unsafe fn write_to<T>(out: *mut T, value: T) {
+            // SAFETY: the caller promises `out` is valid for the write.
             unsafe { out.write(value) };
         }
 
-        fn read_from<T: Copy>(from: *const T) -> T {
-            // SAFETY: every caller passes the pointer its own library call
-            // was given, which is valid for a read.
+        /// Reads the `T` at `from`, a pointer the library was given.
+        ///
+        /// # Safety
+        ///
+        /// `from` must be valid for a read of one initialised `T`.
+        unsafe fn read_from<T: Copy>(from: *const T) -> T {
+            // SAFETY: the caller promises `from` is valid for the read.
             unsafe { *from }
         }
 
@@ -989,7 +1016,8 @@ mod tests {
                 unsafe { HeapFree(heap, 0, block) };
             }
             if code == ADL_OK {
-                Self::write_to(out, ptr::without_provenance_mut(FAKE_CONTEXT_ADDRESS));
+                // SAFETY: `out` is the `&mut context` that `open` passes.
+                unsafe { Self::write_to(out, ptr::without_provenance_mut(FAKE_CONTEXT_ADDRESS)) };
             }
             code
         }
@@ -1003,7 +1031,8 @@ mod tests {
             if code == ADL_OK {
                 let listed =
                     Self::with(|state| state.reported_count.unwrap_or(state.adapters.len() as i32));
-                Self::write_to(count, listed);
+                // SAFETY: `count` is the `&mut count` that `adapters` passes.
+                unsafe { Self::write_to(count, listed) };
             }
             code
         }
@@ -1036,9 +1065,13 @@ mod tests {
         ) -> i32 {
             let code = Self::enter("ADL2_Overdrive_Caps", context, Some(adapter));
             let (is_supported, is_enabled, generation) = Self::with(|state| state.overdrive);
-            Self::write_to(supported, is_supported);
-            Self::write_to(enabled, is_enabled);
-            Self::write_to(version, generation);
+            // SAFETY: the three pointers are the integers that
+            // `overdrive_version` passes, each valid for a write.
+            unsafe { Self::write_to(supported, is_supported) };
+            // SAFETY: as above.
+            unsafe { Self::write_to(enabled, is_enabled) };
+            // SAFETY: as above.
+            unsafe { Self::write_to(version, generation) };
             code
         }
 
@@ -1049,7 +1082,10 @@ mod tests {
         ) -> i32 {
             let code = Self::enter("ADL2_OverdriveN_CapabilitiesX2_Get", context, Some(adapter));
             if code == ADL_OK {
-                Self::write_to(out, Self::with(|state| state.capabilities));
+                let capabilities = Self::with(|state| state.capabilities);
+                // SAFETY: `out` is the `&mut OdnCapabilities` that
+                // `adapter_call` passes.
+                unsafe { Self::write_to(out, capabilities) };
             }
             code
         }
@@ -1063,7 +1099,9 @@ mod tests {
             header: *mut LevelsHeader,
         ) -> i32 {
             let code = Self::enter(function, context, Some(adapter));
-            let LevelsHeader { mode, count, .. } = Self::read_from(header);
+            // SAFETY: `header` is the start of the buffer `read_levels` or
+            // `write_levels` passes, which holds at least a header.
+            let LevelsHeader { mode, count, .. } = unsafe { Self::read_from(header) };
             Self::with(|state| state.levels_calls.push((function, mode, count)));
             code
         }
@@ -1087,14 +1125,17 @@ mod tests {
         extern "C" fn fan_get(context: Context, adapter: i32, out: *mut OdnFan) -> i32 {
             let code = Self::enter("ADL2_OverdriveN_FanControl_Get", context, Some(adapter));
             if code == ADL_OK {
-                Self::write_to(out, Self::with(|state| state.fan));
+                let fan = Self::with(|state| state.fan);
+                // SAFETY: `out` is the `&mut OdnFan` that `adapter_call` passes.
+                unsafe { Self::write_to(out, fan) };
             }
             code
         }
 
         extern "C" fn fan_set(context: Context, adapter: i32, fan: *mut OdnFan) -> i32 {
             let code = Self::enter("ADL2_OverdriveN_FanControl_Set", context, Some(adapter));
-            let written = Self::read_from(fan);
+            // SAFETY: `fan` is the `&mut OdnFan` that `adapter_call` passes.
+            let written = unsafe { Self::read_from(fan) };
             Self::with(|state| state.fans_written.push(written));
             code
         }
@@ -1102,14 +1143,17 @@ mod tests {
         extern "C" fn power_get(context: Context, adapter: i32, out: *mut OdnPower) -> i32 {
             let code = Self::enter("ADL2_OverdriveN_PowerLimit_Get", context, Some(adapter));
             if code == ADL_OK {
-                Self::write_to(out, Self::with(|state| state.power));
+                let power = Self::with(|state| state.power);
+                // SAFETY: `out` is the `&mut OdnPower` that `adapter_call` passes.
+                unsafe { Self::write_to(out, power) };
             }
             code
         }
 
         extern "C" fn power_set(context: Context, adapter: i32, power: *mut OdnPower) -> i32 {
             let code = Self::enter("ADL2_OverdriveN_PowerLimit_Set", context, Some(adapter));
-            let written = Self::read_from(power);
+            // SAFETY: `power` is the `&mut OdnPower` that `adapter_call` passes.
+            let written = unsafe { Self::read_from(power) };
             Self::with(|state| state.powers_written.push(written));
             code
         }
@@ -1335,6 +1379,29 @@ mod tests {
             Err("(ADL2_OverdriveN_CapabilitiesX2_Get): expected ADL_OK (0) | received: -8"
                 .to_owned())
         );
+    }
+
+    #[test]
+    fn an_adapter_call_passes_the_context_and_adapter_and_fills_the_structure() {
+        let fan = OdnFan { mode: mode::MANUAL, target_fan_speed: 1800, ..OdnFan::default() };
+        let library = open_fake(FakeAdlState { fan, ..FakeAdlState::default() });
+        let mut received = OdnFan::default();
+        let call = library.functions.fan_get;
+        let result = library.adapter_call("ADL2_OverdriveN_FanControl_Get", call, 7, &mut received);
+        assert_eq!(result, Ok(()), "(adapter call): expected ADL_OK");
+        assert_eq!(received, fan, "(structure filled by the call)");
+        FakeAdlFunctions::with(|state| {
+            assert_eq!(
+                state.calls.last().copied(),
+                Some(("ADL2_OverdriveN_FanControl_Get", Some(7))),
+                "(last call): expected the fan getter for adapter 7"
+            );
+            assert!(
+                state.foreign_context.is_empty(),
+                "(context passed): expected the open one | received: {:?}",
+                state.foreign_context
+            );
+        });
     }
 
     #[test]
