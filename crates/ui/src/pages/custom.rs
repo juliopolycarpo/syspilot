@@ -3,7 +3,7 @@
 use syspilot_proto::profile::CustomAction;
 use windows_reactor::*;
 
-use crate::app::{App, Message};
+use crate::app::{App, Flip, Message, Press};
 use crate::form::{self, Choice, Field};
 use crate::keys;
 use crate::model::{self, Tone};
@@ -29,19 +29,18 @@ fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> K
     }
     text.push(KeyedView::new("id", widgets::caption(&custom.id)));
 
-    let (toggle_id, remove_id) = (custom.id.clone(), custom.id.clone());
     let controls =
         StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_MEDIUM).children((
             Button::new()
                 .is_enabled(app.can_change())
-                .on_click(context.callback(move |()| Message::AskRemoveCustom(remove_id.clone())))
+                .on_click(app.press(Press::AskRemoveCustom(custom.id.clone()), context))
                 .automation_name(model::custom_remove_name(&custom.title))
                 .content("Remove"),
             switch(
                 &custom.title,
                 app.switch_position(&custom.id),
                 app.can_change(),
-                context.callback(move |on| Message::ToggleCustom(toggle_id.clone(), on)),
+                app.flip(Flip::ToggleCustom(custom.id.clone()), context),
             ),
         ));
     let row = widgets::beside(StackPanel::new().spacing(GAP_TIGHT).keyed_children(text), controls);

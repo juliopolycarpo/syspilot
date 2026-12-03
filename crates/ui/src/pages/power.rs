@@ -5,7 +5,7 @@ use syspilot_proto::catalog::Category;
 use syspilot_proto::power::{PowerConfig, PowerPlanStatus, PowerSettingSpec, PowerStatus};
 use windows_reactor::*;
 
-use crate::app::{Action, App, Message, PowerInput};
+use crate::app::{Action, App, Message, PowerInput, Press};
 use crate::keys;
 use crate::model::power::{self as power_model, PowerRow, SwitchShown};
 use crate::model::{self, Tone};
@@ -203,7 +203,6 @@ fn plan_card(
                 widgets::caption(&plan.guid).is_text_selection_enabled(true),
             ));
         }
-        let (rename, remove) = (plan.guid.clone(), plan.guid.clone());
         let mut actions: Vec<KeyedView> = Vec::new();
         // As with the add form: without administrator rights the buttons
         // could only be greyed out, and the banner at the top says why.
@@ -213,7 +212,9 @@ fn plan_card(
                 Button::new()
                     .is_enabled(enabled)
                     .automation_name(format!("Rename {}", plan.name))
-                    .on_click(context.callback(move |()| input(PowerInput::Rename(rename.clone()))))
+                    .on_click(
+                        app.press(Press::Power(PowerInput::Rename(plan.guid.clone())), context),
+                    )
                     .content("Rename"),
             ));
             actions.push(KeyedView::new(
@@ -222,7 +223,7 @@ fn plan_card(
                     .is_enabled(enabled)
                     .automation_name(format!("Remove {}", plan.name))
                     .on_click(
-                        context.callback(move |()| input(PowerInput::AskRemove(remove.clone()))),
+                        app.press(Press::Power(PowerInput::AskRemove(plan.guid.clone())), context),
                     )
                     .content("Remove"),
             ));

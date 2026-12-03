@@ -160,6 +160,7 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
 /// One language: its name, its keyboards each with Remove, a list to add a
 /// keyboard from, and Move up and Remove.
 fn language_card(
+    app: &App,
     choices: &LoadedChoices,
     language: &Language,
     first: bool,
@@ -181,13 +182,10 @@ fn language_card(
         );
         lines.push(KeyedView::new(format!("keyboard-{tip}"), row));
     }
-    let tag = language.tag.clone();
     let add_keyboard =
         list(&choices.keyboard_list, None, &format!("Add a keyboard to {name}"), usable)
             .placeholder_text("Add a keyboard")
-            .on_selection_changed(
-                context.callback(move |index| input(RegionInput::AddKeyboard(tag.clone(), index))),
-            );
+            .on_selection_changed(app.add_keyboard(&language.tag, context));
     let (up, remove) =
         (LanguageEdit::MoveUp(language.tag.clone()), LanguageEdit::Remove(language.tag.clone()));
     let buttons =
@@ -250,7 +248,7 @@ fn language_and_keyboard(
         widgets::dim("Apps that use your language take the first one they know. Keyboards switch with Windows key+Space."),
     ));
     for (index, language) in user.languages.iter().enumerate() {
-        content.push(language_card(choices, language, index == 0, usable, context));
+        content.push(language_card(app, choices, language, index == 0, usable, context));
     }
     content.push(KeyedView::new(
         "add-language",

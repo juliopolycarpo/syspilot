@@ -3,7 +3,7 @@
 use syspilot_proto::catalog::Category;
 use windows_reactor::*;
 
-use crate::app::{Action, App, Message};
+use crate::app::{Action, App, Flip, Message, Press};
 use crate::keys;
 use crate::model::{self, Tone, TweakDetails, TweakRow, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
@@ -47,12 +47,11 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
     }
 
     let control = (!row.audit).then(|| {
-        let id = row.id.clone();
         switch(
             &row.title,
             app.switch_position(&row.id),
             row.available && app.can_change(),
-            context.callback(move |on| Message::Toggle(id.clone(), on)),
+            app.flip(Flip::Toggle(row.id.clone()), context),
         )
     });
     Border::new()
@@ -80,23 +79,21 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
     }
     lines.push(KeyedView::new("id", widgets::fact("ID", &row.id)));
 
-    let source = details.source.clone();
     let mut actions: Vec<KeyedView> = vec![KeyedView::new(
         "source",
         widgets::link(
             "Microsoft's documentation",
             details.source.clone(),
-            context.callback(move |()| Message::OpenLink(source.clone())),
+            app.press(Press::OpenLink(details.source.clone()), context),
         ),
     )];
     let stuck = row.badge.as_ref().is_some_and(|badge| badge.tone != Tone::Good);
     if row.enabled && stuck && app.can_change() {
-        let id = row.id.clone();
         actions.push(KeyedView::new(
             "reapply",
             Button::new()
                 .is_enabled(app.can_start(&Action::Reapply(row.id.clone())))
-                .on_click(context.callback(move |()| Message::Reapply(id.clone())))
+                .on_click(app.press(Press::Reapply(row.id.clone()), context))
                 .automation_name(model::tweak_apply_again_name(&row.title))
                 .content("Apply again"),
         ));
@@ -114,9 +111,6 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
 fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
     let summary = summary(app, row, context);
     let view = if app.level() == ViewLevel::Advanced {
-        // Named, so that a screen reader says which tweak the details are
-        // of; the switch inside carries the tweak's own title.
-        let id = row.id.clone();
         // Details are built for an open row only: most of the page's rows
         // are closed, and a click on one sends `ShowDetails`, which draws
         // the page again with that row open and its details in place.
@@ -127,10 +121,10 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
             .map(|found| details(app, row, &found, context));
         let expander = Expander::new()
             .is_expanded(open)
-            .on_is_expanded_changed(
-                context.callback(move |open| Message::ShowDetails(id.clone(), open)),
-            )
+            .on_is_expanded_changed(app.flip(Flip::ShowDetails(row.id.clone()), context))
             .horizontal_alignment(HorizontalAlignment::Stretch)
+            // Named, so that a screen reader says which tweak the details are
+            // of; the switch inside carries the tweak's own title.
             .automation_name(format!("Details of {}", row.title))
             .header(Border::new().padding(Thickness::xy(0.0, GAP_MEDIUM)).content(summary));
         match content {
