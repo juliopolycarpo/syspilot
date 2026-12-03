@@ -23,10 +23,12 @@ use crate::version::Version;
 /// Largest package downloaded. A release is about 30 MiB.
 const PACKAGE_MAX: u64 = 512 * 1024 * 1024;
 
-/// What the user reads when another updater has the download's file: one
-/// started earlier, which a restart of the service doesn't end (decision 50).
+/// What the user reads when the download's file is already there or open:
+/// held by an updater started earlier, which a restart of the service doesn't
+/// end (decision 50), by a virus scanner, or left by something that can't be
+/// told apart from those. It says only what is true of all of them.
 const DOWNLOAD_BUSY: &str =
-    "Another update is already being downloaded. Try again in a few minutes.";
+    "Something still has the last download open. Try again in a few minutes.";
 
 /// What the user reads when the package of the version to install is still
 /// open: Windows Installer has it, after an installation that the service
@@ -568,6 +570,10 @@ mod tests {
             install(&mut releases, &packages, &[signer.key()], version("0.2.0"), &scratch.0)
                 .unwrap_err();
 
+        assert_eq!(
+            problem, "Something still has the last download open. Try again in a few minutes.",
+            "(held download file): expected the sentence that is true whoever holds it"
+        );
         assert_eq!(problem, DOWNLOAD_BUSY);
         assert_eq!(releases.fetched, ["SysPilot-0.2.2-x64.msi.sig"], "no package was fetched");
         let mut kept = String::new();

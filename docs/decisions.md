@@ -2934,8 +2934,11 @@ through that handle, seeks back to the start and hashes through it, and renames
 it to the package's name through it too (`SetFileInformationByHandle` with
 `FileRenameInfo`, replacing a file that nobody holds). Only then does it close
 the handle. A file that is already there, or that another updater holds, is not
-touched: the install fails with "Another update is already being downloaded.
-Try again in a few minutes." and the first updater finishes. A hash that
+touched: the install fails with "Something still has the last download open.
+Try again in a few minutes." and the first updater finishes. The sentence
+doesn't name the other updater because the same error also comes from a virus
+scanner or a leftover that couldn't be deleted, and the updater can't tell
+them apart. A hash that
 doesn't match, or a rename that fails, closes the handle and deletes the file.
 
 **Why.** The updater created the file, closed it, opened it again by path to

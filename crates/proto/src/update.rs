@@ -54,7 +54,7 @@ pub fn is_download_leftover(name: &str) -> bool {
 /// leftover is removed by a later call, and never read in the meantime: the
 /// updater installs the package it has just verified, by its own name, and
 /// never writes to a leftover of the same name: it fails there with a message
-/// that says another update is in progress.
+/// that says something still has the last download open.
 ///
 /// Fails only when `directory` can't be listed.
 pub fn clear_downloads(directory: &Path) -> io::Result<()> {
