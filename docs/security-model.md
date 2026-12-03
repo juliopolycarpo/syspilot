@@ -55,6 +55,25 @@ has read from the pipe, and any local user can ask for it).
   sending anything. An elevated app will not take instructions from a pipe a
   standard user created.
 
+### The sensor section
+
+- Standard users have read access to `Global\<instance>.Sensors`, so one of
+  them can open it and keep the handle, which keeps the kernel object alive
+  after the service stops. The service doesn't refuse to start for that
+  (decision 80): it adopts an existing section whose owner is LocalSystem or
+  Administrators and empties its sample, so a user who holds a handle can't
+  keep the service down.
+- Any other owner is refused and the service doesn't start, as with the pipe
+  and the data directory. A standard user can't create objects in `Global\`
+  (that takes `SeCreateGlobalPrivilege`), but LocalService and NetworkService
+  can, so an object owned by one of them is not taken.
+- Only one process writes: the service holds the first instance of its pipe
+  before it creates the section, so two services of one instance never adopt
+  the same section.
+- The service doesn't change the access list of a section it adopts. Owners
+  can change it, so an owner of SYSTEM or Administrators is already trusted
+  with the section.
+
 ### The data directory
 
 The profile can contain commands that the service runs as LocalSystem. Whoever

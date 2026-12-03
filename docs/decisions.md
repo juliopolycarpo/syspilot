@@ -80,6 +80,9 @@ service session (continuous integration, scheduled diagnostics) could then not
 read status at all, and the end-to-end tests could not run in CI. What these
 callers can reach is read-only and not sensitive.
 
+The section outlives its writer when a reader keeps it open; decision 80 says
+what the service does then.
+
 ## 8. Test instances are a first-class concept
 
 **Decision.** Every external name derives from an instance name; the product
@@ -3214,3 +3217,52 @@ environment map and stdio handles) and touches how every worker is started, its
 pipes and its job, so it was left. `-C llvm-args=-enable-machine-outliner` does
 not build on this target (the SEH directives of the outlined functions are
 rejected), and `trim-paths` is not stable in Cargo 1.100.
+
+## 80. The service adopts a sensor section that a reader kept alive
+
+**Decision.** `MappedSection::create` (`crates/proto/src/win.rs`) no longer
+refuses a section that already exists. It keeps the handle `CreateFileMappingW`
+returned and adopts the section when LocalSystem or Administrators own it
+(`is_owned_by_system_or_administrators`, the check the pipe's clients and the
+data directory use) and it is at least `SECTION_BYTES` long, measured on a view
+of the whole section (`VirtualQuery`). It then publishes an empty sample (time
+0, no entries, generation 0) and returns. Any other owner, or a smaller
+section, is refused with `AlreadyExists` and a message that names the owner or
+the size, and the service doesn't start, as before. `SectionWriter::publish`
+also takes the next odd value for its start (`(sequence + 1) | 1`), so a
+counter a dead writer left odd comes back to even.
+
+**Why.** The section grants Authenticated Users read access (decision 7), so any
+signed-in user can `OpenFileMappingW` it and never close the handle. The kernel
+object then outlives the service, and the next start (an update, a restart, the
+service manager's recovery) got `ERROR_ALREADY_EXISTS` and stayed down until
+that process ended: a denial of service by an unprivileged user, and also the
+accident of a slow app in another session. Creating a `Global\` object takes
+`SeCreateGlobalPrivilege`, which standard users don't hold, so they can't
+squat on the name before the service makes it. The owner tells who made it:
+LocalSystem or Administrators own what privileged code made. LocalService and
+NetworkService do hold the privilege and own what they create, so the same
+check refuses them.
+
+The empty sample matters because the new service numbers sensor sets from 0
+again (decision 63): the old sample, with its old generation, read through a
+mapping a reader kept, would pass for the first set of the new process until
+the first publish, which can be a second away or never (nobody samples). The
+sequence counter only counts up across the takeover, so a reader in the middle
+of a read retries as usual and never takes the cleared words for what it
+already copied. A counter left odd by a service killed between its two
+stores was kept by every later publish, and each read then failed as `Busy`;
+that is what the next-odd start fixes.
+
+**Cost.** The service doesn't re-apply its access list to an adopted section,
+so it keeps the one its owner gave it; whoever owns it could change that anyway.
+Two writers would break the seqlock, which holds because the service takes the
+first instance of its pipe before it creates the section. A reader that
+happens to be reading while the takeover publishes sees the empty sample, the
+same as after sampling stops. An existing section smaller than 16 KiB is a
+refusal, not a resize, because the kernel can't grow an object that exists.
+
+**Alternatives.** A section name with a per-start suffix needs the clients to
+learn it, which changes the protocol. A service can't remove the name of an
+object another process has open. Refusing, as before, leaves the service down
+for as long as anyone holds a handle.
