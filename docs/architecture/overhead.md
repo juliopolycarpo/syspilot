@@ -163,6 +163,16 @@ minute and then stays level over four minutes. The Advanced level adds 9 to
 10 MB on that page. [Where the start-up time goes](#where-the-start-up-time-goes)
 attributes the time before the window shows and before the page is complete.
 
+Measured again at `11b2e09` (release, `--demo`, Simple level, five runs each,
+medians, the same machine): the window visible at 407 ms on Home and 391 ms on
+Sensors, the page's element at 766 ms and 731 ms. From 10 to 70 s, Home uses
+1.2% of a core and 51.1 MB private at 10 s (52.6 MB at 70 s); Sensors 2.9% and
+52.0 MB (55.8 MB at 70 s). A thousand page switches at the Advanced level go
+from 53.4 MB, 821 handles, 47 GDI and 35 USER objects to 97.8 MB, 937 handles,
+42 GDI and 42 USER objects, the plateau of
+[Many page switches](#many-page-switches). Nothing regressed; the table above
+records no level, and its memory sits 6 to 8 MB above both levels measured here.
+
 The move to windows-reactor 0.101 (Windows App SDK runtime 2.6.4 instead of
 2.4.0), release build, demo mode, Home, two rounds of six starts each, old
 build and new alternating, the first start after a build left out:
