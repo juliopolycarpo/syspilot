@@ -7,9 +7,10 @@
 .DESCRIPTION
     -Path treats [ and ] as a wildcard set: in a folder named `syspilot [1]`,
     `Test-Path -Path .\syspilot [1]\x` looks for a folder named `syspilot 1`
-    and says that the build is missing. package.ps1, sign-release.ps1 and
-    capture-pages.ps1 build their paths from the repository's, so each of their
-    commands that takes a path has to name -LiteralPath. The check reads the
+    and says that the build is missing. package.ps1, sign-release.ps1,
+    capture-pages.ps1 and test-package.ps1 build their paths from the
+    repository's, so each of their commands that takes a path has to name
+    -LiteralPath. The check reads the
     syntax tree of each script, and runs on made-up scripts first. Needs
     nothing else, so CI runs it, in PowerShell 7 and in Windows PowerShell 5.1.
 
@@ -60,7 +61,7 @@ Assert-Equal 'a comment that mentions one' '' ((Get-PathCommandWithoutLiteralPat
 # repository path: the certificate stores, and the pipeline that copies what
 # Get-ChildItem -LiteralPath listed (the objects bind as literal paths).
 $allowed = 'Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My -CodeSigningCert', 'Copy-Item -Recurse -Destination $stage'
-foreach ($name in 'package.ps1', 'sign-release.ps1', 'capture-pages.ps1') {
+foreach ($name in 'package.ps1', 'sign-release.ps1', 'capture-pages.ps1', 'test-package.ps1') {
     $script = Get-Content -LiteralPath (Join-Path $PSScriptRoot $name) -Raw
     Assert-Equal "$name names -LiteralPath for every path" '' ((Get-PathCommandWithoutLiteralPath $script $allowed) -join '; ')
 }

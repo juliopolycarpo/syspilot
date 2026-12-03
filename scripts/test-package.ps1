@@ -196,20 +196,20 @@ try {
     # 1. What the script installer of 0.1 left: its two scripts, its own
     # Installed apps entry, and files Windows Installer has no record of.
     New-Item -ItemType Directory -Force $folder | Out-Null
-    Set-Content (Join-Path $folder 'install.ps1') '# left by the script installer'
-    Set-Content (Join-Path $folder 'uninstall.ps1') '# left by the script installer'
-    Set-Content (Join-Path $folder 'README.md') 'an older text'
+    Set-Content -LiteralPath (Join-Path $folder 'install.ps1') -Value '# left by the script installer'
+    Set-Content -LiteralPath (Join-Path $folder 'uninstall.ps1') -Value '# left by the script installer'
+    Set-Content -LiteralPath (Join-Path $folder 'README.md') -Value 'an older text'
     New-Item -ItemType Directory -Force (Join-Path $folder 'en-us'), (Join-Path $folder 'left-by-0.1') | Out-Null
-    Set-Content (Join-Path $folder 'left-by-0.1\a-file.txt') 'a file no package knows'
+    Set-Content -LiteralPath (Join-Path $folder 'left-by-0.1\a-file.txt') -Value 'a file no package knows'
     New-Item -Force $scriptEntry | Out-Null
     Set-ItemProperty $scriptEntry -Name DisplayName -Value $instance
 
     Invoke-Installer 'install' @('/i', "`"$first`"")
     Assert-Same 'service after install' 'Running' ([string](Get-Service $instance).Status)
     Assert-Same 'service start type' 'Automatic' ([string](Get-Service $instance).StartType)
-    Assert-Same 'start menu shortcut' $true (Test-Path $shortcut)
-    Assert-Same 'script installer removed' $false (Test-Path (Join-Path $folder 'install.ps1'))
-    Assert-Same 'script uninstaller removed' $false (Test-Path (Join-Path $folder 'uninstall.ps1'))
+    Assert-Same 'start menu shortcut' $true (Test-Path -LiteralPath $shortcut)
+    Assert-Same 'script installer removed' $false (Test-Path -LiteralPath (Join-Path $folder 'install.ps1'))
+    Assert-Same 'script uninstaller removed' $false (Test-Path -LiteralPath (Join-Path $folder 'uninstall.ps1'))
     $staged = Join-Path $repository "dist\$instance-$built-x64\README.md"
     Assert-Same 'older file replaced' (Get-FileHash $staged).Hash (Get-FileHash (Join-Path $folder 'README.md')).Hash
     Assert-Same 'PawnIO modules installed' ($stagedModules -join ', ') ((Get-ModuleName (Join-Path $folder 'pawnio-modules')) -join ', ')
@@ -221,7 +221,7 @@ try {
 
     # 2. An update, with a profile to keep and the app open.
     $profile = Join-Path $logs 'profile.toml'
-    Set-Content -Encoding utf8 $profile @'
+    Set-Content -Encoding utf8 -LiteralPath $profile -Value @'
 schema = 1
 updates = "automatic"
 
@@ -233,7 +233,7 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     Invoke-Service 'apply' $profile | Out-Null
     Assert-Same 'setting applied' 1 (Get-ItemProperty $scratch).Kept
     New-Item -ItemType Directory -Force $preferences | Out-Null
-    Set-Content (Join-Path $preferences 'app.toml') 'level = "advanced"'
+    Set-Content -LiteralPath (Join-Path $preferences 'app.toml') -Value 'level = "advanced"'
     $app = Start-Process (Join-Path $folder 'syspilot.exe') -ArgumentList '--instance', $instance -PassThru
     Wait-AppOpen $app
 
@@ -258,26 +258,26 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
     Invoke-Installer 'remove' @('/x', "`"$second`"")
     Assert-Same 'app closed by the removal' $true $app.HasExited
     Assert-Same 'service left' $false ([bool](Get-Service $instance -ErrorAction SilentlyContinue))
-    Assert-Same 'service registration left' $false (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$instance")
-    Assert-Same 'event log source left' $false (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$instance")
+    Assert-Same 'service registration left' $false (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$instance")
+    Assert-Same 'event log source left' $false (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$instance")
     Assert-Same 'processes left' 0 @(Get-InstalledProcesses).Count
     Assert-Same 'files left in the install folder' '' ((Get-LeftoverName $folder) -join ', ')
     # An empty folder that stays is Windows Installer failing to remove it: it
     # does not try again, so waiting here would not help. What the message
     # adds is what the installer logged about the folder, and the processes
     # that started since the removal began, to name what held it.
-    Assert-Same 'install folder left' $false (Test-Path $folder) {
+    Assert-Same 'install folder left' $false (Test-Path -LiteralPath $folder) {
         $recent = Get-Process | Where-Object {
             try { $_.StartTime -ge $removalStarted } catch { $false }
         } | ForEach-Object { "$($_.Name) ($($_.Id))" }
         $finding = Get-InstallerFolderFinding (Join-Path $logs 'remove.log')
         "installer log: $($finding -join '; '); entries in the folder: $((Get-LeftoverName $folder) -join ', '); started since the removal began: $($recent -join ', ')"
     }
-    Assert-Same 'data folder left' $false (Test-Path $data)
-    Assert-Same 'start menu shortcut left' $false (Test-Path $shortcut)
-    Assert-Same 'user preferences left' $false (Test-Path $preferences)
+    Assert-Same 'data folder left' $false (Test-Path -LiteralPath $data)
+    Assert-Same 'start menu shortcut left' $false (Test-Path -LiteralPath $shortcut)
+    Assert-Same 'user preferences left' $false (Test-Path -LiteralPath $preferences)
     Assert-Same 'entries left in Installed apps' 0 @(Get-InstalledEntries).Count
-    Assert-Same 'setting restored' $false (Test-Path $scratch)
+    Assert-Same 'setting restored' $false (Test-Path -LiteralPath $scratch)
     'The package installs, updates and removes cleanly.'
     $passed = $true
 } finally {
@@ -323,6 +323,6 @@ action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', n
         # would keep the folder from being removed.
         Get-InstalledProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
         $eventSource = "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$instance"
-        Remove-Item -Recurse -Force $folder, $data, $shortcut, $preferences, $scriptEntry, $scratch, $eventSource -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force -LiteralPath $folder, $data, $shortcut, $preferences, $scriptEntry, $scratch, $eventSource -ErrorAction SilentlyContinue
     }
 }
