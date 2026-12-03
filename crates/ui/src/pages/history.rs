@@ -32,7 +32,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         ));
     }
 
-    let events = app.snapshot.history.iter().enumerate().map(|(index, event)| {
+    let keys = model::history_keys(&app.snapshot.history);
+    let events = app.snapshot.history.iter().zip(keys).map(|(event, key)| {
         let what = StackPanel::new().spacing(GAP_TIGHT).children((
             widgets::title_line(
                 app.narrow(),
@@ -54,10 +55,6 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             widgets::caption(model::ago_text(now, event.unix_secs)),
             what,
         );
-        // Events have no ID of their own; time, entry and position
-        // together are stable while the list only grows at the top.
-        let key =
-            format!("{}-{}-{}", event.unix_secs, event.id, app.snapshot.history.len() - index);
         KeyedView::new(key, widgets::card().content(row))
     });
     content.extend(events);

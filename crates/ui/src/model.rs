@@ -1193,6 +1193,35 @@ pub fn history_badge(kind: HistoryKind) -> Badge {
     Badge { text, tone }
 }
 
+/// One key per line of `events` (newest first), for the page to tell its rows
+/// apart: they have no ID of their own, so the key is the time, entry, kind and
+/// detail, plus how many identical lines are older than it.
+///
+/// Counting from the oldest end keeps a row's key when the list changes at
+/// either end: a line added at the top doesn't touch the lines below it, and
+/// the service dropping its oldest line (the page asks for a fixed number, so
+/// that happens on every new line once the history is full) doesn't shift the
+/// rest. A position-based key did, and rebuilt every row, losing a selection in
+/// a detail line. Only the twin of a dropped line, an identical event in the
+/// same second, gets a new key.
+pub fn history_keys(events: &[HistoryEvent]) -> Vec<String> {
+    let mut older_twins: HashMap<String, usize> = HashMap::new();
+    let mut keys: Vec<String> = events
+        .iter()
+        .rev()
+        .map(|event| {
+            let line =
+                format!("{}-{}-{:?}-{}", event.unix_secs, event.id, event.kind, event.detail);
+            let seen = older_twins.entry(line.clone()).or_default();
+            let key = format!("{line}-{seen}");
+            *seen += 1;
+            key
+        })
+        .collect();
+    keys.reverse();
+    keys
+}
+
 /// What the History page calls the tuning of a device the service status
 /// doesn't list: gone since, or not looked at yet.
 const TUNING_HISTORY_TITLE: &str = "Tuning";
@@ -3308,6 +3337,71 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(text(HistoryKind::Refused), "Blocked by Windows");
         assert_eq!(text(HistoryKind::Failed), "Failed");
         assert_eq!(history_badge(HistoryKind::Refused).tone, Tone::Bad);
+    }
+
+    fn history_event(unix_secs: u64, id: &str, detail: &str) -> HistoryEvent {
+        HistoryEvent {
+            unix_secs,
+            id: id.to_owned(),
+            kind: HistoryKind::Restored,
+            detail: detail.to_owned(),
+        }
+    }
+
+    #[test]
+    fn history_rows_keep_their_keys_when_a_line_is_added_and_the_oldest_drops() {
+        // A full page: 200 lines, newest first, one second apart.
+        let full: Vec<HistoryEvent> = (0..200)
+            .map(|age| history_event(10_000 - age, "privacy.ads", "dword:3 -> dword:0"))
+            .collect();
+        let before = history_keys(&full);
+
+        let mut after_events = full.clone();
+        after_events.insert(0, history_event(10_001, "privacy.ads", "dword:3 -> dword:0"));
+        after_events.pop();
+        let after = history_keys(&after_events);
+
+        assert_eq!(after.len(), 200, "(history keys): expected one key per line");
+        for (event, key) in full.iter().zip(&before).take(199) {
+            assert!(
+                after.contains(key),
+                "(history key of the line at {}): expected it to survive a new line and the oldest dropping | received: {after:?}",
+                event.unix_secs
+            );
+        }
+    }
+
+    #[test]
+    fn history_rows_keep_their_keys_for_identical_lines_when_one_is_added() {
+        let line = || history_event(500, "privacy.ads", "same");
+        let before = history_keys(&[line(), line()]);
+        let after = history_keys(&[history_event(501, "privacy.ads", "same"), line(), line()]);
+        assert_eq!(
+            after[1..],
+            before[..],
+            "(history keys): expected the lines under a new one to keep theirs"
+        );
+    }
+
+    #[test]
+    fn identical_history_lines_get_distinct_keys() {
+        let keys = history_keys(&[
+            history_event(500, "privacy.ads", "same"),
+            history_event(500, "privacy.ads", "same"),
+            history_event(500, "privacy.ads", "same"),
+            history_event(500, "privacy.ads", "other"),
+        ]);
+        let distinct: BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            keys.len(),
+            "(history keys): expected every line to have its own key | received: {keys:?}"
+        );
+    }
+
+    #[test]
+    fn history_keys_are_empty_for_no_history() {
+        assert!(history_keys(&[]).is_empty(), "(history keys): expected none for no lines");
     }
 
     #[test]
