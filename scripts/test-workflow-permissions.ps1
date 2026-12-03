@@ -211,8 +211,8 @@ if ($Path) {
 }
 Assert-Equal 'workflows found' $true ($workflows.Count -gt 0)
 foreach ($workflow in $workflows) {
-    $failures = Get-WorkflowPermissionFailure $workflow.Name (Get-Content -LiteralPath $workflow.FullName -Raw)
-    Assert-Equal "$($workflow.Name) permissions" '' (Join-Failure $failures)
+    $text = Get-Content -LiteralPath $workflow.FullName -Raw
+    Assert-Equal "$($workflow.Name) permissions" '' (Join-Failure (Get-WorkflowPermissionFailure $workflow.Name $text))
 }
 
 Complete-Assertion 'workflow permissions'
