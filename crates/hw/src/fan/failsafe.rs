@@ -650,6 +650,13 @@ struct ManagedChannel {
     /// but not the write without the bus mutex, which only `known_manual`
     /// allows.
     maybe_manual: bool,
+    /// Set when a restore wrote the saved registers back but the record could
+    /// not be cleared: `Some(true)` when that restore went without the bus
+    /// mutex. While it is set, a retry only clears the record: restoring
+    /// again would write the duty and mode saved at takeover over a channel
+    /// the BIOS already runs, once a tick for as long as the store keeps
+    /// failing. Cleared when the record is gone, and when control is taken.
+    registers_restored: Option<bool>,
     /// The problem a restore without the bus mutex reported, until the mutex is
     /// obtained again. The channel is back with the BIOS and may have no curve,
     /// so nothing else would ever replace the text.
@@ -711,15 +718,24 @@ impl ManagedChannel {
             }
             self.known_manual = false;
             self.maybe_manual = false;
+            // The record is gone (the panic path cleared it): nothing is left
+            // to retry.
+            self.registers_restored = None;
             self.forget_progress();
             return;
         };
-        let restore = restore_even_if_bus_held(self.io.as_mut(), &original);
-        if restore.is_ok() {
+        // A restore that already went through is not repeated: it would write
+        // the registers saved at takeover over a channel the BIOS runs now.
+        let restore = match self.registers_restored {
+            Some(without_bus_mutex) => Ok(without_bus_mutex),
+            None => restore_even_if_bus_held(self.io.as_mut(), &original),
+        };
+        if let Ok(without_bus_mutex) = restore {
             // The registers are back with the BIOS, whatever happens to the
             // record next.
             self.known_manual = false;
             self.maybe_manual = false;
+            self.registers_restored = Some(without_bus_mutex);
         }
         let restored = restore.map_err(|error| (RESTORE_STEP, error.to_string())).and_then(
             |without_bus_mutex| {
@@ -732,6 +748,7 @@ impl ManagedChannel {
         match restored {
             Ok(without_bus_mutex) => {
                 self.original.set(None);
+                self.registers_restored = None;
                 self.release_error = None;
                 self.phase = Phase::Bios;
                 self.say(out, ChannelEvent::Released { reason });
@@ -953,6 +970,9 @@ impl ManagedChannel {
         // Kept before the write, so any path that fails or panics from here
         // can restore it.
         self.original.set(Some(original.clone()));
+        // The channel is about to leave the BIOS again, so a restore that
+        // went through earlier is no longer what the registers hold.
+        self.registers_restored = None;
         match self.io.take_manual(duty) {
             Ok(()) if self.original.get().is_none() => {
                 // The panic path restored this channel and cleared the record
@@ -1269,6 +1289,7 @@ impl FanController {
                     release_error: None,
                     known_manual: false,
                     maybe_manual: false,
+                    registers_restored: None,
                     bus_note: None,
                     halted: false,
                 }
@@ -2250,6 +2271,10 @@ mod tests {
             self.state.lock().unwrap().failing.insert(operation);
         }
 
+        fn make_work(&self, operation: StoreOperation) {
+            self.state.lock().unwrap().failing.remove(&operation);
+        }
+
         fn check(&self, operation: StoreOperation) -> Result<(), StoreError> {
             if locked(&self.state).failing.contains(&operation) {
                 return Err(StoreError(format!("an injected {operation:?} failure")));
@@ -2750,6 +2775,7 @@ may-stop = true
     fn a_failed_store_clear_after_a_restore_is_retried_too() {
         let mut rig = controlled();
         rig.store.make_fail(StoreOperation::Clear);
+        rig.log.clear();
         let events = rig.controller.stop();
         // Every channel fails to clear its record, in every round of the
         // stop's retry.
@@ -2769,6 +2795,70 @@ may-stop = true
         );
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
         assert!(all_bios(&rig), "the registers are the BIOS ones already");
+
+        // The registers went back once. Every retry after that, a later
+        // tick's too, tries only the record: a restore would write the duty
+        // and mode saved at takeover over a channel the BIOS already runs.
+        rig.controller.tick(&good(), 1.0);
+        rig.controller.tick(&good(), 1.0);
+        let restores = rig.log.entries().iter().filter(|entry| *entry == "pwm1: restore").count();
+        assert_eq!(
+            restores, 1,
+            "(pwm1 restores across a stop and two ticks while its record can't be cleared): \
+             expected 1 | received: {restores}"
+        );
+        assert!(all_bios(&rig), "(after the ticks): expected the BIOS registers still");
+
+        // Once the record can be cleared the channel is handed back, still
+        // with that one restore.
+        rig.store.make_work(StoreOperation::Clear);
+        let events = rig.controller.tick(&good(), 1.0);
+        assert!(
+            events
+                .contains(&event("pwm1", ChannelEvent::Released { reason: ReleaseReason::Retry })),
+            "(tick once the clear works): expected pwm1 released | received: {events:?}"
+        );
+        assert_eq!(rig.store.record("pwm1"), None);
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::Bios));
+        let restores = rig.log.entries().iter().filter(|entry| *entry == "pwm1: restore").count();
+        assert_eq!(
+            restores, 1,
+            "(pwm1 restores after the clear worked): expected 1 | received: {restores}"
+        );
+    }
+
+    #[test]
+    fn a_retry_that_only_clears_the_record_still_says_the_restore_went_without_the_mutex() {
+        let mut rig = controlled();
+        rig.channels[0].hold_the_bus(true);
+        rig.store.make_fail(StoreOperation::Clear);
+        rig.controller.suspend();
+        assert_eq!(rig.controller.phase("pwm1"), Some(Phase::ReleasePending));
+
+        rig.store.make_work(StoreOperation::Clear);
+        rig.log.clear();
+        let events: Vec<Event> = rig
+            .controller
+            .tick(&good(), 1.0)
+            .into_iter()
+            .filter(|event| event.channel == "pwm1")
+            .collect();
+        assert_eq!(
+            events,
+            [
+                event("pwm1", ChannelEvent::Released { reason: ReleaseReason::Retry }),
+                event(
+                    "pwm1",
+                    ChannelEvent::Problem { detail: format!("pwm1: {RESTORED_WITHOUT_BUS_NOTE}") }
+                ),
+            ],
+            "(pwm1 retry that clears the record): expected the release and the bus note"
+        );
+        assert!(
+            !rig.log.entries().iter().any(|entry| entry.starts_with("pwm1: restore")),
+            "(pwm1 retry that clears the record): expected no restore | received: {:?}",
+            rig.log.entries()
+        );
     }
 
     #[test]
