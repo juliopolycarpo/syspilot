@@ -29,6 +29,11 @@ const STATE_COLUMN: f64 = 72.0;
 /// Width of that column in a narrow window: enough for "State" over a
 /// number, so that the sliders keep the rest.
 const NARROW_STATE_COLUMN: f64 = 44.0;
+/// Width of the column that holds a limit's unit, enough for "MHz" or "RPM".
+const UNIT_COLUMN: f64 = 44.0;
+/// How far a state's number sits below the top of its row, to stand level
+/// with the text inside the numeric boxes beside it.
+const BOX_TEXT_INSET: f64 = 6.0;
 
 /// A slider paired with a numeric box for `control`, showing `shown`.
 fn value_input(
@@ -132,7 +137,7 @@ fn limit(
         (format!("{name} slider, {unit}"), format!("{name}, {unit}")),
         context,
     );
-    limit_row(app.narrow(), text, input, widgets::dim(unit).min_width(44.0))
+    limit_row(app.narrow(), text, input, widgets::dim(unit).min_width(UNIT_COLUMN))
 }
 
 /// One cell of a state table: the slider and box, and under it, what differs.
@@ -218,7 +223,7 @@ fn state_table(
         let state = widgets::body(format!("{}", row.state))
             .vertical_alignment(VerticalAlignment::Top)
             // Level with the text inside the boxes.
-            .margin(Thickness::new(0.0, 6.0, 0.0, 0.0));
+            .margin(Thickness::new(0.0, BOX_TEXT_INSET, 0.0, 0.0));
         let mut cells = vec![KeyedView::new("state", state)];
         if has_clocks {
             let slider_name = format!("{label} clock slider, MHz");
