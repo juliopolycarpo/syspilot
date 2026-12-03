@@ -23,6 +23,9 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 toml = { version = "1.2", default-features = false, features = ["parse", "display", "serde"] }
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 windows-sys = "0.101"
+# Inflates the built-in catalog in the service (decision 79). Its compressing
+# half runs in the service's build script only.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -10,6 +10,8 @@
 | [`winnow`](https://crates.io/crates/winnow)   | MIT                 | Parser used by `toml`             |
 | [`postcard`](https://crates.io/crates/postcard), `cobs` | MIT OR Apache-2.0 | Pipe message encoding       |
 | [`thiserror`](https://crates.io/crates/thiserror) | MIT OR Apache-2.0 | Error types in `postcard`'s dependencies |
+| [`miniz_oxide`](https://crates.io/crates/miniz_oxide) | MIT OR Zlib OR Apache-2.0 | Inflating the built-in catalog (service only; its build script compresses with it) |
+| [`adler2`](https://crates.io/crates/adler2)   | 0BSD OR MIT OR Apache-2.0 | `miniz_oxide`'s checksum (service only) |
 
 Build-time only (not part of any shipped binary): `serde_derive`,
 `thiserror-impl`, `syn`, `quote`, `proc-macro2`, `unicode-ident`
