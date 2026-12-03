@@ -555,6 +555,10 @@ pub struct Nct67xx {
     /// The bank last selected during the current pass; `None` before the
     /// first read of a pass.
     bank: Option<u8>,
+    /// Whether the chip may be on a bank other than 0 during the current
+    /// pass: a switch to a non-zero bank was tried, whether or not it
+    /// reported success, and no switch back to bank 0 has succeeded since.
+    off_bank_zero: bool,
 }
 
 impl Nct67xx {
@@ -580,6 +584,7 @@ impl Nct67xx {
             wanted: Wanted::everything(&layout),
             select_order,
             bank: None,
+            off_bank_zero: false,
         }
     }
 
@@ -589,9 +594,16 @@ impl Nct67xx {
     fn read_register(&mut self, io: &mut dyn SuperIo, address: u16) -> Result<u8, BusError> {
         let bank = (address >> 8) as u8;
         if self.bank != Some(bank) {
+            // The driver may write the bank and still report an error, so
+            // a switch that fails leaves the bank unknown: `off_bank_zero`
+            // is raised before the writes and a switch to bank 0 that
+            // succeeds is the only thing that lowers it.
+            self.bank = None;
+            self.off_bank_zero |= bank != 0;
             io.hwm_set_index(self.base, BANK_SELECT_INDEX)?;
             io.hwm_write_bank(self.base, bank)?;
             self.bank = Some(bank);
+            self.off_bank_zero = bank != 0;
         }
         io.hwm_set_index(self.base, address as u8)?;
         io.hwm_read_data(self.base)
@@ -772,15 +784,18 @@ impl Nct67xx {
     fn snapshot(&mut self, io: &mut dyn SuperIo) -> Result<Snapshot, BusError> {
         // Whatever bank the last pass or another program left is unknown.
         self.bank = None;
+        self.off_bank_zero = false;
         let result = self.read_all(io);
-        // Leave bank 0 selected, the state after reset, even when a read failed.
-        let restored = if self.bank.is_some_and(|bank| bank != 0) {
+        // Leave bank 0 selected, the state after reset, even when a read or a
+        // bank switch failed: a failed switch may still have landed.
+        let restored = if self.off_bank_zero {
             io.hwm_set_index(self.base, BANK_SELECT_INDEX)
                 .and_then(|()| io.hwm_write_bank(self.base, 0))
         } else {
             Ok(())
         };
         self.bank = None;
+        self.off_bank_zero = false;
         let snapshot = result?;
         restored?;
         Ok(snapshot)
@@ -1655,6 +1670,111 @@ mod tests {
              received: {banks:?}"
         );
         assert_eq!(banks.last(), Some(&0), "bank 0 is selected again after the failure");
+    }
+
+    /// A chip whose bank write lands but reports an error the `fail_on`th
+    /// time it writes a non-zero bank: the driver wrote the value, then the
+    /// call failed (a timeout on the way back, say), so the chip is on the
+    /// new bank while the caller was told the switch failed.
+    struct BankWriteFailsAfterLandingSuperIo {
+        io: ReplaySuperIo,
+        non_zero_bank_writes: usize,
+        fail_on: usize,
+    }
+
+    impl SuperIo for BankWriteFailsAfterLandingSuperIo {
+        fn select_slot(&mut self, slot: SuperIoSlot) -> Result<(), BusError> {
+            self.io.select_slot(slot)
+        }
+        fn enter_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.io.enter_config_mode(unlock)
+        }
+        fn exit_config_mode(&mut self, unlock: Unlock) -> Result<(), BusError> {
+            self.io.exit_config_mode(unlock)
+        }
+        fn select_logical_device(&mut self, device: u8) -> Result<(), BusError> {
+            self.io.select_logical_device(device)
+        }
+        fn config_read(&mut self, register: u8) -> Result<u8, BusError> {
+            self.io.config_read(register)
+        }
+        fn discover_io_ranges(&mut self) -> Result<(), BusError> {
+            self.io.discover_io_ranges()
+        }
+        fn hwm_set_index(&mut self, base: u16, index: u8) -> Result<(), BusError> {
+            self.io.hwm_set_index(base, index)
+        }
+        fn hwm_write_bank(&mut self, base: u16, bank: u8) -> Result<(), BusError> {
+            self.io.hwm_write_bank(base, bank)?;
+            if bank != 0 {
+                self.non_zero_bank_writes += 1;
+                if self.non_zero_bank_writes == self.fail_on {
+                    return Err(BusError::rejected(
+                        "bank-write fixture hwm_write_bank",
+                        "the write to report success",
+                        format!("a failure after bank {bank:#x} was written"),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        fn hwm_read_index(&mut self, base: u16) -> Result<u8, BusError> {
+            self.io.hwm_read_index(base)
+        }
+        fn hwm_read_data(&mut self, base: u16) -> Result<u8, BusError> {
+            self.io.hwm_read_data(base)
+        }
+    }
+
+    /// Runs one pass over the reference machine where the `fail_on`th
+    /// non-zero bank write fails after landing, and returns the banks written,
+    /// in order.
+    fn banks_written_when_a_bank_write_fails(fail_on: usize) -> Vec<u8> {
+        let io = replay(&reference_registers());
+        let log = io.write_log();
+        log.lock().unwrap().clear();
+        let mut io = BankWriteFailsAfterLandingSuperIo { io, non_zero_bank_writes: 0, fail_on };
+        let mut chip = Nct67xx::new(Chip::Nct6779D, BASE);
+        let error = chip.snapshot(&mut io).map(|_| ()).unwrap_err();
+        assert!(
+            error.to_string().contains("a failure after bank"),
+            "(pass over a bank write that fails): expected the bank write failure | \
+             received: {error}"
+        );
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|w| match w {
+                SuperIoWrite::HwmBank { bank, .. } => Some(*bank),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_bank_write_that_fails_after_landing_is_still_undone() {
+        // The reference pass enters banks 1, 2, 3, 6, 8, 9 and 0 for the selects
+        // and bank 0 registers, then bank 4. Failing the 7th non-zero write
+        // (bank 4) leaves the chip on bank 4 with `bank` still saying 0.
+        let banks = banks_written_when_a_bank_write_fails(7);
+        assert_eq!(
+            banks.iter().rev().take(2).copied().collect::<Vec<_>>(),
+            [0, 4],
+            "(bank writes of a pass whose bank 4 switch failed): expected bank 4 then a \
+             bank 0 restore at the end | received: {banks:?}"
+        );
+    }
+
+    #[test]
+    fn the_first_bank_write_of_a_pass_failing_after_landing_is_still_undone() {
+        // No bank is known yet when the very first switch lands and fails.
+        let banks = banks_written_when_a_bank_write_fails(1);
+        assert_eq!(
+            banks,
+            [1, 0],
+            "(bank writes of a pass whose first switch failed): expected bank 1 then a \
+             bank 0 restore | received: {banks:?}"
+        );
     }
 
     #[test]
