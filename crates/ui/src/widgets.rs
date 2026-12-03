@@ -219,6 +219,23 @@ pub fn on_checked<C: Component>(
     context.callback(move |checked: Option<bool>| map(checked == Some(true)))
 }
 
+/// A check box with `label` as both its text and its name for screen readers.
+/// `on_changed` is made with [`on_checked`].
+pub fn check_box(
+    label: &str,
+    checked: bool,
+    usable: bool,
+    on_changed: Callback<Option<bool>>,
+) -> CheckBox {
+    CheckBox::new()
+        .is_checked(checked)
+        .is_enabled(usable)
+        .on_is_checked_changed(on_changed)
+        .automation_name(label)
+        .min_width(0.0)
+        .content(label)
+}
+
 /// The callback of a text box: the toolkit reports the text as a shared
 /// string, and `map` gets it as an owned one.
 pub fn on_text<C: Component>(
@@ -698,6 +715,29 @@ mod tests {
     use super::*;
 
     const TONES: [Tone; 4] = [Tone::Neutral, Tone::Good, Tone::Caution, Tone::Bad];
+
+    #[test]
+    fn a_check_box_has_its_label_as_text_and_as_name() {
+        let on_changed = Callback::new(|_: Option<bool>| {});
+        let expected: View = CheckBox::new()
+            .is_checked(true)
+            .is_enabled(false)
+            .on_is_checked_changed(on_changed.clone())
+            .automation_name("Keep these settings")
+            .min_width(0.0)
+            .content("Keep these settings")
+            .into();
+        assert_eq!(
+            View::from(check_box("Keep these settings", true, false, on_changed.clone())),
+            expected,
+            "(check box): expected the label as text and name, the state and the callback as given"
+        );
+        assert_ne!(
+            View::from(check_box("Sync the clock after applying", true, false, on_changed)),
+            expected,
+            "(check box): expected another label to make another box"
+        );
+    }
 
     /// The x range on screen of the segment drawn by `slot`.
     fn on_screen(layout: &ChartLayout, slot: usize) -> (f64, f64) {

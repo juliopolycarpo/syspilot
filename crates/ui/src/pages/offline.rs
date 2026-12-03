@@ -7,12 +7,19 @@ use crate::app::{App, Message};
 use crate::model::Tone;
 use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, TEXT_SUBTITLE};
 
+/// The widest a message gets, so a long line wraps at a readable length.
+const MESSAGE_MAX_WIDTH: f64 = 520.0;
+/// Side of the ring that stands for a load or a connection under way.
+const LOADING_RING: f64 = 32.0;
+/// Side of the ring beside the button that waits for the service.
+const WAITING_RING: f64 = 16.0;
+
 /// A message in the middle of the window.
 fn centred(children: Vec<View>) -> View {
     Grid::new()
         .children((StackPanel::new()
             .spacing(GAP_MEDIUM)
-            .max_width(520.0)
+            .max_width(MESSAGE_MAX_WIDTH)
             .margin(GAP_LARGE)
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
@@ -34,8 +41,8 @@ pub fn connecting() -> View {
     centred(vec![
         ProgressRing::new()
             .is_active(true)
-            .width(32.0)
-            .height(32.0)
+            .width(LOADING_RING)
+            .height(LOADING_RING)
             .horizontal_alignment(HorizontalAlignment::Left)
             .automation_name("Connecting")
             .into(),
@@ -49,8 +56,8 @@ pub fn loading_hardware() -> View {
     centred(vec![
         ProgressRing::new()
             .is_active(true)
-            .width(32.0)
-            .height(32.0)
+            .width(LOADING_RING)
+            .height(LOADING_RING)
             .horizontal_alignment(HorizontalAlignment::Left)
             .automation_name("Loading")
             .into(),
@@ -78,8 +85,8 @@ pub fn not_running(app: &App, context: &ViewContext<App>) -> View {
                 .content("Start the service"),
             ProgressRing::new()
                 .is_active(true)
-                .width(16.0)
-                .height(16.0)
+                .width(WAITING_RING)
+                .height(WAITING_RING)
                 .automation_name("Looking for the service"),
         ))
         .into(),

@@ -22,11 +22,14 @@ const DUTY_LABELS: f64 = 44.0;
 /// Height of a caption, to centre an axis label on its line.
 const AXIS_LABEL_HEIGHT: f64 = 16.0;
 
+/// The least width of a figure, so the readings of a row line up.
+const FIGURE_MIN_WIDTH: f64 = 96.0;
+
 /// A caption over a figure, for one live reading.
 fn figure(label: &str, value: String) -> View {
     StackPanel::new()
         .spacing(GAP_TIGHT)
-        .min_width(96.0)
+        .min_width(FIGURE_MIN_WIDTH)
         .children((
             widgets::caption(label),
             TextBlock::new()

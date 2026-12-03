@@ -334,6 +334,7 @@ fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<Vi
         Button::new()
             .is_enabled(app.can_start(&Action::ApplyTuning))
             .on_click(context.message(Message::ApplyTuning))
+            .automation_name(model::TUNING_APPLY_AGAIN_NAME)
             .content("Apply again")
             .into()
     });
@@ -348,6 +349,7 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
         Button::new()
             .is_enabled(app.can_change())
             .on_click(context.message(Message::RemoveTuning(key)))
+            .automation_name(model::tuning_remove_name(&device.name))
             .content("Remove")
             .into()
     } else {

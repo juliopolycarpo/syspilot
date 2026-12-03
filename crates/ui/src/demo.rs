@@ -6,7 +6,7 @@
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
 use syspilot_proto::catalog::Catalog;
@@ -33,7 +33,7 @@ use syspilot_proto::tuning::{
 
 use crate::backend::{Backend, Change, Failure, Listener};
 use crate::model::power::HELD_BACK_TEXT;
-use crate::model::{Hardware, Snapshot};
+use crate::model::{Hardware, Snapshot, unix_now};
 
 /// The built-in catalog, so the demo shows the real texts.
 const CATALOG_SOURCES: [&str; 8] = [
@@ -282,10 +282,6 @@ pub struct DemoBackend {
     /// How long [`Backend::load_hardware`] takes. A [`Backend::load`] has what
     /// it reads without it: a service whose worker has looked at once answers at once.
     hardware_delay: Duration,
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn entry(

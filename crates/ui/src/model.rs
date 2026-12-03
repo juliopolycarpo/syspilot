@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
@@ -1172,6 +1173,13 @@ pub fn chart_scale(kind: SensorKind) -> (Option<f64>, Option<f64>) {
     }
 }
 
+/// Now, in seconds since the Unix epoch: the `now` the page hands to
+/// [`ago_text`] and the other functions here that take one, so that they stay
+/// pure. A clock before the epoch reads as 0.
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
+}
+
 /// `41 s ago`, `2 h 5 min ago`.
 pub fn ago_text(now_unix: u64, then_unix: u64) -> String {
     match now_unix.saturating_sub(then_unix) {
@@ -1191,6 +1199,35 @@ pub fn history_badge(kind: HistoryKind) -> Badge {
         HistoryKind::Failed => ("Failed", Tone::Bad),
     };
     Badge { text, tone }
+}
+
+/// One key per line of `events` (newest first), for the page to tell its rows
+/// apart: they have no ID of their own, so the key is the time, entry, kind and
+/// detail, plus how many identical lines are older than it.
+///
+/// Counting from the oldest end keeps a row's key when the list changes at
+/// either end: a line added at the top doesn't touch the lines below it, and
+/// the service dropping its oldest line (the page asks for a fixed number, so
+/// that happens on every new line once the history is full) doesn't shift the
+/// rest. A position-based key did, and rebuilt every row, losing a selection in
+/// a detail line. Only the twin of a dropped line, an identical event in the
+/// same second, gets a new key.
+pub fn history_keys(events: &[HistoryEvent]) -> Vec<String> {
+    let mut older_twins: HashMap<String, usize> = HashMap::new();
+    let mut keys: Vec<String> = events
+        .iter()
+        .rev()
+        .map(|event| {
+            let line =
+                format!("{}-{}-{:?}-{}", event.unix_secs, event.id, event.kind, event.detail);
+            let seen = older_twins.entry(line.clone()).or_default();
+            let key = format!("{line}-{seen}");
+            *seen += 1;
+            key
+        })
+        .collect();
+    keys.reverse();
+    keys
 }
 
 /// What the History page calls the tuning of a device the service status
@@ -1711,6 +1748,29 @@ pub fn tuning_action_names(device: &str) -> [String; 3] {
         format!("Discard the values entered for {device}"),
         format!("Use the defaults of {device}"),
     ]
+}
+
+/// What a screen reader calls the Remove button of a device that is not in
+/// this PC: each such device has one, and it deletes the values saved for it.
+pub fn tuning_remove_name(device: &str) -> String {
+    format!("Remove the saved values of {device}")
+}
+
+/// What a screen reader calls "Apply again" in the note of a device. The
+/// request is not about that device: it applies the tuning of every one
+/// again, so every note's button has the same name, and it says so.
+pub const TUNING_APPLY_AGAIN_NAME: &str = "Apply the tuning of every device again";
+
+/// What a screen reader calls the Remove button of the custom action titled
+/// `title`, one of several on the page.
+pub fn custom_remove_name(title: &str) -> String {
+    format!("Remove the custom action {title}")
+}
+
+/// What a screen reader calls "Apply again" in the details of the tweak titled
+/// `title`: every open tweak that isn't in place has one.
+pub fn tweak_apply_again_name(title: &str) -> String {
+    format!("Apply again: {title}")
 }
 
 /// The name of a control. State tables name their columns instead.
@@ -3298,6 +3358,18 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     }
 
     #[test]
+    fn the_clock_reads_unix_seconds_that_do_not_go_back() {
+        // 2024-01-01: any real clock is past it, a clock stuck at the epoch is not.
+        const START_OF_2024: u64 = 1_704_067_200;
+        let first = unix_now();
+        let second = unix_now();
+        assert!(
+            first >= START_OF_2024 && second >= first,
+            "(unix_now): expected seconds since 1970, not going back | received: {first} then {second}"
+        );
+    }
+
+    #[test]
     fn history_kinds_use_the_glossary_terms() {
         use syspilot_proto::message::HistoryKind;
         let text = |kind| history_badge(kind).text;
@@ -3308,6 +3380,71 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(text(HistoryKind::Refused), "Blocked by Windows");
         assert_eq!(text(HistoryKind::Failed), "Failed");
         assert_eq!(history_badge(HistoryKind::Refused).tone, Tone::Bad);
+    }
+
+    fn history_event(unix_secs: u64, id: &str, detail: &str) -> HistoryEvent {
+        HistoryEvent {
+            unix_secs,
+            id: id.to_owned(),
+            kind: HistoryKind::Restored,
+            detail: detail.to_owned(),
+        }
+    }
+
+    #[test]
+    fn history_rows_keep_their_keys_when_a_line_is_added_and_the_oldest_drops() {
+        // A full page: 200 lines, newest first, one second apart.
+        let full: Vec<HistoryEvent> = (0..200)
+            .map(|age| history_event(10_000 - age, "privacy.ads", "dword:3 -> dword:0"))
+            .collect();
+        let before = history_keys(&full);
+
+        let mut after_events = full.clone();
+        after_events.insert(0, history_event(10_001, "privacy.ads", "dword:3 -> dword:0"));
+        after_events.pop();
+        let after = history_keys(&after_events);
+
+        assert_eq!(after.len(), 200, "(history keys): expected one key per line");
+        for (event, key) in full.iter().zip(&before).take(199) {
+            assert!(
+                after.contains(key),
+                "(history key of the line at {}): expected it to survive a new line and the oldest dropping | received: {after:?}",
+                event.unix_secs
+            );
+        }
+    }
+
+    #[test]
+    fn history_rows_keep_their_keys_for_identical_lines_when_one_is_added() {
+        let line = || history_event(500, "privacy.ads", "same");
+        let before = history_keys(&[line(), line()]);
+        let after = history_keys(&[history_event(501, "privacy.ads", "same"), line(), line()]);
+        assert_eq!(
+            after[1..],
+            before[..],
+            "(history keys): expected the lines under a new one to keep theirs"
+        );
+    }
+
+    #[test]
+    fn identical_history_lines_get_distinct_keys() {
+        let keys = history_keys(&[
+            history_event(500, "privacy.ads", "same"),
+            history_event(500, "privacy.ads", "same"),
+            history_event(500, "privacy.ads", "same"),
+            history_event(500, "privacy.ads", "other"),
+        ]);
+        let distinct: BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            keys.len(),
+            "(history keys): expected every line to have its own key | received: {keys:?}"
+        );
+    }
+
+    #[test]
+    fn history_keys_are_empty_for_no_history() {
+        assert!(history_keys(&[]).is_empty(), "(history keys): expected none for no lines");
     }
 
     #[test]
@@ -3836,6 +3973,45 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert!(
             names.iter().zip(&other).all(|(one, two)| one != two),
             "(two devices): expected different names | received: {names:?} and {other:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_devices_remove_button_is_named_after_it() {
+        let name = tuning_remove_name("Radeon RX 7800 XT");
+        assert_eq!(name, "Remove the saved values of Radeon RX 7800 XT");
+        assert_ne!(
+            name,
+            tuning_remove_name("Ryzen 7 7700X"),
+            "(two missing devices): expected different names for their Remove buttons"
+        );
+    }
+
+    #[test]
+    fn the_tuning_apply_again_button_says_it_covers_every_device() {
+        assert_eq!(TUNING_APPLY_AGAIN_NAME, "Apply the tuning of every device again");
+        assert!(
+            !TUNING_APPLY_AGAIN_NAME.contains("Remove"),
+            "(Apply again of the tuning): expected a name apart from the Remove buttons"
+        );
+    }
+
+    #[test]
+    fn custom_action_and_tweak_buttons_are_named_after_their_row() {
+        assert_eq!(custom_remove_name("Flush DNS"), "Remove the custom action Flush DNS");
+        assert_ne!(
+            custom_remove_name("Flush DNS"),
+            custom_remove_name("Hide Start"),
+            "(two custom actions): expected different names for their Remove buttons"
+        );
+        assert_eq!(
+            tweak_apply_again_name("Turn off the advertising ID"),
+            "Apply again: Turn off the advertising ID"
+        );
+        assert_ne!(
+            tweak_apply_again_name("Turn off the advertising ID"),
+            tweak_apply_again_name("Turn off tips"),
+            "(two tweaks): expected different names for their Apply again buttons"
         );
     }
 

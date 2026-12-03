@@ -1,8 +1,6 @@
 //! Time and language: the time zone and the clock, the user's languages,
 //! keyboards and formats, and the region tweaks (clock and spelling).
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use syspilot_proto::catalog::Category;
 use syspilot_proto::region::{
     Language, RegionChoices, RegionConfig, RegionStatus, UserRegionStatus,
@@ -42,23 +40,19 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
     let sync = app.standing(region_model::SYNC_SWITCH, config.sync_clock);
     widgets::card().content(
         StackPanel::new().spacing(GAP_TIGHT).children((
-            CheckBox::new()
-                .is_checked(kept)
-                .is_enabled(app.can_change())
-                .on_is_checked_changed(widgets::on_checked(context, |on| input(RegionInput::Keep(on))))
-                .automation_name("Keep these settings")
-                .min_width(0.0)
-                .content("Keep these settings"),
+            widgets::check_box(
+                "Keep these settings",
+                kept,
+                app.can_change(),
+                widgets::on_checked(context, |on| input(RegionInput::Keep(on))),
+            ),
             detail,
-            CheckBox::new()
-                .is_checked(sync)
-                .is_enabled(app.can_change())
-                .on_is_checked_changed(widgets::on_checked(context, |on| {
-                    input(RegionInput::SyncAfterApplying(on))
-                }))
-                .automation_name("Sync the clock after applying")
-                .min_width(0.0)
-                .content("Sync the clock after applying"),
+            widgets::check_box(
+                "Sync the clock after applying",
+                sync,
+                app.can_change(),
+                widgets::on_checked(context, |on| input(RegionInput::SyncAfterApplying(on))),
+            ),
             widgets::dim(
                 "Syncs the clock with the internet after each change here, when Windows starts, when the PC wakes up, and when settings are put back. This fixes a clock that another operating system or a BIOS reset left wrong.",
             ),
@@ -109,7 +103,7 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
     } else {
         "The zone the clock shows the time of."
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let now = model::unix_now();
     let mut clock_text = vec![
         KeyedView::new("title", widgets::strong("Sync the clock")),
         KeyedView::new("detail", widgets::dim(region_model::clock_text(&region.clock, now))),
@@ -232,7 +226,7 @@ fn language_and_keyboard(
     if user.applying {
         content.push(KeyedView::new(
             "applying",
-            widgets::banner(Tone::Neutral, app.palette, "Applying your language settings...", None),
+            widgets::banner(Tone::Neutral, app.palette, region_model::APPLYING_LANGUAGES, None),
         ));
     }
     content.push(KeyedView::new(
@@ -362,7 +356,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     content.push(KeyedView::new("language-heading", widgets::heading("Language and keyboard")));
     match (&app.region_choices, &region.user) {
         (Some(choices), Some(user)) => content.extend(language_and_keyboard(app, user, choices, context)),
-        (None, Some(_)) => content.push(KeyedView::new("loading", widgets::dim("Loading the languages Windows has..."))),
+        (None, Some(_)) => content.push(KeyedView::new("loading", widgets::dim(region_model::LANGUAGES_LOADING))),
         (_, None) => content.push(KeyedView::new(
             "no-user",
             widgets::dim(

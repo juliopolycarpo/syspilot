@@ -1,7 +1,5 @@
 //! Settings of the app and the service, and what this installation is.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::profile::UpdateMode;
 use windows_reactor::*;
@@ -21,6 +19,17 @@ pub const LOGGING_SWITCH: &str = "settings.logging";
 pub const LOGGING_INTERVAL: &str = "settings.logging-interval";
 /// Where the project lives.
 const PROJECT_LINK: &str = "https://github.com/juliopolycarpo/syspilot";
+
+/// Width of the slider for the seconds between log rows.
+const INTERVAL_SLIDER_WIDTH: f64 = 180.0;
+/// Width of the number box beside that slider.
+const INTERVAL_BOX_WIDTH: f64 = 96.0;
+/// Width kept for the "s" after that number box.
+const UNIT_LABEL_WIDTH: f64 = 16.0;
+/// The least width of the list of update modes, so the longest one fits.
+const UPDATE_MODE_MIN_WIDTH: f64 = 260.0;
+/// The least width of the list of colour themes.
+const THEME_MIN_WIDTH: f64 = 200.0;
 
 /// What a setting is: its title and a line about it.
 fn setting_text(title: &str, detail: impl AsRef<str>) -> View {
@@ -99,8 +108,8 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                                 ),
                             },
                             app.can_change(),
-                            Some(180.0),
-                            96.0,
+                            Some(INTERVAL_SLIDER_WIDTH),
+                            INTERVAL_BOX_WIDTH,
                             (
                                 "Seconds between rows slider".to_owned(),
                                 "Seconds between rows".to_owned(),
@@ -111,7 +120,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                             ),
                         ),
                         widgets::dim("s")
-                            .min_width(16.0)
+                            .min_width(UNIT_LABEL_WIDTH)
                             .vertical_alignment(VerticalAlignment::Center)
                             .grid_column(1),
                     )),
@@ -127,8 +136,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
 /// How SysPilot updates itself and where that stands.
 fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let update = &status.update;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-    let (text, tone) = model::update_text(update, now);
+    let (text, tone) = model::update_text(update, model::unix_now());
     let standing = widgets::toned(widgets::body(text), tone, app.palette);
     // A copy that does not update itself has nothing to choose or to start.
     if update.state == UpdateState::Unavailable {
@@ -160,7 +168,7 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
                     .selected_index(mode)
                     .is_enabled(app.can_change())
                     .automation_name("New versions")
-                    .min_width(260.0)
+                    .min_width(UPDATE_MODE_MIN_WIDTH)
                     .on_selection_changed(context.callback(Message::PickUpdateMode)),
             ),
             widgets::card().content(widgets::beside(
@@ -207,12 +215,12 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 app.narrow(),
                 "Advanced settings",
                 "Off by default; remembers your choice. Adds technical detail, fans, tuning, custom actions and history. You can also toggle this in the title bar.",
-                CheckBox::new()
-                    .is_checked(app.level() == ViewLevel::Advanced)
-                    .on_is_checked_changed(widgets::on_checked(context, Message::ShowAdvanced))
-                    .automation_name(model::SHOW_ADVANCED)
-                    .min_width(0.0)
-                    .content(model::SHOW_ADVANCED),
+                widgets::check_box(
+                    model::SHOW_ADVANCED,
+                    app.level() == ViewLevel::Advanced,
+                    true,
+                    widgets::on_checked(context, Message::ShowAdvanced),
+                ),
             ),
         ),
         KeyedView::new(
@@ -225,7 +233,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     .items_source(Theme::ALL.map(Theme::name))
                     .selected_index(theme)
                     .automation_name("Colors")
-                    .min_width(200.0)
+                    .min_width(THEME_MIN_WIDTH)
                     .on_selection_changed(context.callback(Message::PickTheme)),
             ),
         ),

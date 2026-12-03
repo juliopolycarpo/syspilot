@@ -35,6 +35,7 @@ fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> K
             Button::new()
                 .is_enabled(app.can_change())
                 .on_click(context.callback(move |()| Message::AskRemoveCustom(remove_id.clone())))
+                .automation_name(model::custom_remove_name(&custom.title))
                 .content("Remove"),
             switch(
                 &custom.title,
@@ -70,6 +71,9 @@ fn text_field(
     KeyedView::new(label, view)
 }
 
+/// The least width of a choice box in the form, so the longest option fits.
+const CHOICE_MIN_WIDTH: f64 = 280.0;
+
 /// A labelled choice box bound to a form choice.
 fn choice_field(
     context: &ViewContext<App>,
@@ -82,7 +86,7 @@ fn choice_field(
         .items_source(options.iter().copied())
         .selected_index(selected)
         .automation_name(label)
-        .min_width(280.0)
+        .min_width(CHOICE_MIN_WIDTH)
         .on_selection_changed(context.callback(move |index| Message::FormChoice(choice, index)));
     let view = StackPanel::new().spacing(GAP_TIGHT).children((widgets::caption(label), input));
     KeyedView::new(label, view)
