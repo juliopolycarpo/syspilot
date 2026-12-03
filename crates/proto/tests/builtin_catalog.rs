@@ -642,6 +642,13 @@ fn security_entries_are_advanced_and_carry_a_direction() {
 #[test]
 fn weakening_entries_are_advanced_and_state_the_risk() {
     let catalog = load_catalog();
+    // The loop below checks nothing when no entry weakens security, so a
+    // change to `weakens()` that matched none would pass for the wrong reason.
+    let weakening = catalog.tweaks.iter().filter(|t| t.weakens()).count();
+    assert!(
+        weakening > 0,
+        "(weakening entries): expected at least one entry where weakens() is true | received: {weakening}"
+    );
     let mut problems = Vec::new();
     for tweak in catalog.tweaks.iter().filter(|t| t.weakens()) {
         if tweak.level != Level::Advanced {
