@@ -3087,14 +3087,24 @@ of them, holds all cards of that kind: nothing is written, the state is
 `HeldMoved` (protocol version 8) and the history says why, once. The
 badge is "Held back", as for a start after an abnormal stop; the note says what
 happened. "Apply again" confirms every kind; saving values for a card confirms
-the kind of that card only. Confirming stores the keys as they stand. Until
+the kind of that card only. The hold ends at once, and the next look that reads
+the cards stores their keys as they stand, whatever the last report said. Until
 then the old keys stay on disk, so a restart holds the cards again, and keys
 that return to the old ones end the hold by themselves.
 
-A single card, identical cards on the keys they had, a kind seen for the first
-time (no file, or a file that can't be read), and renumbered cards that no
-setting in effect names are not held; the last two take the keys as the known
-ones.
+Cards that can't be told apart from their keys are held: two or more with other
+keys, and a single card whose key isn't among several known ones. A single card
+whose key is a known one, a single card against a single known one (a card that
+moved), identical cards on the keys they had, a kind seen for the first time (no
+file, or a file that can't be read), and renumbered cards that no setting in
+effect names are not held.
+
+A look replaces the known keys only when it sees as many cards or more, or after
+a confirmation. One that sees fewer (an adapter that shows late, or a card taken
+out) leaves them as they are, so the same cards back at the next start are no
+renumbering. Nothing is judged or learned while the profile is unread: with no
+setting known nothing is named, and the renumbered keys would become the known
+ones before the settings that need the hold are read.
 
 **Why.** Two identical cards with saved values on buses 3 and 4, renumbered to 4
 and 5 by a new device ahead of them, trade keys: the card on bus 4 gets the
@@ -3118,4 +3128,7 @@ setting in effect, no app open) is judged at the next look, so turning a setting
 on later can ask once, also when the user moved the cards long before. Saving
 values for one card of a held kind applies the values saved for the others
 too, as a save does after an abnormal stop. The service can't tell a swap from a
-new card: adding a second identical card holds the first one's setting once.
+new card: adding a second identical card holds the first one's setting once. A
+renumbering whose first look sees only one card, on a key that was known, is not
+held: the card is set from the key it has, which may be the other one's. The
+hold comes when the second card shows.

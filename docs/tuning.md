@@ -205,8 +205,11 @@ The hold survives a restart. To end it:
 - Or put the cards back: when the keys are as they were, the hold ends by itself.
 
 A single card, identical cards on the keys they had, and cards of a kind no
-setting in effect names are not held. The first look on a PC that has no file
-yet, or one that can't be read, takes the cards as they are. Decision 78 in
+setting in effect names are not held. A card that shows late at start doesn't
+change what the service knows: the next start with both is no renumbering. A
+single card on a key that none of two or more known cards had is held, since it
+may be either. The first look on a PC that has no file yet, or one that can't be
+read, takes the cards as they are. Decision 78 in
 [decisions](decisions.md) has the reasons.
 
 ## With the driver's own app
