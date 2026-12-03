@@ -211,7 +211,7 @@ struct Functions {
 pub struct AdlLibrary {
     /// Unloads the library after [`Drop`] has destroyed the context: a
     /// struct's fields drop once its own `drop` has run.
-    _module: ModuleGuard,
+    _module: Option<ModuleGuard>,
     context: Context,
     functions: Functions,
 }
@@ -352,13 +352,30 @@ impl AdlLibrary {
             power_get,
             power_set,
         };
+        Self::open(Some(guard), create, functions)
+    }
+
+    /// Opens the context with `create` and takes `module` and `functions`
+    /// over. `module` is `None` for the functions of a test, which load
+    /// nothing.
+    ///
+    /// A `create` that fails is not followed by a destroy: the SDK says
+    /// nothing of a context to free after a failed create, and its sample
+    /// never calls destroy then. What the library did allocate lives as long
+    /// as the process, which is one tuning job.
+    fn open(
+        module: Option<ModuleGuard>,
+        create: MainCreate,
+        functions: Functions,
+    ) -> Result<Self, AdlError> {
         let mut context: Context = ptr::null_mut();
-        // SAFETY: `allocate` matches the callback type, 1 asks for present
-        // adapters only, and `context` is valid for the write.
+        // SAFETY: `create` has the signature of `ADL2_Main_Control_Create`,
+        // `allocate` matches the callback type, 1 asks for present adapters
+        // only, and `context` is valid for the write.
         let code = unsafe { create(allocate, 1, &mut context) };
         checked("ADL2_Main_Control_Create", code)?;
         // The library value owns the module from here and frees it on drop.
-        Ok(Self { _module: guard, context, functions })
+        Ok(Self { _module: module, context, functions })
     }
 }
 
@@ -542,9 +559,12 @@ impl AdlApi for AdlLibrary {
 mod tests {
     use super::*;
     use crate::tuning::radeon::{OdnRange, mode};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use windows_sys::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_BAD_EXE_FORMAT, ERROR_DLL_INIT_FAILED,
     };
+    use windows_sys::Win32::System::Memory::{HeapFree, HeapSize};
 
     #[test]
     fn the_structures_have_the_sizes_the_sdk_declares() {
@@ -824,6 +844,564 @@ mod tests {
             Some(AdlError::Load { code: ERROR_BAD_EXE_FORMAT }),
             "(load of {file:?}): expected the loader's refusal | received: {refused:?}"
         );
+    }
+
+    #[test]
+    fn the_allocation_is_the_size_asked() {
+        let memory = allocate(48);
+        // SAFETY: `GetProcessHeap` has no preconditions.
+        let heap = unsafe { GetProcessHeap() };
+        // SAFETY: `memory` is a block of the process heap, still allocated.
+        let size = unsafe { HeapSize(heap, 0, memory) };
+        // SAFETY: `memory` came from the process heap and is freed once.
+        unsafe { HeapFree(heap, 0, memory) };
+        assert_eq!(size, 48, "(size of allocate(48)): expected 48 bytes | received: {size}");
+    }
+
+    /// The context the fake library hands out: no memory behind it, only an
+    /// address to tell from any other.
+    const FAKE_CONTEXT_ADDRESS: usize = 0xAD1_C0DE;
+
+    /// Bytes the fake `ADL2_Main_Control_Create` asks the callback for.
+    const FAKE_ALLOCATION: i32 = 48;
+
+    /// What the fake functions remember and answer, per thread: a test runs on
+    /// one, and [`FakeAdlFunctions::install`] starts it clean.
+    #[derive(Default)]
+    struct FakeAdlState {
+        /// Every function called, in order, with the adapter it was given.
+        calls: Vec<(&'static str, Option<i32>)>,
+        /// The functions called with a context other than the one `create`
+        /// handed out.
+        foreign_context: Vec<&'static str>,
+        /// Functions that return this code and do nothing else.
+        failing: BTreeMap<&'static str, i32>,
+        /// What `ADL2_Main_Control_Create` was asked: present adapters only.
+        enumerate_connected: Vec<i32>,
+        /// The size of the block the callback gave `create`, when it did.
+        allocated: Option<usize>,
+        /// The outputs the library lists.
+        adapters: Vec<AdapterInfo>,
+        /// The count `ADL2_Adapter_NumberOfAdapters_Get` reports, when it is
+        /// not the number of outputs.
+        reported_count: Option<i32>,
+        /// The byte counts `ADL2_Adapter_AdapterInfo_Get` was given.
+        info_bytes: Vec<i32>,
+        /// What `ADL2_Overdrive_Caps` reports: supported, enabled, version.
+        overdrive: (i32, i32, i32),
+        capabilities: OdnCapabilities,
+        fan: OdnFan,
+        power: OdnPower,
+        /// What the setters were given, oldest first.
+        fans_written: Vec<OdnFan>,
+        powers_written: Vec<OdnPower>,
+        /// The mode and count in the header of each levels call.
+        levels_calls: Vec<(&'static str, i32, i32)>,
+    }
+
+    thread_local! {
+        static FAKE_ADL: RefCell<FakeAdlState> = RefCell::new(FakeAdlState::default());
+    }
+
+    /// The ADL functions of a library that exists only in memory: the table
+    /// [`AdlLibrary::open`] takes, over the state of [`FakeAdlState`]. They
+    /// are `extern "C"` as the real ones are, so the calls cross the same
+    /// pointers.
+    struct FakeAdlFunctions;
+
+    impl FakeAdlFunctions {
+        /// Starts the fake over `state`, replacing what this thread had.
+        fn install(state: FakeAdlState) {
+            FAKE_ADL.with_borrow_mut(|fake| *fake = state);
+        }
+
+        fn with<R>(use_state: impl FnOnce(&mut FakeAdlState) -> R) -> R {
+            FAKE_ADL.with_borrow_mut(use_state)
+        }
+
+        /// A library opened over the fake, without a module to unload.
+        fn library() -> Result<AdlLibrary, AdlError> {
+            AdlLibrary::open(None, Self::create, Self::table())
+        }
+
+        /// The names of the functions called so far, in order.
+        fn called() -> Vec<&'static str> {
+            Self::with(|state| state.calls.iter().map(|&(function, _)| function).collect())
+        }
+
+        fn table() -> Functions {
+            Functions {
+                destroy: Self::destroy,
+                adapter_count: Self::adapter_count,
+                adapter_info: Self::adapter_info,
+                overdrive_caps: Self::overdrive_caps,
+                capabilities: Self::capabilities,
+                system_clocks_get: Self::system_clocks_get,
+                system_clocks_set: Self::system_clocks_set,
+                memory_clocks_get: Self::memory_clocks_get,
+                memory_clocks_set: Self::memory_clocks_set,
+                fan_get: Self::fan_get,
+                fan_set: Self::fan_set,
+                power_get: Self::power_get,
+                power_set: Self::power_set,
+            }
+        }
+
+        /// Records a call and returns the code it answers with. `context` is
+        /// checked against the one `create` handed out, except for `create`.
+        fn enter(function: &'static str, context: Context, adapter: Option<i32>) -> i32 {
+            Self::with(|state| {
+                state.calls.push((function, adapter));
+                let is_create = function == "ADL2_Main_Control_Create";
+                if !is_create && context.addr() != FAKE_CONTEXT_ADDRESS {
+                    state.foreign_context.push(function);
+                }
+                state.failing.get(function).copied().unwrap_or(ADL_OK)
+            })
+        }
+
+        fn write_to<T>(out: *mut T, value: T) {
+            // SAFETY: every caller passes the pointer its own library call
+            // was given for that value, which is valid for a write.
+            unsafe { out.write(value) };
+        }
+
+        fn read_from<T: Copy>(from: *const T) -> T {
+            // SAFETY: every caller passes the pointer its own library call
+            // was given, which is valid for a read.
+            unsafe { *from }
+        }
+
+        extern "C" fn create(malloc: Malloc, enumerate: i32, out: *mut Context) -> i32 {
+            let code = Self::enter("ADL2_Main_Control_Create", ptr::null_mut(), None);
+            Self::with(|state| state.enumerate_connected.push(enumerate));
+            // The library allocates through the callback it is given.
+            // SAFETY: `malloc` is the callback `open` passes, which is safe
+            // to call with any size.
+            let block = unsafe { malloc(FAKE_ALLOCATION) };
+            // SAFETY: `GetProcessHeap` has no preconditions.
+            let heap = unsafe { GetProcessHeap() };
+            if !block.is_null() {
+                // SAFETY: `block` is a block of the process heap.
+                let size = unsafe { HeapSize(heap, 0, block) };
+                Self::with(|state| state.allocated = Some(size));
+                // SAFETY: `block` came from the process heap and is freed once.
+                unsafe { HeapFree(heap, 0, block) };
+            }
+            if code == ADL_OK {
+                Self::write_to(out, ptr::without_provenance_mut(FAKE_CONTEXT_ADDRESS));
+            }
+            code
+        }
+
+        extern "C" fn destroy(context: Context) -> i32 {
+            Self::enter("ADL2_Main_Control_Destroy", context, None)
+        }
+
+        extern "C" fn adapter_count(context: Context, count: *mut i32) -> i32 {
+            let code = Self::enter("ADL2_Adapter_NumberOfAdapters_Get", context, None);
+            if code == ADL_OK {
+                let listed =
+                    Self::with(|state| state.reported_count.unwrap_or(state.adapters.len() as i32));
+                Self::write_to(count, listed);
+            }
+            code
+        }
+
+        extern "C" fn adapter_info(context: Context, records: *mut AdapterInfo, bytes: i32) -> i32 {
+            let code = Self::enter("ADL2_Adapter_AdapterInfo_Get", context, None);
+            let listed = Self::with(|state| {
+                state.info_bytes.push(bytes);
+                state.adapters.clone()
+            });
+            if code == ADL_OK {
+                // The records the caller's byte count has room for, no more.
+                let room = usize::try_from(bytes).unwrap_or(0) / size_of::<AdapterInfo>();
+                // SAFETY: the caller allocated `bytes` bytes of records at
+                // `records`, which is `room` records.
+                let out = unsafe { std::slice::from_raw_parts_mut(records, room) };
+                for (slot, record) in out.iter_mut().zip(&listed) {
+                    *slot = *record;
+                }
+            }
+            code
+        }
+
+        extern "C" fn overdrive_caps(
+            context: Context,
+            adapter: i32,
+            supported: *mut i32,
+            enabled: *mut i32,
+            version: *mut i32,
+        ) -> i32 {
+            let code = Self::enter("ADL2_Overdrive_Caps", context, Some(adapter));
+            let (is_supported, is_enabled, generation) = Self::with(|state| state.overdrive);
+            Self::write_to(supported, is_supported);
+            Self::write_to(enabled, is_enabled);
+            Self::write_to(version, generation);
+            code
+        }
+
+        extern "C" fn capabilities(
+            context: Context,
+            adapter: i32,
+            out: *mut OdnCapabilities,
+        ) -> i32 {
+            let code = Self::enter("ADL2_OverdriveN_CapabilitiesX2_Get", context, Some(adapter));
+            if code == ADL_OK {
+                Self::write_to(out, Self::with(|state| state.capabilities));
+            }
+            code
+        }
+
+        /// A levels function: notes the mode and count in the header it was
+        /// given and leaves the buffer as it is.
+        fn levels(
+            function: &'static str,
+            context: Context,
+            adapter: i32,
+            header: *mut LevelsHeader,
+        ) -> i32 {
+            let code = Self::enter(function, context, Some(adapter));
+            let LevelsHeader { mode, count, .. } = Self::read_from(header);
+            Self::with(|state| state.levels_calls.push((function, mode, count)));
+            code
+        }
+
+        extern "C" fn system_clocks_get(c: Context, adapter: i32, h: *mut LevelsHeader) -> i32 {
+            Self::levels("ADL2_OverdriveN_SystemClocksX2_Get", c, adapter, h)
+        }
+
+        extern "C" fn system_clocks_set(c: Context, adapter: i32, h: *mut LevelsHeader) -> i32 {
+            Self::levels("ADL2_OverdriveN_SystemClocksX2_Set", c, adapter, h)
+        }
+
+        extern "C" fn memory_clocks_get(c: Context, adapter: i32, h: *mut LevelsHeader) -> i32 {
+            Self::levels("ADL2_OverdriveN_MemoryClocksX2_Get", c, adapter, h)
+        }
+
+        extern "C" fn memory_clocks_set(c: Context, adapter: i32, h: *mut LevelsHeader) -> i32 {
+            Self::levels("ADL2_OverdriveN_MemoryClocksX2_Set", c, adapter, h)
+        }
+
+        extern "C" fn fan_get(context: Context, adapter: i32, out: *mut OdnFan) -> i32 {
+            let code = Self::enter("ADL2_OverdriveN_FanControl_Get", context, Some(adapter));
+            if code == ADL_OK {
+                Self::write_to(out, Self::with(|state| state.fan));
+            }
+            code
+        }
+
+        extern "C" fn fan_set(context: Context, adapter: i32, fan: *mut OdnFan) -> i32 {
+            let code = Self::enter("ADL2_OverdriveN_FanControl_Set", context, Some(adapter));
+            let written = Self::read_from(fan);
+            Self::with(|state| state.fans_written.push(written));
+            code
+        }
+
+        extern "C" fn power_get(context: Context, adapter: i32, out: *mut OdnPower) -> i32 {
+            let code = Self::enter("ADL2_OverdriveN_PowerLimit_Get", context, Some(adapter));
+            if code == ADL_OK {
+                Self::write_to(out, Self::with(|state| state.power));
+            }
+            code
+        }
+
+        extern "C" fn power_set(context: Context, adapter: i32, power: *mut OdnPower) -> i32 {
+            let code = Self::enter("ADL2_OverdriveN_PowerLimit_Set", context, Some(adapter));
+            let written = Self::read_from(power);
+            Self::with(|state| state.powers_written.push(written));
+            code
+        }
+    }
+
+    /// A C string field of `ADL_MAX_PATH` bytes holding `text`.
+    fn c_field(text: &str) -> [c_char; ADL_MAX_PATH] {
+        let mut field = [0; ADL_MAX_PATH];
+        for (slot, byte) in field.iter_mut().zip(text.bytes()) {
+            *slot = byte as c_char;
+        }
+        field
+    }
+
+    /// An output as the library lists it.
+    fn output(index: i32, bus: i32, name: &str, pnp: &str) -> AdapterInfo {
+        AdapterInfo {
+            adapter_index: index,
+            bus_number: bus,
+            device_number: 0,
+            function_number: 0,
+            adapter_name: c_field(name),
+            pnp_string: c_field(pnp),
+            ..AdapterInfo::BLANK
+        }
+    }
+
+    /// The fake over `state`, opened, as a test that needs the context wants
+    /// it.
+    fn open_fake(state: FakeAdlState) -> AdlLibrary {
+        FakeAdlFunctions::install(state);
+        match FakeAdlFunctions::library() {
+            Ok(library) => library,
+            Err(error) => {
+                panic!("(open over the fake): expected a library | received: {error}")
+            }
+        }
+    }
+
+    /// The fake with a call that fails with `code`.
+    fn failing(function: &'static str, code: i32) -> FakeAdlState {
+        FakeAdlState { failing: BTreeMap::from([(function, code)]), ..FakeAdlState::default() }
+    }
+
+    #[test]
+    fn a_library_opens_a_context_for_present_adapters_with_a_working_allocator() {
+        let library = open_fake(FakeAdlState::default());
+        assert_eq!(FakeAdlFunctions::called(), ["ADL2_Main_Control_Create"]);
+        FakeAdlFunctions::with(|state| {
+            assert_eq!(
+                state.enumerate_connected,
+                [1],
+                "(adapters asked for): expected present only"
+            );
+            assert_eq!(
+                state.allocated,
+                Some(FAKE_ALLOCATION as usize),
+                "(block the callback gave create): expected {FAKE_ALLOCATION} bytes"
+            );
+        });
+        assert_eq!(library.context.addr(), FAKE_CONTEXT_ADDRESS, "(context kept)");
+    }
+
+    #[test]
+    fn a_create_that_fails_is_an_error_naming_the_call_and_destroys_nothing() {
+        FakeAdlFunctions::install(failing("ADL2_Main_Control_Create", -3));
+        let error = FakeAdlFunctions::library().err();
+        assert_eq!(
+            error.map(|error| error.to_string()),
+            Some("(ADL2_Main_Control_Create): expected ADL_OK (0) | received: -3".to_owned()),
+            "(open with a create that fails)"
+        );
+        assert_eq!(
+            FakeAdlFunctions::called(),
+            ["ADL2_Main_Control_Create"],
+            "(calls after a failed create): expected no destroy of a context never handed out"
+        );
+    }
+
+    #[test]
+    fn dropping_a_library_destroys_its_context_once() {
+        let library = open_fake(FakeAdlState::default());
+        assert!(
+            !FakeAdlFunctions::called().contains(&"ADL2_Main_Control_Destroy"),
+            "(destroy while the library is open): expected none"
+        );
+        drop(library);
+        assert_eq!(
+            FakeAdlFunctions::called(),
+            ["ADL2_Main_Control_Create", "ADL2_Main_Control_Destroy"],
+            "(calls after the drop): expected one destroy"
+        );
+        let foreign = FakeAdlFunctions::with(|state| state.foreign_context.clone());
+        assert_eq!(foreign, Vec::<&str>::new(), "(destroy): expected the created context");
+    }
+
+    #[test]
+    fn a_destroy_that_fails_on_drop_is_left_alone() {
+        let library = open_fake(failing("ADL2_Main_Control_Destroy", -1));
+        drop(library);
+        assert_eq!(
+            FakeAdlFunctions::called().last(),
+            Some(&"ADL2_Main_Control_Destroy"),
+            "(last call): expected the destroy to be tried"
+        );
+    }
+
+    #[test]
+    fn the_adapters_are_read_with_the_byte_count_allocated_for_their_records() {
+        let mut library = open_fake(FakeAdlState {
+            adapters: vec![
+                output(0, 3, "Radeon RX 550 Series", "PCI\\VEN_1002&DEV_699F&SUBSYS_0"),
+                output(1, 7, "Radeon RX 580 Series", "PCI\\VEN_1002&DEV_67DF&SUBSYS_1"),
+            ],
+            ..FakeAdlState::default()
+        });
+        let adapters = library.adapters().unwrap();
+        let wanted = |index, bus, name: &str, pnp: &str| AdlAdapter {
+            index,
+            bus,
+            device: 0,
+            function: 0,
+            name: name.to_owned(),
+            pnp: pnp.to_owned(),
+        };
+        assert_eq!(
+            adapters,
+            [
+                wanted(0, 3, "Radeon RX 550 Series", "PCI\\VEN_1002&DEV_699F&SUBSYS_0"),
+                wanted(1, 7, "Radeon RX 580 Series", "PCI\\VEN_1002&DEV_67DF&SUBSYS_1"),
+            ],
+            "(adapters read through the function table)"
+        );
+        let bytes = FakeAdlFunctions::with(|state| state.info_bytes.clone());
+        let expected = i32::try_from(2 * size_of::<AdapterInfo>()).unwrap();
+        assert_eq!(bytes, [expected], "(byte count given for 2 records)");
+        let foreign = FakeAdlFunctions::with(|state| state.foreign_context.clone());
+        assert_eq!(foreign, Vec::<&str>::new(), "(calls): expected the created context");
+    }
+
+    #[test]
+    fn no_outputs_are_listed_without_asking_for_their_records() {
+        for reported in [Some(0), Some(-1), None] {
+            let mut library =
+                open_fake(FakeAdlState { reported_count: reported, ..FakeAdlState::default() });
+            assert_eq!(library.adapters(), Ok(Vec::new()), "(count {reported:?})");
+            assert!(
+                !FakeAdlFunctions::called().contains(&"ADL2_Adapter_AdapterInfo_Get"),
+                "(count {reported:?}): expected no call for records"
+            );
+        }
+    }
+
+    #[test]
+    fn more_outputs_than_there_is_room_for_are_an_error_not_a_short_list() {
+        let mut library = open_fake(FakeAdlState {
+            reported_count: Some(MAX_ADAPTERS as i32 + 1),
+            ..FakeAdlState::default()
+        });
+        assert_eq!(
+            library.adapters().map_err(|error| error.to_string()),
+            Err("(ADL2_Adapter_NumberOfAdapters_Get): expected at most 256 outputs | \
+                 received: 257"
+                .to_owned())
+        );
+        assert!(!FakeAdlFunctions::called().contains(&"ADL2_Adapter_AdapterInfo_Get"));
+    }
+
+    #[test]
+    fn a_failed_adapter_call_is_an_error_naming_the_call_and_the_code() {
+        for (function, code) in
+            [("ADL2_Adapter_NumberOfAdapters_Get", -2), ("ADL2_Adapter_AdapterInfo_Get", -9)]
+        {
+            let mut library = open_fake(FakeAdlState {
+                adapters: vec![output(0, 3, "Radeon RX 550 Series", "PCI\\VEN_1002")],
+                ..failing(function, code)
+            });
+            assert_eq!(
+                library.adapters().map_err(|error| error.to_string()),
+                Err(format!("({function}): expected ADL_OK (0) | received: {code}")),
+                "(adapters with {function} failing)"
+            );
+        }
+    }
+
+    #[test]
+    fn overdrive_is_reported_only_when_supported_and_enabled() {
+        for (overdrive, code, expected) in [
+            ((1, 1, 7), ADL_OK, Some(7)),
+            ((0, 1, 7), ADL_OK, None),
+            ((1, 0, 7), ADL_OK, None),
+            ((1, 1, 7), -1, None),
+        ] {
+            let mut library = open_fake(FakeAdlState { overdrive, ..FakeAdlState::default() });
+            FakeAdlFunctions::with(|state| {
+                if code != ADL_OK {
+                    state.failing.insert("ADL2_Overdrive_Caps", code);
+                }
+            });
+            assert_eq!(
+                library.overdrive_version(4),
+                expected,
+                "(overdrive {overdrive:?}, code {code})"
+            );
+            let asked = FakeAdlFunctions::with(|state| state.calls.last().copied());
+            assert_eq!(asked, Some(("ADL2_Overdrive_Caps", Some(4))), "(adapter asked about)");
+        }
+    }
+
+    #[test]
+    fn capabilities_are_read_for_the_adapter_asked_about() {
+        let capabilities = OdnCapabilities { maximum_levels: 8, flags: 3, ..Default::default() };
+        let mut library = open_fake(FakeAdlState { capabilities, ..FakeAdlState::default() });
+        assert_eq!(library.capabilities(5), Ok(capabilities));
+        let asked = FakeAdlFunctions::with(|state| state.calls.last().copied());
+        assert_eq!(asked, Some(("ADL2_OverdriveN_CapabilitiesX2_Get", Some(5))));
+
+        FakeAdlFunctions::with(|state| {
+            state.failing.insert("ADL2_OverdriveN_CapabilitiesX2_Get", -8);
+        });
+        assert_eq!(
+            library.capabilities(5).map_err(|error| error.to_string()),
+            Err("(ADL2_OverdriveN_CapabilitiesX2_Get): expected ADL_OK (0) | received: -8"
+                .to_owned())
+        );
+    }
+
+    #[test]
+    fn the_fan_is_read_and_written_through_its_own_calls() {
+        let fan = OdnFan { mode: mode::MANUAL, target_fan_speed: 2400, ..OdnFan::default() };
+        let mut library = open_fake(FakeAdlState { fan, ..FakeAdlState::default() });
+        assert_eq!(library.fan(2), Ok(fan), "(fan read)");
+        let written = OdnFan { target_temperature: 70, ..fan };
+        assert_eq!(library.set_fan(2, &written), Ok(()), "(fan written)");
+        assert_eq!(FakeAdlFunctions::with(|state| state.fans_written.clone()), [written]);
+
+        FakeAdlFunctions::with(|state| {
+            state.failing.insert("ADL2_OverdriveN_FanControl_Get", -1);
+            state.failing.insert("ADL2_OverdriveN_FanControl_Set", -2);
+        });
+        assert_eq!(
+            library.fan(2).map_err(|error| error.to_string()),
+            Err("(ADL2_OverdriveN_FanControl_Get): expected ADL_OK (0) | received: -1".to_owned())
+        );
+        assert_eq!(
+            library.set_fan(2, &written).map_err(|error| error.to_string()),
+            Err("(ADL2_OverdriveN_FanControl_Set): expected ADL_OK (0) | received: -2".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_power_limit_is_read_and_written_through_its_own_calls() {
+        let power = OdnPower { mode: mode::MANUAL, tdp_limit: -10, max_operating_temperature: 90 };
+        let mut library = open_fake(FakeAdlState { power, ..FakeAdlState::default() });
+        assert_eq!(library.power(2), Ok(power), "(power read)");
+        assert_eq!(library.set_power(2, &power), Ok(()), "(power written)");
+        assert_eq!(FakeAdlFunctions::with(|state| state.powers_written.clone()), [power]);
+
+        FakeAdlFunctions::with(|state| {
+            state.failing.insert("ADL2_OverdriveN_PowerLimit_Get", -1);
+            state.failing.insert("ADL2_OverdriveN_PowerLimit_Set", -2);
+        });
+        assert_eq!(
+            library.power(2).map_err(|error| error.to_string()),
+            Err("(ADL2_OverdriveN_PowerLimit_Get): expected ADL_OK (0) | received: -1".to_owned())
+        );
+        assert_eq!(
+            library.set_power(2, &power).map_err(|error| error.to_string()),
+            Err("(ADL2_OverdriveN_PowerLimit_Set): expected ADL_OK (0) | received: -2".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_core_and_memory_states_go_to_their_own_functions() {
+        let mut library = open_fake(FakeAdlState::default());
+        let levels = OdnLevels { mode: mode::MANUAL, levels: vec![OdnLevel::default(); 2] };
+        library.system_clocks(1, mode::CURRENT, 2).unwrap();
+        library.set_system_clocks(1, &levels).unwrap();
+        library.memory_clocks(1, mode::DEFAULT, 3).unwrap();
+        library.set_memory_clocks(1, &levels).unwrap();
+        assert_eq!(
+            FakeAdlFunctions::with(|state| state.levels_calls.clone()),
+            [
+                ("ADL2_OverdriveN_SystemClocksX2_Get", mode::CURRENT, 2),
+                ("ADL2_OverdriveN_SystemClocksX2_Set", mode::MANUAL, 2),
+                ("ADL2_OverdriveN_MemoryClocksX2_Get", mode::DEFAULT, 3),
+                ("ADL2_OverdriveN_MemoryClocksX2_Set", mode::MANUAL, 2),
+            ],
+            "(levels calls, in order, with the mode and count each was given)"
+        );
+        let foreign = FakeAdlFunctions::with(|state| state.foreign_context.clone());
+        assert_eq!(foreign, Vec::<&str>::new(), "(calls): expected the created context");
     }
 
     /// Reads only. On a machine without the AMD driver the library is not
