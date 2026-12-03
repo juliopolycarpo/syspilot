@@ -126,6 +126,24 @@ try {
         $message = $_.Exception.Message
     }
     Assert-Equal 'failure of a program with input past its limit' '(ignoring program): expected powershell.exe to end within 5 s | received: still running, so it was stopped' $message
+
+    # The 21 bytes above fit the pipe's buffer, so that program is only waited
+    # on. Two MB do not: with nobody reading, the feed itself can't finish
+    # inside the limit, and the call stops the program from there. Without
+    # the limit on the feed the call waits until the program ends by itself
+    # (30 s here) and then returns its exit code instead of failing.
+    $bigInput = Join-Path $bracketFolder 'big-input.bin'
+    [IO.File]::WriteAllBytes($bigInput, (New-Object byte[] (2MB)))
+    $message = ''
+    $started = Get-Date
+    try {
+        Invoke-BoundedProcess -What 'never-reading program' -FilePath $powershell -Arguments '-NoProfile', '-Command', 'Start-Sleep 30' -InputFile $bigInput -Seconds 2 | Out-Null
+    } catch {
+        $message = $_.Exception.Message
+    }
+    $waited = ((Get-Date) - $started).TotalSeconds
+    Assert-Equal 'failure of a program that never reads a large input' '(never-reading program): expected powershell.exe to end within 2 s | received: still running, so it was stopped' $message
+    Assert-Equal 'large input stopped at the limit, not when the program ended' $true ($waited -lt 20)
 } finally {
     Remove-Item -LiteralPath $bracketFolder -Recurse -Force -ErrorAction SilentlyContinue
 }

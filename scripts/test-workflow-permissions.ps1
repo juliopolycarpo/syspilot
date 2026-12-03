@@ -12,7 +12,9 @@
     `gh release` without `contents: write` fails too, as the release would
     fail at the tag. The check reads the workflows' structure by indentation
     (a `permissions` key, its `scope: value` lines, the `jobs` and their
-    bodies) with no YAML module, and runs on made-up workflows first. Needs
+    bodies) with no YAML module, and runs on made-up workflows first. Every
+    `uses:` must name a full 40-digit commit, not a tag or branch that can
+    move; a local `./` action is exempt. Needs
     nothing else, so CI runs it, in PowerShell 7 and in Windows PowerShell 5.1.
 
 .PARAMETER Path
@@ -129,6 +131,24 @@ function Get-WorkflowPermissionFailure([string] $Name, [string] $Text) {
     $failures
 }
 
+# Every `uses:` of one workflow that is not pinned to a commit, as "(workflow
+# uses): expected owner/repo@<40-hex commit> | received: ...". A tag or branch
+# can be moved by whoever owns the action, so a job would run code nobody
+# reviewed; a commit can't. A local action (`./...`) is part of the checkout
+# and is left alone.
+function Get-UnpinnedActionFailure([string] $Name, [string] $Text) {
+    foreach ($line in Get-WorkflowLine $Text) {
+        $found = [regex]::Match($line.Text, '^(-\s+)?uses:\s*(.*)$')
+        if (-not $found.Success) { continue }
+        $reference = $found.Groups[2].Value.Trim() -replace '[''"]', ''
+        if ($reference.StartsWith('./')) { continue }
+        # -cnotmatch: a commit is lower-case hex, and -notmatch ignores case.
+        if ($reference -cnotmatch '^[^@\s]+@[0-9a-f]{40}$') {
+            "($Name uses): expected owner/repo@<40-hex commit> | received: $reference"
+        }
+    }
+}
+
 # The workflow files of a folder: GitHub reads both .yml and .yaml.
 function Get-WorkflowFile([string] $Folder) {
     @(Get-ChildItem -LiteralPath $Folder -File | Where-Object { $_.Extension -in '.yml', '.yaml' })
@@ -223,6 +243,45 @@ $fourSpaces = (($otherJobWrites -split "\r?\n") | ForEach-Object { $_ -replace '
 Assert-Equal 'a build job with write, four-space indent' "(bad package permissions): expected a read-only job, as it doesn't run gh release | received: packages: write" `
     (Join-Failure (Get-WorkflowPermissionFailure 'bad' $fourSpaces))
 
+# --- The pinned actions, on made-up workflows --------------------------------
+
+$sha = 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09'
+$pinned = @"
+jobs:
+  build:
+    steps:
+      - uses: actions/checkout@$sha # v5
+      - name: Upload
+        uses: "actions/upload-artifact@$sha"
+      - uses: ./.github/actions/local
+      - run: echo uses: nothing@v1
+"@
+Assert-Equal 'actions pinned to a commit' '' (Join-Failure (Get-UnpinnedActionFailure 'good' $pinned))
+
+$byTag = $pinned -replace "checkout@$sha", 'checkout@v5'
+Assert-Equal 'an action pinned to a tag' '(bad uses): expected owner/repo@<40-hex commit> | received: actions/checkout@v5' `
+    (Join-Failure (Get-UnpinnedActionFailure 'bad' $byTag))
+
+$byBranch = $pinned -replace "upload-artifact@$sha", 'upload-artifact@main'
+Assert-Equal 'an action pinned to a branch' '(bad uses): expected owner/repo@<40-hex commit> | received: actions/upload-artifact@main' `
+    (Join-Failure (Get-UnpinnedActionFailure 'bad' $byBranch))
+
+$short = $pinned -replace "checkout@$sha", 'checkout@fbc6f39'
+Assert-Equal 'an action pinned to a short commit' '(bad uses): expected owner/repo@<40-hex commit> | received: actions/checkout@fbc6f39' `
+    (Join-Failure (Get-UnpinnedActionFailure 'bad' $short))
+
+$upper = $pinned -replace "checkout@$sha", "checkout@$($sha.ToUpper())"
+Assert-Equal 'an action pinned to an upper-case commit' "(bad uses): expected owner/repo@<40-hex commit> | received: actions/checkout@$($sha.ToUpper())" `
+    (Join-Failure (Get-UnpinnedActionFailure 'bad' $upper))
+
+$unversioned = $pinned -replace "checkout@$sha", 'checkout'
+Assert-Equal 'an action with no version' '(bad uses): expected owner/repo@<40-hex commit> | received: actions/checkout' `
+    (Join-Failure (Get-UnpinnedActionFailure 'bad' $unversioned))
+
+$docker = $pinned -replace "actions/checkout@$sha", 'docker://alpine:3.20'
+Assert-Equal 'a container image' '(bad uses): expected owner/repo@<40-hex commit> | received: docker://alpine:3.20' `
+    (Join-Failure (Get-UnpinnedActionFailure 'bad' $docker))
+
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "syspilot-workflow-permissions-$PID"
 New-Item -ItemType Directory -Path $scratch -Force | Out-Null
 try {
@@ -243,6 +302,7 @@ Assert-Equal 'workflows found' $true ($workflows.Count -gt 0)
 foreach ($workflow in $workflows) {
     $text = Get-Content -LiteralPath $workflow.FullName -Raw
     Assert-Equal "$($workflow.Name) permissions" '' (Join-Failure (Get-WorkflowPermissionFailure $workflow.Name $text))
+    Assert-Equal "$($workflow.Name) pinned actions" '' (Join-Failure (Get-UnpinnedActionFailure $workflow.Name $text))
 }
 
 Complete-Assertion 'workflow permissions'
