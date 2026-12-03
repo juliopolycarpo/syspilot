@@ -835,11 +835,14 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         }
         // `reconcile` reports what it applied, reverted or loaded. It does
         // not report what the states show without that: which entries are
-        // on, what a custom action is, or a clash set aside (all from these
-        // two lists), and what the power and time and language settings
-        // wrote to the system, which the states read live. A change to none
-        // of these (logging, updates, tuning, fans, or a request that
-        // changes nothing) leaves the states as they were.
+        // on, what a custom action is, or a clash set aside (all from
+        // `enabled` and `custom`). The `power` and `region` terms are a
+        // conservative broadcast, kept as before: `Enforcer::status` doesn't
+        // read what the power and time and language keepers wrote, so
+        // nothing proves these changes leave the states alone, and an extra
+        // refresh costs less than a missed one. A change to none of these
+        // (logging, updates, tuning, fans, or a request that changes
+        // nothing) leaves the states as they were.
         let shows_in_states = profile.enabled != self.profile.enabled
             || profile.custom != self.profile.custom
             || profile.power != self.profile.power
