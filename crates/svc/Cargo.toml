@@ -27,6 +27,7 @@ syspilot-proto.workspace = true
 syspilot-engine.workspace = true
 syspilot-hw.workspace = true
 syspilot-pawnio.workspace = true
+miniz_oxide.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -54,3 +55,6 @@ syspilot-resource.workspace = true
 # nothing of the crate or of `embed-resource` is linked (decision 37).
 [build-dependencies]
 syspilot-resource = { workspace = true, features = ["write"] }
+# Compresses the built-in catalog into the executable (decision 79); the
+# inflating half is the dependency above.
+miniz_oxide.workspace = true

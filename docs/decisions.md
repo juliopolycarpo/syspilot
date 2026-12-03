@@ -3135,3 +3135,74 @@ new card: adding a second identical card holds the first one's setting once. A
 spurious question costs less than values on the wrong card, so a late adapter
 at boot holds the card seen until the other shows, and a card taken out for good
 asks once.
+
+## 79. The built-in catalog is deflated inside the service
+
+**Decision.** `crates/svc/build.rs` compresses the eight files of
+`catalog/tweaks/` with `miniz_oxide` (raw DEFLATE, its strongest level) into
+`OUT_DIR`, and `crates/svc/src/catalog.rs` embeds the results. `builtin` inflates
+one file at a time, parses it, drops its text, and merges the files as before.
+`Catalog::parse_all` takes any `AsRef<str>` so that it can be fed the texts one
+by one. `miniz_oxide` (with `adler2`) is a new dependency of `crates/svc`, both
+as a build dependency and as a normal one; the build script uses its compressor
+and the service its inflater, and the linker drops the rest. Nothing else
+changes: the catalog the service parses is the same text, and the app and the
+demo still embed the files as they are.
+
+**Why.** By 2026-12-03 `main` was at 1,569,280 bytes in CI, 3,584 under the
+budget (decision 26), and the next change to the service would have broken it.
+The profile settings had nothing left to give: building every dependency of
+the service with `opt-level = "z"` (`[profile.release.package."*"]`) takes
+`cargo build --release -p syspilot-svc` from 1,567,744 to 1,567,232 bytes, 512
+less, so `serde_core`, `postcard`, `hw` and the rest stay as they are, and the
+other executables are not touched. Decision 26's parser is already built for
+size. What the service holds is its own code (211 KB of `syspilot_svc`, 180 KB
+of `syspilot_proto`, 97 KB of `syspilot_engine`, 208 KB of `toml`, 133 KB of
+`std`, from the link's PDB) and 126,370 bytes of catalog text in `.rdata`. The
+text deflates to 25,293 bytes. The rest of the code is real work, and an
+alternative that removes it (below) changes behaviour or costs more risk than
+this one.
+
+**Result.** `cargo build --release --workspace --locked`, the same machine and
+the same commit before and after:
+
+| Executable | Before | After |
+| --- | ---: | ---: |
+| `syspilot-svc.exe` | 1,572,864 | 1,490,432 |
+| `syspilot-sensors.exe` | 865,280 | 865,280 |
+| `syspilot-update.exe` | 594,944 | 594,944 |
+| `syspilot-tune.exe` | 302,080 | 302,080 |
+| `syspilot-companion.exe` | 653,312 | 653,312 |
+| `syspilot.exe` | 3,865,600 | 3,865,600 |
+
+That is 82,432 bytes less in the service. Only the service links the new
+crate, so no other executable changes, and no profile setting is shared with
+one. In CI the budget step prints 1,569,280 bytes before and 1,486,848 after, which leaves 86,016 under the
+budget.
+
+**Cost.** Starting the service inflates 126 KB, 0.7 ms of the 4.5 ms the
+catalog takes to load (median of 300 loads in a release build). It runs once,
+at start. The private memory of a
+console run, 10 s after start: 1,616 to 1,716 KB with it against 1,648 to
+1,868 KB without, three runs each, so no change beyond noise; the peak while
+loading is one file (27 KB) at a time. The decoder, with the tables it
+needs, and the crate's other code the linker keeps come to about 19 KB
+(101,077 bytes of text saved, 82,432 in the file). A new catalog file has to be
+added to `CATALOG_FILES` in `build.rs` as well as to `SOURCES`' order; the
+test `every_catalog_file_is_embedded` fails if one is missing. A build that
+can't read or write a catalog file stops with its path.
+
+**Alternatives.** `opt-level = "z"` for the shared dependencies and `hw` was
+measured and gives 512 bytes (above). A map of the link (`/MAP`) lists only
+`main` under fat LTO, so the numbers above come from a build with
+`CARGO_PROFILE_RELEASE_STRIP=false` and `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`
+in a scratch target directory, whose PDB lists every function with its size.
+Serialising the catalog to postcard in the build script removes the TOML
+text's syntax and about 28 KB of generic `toml` code for the catalog's types,
+and needs `proto` as a build dependency, but saves about half as much and
+leaves the strings uncompressed. Replacing `std::process::Command` with direct
+`CreateProcessW` calls would remove about 35 KB (`spawn_with_attributes`, its
+environment map and stdio handles) and touches how every worker is started, its
+pipes and its job, so it was left. `-C llvm-args=-enable-machine-outliner` does
+not build on this target (the SEH directives of the outlined functions are
+rejected), and `trim-paths` is not stable in Cargo 1.100.

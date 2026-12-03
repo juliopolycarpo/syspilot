@@ -288,13 +288,16 @@ impl Catalog {
     }
 
     /// Parses several files into one catalog, rejecting IDs that repeat
-    /// across files.
-    pub fn parse_all<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<Self, CatalogError> {
+    /// across files. A text is dropped once it is parsed, so a caller can
+    /// produce the files one at a time.
+    pub fn parse_all<S: AsRef<str>>(
+        texts: impl IntoIterator<Item = S>,
+    ) -> Result<Self, CatalogError> {
         let mut merged = Self::default();
         for text in texts {
             // `parse` validated every entry of this file and its IDs; what
             // merging can add is an ID that another file has.
-            merged.tweaks.extend(Self::parse(text)?.tweaks);
+            merged.tweaks.extend(Self::parse(text.as_ref())?.tweaks);
         }
         merged.check(false)?;
         Ok(merged)
@@ -501,6 +504,17 @@ registry = { scope = "user", key = 'Software\Microsoft\Windows\CurrentVersion\Ad
         let merged = Catalog::parse_all([VALID, other_file.as_str()]).unwrap();
         let ids: Vec<&str> = merged.tweaks.iter().map(|tweak| tweak.id.as_str()).collect();
         assert_eq!(ids, ["privacy.advertising-id", "privacy.other"], "(merged IDs): in file order");
+    }
+
+    #[test]
+    fn owned_texts_made_one_at_a_time_merge_like_borrowed_ones() {
+        let other_file = VALID.replace("privacy.advertising-id", "privacy.other");
+        let made_lazily = [VALID, other_file.as_str()].map(str::to_owned).into_iter();
+        assert_eq!(
+            Catalog::parse_all(made_lazily).unwrap(),
+            Catalog::parse_all([VALID, other_file.as_str()]).unwrap(),
+            "(parse_all over Strings): expected the catalog of the borrowed texts"
+        );
     }
 
     #[test]
