@@ -1021,17 +1021,23 @@ mod tests {
         }
     }
 
-    /// Fails unless reading from `stream` ends with an error within 5 s. The
-    /// read runs on its own thread because a pipe read has no timeout; a
-    /// connection the server never closes leaves that thread behind, which
-    /// the process exit after the failing test ends.
+    /// Fails unless reading from `stream` ends with `FrameError::Closed`
+    /// within 5 s: the server dropped the connection between frames. Any
+    /// other error (a malformed or truncated frame, a transport failure)
+    /// means the server answered or broke, and fails too. The read runs on
+    /// its own thread because a pipe read has no timeout; a connection the
+    /// server never closes leaves that thread behind, which the process
+    /// exit after the failing test ends.
     fn assert_closed_by_server(mut stream: PipeStream, what: &str) {
         let (done, outcome) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = done.send(read_frame::<_, Response>(&mut stream));
         });
         match outcome.recv_timeout(Duration::from_secs(5)) {
-            Ok(Err(_)) => {}
+            Ok(Err(FrameError::Closed)) => {}
+            Ok(Err(error)) => {
+                panic!("({what}): expected FrameError::Closed | received: {error:?}")
+            }
             Ok(Ok(response)) => {
                 panic!("({what}): expected closed | received a response: {response:?}")
             }
