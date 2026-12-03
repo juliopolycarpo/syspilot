@@ -756,6 +756,27 @@ mod tests {
         );
     }
 
+    /// A size call that reports no bytes gets an empty buffer and a size of
+    /// 0, and a read that then succeeds is an empty name, not an error.
+    #[test]
+    fn a_name_whose_size_call_reports_zero_bytes_reads_as_empty() {
+        let mut given = Vec::new();
+        let name = read_utf16_name(|buffer, size| {
+            let Some(buffer) = buffer else {
+                *size = 0;
+                return 0;
+            };
+            given.push((*size, buffer.len()));
+            0
+        });
+        assert_eq!(name.as_deref(), Ok(""), "(size call of 0 bytes): expected an empty name");
+        assert_eq!(
+            given,
+            [(0, 0)],
+            "(size and length passed with the buffer): expected 0 bytes and 0 units | received: {given:?}"
+        );
+    }
+
     #[test]
     fn a_failing_size_call_is_not_retried() {
         let mut calls = 0;
