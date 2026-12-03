@@ -25,8 +25,11 @@ $script:failures = @()
 # "expected 0 [Int32] | received: nothing [String]". A list on either side
 # throws: with a list on the left, -ne filters the list instead of comparing,
 # so `@() -ne @(1, 2)` is empty and reads as a pass. Join a list into a string
-# first.
-function Get-EqualityFailure($Case, $Expected, $Received) {
+# first. Strings are compared with their case: -ne ignores it, which let a
+# test pass on a result in the wrong case (#391 found a checksum test passing
+# with its lower-casing removed). `-IgnoreCase` is for the pair whose case has
+# no meaning, such as two spellings of a Windows path.
+function Get-EqualityFailure($Case, $Expected, $Received, [switch] $IgnoreCase) {
     foreach ($value in $Expected, $Received) {
         if ($value -is [Collections.IEnumerable] -and $value -isnot [string]) {
             throw "($Case): expected a single value to compare | received: a list [$($value.GetType().Name)], join it into a string first"
@@ -34,7 +37,8 @@ function Get-EqualityFailure($Case, $Expected, $Received) {
     }
     $types = foreach ($value in $Expected, $Received) { if ($null -eq $value) { 'null' } else { $value.GetType().Name } }
     $sameType = $types[0] -eq $types[1]
-    if (-not $sameType -or $Expected -ne $Received) {
+    $differs = if ($IgnoreCase) { $Expected -ne $Received } else { $Expected -cne $Received }
+    if (-not $sameType -or $differs) {
         $shown = foreach ($value in $Expected, $Received) { if ("$value" -eq '') { 'nothing' } else { $value } }
         $tags = if ($sameType) { '', '' } else { " [$($types[0])]", " [$($types[1])]" }
         "($Case): expected $($shown[0])$($tags[0]) | received: $($shown[1])$($tags[1])"
@@ -43,8 +47,8 @@ function Get-EqualityFailure($Case, $Expected, $Received) {
 
 # Records a failure unless `$Received` is `$Expected`, as described at
 # Get-EqualityFailure.
-function Assert-Equal($Case, $Expected, $Received) {
-    $failure = Get-EqualityFailure $Case $Expected $Received
+function Assert-Equal($Case, $Expected, $Received, [switch] $IgnoreCase) {
+    $failure = Get-EqualityFailure $Case $Expected $Received -IgnoreCase:$IgnoreCase
     if ($failure) { Add-AssertionFailure $failure }
 }
 

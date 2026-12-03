@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     Checks that Invoke-BoundedProcess returns a program's exit code and
-    stops one that runs past its limit.
+    stops one that runs past its limit, and that it captures what a program
+    prints, also for one it had to stop.
 
 .DESCRIPTION
     Runs Windows PowerShell as the program: once ending at once with a
@@ -24,6 +25,32 @@ $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powersh
 
 $code = Invoke-BoundedProcess -What 'quick program' -FilePath $powershell -Arguments '-NoProfile', '-Command', 'exit 3' -Seconds 60
 Assert-Equal 'exit code of a program that ends in time' 3 $code
+
+# With -Output, what the program printed and what it wrote as errors come
+# back, and the files that held them are gone.
+$leftBefore = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'SysPilot-bounded-*').Count
+$lines = $null
+$printer = "`"'a line'; 'another line'; [Console]::Error.WriteLine('an error line'); exit 4`""
+$code = Invoke-BoundedProcess -What 'printing program' -FilePath $powershell -Arguments '-NoProfile', '-Command', $printer -Seconds 60 -Output ([ref] $lines)
+Assert-Equal 'exit code of a program whose output is captured' 4 $code
+Assert-Equal 'captured lines, output first' 'a line|another line|an error line' (@($lines) -join '|')
+Assert-Equal 'capture files removed' $leftBefore @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'SysPilot-bounded-*').Count
+$lines = $null
+$code = Invoke-BoundedProcess -What 'silent program' -FilePath $powershell -Arguments '-NoProfile', '-Command', 'exit 0' -Seconds 60 -Output ([ref] $lines)
+Assert-Equal 'captured lines of a program that prints nothing' '' (@($lines) -join '|')
+
+# A program stopped for running past its limit has what it printed in the
+# failure, since the caller never gets to read -Output.
+$lines = $null
+$hanging = "`"[Console]::Out.WriteLine('before the hang'); Start-Sleep 60`""
+$message = ''
+try {
+    Invoke-BoundedProcess -What 'hanging program' -FilePath $powershell -Arguments '-NoProfile', '-Command', $hanging -Seconds 5 -Output ([ref] $lines) | Out-Null
+} catch {
+    $message = $_.Exception.Message
+}
+Assert-Equal 'failure of a captured program past its limit' '(hanging program): expected powershell.exe to end within 5 s | received: still running, so it was stopped, it printed: before the hang' $message
+Assert-Equal 'capture files removed after a stop' $leftBefore @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'SysPilot-bounded-*').Count
 
 # The sleeping program writes its process ID first, so the test can look
 # for it by ID afterwards instead of guessing how long it takes to start.

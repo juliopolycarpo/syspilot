@@ -47,6 +47,10 @@ $logs = Join-Path $repository 'target\package-test'
 # minutes, so the failure reaches the log.
 $installerSeconds = 180
 $cleanupSeconds = 120
+# How long one `apply` or `export` of the installed service program may take.
+# Each is one request to the installed service; one past this is
+# waiting on it.
+$serviceSeconds = 60
 # Set when an msiexec run didn't end normally, so the clean-up first ends
 # what the stuck installation may be waiting on.
 $hung = $false
@@ -60,9 +64,10 @@ if (-not ([Security.Principal.WindowsPrincipal] $identity).IsInRole($administrat
 # Fails the test unless `$received` is `$expected`. `$detail` is a script block
 # that is run only on a failure, and what it returns is added to the message:
 # for the things that are expensive or only worth saying when they went wrong.
-function Assert-Same([string] $what, $expected, $received, [scriptblock] $detail = $null) {
-    # The comparison is assert.ps1's: it checks the types and refuses a list.
-    $failure = Get-EqualityFailure $what $expected $received
+function Assert-Same([string] $what, $expected, $received, [scriptblock] $detail = $null, [switch] $IgnoreCase) {
+    # The comparison is assert.ps1's: it checks the types, compares text with
+    # its case unless `$IgnoreCase` is given, and refuses a list.
+    $failure = Get-EqualityFailure $what $expected $received -IgnoreCase:$IgnoreCase
     if ($failure) {
         $more = if ($detail) { " ($(& $detail))" } else { '' }
         throw "$failure$more"
@@ -131,14 +136,21 @@ function Invoke-Installer([string] $step, [string[]] $arguments, [int] $expected
 # Runs a command of the installed test instance's service program, such as
 # `apply <file>`, and returns the lines it printed. A failure names the exit
 # code and what was printed, so it is not found as an unrelated error later.
+# One that runs past `$serviceSeconds` fails naming the command and the limit,
+# and marks the run as hung, for the clean-up: the command talks to the
+# installed service, which may be what is stuck.
 function Invoke-Service([string] $verb, [string[]] $arguments = @()) {
-    # Local to this function: under 'Stop', Windows PowerShell ends the script
-    # at the first line a program writes to stderr, and stderr is where the
-    # service says why it failed.
-    $ErrorActionPreference = 'Continue'
-    $lines = @(& $service --instance $instance $verb @arguments 2>&1 | ForEach-Object { "$_" })
-    if ($LASTEXITCODE -ne 0) {
-        throw "($verb): expected exit code 0 | received: $LASTEXITCODE, $($lines -join ' ')"
+    # Quoted for Start-Process, which joins the arguments with spaces.
+    $all = @('--instance', $instance, $verb) + @($arguments | ForEach-Object { "`"$_`"" })
+    $lines = @()
+    try {
+        $code = Invoke-BoundedProcess -What "service $verb" -FilePath $service -Arguments $all -Seconds $serviceSeconds -Output ([ref] $lines)
+    } catch {
+        $script:hung = $true
+        throw
+    }
+    if ($code -ne 0) {
+        throw "($verb): expected exit code 0 | received: $code, $($lines -join ' ')"
     }
     $lines
 }
@@ -212,16 +224,22 @@ try {
     Assert-Same 'script uninstaller removed' $false (Test-Path -LiteralPath (Join-Path $folder 'uninstall.ps1'))
     $staged = Join-Path $repository "dist\$instance-$built-x64\README.md"
     Assert-Same 'older file replaced' (Get-FileHash -LiteralPath $staged).Hash (Get-FileHash -LiteralPath (Join-Path $folder 'README.md')).Hash
-    Assert-Same 'PawnIO modules installed' ($stagedModules -join ', ') ((Get-ModuleName (Join-Path $folder 'pawnio-modules')) -join ', ')
+    # File names: Windows treats two spellings of one as the same file.
+    Assert-Same 'PawnIO modules installed' ($stagedModules -join ', ') ((Get-ModuleName (Join-Path $folder 'pawnio-modules')) -join ', ') -IgnoreCase
     # @(): PowerShell hands a single result back as the item, not as a list.
     $entries = @(Get-InstalledEntries)
     Assert-Same 'entries in Installed apps' 1 $entries.Count
     Assert-Same 'installed version' $built $entries[0].DisplayVersion
-    Assert-Same 'installed location' "$folder\" $entries[0].InstallLocation
+    # A path: the installer may spell Program Files in another case than the
+    # environment variable does.
+    Assert-Same 'installed location' "$folder\" $entries[0].InstallLocation -IgnoreCase
 
     # 2. An update, with a profile to keep and the app open.
     $profile = Join-Path $logs 'profile.toml'
-    Set-Content -Encoding utf8 -LiteralPath $profile -Value @'
+    # Written without a byte order mark, which Windows PowerShell 5.1's
+    # `-Encoding utf8` adds: the test is of the installer, not of how the
+    # profile reader treats a marked file.
+    $profileText = @'
 schema = 1
 updates = "automatic"
 
@@ -230,6 +248,7 @@ id = "custom.package-test"
 title = "Package test value"
 action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', name = "Kept", data = { dword = 1 } } }
 '@
+    [IO.File]::WriteAllText($profile, $profileText, [Text.UTF8Encoding]::new($false))
     Invoke-Service 'apply' $profile | Out-Null
     Assert-Same 'setting applied' 1 (Get-ItemProperty $scratch).Kept
     New-Item -ItemType Directory -Force $preferences | Out-Null
