@@ -2435,6 +2435,31 @@ may-stop = true
         controller_over_store(Box::new(store.clone()), channels, policy, tuning, clock)
     }
 
+    /// Runs `use_channel` on the test board's output `pwm` (1 to 5). The
+    /// catalog and its grant live only for the call, which is why the plan is
+    /// built inside it.
+    fn on_test_board_channel<R>(pwm: u8, use_channel: impl FnOnce(&BoardChannel) -> R) -> R {
+        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
+        let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
+        use_channel(grant.channel(pwm).unwrap())
+    }
+
+    /// The plan of the test board's output `pwm` with the test curve on
+    /// `source` and `tuning`. The result is [`ChannelPlan::new`]'s, for a test
+    /// that checks what it refuses.
+    fn plan_with_tuning(
+        pwm: u8,
+        source: TemperatureSource,
+        tuning: Tuning,
+    ) -> Result<ChannelPlan, CurveError> {
+        on_test_board_channel(pwm, |channel| ChannelPlan::new(channel, curve(), source, tuning))
+    }
+
+    /// [`plan_with_tuning`] without a rise or fall limit and no hysteresis.
+    fn plan_for(pwm: u8, source: TemperatureSource) -> ChannelPlan {
+        plan_with_tuning(pwm, source, NO_RAMP).unwrap()
+    }
+
     /// [`controller_over`] for any store: the file one, say.
     fn controller_over_store(
         store: Box<dyn OriginalStore>,
@@ -2443,8 +2468,6 @@ may-stop = true
         tuning: Tuning,
         clock: &ManualReleaseClock,
     ) -> FanController {
-        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
-        let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let sources = [
             TemperatureSource::single("cpu"),
             TemperatureSource::single("gpu"),
@@ -2455,8 +2478,7 @@ may-stop = true
             .zip(sources)
             .enumerate()
             .map(|(index, (channel, source))| {
-                let board_channel = grant.channel(index as u8 + 1).unwrap();
-                let plan = ChannelPlan::new(board_channel, curve(), source, tuning).unwrap();
+                let plan = plan_with_tuning(index as u8 + 1, source, tuning).unwrap();
                 (plan, channel.duplicate())
             })
             .collect();
@@ -4202,15 +4224,7 @@ may-stop = true
         let store = FakeOriginalStore::new(&log);
         let channels = [FakeFanChannel::new("pwm1", &log)];
         channels[0].leave_manual_at(60.0);
-        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
-        let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
-        let plan = ChannelPlan::new(
-            grant.channel(1).unwrap(),
-            curve(),
-            TemperatureSource::single("cpu"),
-            NO_RAMP,
-        )
-        .unwrap();
+        let plan = plan_for(1, TemperatureSource::single("cpu"));
         let mut restarted = FanController::new(
             FailSafePolicy::default(),
             Box::new(store),
@@ -4260,9 +4274,8 @@ may-stop = true
         channel: &FakeFanChannel,
         pwm: u8,
     ) -> FanController {
-        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
-        let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
-        let plan = ChannelPlan::restore_only(grant.channel(pwm).unwrap()).unwrap();
+        let plan =
+            on_test_board_channel(pwm, |channel| ChannelPlan::restore_only(channel).unwrap());
         FanController::new(
             FailSafePolicy::default(),
             Box::new(store.clone()),
@@ -4551,19 +4564,8 @@ may-stop = true
         let log = EventLog::default();
         let store = FakeOriginalStore::new(&log);
         let channel = FakeFanChannel::new("pwm1", &log);
-        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
-        let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
         let plans = (0..2)
-            .map(|_| {
-                let plan = ChannelPlan::new(
-                    grant.channel(1).unwrap(),
-                    curve(),
-                    TemperatureSource::single("cpu"),
-                    NO_RAMP,
-                )
-                .unwrap();
-                (plan, channel.duplicate())
-            })
+            .map(|_| (plan_for(1, TemperatureSource::single("cpu")), channel.duplicate()))
             .collect();
         let error = FanController::new(FailSafePolicy::default(), Box::new(store), plans)
             .err()
@@ -4576,20 +4578,11 @@ may-stop = true
 
     #[test]
     fn a_plan_takes_its_minimum_duty_and_id_from_the_board_channel() {
-        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
-        let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
-        let plan = ChannelPlan::new(
-            grant.channel(2).unwrap(),
-            curve(),
-            TemperatureSource::single("gpu"),
-            NO_RAMP,
-        )
-        .unwrap();
+        let plan = plan_for(2, TemperatureSource::single("gpu"));
         assert_eq!(plan.id(), "pwm2");
         assert_eq!(plan.minimum_duty(), 30.0);
-        let refused = ChannelPlan::new(
-            grant.channel(2).unwrap(),
-            curve(),
+        let refused = plan_with_tuning(
+            2,
             TemperatureSource::single("gpu"),
             Tuning { hysteresis: -1.0, ..NO_RAMP },
         );
@@ -5460,15 +5453,7 @@ may-stop = true
         let log = EventLog::default();
         let store = FakeOriginalStore::new(&log);
         let channels = [FakeFanChannel::new("pwm1", &log)];
-        let catalog = BoardCatalog::parse("test", BOARD).unwrap();
-        let grant = catalog.offer("ACME", "TEST BOARD", Chip::Nct6779D).unwrap();
-        let plan = ChannelPlan::new(
-            grant.channel(1).unwrap(),
-            curve(),
-            TemperatureSource::single("cpu"),
-            NO_RAMP,
-        )
-        .unwrap();
+        let plan = plan_for(1, TemperatureSource::single("cpu"));
         let controller = FanController::new(
             FailSafePolicy::default(),
             Box::new(store.clone()),
