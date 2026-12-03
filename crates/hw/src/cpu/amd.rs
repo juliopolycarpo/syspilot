@@ -983,7 +983,12 @@ mod tests {
         let log = msr.read_log();
         let Fixtures { mut provider, .. } = provider_with(&zen3(), replay_smn(), msr);
         sampled(&mut provider);
-        for (reader, register) in log.lock().unwrap().iter() {
+        let msr_reads = log.lock().unwrap();
+        assert!(
+            !msr_reads.is_empty(),
+            "(amd msr): expected a sample to read at least one register | received: no reads"
+        );
+        for (reader, register) in msr_reads.iter() {
             assert!(
                 ALLOWED_MSRS.contains(register),
                 "(amd msr): expected an allow-listed register | received: {register:#x} on {reader:?}"
