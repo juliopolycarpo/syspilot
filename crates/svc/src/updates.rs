@@ -363,8 +363,13 @@ impl Updates {
         match self.running {
             Some(Job::Install) => {}
             // The look under way ends in a moment; its report then finds
-            // the state at Installing and starts the installation.
-            Some(Job::Check) => self.state = UpdateState::Installing,
+            // the state at Installing and starts the installation. The look
+            // is now the user's as well: if it fails, that failure answers
+            // their request and stays on show, even with updates off.
+            Some(Job::Check) => {
+                self.look_unasked = false;
+                self.state = UpdateState::Installing;
+            }
             None if self.installing() => {}
             None => {
                 self.state = UpdateState::Installing;
@@ -776,6 +781,22 @@ mod tests {
         fixture.updates.set_mode(UpdateMode::Off, 1, fixture.start);
         fixture.finish(Job::Check, Ok(UpdaterReport::Available("9.9.9".into())), 1);
         assert_eq!(fixture.state(), available("9.9.9"), "(daily look the user also asked for)");
+    }
+
+    #[test]
+    fn an_install_the_user_asked_for_during_a_daily_look_shows_its_failure_after_off() {
+        let mut fixture = Fixture::new(UpdateMode::Notify);
+        let first = fixture.start + FIRST_CHECK_DELAY;
+        fixture.updates.run_due(first);
+        fixture.updates.set_mode(UpdateMode::Off, 1, fixture.start);
+        fixture.updates.install_now().unwrap();
+        fixture.finish(Job::Check, Err("offline".into()), 1);
+        assert_eq!(
+            fixture.state(),
+            UpdateState::Failed { reason: "offline".into() },
+            "(Install now during a daily look, then a failed look, with updates off): \
+             expected the failure the user's request ended in"
+        );
     }
 
     #[test]
