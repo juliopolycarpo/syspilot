@@ -173,23 +173,42 @@ mod tests {
             &[running(1, FanPhase::Manual, Some(55))],
             true,
         );
-        assert_eq!(status.availability, FanAvailability::Controllable);
-        assert_eq!(status.board, "ACME B550");
+        assert_eq!(
+            status.availability,
+            FanAvailability::Controllable,
+            "(availability of a controllable board)"
+        );
+        assert_eq!(status.board, "ACME B550", "(board name)");
         let cpu = &status.channels[0];
-        assert_eq!(cpu.curve.len(), 2);
-        assert_eq!(cpu.sources, ["cpu.package.temp"]);
-        assert!(cpu.active);
-        assert_eq!((cpu.phase, cpu.target_duty_pct), (FanPhase::Manual, Some(55)));
+        assert_eq!(cpu.curve.len(), 2, "(points of the CPU fan's curve)");
+        assert_eq!(cpu.sources, ["cpu.package.temp"], "(sources of the CPU fan's curve)");
+        assert!(cpu.active, "(CPU fan with an enabled curve): expected active | received: {cpu:?}");
+        assert_eq!(
+            (cpu.phase, cpu.target_duty_pct),
+            (FanPhase::Manual, Some(55)),
+            "(CPU fan phase and target from the report)"
+        );
         let case = &status.channels[1];
-        assert!(!case.active && case.curve.is_empty(), "no curve for the second channel");
-        assert_eq!((case.phase, case.target_duty_pct), (FanPhase::Bios, None));
+        assert!(
+            !case.active && case.curve.is_empty(),
+            "(case fan without a curve): expected inactive and no points | received: {case:?}"
+        );
+        assert_eq!(
+            (case.phase, case.target_duty_pct),
+            (FanPhase::Bios, None),
+            "(case fan without a report): expected the BIOS in charge"
+        );
     }
 
     #[test]
     fn a_disabled_curve_is_shown_and_not_active() {
         let status = merge(&layout(FanAvailability::Controllable), &[curve(1, false)], &[], true);
-        assert!(!status.channels[0].active);
-        assert_eq!(status.channels[0].curve.len(), 2, "the curve is still drawn");
+        let cpu = &status.channels[0];
+        assert!(
+            !cpu.active,
+            "(CPU fan with a disabled curve): expected inactive | received: {cpu:?}"
+        );
+        assert_eq!(cpu.curve.len(), 2, "(points of a disabled curve): expected it still drawn");
     }
 
     #[test]
@@ -212,8 +231,16 @@ mod tests {
     #[test]
     fn a_service_without_the_feature_never_calls_a_board_controllable() {
         let status = merge(&layout(FanAvailability::Controllable), &[], &[], false);
-        assert_eq!(status.availability, FanAvailability::NotInBuild);
-        assert!(status.channels.iter().all(|channel| !channel.active));
+        assert_eq!(
+            status.availability,
+            FanAvailability::NotInBuild,
+            "(availability in a build without the feature)"
+        );
+        assert!(
+            status.channels.iter().all(|channel| !channel.active),
+            "(channels in a build without the feature): expected none active | received: {:?}",
+            status.channels
+        );
     }
 
     #[test]
@@ -224,9 +251,9 @@ mod tests {
         };
         let status =
             merge(&layout(FanAvailability::Controllable), &[curve(9, true)], &[missing], true);
-        assert_eq!(status.channels.len(), 3);
+        assert_eq!(status.channels.len(), 3, "(rows: the entry's two and the extra channel)");
         let extra = &status.channels[2];
-        assert_eq!(extra.channel, "board.pwm9");
+        assert_eq!(extra.channel, "board.pwm9", "(channel of the extra row)");
         assert_eq!(
             extra.problem.as_deref(),
             Some("(fan curve): expected a channel of the board's entry"),
@@ -299,41 +326,65 @@ mod tests {
     fn a_board_without_channels_has_nowhere_to_show_a_curve() {
         let none = FanStatus { channels: Vec::new(), ..layout(FanAvailability::Controllable) };
         let status = merge(&none, &[curve(1, true)], &[], true);
-        assert!(status.channels.is_empty());
+        assert!(
+            status.channels.is_empty(),
+            "(board without channels): expected no row, not one for the curve | received: {:?}",
+            status.channels
+        );
     }
 
     #[test]
     fn only_enabled_curves_go_to_the_controller() {
         let profile = Profile { fans: vec![curve(1, true), curve(2, false)], ..Profile::default() };
         let enabled = enabled_curves(&profile);
-        assert_eq!(enabled.len(), 1);
-        assert_eq!(enabled[0].channel, "board.pwm1");
+        assert_eq!(enabled.len(), 1, "(enabled curves of a profile with one disabled)");
+        assert_eq!(enabled[0].channel, "board.pwm1", "(channel of the enabled curve)");
         assert!(
             super::enabled(&profile).eq(enabled.iter()),
             "(enabled): expected the same curves in place as copied"
         );
     }
 
+    /// Feeds `reports` to the watch and checks whether it called them a change.
+    fn assert_watch(watch: &mut Watch, reports: &[FanRuntime], expected: bool, after: &str) {
+        let received = watch.changed(reports);
+        assert_eq!(
+            received, expected,
+            "(watch after {after}): expected changed: {expected} | received: {received}"
+        );
+    }
+
     #[test]
     fn the_watch_reports_phase_and_problem_changes_and_rounded_target_steps_only() {
         let mut watch = Watch::default();
-        assert!(!watch.changed(&[]), "nothing reported, nothing changed");
-        assert!(watch.changed(&[running(1, FanPhase::Bios, None)]), "the first report");
-        assert!(!watch.changed(&[running(1, FanPhase::Bios, None)]));
+        assert_watch(&mut watch, &[], false, "nothing reported");
+        assert_watch(&mut watch, &[running(1, FanPhase::Bios, None)], true, "the first report");
+        assert_watch(&mut watch, &[running(1, FanPhase::Bios, None)], false, "the same report");
 
-        assert!(watch.changed(&[running(1, FanPhase::Manual, Some(40))]), "phase");
-        assert!(!watch.changed(&[running(1, FanPhase::Manual, Some(41))]), "within a step");
-        assert!(!watch.changed(&[running(1, FanPhase::Manual, Some(44))]), "within a step");
-        assert!(watch.changed(&[running(1, FanPhase::Manual, Some(45))]), "a new step");
+        assert_watch(&mut watch, &[running(1, FanPhase::Manual, Some(40))], true, "a new phase");
+        for target in [41, 44] {
+            assert_watch(
+                &mut watch,
+                &[running(1, FanPhase::Manual, Some(target))],
+                false,
+                &format!("a target of {target} within the step of 40"),
+            );
+        }
+        assert_watch(
+            &mut watch,
+            &[running(1, FanPhase::Manual, Some(45))],
+            true,
+            "a target of 45, a new step",
+        );
 
         let failing = FanRuntime {
             problem: Some("sensor lost".into()),
             ..running(1, FanPhase::FailSafe, Some(100))
         };
-        assert!(watch.changed(std::slice::from_ref(&failing)), "fail-safe with its problem");
+        assert_watch(&mut watch, std::slice::from_ref(&failing), true, "fail-safe with a problem");
         let cleared = FanRuntime { problem: None, ..failing };
-        assert!(watch.changed(&[cleared]), "the problem went away");
-        assert!(watch.changed(&[]), "the controller stopped reporting");
+        assert_watch(&mut watch, &[cleared], true, "the problem went away");
+        assert_watch(&mut watch, &[], true, "the controller stopped reporting");
     }
 
     #[test]
@@ -341,11 +392,14 @@ mod tests {
         let mut watch = Watch::default();
         let first = running(1, FanPhase::Manual, Some(40));
         let second = running(2, FanPhase::Manual, Some(40));
-        assert!(watch.changed(std::slice::from_ref(&first)), "the first report");
-        assert!(watch.changed(&[first.clone(), second.clone()]), "a channel appeared");
-        assert!(!watch.changed(&[first.clone(), second.clone()]), "the same two again");
-        assert!(watch.changed(&[second.clone(), first.clone()]), "the same channels, other order");
-        assert!(watch.changed(&[running(3, FanPhase::Manual, Some(40)), first]), "another channel");
-        assert!(watch.changed(&[second]), "a channel went");
+        let both = [first.clone(), second.clone()];
+        let swapped = [second.clone(), first.clone()];
+        assert_watch(&mut watch, std::slice::from_ref(&first), true, "the first report");
+        assert_watch(&mut watch, &both, true, "a channel appeared");
+        assert_watch(&mut watch, &both, false, "the same two again");
+        assert_watch(&mut watch, &swapped, true, "the same channels in the other order");
+        let other = [running(3, FanPhase::Manual, Some(40)), first];
+        assert_watch(&mut watch, &other, true, "another channel took the place of one");
+        assert_watch(&mut watch, &[second], true, "a channel went");
     }
 }

@@ -371,10 +371,18 @@ mod tests {
     #[test]
     fn data_dir_is_named_after_the_instance() {
         let dir = DataDir::for_instance(&Instance::named("SysPilot-Test").unwrap());
-        assert!(dir.root().ends_with("SysPilot-Test"), "{}", dir.root().display());
-        assert!(dir.state().ends_with(r"SysPilot-Test\state"));
-        assert!(dir.logs().ends_with(r"SysPilot-Test\logs"));
-        assert!(dir.updates().ends_with(r"SysPilot-Test\updates"));
+        for (what, path, tail) in [
+            ("root", dir.root().to_path_buf(), "SysPilot-Test"),
+            ("state", dir.state(), r"SysPilot-Test\state"),
+            ("logs", dir.logs(), r"SysPilot-Test\logs"),
+            ("updates", dir.updates(), r"SysPilot-Test\updates"),
+        ] {
+            assert!(
+                path.ends_with(tail),
+                "(data directory, {what}): expected a path ending in {tail} | received: {}",
+                path.display()
+            );
+        }
     }
 
     #[test]
@@ -385,11 +393,21 @@ mod tests {
         if !is_process_elevated() {
             // A standard user may not hand ownership to Administrators.
             let problem = dir.secure().unwrap_err();
-            assert!(problem.starts_with("create "), "{problem}");
+            assert!(
+                problem.starts_with("create "),
+                "(secure as a standard user): expected a refusal naming the directory it creates | received: {problem}"
+            );
             return;
         }
         dir.secure().unwrap();
-        assert!(dir.state().is_dir() && dir.logs().is_dir() && dir.updates().is_dir());
+        let missing: Vec<_> = [dir.state(), dir.logs(), dir.updates()]
+            .into_iter()
+            .filter(|path| !path.is_dir())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "(directories after secure): expected state, logs and updates | received missing: {missing:?}"
+        );
         // The second run meets the directories it created and accepts them.
         dir.secure().unwrap();
     }
@@ -515,9 +533,21 @@ mod tests {
 
         assert_eq!(store.load(PROFILE_NAME).as_deref(), Some("schema = 1\n"));
         assert_eq!(store.load("applied.toml").as_deref(), Some("two"));
-        assert!(dir.root().join(PROFILE_NAME).is_file());
-        assert!(dir.state().join("applied.toml").is_file());
-        assert!(!dir.state().join("applied.tmp").exists(), "no temporary file is left behind");
+        let profile = dir.root().join(PROFILE_NAME);
+        assert!(
+            profile.is_file(),
+            "(profile): expected a file in the root | received none at {profile:?}"
+        );
+        let applied = dir.state().join("applied.toml");
+        assert!(
+            applied.is_file(),
+            "(applied.toml): expected a file in state | received none at {applied:?}"
+        );
+        let temporary = dir.state().join("applied.tmp");
+        assert!(
+            !temporary.exists(),
+            "(temporary file): expected none left behind | received: {temporary:?}"
+        );
     }
 
     /// The pause between tries to read a file a test holds for good. Nothing
@@ -857,7 +887,10 @@ mod tests {
         let temp = TempDir::new("storage", "missing");
         let store = FileStore::new(DataDir::at(temp.path().to_owned()));
         let problem = store.save("applied.toml", "x").unwrap_err();
-        assert!(problem.starts_with("save ") && problem.contains("applied.toml"), "{problem}");
+        assert!(
+            problem.starts_with("save ") && problem.contains("applied.toml"),
+            "(save into a missing directory): expected a reason starting `save ` and naming applied.toml | received: {problem}"
+        );
     }
 
     #[test]
@@ -867,7 +900,11 @@ mod tests {
         fs::create_dir_all(dir.state()).unwrap();
         fs::write(dir.state().join("x"), "x").unwrap();
         dir.remove().unwrap();
-        assert!(!dir.root().exists());
+        assert!(
+            !dir.root().exists(),
+            "(data directory after remove): expected it gone | received: {:?}",
+            dir.root()
+        );
         dir.remove().unwrap();
     }
 }
