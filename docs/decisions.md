@@ -3424,7 +3424,10 @@ request at a time and the counter read would otherwise wait behind a slow
 health read; a drive whose second open fails keeps its counters and has no
 health. The probe's first health read stays on the calling thread. A
 thread that panics blanks the values instead of leaving the last one on show.
-Dropping the provider ends the thread.
+So does a read that hangs: `sample_at` remembers when it handed the thread its
+last request, and a read still outstanding after `HEALTH_HUNG_AFTER` (three
+`HEALTH_MIN_INTERVAL`s, 13.5 s) makes every drive's temperature and wear report
+none until the read returns. Dropping the provider ends the thread.
 
 **Why.** Timed apart on a machine with two SATA drives and one NVMe drive over
 120 rounds, the counter query (`IOCTL_DISK_PERFORMANCE`) took 0.02 to 0.1 ms,
@@ -3445,4 +3448,9 @@ serialising above.
 handle per drive, and a temperature or wear value that shows up to one sample
 (1 s) later than it did. A drive that never answers keeps the thread busy, and
 the provider's drop waits for it, which a worker being stopped by the service
-doesn't notice (decision 82 ends it with the job).
+doesn't notice (decision 82 ends it with the job). With one thread, a drive
+that hangs blanks the health of all drives, not only its own, since the reads
+after it never start. That is the price of one thread; a fan curve that takes
+a drive's temperature as its source (`disk0.temp`, a key like any other)
+sees a missing reading and goes to full speed, where the frozen value would
+have held the fan at the last duty.
