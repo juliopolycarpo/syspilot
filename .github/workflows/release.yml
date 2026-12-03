@@ -1,9 +1,13 @@
 name: Release
 
 # A tag such as v0.2.0 builds the installer and publishes it as a draft
-# release. The draft is not offered to anyone: a maintainer signs the package
-# with the release key, which is not in this repository or its secrets, and
-# publishes it (scripts/sign-release.ps1 -Tag v0.2.0 -Publish).
+# release. Two jobs: package builds, tests and packages with a read-only token,
+# and publish, which runs nothing but gh release create, is the only job that
+# can write to the repository (#390).
+#
+# The draft is not offered to anyone: a maintainer signs the package with the
+# release key, which is not in this repository or its secrets, and publishes
+# it (scripts/sign-release.ps1 -Tag v0.2.0 -Publish).
 #
 # Only vX.Y.Z tags: SysPilot has no pre-releases, and cliff.toml's tag_pattern
 # would not see a tag such as v0.4.0-rc.1, so its changelog check could never
@@ -12,22 +16,23 @@ on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
+# Read-only for every job; publish raises its own. scripts/test-workflow-
+# permissions.ps1 keeps contents: write on the job that runs gh release alone.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   package:
-    name: Build and publish the package
+    name: Build and test the package
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       # The whole history and its tags: git-cliff reads them to write the
-      # changelog. The job's token can write to the repository, so it is not
-      # left in .git/config for the actions below to read: nothing here
-      # pushes, and gh takes its token from GH_TOKEN.
+      # changelog. The token is read-only here, and is still not left in
+      # .git/config for the actions below to read: nothing here pushes.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
@@ -37,7 +42,7 @@ jobs:
         run: rustup show active-toolchain
 
       # Every action is pinned to the commit its tag pointed at when this
-      # was written: this job's token can write to the repository.
+      # was written.
       # No build cache: a tag's run can restore what CI saved on main, and
       # compiled dependencies or tool files from another run must not end up
       # in a package that is signed afterwards. The build starts clean.
@@ -137,19 +142,65 @@ jobs:
           path: target/package-test
           retention-days: 14
 
+      # What the publish job releases: the product's package and checksum
+      # (dist also holds the test packages of the step above) and the notes.
+      # They are checked here, so a missing file fails before the upload. The
+      # signature is added by the maintainer.
+      - name: Collect the release files
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $files = "dist/SysPilot-$version-x64.msi", "dist/SysPilot-$version-x64.msi.sha256", "$env:RUNNER_TEMP/release-notes.md"
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file)) {
+              throw "(release files): expected $file | received: no such file"
+            }
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'release-files'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item -LiteralPath $files -Destination $stage
+
+      - name: Keep the release files for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release-files
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job whose token can write to the repository, and it runs no build
+  # step: it downloads what package made and creates the draft. needs: package
+  # keeps it from running after a failed build or test.
+  publish:
+    name: Publish a draft release
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # No checkout: gh gets the repository from GH_REPO, and --verify-tag
+      # asks GitHub whether the tag exists.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release-files
+
       - name: Publish a draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          # The product's package and checksum only: dist also holds the
-          # test packages of the step above. The signature is added by the
-          # maintainer.
+          # The product's package and checksum only. The signature is added
+          # by the maintainer.
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $files = "dist/SysPilot-$version-x64.msi", "dist/SysPilot-$version-x64.msi.sha256"
-          foreach ($file in $files) {
-            if (-not (Test-Path $file)) {
+          $stage = Join-Path $env:RUNNER_TEMP 'release-files'
+          $files = "$stage/SysPilot-$version-x64.msi", "$stage/SysPilot-$version-x64.msi.sha256"
+          foreach ($file in $files + "$stage/release-notes.md") {
+            if (-not (Test-Path -LiteralPath $file)) {
               throw "(release files): expected $file | received: no such file"
             }
           }
-          gh release create $env:GITHUB_REF_NAME @files --draft --verify-tag --notes-file $env:RUNNER_TEMP/release-notes.md --title "SysPilot $($env:GITHUB_REF_NAME.TrimStart('v'))"
+          gh release create $env:GITHUB_REF_NAME @files --draft --verify-tag --notes-file "$stage/release-notes.md" --title "SysPilot $version"
+          if ($LASTEXITCODE -ne 0) { throw "(gh release create): expected exit code 0 | received: $LASTEXITCODE" }

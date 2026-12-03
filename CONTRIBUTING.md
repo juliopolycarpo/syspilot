@@ -144,9 +144,10 @@ To revert a PR, title the revert `revert: …` rather than keeping GitHub's
    "SysPilot X.Y.Z"` and push the tag. Only `vX.Y.Z` tags start a release;
    there are no pre-releases.
 3. The tag runs the release workflow. It stops if `CHANGELOG.md` is not what
-   git-cliff writes for the tag. Otherwise it builds and tests the package and
-   creates a draft release whose notes are the new changelog section. Edit the
-   notes for readers of the release.
+   git-cliff writes for the tag. Otherwise its `package` job builds and tests
+   the package with a read-only token, and its `publish` job, the only one
+   that can write to the repository, creates a draft release whose notes are
+   the new changelog section. Edit the notes for readers of the release.
 4. Sign and publish the draft: `./scripts/sign-release.ps1 -Tag vX.Y.Z
    -Publish`.
 
