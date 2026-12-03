@@ -166,7 +166,9 @@ threads, 32 on 64. Each thread reserves 256 KiB of stack, which is address
 space and not private memory.
 
 The drive provider adds one more thread (decision 85) that reads temperature
-and wear, so a slow drive delays only its own values. With both: 19 threads and
+and wear for all drives, so a slow drive delays the health values of the drives
+read after it and never a sample; one that doesn't answer for 13.5 s blanks all
+of them until it does. With both: 19 threads and
 4.34 to 4.49 MB of private memory, the same memory within the run-to-run
 spread. The stalls the threads remove, in the bench's `hub-trace` mode (60
 samples a run): before, 3 of 60 samples took over 100 ms in one run (up to 641

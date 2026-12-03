@@ -10,8 +10,11 @@
 //! wear send commands to the device (a SMART or NVMe log read), which can
 //! wake a sleeping disk, so they are read at most every
 //! `HEALTH_MIN_INTERVAL` and the last result is repeated in between. The
-//! read runs on a thread of the provider (decision 85), so a drive that takes
-//! a few hundred milliseconds to answer delays only its own values.
+//! read runs on one thread of the provider for all drives (decision 85), so a
+//! drive that takes a few hundred milliseconds to answer delays the health of
+//! the drives read after it, and never a sample. A read that is still running
+//! after `HEALTH_HUNG_AFTER` blanks every drive's temperature and wear until
+//! it returns.
 //!
 //! A SATA drive's temperature comes from its SMART attribute 194, the one
 //! Windows shows (`Get-StorageReliabilityCounter`) and the one SMART tools
@@ -57,6 +60,11 @@ const MAX_PHYSICAL_DRIVES: u32 = 32;
 /// seconds so that one-second ticks that arrive a little early do not push a
 /// read to the following tick.
 const HEALTH_MIN_INTERVAL: Duration = Duration::from_millis(4_500);
+/// How long a refresh may stay outstanding before the values it would replace
+/// are reported as unknown. A read takes up to 0.3 s on a slow drive, so a
+/// refresh still running after three intervals (13.5 s) is a drive that
+/// doesn't answer, and the last value would otherwise stay on show for good.
+const HEALTH_HUNG_AFTER: Duration = Duration::from_millis(3 * 4_500);
 /// Stack reserve of the health thread: a few 512-byte replies and the parsers.
 const HEALTH_THREAD_STACK_BYTES: usize = 256 * 1024;
 /// Desired access for every drive handle: none. Query IOCTLs do not need
@@ -780,8 +788,8 @@ impl Drop for BlankOnPanic<'_> {
     }
 }
 
-/// The thread that reads temperature and wear, so a slow drive delays only
-/// its own values and never a sample.
+/// The thread that reads temperature and wear for every drive, so a slow
+/// drive delays health values and never a sample.
 ///
 /// It sleeps on a channel and reads when [`DriveProvider::sample_at`] says a
 /// read is due: the schedule stays with the sampling clock and the thread has
@@ -837,6 +845,11 @@ impl HealthWorker {
             self.shared.refreshing.store(false, Ordering::Release);
         }
         sent
+    }
+
+    /// Whether a refresh is under way.
+    fn is_refreshing(&self) -> bool {
+        self.shared.refreshing.load(Ordering::Acquire)
     }
 }
 
@@ -905,6 +918,8 @@ impl DriveProvider {
     /// Never waits for a drive's health: when a read is due it is handed to
     /// the health thread, and the sample reports what the last read found.
     /// The new values show from the first sample after that read finishes.
+    /// A read outstanding for `HEALTH_HUNG_AFTER` makes the health sensors
+    /// report none until it returns.
     fn sample_at(&mut self, now: Instant, out: &mut Vec<Option<f64>>) {
         let health_due =
             now.saturating_duration_since(self.last_health_read) >= HEALTH_MIN_INTERVAL;
@@ -914,7 +929,14 @@ impl DriveProvider {
         {
             self.last_health_read = now;
         }
-        let latest = self.health.as_ref().map(|worker| worker.shared.latest());
+        // `last_health_read` is when the outstanding request was accepted. A
+        // drive that never answers leaves it outstanding, and its values would
+        // be repeated for good: report none instead, as a panic does.
+        let hung = self.health.as_ref().is_some_and(|worker| {
+            worker.is_refreshing()
+                && now.saturating_duration_since(self.last_health_read) >= HEALTH_HUNG_AFTER
+        });
+        let latest = self.health.as_ref().filter(|_| !hung).map(|worker| worker.shared.latest());
         for (position, drive) in self.drives.iter_mut().enumerate() {
             if drive.throughput {
                 match drive.counters.io_counters() {
@@ -1664,6 +1686,9 @@ mod tests {
         /// Panics on every read after the first (the probe), as a parser bug
         /// would.
         panics_after_probe: bool,
+        /// Blocks every read after the first (the probe) until the test sends
+        /// on, or drops, the matching sender: a drive that doesn't answer.
+        blocked_after_probe: Option<mpsc::Receiver<()>>,
     }
 
     impl HealthBackend for ScriptedHealth {
@@ -1673,6 +1698,10 @@ mod tests {
                 !(self.panics_after_probe && earlier_reads > 0),
                 "(health read): expected an answer | received: a panic in the test fake"
             );
+            if let Some(release) = self.blocked_after_probe.as_ref().filter(|_| earlier_reads > 0) {
+                // A closed channel also releases it, so a failed test ends.
+                let _ = release.recv();
+            }
             std::thread::sleep(self.delay);
             self.health.next()
         }
@@ -1688,6 +1717,8 @@ mod tests {
         health_panics: bool,
         /// Drives whose second handle can't be opened.
         without_health_handle: Vec<u32>,
+        /// Gate of the drives added next: their reads after the probe block on it.
+        health_gate: Option<mpsc::Receiver<()>>,
     }
 
     impl FakeDisks {
@@ -1711,6 +1742,7 @@ mod tests {
                 health_reads: health_reads.clone(),
                 delay: self.health_delay,
                 panics_after_probe: self.health_panics,
+                blocked_after_probe: self.health_gate.take(),
             };
             let counters = ScriptedCounters { counters: Script::new(counters.iter().copied()) };
             self.present.insert(index, (identity, counters, health));
@@ -1728,6 +1760,14 @@ mod tests {
         fn with_panicking_health(mut self) -> Self {
             self.health_panics = true;
             self
+        }
+
+        /// Makes the next drive added block on every health read after the
+        /// probe, until the returned sender sends or is dropped.
+        fn with_blocked_health(&mut self) -> mpsc::Sender<()> {
+            let (release, gate) = mpsc::channel();
+            self.health_gate = Some(gate);
+            release
         }
 
         /// Makes drive `index` open without a health handle, as a failed
@@ -2029,6 +2069,65 @@ mod tests {
             sample(&mut provider, due)[2..],
             [Some(41.0)],
             "(sample after the read): expected the new temperature"
+        );
+    }
+
+    /// Regression: a health read that never returns left `refreshing` set, so
+    /// no new request was accepted and every drive's temperature and wear
+    /// stayed at the last value with nothing to show it. A panic blanked them;
+    /// a hang did not.
+    #[test]
+    fn a_health_read_that_never_returns_blanks_the_values() {
+        let mut disks = FakeDisks::default();
+        let release = disks.with_blocked_health();
+        let reads = disks.add(
+            0,
+            "Hung",
+            &[counters(0, 0)],
+            &[health(Some(30.0), Some(90.0)), health(Some(41.0), Some(89.0))],
+        );
+        let start = Instant::now();
+        let mut provider = disks.provider(start).unwrap();
+
+        let due = start + 5 * ONE_SECOND;
+        let first = sample(&mut provider, due);
+        let started = Instant::now();
+        while reads.load(Ordering::Relaxed) < 2 {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "(health thread): expected the blocked read to start within 5 s | received: no read"
+            );
+            std::thread::yield_now();
+        }
+        let under_bound = sample(&mut provider, due + HEALTH_HUNG_AFTER - ONE_SECOND);
+        let over_bound = sample(&mut provider, due + HEALTH_HUNG_AFTER);
+        let still_hung_later = sample(&mut provider, due + 10 * HEALTH_HUNG_AFTER);
+
+        // Release the read before asserting, so a failure doesn't leave the
+        // provider's drop waiting for it.
+        // Dropping the sender also frees the read the last sample asks for.
+        release.send(()).expect("(health thread): expected it to be waiting on the gate");
+        drop(release);
+        wait_for_health(&provider);
+        let after_release = sample(&mut provider, due + 10 * HEALTH_HUNG_AFTER);
+        drop(provider);
+
+        assert_eq!(first[2..], [Some(30.0), Some(90.0)], "(sample asking for the read)");
+        assert_eq!(
+            under_bound[2..],
+            [Some(30.0), Some(90.0)],
+            "(sample while the read is under the bound): expected the earlier values"
+        );
+        assert_eq!(
+            over_bound[2..],
+            [None, None],
+            "(sample with the read outstanding for {HEALTH_HUNG_AFTER:?}): expected none"
+        );
+        assert_eq!(still_hung_later[2..], [None, None], "(sample while the read still hangs)");
+        assert_eq!(
+            after_release[2..],
+            [Some(41.0), Some(89.0)],
+            "(sample after the read returns): expected the new values"
         );
     }
 
