@@ -374,10 +374,9 @@ mod tests {
     }
 
     #[test]
-    fn a_list_built_twice_from_the_same_names_is_the_same_view_with_those_items() {
+    fn a_list_has_the_items_selection_name_and_width_the_page_lines_up() {
         let items = names(&["(UTC) Coordinated Universal Time", "(UTC-03:00) Brasilia"]);
         let first: View = list(&items, Some(1), "Time zone", true).into();
-        let again: View = list(&items, Some(1), "Time zone", true).into();
         let expected: View = ComboBox::new()
             .items_source(["(UTC) Coordinated Universal Time", "(UTC-03:00) Brasilia"])
             .selected_index(Some(1))
@@ -385,13 +384,12 @@ mod tests {
             .automation_name("Time zone")
             .width(LIST_WIDTH)
             .into();
-        assert_eq!(
-            first, again,
-            "(two draws, same names): expected equal lists so the toolkit leaves them alone"
-        );
+        // That the names are shared between draws is checked on
+        // `LoadedChoices`, where `Rc::ptr_eq` can see it; a `ComboBox` doesn't
+        // expose its items.
         assert_eq!(
             first, expected,
-            "(list): expected the items, selection, name and width the page lines up"
+            "(list): expected the items, selection, name and width the page lines up | received: {first:?}"
         );
     }
 
