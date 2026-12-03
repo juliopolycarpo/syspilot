@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
     ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
-use super::{last_error, os_error};
+use super::last_error;
 use crate::os::{Launcher, OsError, OsErrorKind, Sessions};
 
 /// Runs commands with `CreateProcess`, as the service account or as the
@@ -170,30 +170,26 @@ fn user_token(sid: Option<&str>) -> Result<Option<OwnedHandle>, OsError> {
     // Active sessions first: that is the user in front of the machine.
     sessions.sort_by_key(|(_, active)| !active);
     for (session, _) in sessions {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: `token` is a valid out-pointer.
-        if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
-            // SAFETY: the call succeeded, so `WTSQueryUserToken` stored a new
-            // token handle in `token` that nothing else owns.
-            let token = unsafe { OwnedHandle::new(token) }.map_err(|error| {
-                os_error("query the user token", error.raw_os_error().unwrap_or(0) as u32)
-            })?;
-            let wanted = sid.is_none_or(|sid| {
-                token_user_sid(&token).is_some_and(|owner| owner.eq_ignore_ascii_case(sid))
-            });
-            if wanted {
-                return Ok(Some(token));
+        match query_user_token(session) {
+            Ok(token) => {
+                let wanted = sid.is_none_or(|sid| {
+                    token_user_sid(&token).is_some_and(|owner| owner.eq_ignore_ascii_case(sid))
+                });
+                if wanted {
+                    return Ok(Some(token));
+                }
             }
-            continue;
-        }
-        if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
-            let stands_in = sid.is_none_or(|sid| {
-                process_user_sid().is_some_and(|own| own.eq_ignore_ascii_case(sid))
-            });
-            if stands_in {
-                return Ok(None);
+            Err(ERROR_PRIVILEGE_NOT_HELD) => {
+                let stands_in = sid.is_none_or(|sid| {
+                    process_user_sid().is_some_and(|own| own.eq_ignore_ascii_case(sid))
+                });
+                if stands_in {
+                    return Ok(None);
+                }
+                break;
             }
-            break;
+            // A session nobody is logged on to: try the next one.
+            Err(_) => {}
         }
     }
     let context = match sid {
@@ -269,18 +265,25 @@ pub fn thread_user_sid() -> Option<String> {
 /// user running this process stands in, so development runs behave like a
 /// service with exactly one logged-on user.
 pub fn session_user_sid(session: u32) -> Option<String> {
+    match query_user_token(session) {
+        Ok(token) => token_user_sid(&token),
+        Err(ERROR_PRIVILEGE_NOT_HELD) => process_user_sid(),
+        Err(_) => None,
+    }
+}
+
+/// The primary token of the user logged on to `session`. The error is the
+/// Win32 code of why it wasn't given: `ERROR_PRIVILEGE_NOT_HELD` outside
+/// LocalSystem, `ERROR_NO_TOKEN` for a session nobody is logged on to.
+fn query_user_token(session: u32) -> Result<OwnedHandle, u32> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: `token` is a valid out-pointer.
-    if unsafe { WTSQueryUserToken(session, &mut token) } != 0 {
-        // SAFETY: the call succeeded, so `WTSQueryUserToken` stored a new
-        // token handle in `token` that nothing else owns.
-        let token = unsafe { OwnedHandle::new(token) }.ok()?;
-        return token_user_sid(&token);
+    if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
+        return Err(last_error_code());
     }
-    if last_error_code() == ERROR_PRIVILEGE_NOT_HELD {
-        return process_user_sid();
-    }
-    None
+    // SAFETY: the call succeeded, so `WTSQueryUserToken` stored a new token
+    // handle in `token` that nothing else owns.
+    unsafe { OwnedHandle::new(token) }.map_err(|error| error.raw_os_error().unwrap_or(0) as u32)
 }
 
 impl Sessions for WinSessions {
@@ -545,6 +548,23 @@ mod tests {
         assert!(
             none.is_empty(),
             "(2 values, count 0): expected an empty slice | received: {none:?}"
+        );
+    }
+
+    /// A session that doesn't exist has no user token. Tests don't run as
+    /// LocalSystem, so the call is refused for lack of the privilege; as
+    /// LocalSystem it fails because nobody is logged on.
+    #[test]
+    fn a_session_that_does_not_exist_gives_a_win32_code_and_no_token() {
+        let received = query_user_token(0xFFFF_FFF0).err();
+        assert!(
+            matches!(received, Some(ERROR_PRIVILEGE_NOT_HELD | ERROR_NO_TOKEN)),
+            "(query_user_token of session 0xFFFFFFF0): expected error 1314 or 1008 | received: {received:?}"
+        );
+        assert_eq!(
+            session_user_sid(0xFFFF_FFF0).is_some(),
+            process_user_sid().is_some() && received == Some(ERROR_PRIVILEGE_NOT_HELD),
+            "(session_user_sid of a missing session): expected the process's user only when the token is refused for lack of the privilege"
         );
     }
 
