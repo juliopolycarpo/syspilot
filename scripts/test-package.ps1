@@ -47,6 +47,10 @@ $logs = Join-Path $repository 'target\package-test'
 # minutes, so the failure reaches the log.
 $installerSeconds = 180
 $cleanupSeconds = 120
+# How long one `apply` or `export` of the installed service program may take.
+# Each is one request to the installed service; one past this is
+# waiting on it.
+$serviceSeconds = 60
 # Set when an msiexec run didn't end normally, so the clean-up first ends
 # what the stuck installation may be waiting on.
 $hung = $false
@@ -132,14 +136,21 @@ function Invoke-Installer([string] $step, [string[]] $arguments, [int] $expected
 # Runs a command of the installed test instance's service program, such as
 # `apply <file>`, and returns the lines it printed. A failure names the exit
 # code and what was printed, so it is not found as an unrelated error later.
+# One that runs past `$serviceSeconds` fails naming the command and the limit,
+# and marks the run as hung, for the clean-up: the command talks to the
+# installed service, which may be what is stuck.
 function Invoke-Service([string] $verb, [string[]] $arguments = @()) {
-    # Local to this function: under 'Stop', Windows PowerShell ends the script
-    # at the first line a program writes to stderr, and stderr is where the
-    # service says why it failed.
-    $ErrorActionPreference = 'Continue'
-    $lines = @(& $service --instance $instance $verb @arguments 2>&1 | ForEach-Object { "$_" })
-    if ($LASTEXITCODE -ne 0) {
-        throw "($verb): expected exit code 0 | received: $LASTEXITCODE, $($lines -join ' ')"
+    # Quoted for Start-Process, which joins the arguments with spaces.
+    $all = @('--instance', $instance, $verb) + @($arguments | ForEach-Object { "`"$_`"" })
+    $lines = @()
+    try {
+        $code = Invoke-BoundedProcess -What "service $verb" -FilePath $service -Arguments $all -Seconds $serviceSeconds -Output ([ref] $lines)
+    } catch {
+        $script:hung = $true
+        throw
+    }
+    if ($code -ne 0) {
+        throw "($verb): expected exit code 0 | received: $code, $($lines -join ' ')"
     }
     $lines
 }
