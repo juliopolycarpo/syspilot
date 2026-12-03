@@ -921,11 +921,15 @@ impl Tuning {
     }
 
     /// Compares the cards in `report` with the keys last seen, and holds back
-    /// the kinds of card of which two or more are there with other keys and a
-    /// saved setting in effect for one of them: each saved setting may now
-    /// name the other card (decision 78). A kind seen for the first time, a
-    /// single card, a set of keys that is the same, and a set that no setting
-    /// in effect names are not held; they become what is known.
+    /// the kinds of card that can't be told apart from their keys and a saved
+    /// setting in effect names one of them: each saved setting may now name
+    /// the other card (decision 78). Those are two or more cards with other
+    /// keys than the known ones, and a single card whose key isn't among
+    /// several known. A kind seen for the first time, the same keys, a single
+    /// card whose key is a known one, and a kind that no setting in effect
+    /// names are not held. A look that sees as many cards as are known or more
+    /// takes them as the known ones; one that sees fewer leaves the known ones
+    /// as they are.
     fn check_cards(&mut self, report: &TuneReport) {
         // Neither judged nor learned while the profile is unread: with no
         // setting known nothing is named, so the cards as they are would be
@@ -942,8 +946,20 @@ impl Tuning {
                 None => self.known_cards.push(group),
                 Some(known) if *known == group => {}
                 Some(known) if confirmed => *known = group,
-                Some(_) if group.len() > 1 && named => _ = moved.insert(kind.to_owned()),
-                Some(known) => *known = group,
+                Some(known) => {
+                    // Cards that can't be told apart from the keys: several of
+                    // them with other keys, or one with a key that wasn't
+                    // there while others were.
+                    let ambiguous =
+                        group.len() > 1 || (known.len() > 1 && !known.contains(&group[0]));
+                    if named && ambiguous {
+                        moved.insert(kind.to_owned());
+                    } else if group.len() >= known.len() {
+                        // Fewer cards than known is a late adapter, or one
+                        // taken out: the others are still the known ones.
+                        *known = group;
+                    }
+                }
             }
         }
         // Read: what the user confirmed is known now.
@@ -2240,6 +2256,81 @@ mod tests {
             kept.contains(&format!("\"{TWIN}\" = \"{} {}\"", new[0], new[1])),
             "(cards kept): expected the keys seen | received: {kept:?}"
         );
+    }
+
+    /// A start over `devices` that shares `mark` (so the keys seen before) and
+    /// has looked at them.
+    fn start_over(
+        devices: Vec<TunedDevice>,
+        settings: Vec<TuningSetting>,
+        mark: &FakeApplyMark,
+    ) -> Fixture {
+        // The start before this one stopped in an orderly way.
+        let mut shared = mark.clone();
+        shared.clear();
+        let mut fixture = Fixture::over(devices, settings, shared);
+        fixture.pass(0);
+        fixture
+    }
+
+    /// A card that shows late, or is taken out, leaves the others as they
+    /// were: the next start with both is no renumbering, though the keys the
+    /// service kept were once those of one card.
+    #[test]
+    fn a_look_that_sees_fewer_cards_does_not_replace_the_known_ones() {
+        let keys = [on(TWIN, 3), on(TWIN, 4)];
+        let mark = FakeApplyMark::default();
+        let both = || vec![device_on(TWIN, 3), device_on(TWIN, 4)];
+        start_over(both(), saved_twins(), &mark);
+        let known = mark.cards_text().clone();
+
+        let late = start_over(vec![device_on(TWIN, 3)], saved_twins(), &mark);
+        assert_eq!(late.power_limit_of(&keys[0]), -10, "(the card seen alone, on bus 3)");
+        assert_eq!(
+            *mark.cards_text(),
+            known,
+            "(cards kept after a look that saw one card): expected both keys as before"
+        );
+
+        let back = start_over(both(), saved_twins(), &mark);
+        assert_eq!(
+            (back.power_limit_of(&keys[0]), back.power_limit_of(&keys[1])),
+            (-10, -30),
+            "(power limits once both are back): expected each card's own"
+        );
+        assert_eq!(back.state_on(&keys[1]), TuningState::Applied);
+    }
+
+    /// Known 3 and 4, the cards moved to 4 and 5, and the first look sees only
+    /// 4. The known keys stay what they were, so the look that sees both holds
+    /// the cards. (The one on bus 4 was set from the key it has: a single card
+    /// whose key is a known one is not held, see decision 78.)
+    #[test]
+    fn a_late_adapter_after_a_renumbering_does_not_make_the_new_keys_the_known_ones() {
+        let mark = FakeApplyMark::default();
+        start_over(vec![device_on(TWIN, 3), device_on(TWIN, 4)], saved_twins(), &mark);
+        let known = mark.cards_text().clone();
+
+        start_over(vec![device_on(TWIN, 4)], saved_twins(), &mark);
+        assert_eq!(*mark.cards_text(), known, "(cards kept after seeing only bus 4)");
+
+        let both = start_over(vec![device_on(TWIN, 4), device_on(TWIN, 5)], saved_twins(), &mark);
+        both.assert_held_for_moved_slots(&[on(TWIN, 4)], "once both are seen");
+        assert_eq!(both.writes(), 0, "(writes when both are seen): expected none");
+    }
+
+    /// Known 3 and 4, one card seen on bus 5: it may be either of them, and
+    /// its key was not among the known ones.
+    #[test]
+    fn a_single_card_whose_key_was_not_among_several_known_ones_is_held() {
+        let mark = FakeApplyMark::default();
+        start_over(vec![device_on(TWIN, 3), device_on(TWIN, 4)], saved_twins(), &mark);
+        let mut settings = saved_twins();
+        settings.push(setting_for(&on(TWIN, 5), -50));
+
+        let moved = start_over(vec![device_on(TWIN, 5)], settings, &mark);
+        assert_eq!(moved.writes(), 0, "(writes for the card on bus 5): expected none");
+        moved.assert_held_for_moved_slots(&[on(TWIN, 5)], "when it is the only card seen");
     }
 
     /// "Apply again" lifts the hold even when the last report couldn't list
