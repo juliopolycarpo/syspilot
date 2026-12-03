@@ -2659,8 +2659,27 @@ mod tests {
 
     #[test]
     fn counter_opened_on_one_thread_is_read_on_another() {
+        // The `Send` impl of `Win32Reader` rests on this test, so it must fail
+        // when the other thread reads nothing. A machine without the counter,
+        // or whose counter gives no value on the thread that opened it, has
+        // nothing to measure: the control query says so first.
+        let mut control = Query::new();
+        let Some(control_clock) = control.add_counter(CLOCK_PATH) else {
+            eprintln!("(processor clock): no such counter here, nothing to measure");
+            return;
+        };
+        let read_here = wait_for("processor clock on the opening thread", || {
+            control.collect();
+            control.value(control_clock)
+        });
+        if read_here.is_none() {
+            return;
+        }
+
         let mut query = Query::new();
-        let Some(clock) = query.add_counter(CLOCK_PATH) else { return };
+        let clock = query
+            .add_counter(CLOCK_PATH)
+            .expect("(clock counter): expected it where the first query found it");
         let value = std::thread::spawn(move || {
             wait_for("processor clock on another thread", || {
                 query.collect();
@@ -2669,12 +2688,13 @@ mod tests {
         })
         .join()
         .expect("(thread that reads the counter): expected it to finish");
-        if let Some(value) = value {
-            assert!(
-                value.is_finite() && value >= 0.0,
-                "(% Processor Performance): expected a finite number >= 0 | received: {value}"
-            );
-        }
+        let value = value.expect(
+            "(% Processor Performance on another thread): expected a value within 10 s, as on the opening thread | received: none",
+        );
+        assert!(
+            value.is_finite() && value >= 0.0,
+            "(% Processor Performance): expected a finite number >= 0 | received: {value}"
+        );
     }
 
     /// The CPU time the calling thread has used so far, kernel and user.

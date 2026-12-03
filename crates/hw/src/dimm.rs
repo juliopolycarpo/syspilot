@@ -289,8 +289,8 @@ impl<'a> PageOne<'a> {
             Err(error) if error.is_no_device() => Ok(guard),
             Err(error) => {
                 // The select may have reached some modules: put page 0 back.
-                let _ = guard.restore();
-                Err(error)
+                let restore = guard.restore();
+                Err(with_restore_outcome(error, restore))
             }
         }
     }
@@ -302,6 +302,25 @@ impl<'a> PageOne<'a> {
             Err(error) if !error.is_no_device() => Err(error),
             _ => Ok(()),
         }
+    }
+}
+
+/// `error`, which ended a page-1 access, with what the select of page 0 that
+/// followed it did. A restore that failed too leaves the DDR4 modules on page
+/// 1, where every other tool reads the wrong bytes, so the report says so
+/// instead of naming the read alone.
+#[cfg(feature = "spd-paging")]
+fn with_restore_outcome(error: BusError, restore: Result<(), BusError>) -> BusError {
+    match restore {
+        Ok(()) => error,
+        Err(restore_error) => BusError::rejected(
+            "spd page restore",
+            "SPD page 0 selected again after a failed page 1 access",
+            format!(
+                "{restore_error}; the modules may stay on page 1 (the access that failed first: \
+                 {error})"
+            ),
+        ),
     }
 }
 
@@ -438,8 +457,8 @@ fn read_page_one(
         }) {
             Ok(bytes) => page_one.push((slot, bytes)),
             Err(error) => {
-                let _ = guard.restore();
-                return (page_one, Some(error));
+                let restore = guard.restore();
+                return (page_one, Some(with_restore_outcome(error, restore)));
             }
         }
     }
@@ -1178,6 +1197,106 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), [0, 1, 0], "page 0 is restored after the failed read");
         // The module's page-0 facts were read before the failure and are kept.
         assert_eq!(survey.modules.len(), 1);
+    }
+
+    /// A replayed bus whose selects of SPD page 0 time out once page 1 has
+    /// been asked for, so the modules stay on page 1 as far as the replay
+    /// goes. With `fail_page_one_select` the select of page 1 times out too.
+    #[cfg(feature = "spd-paging")]
+    struct StuckOnPageOneSmbus {
+        inner: ReplaySmbus,
+        fail_page_one_select: bool,
+        page_one_asked_for: bool,
+    }
+
+    #[cfg(feature = "spd-paging")]
+    impl Smbus for StuckOnPageOneSmbus {
+        fn read_byte_data(&mut self, address: u8, command: u8) -> Result<u8, BusError> {
+            self.inner.read_byte_data(address, command)
+        }
+
+        fn read_word_data(&mut self, address: u8, command: u8) -> Result<u16, BusError> {
+            self.inner.read_word_data(address, command)
+        }
+
+        fn select_spd_page(&mut self, page: u8) -> Result<(), BusError> {
+            if page == 1 {
+                self.page_one_asked_for = true;
+                if self.fail_page_one_select {
+                    return Err(timeout());
+                }
+            } else if self.page_one_asked_for {
+                return Err(timeout());
+            }
+            self.inner.select_spd_page(page)
+        }
+    }
+
+    /// `one_ddr4_module` without a byte of page 1 that the survey reads.
+    #[cfg(feature = "spd-paging")]
+    fn ddr4_module_missing_a_page_one_byte() -> Fixture {
+        let missing = smbus_byte_key(FIRST_ADDRESS, 1, 80);
+        let mut incomplete = Fixture::new();
+        for (key, value) in one_ddr4_module().entries() {
+            if key != missing {
+                incomplete.set(key, value);
+            }
+        }
+        incomplete
+    }
+
+    #[cfg(feature = "spd-paging")]
+    #[test]
+    fn a_page_zero_select_that_fails_after_a_failed_page_one_read_is_reported() {
+        let mut bus = StuckOnPageOneSmbus {
+            inner: ReplaySmbus::new(ddr4_module_missing_a_page_one_byte()),
+            fail_page_one_select: false,
+            page_one_asked_for: false,
+        };
+        let stopped =
+            survey(&mut bus).stopped.expect("the read of the missing byte stops the scan");
+        assert!(
+            stopped.contains("(spd page restore)")
+                && stopped.contains("the modules may stay on page 1"),
+            "(survey whose page 1 read failed and whose page 0 select timed out): expected the \
+             restore failure named | received: {stopped}"
+        );
+        let key = smbus_byte_key(FIRST_ADDRESS, 1, 80);
+        assert!(
+            stopped.contains(&key),
+            "(same survey): expected the failed read kept in the text | received: {stopped}"
+        );
+    }
+
+    #[cfg(feature = "spd-paging")]
+    #[test]
+    fn a_page_zero_select_that_fails_after_a_failed_page_one_select_is_reported() {
+        let mut bus = StuckOnPageOneSmbus {
+            inner: ReplaySmbus::new(one_ddr4_module()),
+            fail_page_one_select: true,
+            page_one_asked_for: false,
+        };
+        let stopped = survey(&mut bus).stopped.expect("the failed select stops the scan");
+        assert!(
+            stopped.contains("(spd page restore)")
+                && stopped.contains("the modules may stay on page 1"),
+            "(survey whose page 1 select and page 0 select timed out): expected the restore \
+             failure named | received: {stopped}"
+        );
+    }
+
+    #[cfg(feature = "spd-paging")]
+    #[test]
+    fn an_acknowledged_page_zero_select_leaves_the_read_failure_as_it_was() {
+        // The existing test pins the text with a restore that works; this one
+        // pins that the new wrapper adds nothing in that case.
+        let mut bus = ReplaySmbus::new(ddr4_module_missing_a_page_one_byte());
+        let stopped =
+            survey(&mut bus).stopped.expect("the read of the missing byte stops the scan");
+        assert!(
+            !stopped.contains("spd page restore"),
+            "(survey whose page 0 select worked): expected the read failure alone | received: {stopped}"
+        );
     }
 
     #[cfg(feature = "spd-paging")]
