@@ -188,7 +188,8 @@ pub fn recognised_but_unsupported(id: u8, revision: u8) -> Option<&'static str> 
 
 /// Reads the vendor ID through the bank-select protocol: bank `0x80` for the
 /// high byte of register `0x4F`, bank `0` for the low byte. Leaves bank `0`
-/// selected, as the chip comes out of reset.
+/// selected, as the chip comes out of reset, also when a read failed after
+/// the switch to bank `0x80`.
 pub fn read_vendor_id(io: &mut dyn SuperIo, base: u16) -> Result<u16, BusError> {
     let mut byte = |bank: u8| -> Result<u8, BusError> {
         io.hwm_set_index(base, BANK_SELECT_INDEX)?;
@@ -196,9 +197,18 @@ pub fn read_vendor_id(io: &mut dyn SuperIo, base: u16) -> Result<u16, BusError> 
         io.hwm_set_index(base, VENDOR_ID_INDEX)?;
         io.hwm_read_data(base)
     };
-    let high = byte(HIGH_BYTE_BANK)?;
-    let low = byte(0)?;
-    Ok(u16::from_be_bytes([high, low]))
+    let id = byte(HIGH_BYTE_BANK).and_then(|high| {
+        let low = byte(0)?;
+        Ok(u16::from_be_bytes([high, low]))
+    });
+    if id.is_err() {
+        // The first read leaves bank 0x80 selected, and a switch that failed
+        // may have landed. The error returned is the read's; a failed restore
+        // adds nothing the caller can act on, and the next pass selects its
+        // own bank.
+        let _ = io.hwm_set_index(base, BANK_SELECT_INDEX).and_then(|()| io.hwm_write_bank(base, 0));
+    }
+    id
 }
 
 // ---------------------------------------------------------------------------
@@ -1059,6 +1069,35 @@ mod tests {
             })
             .collect();
         assert_eq!(banks, [0x80, 0x00]);
+    }
+
+    #[test]
+    fn a_vendor_id_read_that_fails_on_bank_0x80_still_leaves_bank_zero_selected() {
+        // Nothing is recorded, so the read of bank 0x80 fails after the bank
+        // write landed.
+        let mut io = replay(&[]);
+        let log = io.write_log();
+        log.lock().unwrap().clear();
+        let error = read_vendor_id(&mut io, BASE).unwrap_err();
+        assert!(
+            error.to_string().contains("no recording"),
+            "(vendor id over an empty recording): expected the missing register | \
+             received: {error}"
+        );
+        let banks: Vec<u8> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|w| match w {
+                SuperIoWrite::HwmBank { bank, .. } => Some(*bank),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            banks,
+            [0x80, 0x00],
+            "(bank writes of a failed vendor id read): expected bank 0x80 then a bank 0 restore"
+        );
     }
 
     #[test]
