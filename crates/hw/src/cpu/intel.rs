@@ -95,9 +95,18 @@ pub struct RaplDomains {
     pub dram: DramUnit,
 }
 
-/// RAPL capabilities by Intel family 6 model number. Models not listed get
-/// the package domain only: a wrong unit would be worse than no sensor.
-pub fn rapl_domains(model: u32) -> RaplDomains {
+/// The family of the Intel Core and Xeon parts every table here lists. Newer
+/// Intel generations report another family, and their model numbers are a new
+/// numbering that can repeat one of family 6.
+const INTEL_CORE_FAMILY: u32 = 6;
+
+/// RAPL capabilities by Intel family 6 model number. A model of another
+/// family, or one not listed, gets the package domain only: a wrong unit
+/// would be worse than no sensor.
+pub fn rapl_domains(family: u32, model: u32) -> RaplDomains {
+    if family != INTEL_CORE_FAMILY {
+        return RaplDomains { cores: false, dram: DramUnit::Absent };
+    }
     match model {
         // Sandy Bridge(-EP), Ivy Bridge(-EP), Haswell, Broadwell, Skylake
         // and later client cores, all measured in the package unit.
@@ -273,7 +282,7 @@ impl IntelCpuProvider {
             .collect();
         let package_tjmax = cores[0].tjmax;
 
-        let capabilities = rapl_domains(identity.model);
+        let capabilities = rapl_domains(identity.family, identity.model);
         let mut domains = Vec::new();
         let mut summary = format!(
             "{} cores, {} (TjMax {package_tjmax} °C)",
@@ -317,7 +326,7 @@ impl IntelCpuProvider {
                     Ok(counter) if counter & COUNTER_MASK != 0 => {
                         if register == MSR_PKG_ENERGY_STATUS
                             && let Some(reason) = untrustworthy_package_meter(
-                                identity.model,
+                                (identity.family, identity.model),
                                 unit_register,
                                 msr.as_mut(),
                                 clock.as_ref(),
@@ -375,31 +384,32 @@ fn tdp_watts(power_info: u64, unit_register: u64) -> f64 {
     (power_info & 0x7FFF) as f64 / (1u64 << (unit_register & 0xF)) as f64
 }
 
-/// Whether [`idle_power_floor_watts`] has a rule for `model`.
-fn has_idle_power_floor(model: u32) -> bool {
-    matches!(model, 0x3F | 0x4F)
+/// Whether [`idle_power_floor_watts`] has a rule for the processor.
+fn has_idle_power_floor(family: u32, model: u32) -> bool {
+    family == INTEL_CORE_FAMILY && matches!(model, 0x3F | 0x4F)
 }
 
-/// The package power below which a reading on `model` is not believed, given
-/// the part's TDP; `None` for models without a source for it.
+/// The package power below which a reading on a processor of `family` and
+/// `model` is not believed, given the part's TDP; `None` for those without a
+/// source for it.
 ///
 /// The sources are the E5-2600 v3 and v4 datasheets (volume 1, section 2.10,
 /// package C-state power), which cover family 6 models `0x3F` (Haswell-EP) and
 /// `0x4F` (Broadwell-EP). No source was consulted for the other models, and
 /// client parts in deep package C-states may idle well below 5 % of their
 /// TDP, so a rule for them needs its own source.
-pub fn idle_power_floor_watts(model: u32, tdp_watts: f64) -> Option<f64> {
-    has_idle_power_floor(model).then_some(tdp_watts * IDLE_POWER_FLOOR_OF_TDP)
+pub fn idle_power_floor_watts(family: u32, model: u32, tdp_watts: f64) -> Option<f64> {
+    has_idle_power_floor(family, model).then_some(tdp_watts * IDLE_POWER_FLOOR_OF_TDP)
 }
 
-/// Why the package energy counter of `model` is not to be believed, or
-/// `None` when it is, or when there is no way to tell.
+/// Why the package energy counter of the processor `(family, model)` is not
+/// to be believed, or `None` when it is, or when there is no way to tell.
 ///
 /// Watches the counter for [`PLAUSIBILITY_WINDOW`], starting from the
 /// `(counter, joules_per_count)` already read, and compares the average
 /// power with [`idle_power_floor_watts`].
 fn untrustworthy_package_meter(
-    model: u32,
+    (family, model): (u32, u32),
     unit_register: Option<u64>,
     msr: &mut dyn Msr,
     clock: &dyn Clock,
@@ -407,12 +417,12 @@ fn untrustworthy_package_meter(
     (first_counter, joules_per_count): (u64, f64),
 ) -> Option<String> {
     // Skip the TDP read where there is no rule to apply it to.
-    if !has_idle_power_floor(model) {
+    if !has_idle_power_floor(family, model) {
         return None;
     }
     let unit_register = unit_register?;
     let tdp = tdp_watts(msr.read(cpu, MSR_PKG_POWER_INFO).ok()?, unit_register);
-    let floor = idle_power_floor_watts(model, tdp)?;
+    let floor = idle_power_floor_watts(family, model, tdp)?;
 
     let mut meter = EnergyMeter::new(joules_per_count);
     meter.watts(clock.now(), first_counter);
@@ -523,9 +533,13 @@ mod tests {
     }
 
     fn identity(model: u32) -> CpuIdentity {
+        identity_of(6, model)
+    }
+
+    fn identity_of(family: u32, model: u32) -> CpuIdentity {
         CpuIdentity {
             vendor: Vendor::Intel,
-            family: 6,
+            family,
             model,
             stepping: 1,
             brand: "Intel(R) Test CPU".into(),
@@ -1024,9 +1038,61 @@ mod tests {
 
     #[test]
     fn rapl_domain_table_covers_the_reference_machine() {
-        assert_eq!(rapl_domains(0x4F), RaplDomains { cores: false, dram: DramUnit::Fixed });
-        assert_eq!(rapl_domains(0x9E), RaplDomains { cores: true, dram: DramUnit::PackageUnit });
-        assert_eq!(rapl_domains(0xFF), RaplDomains { cores: false, dram: DramUnit::Absent });
+        assert_eq!(rapl_domains(6, 0x4F), RaplDomains { cores: false, dram: DramUnit::Fixed });
+        assert_eq!(rapl_domains(6, 0x9E), RaplDomains { cores: true, dram: DramUnit::PackageUnit });
+        assert_eq!(rapl_domains(6, 0xFF), RaplDomains { cores: false, dram: DramUnit::Absent });
+    }
+
+    /// Regression: the tables matched the model alone, so a newer Intel family
+    /// whose model number repeats one of family 6 got that model's RAPL
+    /// domains (the Broadwell-EP DRAM unit and no cores domain) and, for
+    /// `0x3F` and `0x4F`, the Broadwell-EP idle floor.
+    #[test]
+    fn a_model_number_of_another_family_gets_no_family_6_rules() {
+        for family in [0x12, 0x13] {
+            for model in [0x4F, 0x9E, 0x3F] {
+                assert_eq!(
+                    rapl_domains(family, model),
+                    RaplDomains { cores: false, dram: DramUnit::Absent },
+                    "(RAPL domains of family {family:#x} model {model:#x}): expected the \
+                     package domain only"
+                );
+                assert_eq!(
+                    idle_power_floor_watts(family, model, 120.0),
+                    None,
+                    "(idle floor of family {family:#x} model {model:#x}): expected none"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_processor_of_family_0x13_model_0x4f_is_probed_as_package_only_with_no_floor_check() {
+        // The same replay that makes a Broadwell-EP withhold its package
+        // meter (0.79 W of a 120 W part), and a DRAM counter and a cores
+        // counter that a family 6 model 0x4F would read.
+        let msr = metered(&[1_000, 1_000 + WINDOW_COUNTS_0_79_W], Some(POWER_INFO_120_W));
+        let log = msr.read_log();
+        let provider = IntelCpuProvider::probe(
+            &identity_of(0x13, 0x4F),
+            &topology(2),
+            Box::new(msr),
+            Box::new(ManualClock::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            provider.summary(),
+            "2 cores, package and per-core temperature (TjMax 85 °C); power: package",
+            "(summary of family 0x13 model 0x4F)"
+        );
+        let reads = log.lock().unwrap().clone();
+        assert!(
+            !reads.contains(&(cpu(0), MSR_PKG_POWER_INFO))
+                && !reads.contains(&(cpu(0), MSR_DRAM_ENERGY_STATUS))
+                && !reads.contains(&(cpu(0), MSR_PP0_ENERGY_STATUS)),
+            "(registers read for family 0x13 model 0x4F): expected no TDP, DRAM or cores read | \
+             received: {reads:?}"
+        );
     }
 
     // ---- the plausibility floor of the package meter --------------------------
@@ -1165,10 +1231,10 @@ mod tests {
 
     #[test]
     fn the_floor_table_covers_the_two_models_the_datasheets_cover() {
-        assert_eq!(idle_power_floor_watts(0x4F, 120.0), Some(6.0));
-        assert_eq!(idle_power_floor_watts(0x3F, 145.0), Some(7.25));
-        assert_eq!(idle_power_floor_watts(0x55, 120.0), None, "Skylake-SP has no source here");
-        assert_eq!(idle_power_floor_watts(0x5E, 65.0), None);
+        assert_eq!(idle_power_floor_watts(6, 0x4F, 120.0), Some(6.0));
+        assert_eq!(idle_power_floor_watts(6, 0x3F, 145.0), Some(7.25));
+        assert_eq!(idle_power_floor_watts(6, 0x55, 120.0), None, "Skylake-SP has no source here");
+        assert_eq!(idle_power_floor_watts(6, 0x5E, 65.0), None);
     }
 
     #[test]
