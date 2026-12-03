@@ -814,8 +814,56 @@ mod tests {
         switches: usize,
         /// The Win32 error the restore of `original` fails with, if any.
         restore_fails_with: Option<u32>,
-        /// How long every affinity call takes, as a parked core does.
-        affinity_delay: std::time::Duration,
+        /// Where every affinity call waits for the other readers' calls, as
+        /// a parked core makes it wait; `None` means no wait.
+        meeting: Option<Arc<PinMeeting>>,
+    }
+
+    /// A point where affinity calls wait until `expected` of them are in, so
+    /// a test sees whether the readers pin at the same time without timing
+    /// anything: a reader that pins alone waits here for a call that never
+    /// comes, and the wait gives up after `PinMeeting::PATIENCE`.
+    struct PinMeeting {
+        expected: usize,
+        arrived: std::sync::Mutex<usize>,
+        changed: std::sync::Condvar,
+        gave_up: std::sync::atomic::AtomicBool,
+    }
+
+    impl PinMeeting {
+        /// Only a failing test waits this long.
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+        fn new(expected: usize) -> Arc<Self> {
+            Arc::new(Self {
+                expected,
+                arrived: std::sync::Mutex::new(0),
+                changed: std::sync::Condvar::new(),
+                gave_up: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+
+        /// One affinity call is in; returns once `expected` are, or gives up.
+        fn arrive(&self) {
+            let mut arrived = self.arrived.lock().unwrap();
+            *arrived += 1;
+            self.changed.notify_all();
+            let (_arrived, wait) = self
+                .changed
+                .wait_timeout_while(arrived, Self::PATIENCE, |arrived| *arrived < self.expected)
+                .unwrap();
+            if wait.timed_out() {
+                self.gave_up.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
+        fn arrivals(&self) -> usize {
+            *self.arrived.lock().unwrap()
+        }
+
+        fn gave_up(&self) -> bool {
+            self.gave_up.load(std::sync::atomic::Ordering::Relaxed)
+        }
     }
 
     /// A `ProcessorScheduler` with a scripted thread and processor. Clones
@@ -838,7 +886,7 @@ mod tests {
                     landings: Vec::new(),
                     switches: 0,
                     restore_fails_with: None,
-                    affinity_delay: std::time::Duration::ZERO,
+                    meeting: None,
                 })),
             }
         }
@@ -857,8 +905,9 @@ mod tests {
             self
         }
 
-        fn slow_affinity(self, delay: std::time::Duration) -> Self {
-            self.state.lock().unwrap().affinity_delay = delay;
+        /// Makes every affinity call wait at `meeting` before it returns.
+        fn meeting_at(self, meeting: &Arc<PinMeeting>) -> Self {
+            self.state.lock().unwrap().meeting = Some(meeting.clone());
             self
         }
 
@@ -877,9 +926,11 @@ mod tests {
 
     impl ProcessorScheduler for FakeProcessorScheduler {
         fn set_affinity(&mut self, target: GROUP_AFFINITY) -> Result<GROUP_AFFINITY, u32> {
-            let delay = self.locked().affinity_delay;
-            // Outside the lock: a slow call must not hold up the test's reads.
-            std::thread::sleep(delay);
+            let meeting = self.locked().meeting.clone();
+            // Outside the lock: a waiting call must not hold up the other readers.
+            if let Some(meeting) = meeting {
+                meeting.arrive();
+            }
             let mut state = self.locked();
             let wanted = (target.Group, target.Mask);
             state.affinity_calls.push(wanted);
@@ -1015,63 +1066,69 @@ mod tests {
         (PawnMsr::with_schedulers(module.clone(), factory), module)
     }
 
-    /// The point of the pinned readers: a core that is slow to move onto
-    /// (a parked one waking) is paid for when its reader starts, not on every
-    /// sample.
+    /// The point of the pinned readers: the move onto a core (slow on a parked
+    /// one waking) happens when its reader starts, not on every sample. The
+    /// scheduler counts every affinity call, so one pin and no restore over six
+    /// samples is the same fact as a move paid once.
     #[test]
-    fn a_slow_move_onto_a_processor_is_paid_once_and_not_per_sample() {
-        let delay = std::time::Duration::from_millis(300);
-        let (made, factory) = fleet(move |_, fake| fake.slow_affinity(delay));
-        let (mut msr, _) = echo_msr(factory);
+    fn a_processor_is_pinned_once_and_not_per_sample() {
+        let (made, factory) = fleet(|_, fake| fake);
+        let (mut msr, module) = echo_msr(factory);
         let requests = [(CPU_1, 0x10), (CPU_2, 0x20)];
         let mut out = Vec::new();
 
-        let started = std::time::Instant::now();
         msr.read_many(&requests, &mut out);
-        let first = started.elapsed();
-        assert!(
-            first >= delay,
-            "(first sample): expected to wait for the pin, at least {delay:?} | received: {first:?}"
-        );
-
-        let started = std::time::Instant::now();
-        for _ in 0..5 {
-            out.clear();
-            msr.read_many(&requests, &mut out);
-        }
-        let later = started.elapsed();
-        assert!(
-            later < delay,
-            "(five later samples): expected less than one pin, {delay:?} | received: {later:?}"
-        );
-        assert_eq!(out, [Ok(0x1010), Ok(0x1020)], "(last sample): expected both values");
         for cpu in [CPU_1, CPU_2] {
             assert_eq!(
                 fake_of(&made, cpu).affinity_calls(),
                 [mask_of(cpu)],
-                "(affinity calls of {}:{}): expected one pin for six samples",
+                "(affinity calls of {}:{} after the first sample): expected the pin",
+                cpu.group,
+                cpu.index
+            );
+        }
+
+        for _ in 0..5 {
+            out.clear();
+            msr.read_many(&requests, &mut out);
+        }
+        assert_eq!(out, [Ok(0x1010), Ok(0x1020)], "(last sample): expected both values");
+        assert_eq!(
+            module.registers_read().len(),
+            12,
+            "(register reads): expected two per sample over six samples"
+        );
+        for cpu in [CPU_1, CPU_2] {
+            assert_eq!(
+                fake_of(&made, cpu).affinity_calls(),
+                [mask_of(cpu)],
+                "(affinity calls of {}:{} after six samples): expected the one pin, no repeat",
                 cpu.group,
                 cpu.index
             );
         }
     }
 
-    /// The readers pin at the same time: two cores that each take 300 ms to
-    /// move onto cost one wait, not two.
+    /// The readers pin at the same time: each affinity call waits until both
+    /// are in, so pins made one after the other never meet and the meeting
+    /// gives up.
     #[test]
     fn readers_pin_at_the_same_time() {
-        let delay = std::time::Duration::from_millis(300);
-        let (_, factory) = fleet(move |_, fake| fake.slow_affinity(delay));
+        let meeting = PinMeeting::new(2);
+        let at_meeting = meeting.clone();
+        let (_, factory) = fleet(move |_, fake| fake.meeting_at(&at_meeting));
         let (mut msr, _) = echo_msr(factory);
         let mut out = Vec::new();
-        let started = std::time::Instant::now();
         msr.read_many(&[(CPU_1, 0x10), (CPU_2, 0x20)], &mut out);
-        let elapsed = started.elapsed();
         assert!(
-            elapsed < delay * 2,
-            "(first sample of two processors): expected overlapping pins, under {:?} | \
-             received: {elapsed:?}",
-            delay * 2
+            !meeting.gave_up(),
+            "(first sample of two processors): expected both pins in progress together |              received: a pin waited {:?} for the other and gave up",
+            PinMeeting::PATIENCE
+        );
+        assert_eq!(
+            (meeting.arrivals(), out),
+            (2, vec![Ok(0x1010), Ok(0x1020)]),
+            "(first sample): expected two pins and both values"
         );
     }
 

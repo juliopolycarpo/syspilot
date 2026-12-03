@@ -1699,8 +1699,9 @@ mod tests {
                 "(health read): expected an answer | received: a panic in the test fake"
             );
             if let Some(release) = self.blocked_after_probe.as_ref().filter(|_| earlier_reads > 0) {
-                // A closed channel also releases it, so a failed test ends.
-                let _ = release.recv();
+                // A closed channel releases it too, and so does the timeout, so
+                // a test that fails ends instead of hanging.
+                let _ = release.recv_timeout(Duration::from_secs(10));
             }
             std::thread::sleep(self.delay);
             self.health.next()
@@ -1817,6 +1818,20 @@ mod tests {
                 "(health thread): expected the read to finish within 5 s | received: still reading"
             );
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Waits until the drive behind `reads` has begun `count` health reads
+    /// (the probe included), or fails after five seconds.
+    fn wait_for_health_reads_started(reads: &AtomicU32, count: u32) {
+        let started = Instant::now();
+        while reads.load(Ordering::Relaxed) < count {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "(health thread): expected {count} reads started within 5 s | received: {}",
+                reads.load(Ordering::Relaxed)
+            );
+            std::thread::yield_now();
         }
     }
 
@@ -2035,11 +2050,12 @@ mod tests {
 
     /// Regression for #418: the health read ran inside `sample_at`, so a drive
     /// that took 115 to 271 ms to answer a SMART or NVMe log command delayed
-    /// the whole sample.
+    /// the whole sample. The read here blocks on a gate the test holds, so a
+    /// sample that waited for it would not return before the gate opens.
     #[test]
     fn a_slow_health_read_does_not_hold_up_a_sample() {
-        let delay = Duration::from_millis(400);
-        let mut disks = FakeDisks::default().with_health_delay(delay);
+        let mut disks = FakeDisks::default();
+        let release = disks.with_blocked_health();
         let reads = disks.add(
             0,
             "Slow",
@@ -2051,25 +2067,29 @@ mod tests {
         assert_eq!(reads.load(Ordering::Relaxed), 1, "the probe read is made while building");
 
         let due = start + 5 * ONE_SECOND;
-        let before = Instant::now();
-        let shown = sample(&mut provider, due);
-        let took = before.elapsed();
-        assert!(
-            took < delay,
-            "(sample while a health read is due): expected to return before the {delay:?} read ends |              received: {took:?}"
-        );
-        assert_eq!(
-            shown[2..],
-            [Some(30.0)],
-            "(sample while the read runs): expected the earlier temperature"
-        );
+        let asking = sample(&mut provider, due);
+        wait_for_health_reads_started(&reads, 2);
+        let while_blocked = sample(&mut provider, due);
 
+        // Open the gate before asserting, so a failure doesn't leave the
+        // provider's drop waiting for the read.
+        release.send(()).expect("(health thread): expected it to be waiting on the gate");
         wait_for_health(&provider);
+        let after = sample(&mut provider, due);
+        drop(release);
+        drop(provider);
+
         assert_eq!(
-            sample(&mut provider, due)[2..],
-            [Some(41.0)],
-            "(sample after the read): expected the new temperature"
+            asking[2..],
+            [Some(30.0)],
+            "(sample that asks for the read): expected the earlier temperature"
         );
+        assert_eq!(
+            while_blocked[2..],
+            [Some(30.0)],
+            "(sample while the read is blocked): expected the earlier temperature"
+        );
+        assert_eq!(after[2..], [Some(41.0)], "(sample after the read): expected the new one");
     }
 
     /// Regression: a health read that never returns left `refreshing` set, so
@@ -2091,14 +2111,7 @@ mod tests {
 
         let due = start + 5 * ONE_SECOND;
         let first = sample(&mut provider, due);
-        let started = Instant::now();
-        while reads.load(Ordering::Relaxed) < 2 {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "(health thread): expected the blocked read to start within 5 s | received: no read"
-            );
-            std::thread::yield_now();
-        }
+        wait_for_health_reads_started(&reads, 2);
         let under_bound = sample(&mut provider, due + HEALTH_HUNG_AFTER - ONE_SECOND);
         let over_bound = sample(&mut provider, due + HEALTH_HUNG_AFTER);
         let still_hung_later = sample(&mut provider, due + 10 * HEALTH_HUNG_AFTER);
