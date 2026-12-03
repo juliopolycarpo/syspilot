@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::f32::consts::PI;
 
-use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
@@ -33,7 +33,7 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut,
 };
 use windows::Win32::UI::Controls::LoadIconWithScaleDown;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetClientRect};
+use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -42,7 +42,7 @@ use crate::progress::BAR_END;
 use crate::screen::{Badge, Mark, Screen};
 use crate::surface::icon_name;
 use crate::theme::{Backdrop, Color, Palette};
-use crate::win32::{create_in_process, dpi_of, module};
+use crate::win32::{WindowHandle, create_in_process, dpi_of, module};
 
 /// Corner radius of the card and of a button, after Fluent's
 /// `OverlayCornerRadius` and `ControlCornerRadius`.
@@ -516,9 +516,8 @@ impl Measure for Painter {
 }
 
 fn client_size(window: HWND) -> D2D_SIZE_U {
-    let mut client = RECT::default();
-    // SAFETY: `window` is a live window and `client` a valid out-pointer.
-    _ = unsafe { GetClientRect(window, &mut client) };
+    // A handle that is not a window leaves the area empty.
+    let client = WindowHandle(window).client_rect().unwrap_or_default();
     D2D_SIZE_U {
         width: u32::try_from(client.right - client.left).unwrap_or(0),
         height: u32::try_from(client.bottom - client.top).unwrap_or(0),

@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::Foundation::{HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -11,7 +11,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWLP_USERDATA, GetWindowLongPtrW, IsWindowVisible, KillTimer, SHOW_WINDOW_CMD,
+    GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, IsWindowVisible, KillTimer, SHOW_WINDOW_CMD,
     SetForegroundWindow, SetTimer, ShowWindow,
 };
 use windows::core::{GUID, Interface, Result};
@@ -144,10 +144,7 @@ impl WindowHandle {
 
     /// The size of the client area, with `left` and `top` at 0
     /// (`GetClientRect`); an error for a handle that is not a window.
-    #[cfg(test)]
-    pub fn client_rect(self) -> Result<windows::Win32::Foundation::RECT> {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    pub fn client_rect(self) -> Result<RECT> {
         let mut rect = RECT::default();
         // SAFETY: `rect` is a valid out-reference; a bad handle makes the call
         // fail and leaves it alone.
@@ -158,8 +155,7 @@ impl WindowHandle {
     /// The outer rectangle in screen coordinates, frame included
     /// (`GetWindowRect`); an error for a handle that is not a window.
     #[cfg(test)]
-    pub fn window_rect(self) -> Result<windows::Win32::Foundation::RECT> {
-        use windows::Win32::Foundation::RECT;
+    pub fn window_rect(self) -> Result<RECT> {
         use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
         let mut rect = RECT::default();
         // SAFETY: `rect` is a valid out-reference; a bad handle makes the call
