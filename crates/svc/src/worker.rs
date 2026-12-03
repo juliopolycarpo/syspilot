@@ -315,6 +315,47 @@ fn specs_of(sensors: &SensorList) -> Vec<SensorSpec> {
         .collect()
 }
 
+/// Where the values a worker answers with go in the provider's sensors.
+///
+/// The provider's list is fixed for as long as the hub holds it, but what a
+/// probe finds is not: an adapter that connected or a volume that came up
+/// since changes the list, and so does a chip channel whose register read as
+/// implausible at the time. A replacement worker is therefore matched to the
+/// provider's list by sensor, not by position.
+#[derive(Debug, PartialEq)]
+struct Placement {
+    /// How many values the worker answers with: one per sensor it lists.
+    reported: usize,
+    /// For each of the provider's sensors, the position of its value in the
+    /// answer, or `None` when the worker no longer lists it.
+    slots: Vec<Option<usize>>,
+}
+
+impl Placement {
+    /// The worker lists the provider's sensors, in its order.
+    fn identity(count: usize) -> Self {
+        Self { reported: count, slots: (0..count).map(Some).collect() }
+    }
+
+    /// For a worker that lists `reported`, the provider's sensors being
+    /// `listed`. A sensor is the same when its whole spec is.
+    fn between(listed: &[SensorSpec], reported: &[SensorSpec]) -> Self {
+        let slots =
+            listed.iter().map(|spec| reported.iter().position(|other| other == spec)).collect();
+        Self { reported: reported.len(), slots }
+    }
+
+    /// The provider's values for an answer. `None` when the answer doesn't
+    /// have one value per sensor the worker lists: they would land on the
+    /// wrong sensors.
+    fn place(&self, answer: &[Option<f64>]) -> Option<Vec<Option<f64>>> {
+        if answer.len() != self.reported {
+            return None;
+        }
+        Some(self.slots.iter().map(|slot| slot.and_then(|position| answer[position])).collect())
+    }
+}
+
 /// The worker's sensors, presented to the service's hub as one provider.
 struct WorkerProvider {
     link: Link,
@@ -324,6 +365,8 @@ struct WorkerProvider {
     /// How long a sample waits for the worker's answer.
     sample_timeout: Duration,
     specs: Vec<SensorSpec>,
+    /// How the live worker's answer maps onto `specs`.
+    placement: Placement,
     needs_driver: Vec<bool>,
     fans: SharedFans,
 }
@@ -338,12 +381,14 @@ impl WorkerProvider {
         fans: SharedFans,
     ) -> Self {
         let needs_driver = sensors.sensors.iter().map(|sensor| sensor.driver).collect();
+        let specs = specs_of(sensors);
         Self {
             link: Link::Live(worker),
             spawner,
             restart_delay,
             sample_timeout,
-            specs: specs_of(sensors),
+            placement: Placement::identity(specs.len()),
+            specs,
             needs_driver,
             fans,
         }
@@ -355,14 +400,14 @@ impl WorkerProvider {
     }
 
     /// Asks `worker` for a sample. The worker stays live only when it answers
-    /// with one value per sensor; otherwise it is replaced after `delay`. A
-    /// worker kept after a missed answer would still owe it: the late frame
-    /// waits in the channel and answers the next request, which leaves every
-    /// later sample one request old.
+    /// with one value per sensor it lists; otherwise it is replaced after
+    /// `delay`. A worker kept after a missed answer would still owe it: the
+    /// late frame waits in the channel and answers the next request, which
+    /// leaves every later sample one request old.
     fn sampled(&self, mut worker: Worker, delay: Duration) -> (Link, Option<Vec<Option<f64>>>) {
-        match worker.sample(self.sample_timeout) {
-            Some(values) if values.len() == self.specs.len() => (Link::Live(worker), Some(values)),
-            _ => {
+        match worker.sample(self.sample_timeout).and_then(|answer| self.placement.place(&answer)) {
+            Some(values) => (Link::Live(worker), Some(values)),
+            None => {
                 // The worker hands the fans back when it ends; what it
                 // last reported is no longer true.
                 fans_of(&self.fans).runtime.clear();
@@ -389,12 +434,15 @@ impl WorkerProvider {
             }
             Link::Down { retry_at, delay } => (Link::Down { retry_at, delay }, None),
             Link::Restarting { mut worker, since, delay } => match worker.probed_by_now() {
-                // The same sensors in the same order, or its values would
-                // land on the wrong IDs.
-                Some(Some(probed)) if specs_of(&probed.sensors) == self.specs => {
+                // Whatever it found, it is kept: its first sample carries
+                // the fan plan, which hands back a channel a killed worker
+                // left in manual mode. Its list may differ from the one the
+                // hub holds, so its values are placed by sensor.
+                Some(Some(probed)) => {
+                    self.placement = Placement::between(&self.specs, &specs_of(&probed.sensors));
                     self.sampled(worker, delay)
                 }
-                Some(_) => (Self::down(delay), None),
+                Some(None) => (Self::down(delay), None),
                 None if since.elapsed() > PROBE_TIMEOUT => (Self::down(delay), None),
                 None => (Link::Restarting { worker, since, delay }, None),
             },
@@ -1474,6 +1522,43 @@ mod tests {
         }]
     }
 
+    /// The sensors a fan-aware fake worker lists, which a probe of the real
+    /// machine can change from one to the next.
+    #[derive(Clone, Copy)]
+    enum Listing {
+        /// [`fake_report`]'s two sensors, answered with [`FAKE_VALUES`].
+        Usual,
+        /// A network sensor, then the usual two: an adapter connected.
+        NetworkFirst,
+        /// Only the second usual sensor: the first one's reading went away.
+        SecondOnly,
+    }
+
+    impl Listing {
+        /// What the worker reports and the values it answers each sample with.
+        fn report_and_answer(self) -> (Probed, Vec<Option<f64>>) {
+            let mut report = fake_report();
+            match self {
+                Listing::Usual => (report, FAKE_VALUES.to_vec()),
+                Listing::NetworkFirst => {
+                    let mut network = report.sensors.sensors[0].clone();
+                    network.key = "net.eth0.rx".into();
+                    network.label = "Ethernet download".into();
+                    report.sensors.sensors.insert(0, network);
+                    for (id, sensor) in report.sensors.sensors.iter_mut().enumerate() {
+                        sensor.id = id as u32;
+                    }
+                    (report, vec![Some(7.0), FAKE_VALUES[0], FAKE_VALUES[1]])
+                }
+                Listing::SecondOnly => {
+                    report.sensors.sensors.remove(0);
+                    report.sensors.sensors[0].id = 0;
+                    (report, vec![Some(9.0)])
+                }
+            }
+        }
+    }
+
     /// A worker that speaks the fan part of the protocol: it records what it
     /// is told, answers a plan with a controller report as the real worker
     /// does, and answers samples until `answers` of them were given.
@@ -1482,8 +1567,10 @@ mod tests {
         mut frames: impl Write,
         told: Arc<Mutex<Vec<Told>>>,
         answers: u32,
+        listing: Listing,
     ) {
-        if write_frame(&mut frames, &WorkerFrame::Probed(Box::new(fake_report()))).is_err() {
+        let (report, answer) = listing.report_and_answer();
+        if write_frame(&mut frames, &WorkerFrame::Probed(Box::new(report))).is_err() {
             return;
         }
         let record = |entry| told.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
@@ -1493,7 +1580,7 @@ mod tests {
             let sent = match request[0] {
                 SAMPLE_REQUEST if answered < answers => {
                     answered += 1;
-                    write_frame(&mut frames, &WorkerFrame::Sample(FAKE_VALUES.to_vec()))
+                    write_frame(&mut frames, &WorkerFrame::Sample(answer.clone()))
                 }
                 FANS_REQUEST => {
                     let Ok(plan) = read_frame::<_, FanPlan>(&mut requests) else { return };
@@ -1517,21 +1604,26 @@ mod tests {
     }
 
     /// Starts fan-aware workers; the first one stops answering after
-    /// `first_answers` samples, the ones after it do not.
+    /// `first_answers` samples, the ones after it do not. The first lists
+    /// the usual sensors and the ones after it `replacements_list`.
     struct FanSpawner {
         told: Arc<Mutex<Vec<Told>>>,
-        started: AtomicU32,
+        started: Arc<AtomicU32>,
         first_answers: u32,
+        replacements_list: Listing,
     }
 
     impl WorkerSpawner for FanSpawner {
         fn spawn(&self) -> io::Result<WorkerLink> {
             let earlier = self.started.fetch_add(1, Ordering::Relaxed);
             let answers = if earlier == 0 { self.first_answers } else { u32::MAX };
+            let listing = if earlier == 0 { Listing::Usual } else { self.replacements_list };
             let (request_reader, request_writer) = io::pipe()?;
             let (frame_reader, frame_writer) = io::pipe()?;
             let told = self.told.clone();
-            std::thread::spawn(move || fan_worker(request_reader, frame_writer, told, answers));
+            std::thread::spawn(move || {
+                fan_worker(request_reader, frame_writer, told, answers, listing);
+            });
             Ok(WorkerLink {
                 requests: Box::new(request_writer),
                 frames: Box::new(frame_reader),
@@ -1541,12 +1633,28 @@ mod tests {
     }
 
     fn fan_hardware(first_answers: u32) -> (WorkerHardware, Arc<Mutex<Vec<Told>>>) {
+        let (hardware, told, _started) = fan_hardware_replaced_by(first_answers, Listing::Usual);
+        (hardware, told)
+    }
+
+    /// [`fan_hardware`] whose replacement workers list `replacements_list`.
+    /// Also returns how many workers were started.
+    fn fan_hardware_replaced_by(
+        first_answers: u32,
+        replacements_list: Listing,
+    ) -> (WorkerHardware, Arc<Mutex<Vec<Told>>>, Arc<AtomicU32>) {
         let told = Arc::new(Mutex::new(Vec::new()));
-        let spawner = FanSpawner { told: told.clone(), started: AtomicU32::new(0), first_answers };
+        let started = Arc::new(AtomicU32::new(0));
+        let spawner = FanSpawner {
+            told: told.clone(),
+            started: started.clone(),
+            first_answers,
+            replacements_list,
+        };
         let mut hardware = WorkerHardware::new(Arc::new(spawner), no_driver);
         hardware.restart_delay = Duration::ZERO;
         hardware.sample_timeout = TEST_SAMPLE_TIMEOUT;
-        (hardware, told)
+        (hardware, told, started)
     }
 
     fn told_so_far(told: &Mutex<Vec<Told>>) -> Vec<Told> {
@@ -1655,6 +1763,105 @@ mod tests {
             Err("expected the replacement to report | received: nothing".into())
         });
         assert_eq!(wait_for_told(&told, 2), [Told::Plan(1), Told::Plan(1)]);
+    }
+
+    /// Regression: a replacement whose sensor list differed from the hub's
+    /// went straight back to `Down`, again at every restart, so the values
+    /// stayed empty. It was never sampled either, which is what carries the
+    /// plan, so a channel the killed worker left in manual mode was never
+    /// handed back.
+    #[test]
+    fn a_replacement_that_found_one_more_sensor_is_kept_and_gets_the_plan() {
+        let (mut hardware, told, started) = fan_hardware_replaced_by(1, Listing::NetworkFirst);
+        let mut providers = hardware.providers();
+        hardware.set_fan_plan(some_plan(1));
+        let mut values = Vec::new();
+        providers[0].sample(&mut values);
+        wait_for_told(&told, 1);
+
+        // The first worker goes silent; the replacement lists a network
+        // sensor in front of the two the hub holds.
+        values.clear();
+        providers[0].sample(&mut values);
+        assert_eq!(values, [None, None], "the first worker missed its answer");
+        poll_until(Instant::now() + PATIENCE, "worker provider", || {
+            values.clear();
+            providers[0].sample(&mut values);
+            if values == FAKE_VALUES {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected the replacement's values on the hub's two sensors | received: \
+                     {values:?}, {} workers started",
+                    started.load(Ordering::Relaxed)
+                ))
+            }
+        });
+        assert_eq!(
+            wait_for_told(&told, 2),
+            [Told::Plan(1), Told::Plan(1)],
+            "(replacement): expected the plan to reach it"
+        );
+        assert_eq!(
+            started.load(Ordering::Relaxed),
+            2,
+            "(workers started): expected the replacement to be kept"
+        );
+        assert_eq!(
+            providers[0].sensors().len(),
+            2,
+            "(provider's sensors): expected the hub's list unchanged"
+        );
+    }
+
+    #[test]
+    fn a_replacement_that_lost_a_sensor_reads_nothing_for_it_and_keeps_the_rest() {
+        let (mut hardware, _told, started) = fan_hardware_replaced_by(1, Listing::SecondOnly);
+        let mut providers = hardware.providers();
+        let mut values = Vec::new();
+        providers[0].sample(&mut values);
+        values.clear();
+        providers[0].sample(&mut values);
+        assert_eq!(values, [None, None], "the first worker missed its answer");
+
+        poll_until(Instant::now() + PATIENCE, "worker provider", || {
+            values.clear();
+            providers[0].sample(&mut values);
+            if values == [None, Some(9.0)] {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected [None, Some(9.0)] from the replacement | received: {values:?}, {} \
+                     workers started",
+                    started.load(Ordering::Relaxed)
+                ))
+            }
+        });
+        assert_eq!(started.load(Ordering::Relaxed), 2, "(workers started): expected 2");
+    }
+
+    #[test]
+    fn a_placement_follows_the_sensors_and_refuses_an_answer_of_the_wrong_length() {
+        let (usual_report, _) = Listing::Usual.report_and_answer();
+        let usual = specs_of(&usual_report.sensors);
+        let (network_first, _) = Listing::NetworkFirst.report_and_answer();
+        let more = specs_of(&network_first.sensors);
+
+        assert_eq!(Placement::identity(2).place(&[Some(1.0), None]), Some(vec![Some(1.0), None]));
+        let gained = Placement::between(&usual, &more);
+        assert_eq!(gained.slots, [Some(1), Some(2)], "(sensors of the hub in the new answer)");
+        assert_eq!(
+            gained.place(&[Some(7.0), Some(1.0), Some(2.0)]),
+            Some(vec![Some(1.0), Some(2.0)])
+        );
+        assert_eq!(
+            gained.place(&[Some(1.0), Some(2.0)]),
+            None,
+            "(answer of 2 values for a worker that lists 3): expected it refused"
+        );
+        let lost = Placement::between(&more, &usual);
+        assert_eq!(lost.slots, [None, Some(0), Some(1)]);
+        assert_eq!(lost.place(&[Some(1.0), Some(2.0)]), Some(vec![None, Some(1.0), Some(2.0)]));
     }
 
     #[test]

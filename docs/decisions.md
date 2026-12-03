@@ -2972,3 +2972,45 @@ and `msiexec` opens the package some moments after it starts, so a second
 updater's `clear_downloads` can delete it in between. That installation fails
 with Windows Installer's "can't open package" and nothing installs; no
 unverified bytes get in, because the name only ever comes from the rename.
+
+## 75. A replacement sensor worker is kept when its sensor list differs
+
+**Decision.** A worker that replaces one the service gave up on is kept
+whatever sensors it lists. `WorkerProvider` keeps the list the hub was built
+from and matches the replacement's sensors to it by spec (device, class, key,
+label, kind), not by position (`Placement` in `crates/svc/src/worker.rs`). A
+sensor the hub holds and the replacement no longer lists reads nothing; one the
+replacement lists and the hub doesn't is not read until the hub is built again,
+which the service does when nothing reads and no client is connected, or the
+driver changes.
+The hub, the section's layout and the generation are not touched. An answer
+with a different number of values than the worker listed still replaces the
+worker, as before.
+
+**Why.** The replacement was kept only when its list equalled the hub's. A
+probe doesn't give the same list twice: the network provider lists the adapters
+connected at that moment, the volume provider the fixed volumes it can read, and
+a chip the channels that carry a real value at the probe. A
+changed list sent the replacement back to `Down`, which tried again after 5 s,
+then 10, up to 60 s, each time with a full probe, so every sensor read nothing
+for as long as the hub lived. Worse for fan control, a plan reaches a worker
+only with a sample request, and a rejected replacement was never asked for one.
+The recovery of decision 18 (a worker hands back a channel that a killed one
+left in manual mode, when it gets its first plan) therefore never ran on that
+machine. A kept replacement is sampled at once, and that sample carries the plan.
+
+**Alternatives.** Building the hub again when the list differs (a new
+generation, `Hub::new`, a new section layout) was dropped. It needs a way for a
+provider to tell the host, which the `Provider` trait has none for, and a way
+to hand the worker that has already probed to the next `providers` call. Every
+client holding the old list would also be told to fetch it again, at a time
+nothing they did caused. Giving a rejected replacement the plan before judging
+its list was dropped because it fixes the fans and not the values, and ends a
+worker that is healthy.
+
+**Cost.** A hub that lives long (the log is on) can hold a list that is out of
+date: it misses a network adapter that connected after it was built, and shows
+nothing for one that went away, until the next time it is built. That is what it
+did before a worker failed, since the hub's list never changed while it lived.
+A sensor whose label changes between probes reads nothing in the replacement,
+because the match is on the whole spec.
