@@ -122,7 +122,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = @()
-          foreach ($test in 'assert', 'leftovers', 'checksum', 'bounded-process', 'app-diagnostics', 'make-icon', 'pawnio-modules', 'release-package', 'service-version', 'package-output', 'literal-path', 'workflow-permissions') {
+          foreach ($test in 'assert', 'leftovers', 'checksum', 'bounded-process', 'app-diagnostics', 'make-icon', 'pawnio-modules', 'release-package', 'service-version', 'package-output', 'literal-path', 'wix', 'workflow-permissions') {
             foreach ($shell in 'pwsh', 'powershell') {
               & $shell -NoProfile -ExecutionPolicy Bypass -File "./scripts/test-$test.ps1"
               if ($LASTEXITCODE -ne 0) { $failed += "(test-$test.ps1 in $shell): expected exit code 0 | received: $LASTEXITCODE" }

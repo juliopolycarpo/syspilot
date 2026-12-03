@@ -9,8 +9,8 @@
     `cargo xtask fetch-modules`; they stay separate files with their own
     licence text. The PawnIO driver itself is never part of a package.
 
-    The installer is built with the WiX toolset, a .NET tool. When `wix` is
-    not on the PATH, the pinned version is installed into
+    The installer is built with the WiX toolset, a .NET tool. When no `wix`
+    on the PATH reports the pinned version, that version is installed into
     %LOCALAPPDATA%\syspilot-wix\<version> (under RUNNER_TOOL_CACHE on a CI
     runner), which needs the .NET SDK and, the first time, network access.
 
@@ -49,6 +49,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'leftovers.ps1')
 . (Join-Path $PSScriptRoot 'pawnio-modules.ps1')
 . (Join-Path $PSScriptRoot 'service-version.ps1')
+. (Join-Path $PSScriptRoot 'wix.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $repository 'target\x86_64-pc-windows-msvc\release'
 # The WiX version the installer source is written for. Version 5 is the last
@@ -163,15 +164,15 @@ if ($SigningThumbprint) {
     }
 }
 
-# The WiX toolset: the one on the PATH, or the pinned one in a directory of
-# its version outside the repository, so that every checkout of a machine
-# shares it and CI can cache it on its own: a cache of target\ strips the
-# top-level files of each directory in it, wix.exe among them. CI's
-# RUNNER_TOOL_CACHE is the tool root there; elsewhere it is the user's
-# local application data.
+# The WiX toolset: the one on the PATH if it is the pinned version, or else the
+# pinned one in a directory of its version outside the repository, so that
+# every checkout of a machine shares it and CI can cache it on its own: a
+# cache of target\ strips the top-level files of each directory in it, wix.exe
+# among them. CI's RUNNER_TOOL_CACHE is the tool root there; elsewhere it is
+# the user's local application data.
 # WiX 5 was built for .NET 6; it runs on whichever newer runtime is there.
 $env:DOTNET_ROLL_FORWARD = 'Major'
-$wix = (Get-Command wix -ErrorAction SilentlyContinue).Source
+$wix = Find-PathWix $wixVersion
 if (-not $wix) {
     $toolRoot = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } else { $env:LOCALAPPDATA }
     $tools = Join-Path $toolRoot "syspilot-wix\$wixVersion"
