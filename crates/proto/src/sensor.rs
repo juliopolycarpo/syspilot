@@ -249,8 +249,12 @@ impl<'a> SectionWriter<'a> {
     ) -> usize {
         let sequence = &self.words[2];
         // Odd sequence: readers back off until the matching even store.
-        // `&mut self` guarantees a single writer, so a plain add suffices.
-        let start = sequence.load(Ordering::Relaxed).wrapping_add(1);
+        // `&mut self` guarantees a single writer, so no one else moves the
+        // counter. It is even unless a writer that died between its two
+        // stores left it odd in memory a reader kept alive: one up would then
+        // be even, and the counter would stay odd at rest, so every read
+        // would fail as `Busy`. The next odd value is `| 1` of one up.
+        let start = sequence.load(Ordering::Relaxed).wrapping_add(1) | 1;
         sequence.store(start, Ordering::Relaxed);
         // Keeps the data stores below from moving before the odd sequence
         // becomes visible. Pairs with the reader's acquire fence.
@@ -400,6 +404,32 @@ mod tests {
         let header = reader.read(&mut out).unwrap();
         assert_eq!(header, SampleHeader { timestamp_ms: 1_700_000_000_123, generation: 3 });
         assert_eq!(out, samples);
+    }
+
+    /// A service killed between `publish`'s two sequence stores leaves an odd
+    /// counter in the section. The next service adopts that memory (a reader
+    /// kept it alive), and its first publish must bring the counter back to
+    /// even, not keep the parity and leave every read `Busy`.
+    #[test]
+    fn publishing_over_a_sequence_a_dead_writer_left_odd_gives_readable_samples() {
+        let words = section();
+        let mut writer = SectionWriter::new(&words).unwrap();
+        words[2].store(7, Ordering::Relaxed);
+
+        writer.publish(9, 1, [Sample { id: 2, value: Some(2.0) }]);
+
+        let mut out = Vec::new();
+        let read = SectionReader::new(&words).unwrap().read(&mut out);
+        assert_eq!(
+            read,
+            Ok(SampleHeader { timestamp_ms: 9, generation: 1 }),
+            "(read after a publish over an odd sequence)"
+        );
+        let sequence = words[2].load(Ordering::Relaxed);
+        assert!(
+            sequence > 7 && sequence.is_multiple_of(2),
+            "(sequence after the publish): expected an even value above 7 | received: {sequence}"
+        );
     }
 
     #[test]
