@@ -2462,7 +2462,10 @@ mod tests {
         settings.push(setting_for(&lone, -5));
         let devices = vec![device_on(TWIN, 4), device_on(TWIN, 5), device_on(LONE, 6)];
         let mut fixture = Fixture::over(devices, settings.clone(), mark);
-        assert!(fixture.tuning.first_look_pending(fixture.now));
+        assert!(
+            fixture.tuning.first_look_pending(fixture.now),
+            "(first look): expected pending | received: not pending"
+        );
         fixture.pass(0);
         assert!(
             fixture.told().contains(&TuningEvent::about(&twin, HistoryKind::Contested, HELD_TEXT)),
@@ -2494,7 +2497,10 @@ mod tests {
         let mut fixture = Fixture::unread(FakeApplyMark::holding_cards_text(&known));
         fixture.tuner.state().backend.devices = vec![device_on(TWIN, 4), device_on(TWIN, 5)];
 
-        assert!(fixture.tuning.first_look_pending(fixture.now));
+        assert!(
+            fixture.tuning.first_look_pending(fixture.now),
+            "(first look): expected pending | received: not pending"
+        );
         fixture.pass(0);
         assert_eq!(
             fixture.mark.cards_text().clone(),
@@ -2529,7 +2535,10 @@ mod tests {
         assert!(fixture.tuning.first_look_pending(fixture.now), "a status request waits");
         assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO));
         fixture.pass(0);
-        assert!(!fixture.tuning.first_look_pending(fixture.now));
+        assert!(
+            !fixture.tuning.first_look_pending(fixture.now),
+            "(first look): expected not pending | received: pending"
+        );
         let device = fixture.device();
         assert_eq!((device.enabled, &device.state), (false, &TuningState::Unmanaged));
         assert_eq!(device.controls.len(), 2);
@@ -2556,7 +2565,7 @@ mod tests {
         assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "look", "look"]);
         assert_eq!(fixture.tuning.next_wake(fixture.now), None, "the round is over");
         let device = fixture.device();
-        assert!(device.enabled);
+        assert!(device.enabled, "(device {device:?}): expected enabled | received: disabled");
         assert_eq!(device.controls[0].wanted, Some(-20));
         assert_eq!(device.controls[1].wanted, None, "not listed: the default is expected");
     }
@@ -2609,7 +2618,10 @@ mod tests {
         fixture.tuning.resumed(fixture.now);
         assert_eq!(fixture.tuning.next_wake(fixture.now), None, "not at logon or wake either");
 
-        assert!(fixture.tuning.first_look_pending(fixture.now));
+        assert!(
+            fixture.tuning.first_look_pending(fixture.now),
+            "(first look): expected pending | received: not pending"
+        );
         fixture.pass(0);
         assert_eq!(fixture.kinds_of_jobs(), ["look"], "a look for the status, and no apply");
         assert_eq!(fixture.device().state, TuningState::Held);
@@ -2702,7 +2714,10 @@ mod tests {
         );
         assert_eq!(fixture.tuning.next_wake(fixture.now), None, "nothing is applied by itself");
 
-        assert!(fixture.tuning.first_look_pending(fixture.now));
+        assert!(
+            fixture.tuning.first_look_pending(fixture.now),
+            "(first look): expected pending | received: not pending"
+        );
         fixture.pass(0);
         assert_eq!(
             fixture.kinds_of_jobs(),
@@ -2736,7 +2751,10 @@ mod tests {
     #[test]
     fn a_late_read_over_a_mark_has_the_devices_looked_at_again_to_tell_the_hold() {
         let mut fixture = Fixture::unread(FakeApplyMark::left_behind());
-        assert!(fixture.tuning.first_look_pending(fixture.now));
+        assert!(
+            fixture.tuning.first_look_pending(fixture.now),
+            "(first look): expected pending | received: not pending"
+        );
         fixture.pass(0);
         assert_eq!(fixture.told(), [], "(look before the settings are known): expected no line");
 
@@ -2810,7 +2828,10 @@ mod tests {
         fixture
             .tuning
             .set_settings_read_late(vec![setting(&[("core-p7-voltage", 800)])], fixture.now);
-        assert!(fixture.tuning.first_look_pending(fixture.now));
+        assert!(
+            fixture.tuning.first_look_pending(fixture.now),
+            "(first look): expected pending | received: not pending"
+        );
         fixture.pass(0);
         assert_eq!(
             fixture.kinds_of_jobs(),
