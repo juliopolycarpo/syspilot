@@ -3300,3 +3300,40 @@ no longer matches.
 **Cost.** The language controls are off for one round trip after each edit,
 which also covers the display language, format and country lists that share the
 `usable` flag of the section.
+
+## 82. The sensor worker runs in a job that ends with the service
+
+**Decision.** The service starts every sensor worker in one job object with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, created on the first start and never
+closed by the service: Windows closes it when the service's process ends, and
+that ends any worker still in it. The tuner and the updater are not in it.
+
+**Why.** A worker leaves when its input pipe closes, which a service that ends
+for any reason closes. A worker stuck in a bus or PawnIO read never gets to look
+at the pipe. After a crash, or a stop that ran past its timeout, it stayed, and
+the restarted service started a second worker on the same SMBus and embedded
+controller. With `fan-control` an orphan could also keep a channel in manual
+mode with nobody following a curve.
+
+**Assigned after the start, not before.** `std::process::Command` can start a
+process suspended (`CREATE_SUSPENDED`) but hands out no handle for its primary
+thread, so resuming it needs a snapshot of the system's threads, about 40 lines
+of unsafe code. The process attribute list (`PROC_THREAD_ATTRIBUTE_JOB_LIST`)
+would put it in the job at creation, but `std` offers it only as an unstable
+raw attribute, so the service would build its own `CreateProcessW` call with
+pipes. The worker starts no process of its own, so what it does in the time
+between its start and `AssignProcessToJobObject` can't take anything out of the
+job. A worker that can't join the job is ended and the start fails, which is
+the same as a worker that can't start: the sensors are then unavailable, and no
+worker runs outside the guarantee.
+
+**Not the tuner.** Decision 21 gives the tuner one job per start, and decision
+50 ends one process only. A job would end a tuner that outlives the service
+the same way, but it would not help with a tuner stuck in a kernel call at its
+timeout, which `TerminateJobObject` can't end either. It is not widened
+without a reason of its own. The updater stays
+out for the reason in decision 50: `msiexec` joins its parent's job.
+
+**Cost.** One job handle for the life of the service and 1,024 bytes in
+`syspilot-svc.exe` (1,486,336 to 1,487,360 in a local release build). A job doesn't give the worker its grace to leave buses
+tidy: a service that ends hard gets no tidy exit from its worker either way.

@@ -107,6 +107,9 @@ can write the profile is LocalSystem.
   and what it sends back is decoded with the same bounded decoder as the pipe.
 - A worker that stops answering is dropped after 750 ms and terminated. It
   cannot stall enforcement.
+- The worker runs in a job object that ends it when the service's process
+  ends, so a worker stuck in a bus read does not outlive a crashed service and
+  share the bus with the next one (decision 82).
 
 ### Updates
 

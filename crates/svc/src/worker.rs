@@ -10,15 +10,17 @@
 //! The protocol is in [`syspilot_proto::worker`].
 
 use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use syspilot_hw::{Provider, SensorSpec};
 use syspilot_proto::frame::{read_frame, write_frame};
 use syspilot_proto::message::{DriverState, FanRuntime, FanStatus, SystemInfo};
 use syspilot_proto::sensor::SensorList;
+use syspilot_proto::win::OwnedHandle;
 use syspilot_proto::worker::{
     FANS_REQUEST, FanPlan, Probed, RESUME_REQUEST, SAMPLE_REQUEST, SUSPEND_REQUEST,
     WORKER_EXECUTABLE, WorkerFrame,
@@ -44,9 +46,19 @@ const RESTART_DELAY_LIMIT: Duration = Duration::from_secs(60);
 /// input and output, no error output and no window. It is addressed by its
 /// full path, never searched for, so nothing else can be run in its place.
 pub(crate) fn spawn_sibling(executable: &str) -> io::Result<(Child, ChildStdin, ChildStdout)> {
+    spawn_piped(&sibling_path(executable)?, executable)
+}
+
+/// The full path of `executable` in the service's own directory.
+fn sibling_path(executable: &str) -> io::Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name(executable))
+}
+
+/// Starts the program at `path` as [`spawn_sibling`] describes. `name` is
+/// what an error calls it.
+fn spawn_piped(path: &Path, name: &str) -> io::Result<(Child, ChildStdin, ChildStdout)> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-    let path = std::env::current_exe()?.with_file_name(executable);
     let mut process = Command::new(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -58,9 +70,96 @@ pub(crate) fn spawn_sibling(executable: &str) -> io::Result<(Child, ChildStdin, 
         Some((input, output)) => Ok((process, input, output)),
         None => {
             let _ = process.kill();
-            Err(io::Error::other(format!("{executable} has no standard streams")))
+            Err(io::Error::other(format!("{name} has no standard streams")))
         }
     }
+}
+
+/// A job object that ends every process in it once its last handle closes,
+/// which a process's end closes too, however the process ended: a crash, or
+/// a stop the service did not finish.
+pub(crate) struct KillOnCloseJob(OwnedHandle);
+
+impl KillOnCloseJob {
+    pub(crate) fn new() -> io::Result<Self> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        // SAFETY: null attributes and name create an anonymous job.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        // SAFETY: `CreateJobObjectW` returned `job` to this caller alone, or null
+        // on failure, which `new` refuses.
+        let job = unsafe { OwnedHandle::new(job) }?;
+        // SAFETY: the structure is plain data for which all-zero is valid.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `limits` matches the information class and outlives the
+        // call; the size passed is its size.
+        let set = unsafe {
+            SetInformationJobObject(
+                job.raw(),
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(job))
+    }
+
+    /// The job's handle, for queries that `KillOnCloseJob` has no method for.
+    #[cfg(test)]
+    pub(crate) fn raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.0.raw()
+    }
+
+    /// Puts `process` in the job; what it starts from then on is in it too.
+    pub(crate) fn hold(&self, process: &Child) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: both handles are valid for the duration of the call.
+        if unsafe { AssignProcessToJobObject(self.0.raw(), process.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// The service's job for its workers. It is never dropped: it closes when the
+/// service's process ends, after the workers got their grace to exit.
+fn service_job() -> io::Result<&'static KillOnCloseJob> {
+    static JOB: OnceLock<Result<KillOnCloseJob, String>> = OnceLock::new();
+    JOB.get_or_init(|| KillOnCloseJob::new().map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(|error| io::Error::other(error.clone()))
+}
+
+/// Starts the program at `path` as [`spawn_sibling`] does, in `job`.
+///
+/// The process runs for the moment between its start and its assignment
+/// outside the job. That is fine for the sensor worker, which starts no
+/// process of its own, so nothing can slip out of the job; creating it
+/// suspended would need its primary thread's handle, which `std` does not
+/// hand out. A process that can't be held is ended: it would outlive the
+/// service.
+fn spawn_in_job(
+    path: &Path,
+    name: &str,
+    job: &KillOnCloseJob,
+) -> io::Result<(Child, ChildStdin, ChildStdout)> {
+    let (mut process, input, output) = spawn_piped(path, name)?;
+    if let Err(error) = job.hold(&process) {
+        let _ = process.kill();
+        let _ = process.wait();
+        return Err(io::Error::other(format!(
+            "(job of the service): expected {name} to join it | received: {error}"
+        )));
+    }
+    Ok((process, input, output))
 }
 
 /// Waits until `process` has ended, at most `time`, without polling.
@@ -97,7 +196,11 @@ pub struct ProcessSpawner;
 
 impl WorkerSpawner for ProcessSpawner {
     fn spawn(&self) -> io::Result<WorkerLink> {
-        let (process, requests, frames) = spawn_sibling(WORKER_EXECUTABLE)?;
+        // In the service's job: a worker stuck in a bus or driver read does
+        // not see its input close, and must not outlive a service that ended
+        // without stopping it, or the next one would share the bus with it.
+        let path = sibling_path(WORKER_EXECUTABLE)?;
+        let (process, requests, frames) = spawn_in_job(&path, WORKER_EXECUTABLE, service_job()?)?;
         Ok(WorkerLink {
             requests: Box::new(requests),
             frames: Box::new(frames),
@@ -779,6 +882,51 @@ mod tests {
             "(wait of 50 ms): expected about 50 ms | received: {waited:?}"
         );
     }
+
+    /// Regression: the worker was not in a job, so one stuck in a bus read
+    /// outlived a service that ended hard, and the restarted service started a
+    /// second one on the same bus. `sort` waits for its input to end, as a
+    /// stuck worker waits on its device; the input is held open here, so
+    /// nothing but the job can end it.
+    #[test]
+    fn a_process_held_by_the_job_ends_with_the_job_and_one_outside_it_does_not() {
+        let job = KillOnCloseJob::new()
+            .unwrap_or_else(|error| panic!("(job): expected one created | received: {error}"));
+        let (mut held, _held_input, _held_output) = spawn_in_job(Path::new("sort"), "sort", &job)
+            .unwrap_or_else(|error| {
+                panic!("(sort in the job): expected it started and held | received: {error}")
+            });
+        let (mut outside, _outside_input, _outside_output) = spawn_piped(Path::new("sort"), "sort")
+            .unwrap_or_else(|error| {
+                panic!("(sort outside the job): expected it started | received: {error}")
+            });
+        assert!(
+            !ended_within(&held, Duration::from_millis(200)),
+            "(process in a job that is open): expected it still running"
+        );
+
+        drop(job);
+        let held_ended = ended_within(&held, Duration::from_secs(10));
+        let outside_ended = ended_within(&outside, Duration::from_millis(200));
+        let _ = held.kill();
+        let _ = outside.kill();
+        let _ = held.wait();
+        let _ = outside.wait();
+        assert!(held_ended, "(process in a job that closed): expected it ended within 10 s");
+        assert!(!outside_ended, "(process outside the job): expected it still running");
+    }
+
+    #[test]
+    fn the_service_has_one_job_for_all_its_workers() {
+        let first = service_job().unwrap_or_else(|error| {
+            panic!("(service job): expected one created | received: {error}")
+        });
+        let second = service_job().unwrap_or_else(|error| {
+            panic!("(service job, asked again): expected the same one | received: {error}")
+        });
+        assert!(std::ptr::eq(first, second), "(service job): expected one for the process");
+    }
+
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use syspilot_hw::Hub;
     use syspilot_proto::message::{Feature, SystemSummary};

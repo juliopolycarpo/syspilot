@@ -1655,7 +1655,7 @@ mod fake {
 mod tests {
     use super::*;
     use crate::testing::TempDir;
-    use std::os::windows::io::AsRawHandle;
+    use crate::worker::KillOnCloseJob;
     use syspilot_proto::tuning::{TuningControl, TuningKind, TuningUnit};
 
     const CARD: &str = "gpu.amd-699f.bus-3";
@@ -3161,7 +3161,7 @@ mod tests {
     /// A job that ends every process in it when the test drops it, so that
     /// what a test starts does not outlive the test.
     struct ProcessTreeJob {
-        job: syspilot_proto::win::OwnedHandle,
+        job: KillOnCloseJob,
         /// The process [`Self::assign`] put in; the others are its
         /// descendants.
         assigned: std::cell::Cell<Option<u32>>,
@@ -3169,43 +3169,13 @@ mod tests {
 
     impl ProcessTreeJob {
         fn new() -> io::Result<Self> {
-            use windows_sys::Win32::System::JobObjects::{
-                CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject,
-            };
-            // SAFETY: null attributes and name create an anonymous job.
-            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            // SAFETY: `CreateJobObjectW` returned `job` to this caller alone, or
-            // null on failure, which `new` refuses.
-            let job = unsafe { syspilot_proto::win::OwnedHandle::new(job) }?;
-            // SAFETY: the structure is plain data for which all-zero is valid.
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            // SAFETY: `limits` matches the information class and outlives
-            // the call; the size passed is its size.
-            let set = unsafe {
-                SetInformationJobObject(
-                    job.raw(),
-                    JobObjectExtendedLimitInformation,
-                    std::ptr::from_ref(&limits).cast(),
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if set == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self { job, assigned: std::cell::Cell::new(None) })
+            Ok(Self { job: KillOnCloseJob::new()?, assigned: std::cell::Cell::new(None) })
         }
 
         /// Puts `child` in the job; the processes it starts from then on
         /// are in it too.
         fn assign(&self, child: &Child) -> io::Result<()> {
-            use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-            // SAFETY: both handles are valid for the duration of the call.
-            if unsafe { AssignProcessToJobObject(self.job.raw(), child.as_raw_handle()) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            self.job.hold(child)?;
             self.assigned.set(Some(child.id()));
             Ok(())
         }
