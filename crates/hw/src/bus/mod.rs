@@ -45,18 +45,18 @@ impl LogicalCpu {
 
 /// Model-specific registers. Read only: there is no write operation.
 pub trait Msr: Send {
-    /// Reads `register` on `cpu`. Implementations that talk to hardware pin
-    /// the calling thread to `cpu` for the duration of the read, because the
-    /// driver module reads on whichever processor runs the call.
+    /// Reads `register` on `cpu`. Implementations that talk to hardware run
+    /// the read on a thread pinned to `cpu`, because the driver module reads
+    /// on whichever processor runs the call.
     fn read(&mut self, cpu: LogicalCpu, register: u32) -> Result<u64, BusError>;
 
     /// Reads each `(cpu, register)` of `requests` in order and appends one
     /// result per request to `out`.
     ///
     /// The result is what [`Msr::read`] would give, but an implementation
-    /// that pins the thread can pin it once for a run of requests on the same
-    /// processor instead of once per register. Group the requests by
-    /// processor to get that. The default calls [`Msr::read`] for each.
+    /// with a thread per processor can hand each thread all its registers at
+    /// once and let the threads read at the same time. The default calls
+    /// [`Msr::read`] for each.
     fn read_many(&mut self, requests: &[(LogicalCpu, u32)], out: &mut Vec<Result<u64, BusError>>) {
         out.extend(requests.iter().map(|&(cpu, register)| self.read(cpu, register)));
     }

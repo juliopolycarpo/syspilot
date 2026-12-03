@@ -3369,3 +3369,41 @@ decision 82). The wait is on a thread that already exists and uses no timer. A t
 after it fail until it ends or the service restarts; the card is held by a
 process the service can't end, and no job could have used it. The command line (`uninstall`) runs
 one tuner and has none before it.
+
+## 84. Per-core registers are read by threads pinned once
+
+**Decision.** `PawnMsr` (`crates/hw/src/bus/pawn.rs`) reads a model-specific
+register on a reader thread of its own for each logical processor a provider
+asks about. The first read of a processor starts its thread; the thread pins
+itself with `SetThreadGroupAffinity` when its first job arrives (decision 65's
+check of the processor still applies), keeps the pin until the `PawnMsr` is
+dropped, and sleeps on a channel between samples. `read_many` groups the
+requests by processor, hands each thread its registers, and waits for all
+of the answers, so the threads pin and read at the same time and `out` keeps
+one result per request in request order. A thread that can't be pinned (or
+lands elsewhere) answers its processor's requests with the error, tries again
+with the next job, and never reads unpinned. A processor nobody asks about gets
+no thread, and dropping the bus ends every thread. Each thread reserves
+256 KiB of stack.
+
+**Why.** On a 28-thread Xeon, `ioctl_read_msr` took 16 µs (0.05 ms at most)
+but moving the sampling thread onto the target processor took 35 µs and, on a
+few processors, 1.1 to 2.5 s (a parked core waking), so 9 of 180 samples were
+0.14 to 2.5 s late (#418). With a thread per processor the move happens once,
+at the first sample, on every processor at the same time, and a sample after
+that only wakes threads that are already there.
+
+**Alternatives.** Bounding the time `read_many` spends moving (the first idea
+in #418) turns a late sample into one with gaps, and still pays the move on
+every sample. A pool smaller than the processor count would bring the moves
+back. Reading from the sampling thread and moving it back after each batch,
+as before, is what this replaces.
+
+**Cost.** One thread per core read, 14 on a 28-thread machine with Hyper-Threading
+(a provider reads one logical processor per core), and 54 KB of private memory
+each in the sensors worker. A batch is a hand-off per processor where it was
+a pin per run. This supersedes the restore of decision 64 for reads: nothing
+pins the sampling thread any more, so there's no affinity to restore, and the
+restore remains only for a pin that didn't land. The pin is also kept for as
+long as the worker runs, so those processors keep one thread of the worker
+ready to run on them.
