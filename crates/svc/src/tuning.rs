@@ -1365,7 +1365,12 @@ impl Tuning {
                     // It works now: a failure after this is news again, and
                     // so is setting the values once more.
                     self.failure_told.remove(&setting.device);
-                    self.asked_for.remove(&setting.device);
+                    // Unless the user has saved other values since the job
+                    // began: this apply is not what they wait for, and the
+                    // apply of the new ones is still theirs to ask.
+                    if self.setting_in_effect(&setting.device) == Some(setting) {
+                        self.asked_for.remove(&setting.device);
+                    }
                     if let Some(detail) = told.remove(&setting.device) {
                         let kind = HistoryKind::Restored;
                         self.events.push(TuningEvent::about(&setting.device, kind, detail));
@@ -4107,6 +4112,29 @@ mod tests {
             fixture.told(),
             [line(HistoryKind::Restored, "Set 1 value again after a restart")],
             "(apply of the start that ends after the user asked again)"
+        );
+    }
+
+    /// The user saves values, and saves others while the apply of the first
+    /// runs. That apply worked, but it isn't what the user wants now: the
+    /// look after it finds the values of the first save where the second is
+    /// wanted, and setting the second is still the user's own doing.
+    #[test]
+    fn a_save_made_during_an_apply_is_not_blamed_on_another_tool() {
+        let mut fixture = Fixture::new(Vec::new());
+        fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)])], fixture.now);
+        fixture.look_until_apply_starts();
+
+        fixture.tuning.set_settings(vec![setting(&[("power-limit", -30)])], fixture.now);
+        fixture.end_running_job();
+        assert_eq!(fixture.current("power-limit"), -20, "(first save, read back)");
+        fixture.pass(0);
+
+        assert_eq!(fixture.current("power-limit"), -30, "(second save, after the next look)");
+        assert_eq!(
+            fixture.told(),
+            [],
+            "(second save made during the apply of the first): expected no Restored line"
         );
     }
 
