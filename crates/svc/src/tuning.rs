@@ -924,12 +924,13 @@ impl Tuning {
     /// the kinds of card that can't be told apart from their keys and a saved
     /// setting in effect names one of them: each saved setting may now name
     /// the other card (decision 78). Those are two or more cards with other
-    /// keys than the known ones, and a single card whose key isn't among
-    /// several known. A kind seen for the first time, the same keys, a single
-    /// card whose key is a known one, and a kind that no setting in effect
-    /// names are not held. A look that sees as many cards as are known or more
-    /// takes them as the known ones; one that sees fewer leaves the known ones
-    /// as they are.
+    /// keys than the known ones, a single card whose key isn't among several
+    /// known, and fewer cards than were known (a late adapter, or one taken
+    /// out). A kind seen for the first time, the same keys, and a kind that no
+    /// setting in effect names are not held. A held kind stays so until a look
+    /// sees the known keys again or the user confirms. A look that sees as many
+    /// cards as are known or more takes them as the known ones when nothing is
+    /// held; a look that sees fewer leaves the known ones as they are.
     fn check_cards(&mut self, report: &TuneReport) {
         // Neither judged nor learned while the profile is unread: with no
         // setting known nothing is named, so the cards as they are would be
@@ -948,15 +949,18 @@ impl Tuning {
                 Some(known) if confirmed => *known = group,
                 Some(known) => {
                     // Cards that can't be told apart from the keys: several of
-                    // them with other keys, or one with a key that wasn't
-                    // there while others were.
-                    let ambiguous =
-                        group.len() > 1 || (known.len() > 1 && !known.contains(&group[0]));
+                    // them with other keys, one with a key that wasn't there
+                    // while others were, or fewer than were known (a late
+                    // adapter, or one taken out: the card left may be either).
+                    let ambiguous = group.len() > 1
+                        || group.len() < known.len()
+                        || (known.len() > 1 && !known.contains(&group[0]));
                     if named && ambiguous {
+                        // Held, and the known keys stay as they were: the
+                        // hold ends when a look sees them again, or when the
+                        // user confirms.
                         moved.insert(kind.to_owned());
                     } else if group.len() >= known.len() {
-                        // Fewer cards than known is a late adapter, or one
-                        // taken out: the others are still the known ones.
                         *known = group;
                     }
                 }
@@ -2139,9 +2143,10 @@ mod tests {
         assert_eq!(fixture.power_limit_of(&after[2]), -5, "(card of another model, after save)");
     }
 
-    /// One card left of two: it is a single card again, whatever its bus.
+    /// One card left of two: it may be either of them, so its values wait for
+    /// the user, even on a bus that was one of the known ones.
     #[test]
-    fn a_lone_card_left_of_two_identical_ones_is_applied_as_before() {
+    fn a_lone_card_left_of_two_identical_ones_is_held() {
         let mut fixture = Fixture::over(
             vec![device_on(TWIN, 3), device_on(TWIN, 4)],
             saved_twins(),
@@ -2150,9 +2155,11 @@ mod tests {
         fixture.pass(0);
         fixture.tuner.state().backend.devices.truncate(1);
         fixture.reboot_onto(&[on(TWIN, 4)], saved_twins());
+        let writes_before = fixture.writes();
         fixture.pass(0);
-        assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), -30, "(the card left, on bus 4)");
-        assert_eq!(fixture.state_on(&on(TWIN, 4)), TuningState::Applied);
+        assert_eq!(fixture.writes(), writes_before, "(writes for the card left): expected none");
+        assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), 0, "(the card left): expected untouched");
+        fixture.assert_held_for_moved_slots(&[on(TWIN, 4)], "when one of two is left");
     }
 
     #[test]
@@ -2273,50 +2280,85 @@ mod tests {
         fixture
     }
 
-    /// A card that shows late, or is taken out, leaves the others as they
-    /// were: the next start with both is no renumbering, though the keys the
-    /// service kept were once those of one card.
+    /// A card that shows late, or is taken out, leaves the card seen held, as
+    /// it may be either, and the known keys as they were: the look that sees
+    /// both on those keys ends the hold by itself.
     #[test]
-    fn a_look_that_sees_fewer_cards_does_not_replace_the_known_ones() {
+    fn a_look_that_sees_fewer_cards_holds_them_and_does_not_replace_the_known_ones() {
         let keys = [on(TWIN, 3), on(TWIN, 4)];
         let mark = FakeApplyMark::default();
         let both = || vec![device_on(TWIN, 3), device_on(TWIN, 4)];
         start_over(both(), saved_twins(), &mark);
         let known = mark.cards_text().clone();
 
-        let late = start_over(vec![device_on(TWIN, 3)], saved_twins(), &mark);
-        assert_eq!(late.power_limit_of(&keys[0]), -10, "(the card seen alone, on bus 3)");
+        let mut late = start_over(vec![device_on(TWIN, 3)], saved_twins(), &mark);
+        assert_eq!(late.writes(), 0, "(writes for the card seen alone): expected none");
+        late.assert_held_for_moved_slots(&keys[..1], "when it is the only card seen");
         assert_eq!(
             *mark.cards_text(),
             known,
             "(cards kept after a look that saw one card): expected both keys as before"
         );
 
-        let back = start_over(both(), saved_twins(), &mark);
+        // The adapter shows: both on the known keys, nothing to confirm.
+        late.tuner.state().backend.devices.push(device_on(TWIN, 4));
+        late.pass(45);
         assert_eq!(
-            (back.power_limit_of(&keys[0]), back.power_limit_of(&keys[1])),
+            (late.power_limit_of(&keys[0]), late.power_limit_of(&keys[1])),
             (-10, -30),
             "(power limits once both are back): expected each card's own"
         );
-        assert_eq!(back.state_on(&keys[1]), TuningState::Applied);
+        assert_eq!(late.state_on(&keys[0]), TuningState::Applied);
+        assert_eq!(late.state_on(&keys[1]), TuningState::Applied);
     }
 
     /// Known 3 and 4, the cards moved to 4 and 5, and the first look sees only
-    /// 4. The known keys stay what they were, so the look that sees both holds
-    /// the cards. (The one on bus 4 was set from the key it has: a single card
-    /// whose key is a known one is not held, see decision 78.)
+    /// 4: held, since it may be either card. The known keys stay what they
+    /// were, so the look that sees both is held too (4 and 5 are not what was
+    /// known), until the user confirms.
     #[test]
-    fn a_late_adapter_after_a_renumbering_does_not_make_the_new_keys_the_known_ones() {
+    fn a_late_adapter_after_a_renumbering_is_held_until_the_user_confirms() {
         let mark = FakeApplyMark::default();
         start_over(vec![device_on(TWIN, 3), device_on(TWIN, 4)], saved_twins(), &mark);
         let known = mark.cards_text().clone();
 
-        start_over(vec![device_on(TWIN, 4)], saved_twins(), &mark);
+        let mut fixture = start_over(vec![device_on(TWIN, 4)], saved_twins(), &mark);
         assert_eq!(*mark.cards_text(), known, "(cards kept after seeing only bus 4)");
+        assert_eq!(fixture.writes(), 0, "(writes for the card seen alone): expected none");
+        fixture.assert_held_for_moved_slots(&[on(TWIN, 4)], "when only bus 4 is seen");
 
-        let both = start_over(vec![device_on(TWIN, 4), device_on(TWIN, 5)], saved_twins(), &mark);
-        both.assert_held_for_moved_slots(&[on(TWIN, 4)], "once both are seen");
-        assert_eq!(both.writes(), 0, "(writes when both are seen): expected none");
+        fixture.tuner.state().backend.devices.push(device_on(TWIN, 5));
+        fixture.pass(45);
+        assert_eq!(*mark.cards_text(), known, "(cards kept once both are seen)");
+        assert_eq!(fixture.writes(), 0, "(writes when both are seen): expected none");
+        fixture.assert_held_for_moved_slots(&[on(TWIN, 4)], "once both are seen");
+
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), -30, "(card on bus 4 after confirming)");
+        assert_eq!(fixture.state_on(&on(TWIN, 4)), TuningState::Applied);
+    }
+
+    /// A card taken out for good is one question: confirming makes the card
+    /// left the only known one, and it is set from its own key.
+    #[test]
+    fn a_card_taken_out_is_asked_about_once() {
+        let mark = FakeApplyMark::default();
+        start_over(vec![device_on(TWIN, 3), device_on(TWIN, 4)], saved_twins(), &mark);
+
+        let mut fixture = start_over(vec![device_on(TWIN, 4)], saved_twins(), &mark);
+        fixture.assert_held_for_moved_slots(&[on(TWIN, 4)], "after one card was taken out");
+
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), -30, "(the card left, once confirmed)");
+        fixture.pass(45);
+        assert_eq!(fixture.state_on(&on(TWIN, 4)), TuningState::Applied);
+        let kept = mark.cards_text().clone().unwrap_or_default();
+        assert!(
+            kept.contains(&format!("\"{TWIN}\" = \"{}\"", on(TWIN, 4))),
+            "(cards kept after confirming): expected only bus 4 | received: {kept:?}"
+        );
     }
 
     /// Known 3 and 4, one card seen on bus 5: it may be either of them, and
