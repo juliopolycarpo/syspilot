@@ -82,7 +82,7 @@ driver has none.
 | Applied | Tuning is on and the device has the saved values. |
 | Not applied yet | Tuning is on, but the device has other values right now. SysPilot is setting the saved ones. |
 | Keeps changing | Something else keeps changing the values. SysPilot stopped setting them until it is asked again or the PC restarts, wakes or is signed in to. |
-| Held back | Windows didn't shut down normally after the values were last set, so SysPilot hasn't set them again. |
+| Held back | SysPilot hasn't set the values, and the note says why: Windows didn't shut down normally after they were last set, or cards of one kind changed slots and SysPilot can't tell which card the values belong to. |
 | Failed | The values couldn't be set; the reason is shown. |
 | Not found | Values are saved for a device that isn't in the PC now. |
 | Unsaved | Tuning values were changed in the app and haven't been saved yet. |
