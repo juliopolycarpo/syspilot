@@ -299,7 +299,7 @@ fn power_setting_is_read_and_rewritten_with_its_own_value() {
             assert_eq!(after.unwrap(), Some(values));
         }
         Err(error) if error.kind == OsErrorKind::AccessDenied => {
-            eprintln!("skipped: writing power settings was refused ({error})");
+            eprintln!("skipped: writing power settings needs an elevated process ({error})");
         }
         Err(error) => panic!("expected success or access denied | received: {error}"),
     }
