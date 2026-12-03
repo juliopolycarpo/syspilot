@@ -35,6 +35,7 @@ fn action_row(app: &App, custom: &CustomAction, context: &ViewContext<App>) -> K
             Button::new()
                 .is_enabled(app.can_change())
                 .on_click(context.callback(move |()| Message::AskRemoveCustom(remove_id.clone())))
+                .automation_name(model::custom_remove_name(&custom.title))
                 .content("Remove"),
             switch(
                 &custom.title,

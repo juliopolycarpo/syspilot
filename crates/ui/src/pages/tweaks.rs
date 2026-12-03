@@ -97,6 +97,7 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
             Button::new()
                 .is_enabled(app.can_start(&Action::Reapply(row.id.clone())))
                 .on_click(context.callback(move |()| Message::Reapply(id.clone())))
+                .automation_name(model::tweak_apply_again_name(&row.title))
                 .content("Apply again"),
         ));
     }
