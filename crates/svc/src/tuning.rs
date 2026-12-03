@@ -52,8 +52,8 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout};
-use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use syspilot_proto::frame::{read_frame, write_frame};
@@ -306,19 +306,54 @@ impl ApplyMark for FileApplyMark {
 /// [`spawn_sibling`]).
 pub struct ProcessTuner {
     queue: Arc<EventQueue>,
+    killed: Arc<LastKilled>,
 }
 
 impl ProcessTuner {
     /// A tuner that reports to `queue`.
     pub fn new(queue: Arc<EventQueue>) -> Self {
-        Self { queue }
+        Self { queue, killed: Arc::default() }
     }
 }
 
+/// The tuner that was ended at its timeout, until it is seen to have ended.
+///
+/// The kill of a tuner stuck in a kernel call may not take, or not at once.
+/// The state machine counts the job as over at the timeout, so the next job
+/// would start a second tuner while the first still holds a context on the
+/// card, and their writes would interleave. A job waits for this one first
+/// ([`settle_last_tuner`]).
+#[derive(Default)]
+struct LastKilled(Mutex<Option<Child>>);
+
+/// How long a job waits for the tuner that was ended at its timeout to be
+/// gone, before it is refused. The wait is on the thread of the job, which
+/// the event loop does not wait for.
+const KILLED_TUNER_GRACE: Duration = Duration::from_secs(2);
+
 /// Runs one job in the tuner process and waits for its report, at most
 /// [`JOB_TIMEOUT_MS`].
-fn run_tuner_process(job: TuneJob) -> Outcome {
-    run_tuner(job, || spawn_sibling(TUNER_EXECUTABLE), JOB_TIMEOUT_MS, PIPE_GRACE)
+fn run_tuner_process(job: TuneJob, killed: &LastKilled) -> Outcome {
+    run_tuner(job, || spawn_sibling(TUNER_EXECUTABLE), JOB_TIMEOUT_MS, PIPE_GRACE, killed)
+}
+
+/// Fails unless the tuner that was ended at its timeout, if any, has ended.
+/// Waits for it up to [`KILLED_TUNER_GRACE`]; a tuner that is gone is
+/// collected and forgotten, and one that is not stays in `killed`.
+fn settle_last_tuner(killed: &LastKilled, grace: Duration) -> Result<(), String> {
+    // What the slot holds stays consistent whichever thread panicked.
+    let mut slot = killed.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(mut last) = slot.take() else { return Ok(()) };
+    if ended_within(&last, grace) {
+        let _ = last.wait();
+        return Ok(());
+    }
+    *slot = Some(last);
+    Err(format!(
+        "(tuner): expected the last tuner ended before another starts | received: it is still \
+         running {} s after it was told to end",
+        grace.as_secs_f64()
+    ))
 }
 
 /// What a job that did not end in time reports, with the time it had in
@@ -338,7 +373,9 @@ fn run_tuner(
     spawn: impl FnOnce() -> io::Result<Spawned>,
     timeout_ms: u32,
     pipe_grace: Duration,
+    killed: &LastKilled,
 ) -> Outcome {
+    settle_last_tuner(killed, KILLED_TUNER_GRACE)?;
     let (mut process, mut input, mut output) =
         spawn().map_err(|error| format!("The tuner couldn't be started: {error}"))?;
     // Written from a thread of its own, so that a tuner that never takes a
@@ -370,6 +407,8 @@ fn run_tuner(
         // is, and are left alone until then. The timeout comes before what
         // the writer found: a tuner ended in the middle of a write fails it.
         let _ = process.kill();
+        // Kept for the next job to look at, which starts no tuner over it.
+        *killed.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(process);
         return Err(timeout_message(timeout_ms));
     }
     // It has ended: this only collects its exit status. The threads end now
@@ -396,9 +435,11 @@ fn run_tuner(
 
 impl Tuner for ProcessTuner {
     fn start(&mut self, job: TuneJob) {
-        let queue = self.queue.clone();
+        let (queue, killed) = (self.queue.clone(), self.killed.clone());
         // The event loop must not wait for a driver.
-        std::thread::spawn(move || queue.push(Event::TuningFinished(run_tuner_process(job))));
+        std::thread::spawn(move || {
+            queue.push(Event::TuningFinished(run_tuner_process(job, &killed)));
+        });
     }
 }
 
@@ -417,7 +458,8 @@ pub fn reset_job(settings: &[TuningSetting]) -> Option<TuneJob> {
 /// Runs `job` and waits for it; for the command line, which has no event
 /// loop. Returns the first problem a device or the tuner reported.
 pub fn run_and_wait(job: TuneJob) -> Result<(), String> {
-    first_problem(run_tuner_process(job)?)
+    // The command line starts one tuner and has none before it.
+    first_problem(run_tuner_process(job, &LastKilled::default())?)
 }
 
 /// The report's own problem, or else the first problem a device in `report`
@@ -1655,7 +1697,7 @@ mod fake {
 mod tests {
     use super::*;
     use crate::testing::TempDir;
-    use std::os::windows::io::AsRawHandle;
+    use crate::worker::KillOnCloseJob;
     use syspilot_proto::tuning::{TuningControl, TuningKind, TuningUnit};
 
     const CARD: &str = "gpu.amd-699f.bus-3";
@@ -3161,7 +3203,7 @@ mod tests {
     /// A job that ends every process in it when the test drops it, so that
     /// what a test starts does not outlive the test.
     struct ProcessTreeJob {
-        job: syspilot_proto::win::OwnedHandle,
+        job: KillOnCloseJob,
         /// The process [`Self::assign`] put in; the others are its
         /// descendants.
         assigned: std::cell::Cell<Option<u32>>,
@@ -3169,43 +3211,13 @@ mod tests {
 
     impl ProcessTreeJob {
         fn new() -> io::Result<Self> {
-            use windows_sys::Win32::System::JobObjects::{
-                CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject,
-            };
-            // SAFETY: null attributes and name create an anonymous job.
-            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            // SAFETY: `CreateJobObjectW` returned `job` to this caller alone, or
-            // null on failure, which `new` refuses.
-            let job = unsafe { syspilot_proto::win::OwnedHandle::new(job) }?;
-            // SAFETY: the structure is plain data for which all-zero is valid.
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            // SAFETY: `limits` matches the information class and outlives
-            // the call; the size passed is its size.
-            let set = unsafe {
-                SetInformationJobObject(
-                    job.raw(),
-                    JobObjectExtendedLimitInformation,
-                    std::ptr::from_ref(&limits).cast(),
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if set == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self { job, assigned: std::cell::Cell::new(None) })
+            Ok(Self { job: KillOnCloseJob::new()?, assigned: std::cell::Cell::new(None) })
         }
 
         /// Puts `child` in the job; the processes it starts from then on
         /// are in it too.
         fn assign(&self, child: &Child) -> io::Result<()> {
-            use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-            // SAFETY: both handles are valid for the duration of the call.
-            if unsafe { AssignProcessToJobObject(self.job.raw(), child.as_raw_handle()) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            self.job.hold(child)?;
             self.assigned.set(Some(child.id()));
             Ok(())
         }
@@ -3480,7 +3492,8 @@ mod tests {
                 started.set(Instant::now());
                 spawned
             };
-            let outcome = run_tuner(job, spawn, STUCK_TUNER_LIMIT_MS, PIPE_GRACE);
+            let killed = LastKilled::default();
+            let outcome = run_tuner(job, spawn, STUCK_TUNER_LIMIT_MS, PIPE_GRACE, &killed);
             let took = started.get().elapsed();
             // `ping` outlived the kill with the pipes, or the test would not
             // show that nothing waits for them. Looked for by name: `cmd`
@@ -3515,7 +3528,9 @@ mod tests {
             started.set(Instant::now());
             spawned
         };
-        let outcome = run_tuner(TuneJob::default(), spawn, 5000, Duration::from_millis(200));
+        let killed = LastKilled::default();
+        let outcome =
+            run_tuner(TuneJob::default(), spawn, 5000, Duration::from_millis(200), &killed);
         let took = started.get().elapsed();
         assert!(
             tree.runs("PING.EXE"),
@@ -3531,6 +3546,121 @@ mod tests {
             took < Duration::from_secs(3),
             "(time to give up on the pipes): expected about 0.2 s after the child ended | received: {took:?}"
         );
+    }
+
+    /// A child that stays until it is ended, as a tuner stuck in a kernel
+    /// call does when the kill doesn't take: `sort` waits for its input to
+    /// end, and the returned handle keeps it open.
+    fn spawn_child_that_stays() -> (Child, ChildStdin) {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        let mut process = Command::new("sort")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap_or_else(|error| panic!("(sort): expected it to start | received: {error}"));
+        let input = process.stdin.take().unwrap_or_else(|| {
+            panic!("(sort): expected its standard input | received: none");
+        });
+        (process, input)
+    }
+
+    /// `killed` holding `process`, as a timeout leaves it.
+    fn killed_holding(process: Child) -> LastKilled {
+        LastKilled(Mutex::new(Some(process)))
+    }
+
+    /// A spawn that counts its calls and starts nothing.
+    fn counting_spawn(calls: &std::cell::Cell<u32>) -> impl FnOnce() -> io::Result<Spawned> + '_ {
+        move || {
+            calls.set(calls.get() + 1);
+            Err(io::Error::other("no tuner in this test"))
+        }
+    }
+
+    /// Regression: a tuner ended at its timeout was forgotten at once, and the
+    /// next job started another while the first, stuck in a driver call, still
+    /// held a context on the card.
+    #[test]
+    fn a_job_starts_no_tuner_while_the_one_ended_at_its_timeout_still_runs() {
+        let (stuck, _held_input) = spawn_child_that_stays();
+        let killed = killed_holding(stuck);
+        let calls = std::cell::Cell::new(0);
+        let outcome = run_tuner(
+            TuneJob::default(),
+            counting_spawn(&calls),
+            JOB_TIMEOUT_MS,
+            PIPE_GRACE,
+            &killed,
+        );
+        let still_there = killed.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let Some(mut still_there) = still_there else {
+            panic!("(last killed tuner): expected it kept while it runs | received: forgotten");
+        };
+        let _ = still_there.kill();
+        let _ = still_there.wait();
+        assert_eq!(
+            calls.get(),
+            0,
+            "(tuners started over a running one): expected none | received: {}",
+            calls.get()
+        );
+        let refusal = outcome.expect_err("(job over a running tuner): expected it refused");
+        assert!(
+            refusal.starts_with("(tuner): expected the last tuner ended before another starts"),
+            "(refusal): expected the last tuner named | received: {refusal}"
+        );
+    }
+
+    #[test]
+    fn a_job_starts_once_the_tuner_ended_at_its_timeout_is_gone() {
+        let (mut stuck, _held_input) = spawn_child_that_stays();
+        let _ = stuck.kill();
+        let killed = killed_holding(stuck);
+        let calls = std::cell::Cell::new(0);
+        let outcome = run_tuner(
+            TuneJob::default(),
+            counting_spawn(&calls),
+            JOB_TIMEOUT_MS,
+            PIPE_GRACE,
+            &killed,
+        );
+        assert_eq!(calls.get(), 1, "(tuners started after the last one ended): expected one");
+        assert_eq!(
+            outcome,
+            Err("The tuner couldn't be started: no tuner in this test".to_owned()),
+            "(outcome): expected the spawn's own failure, not a refusal"
+        );
+        let kept = killed.0.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        assert!(!kept, "(last killed tuner): expected it forgotten once it ended");
+    }
+
+    #[test]
+    fn a_tuner_ended_at_its_timeout_is_kept_for_the_next_job() {
+        let tree = ProcessTreeJob::new().unwrap();
+        let killed = LastKilled::default();
+        let outcome = run_tuner(
+            TuneJob::default(),
+            || spawn_stuck_child(&tree),
+            STUCK_TUNER_LIMIT_MS,
+            PIPE_GRACE,
+            &killed,
+        );
+        assert!(outcome.is_err(), "(outcome of a tuner that never reports): expected a failure");
+        let kept = killed.0.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        assert!(
+            kept,
+            "(last killed tuner): expected the one ended at its timeout | received: none"
+        );
+        // The kill takes at once here, so the next job is let through.
+        assert_eq!(settle_last_tuner(&killed, Duration::from_secs(10)), Ok(()));
+    }
+
+    #[test]
+    fn with_no_tuner_ended_at_a_timeout_a_job_waits_for_nothing() {
+        assert_eq!(settle_last_tuner(&LastKilled::default(), Duration::ZERO), Ok(()));
     }
 
     #[test]
