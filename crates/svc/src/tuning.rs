@@ -792,6 +792,9 @@ impl Tuning {
     fn release_hold(&mut self) {
         if std::mem::take(&mut self.held) {
             self.mark.clear();
+            // What was told under the hold was told with its reason. A card
+            // that stays held for its slots has its own line still to tell.
+            self.held_told.clear();
         }
     }
 
@@ -2224,6 +2227,40 @@ mod tests {
             kept.contains(&format!("\"{TWIN}\" = \"{} {}\"", new[0], new[1])),
             "(cards kept): expected the keys seen | received: {kept:?}"
         );
+    }
+
+    /// Under a start's hold the cards that changed slots are told as held for
+    /// the start's reason. When a save lifts that hold but not theirs, the
+    /// history has to say why they stay held, which it never had.
+    #[test]
+    fn a_hold_for_moved_slots_is_told_once_the_start_hold_is_lifted() {
+        let (twin, lone) = (on(TWIN, 4), on(LONE, 6));
+        let known = format!("\"{TWIN}\" = \"{} {}\"\n", on(TWIN, 3), on(TWIN, 4));
+        let mark = FakeApplyMark::left_behind();
+        *mark.cards_text() = Some(known);
+        let mut settings = saved_twins();
+        settings.push(setting_for(&lone, -5));
+        let devices = vec![device_on(TWIN, 4), device_on(TWIN, 5), device_on(LONE, 6)];
+        let mut fixture = Fixture::over(devices, settings.clone(), mark);
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert!(
+            fixture.told().contains(&TuningEvent::about(&twin, HistoryKind::Contested, HELD_TEXT)),
+            "(history under the start's hold): expected the start's reason for {twin}"
+        );
+
+        // A save for the other model lifts the start's hold, not the twins'.
+        settings[2] = setting_for(&lone, -15);
+        fixture.tuning.set_settings(settings, fixture.now);
+        fixture.pass(0);
+        let told = fixture.told();
+        assert!(
+            told.contains(&held_for_slots(&twin)),
+            "(history after the start's hold was lifted): expected {:?} | received: {told:?}",
+            held_for_slots(&twin)
+        );
+        assert_eq!(fixture.power_limit_of(&lone), -15, "(the card that was saved)");
+        fixture.assert_held_for_moved_slots(&[twin], "after the save");
     }
 
     /// A look made before the profile is read finds no setting that names a
