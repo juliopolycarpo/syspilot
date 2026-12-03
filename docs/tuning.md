@@ -138,10 +138,14 @@ sets the values if they differ:
   when someone signs in, and on **Apply again**;
 - 45 seconds and three minutes after each of those, because the driver's own
   app may set its values shortly after sign-in;
-- one minute after every time it set values.
+- one minute after every time it set values;
+- one, two and four minutes after a reset that failed (the reset that puts a
+  card's defaults back when its setting is turned off), at most three times
+  in a round.
 
 After the third time in one such round, the device shows **Keeps changing** and is left
-alone until the next of the moments above. Between rounds nothing runs. A
+alone until the next of the moments above, and so is a card whose reset keeps
+failing after its three retries. Between rounds nothing runs. A
 value that another tool sets later stays until then. The Tuning page shows
 it: while the page is open, SysPilot looks at the devices again each time the
 page reloads, at most every ten seconds.
@@ -161,7 +165,8 @@ What SysPilot does to a card on its own is a line on the History page, titled
   they were last set (**Held back**). A held-back card is listed when the app
   first asks about the cards: after a start like that the service looks at
   nothing by itself.
-- **Failed**: the values couldn't be set; the line says why.
+- **Failed**: the values couldn't be set, or the defaults couldn't be put back
+  after the setting was turned off; the line says why.
 
 A failure or a give-up that comes back at every wake or sign-in is told once,
 and again only after the values were set or kept in between. A restart does
