@@ -9,7 +9,9 @@
 //! Throughput is a pure kernel counter read on every sample. Temperature and
 //! wear send commands to the device (a SMART or NVMe log read), which can
 //! wake a sleeping disk, so they are read at most every
-//! `HEALTH_MIN_INTERVAL` and the last result is repeated in between.
+//! `HEALTH_MIN_INTERVAL` and the last result is repeated in between. The
+//! read runs on a thread of the provider (decision 85), so a drive that takes
+//! a few hundred milliseconds to answer delays only its own values.
 //!
 //! A SATA drive's temperature comes from its SMART attribute 194, the one
 //! Windows shows (`Get-StorageReliabilityCounter`) and the one SMART tools
@@ -20,6 +22,8 @@
 
 use std::mem::offset_of;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use syspilot_proto::sensor::{DeviceClass, SensorKind};
@@ -53,6 +57,8 @@ const MAX_PHYSICAL_DRIVES: u32 = 32;
 /// seconds so that one-second ticks that arrive a little early do not push a
 /// read to the following tick.
 const HEALTH_MIN_INTERVAL: Duration = Duration::from_millis(4_500);
+/// Stack reserve of the health thread: a few 512-byte replies and the parsers.
+const HEALTH_THREAD_STACK_BYTES: usize = 256 * 1024;
 /// Desired access for every drive handle: none. Query IOCTLs do not need
 /// any, and not asking for read or write access means a drive can be opened
 /// even when a file system holds it exclusively.
@@ -143,19 +149,36 @@ pub(crate) struct Health {
     pub life_remaining: Option<f64>,
 }
 
-/// The operations a drive answers.
+/// The transfer counters of a drive, read on every sample.
 pub(crate) trait DriveBackend: Send {
     /// Cumulative transfer counters; `None` if the read failed.
     fn io_counters(&mut self) -> Option<IoCounters>;
+}
+
+/// Temperature and wear of a drive. A read can take a few hundred
+/// milliseconds, so [`DriveProvider`] runs it on a thread of its own.
+pub(crate) trait HealthBackend: Send {
     /// Temperature and wear.
     fn health(&mut self) -> Health;
+}
+
+/// What opening a drive gives: the counters and the health read apart, each
+/// with its own handle. A handle opened without `FILE_FLAG_OVERLAPPED` runs
+/// one request at a time, so a counter read sharing the handle of a slow
+/// health read would wait for it. `health` is `None` when the second handle
+/// couldn't be opened: the drive then has its counters and no temperature or
+/// wear.
+pub(crate) struct OpenedDrive {
+    pub identity: DriveIdentity,
+    pub counters: Box<dyn DriveBackend>,
+    pub health: Option<Box<dyn HealthBackend>>,
 }
 
 /// Opens drives by number.
 pub(crate) trait DriveOpener {
     /// The drive with this `PhysicalDrive` number, or `None` if there is
     /// none (or it cannot be opened).
-    fn open(&mut self, index: u32) -> Option<(DriveIdentity, Box<dyn DriveBackend>)>;
+    fn open(&mut self, index: u32) -> Option<OpenedDrive>;
 }
 
 /// An opened physical drive.
@@ -163,15 +186,16 @@ pub(crate) struct Drive {
     /// The `PhysicalDriveN` number.
     pub index: u32,
     pub identity: DriveIdentity,
-    backend: Box<dyn DriveBackend>,
+    counters: Box<dyn DriveBackend>,
+    health: Option<Box<dyn HealthBackend>>,
 }
 
 /// Opens every drive `opener` has, trying all numbers: gaps are normal.
 pub(crate) fn enumerate_drives(opener: &mut dyn DriveOpener) -> Vec<Drive> {
     (0..MAX_PHYSICAL_DRIVES)
         .filter_map(|index| {
-            let (identity, backend) = opener.open(index)?;
-            Some(Drive { index, identity, backend })
+            let OpenedDrive { identity, counters, health } = opener.open(index)?;
+            Some(Drive { index, identity, counters, health })
         })
         .collect()
 }
@@ -453,7 +477,13 @@ impl HealthQueries {
     }
 }
 
-struct PhysicalDrive {
+/// The counters of one drive, on a handle of their own.
+struct PhysicalCounters {
+    handle: OwnedHandle,
+}
+
+/// The health reads of one drive, on a handle of their own.
+struct PhysicalHealth {
     handle: OwnedHandle,
     is_nvme: bool,
     queries: HealthQueries,
@@ -464,7 +494,7 @@ struct PhysicalDrive {
     reads_since_walk: u32,
 }
 
-impl PhysicalDrive {
+impl PhysicalHealth {
     /// Sends a log-page query and returns the reply and its valid length.
     fn read_log_page(&self, query: &[u8]) -> Option<([u8; LOG_PAGE_REPLY_BYTES], usize)> {
         let mut output = [0u8; LOG_PAGE_REPLY_BYTES];
@@ -473,7 +503,7 @@ impl PhysicalDrive {
     }
 }
 
-impl TemperatureSources for PhysicalDrive {
+impl TemperatureSources for PhysicalHealth {
     fn nvme_health(&self) -> Option<NvmeHealth> {
         let (output, valid) = self.read_log_page(&self.queries.nvme_health)?;
         parse_nvme_health(&output, valid)
@@ -605,7 +635,7 @@ fn remembered_source(
     answered.filter(|_| reads_since_walk < READS_PER_WALK)
 }
 
-impl DriveBackend for PhysicalDrive {
+impl DriveBackend for PhysicalCounters {
     fn io_counters(&mut self) -> Option<IoCounters> {
         let mut output = [0u8; size_of::<DISK_PERFORMANCE>()];
         let valid = ioctl(&self.handle, IOCTL_DISK_PERFORMANCE, &[], &mut output)?;
@@ -615,7 +645,9 @@ impl DriveBackend for PhysicalDrive {
             bytes_written: read_u64(bytes, offset_of!(DISK_PERFORMANCE, BytesWritten))?,
         })
     }
+}
 
+impl HealthBackend for PhysicalHealth {
     fn health(&mut self) -> Health {
         let preferred = remembered_source(self.answered, self.reads_since_walk);
         self.reads_since_walk = if preferred.is_some() { self.reads_since_walk + 1 } else { 1 };
@@ -628,37 +660,50 @@ impl DriveBackend for PhysicalDrive {
 /// Opens `\\.\PhysicalDrive<index>` and identifies the drive.
 struct WindowsDrives;
 
+/// Opens `\\.\PhysicalDrive<index>` for queries, or `None` if it can't be
+/// opened.
+fn open_drive_handle(index: u32) -> Option<OwnedHandle> {
+    let path = wide(&format!(r"\\.\PhysicalDrive{index}"));
+    // SAFETY: `path` is NUL-terminated and outlives the call; the other
+    // arguments are plain values or null.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            DRIVE_DESIRED_ACCESS,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            ptr::null(),
+            OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
+    };
+    // SAFETY: `CreateFileW` returned `handle` to this caller alone, or
+    // `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
+    unsafe { OwnedHandle::new(handle) }.ok()
+}
+
 impl DriveOpener for WindowsDrives {
-    fn open(&mut self, index: u32) -> Option<(DriveIdentity, Box<dyn DriveBackend>)> {
-        let path = wide(&format!(r"\\.\PhysicalDrive{index}"));
-        // SAFETY: `path` is NUL-terminated and outlives the call; the other
-        // arguments are plain values or null.
-        let handle = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                DRIVE_DESIRED_ACCESS,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                ptr::null(),
-                OPEN_EXISTING,
-                0,
-                ptr::null_mut(),
-            )
-        };
-        // SAFETY: `CreateFileW` returned `handle` to this caller alone, or
-        // `INVALID_HANDLE_VALUE` on failure, which `new` refuses.
-        let handle = unsafe { OwnedHandle::new(handle) }.ok()?;
-        let identity = read_identity(&handle, index);
+    /// Opens the drive twice, one handle for the counters and one for the
+    /// health reads. A drive whose second open fails keeps its counters and
+    /// has no health.
+    fn open(&mut self, index: u32) -> Option<OpenedDrive> {
+        let counters = open_drive_handle(index)?;
+        let health = open_drive_handle(index);
+        let identity = read_identity(&counters, index);
         let is_nvme = identity.bus == "NVMe";
-        Some((
+        Some(OpenedDrive {
             identity,
-            Box::new(PhysicalDrive {
-                handle,
-                is_nvme,
-                queries: HealthQueries::new(),
-                answered: None,
-                reads_since_walk: 0,
+            counters: Box::new(PhysicalCounters { handle: counters }),
+            health: health.map(|handle| -> Box<dyn HealthBackend> {
+                Box::new(PhysicalHealth {
+                    handle,
+                    is_nvme,
+                    queries: HealthQueries::new(),
+                    answered: None,
+                    reads_since_walk: 0,
+                })
             }),
-        ))
+        })
     }
 }
 
@@ -686,7 +731,7 @@ fn read_identity(handle: &OwnedHandle, index: u32) -> DriveIdentity {
 struct SampledDrive {
     index: u32,
     device: String,
-    backend: Box<dyn DriveBackend>,
+    counters: Box<dyn DriveBackend>,
     /// Whether the drive answers the transfer counter query.
     throughput: bool,
     /// Whether the drive reports a temperature / remaining life.
@@ -694,21 +739,124 @@ struct SampledDrive {
     life: bool,
     read: RateTracker,
     write: RateTracker,
-    /// Result of the last health read, repeated until the next one.
-    health: Health,
 }
 
-impl SampledDrive {
-    fn has_health_sensors(&self) -> bool {
-        self.temperature || self.life
+/// The last health of each drive (by position in the provider's list) and
+/// whether a refresh is under way. Shared by the sampling thread, which reads
+/// it, and the health thread, which writes it.
+struct SharedHealth {
+    latest: Mutex<Vec<Health>>,
+    refreshing: AtomicBool,
+}
+
+impl SharedHealth {
+    fn latest(&self) -> Vec<Health> {
+        self.latest.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn publish(&self, slot: usize, health: Health) {
+        if let Some(entry) =
+            self.latest.lock().unwrap_or_else(PoisonError::into_inner).get_mut(slot)
+        {
+            *entry = health;
+        }
+    }
+
+    /// Makes every value unknown. A health thread that panicked calls it, so
+    /// the sensors go blank instead of repeating the last value for good.
+    fn blank(&self) {
+        self.latest.lock().unwrap_or_else(PoisonError::into_inner).fill(Health::default());
+    }
+}
+
+/// Blanks the shared health if the thread unwinds.
+struct BlankOnPanic<'a>(&'a SharedHealth);
+
+impl Drop for BlankOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.blank();
+        }
+    }
+}
+
+/// The thread that reads temperature and wear, so a slow drive delays only
+/// its own values and never a sample.
+///
+/// It sleeps on a channel and reads when [`DriveProvider::sample_at`] says a
+/// read is due: the schedule stays with the sampling clock and the thread has
+/// no timer. It ends when the worker is dropped.
+struct HealthWorker {
+    shared: Arc<SharedHealth>,
+    /// `None` only while dropping, so the thread sees its channel close.
+    requests: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HealthWorker {
+    /// Starts the thread over `sources`, each tagged with its drive's
+    /// position. `first` holds the values of the probe, one per drive.
+    fn start(sources: Vec<(usize, Box<dyn HealthBackend>)>, first: Vec<Health>) -> Option<Self> {
+        let shared = Arc::new(SharedHealth {
+            latest: Mutex::new(first),
+            refreshing: AtomicBool::new(false),
+        });
+        let (requests, inbox) = mpsc::channel();
+        let for_thread = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("syspilot-drive-health".to_owned())
+            .stack_size(HEALTH_THREAD_STACK_BYTES)
+            .spawn(move || Self::serve(sources, &inbox, &for_thread))
+            .ok()?;
+        Some(Self { shared, requests: Some(requests), thread: Some(thread) })
+    }
+
+    fn serve(
+        mut sources: Vec<(usize, Box<dyn HealthBackend>)>,
+        inbox: &mpsc::Receiver<()>,
+        shared: &SharedHealth,
+    ) {
+        let _blank_on_panic = BlankOnPanic(shared);
+        for () in inbox {
+            for (slot, source) in &mut sources {
+                shared.publish(*slot, source.health());
+            }
+            shared.refreshing.store(false, Ordering::Release);
+        }
+    }
+
+    /// Asks for a refresh. `false` when the last one hasn't finished (the
+    /// request is dropped, and asked again on a later sample) or the thread
+    /// is gone.
+    fn request_refresh(&self) -> bool {
+        if self.shared.refreshing.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let sent = self.requests.as_ref().is_some_and(|requests| requests.send(()).is_ok());
+        if !sent {
+            self.shared.refreshing.store(false, Ordering::Release);
+        }
+        sent
+    }
+}
+
+impl Drop for HealthWorker {
+    fn drop(&mut self) {
+        // Closing the channel ends the loop once a read in progress is done.
+        self.requests = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
 /// Throughput, temperature and remaining life of the physical drives.
 pub struct DriveProvider {
     drives: Vec<SampledDrive>,
-    /// When the drives were last asked for temperature and wear.
+    /// When a health read was last asked for.
     last_health_read: Instant,
+    /// `None` when no drive has a temperature or wear sensor.
+    health: Option<HealthWorker>,
 }
 
 impl DriveProvider {
@@ -720,39 +868,56 @@ impl DriveProvider {
         number_repeated_names(&mut names);
 
         let mut sampled = Vec::new();
+        let mut first = Vec::new();
+        let mut sources = Vec::new();
         for (mut drive, device) in drives.into_iter().zip(names) {
-            let throughput = drive.backend.io_counters().is_some();
-            let health = drive.backend.health();
+            let throughput = drive.counters.io_counters().is_some();
+            let health = drive.health.as_mut().map(|source| source.health()).unwrap_or_default();
             let (temperature, life) =
                 (health.temperature.is_some(), health.life_remaining.is_some());
             if !(throughput || temperature || life) {
                 continue;
             }
+            if let Some(source) = drive.health.filter(|_| temperature || life) {
+                sources.push((sampled.len(), source));
+            }
+            first.push(health);
             sampled.push(SampledDrive {
                 index: drive.index,
                 device,
-                backend: drive.backend,
+                counters: drive.counters,
                 throughput,
                 temperature,
                 life,
                 read: RateTracker::default(),
                 write: RateTracker::default(),
-                health,
             });
         }
-        (!sampled.is_empty()).then_some(Self { drives: sampled, last_health_read: now })
+        if sampled.is_empty() {
+            return None;
+        }
+        let health = if sources.is_empty() { None } else { HealthWorker::start(sources, first) };
+        Some(Self { drives: sampled, last_health_read: now, health })
     }
 
     /// One sample taken at `now`, so tests control the elapsed time.
+    ///
+    /// Never waits for a drive's health: when a read is due it is handed to
+    /// the health thread, and the sample reports what the last read found.
+    /// The new values show from the first sample after that read finishes.
     fn sample_at(&mut self, now: Instant, out: &mut Vec<Option<f64>>) {
         let health_due =
             now.saturating_duration_since(self.last_health_read) >= HEALTH_MIN_INTERVAL;
-        if health_due {
+        if health_due
+            && let Some(worker) = &self.health
+            && worker.request_refresh()
+        {
             self.last_health_read = now;
         }
-        for drive in &mut self.drives {
+        let latest = self.health.as_ref().map(|worker| worker.shared.latest());
+        for (position, drive) in self.drives.iter_mut().enumerate() {
             if drive.throughput {
-                match drive.backend.io_counters() {
+                match drive.counters.io_counters() {
                     Some(counters) => {
                         out.push(drive.read.update(now, counters.bytes_read));
                         out.push(drive.write.update(now, counters.bytes_written));
@@ -760,14 +925,16 @@ impl DriveProvider {
                     None => out.extend([None, None]),
                 }
             }
-            if health_due && drive.has_health_sensors() {
-                drive.health = drive.backend.health();
-            }
+            let health = latest
+                .as_ref()
+                .and_then(|latest| latest.get(position))
+                .copied()
+                .unwrap_or_default();
             if drive.temperature {
-                out.push(drive.health.temperature);
+                out.push(health.temperature);
             }
             if drive.life {
-                out.push(drive.health.life_remaining);
+                out.push(health.life_remaining);
             }
         }
     }
@@ -1477,21 +1644,36 @@ mod tests {
 
     // ---- fakes ---------------------------------------------------------------
 
-    /// A drive that replays scripted counter and health reads and counts how
-    /// many times it was asked for health.
-    struct ScriptedDrive {
+    /// A drive's counters, replayed from a script.
+    struct ScriptedCounters {
         counters: Script<Option<IoCounters>>,
-        health: Script<Health>,
-        health_reads: Arc<AtomicU32>,
     }
 
-    impl DriveBackend for ScriptedDrive {
+    impl DriveBackend for ScriptedCounters {
         fn io_counters(&mut self) -> Option<IoCounters> {
             self.counters.next()
         }
+    }
 
+    /// A drive's health reads, replayed from a script. Each takes `delay`, as
+    /// a disk that is slow to answer a SMART command does, and is counted.
+    struct ScriptedHealth {
+        health: Script<Health>,
+        health_reads: Arc<AtomicU32>,
+        delay: Duration,
+        /// Panics on every read after the first (the probe), as a parser bug
+        /// would.
+        panics_after_probe: bool,
+    }
+
+    impl HealthBackend for ScriptedHealth {
         fn health(&mut self) -> Health {
-            self.health_reads.fetch_add(1, Ordering::Relaxed);
+            let earlier_reads = self.health_reads.fetch_add(1, Ordering::Relaxed);
+            assert!(
+                !(self.panics_after_probe && earlier_reads > 0),
+                "(health read): expected an answer | received: a panic in the test fake"
+            );
+            std::thread::sleep(self.delay);
             self.health.next()
         }
     }
@@ -1499,7 +1681,13 @@ mod tests {
     /// A machine whose drives are the scripted ones, keyed by drive number.
     #[derive(Default)]
     struct FakeDisks {
-        present: BTreeMap<u32, (DriveIdentity, ScriptedDrive)>,
+        present: BTreeMap<u32, (DriveIdentity, ScriptedCounters, ScriptedHealth)>,
+        /// How long each health read of the drives added next takes.
+        health_delay: Duration,
+        /// Whether the drives added next panic on health reads after the probe.
+        health_panics: bool,
+        /// Drives whose second handle can't be opened.
+        without_health_handle: Vec<u32>,
     }
 
     impl FakeDisks {
@@ -1518,13 +1706,34 @@ mod tests {
                 bus: "SATA",
                 size_bytes: 1 << 40,
             };
-            let drive = ScriptedDrive {
-                counters: Script::new(counters.iter().copied()),
+            let health = ScriptedHealth {
                 health: Script::new(healths.iter().copied()),
                 health_reads: health_reads.clone(),
+                delay: self.health_delay,
+                panics_after_probe: self.health_panics,
             };
-            self.present.insert(index, (identity, drive));
+            let counters = ScriptedCounters { counters: Script::new(counters.iter().copied()) };
+            self.present.insert(index, (identity, counters, health));
             health_reads
+        }
+
+        /// Makes the health reads of drives added after this take `delay`.
+        fn with_health_delay(mut self, delay: Duration) -> Self {
+            self.health_delay = delay;
+            self
+        }
+
+        /// Makes the drives added after this panic on health reads after the
+        /// probe.
+        fn with_panicking_health(mut self) -> Self {
+            self.health_panics = true;
+            self
+        }
+
+        /// Makes drive `index` open without a health handle, as a failed
+        /// second `CreateFileW` does.
+        fn without_health_handle(&mut self, index: u32) {
+            self.without_health_handle.push(index);
         }
 
         /// The provider for every drive added so far, built at `now`.
@@ -1534,9 +1743,11 @@ mod tests {
     }
 
     impl DriveOpener for FakeDisks {
-        fn open(&mut self, index: u32) -> Option<(DriveIdentity, Box<dyn DriveBackend>)> {
-            let (identity, drive) = self.present.remove(&index)?;
-            Some((identity, Box::new(drive)))
+        fn open(&mut self, index: u32) -> Option<OpenedDrive> {
+            let (identity, counters, health) = self.present.remove(&index)?;
+            let health = (!self.without_health_handle.contains(&index))
+                .then(|| -> Box<dyn HealthBackend> { Box::new(health) });
+            Some(OpenedDrive { identity, counters: Box::new(counters), health })
         }
     }
 
@@ -1553,6 +1764,29 @@ mod tests {
         let mut out = Vec::new();
         provider.sample_at(now, &mut out);
         out
+    }
+
+    /// Waits until the health thread has finished the read it was handed, or
+    /// fails after five seconds.
+    fn wait_for_health(provider: &DriveProvider) {
+        let worker = provider.health.as_ref().expect("(health thread): expected one");
+        let started = Instant::now();
+        while worker.shared.refreshing.load(Ordering::Acquire) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "(health thread): expected the read to finish within 5 s | received: still reading"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A sample at `now` that asks for health when it is due, then, once the
+    /// health thread is done, a second at the same `now` that shows what the
+    /// read found. Returns the second.
+    fn sample_after_health_read(provider: &mut DriveProvider, now: Instant) -> Vec<Option<f64>> {
+        sample(provider, now);
+        wait_for_health(provider);
+        sample(provider, now)
     }
 
     // ---- enumeration -------------------------------------------------------
@@ -1714,16 +1948,26 @@ mod tests {
         assert_eq!(sample(&mut provider, start + 4 * ONE_SECOND)[2..], [Some(30.0), Some(99.0)]);
         assert_eq!(health_reads(), 1, "4 s is under the minimum interval");
 
+        let due = start + Duration::from_millis(4_500);
         assert_eq!(
-            sample(&mut provider, start + Duration::from_millis(4_500))[2..],
+            sample(&mut provider, due)[2..],
+            [Some(30.0), Some(99.0)],
+            "the sample that asks for the read still shows the earlier values"
+        );
+        wait_for_health(&provider);
+        assert_eq!(health_reads(), 2);
+        assert_eq!(sample(&mut provider, due)[2..], [Some(31.0), Some(98.0)]);
+
+        // The interval counts from the last read, not from the probe.
+        assert_eq!(
+            sample_after_health_read(&mut provider, start + 8 * ONE_SECOND)[2..],
             [Some(31.0), Some(98.0)]
         );
         assert_eq!(health_reads(), 2);
-
-        // The interval counts from the last read, not from the probe.
-        assert_eq!(sample(&mut provider, start + 8 * ONE_SECOND)[2..], [Some(31.0), Some(98.0)]);
-        assert_eq!(health_reads(), 2);
-        assert_eq!(sample(&mut provider, start + 9 * ONE_SECOND)[2..], [Some(32.0), Some(97.0)]);
+        assert_eq!(
+            sample_after_health_read(&mut provider, start + 9 * ONE_SECOND)[2..],
+            [Some(32.0), Some(97.0)]
+        );
         assert_eq!(health_reads(), 3);
     }
 
@@ -1735,7 +1979,7 @@ mod tests {
         let start = Instant::now();
         let mut provider = disks.provider(start).unwrap();
         assert_eq!(sample(&mut provider, start), [Some(30.0)]);
-        assert_eq!(sample(&mut provider, start + 5 * ONE_SECOND), [None]);
+        assert_eq!(sample_after_health_read(&mut provider, start + 5 * ONE_SECOND), [None]);
     }
 
     #[test]
@@ -1745,6 +1989,159 @@ mod tests {
         let start = Instant::now() + 10 * ONE_SECOND;
         let mut provider = disks.provider(start).unwrap();
         sample(&mut provider, start - 5 * ONE_SECOND);
+        wait_for_health(&provider);
         assert_eq!(reads.load(Ordering::Relaxed), 1);
+    }
+
+    /// Regression for #418: the health read ran inside `sample_at`, so a drive
+    /// that took 115 to 271 ms to answer a SMART or NVMe log command delayed
+    /// the whole sample.
+    #[test]
+    fn a_slow_health_read_does_not_hold_up_a_sample() {
+        let delay = Duration::from_millis(400);
+        let mut disks = FakeDisks::default().with_health_delay(delay);
+        let reads = disks.add(
+            0,
+            "Slow",
+            &[counters(0, 0)],
+            &[health(Some(30.0), None), health(Some(41.0), None)],
+        );
+        let start = Instant::now();
+        let mut provider = disks.provider(start).unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 1, "the probe read is made while building");
+
+        let due = start + 5 * ONE_SECOND;
+        let before = Instant::now();
+        let shown = sample(&mut provider, due);
+        let took = before.elapsed();
+        assert!(
+            took < delay,
+            "(sample while a health read is due): expected to return before the {delay:?} read ends |              received: {took:?}"
+        );
+        assert_eq!(
+            shown[2..],
+            [Some(30.0)],
+            "(sample while the read runs): expected the earlier temperature"
+        );
+
+        wait_for_health(&provider);
+        assert_eq!(
+            sample(&mut provider, due)[2..],
+            [Some(41.0)],
+            "(sample after the read): expected the new temperature"
+        );
+    }
+
+    /// Regression: a drive whose second handle failed to open was left out
+    /// altogether, where it used to show its throughput.
+    #[test]
+    fn a_drive_whose_health_handle_cannot_open_still_reports_its_counters() {
+        let mut disks = FakeDisks::default();
+        let reads = disks.add(
+            0,
+            "One handle",
+            &[counters(0, 0), counters(0, 0), counters(1_000, 500)],
+            &[health(Some(30.0), Some(90.0))],
+        );
+        disks.without_health_handle(0);
+        let start = Instant::now();
+        let mut provider = disks.provider(start).unwrap();
+        let keys: Vec<_> = provider.sensors().into_iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["disk0.read", "disk0.write"], "(sensors): expected counters only");
+        assert!(provider.health.is_none(), "(health thread): expected none");
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "(health reads): expected none");
+        sample(&mut provider, start);
+        assert_eq!(
+            sample(&mut provider, start + ONE_SECOND),
+            [Some(1_000.0), Some(500.0)],
+            "(sample): expected the throughput"
+        );
+    }
+
+    /// A read still running when the next is due is not stacked behind it, and
+    /// is asked for again on the next sample.
+    #[test]
+    fn a_health_read_that_is_still_running_is_not_asked_for_again() {
+        let delay = Duration::from_millis(300);
+        let mut disks = FakeDisks::default().with_health_delay(delay);
+        let reads = disks.add(
+            0,
+            "Slow",
+            &[counters(0, 0)],
+            &[health(Some(30.0), None), health(Some(41.0), None), health(Some(42.0), None)],
+        );
+        let start = Instant::now();
+        let mut provider = disks.provider(start).unwrap();
+
+        sample(&mut provider, start + 5 * ONE_SECOND);
+        sample(&mut provider, start + 10 * ONE_SECOND);
+        wait_for_health(&provider);
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            2,
+            "(health reads): expected the probe and one, not a second while the first ran"
+        );
+        assert_eq!(
+            sample_after_health_read(&mut provider, start + 11 * ONE_SECOND)[2..],
+            [Some(42.0)],
+            "(sample after the refused request): expected a read to start on the next sample"
+        );
+    }
+
+    #[test]
+    fn dropping_the_provider_ends_the_health_thread() {
+        let mut disks = FakeDisks::default();
+        let reads = disks.add(0, "D", &[counters(0, 0)], &[health(Some(30.0), None)]);
+        let provider = disks.provider(Instant::now()).unwrap();
+        // The thread's source holds the counter's other handle.
+        assert_eq!(
+            Arc::strong_count(&reads),
+            2,
+            "(health read counter handles): expected the test's and the thread's"
+        );
+        drop(provider);
+        assert_eq!(
+            Arc::strong_count(&reads),
+            1,
+            "(health read counter handles after the drop): expected only the test's, so the              health thread has ended"
+        );
+    }
+
+    #[test]
+    fn a_drive_with_no_health_sensor_starts_no_thread() {
+        let mut disks = FakeDisks::default();
+        let reads = disks.add(0, "Counters only", &[counters(0, 0)], &[Health::default()]);
+        let provider = disks.provider(Instant::now()).unwrap();
+        assert!(provider.health.is_none(), "(health thread): expected none");
+        assert_eq!(
+            Arc::strong_count(&reads),
+            1,
+            "(health source): expected it dropped with the probe"
+        );
+    }
+
+    /// A health read that panics must not leave the last temperature on show
+    /// for good.
+    #[test]
+    fn a_health_thread_that_panics_blanks_the_values() {
+        let mut disks = FakeDisks::default().with_panicking_health();
+        disks.add(0, "Buggy", &[counters(0, 0)], &[health(Some(30.0), Some(90.0))]);
+        let start = Instant::now();
+        let mut provider = disks.provider(start).unwrap();
+        assert_eq!(sample(&mut provider, start)[2..], [Some(30.0), Some(90.0)]);
+
+        sample(&mut provider, start + 5 * ONE_SECOND);
+        let started = Instant::now();
+        loop {
+            let shown = sample(&mut provider, start + 5 * ONE_SECOND);
+            if shown[2..] == [None, None] {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "(values after the health thread panicked): expected none | received: {shown:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }

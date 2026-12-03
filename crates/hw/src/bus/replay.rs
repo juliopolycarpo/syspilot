@@ -179,8 +179,8 @@ impl<M: Msr> Msr for RecordingMsr<M> {
     }
 
     fn read_many(&mut self, requests: &[(LogicalCpu, u32)], out: &mut Vec<Result<u64, BusError>>) {
-        // Forward the whole batch so a wrapped `PawnMsr` still pins once per
-        // run, then record what came back.
+        // Forward the whole batch so a wrapped `PawnMsr` still hands each
+        // processor's thread its registers at once, then record what came back.
         let first = out.len();
         self.inner.read_many(requests, out);
         for (&(cpu, register), result) in requests.iter().zip(&out[first..]) {

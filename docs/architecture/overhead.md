@@ -144,6 +144,37 @@ run, over 60 seconds: the service used 0.05% of one processor and 1.8 MB of
 private memory, the worker 0.4% and 8.7 MB. After the app closed, the worker
 was gone within 30 seconds and the service's processor time stopped growing.
 
+### The sensor worker's reader threads
+
+The worker reads per-core registers on one thread per core, pinned once
+(decision 84), so the sampling thread never moves between processors. Measured
+on the Xeon E5-2680 v4 (14 cores, 28 threads) with the scratch bench's `hub`
+mode (60 one-second samples, release build, driver 2.2.0, two runs each):
+
+| | Before (`53d2a35`) | After |
+| --- | --- | --- |
+| Threads of the process once it samples | 4 | 18 (14 reader threads) |
+| Private memory | 3.65 MB | 4.33 to 4.43 MB (+0.7 to 0.8 MB, about 54 KB a thread) |
+| Sampling thread's CPU per sample, median | 3.2 to 3.6 ms | 2.6 to 3.1 ms |
+| Wall time per sample, median | 5.8 ms | 4.0 to 4.1 ms |
+| Process CPU over the run | 250 to 328 ms | 203 to 297 ms |
+
+The bench probes the same providers as the worker, so the rows are what the
+readers add. A machine has one reader per core its processor provider reads,
+not per logical processor: 2 on a 4-thread machine with Hyper-Threading, 4 on 8
+threads, 32 on 64. Each thread reserves 256 KiB of stack, which is address
+space and not private memory.
+
+The drive provider adds one more thread (decision 85) that reads temperature
+and wear, so a slow drive delays only its own values. With both: 19 threads and
+4.34 to 4.49 MB of private memory, the same memory within the run-to-run
+spread. The stalls the threads remove, in the bench's `hub-trace` mode (60
+samples a run): before, 3 of 60 samples took over 100 ms in one run (up to 641
+ms, 638 ms of it in the storage provider) and none in another; after, none in
+two runs, and the slowest sample took 24 ms and 69 ms. In `hub` mode the mean
+wall time per sample fell from 14.8 and 21.6 ms to 3.7 and 4.2 ms, and the
+slowest from 54 and 118 ms to 36 and 20 ms.
+
 ### The app
 
 The app has no budget. These are release-build figures in demo mode at

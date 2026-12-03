@@ -142,8 +142,8 @@ reference machine `0x641` and `0x64D` pass the allow-list but fail with
 `STATUS_PRIVILEGED_INSTRUCTION` (the processor raises `#GP`: no such domain),
 and `0x1A0`, `0x1FC` and `0x3A` are refused with `STATUS_ACCESS_DENIED`.
 
-The module does not pin the calling thread. The caller sets the thread
-affinity to the target core before each per-core read.
+The module does not pin the calling thread. SysPilot reads each core on a
+thread pinned to it once (decision 84), so the caller never moves per read.
 
 ### AMDFamily17
 

@@ -200,7 +200,8 @@ pub struct IntelCpuProvider {
 }
 
 /// What [`IntelCpuProvider::sample`] reads, grouped so that the registers of
-/// one processor are adjacent: `PawnMsr` pins the thread once per run. The
+/// one processor are adjacent: `PawnMsr` hands a processor's thread one job per
+/// run. The
 /// first core is `package_cpu`, so everything of the package comes before the
 /// other cores.
 fn sample_requests(
@@ -876,13 +877,13 @@ mod tests {
         }
     }
 
-    /// What reads cost a `PawnMsr`: registers read, and calls to
-    /// `SetThreadGroupAffinity` (two per `read`; one per run of one processor
-    /// plus one restore per `read_many`).
+    /// What reads cost a `PawnMsr`: registers read, and hand-offs to a
+    /// processor's thread (one per `read`; one per run of one processor in a
+    /// `read_many`). No read moves the sampling thread.
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     struct MsrCost {
         registers: usize,
-        affinity_calls: usize,
+        hand_offs: usize,
     }
 
     /// A [`ReplayMsr`] that keeps count of its [`MsrCost`].
@@ -902,7 +903,7 @@ mod tests {
         fn read(&mut self, cpu: LogicalCpu, register: u32) -> Result<u64, BusError> {
             let mut cost = locked(&self.cost);
             cost.registers += 1;
-            cost.affinity_calls += 2;
+            cost.hand_offs += 1;
             self.inner.read(cpu, register)
         }
 
@@ -922,7 +923,7 @@ mod tests {
             {
                 let mut cost = locked(&self.cost);
                 cost.registers += requests.len();
-                cost.affinity_calls += runs + usize::from(runs > 0);
+                cost.hand_offs += runs;
             }
             self.inner.read_many(requests, out);
         }
@@ -945,14 +946,14 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_pins_the_thread_once_per_core_and_not_once_per_register() {
+    fn a_sample_hands_each_processor_one_job_and_not_one_per_register() {
         // 8 cores and the package and DRAM counters: 1 + 2 + 8 = 11 registers.
-        // One run on the package processor, one per other core, one restore:
-        // 9 calls where a pin per register would make 22.
+        // One run on the package processor and one per other core: 8 hand-offs
+        // where one per register would make 11.
         assert_eq!(
             cost_of_one_sample(0x4F, 8),
-            MsrCost { registers: 11, affinity_calls: 9 },
-            "(intel sample cost): expected 11 registers in 9 affinity calls"
+            MsrCost { registers: 11, hand_offs: 8 },
+            "(intel sample cost): expected 11 registers in 8 hand-offs"
         );
     }
 

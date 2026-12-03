@@ -7,7 +7,9 @@
 //! exact driver calls, which is how the "reads only" rule is checked at the
 //! lowest level.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::{Arc, mpsc};
 
 use syspilot_pawnio::Executor;
 use windows_sys::Win32::System::Kernel::PROCESSOR_NUMBER;
@@ -75,22 +77,15 @@ impl ProcessorScheduler for SystemProcessorScheduler {
 /// apart from a failed pin.
 const RESTORE_OPERATION: &str = "SetThreadGroupAffinity (restoring the previous affinity)";
 
-/// Pins the calling thread to one logical processor and restores the
-/// previous affinity on [`ThreadPin::release`]. [`ThreadPin::move_to`] moves
-/// the pin to another processor without touching the affinity to restore.
+/// Pins the calling thread to one logical processor. [`ThreadPin::release`]
+/// restores the previous affinity, which only a failed pin needs: a reader
+/// thread keeps its pin until it ends.
 ///
-/// The pin holds no reference to the scheduler, so a batch can keep it
-/// across loop iterations that also need the scheduler to pin the first
-/// time. There is no `Drop`: every path calls `release`, which is also where
-/// a failed restore is reported. A panic between pin and release leaves the
-/// thread pinned, which ends with that thread, since nothing in the sampling
-/// path catches a panic.
+/// There is no `Drop`: every path that wants the affinity back calls
+/// `release`, which is also where a failed restore is reported.
 #[must_use = "release the pin to restore the affinity"]
 struct ThreadPin {
     previous: GROUP_AFFINITY,
-    /// The processor the thread is pinned to and confirmed running on, or
-    /// `None` when the last pin call did not land it there.
-    current: Option<LogicalCpu>,
 }
 
 impl ThreadPin {
@@ -98,30 +93,13 @@ impl ThreadPin {
     /// the affinity before returning the error.
     fn to(scheduler: &mut dyn ProcessorScheduler, cpu: LogicalCpu) -> Result<Self, BusError> {
         let previous = scheduler.set_affinity(Self::affinity_of(cpu)).map_err(Self::os_error)?;
-        let mut pin = Self { previous, current: None };
-        match pin.confirm_running_on(scheduler, cpu) {
+        let pin = Self { previous };
+        match Self::confirm_running_on(scheduler, cpu) {
             Ok(()) => Ok(pin),
             // A failed restore is the worse news (the thread stays pinned),
             // so it wins over the mismatch.
             Err(mismatch) => pin.release(scheduler).and(Err(mismatch)),
         }
-    }
-
-    /// Pins the thread to `cpu` instead and checks it runs there. When the
-    /// affinity call fails the thread stays where it was and `current` is
-    /// unchanged. When the thread doesn't land on `cpu`, `current` is `None`,
-    /// so the next request for the same processor pins and checks again.
-    fn move_to(
-        &mut self,
-        scheduler: &mut dyn ProcessorScheduler,
-        cpu: LogicalCpu,
-    ) -> Result<(), BusError> {
-        if self.current == Some(cpu) {
-            return Ok(());
-        }
-        scheduler.set_affinity(Self::affinity_of(cpu)).map_err(Self::os_error)?;
-        self.current = None;
-        self.confirm_running_on(scheduler, cpu)
     }
 
     /// Restores the affinity the thread had before the pin.
@@ -144,7 +122,6 @@ impl ThreadPin {
     /// <https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadaffinitymask>
     /// <https://learn.microsoft.com/en-us/windows/win32/api/processtopologyapi/nf-processtopologyapi-setthreadgroupaffinity>
     fn confirm_running_on(
-        &mut self,
         scheduler: &mut dyn ProcessorScheduler,
         cpu: LogicalCpu,
     ) -> Result<(), BusError> {
@@ -162,7 +139,6 @@ impl ThreadPin {
                 ));
             }
         }
-        self.current = Some(cpu);
         Ok(())
     }
 
@@ -175,58 +151,217 @@ impl ThreadPin {
     }
 }
 
-/// `ioctl_read_msr` with the thread pinned to the target processor.
+/// The scheduler a reader thread uses, made for the processor it serves.
+type SchedulerFactory = Arc<dyn Fn(LogicalCpu) -> Box<dyn ProcessorScheduler> + Send + Sync>;
+
+/// Stack reserve of a reader thread. A read is one driver call and a few
+/// small buffers; Rust's default of 2 MiB would reserve 56 MiB of address
+/// space for a 28-thread machine for nothing.
+const READER_STACK_BYTES: usize = 256 * 1024;
+
+/// The results of one reader thread's registers, tagged with the slot of the
+/// plan they belong to.
+type ReadReply = (usize, Vec<Result<u64, BusError>>);
+
+/// What a reader thread is asked to read.
+struct ReadJob {
+    /// Position of the job in the `read_many` that sent it.
+    slot: usize,
+    /// Registers to read, in order.
+    registers: Vec<u32>,
+    reply: mpsc::Sender<ReadReply>,
+}
+
+/// One thread pinned to one logical processor, waiting for jobs.
+///
+/// The thread pins itself when its first job arrives, so the move to a parked
+/// core (the slow part of a per-read move, decision 84) happens once, in parallel with the other readers, and never on the sampling
+/// thread. The pin is kept until the thread ends. A pin that fails (or lands
+/// elsewhere) answers that job with the error and is tried again with the
+/// next one, as the single read did.
+struct PinnedReader {
+    /// `None` only while dropping, so the thread sees its channel close.
+    jobs: Option<mpsc::Sender<ReadJob>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PinnedReader {
+    fn spawn(
+        cpu: LogicalCpu,
+        module: Arc<dyn Executor>,
+        scheduler: Box<dyn ProcessorScheduler>,
+    ) -> Result<Self, BusError> {
+        let (jobs, inbox) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name(format!("syspilot-msr-{}-{}", cpu.group, cpu.index))
+            .stack_size(READER_STACK_BYTES)
+            .spawn(move || Self::serve(cpu, &*module, scheduler, &inbox))
+            .map_err(|error| {
+                BusError::rejected(
+                    "pinned reader thread",
+                    format!("a thread for processor {}:{}", cpu.group, cpu.index),
+                    error.to_string(),
+                )
+            })?;
+        Ok(Self { jobs: Some(jobs), thread: Some(thread) })
+    }
+
+    /// The thread's loop: blocks on the inbox, so it costs nothing between
+    /// samples, and ends when the sender is dropped.
+    fn serve(
+        cpu: LogicalCpu,
+        module: &dyn Executor,
+        mut scheduler: Box<dyn ProcessorScheduler>,
+        inbox: &mpsc::Receiver<ReadJob>,
+    ) {
+        let mut pinned = false;
+        for job in inbox {
+            let placed = if pinned {
+                Ok(())
+            } else {
+                ThreadPin::to(&mut *scheduler, cpu).map(|_kept_until_the_thread_ends| pinned = true)
+            };
+            let values = job
+                .registers
+                .iter()
+                .map(|&register| match &placed {
+                    // A failed pin leaves the thread elsewhere: never read there.
+                    Err(error) => Err(error.clone()),
+                    Ok(()) => module
+                        .execute_scalar("ioctl_read_msr", &[u64::from(register)])
+                        .map_err(BusError::from),
+                })
+                .collect();
+            // The caller may have stopped waiting; nothing to do then.
+            let _ = job.reply.send((job.slot, values));
+        }
+    }
+
+    /// Whether the job reached the thread.
+    fn send(&self, job: ReadJob) -> bool {
+        self.jobs.as_ref().is_some_and(|jobs| jobs.send(job).is_ok())
+    }
+}
+
+impl Drop for PinnedReader {
+    fn drop(&mut self) {
+        // Closing the channel ends the loop; the join returns once a read in
+        // progress is done, so no thread outlives the bus.
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The error for a reader that went away before it answered.
+fn reader_ended(cpu: LogicalCpu) -> BusError {
+    BusError::rejected(
+        "pinned reader thread",
+        format!("an answer from the thread of processor {}:{}", cpu.group, cpu.index),
+        "the thread ended",
+    )
+}
+
+/// `ioctl_read_msr` on threads pinned to the target processors.
+///
+/// The driver module reads on whichever processor runs the call, so each
+/// logical processor read gets one thread, pinned once and kept until the
+/// `PawnMsr` is dropped. The first read of a processor starts its thread;
+/// a processor nothing asks for never gets one. [`Msr::read_many`] hands each
+/// thread its registers and waits for all of them, so the sampling thread
+/// never moves between processors.
 pub struct PawnMsr {
     module: Arc<dyn Executor>,
-    scheduler: Box<dyn ProcessorScheduler>,
+    schedulers: SchedulerFactory,
+    readers: HashMap<LogicalCpu, PinnedReader>,
 }
 
 impl PawnMsr {
     /// Wraps a handle holding `IntelMSR` or `AMDFamily17`.
     pub fn new(module: Arc<dyn Executor>) -> Self {
-        Self { module, scheduler: Box::new(SystemProcessorScheduler) }
+        Self::with_schedulers(module, Arc::new(|_| Box::new(SystemProcessorScheduler)))
     }
 
-    #[cfg(test)]
-    fn with_scheduler(module: Arc<dyn Executor>, scheduler: Box<dyn ProcessorScheduler>) -> Self {
-        Self { module, scheduler }
+    fn with_schedulers(module: Arc<dyn Executor>, schedulers: SchedulerFactory) -> Self {
+        Self { module, schedulers, readers: HashMap::new() }
+    }
+
+    /// Hands `job` to the reader of `cpu`, starting the reader when there is none.
+    fn dispatch(&mut self, cpu: LogicalCpu, job: ReadJob) -> Result<(), BusError> {
+        let reader = match self.readers.entry(cpu) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(free) => {
+                free.insert(PinnedReader::spawn(cpu, self.module.clone(), (self.schedulers)(cpu))?)
+            }
+        };
+        if reader.send(job) {
+            Ok(())
+        } else {
+            // The thread is gone (its channel is closed): start a new one next time.
+            self.readers.remove(&cpu);
+            Err(reader_ended(cpu))
+        }
     }
 }
 
 impl Msr for PawnMsr {
-    /// A failed restore of the affinity is returned instead of the value: the
-    /// sampling thread is still pinned and the caller must hear about it.
     fn read(&mut self, cpu: LogicalCpu, register: u32) -> Result<u64, BusError> {
-        let pin = ThreadPin::to(&mut *self.scheduler, cpu)?;
-        let value = self.module.execute_scalar("ioctl_read_msr", &[u64::from(register)]);
-        pin.release(&mut *self.scheduler)?;
-        Ok(value?)
+        let mut out = Vec::with_capacity(1);
+        self.read_many(&[(cpu, register)], &mut out);
+        out.pop().unwrap_or_else(|| Err(reader_ended(cpu)))
     }
 
-    /// Pins the thread once for the whole batch and moves the pin when the
-    /// processor changes, so a batch grouped by processor costs one
-    /// `SetThreadGroupAffinity` call per group plus one to restore, where
-    /// [`PawnMsr::read`] costs two per register.
-    ///
-    /// `out` keeps one result per request, so a failed restore replaces the
-    /// last result of the batch.
+    /// Groups the requests by processor, hands each reader its registers (in
+    /// request order) and collects the answers, so the readers pin and read
+    /// at the same time and a slow processor delays only its own registers.
+    /// `out` gets one result per request, in request order.
     fn read_many(&mut self, requests: &[(LogicalCpu, u32)], out: &mut Vec<Result<u64, BusError>>) {
-        let mut pin: Option<ThreadPin> = None;
-        for &(cpu, register) in requests {
-            let placed = match pin.as_mut() {
-                Some(pin) => pin.move_to(&mut *self.scheduler, cpu),
-                None => ThreadPin::to(&mut *self.scheduler, cpu).map(|first| pin = Some(first)),
-            };
-            // A failed move leaves the thread elsewhere: never read there.
-            out.push(placed.and_then(|()| {
-                Ok(self.module.execute_scalar("ioctl_read_msr", &[u64::from(register)])?)
-            }));
+        // One entry per processor, in order of first appearance, with the
+        // positions in `requests` it serves.
+        let mut plan: Vec<(LogicalCpu, Vec<usize>)> = Vec::new();
+        let mut slot_of: HashMap<LogicalCpu, usize> = HashMap::new();
+        for (position, &(cpu, _)) in requests.iter().enumerate() {
+            let slot = *slot_of.entry(cpu).or_insert_with(|| {
+                plan.push((cpu, Vec::new()));
+                plan.len() - 1
+            });
+            plan[slot].1.push(position);
         }
-        if let Some(Err(restore_error)) = pin.map(|pin| pin.release(&mut *self.scheduler))
-            && let Some(last) = out.last_mut()
-        {
-            *last = Err(restore_error);
+
+        let mut results: Vec<Option<Result<u64, BusError>>> = vec![None; requests.len()];
+        let (reply, answers) = mpsc::channel();
+        let mut waiting = 0usize;
+        for (slot, (cpu, positions)) in plan.iter().enumerate() {
+            let registers = positions.iter().map(|&position| requests[position].1).collect();
+            match self.dispatch(*cpu, ReadJob { slot, registers, reply: reply.clone() }) {
+                Ok(()) => waiting += 1,
+                Err(error) => {
+                    for &position in positions {
+                        results[position] = Some(Err(error.clone()));
+                    }
+                }
+            }
         }
+        // Only the jobs hold a sender now, so a reader that dies without
+        // answering ends the wait instead of blocking it.
+        drop(reply);
+        while waiting > 0 {
+            let Ok((slot, values)) = answers.recv() else { break };
+            for (&position, value) in plan[slot].1.iter().zip(values) {
+                results[position] = Some(value);
+            }
+            waiting -= 1;
+        }
+
+        out.extend(results.into_iter().enumerate().map(|(position, result)| {
+            result.unwrap_or_else(|| {
+                // No answer: forget the reader so the next sample starts a new one.
+                let cpu = requests[position].0;
+                self.readers.remove(&cpu);
+                Err(reader_ended(cpu))
+            })
+        }));
     }
 }
 
@@ -679,6 +814,8 @@ mod tests {
         switches: usize,
         /// The Win32 error the restore of `original` fails with, if any.
         restore_fails_with: Option<u32>,
+        /// How long every affinity call takes, as a parked core does.
+        affinity_delay: std::time::Duration,
     }
 
     /// A `ProcessorScheduler` with a scripted thread and processor. Clones
@@ -701,6 +838,7 @@ mod tests {
                     landings: Vec::new(),
                     switches: 0,
                     restore_fails_with: None,
+                    affinity_delay: std::time::Duration::ZERO,
                 })),
             }
         }
@@ -719,6 +857,11 @@ mod tests {
             self
         }
 
+        fn slow_affinity(self, delay: std::time::Duration) -> Self {
+            self.state.lock().unwrap().affinity_delay = delay;
+            self
+        }
+
         fn affinity_calls(&self) -> Vec<(u16, usize)> {
             self.state.lock().unwrap().affinity_calls.clone()
         }
@@ -734,6 +877,9 @@ mod tests {
 
     impl ProcessorScheduler for FakeProcessorScheduler {
         fn set_affinity(&mut self, target: GROUP_AFFINITY) -> Result<GROUP_AFFINITY, u32> {
+            let delay = self.locked().affinity_delay;
+            // Outside the lock: a slow call must not hold up the test's reads.
+            std::thread::sleep(delay);
             let mut state = self.locked();
             let wanted = (target.Group, target.Mask);
             state.affinity_calls.push(wanted);
@@ -783,66 +929,290 @@ mod tests {
         (cpu.group, cpu.mask())
     }
 
-    /// Regression: the restore of the affinity was only checked with
-    /// `debug_assert`, so a release build left the thread pinned and returned
-    /// the reading as if nothing had happened.
+    /// The fakes handed to reader threads, one per processor, in the order the
+    /// threads asked for them. A test keeps the list to see every call after
+    /// the threads are gone.
+    type MadeSchedulers = Arc<std::sync::Mutex<Vec<(LogicalCpu, FakeProcessorScheduler)>>>;
+
+    /// A factory that gives each reader thread its own fake, set up by
+    /// `configure`. A fake shared between threads would have one "current
+    /// processor" for all of them.
+    fn fleet(
+        configure: impl Fn(LogicalCpu, FakeProcessorScheduler) -> FakeProcessorScheduler
+        + Send
+        + Sync
+        + 'static,
+    ) -> (MadeSchedulers, SchedulerFactory) {
+        let made = MadeSchedulers::default();
+        let record = made.clone();
+        let factory: SchedulerFactory = Arc::new(move |cpu| {
+            let fake = configure(cpu, FakeProcessorScheduler::new());
+            record.lock().unwrap().push((cpu, fake.clone()));
+            fake.boxed()
+        });
+        (made, factory)
+    }
+
+    fn fake_of(made: &MadeSchedulers, cpu: LogicalCpu) -> FakeProcessorScheduler {
+        let made = made.lock().unwrap();
+        let found = made.iter().find(|(owner, _)| *owner == cpu);
+        match found {
+            Some((_, fake)) => fake.clone(),
+            None => panic!(
+                "(reader thread): expected one started for processor {}:{} | received: {:?}",
+                cpu.group,
+                cpu.index,
+                made.iter().map(|(owner, _)| *owner).collect::<Vec<_>>()
+            ),
+        }
+    }
+
+    /// A module that answers `register + 0x1000` and notes the thread each
+    /// read ran on, so results can be matched to requests without a queue
+    /// order that parallel readers would shuffle.
+    #[derive(Default)]
+    struct EchoModule {
+        reads: std::sync::Mutex<Vec<(u64, std::thread::ThreadId)>>,
+    }
+
+    impl EchoModule {
+        fn registers_read(&self) -> Vec<u64> {
+            self.reads.lock().unwrap().iter().map(|&(register, _)| register).collect()
+        }
+
+        fn thread_of(&self, register: u64) -> std::thread::ThreadId {
+            let reads = self.reads.lock().unwrap();
+            let found = reads.iter().find(|&&(read, _)| read == register);
+            match found {
+                Some(&(_, thread)) => thread,
+                None => panic!(
+                    "(module reads): expected register {register:#x} | received: {:?}",
+                    reads.iter().map(|&(read, _)| read).collect::<Vec<_>>()
+                ),
+            }
+        }
+    }
+
+    impl Executor for EchoModule {
+        fn execute(
+            &self,
+            function: &str,
+            input: &[u64],
+            output: &mut [u64],
+        ) -> Result<(), DriverError> {
+            assert_eq!(function, "ioctl_read_msr", "(module call): expected an MSR read");
+            self.reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((input[0], std::thread::current().id()));
+            output[0] = input[0] + 0x1000;
+            Ok(())
+        }
+    }
+
+    fn echo_msr(factory: SchedulerFactory) -> (PawnMsr, Arc<EchoModule>) {
+        let module = Arc::new(EchoModule::default());
+        (PawnMsr::with_schedulers(module.clone(), factory), module)
+    }
+
+    /// The point of the pinned readers: a core that is slow to move onto
+    /// (a parked one waking) is paid for when its reader starts, not on every
+    /// sample.
     #[test]
-    fn a_failed_restore_of_the_affinity_is_returned_by_read() {
-        let (scripted, module) = scripted();
-        scripted.reply_ok(&[5]);
-        let fake = FakeProcessorScheduler::new().failing_restore(5);
-        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
-        let error = msr.read(CPU_1, 0x1A2).unwrap_err();
-        assert_eq!(
-            error,
-            BusError::Os { operation: RESTORE_OPERATION, win32: 5 },
-            "(restore after read): expected the restore error | received: {error}"
+    fn a_slow_move_onto_a_processor_is_paid_once_and_not_per_sample() {
+        let delay = std::time::Duration::from_millis(300);
+        let (made, factory) = fleet(move |_, fake| fake.slow_affinity(delay));
+        let (mut msr, _) = echo_msr(factory);
+        let requests = [(CPU_1, 0x10), (CPU_2, 0x20)];
+        let mut out = Vec::new();
+
+        let started = std::time::Instant::now();
+        msr.read_many(&requests, &mut out);
+        let first = started.elapsed();
+        assert!(
+            first >= delay,
+            "(first sample): expected to wait for the pin, at least {delay:?} | received: {first:?}"
         );
-        assert_eq!(
-            scripted.calls().len(),
-            1,
-            "(driver calls): expected the read to happen before the restore"
+
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            out.clear();
+            msr.read_many(&requests, &mut out);
+        }
+        let later = started.elapsed();
+        assert!(
+            later < delay,
+            "(five later samples): expected less than one pin, {delay:?} | received: {later:?}"
+        );
+        assert_eq!(out, [Ok(0x1010), Ok(0x1020)], "(last sample): expected both values");
+        for cpu in [CPU_1, CPU_2] {
+            assert_eq!(
+                fake_of(&made, cpu).affinity_calls(),
+                [mask_of(cpu)],
+                "(affinity calls of {}:{}): expected one pin for six samples",
+                cpu.group,
+                cpu.index
+            );
+        }
+    }
+
+    /// The readers pin at the same time: two cores that each take 300 ms to
+    /// move onto cost one wait, not two.
+    #[test]
+    fn readers_pin_at_the_same_time() {
+        let delay = std::time::Duration::from_millis(300);
+        let (_, factory) = fleet(move |_, fake| fake.slow_affinity(delay));
+        let (mut msr, _) = echo_msr(factory);
+        let mut out = Vec::new();
+        let started = std::time::Instant::now();
+        msr.read_many(&[(CPU_1, 0x10), (CPU_2, 0x20)], &mut out);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < delay * 2,
+            "(first sample of two processors): expected overlapping pins, under {:?} | \
+             received: {elapsed:?}",
+            delay * 2
         );
     }
 
     #[test]
-    fn a_failed_restore_of_the_affinity_replaces_the_last_result_of_a_batch() {
-        let (scripted, module) = scripted();
-        scripted.reply_ok(&[1]).reply_ok(&[2]).reply_ok(&[3]);
-        let fake = FakeProcessorScheduler::new().failing_restore(5);
-        let mut out = Vec::new();
-        PawnMsr::with_scheduler(module, fake.boxed())
-            .read_many(&[(CPU_1, 0x10), (CPU_1, 0x11), (CPU_2, 0x12)], &mut out);
+    fn results_come_back_one_per_request_in_request_order() {
+        let (_, factory) = fleet(|_, fake| fake);
+        let (mut msr, module) = echo_msr(factory);
+        let cpu_3 = LogicalCpu { group: 0, index: 3 };
+        let requests = [(CPU_1, 0x10), (CPU_2, 0x20), (CPU_1, 0x11), (cpu_3, 0x30), (CPU_2, 0x21)];
+        let mut out = vec![Ok(7)];
+        msr.read_many(&requests, &mut out);
         assert_eq!(
             out,
-            [Ok(1), Ok(2), Err(BusError::Os { operation: RESTORE_OPERATION, win32: 5 })],
-            "(batch results): expected one per request, the restore error last"
+            [Ok(7), Ok(0x1010), Ok(0x1020), Ok(0x1011), Ok(0x1030), Ok(0x1021)],
+            "(batch results): expected the existing entry, then one value per request in order"
+        );
+        let on_cpu_1: Vec<u64> = module
+            .registers_read()
+            .into_iter()
+            .filter(|register| register & 0xF0 == 0x10)
+            .collect();
+        assert_eq!(on_cpu_1, [0x10, 0x11], "(reads of processor 0:1): expected request order");
+    }
+
+    #[test]
+    fn a_read_runs_on_a_thread_of_its_own_and_the_same_one_every_time() {
+        let (_, factory) = fleet(|_, fake| fake);
+        let (mut msr, module) = echo_msr(factory);
+        assert_eq!(msr.read(CPU_1, 0x10), Ok(0x1010));
+        assert_eq!(msr.read(CPU_2, 0x20), Ok(0x1020));
+        assert_eq!(msr.read(CPU_1, 0x11), Ok(0x1011));
+        assert_ne!(
+            module.thread_of(0x10),
+            std::thread::current().id(),
+            "(read thread): expected a reader thread, not the caller"
+        );
+        assert_eq!(
+            module.thread_of(0x10),
+            module.thread_of(0x11),
+            "(read thread of processor 0:1): expected the same thread for both reads"
+        );
+        assert_ne!(
+            module.thread_of(0x10),
+            module.thread_of(0x20),
+            "(read threads): expected one thread per processor"
         );
     }
 
     #[test]
-    fn a_successful_read_restores_the_original_affinity_last() {
-        let (scripted, module) = scripted();
-        scripted.reply_ok(&[9]);
-        let fake = FakeProcessorScheduler::new();
-        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
-        assert_eq!(msr.read(CPU_1, 0x10), Ok(9));
-        assert_eq!(
-            fake.affinity_calls(),
-            [mask_of(CPU_1), (0, 0b1111)],
-            "(affinity calls): expected the pin, then the restore"
+    fn a_processor_nobody_asks_for_gets_no_thread() {
+        let (made, factory) = fleet(|_, fake| fake);
+        let (mut msr, _) = echo_msr(factory);
+        assert!(
+            made.lock().unwrap().is_empty(),
+            "(reader threads): expected none before the first read"
         );
-        assert_eq!(fake.switches(), 0, "(SwitchToThread calls): expected none when already there");
+        msr.read_many(&[(CPU_2, 0x20), (CPU_2, 0x21)], &mut Vec::new());
+        let owners: Vec<_> = made.lock().unwrap().iter().map(|(cpu, _)| *cpu).collect();
+        assert_eq!(owners, [CPU_2], "(reader threads): expected one, for processor 0:2");
+    }
+
+    /// Regression for the leak this design could add: a reader thread that
+    /// outlived the bus would keep its processor pinned and its scheduler
+    /// alive. A thread holds a clone of its fake's state; once the threads
+    /// end, only the test's handle is left.
+    #[test]
+    fn dropping_the_bus_ends_every_reader_thread() {
+        let (made, factory) = fleet(|_, fake| fake);
+        let (mut msr, _) = echo_msr(factory);
+        msr.read_many(&[(CPU_1, 0x10), (CPU_2, 0x20)], &mut Vec::new());
+        let handles = |made: &MadeSchedulers| {
+            made.lock()
+                .unwrap()
+                .iter()
+                .map(|(_, fake)| Arc::strong_count(&fake.state))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            handles(&made),
+            [2, 2],
+            "(scheduler handles while reading): expected the list's copy and the thread's"
+        );
+        drop(msr);
+        assert_eq!(
+            handles(&made),
+            [1, 1],
+            "(scheduler handles after the drop): expected only the list's copy, so every reader \
+             thread has ended"
+        );
+    }
+
+    #[test]
+    fn a_processor_that_cannot_be_pinned_fails_alone_and_is_tried_again() {
+        let (made, factory) =
+            fleet(|cpu, fake| if cpu == CPU_2 { fake.landing(&[Landing::Never]) } else { fake });
+        let (mut msr, module) = echo_msr(factory);
+        let requests = [(CPU_1, 0x10), (CPU_2, 0x20), (CPU_2, 0x21), (CPU_1, 0x11)];
+
+        let mut out = Vec::new();
+        msr.read_many(&requests, &mut out);
+        assert_eq!(out.len(), 4, "(batch results): expected one per request | received: {out:?}");
+        assert_eq!(out[0], Ok(0x1010));
+        assert_eq!(out[3], Ok(0x1011));
+        for failed in [1, 2] {
+            assert_eq!(
+                out[failed].clone().unwrap_err().to_string(),
+                "(SetThreadGroupAffinity): expected the thread running on processor 0:2 | \
+                 received: processor 0:0 after one SwitchToThread",
+                "(batch result {failed}): expected the pin mismatch of processor 0:2"
+            );
+        }
+        assert_eq!(
+            module.registers_read(),
+            [0x10, 0x11],
+            "(module reads): expected none on the processor that never landed"
+        );
+        assert_eq!(
+            fake_of(&made, CPU_2).affinity_calls(),
+            [mask_of(CPU_2), (0, 0b1111)],
+            "(affinity calls of 0:2): expected the failed pin to be undone"
+        );
+
+        out.clear();
+        msr.read_many(&requests, &mut out);
+        assert_eq!(
+            out,
+            [Ok(0x1010), Ok(0x1020), Ok(0x1021), Ok(0x1011)],
+            "(next sample): expected the processor to be pinned again and read"
+        );
     }
 
     #[test]
     fn a_thread_that_lands_after_one_switch_is_read_on_the_target() {
-        let (scripted, module) = scripted();
-        scripted.reply_ok(&[4]);
-        let fake = FakeProcessorScheduler::new().landing(&[Landing::AfterSwitch]);
-        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
-        assert_eq!(msr.read(CPU_2, 0x10), Ok(4));
-        assert_eq!(fake.switches(), 1, "(SwitchToThread calls): expected exactly one");
+        let (made, factory) = fleet(|_, fake| fake.landing(&[Landing::AfterSwitch]));
+        let (mut msr, _) = echo_msr(factory);
+        assert_eq!(msr.read(CPU_2, 0x10), Ok(0x1010));
+        assert_eq!(
+            fake_of(&made, CPU_2).switches(),
+            1,
+            "(SwitchToThread calls): expected exactly one"
+        );
     }
 
     /// Regression: the read followed `SetThreadGroupAffinity` without checking
@@ -850,16 +1220,16 @@ mod tests {
     /// another processor.
     #[test]
     fn a_thread_that_never_lands_is_not_read_and_gets_its_affinity_back() {
-        let (scripted, module) = scripted();
-        let fake = FakeProcessorScheduler::new().landing(&[Landing::Never]);
-        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
+        let (made, factory) = fleet(|_, fake| fake.landing(&[Landing::Never]));
+        let (mut msr, module) = echo_msr(factory);
         let error = msr.read(CPU_2, 0x10).unwrap_err();
         assert_eq!(
             error.to_string(),
             "(SetThreadGroupAffinity): expected the thread running on processor 0:2 | received: \
              processor 0:0 after one SwitchToThread"
         );
-        assert!(scripted.calls().is_empty(), "(driver calls): expected no read on processor 0:0");
+        assert!(module.registers_read().is_empty(), "(module reads): expected none on 0:0");
+        let fake = fake_of(&made, CPU_2);
         assert_eq!(fake.switches(), 1, "(SwitchToThread calls): expected exactly one");
         assert_eq!(
             fake.affinity_calls(),
@@ -868,43 +1238,20 @@ mod tests {
         );
     }
 
+    /// Regression: the restore of the affinity was only checked with
+    /// `debug_assert`, so a release build left the thread pinned and returned
+    /// the reading as if nothing had happened.
     #[test]
     fn a_failed_restore_after_a_mismatch_is_the_error_returned() {
-        let (scripted, module) = scripted();
-        let fake = FakeProcessorScheduler::new().landing(&[Landing::Never]).failing_restore(5);
-        let mut msr = PawnMsr::with_scheduler(module, fake.boxed());
+        let (_, factory) = fleet(|_, fake| fake.landing(&[Landing::Never]).failing_restore(5));
+        let (mut msr, module) = echo_msr(factory);
         let error = msr.read(CPU_2, 0x10).unwrap_err();
         assert_eq!(
             error,
             BusError::Os { operation: RESTORE_OPERATION, win32: 5 },
             "(restore after mismatch): expected the restore error | received: {error}"
         );
-        assert!(scripted.calls().is_empty(), "(driver calls): expected no read");
-    }
-
-    /// A move that didn't land must not make the next request for the same
-    /// processor skip its check.
-    #[test]
-    fn a_batch_checks_again_after_a_move_that_did_not_land() {
-        let (scripted, module) = scripted();
-        scripted.reply_ok(&[1]).reply_ok(&[3]);
-        let fake = FakeProcessorScheduler::new().landing(&[
-            Landing::Immediately,
-            Landing::Never,
-            Landing::Immediately,
-        ]);
-        let mut out = Vec::new();
-        PawnMsr::with_scheduler(module, fake.boxed())
-            .read_many(&[(CPU_1, 0x10), (CPU_2, 0x11), (CPU_2, 0x12)], &mut out);
-        assert_eq!(out.len(), 3, "(batch results): expected one per request | received: {out:?}");
-        assert_eq!(out[0], Ok(1));
-        assert!(
-            matches!(out[1], Err(BusError::Rejected { .. })),
-            "(batch result 1): expected the processor mismatch | received: {:?}",
-            out[1]
-        );
-        assert_eq!(out[2], Ok(3), "(batch result 2): expected the retried pin to read");
-        assert_eq!(scripted.calls().len(), 2, "(driver calls): expected none for result 1");
+        assert!(module.registers_read().is_empty(), "(module reads): expected none");
     }
 
     #[test]
@@ -961,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_reads_every_register_in_order_and_restores_the_affinity() {
+    fn a_batch_reads_every_register_in_order_and_leaves_the_callers_affinity_alone() {
         let (scripted, module) = scripted();
         scripted.reply_ok(&[11]).reply_ok(&[22]).reply_ok(&[33]);
         let cpu = allowed_cpu();
@@ -980,7 +1327,7 @@ mod tests {
         assert_eq!(
             thread_affinity_mask(),
             before,
-            "(batch pin): expected the previous affinity back"
+            "(batch pin): expected the caller's affinity untouched"
         );
     }
 
