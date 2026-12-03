@@ -189,12 +189,15 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         // network look because a file was held: Off until it is read.
         let update_mode =
             if core.profile_unread() { UpdateMode::Off } else { core.profile().updates };
-        let updates = Updates::new(
+        let mut updates = Updates::new(
             parts.updater.take(),
             update_mode,
             std::mem::take(&mut parts.update_log),
             Instant::now(),
         );
+        if core.profile_unread() {
+            updates.hold_mode_until_read();
+        }
         let tuner = parts.tuner.take().unwrap_or_else(|| Box::new(NoTuner(queue.clone())));
         let mark = parts.tuning_mark.take().unwrap_or_else(|| Box::new(NoMark));
         // Nothing is known of the settings while the profile can't be read:
@@ -427,19 +430,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
     /// watches afterwards is up to the caller ([`Self::sync_watches`], once
     /// at the end of the handler): listing the keys opens each of them.
     fn trigger(&mut self, event: &TriggerEvent) {
-        let mut effects = self.core.trigger(event);
+        let effects = self.core.trigger(event);
         if effects.profile {
             // A profile that couldn't be read at start was read now: the
             // parts that keep a copy of it take it in, as after a change.
-            // The update mode takes its own way in: its first look is the
-            // one a start would have made, not one at once.
-            if std::mem::take(&mut effects.updates) {
-                let (mode, clients) = (self.core.profile().updates, self.subscribers.len());
-                let started = self.started;
-                self.update_step(|updates| {
-                    updates.set_mode_read_late(mode, clients, started, Instant::now());
-                });
-            }
             self.after_effects(effects);
         } else if effects.states {
             self.broadcast(ClientEvent::StatesChanged, false);
@@ -620,7 +614,18 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         }
         if effects.updates {
             let (mode, clients) = (self.core.profile().updates, self.subscribers.len());
-            self.update_step(|updates| updates.set_mode(mode, clients, Instant::now()));
+            if self.updates.mode_unread() && !self.core.profile_unread() {
+                // The profile was read after a start that held it, by a wake,
+                // a sign-in or a request such as "Apply again": nobody
+                // switched updates on, so the first look is the one a start
+                // would have made, not one at once.
+                let started = self.started;
+                self.update_step(|updates| {
+                    updates.set_mode_read_late(mode, clients, started, Instant::now());
+                });
+            } else {
+                self.update_step(|updates| updates.set_mode(mode, clients, Instant::now()));
+            }
         }
         // Whether or not they differ from the default's: a start that held
         // the profile has to learn that they are known now, which also ends
@@ -2882,32 +2887,39 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
     /// is the one a start with that mode would have made, not one at once.
     #[test]
     fn a_mode_read_late_gets_the_first_look_a_start_would_have_made() {
-        let store = MemoryStateStore::default();
-        store.save(crate::core::PROFILE_NAME, &Profile::default().to_toml()).unwrap();
-        store.make_unreadable(crate::core::PROFILE_NAME, true);
-        let updater = FakeUpdater::default();
-        let mut stepped =
-            SteppedHost::with_updater(&FakeOs::default(), CATALOG, store.clone(), &updater);
-        assert_eq!(
-            stepped.host.updates.status().mode,
-            UpdateMode::Off,
-            "(update mode while the profile can't be read): expected off"
-        );
+        for (way, read_late) in ways_to_read_a_profile_late() {
+            let store = MemoryStateStore::default();
+            store.save(crate::core::PROFILE_NAME, &Profile::default().to_toml()).unwrap();
+            store.make_unreadable(crate::core::PROFILE_NAME, true);
+            let updater = FakeUpdater::default();
+            let mut stepped =
+                SteppedHost::with_updater(&FakeOs::default(), CATALOG, store.clone(), &updater);
+            // The start that holds the profile: "apply again" needs the
+            // catalog's entries known, as the tuning tests have it.
+            stepped.host.core.boot();
+            assert_eq!(
+                stepped.host.updates.status().mode,
+                UpdateMode::Off,
+                "(update mode while the profile can't be read, {way}): expected off"
+            );
 
-        store.make_unreadable(crate::core::PROFILE_NAME, false);
-        stepped.host.handle(Event::Resume);
+            store.make_unreadable(crate::core::PROFILE_NAME, false);
+            read_late(&mut stepped);
 
-        let mode = stepped.host.updates.status().mode;
-        assert_eq!(mode, UpdateMode::Notify, "(update mode once the profile is read)");
-        // FIRST_CHECK_DELAY is ten minutes from the start a moment ago.
-        let wake = stepped.host.updates.next_wake(Instant::now());
-        assert!(
-            wake.is_some_and(
-                |wait| wait > Duration::from_secs(9 * 60) && wait <= Duration::from_secs(10 * 60)
-            ),
-            "(next update look once the profile is read): expected about ten minutes | received: {wake:?}"
-        );
-        assert!(updater.jobs().is_empty(), "(update jobs): expected none started yet");
+            let mode = stepped.host.updates.status().mode;
+            assert_eq!(mode, UpdateMode::Notify, "(update mode once {way} read the profile)");
+            // FIRST_CHECK_DELAY is ten minutes from the start a moment ago.
+            let wake = stepped.host.updates.next_wake(Instant::now());
+            assert!(
+                wake.is_some_and(|wait| wait > Duration::from_secs(9 * 60)
+                    && wait <= Duration::from_secs(10 * 60)),
+                "(next update look once {way} read the profile): expected about ten minutes | received: {wake:?}"
+            );
+            assert!(
+                updater.jobs().is_empty(),
+                "(update jobs once {way} read the profile): expected none started yet"
+            );
+        }
     }
 
     /// A saved profile that asks for a power limit, held at the next start
@@ -2935,9 +2947,9 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
     /// Something that makes the host read a profile it held at start.
     type ReadsTheProfile = fn(&mut SteppedHost);
 
-    /// The ways a profile held at start gets read that reach the tuning:
-    /// a wake, an event of the host, and a tweak's "Apply again", which comes
-    /// as a request.
+    /// The ways a profile held at start gets read that reach the update mode
+    /// and the tuning: a wake, an event of the host, and a tweak's "Apply
+    /// again", which comes as a request.
     fn ways_to_read_a_profile_late() -> [(&'static str, ReadsTheProfile); 2] {
         [
             ("a wake", |stepped| {

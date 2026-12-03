@@ -229,6 +229,9 @@ pub struct Updates {
     install_deadline: Option<Instant>,
     /// Where Windows Installer's log is, for the message after a failure.
     log: String,
+    /// Whether `mode` stands in for a profile that couldn't be read at start.
+    /// [`Updates::set_mode_read_late`] ends it.
+    mode_unread: bool,
 }
 
 /// What a request for an update is answered with when there is no updater.
@@ -255,7 +258,20 @@ impl Updates {
             next_check: scheduled.then(|| now + FIRST_CHECK_DELAY),
             install_deadline: None,
             log,
+            mode_unread: false,
         }
+    }
+
+    /// Marks the mode given to [`Updates::new`] as a stand-in for a profile
+    /// that couldn't be read, so that the host takes the real one in with
+    /// [`Updates::set_mode_read_late`].
+    pub fn hold_mode_until_read(&mut self) {
+        self.mode_unread = true;
+    }
+
+    /// Whether the mode is still the stand-in of a start that held the profile.
+    pub fn mode_unread(&self) -> bool {
+        self.mode_unread
     }
 
     /// What clients are told.
@@ -316,6 +332,7 @@ impl Updates {
         now: Instant,
     ) {
         let was_off = self.mode == UpdateMode::Off;
+        self.mode_unread = false;
         self.set_mode(mode, clients, now);
         if was_off && mode != UpdateMode::Off && self.updater.is_some() {
             self.next_check = Some((started + FIRST_CHECK_DELAY).max(now));
@@ -695,6 +712,18 @@ mod tests {
         let mut fixture = Fixture::new(UpdateMode::Off);
         fixture.updates.set_mode(UpdateMode::Notify, 0, fixture.start);
         assert_eq!(fixture.updates.next_wake(fixture.start), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_held_mode_is_unread_until_the_profile_gives_its_own() {
+        let mut fixture = Fixture::new(UpdateMode::Off);
+        assert!(!fixture.updates.mode_unread(), "(mode of a start that read the profile)");
+
+        fixture.updates.hold_mode_until_read();
+        assert!(fixture.updates.mode_unread(), "(mode held for a profile that can't be read)");
+
+        fixture.updates.set_mode_read_late(UpdateMode::Off, 0, fixture.start, fixture.start);
+        assert!(!fixture.updates.mode_unread(), "(mode once the profile was read, even as Off)");
     }
 
     #[test]
