@@ -161,6 +161,9 @@ mod tests {
     use std::time::{Duration, Instant};
     use syspilot_proto::win::OwnedHandle;
     use windows_sys::Win32::Foundation::{GetHandleInformation, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
+        MSIDBOPEN_CREATE, MsiCreateRecord, MsiDatabaseCommit, MsiRecordSetStringW,
+    };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     };
@@ -325,6 +328,118 @@ mod tests {
     fn the_system_directory_holds_windows_installer() {
         let directory = system_directory().unwrap();
         assert!(directory.join("msiexec.exe").is_file(), "{}", directory.display());
+    }
+
+    /// Runs `statement` on `database`, with `record` as its parameters when
+    /// there is one.
+    fn run_statement(database: &MsiHandle, statement: &str, record: Option<&MsiHandle>) {
+        let statement_wide = wide(statement);
+        let mut handle: MSIHANDLE = 0;
+        // SAFETY: `database` is open; `statement_wide` is NUL-terminated;
+        // `handle` is a valid out-pointer.
+        let status =
+            unsafe { MsiDatabaseOpenViewW(database.0, statement_wide.as_ptr(), &mut handle) };
+        assert_eq!(
+            status, 0,
+            "(fixture {statement}): expected to open the view | received: {status}"
+        );
+        let view = MsiHandle(handle);
+        // SAFETY: `view` is open; `record` is open when given, and 0 means no
+        // parameters.
+        let status = unsafe { MsiViewExecute(view.0, record.map_or(0, |record| record.0)) };
+        assert_eq!(status, 0, "(fixture {statement}): expected it to run | received: {status}");
+    }
+
+    /// Writes a package to `path` whose `Property` table holds a
+    /// `ProductVersion` row of `version`, or no row when it is `None`. It has
+    /// no other table: the code under test reads nothing else.
+    fn write_package(path: &Path, version: Option<&str>) {
+        let path_wide = wide(&path.to_string_lossy());
+        let mut handle: MSIHANDLE = 0;
+        // SAFETY: `path_wide` is NUL-terminated; the persist argument is the
+        // create constant; `handle` is a valid out-pointer.
+        let status = unsafe { MsiOpenDatabaseW(path_wide.as_ptr(), MSIDBOPEN_CREATE, &mut handle) };
+        assert_eq!(
+            status,
+            0,
+            "(fixture {}): expected a new database | received: Windows Installer error {status}",
+            path.display()
+        );
+        let database = MsiHandle(handle);
+        run_statement(
+            &database,
+            "CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, `Value` LONGCHAR NOT NULL \
+             PRIMARY KEY `Property`)",
+            None,
+        );
+        if let Some(version) = version {
+            // SAFETY: plain call; the record has the one parameter the
+            // statement below takes.
+            let record = MsiHandle(unsafe { MsiCreateRecord(1) });
+            let version_wide = wide(version);
+            // SAFETY: `record` is open; `version_wide` is NUL-terminated.
+            let status = unsafe { MsiRecordSetStringW(record.0, 1, version_wide.as_ptr()) };
+            assert_eq!(status, 0, "(fixture): expected the version set | received: {status}");
+            run_statement(
+                &database,
+                "INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductVersion', ?)",
+                Some(&record),
+            );
+        }
+        // SAFETY: `database` is open and was created above.
+        let status = unsafe { MsiDatabaseCommit(database.0) };
+        assert_eq!(status, 0, "(fixture): expected the commit | received: {status}");
+    }
+
+    /// A package path under the temp directory that is removed on drop, named
+    /// for `test` so that tests running together don't share one.
+    fn scratch_package(test: &str) -> ScratchFile {
+        ScratchFile(
+            std::env::temp_dir()
+                .join(format!("SysPilot-Test.update-{test}-{}.msi", std::process::id())),
+        )
+    }
+
+    #[test]
+    fn a_package_with_a_product_version_is_read() {
+        let scratch = scratch_package("with-version");
+        write_package(&scratch.0, Some("1.2.3"));
+        assert_eq!(WindowsInstaller.product_version(&scratch.0), Ok("1.2.3".to_string()));
+    }
+
+    #[test]
+    fn a_package_without_a_product_version_is_reported_with_its_path() {
+        let scratch = scratch_package("no-version");
+        let file = &scratch.0;
+        write_package(file, None);
+        let problem = WindowsInstaller.product_version(file).unwrap_err();
+        assert_eq!(
+            problem,
+            format!(
+                "(package): expected to find the ProductVersion of {} | received: Windows Installer error 259",
+                file.display()
+            )
+        );
+        // Every handle is closed: an open database would keep the file.
+        std::fs::remove_file(file)
+            .expect("(package after the error): expected it deletable | received: still held open");
+    }
+
+    #[test]
+    fn a_product_version_longer_than_64_units_is_refused() {
+        let scratch = scratch_package("long-version");
+        let file = &scratch.0;
+        write_package(file, Some(&"1".repeat(VERSION_MAX + 1)));
+        let problem = WindowsInstaller.product_version(file).unwrap_err();
+        assert_eq!(
+            problem,
+            format!(
+                "(package): expected to read the ProductVersion of {} | received: Windows Installer error 234",
+                file.display()
+            )
+        );
+        std::fs::remove_file(file)
+            .expect("(package after the error): expected it deletable | received: still held open");
     }
 
     #[test]
