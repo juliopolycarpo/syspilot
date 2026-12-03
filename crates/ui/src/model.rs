@@ -1540,7 +1540,7 @@ pub fn fan_state(channel: &FanChannelStatus) -> FanState {
         ),
         FanPhase::FailSafe => (
             Badge { text: "Full speed", tone: Tone::Caution },
-            format!("Held at full speed because a temperature sensor failed.{target}"),
+            format!("Held at full speed because a temperature that drives its curve can't be read.{target}"),
         ),
         FanPhase::ReleasePending => (
             Badge { text: "Release pending", tone: Tone::Caution },
@@ -4678,7 +4678,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(failsafe.badge.tone, Tone::Caution);
         assert_eq!(
             failsafe.text,
-            "Held at full speed because a temperature sensor failed. SysPilot is asking for 42\u{a0}%."
+            "Held at full speed because a temperature that drives its curve can't be read. SysPilot is asking for 42\u{a0}%."
         );
         let release = state(FanPhase::ReleasePending);
         assert_eq!(release.badge.text, "Release pending");
