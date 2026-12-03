@@ -1116,6 +1116,30 @@ impl App {
         }
     }
 
+    /// An app that has loaded `snapshot` and may change things, for the tests
+    /// of the pages, which draw a page without a window or a service. The
+    /// backend is the demo's: the page tests never ask it for anything.
+    #[cfg(test)]
+    pub(crate) fn showing(mut snapshot: Snapshot) -> Self {
+        let launch = Launch {
+            backend: BackendHandle(Arc::new(crate::demo::DemoBackend::new(
+                crate::demo::Scenario::Healthy,
+            ))),
+            preferences_store: None,
+            page: Page::Home,
+            level: None,
+            theme: None,
+            arguments: Vec::new(),
+            install_arguments: Vec::new(),
+            companion_instance: None,
+        };
+        let mut app = Self::opened(&launch);
+        snapshot.elevated = true;
+        app.snapshot = snapshot;
+        app.link = Link::Ready;
+        app
+    }
+
     /// The app as a launch leaves it before anything is loaded or shown.
     fn opened(launch: &Launch) -> Self {
         let mut preferences =

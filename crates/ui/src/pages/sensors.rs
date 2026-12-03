@@ -402,7 +402,7 @@ mod tests {
             .into();
         assert_eq!(
             received, expected,
-            "(folded group): expected the content stretched in a panel with no width | received a different declaration"
+            "(folded group): expected the content stretched in a panel with no width | received: {received:?}"
         );
     }
 

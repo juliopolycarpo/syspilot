@@ -367,6 +367,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Snapshot;
 
     fn names(items: &[&str]) -> Names {
         items.iter().copied().map(Rc::from).collect()
@@ -391,6 +392,60 @@ mod tests {
         assert_eq!(
             first, expected,
             "(list): expected the items, selection, name and width the page lines up"
+        );
+    }
+
+    #[test]
+    fn a_switch_shows_what_the_service_reports_until_the_user_has_chosen() {
+        let mut app = App::showing(Snapshot::default());
+        let on_toggled = Callback::new(|_: bool| {});
+        let key = region_model::AUTO_TIME_SWITCH;
+        let drawn = |app: &App, reported| {
+            region_switch(
+                app,
+                "Set the time automatically",
+                "A detail.",
+                key,
+                reported,
+                on_toggled.clone(),
+            )
+        };
+        let expected = |on| {
+            setting(
+                "Set the time automatically",
+                "A detail.",
+                switch("Set the time automatically", on, true, on_toggled.clone()),
+            )
+        };
+        assert_eq!(
+            drawn(&app, Some(true)),
+            expected(true),
+            "(reported on, nothing chosen): expected the switch on"
+        );
+        app.pending.insert(key.to_owned(), false);
+        assert_eq!(
+            drawn(&app, Some(true)),
+            expected(false),
+            "(reported on, user chose off): expected the switch to stand where the user put it"
+        );
+    }
+
+    #[test]
+    fn a_switch_the_service_could_not_read_says_unknown_in_place_of_the_control() {
+        let app = App::showing(Snapshot::default());
+        let received = region_switch(
+            &app,
+            "Set the time automatically",
+            "A detail.",
+            region_model::AUTO_TIME_SWITCH,
+            None,
+            Callback::new(|_: bool| {}),
+        );
+        let expected =
+            setting("Set the time automatically", "A detail.", widgets::dim(model::UNKNOWN));
+        assert_eq!(
+            received, expected,
+            "(switch not read): expected the Unknown text | received: {received:?}"
         );
     }
 }
