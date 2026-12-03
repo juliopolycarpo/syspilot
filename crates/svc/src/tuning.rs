@@ -2096,13 +2096,13 @@ mod tests {
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
         assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4 after confirming)");
-        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied, "(state of {})", new[0]);
 
         // And it is the keys of now that are known: no question next time.
         fixture.reboot_onto(&new, saved_twins());
         fixture.pass(0);
         assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4 after a restart)");
-        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied, "(state of {})", new[0]);
     }
 
     /// A card that appears or moves while the service runs is seen by the
@@ -2133,8 +2133,8 @@ mod tests {
         fixture.renumber(&old);
         fixture.tuning.logged_on(fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.state_on(&old[0]), TuningState::Applied);
-        assert_eq!(fixture.state_on(&old[1]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&old[0]), TuningState::Applied, "(state of {})", old[0]);
+        assert_eq!(fixture.state_on(&old[1]), TuningState::Applied, "(state of {})", old[1]);
     }
 
     #[test]
@@ -2153,8 +2153,8 @@ mod tests {
             (-10, -30),
             "(power limits after a restart on the same buses): expected each card's own"
         );
-        assert_eq!(fixture.state_on(&keys[0]), TuningState::Applied);
-        assert_eq!(fixture.state_on(&keys[1]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&keys[0]), TuningState::Applied, "(state of {})", keys[0]);
+        assert_eq!(fixture.state_on(&keys[1]), TuningState::Applied, "(state of {})", keys[1]);
     }
 
     /// A card with a device ID of its own can't trade keys with another, so
@@ -2172,10 +2172,10 @@ mod tests {
 
         fixture.reboot_onto(&after, settings);
         fixture.pass(0);
-        assert_eq!(fixture.state_on(&after[0]), TuningState::Applied);
-        assert_eq!(fixture.state_on(&after[1]), TuningState::Applied);
-        assert_eq!(fixture.state_on(&after[2]), TuningState::Unmanaged);
-        assert_eq!(fixture.state_on(&before[2]), TuningState::Missing);
+        assert_eq!(fixture.state_on(&after[0]), TuningState::Applied, "(state of {})", after[0]);
+        assert_eq!(fixture.state_on(&after[1]), TuningState::Applied, "(state of {})", after[1]);
+        assert_eq!(fixture.state_on(&after[2]), TuningState::Unmanaged, "(state of {})", after[2]);
+        assert_eq!(fixture.state_on(&before[2]), TuningState::Missing, "(state of {})", before[2]);
 
         // Its saved values go to the key it has now, when the user says so.
         fixture.tuning.set_settings(
@@ -2231,7 +2231,7 @@ mod tests {
             (-40, -10),
             "(power limits after the save): expected the edited values"
         );
-        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied, "(state of {})", new[0]);
     }
 
     #[test]
@@ -2274,7 +2274,7 @@ mod tests {
         fixture.pass(0);
         fixture.reboot_onto(&keys, settings);
         fixture.pass(0);
-        assert_eq!(fixture.state_on(&keys[2]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&keys[2]), TuningState::Applied, "(state of {})", keys[2]);
         let expected =
             format!("\"{TWIN}\" = \"{} {}\"\n\"{LONE}\" = \"{}\"\n", keys[0], keys[1], keys[2]);
         assert_eq!(
@@ -2361,8 +2361,8 @@ mod tests {
             (-10, -30),
             "(power limits once both are back): expected each card's own"
         );
-        assert_eq!(late.state_on(&keys[0]), TuningState::Applied);
-        assert_eq!(late.state_on(&keys[1]), TuningState::Applied);
+        assert_eq!(late.state_on(&keys[0]), TuningState::Applied, "(state of {})", keys[0]);
+        assert_eq!(late.state_on(&keys[1]), TuningState::Applied, "(state of {})", keys[1]);
     }
 
     /// Known 3 and 4, the cards moved to 4 and 5, and the first look sees only
@@ -2389,7 +2389,12 @@ mod tests {
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
         assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), -30, "(card on bus 4 after confirming)");
-        assert_eq!(fixture.state_on(&on(TWIN, 4)), TuningState::Applied);
+        assert_eq!(
+            fixture.state_on(&on(TWIN, 4)),
+            TuningState::Applied,
+            "(state of {})",
+            on(TWIN, 4)
+        );
     }
 
     /// A card taken out for good is one question: confirming makes the card
@@ -2406,7 +2411,12 @@ mod tests {
         fixture.pass(0);
         assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), -30, "(the card left, once confirmed)");
         fixture.pass(45);
-        assert_eq!(fixture.state_on(&on(TWIN, 4)), TuningState::Applied);
+        assert_eq!(
+            fixture.state_on(&on(TWIN, 4)),
+            TuningState::Applied,
+            "(state of {})",
+            on(TWIN, 4)
+        );
         assert_eq!(
             mark.cards_text().clone(),
             Some(format!("\"{TWIN}\" = \"{}\"\n", on(TWIN, 4))),
@@ -2452,7 +2462,7 @@ mod tests {
         fixture.tuner.state().backend.unlisted = None;
         fixture.pass(45);
         assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4 after asking again)");
-        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied, "(state of {})", new[0]);
     }
 
     /// Under a start's hold the cards that changed slots are told as held for
@@ -2536,20 +2546,28 @@ mod tests {
     #[test]
     fn with_no_setting_nothing_is_scheduled_until_somebody_asks() {
         let mut fixture = Fixture::new(Vec::new());
-        assert_eq!(fixture.tuning.next_wake(fixture.now), None);
+        assert_eq!(fixture.tuning.next_wake(fixture.now), None, "(next wake)");
         fixture.pass(3600);
         assert_eq!(fixture.tuner.jobs(), Vec::new(), "an idle service starts no tuner");
-        assert_eq!(fixture.tuning.status(), TuningStatus::default());
+        assert_eq!(
+            fixture.tuning.status(),
+            TuningStatus::default(),
+            "(status of a service with no setting): expected the empty status"
+        );
 
         assert!(fixture.tuning.first_look_pending(fixture.now), "a status request waits");
-        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO));
+        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO), "(next wake)");
         fixture.pass(0);
         assert!(
             !fixture.tuning.first_look_pending(fixture.now),
             "(first look): expected not pending | received: pending"
         );
         let device = fixture.device();
-        assert_eq!((device.enabled, &device.state), (false, &TuningState::Unmanaged));
+        assert_eq!(
+            (device.enabled, &device.state),
+            (false, &TuningState::Unmanaged),
+            "(device with no setting): expected it off and unmanaged"
+        );
         let keys: Vec<&str> = device.controls.iter().map(|control| control.key.as_str()).collect();
         assert_eq!(keys, ["power-limit", "core-p7-voltage"], "(controls of the card)");
         assert_eq!(fixture.tuning.next_wake(fixture.now), None, "and then nothing again");
@@ -2558,12 +2576,12 @@ mod tests {
     #[test]
     fn a_setting_is_applied_at_start_checked_again_and_then_left_alone() {
         let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
-        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO));
+        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO), "(next wake)");
         fixture.pass(0);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply"]);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply"], "(jobs started)");
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
         // The report of the apply already shows the values in place.
-        assert_eq!(fixture.device().state, TuningState::Applied);
+        assert_eq!(fixture.device().state, TuningState::Applied, "(state of the card)");
         // It stays until the machine is seen alive.
         fixture.assert_mark(true, "right after the apply");
 
@@ -2572,11 +2590,19 @@ mod tests {
         fixture.pass(15);
         fixture.assert_mark(false, "60 s after the apply");
         fixture.pass(120);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "look", "look"]);
+        assert_eq!(
+            fixture.kinds_of_jobs(),
+            ["look", "apply", "look", "look", "look"],
+            "(jobs started)"
+        );
         assert_eq!(fixture.tuning.next_wake(fixture.now), None, "the round is over");
         let device = fixture.device();
         assert!(device.enabled, "(device {device:?}): expected enabled | received: disabled");
-        assert_eq!(device.controls[0].wanted, Some(-20));
+        assert_eq!(
+            device.controls[0].wanted,
+            Some(-20),
+            "(wanted power-limit): expected the saved value"
+        );
         assert_eq!(device.controls[1].wanted, None, "not listed: the default is expected");
     }
 
@@ -2593,7 +2619,7 @@ mod tests {
         fixture.overwrite("power-limit", 5);
         fixture.pass(60);
         assert_eq!(fixture.current("power-limit"), 5, "the fourth time it is left alone");
-        assert_eq!(fixture.device().state, TuningState::Contested);
+        assert_eq!(fixture.device().state, TuningState::Contested, "(state of the card)");
         fixture.pass(3600);
         assert_eq!(
             fixture.count_jobs("apply"),
@@ -2604,8 +2630,8 @@ mod tests {
         // The user asks again: a new round.
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("power-limit"), -20);
-        assert_eq!(fixture.device().state, TuningState::Applied);
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
+        assert_eq!(fixture.device().state, TuningState::Applied, "(state of the card)");
     }
 
     #[test]
@@ -2614,7 +2640,7 @@ mod tests {
         fixture.pass(0);
         fixture.overwrite("core-p7-voltage", 900);
         fixture.pass(45);
-        assert_eq!(fixture.current("core-p7-voltage"), 1050);
+        assert_eq!(fixture.current("core-p7-voltage"), 1050, "(core-p7-voltage on the card)");
     }
 
     #[test]
@@ -2634,16 +2660,16 @@ mod tests {
         );
         fixture.pass(0);
         assert_eq!(fixture.kinds_of_jobs(), ["look"], "a look for the status, and no apply");
-        assert_eq!(fixture.device().state, TuningState::Held);
-        assert_eq!(fixture.current("core-p7-voltage"), 1050);
+        assert_eq!(fixture.device().state, TuningState::Held, "(state of the card)");
+        assert_eq!(fixture.current("core-p7-voltage"), 1050, "(core-p7-voltage on the card)");
         fixture.tuning.stopping();
         // Stopping does not forget what the last start found.
         fixture.assert_mark(true, "after a stop that follows a held start");
 
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("core-p7-voltage"), 800);
-        assert_eq!(fixture.device().state, TuningState::Applied);
+        assert_eq!(fixture.current("core-p7-voltage"), 800, "(core-p7-voltage on the card)");
+        assert_eq!(fixture.device().state, TuningState::Applied, "(state of the card)");
     }
 
     #[test]
@@ -2670,7 +2696,7 @@ mod tests {
             ["look", "look", "reset"],
             "(jobs after turning off): expected a reset to follow"
         );
-        assert_eq!(fixture.current("core-p7-voltage"), 1050);
+        assert_eq!(fixture.current("core-p7-voltage"), 1050, "(core-p7-voltage on the card)");
     }
 
     #[test]
@@ -2681,7 +2707,7 @@ mod tests {
         );
         fixture.tuning.set_settings(vec![setting(&[("core-p7-voltage", 1000)])], fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("core-p7-voltage"), 1000);
+        assert_eq!(fixture.current("core-p7-voltage"), 1000, "(core-p7-voltage on the card)");
 
         let idle = Fixture::with_mark(Vec::new(), FakeApplyMark::left_behind());
         idle.assert_mark(false, "found at a start with no settings");
@@ -2751,7 +2777,7 @@ mod tests {
         // The user lifting it is a change: it sets the values.
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("core-p7-voltage"), 800);
+        assert_eq!(fixture.current("core-p7-voltage"), 800, "(core-p7-voltage on the card)");
         fixture.assert_state(&TuningState::Applied, "after the user asked again");
     }
 
@@ -2787,10 +2813,10 @@ mod tests {
         assert_eq!(fixture.tuning.next_wake(fixture.now), None, "nothing is known to apply");
 
         fixture.tuning.set_settings_read_late(vec![setting(&[("power-limit", -20)])], fixture.now);
-        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO));
+        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO), "(next wake)");
         fixture.pass(0);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply"]);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply"], "(jobs started)");
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
         fixture.assert_mark(true, "right after the apply");
         // A start's round, not the user's: the history says why the values
         // were set, which a saved change would not.
@@ -2899,11 +2925,19 @@ mod tests {
         let hung = "(tuner): expected its report within 15 s | received: nothing";
         fixture.tuning.finished(Err(hung.into()), fixture.now);
         fixture.assert_mark(true, "right after the apply that failed");
-        assert_eq!(fixture.tuning.status().problem.as_deref(), Some(hung));
+        assert_eq!(
+            fixture.tuning.status().problem.as_deref(),
+            Some(hung),
+            "(status problem after the apply whose tuner failed)"
+        );
 
         fixture.pass(60);
         fixture.assert_mark(false, "at a look 60 s after the apply that failed");
-        assert_eq!(fixture.device().state, TuningState::Failed { reason: hung.into() });
+        assert_eq!(
+            fixture.device().state,
+            TuningState::Failed { reason: hung.into() },
+            "(state of the card)"
+        );
         fixture.pass(120);
         assert_eq!(
             fixture.count_jobs("apply"),
@@ -2921,7 +2955,7 @@ mod tests {
         // finds out cannot read the devices does not change it.
         fixture.tuner.state().failure = Some("The tuner couldn't be started: not found".into());
         fixture.pass(60);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look"]);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look"], "(jobs started)");
         assert_eq!(
             fixture.tuning.status().problem.as_deref(),
             Some("The tuner couldn't be started: not found"),
@@ -2930,7 +2964,11 @@ mod tests {
         fixture.assert_mark(false, "after a look that failed 60 s after the apply");
         // No look is made up for the failed one, or a tuner that cannot be
         // started would be tried over and over. Only the round's last is left.
-        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::from_secs(120)));
+        assert_eq!(
+            fixture.tuning.next_wake(fixture.now),
+            Some(Duration::from_secs(120)),
+            "(next wake)"
+        );
     }
 
     #[test]
@@ -2944,7 +2982,7 @@ mod tests {
         fixture.now += Duration::from_secs(45);
         fixture.tuning.run_due(fixture.now);
         fixture.end_running_job();
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "apply"]);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "apply"], "(jobs started)");
         fixture.now += Duration::from_secs(25);
         fixture.end_running_job();
         fixture.assert_mark(true, "when an apply ends 70 s after the one before it");
@@ -2958,7 +2996,7 @@ mod tests {
         // apply is survived, and the second has yet to be.
         fixture.overwrite("power-limit", 5);
         fixture.pass(60);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "apply"]);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "apply"], "(jobs started)");
         fixture.assert_mark(true, "after the apply a look 60 s on decided");
     }
 
@@ -2977,17 +3015,21 @@ mod tests {
         fixture.pass(0);
         fixture.turn_off(&[("power-limit", -20)]);
         fixture.pass(0);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "reset"]);
-        assert_eq!(fixture.current("power-limit"), 0);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "reset"], "(jobs started)");
+        assert_eq!(fixture.current("power-limit"), 0, "(power-limit on the card)");
         let device = fixture.device();
-        assert_eq!((device.enabled, &device.state), (false, &TuningState::Unmanaged));
+        assert_eq!(
+            (device.enabled, &device.state),
+            (false, &TuningState::Unmanaged),
+            "(device whose setting was turned off): expected it off and unmanaged"
+        );
         assert_eq!(device.controls[0].wanted, Some(-20), "the values are kept for later");
 
         // Later looks leave the device to its driver.
         fixture.overwrite("power-limit", 9);
         fixture.pass(45);
         fixture.pass(180);
-        assert_eq!(fixture.current("power-limit"), 9);
+        assert_eq!(fixture.current("power-limit"), 9, "(power-limit on the card)");
         assert_eq!(
             fixture.count_jobs("reset"),
             1,
@@ -3005,7 +3047,7 @@ mod tests {
 
         fixture.turn_off(&[("power-limit", -20)]);
         fixture.pass(0);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "look", "reset"]);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "look", "reset"], "(jobs started)");
         assert_eq!(
             fixture.current("power-limit"),
             0,
@@ -3047,8 +3089,8 @@ mod tests {
         fixture.assert_mark(true, "after the failure of an earlier round");
 
         fixture.pass(0);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "apply"]);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "apply"], "(jobs started)");
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
         fixture.assert_state(&TuningState::Applied, "after the new round");
     }
 
@@ -3064,7 +3106,7 @@ mod tests {
         fixture.assert_mark(true, "after the problem of an earlier round");
 
         fixture.pass(0);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
         fixture.assert_state(&TuningState::Applied, "after the new round");
     }
 
@@ -3087,7 +3129,7 @@ mod tests {
             ["look", "apply", "look", "reset"],
             "(jobs after turning off): expected a reset to follow the failed apply"
         );
-        assert_eq!(fixture.current("power-limit"), 0);
+        assert_eq!(fixture.current("power-limit"), 0, "(power-limit on the card)");
     }
 
     /// A card that holds -20 and whose setting was just turned off: the round
@@ -3140,7 +3182,8 @@ mod tests {
         // The same refusal at each try is one line, in the words of a reset.
         assert_eq!(
             fixture.told(),
-            [line(HistoryKind::Failed, &format!("The defaults couldn't be put back: {reason}"))]
+            [line(HistoryKind::Failed, &format!("The defaults couldn't be put back: {reason}"))],
+            "(history after the same refusal at every try): expected one line, in the words of a reset"
         );
 
         // A trigger gives the device its tries again.
@@ -3194,13 +3237,18 @@ mod tests {
         }
         assert_wake(&fixture, Some(120), "after the last look of the round");
         fixture.assert_managed("after resets whose tuner failed");
-        assert_eq!(fixture.tuning.status().problem.as_deref(), Some(reason));
+        assert_eq!(
+            fixture.tuning.status().problem.as_deref(),
+            Some(reason),
+            "(status problem after resets whose tuner failed)"
+        );
 
         fail_the_reset(&mut fixture, 300);
         assert_wake(&fixture, None, "after the retries are used up");
         assert_eq!(
             fixture.told(),
-            [line(HistoryKind::Failed, &format!("The defaults couldn't be put back: {reason}"))]
+            [line(HistoryKind::Failed, &format!("The defaults couldn't be put back: {reason}"))],
+            "(history after the same tuner failure at every try): expected one line, in the words of a reset"
         );
 
         // The tuner is back: the next trigger resets the card.
@@ -3698,19 +3746,28 @@ mod tests {
             "(last killed tuner): expected the one ended at its timeout | received: none"
         );
         // The kill takes at once here, so the next job is let through.
-        assert_eq!(settle_last_tuner(&killed, Duration::from_secs(10)), Ok(()));
+        assert_eq!(
+            settle_last_tuner(&killed, Duration::from_secs(10)),
+            Ok(()),
+            "(next job after the tuner ended at its timeout is gone): expected it let through"
+        );
     }
 
     #[test]
     fn with_no_tuner_ended_at_a_timeout_a_job_waits_for_nothing() {
-        assert_eq!(settle_last_tuner(&LastKilled::default(), Duration::ZERO), Ok(()));
+        assert_eq!(
+            settle_last_tuner(&LastKilled::default(), Duration::ZERO),
+            Ok(()),
+            "(job with no tuner ended at a timeout): expected it let through"
+        );
     }
 
     #[test]
     fn the_timeout_the_service_runs_with_is_named_in_whole_seconds() {
         assert_eq!(
             timeout_message(JOB_TIMEOUT_MS),
-            "(tuner): expected its report within 15 s | received: nothing"
+            "(tuner): expected its report within 15 s | received: nothing",
+            "(timeout message of the service's limit): expected whole seconds"
         );
     }
 
@@ -3727,7 +3784,7 @@ mod tests {
             fixture.overwrite("power-limit", 5);
             fixture.pass(60);
         }
-        assert_eq!(fixture.device().state, TuningState::Contested);
+        assert_eq!(fixture.device().state, TuningState::Contested, "(state of the card)");
 
         // The second card loses its value too, and a client's look finds it.
         fixture.tuner.state().backend.devices[1].controls[0].current = 0;
@@ -3755,15 +3812,24 @@ mod tests {
 
     #[test]
     fn the_first_device_problem_of_a_report_is_the_outcome() {
-        assert_eq!(first_problem(TuneReport::default()), Ok(()));
+        assert_eq!(
+            first_problem(TuneReport::default()),
+            Ok(()),
+            "(report with no device): expected no problem"
+        );
         let broken = TunedDevice { problem: Some("the driver refused".into()), ..card() };
         let report = TuneReport { devices: vec![card(), broken], problem: None };
         assert_eq!(
             first_problem(report.clone()),
-            Err("Radeon RX 550 Series: the driver refused".into())
+            Err("Radeon RX 550 Series: the driver refused".into()),
+            "(report with a device problem): expected the first one, named by its card"
         );
         let unlisted = TuneReport { problem: Some("(adapters): expected a list".into()), ..report };
-        assert_eq!(first_problem(unlisted), Err("(adapters): expected a list".into()));
+        assert_eq!(
+            first_problem(unlisted),
+            Err("(adapters): expected a list".into()),
+            "(report with a problem of its own): expected that problem"
+        );
     }
 
     #[test]
@@ -3794,7 +3860,7 @@ mod tests {
     fn a_reset_skipped_because_the_devices_could_not_be_listed_is_tried_again() {
         let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
         fixture.pass(0);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
 
         fixture.turn_off(&[("power-limit", -20)]);
         fixture.tuning.run_due(fixture.now);
@@ -3848,7 +3914,7 @@ mod tests {
             "(first status of a setting turned off): expected to wait for a look | received: no wait"
         );
         fixture.pass(0);
-        assert_eq!(fixture.kinds_of_jobs(), ["look"]);
+        assert_eq!(fixture.kinds_of_jobs(), ["look"], "(jobs started)");
         assert_eq!(fixture.current("power-limit"), 9, "another tool's value is not ours to undo");
     }
 
@@ -3861,33 +3927,44 @@ mod tests {
             failed,
             TuningState::Failed {
                 reason: "(tuning.values.power-limit): expected -75..=75 | received: 90".into()
-            }
+            },
+            "(state of a card refused a value outside its range)"
         );
         fixture.pass(45);
         fixture.pass(180);
-        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "look"]);
+        assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look", "look"], "(jobs started)");
     }
 
     #[test]
     fn settings_are_refused_against_what_is_known_about_the_devices() {
         let mut fixture = Fixture::new(Vec::new());
         // Nothing is known yet: nothing can be said against a setting.
-        assert_eq!(fixture.tuning.refusal(&[setting(&[("power-limit", 90)])]), None);
+        assert_eq!(
+            fixture.tuning.refusal(&[setting(&[("power-limit", 90)])]),
+            None,
+            "(settings before any look): expected none refused"
+        );
         fixture.tuning.first_look_pending(fixture.now);
         fixture.pass(0);
         assert_eq!(
             fixture.tuning.refusal(&[setting(&[("power-limit", 90)])]).as_deref(),
             Some(
                 "Radeon RX 550 Series: (tuning.values.power-limit): expected -75..=75 | received: 90"
-            )
+            ),
+            "(setting outside the range): expected a refusal naming the card"
         );
         assert_eq!(
             fixture.tuning.refusal(&[setting(&[("fan-max-speed", 1)])]).as_deref(),
             Some(
                 r#"Radeon RX 550 Series: (tuning.values): expected a control of the device | received: "fan-max-speed""#
-            )
+            ),
+            "(setting of a control the card lacks): expected a refusal naming the card"
         );
-        assert_eq!(fixture.tuning.refusal(&[setting(&[("power-limit", -20)])]), None);
+        assert_eq!(
+            fixture.tuning.refusal(&[setting(&[("power-limit", -20)])]),
+            None,
+            "(setting inside the range): expected none refused"
+        );
         let elsewhere =
             TuningSetting { device: "gpu.amd-0000.bus-9".into(), ..setting(&[("x", 1)]) };
         assert_eq!(fixture.tuning.refusal(&[elsewhere]), None, "an absent device is not judged");
@@ -3920,7 +3997,11 @@ mod tests {
         fixture.pass(0);
         assert!(!fixture.tuning.first_look_pending(fixture.now), "a failed look is still a look");
         let status = fixture.tuning.status();
-        assert_eq!(status.problem.as_deref(), Some("The tuner couldn't be started: not found"));
+        assert_eq!(
+            status.problem.as_deref(),
+            Some("The tuner couldn't be started: not found"),
+            "(status problem after a failed look)"
+        );
         assert_eq!(status.devices, [], "(devices after a failed look): expected none");
 
         fixture.tuning.refresh_if_stale(fixture.now);
@@ -3943,7 +4024,7 @@ mod tests {
         assert_eq!(fixture.tuning.next_wake(fixture.now), None, "the report is just recent");
         fixture.now += Duration::from_secs(1);
         fixture.tuning.refresh_if_stale(fixture.now);
-        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO));
+        assert_eq!(fixture.tuning.next_wake(fixture.now), Some(Duration::ZERO), "(next wake)");
         fixture.overwrite("power-limit", 7);
         fixture.pass(0);
         assert_eq!(fixture.current("power-limit"), 7, "what another tool set is shown");
@@ -3954,17 +4035,17 @@ mod tests {
         let mut idle = Fixture::new(Vec::new());
         idle.tuning.resumed(idle.now);
         idle.tuning.logged_on(idle.now);
-        assert_eq!(idle.tuning.next_wake(idle.now), None);
+        assert_eq!(idle.tuning.next_wake(idle.now), None, "(next wake)");
 
         let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
         fixture.pass(0);
         fixture.pass(200);
-        assert_eq!(fixture.tuning.next_wake(fixture.now), None);
+        assert_eq!(fixture.tuning.next_wake(fixture.now), None, "(next wake)");
         // The driver came back from sleep with its defaults.
         fixture.overwrite("power-limit", 0);
         fixture.tuning.resumed(fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
     }
 
     /// A line about [`CARD`], as the tuning queues it.
@@ -4039,19 +4120,19 @@ mod tests {
         let mut fixture = Fixture::new(Vec::new());
         fixture.tuning.set_settings(vec![setting(&[("power-limit", -20)])], fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
         assert_eq!(fixture.told(), [], "(values saved by the user): expected no line");
 
         fixture.pass(200);
         fixture.overwrite("power-limit", 5);
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
         assert_eq!(fixture.told(), [], "(apply again by the user): expected no line");
 
         fixture.turn_off(&[("power-limit", -20)]);
         fixture.pass(0);
-        assert_eq!(fixture.current("power-limit"), 0);
+        assert_eq!(fixture.current("power-limit"), 0, "(power-limit on the card)");
         assert_eq!(fixture.told(), [], "(setting turned off by the user): expected no line");
     }
 
@@ -4121,7 +4202,7 @@ mod tests {
         // Asking again is the user's: it starts over and says nothing of it.
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("power-limit"), -20);
+        assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
         assert_eq!(fixture.told(), [], "(apply again after a give-up): expected no line");
     }
 
@@ -4202,7 +4283,7 @@ mod tests {
         // Lifting the hold is the user's: it sets the values and says nothing.
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
-        assert_eq!(fixture.current("core-p7-voltage"), 800);
+        assert_eq!(fixture.current("core-p7-voltage"), 800, "(core-p7-voltage on the card)");
         assert_eq!(fixture.told(), [], "(apply again after a hold): expected no line");
     }
 
@@ -4535,13 +4616,22 @@ mod tests {
     fn values_to_set_are_the_controls_that_differ() {
         let device = card();
         assert_eq!(differing_values(&device, &setting(&[])), 0, "(all at their defaults)");
-        assert_eq!(differing_values(&device, &setting(&[("power-limit", -20)])), 1);
+        assert_eq!(
+            differing_values(&device, &setting(&[("power-limit", -20)])),
+            1,
+            "(one listed value away from the current one): expected one counted"
+        );
         assert_eq!(
             differing_values(&device, &setting(&[("power-limit", -20), ("core-p7-voltage", 800)])),
-            2
+            2,
+            "(two listed values away from the current ones): expected two counted"
         );
         // Listing the value a control holds is no difference.
-        assert_eq!(differing_values(&device, &setting(&[("power-limit", 0)])), 0);
+        assert_eq!(
+            differing_values(&device, &setting(&[("power-limit", 0)])),
+            0,
+            "(listed value the control holds): expected none counted"
+        );
         let mut moved = card();
         moved.controls[1].current = 900;
         assert_eq!(
@@ -5126,10 +5216,18 @@ mod tests {
     #[test]
     fn removal_resets_exactly_the_devices_with_a_setting_in_effect() {
         let off = TuningSetting { device: "gpu.off".into(), enabled: false, ..setting(&[]) };
-        assert_eq!(reset_job(&[]), None);
-        assert_eq!(reset_job(std::slice::from_ref(&off)), None);
+        assert_eq!(reset_job(&[]), None, "(no setting): expected no reset job");
+        assert_eq!(
+            reset_job(std::slice::from_ref(&off)),
+            None,
+            "(only a setting turned off): expected no reset job"
+        );
         let job = reset_job(&[setting(&[("power-limit", -20)]), off]);
-        assert_eq!(job, Some(TuneJob { apply: Vec::new(), reset: vec![CARD.into()] }));
+        assert_eq!(
+            job,
+            Some(TuneJob { apply: Vec::new(), reset: vec![CARD.into()] }),
+            "(one setting in effect, one off): expected a reset of the one in effect"
+        );
     }
 
     #[test]

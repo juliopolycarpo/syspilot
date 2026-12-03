@@ -969,7 +969,11 @@ mod tests {
 
     #[test]
     fn no_failure_is_no_problem_text() {
-        assert_eq!(name_failures(Vec::new(), "things failed"), None);
+        assert_eq!(
+            name_failures(Vec::new(), "things failed"),
+            None,
+            "(no failure): expected no problem text"
+        );
     }
 
     #[test]
@@ -1051,8 +1055,15 @@ mod tests {
         let (_, keeper) = laptop();
         let status = keeper.status();
         let names: Vec<&str> = status.plans.iter().map(|plan| plan.name.as_str()).collect();
-        assert_eq!(names, ["Balanced", "Power saver"]);
-        assert_eq!(status.active_plan, BALANCED_PLAN);
+        assert_eq!(
+            names,
+            ["Balanced", "Power saver"],
+            "(plans in the status): expected both, by name"
+        );
+        assert_eq!(
+            status.active_plan, BALANCED_PLAN,
+            "(active plan in the status): expected Balanced"
+        );
         let value = status.plan(SAVER).and_then(|plan| plan.value("display-off")).cloned();
         assert_eq!(
             value,
@@ -1060,7 +1071,8 @@ mod tests {
                 setting: "display-off".into(),
                 plugged_in: 600,
                 battery: 300
-            })
+            }),
+            "(display-off of Power saver in the status): expected the fixture's timeouts"
         );
         assert!(status.hardware.battery, "(laptop): expected a battery");
         assert_eq!(
@@ -1068,7 +1080,10 @@ mod tests {
             (Some(true), Some(true)),
             "(switches read as on): expected both Some(true)"
         );
-        assert_eq!(status.problem, None);
+        assert_eq!(
+            status.problem, None,
+            "(problem of a status whose reads all worked): expected none"
+        );
     }
 
     /// The reported bug: a failed read was passed off as off, and the
@@ -1249,8 +1264,16 @@ mod tests {
         let config = PowerConfig::default();
         let stored = keeper.change(screen(SAVER, None, Some(60)), &config).unwrap();
         assert_eq!(stored, None, "(not enforced): expected nothing to store");
-        assert_eq!(display_off(&options, SAVER), Some(PowerValues { ac: 600, dc: 60 }));
-        assert_eq!(keeper.change(PowerChange::Hibernation(false), &config).unwrap(), None);
+        assert_eq!(
+            display_off(&options, SAVER),
+            Some(PowerValues { ac: 600, dc: 60 }),
+            "(display-off of Power saver after a change that is not kept): expected 600 plugged in and 60 on battery"
+        );
+        assert_eq!(
+            keeper.change(PowerChange::Hibernation(false), &config).unwrap(),
+            None,
+            "(hibernation turned off, not kept): expected nothing to store"
+        );
         assert_eq!(keeper.status().hibernation, Some(false), "(hibernation turned off)");
     }
 
@@ -1262,7 +1285,11 @@ mod tests {
             config.enforce,
             "(config after turning keeping on): expected enforce | received: {config:?}"
         );
-        assert_eq!(config.plugged_in_plan.as_deref(), Some(BALANCED_PLAN), "the active plan");
+        assert_eq!(
+            config.plugged_in_plan.as_deref(),
+            Some(BALANCED_PLAN),
+            "(plan kept after turning keeping on): expected the active plan"
+        );
         assert_eq!(
             (config.hibernation, config.fast_startup),
             (Some(true), Some(true)),
@@ -1574,9 +1601,17 @@ mod tests {
         let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
         let config = apply(&mut keeper, &config, screen(BALANCED_PLAN, Some(1200), None));
         let kept = config.values.iter().find(|value| value.setting == "display-off").cloned();
-        assert_eq!(kept.map(|value| (value.plugged_in, value.battery)), Some((1200, 300)));
+        assert_eq!(
+            kept.map(|value| (value.plugged_in, value.battery)),
+            Some((1200, 300)),
+            "(kept display-off of Balanced after a kept change): expected 1200 plugged in and 300 on battery"
+        );
         let config = apply(&mut keeper, &config, PowerChange::FastStartup(false));
-        assert_eq!(config.fast_startup, Some(false));
+        assert_eq!(
+            config.fast_startup,
+            Some(false),
+            "(fast startup turned off while kept): expected it stored as off"
+        );
     }
 
     #[test]
@@ -1591,7 +1626,8 @@ mod tests {
         keeper.change(rename, &config).unwrap();
         assert_eq!(
             keeper.status().plan(&created.guid).map(|plan| plan.name.clone()),
-            Some("Calm".into())
+            Some("Calm".into()),
+            "(plan after a rename): expected the new name"
         );
 
         // The page's button says "Remove", so the refusal does too.
@@ -1603,9 +1639,17 @@ mod tests {
             assert_eq!(message, expected, "(delete {plan}): refusal");
         }
         keeper.change(PowerChange::DeletePlan { plan: created.guid.clone() }, &config).unwrap();
-        assert_eq!(keeper.status().plan(&created.guid), None);
+        assert_eq!(
+            keeper.status().plan(&created.guid),
+            None,
+            "(plan deleted): expected it gone from the status"
+        );
         let missing = keeper.change(PowerChange::DeletePlan { plan: created.guid }, &config);
-        assert_eq!(missing.unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(
+            missing.unwrap_err().code,
+            ErrorCode::NotFound,
+            "(deleting the plan again): expected NotFound"
+        );
     }
 
     /// The page says "Add", "Rename" and "Remove" for plans (the glossary's
@@ -1639,7 +1683,7 @@ mod tests {
             ),
         ] {
             let error = keeper.change(change, &config).expect_err("(refused plan change)");
-            assert_eq!(error.code, ErrorCode::Failed);
+            assert_eq!(error.code, ErrorCode::Failed, "(refused plan change): expected Failed");
             assert_eq!(error.message, expected, "(refused plan change): message");
         }
         assert_eq!(options.writes(), 0, "(refused changes): expected nothing written");
@@ -1674,9 +1718,13 @@ mod tests {
         options.set_switches_externally(false, false);
         let error =
             keeper.change(PowerChange::FastStartup(true), &PowerConfig::default()).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Invalid);
+        assert_eq!(
+            error.code,
+            ErrorCode::Invalid,
+            "(fast startup on, hibernation off): expected an Invalid refusal"
+        );
         assert_eq!(keeper.status().fast_startup, Some(false), "(refused): expected it left off");
-        assert_eq!(options.writes(), 0);
+        assert_eq!(options.writes(), 0, "(refused): expected nothing written");
     }
 
     /// Turning fast startup on took an unread hibernation for off and said
@@ -2384,7 +2432,11 @@ mod tests {
     fn a_plan_windows_does_not_list_is_named_by_its_guid() {
         let (options, keeper) = laptop();
         let names = keeper.plan_names();
-        assert_eq!(plan_label(SAVER, names.as_ref()), r#""Power saver""#);
+        assert_eq!(
+            plan_label(SAVER, names.as_ref()),
+            r#""Power saver""#,
+            "(label of a plan Windows lists): expected its name, quoted"
+        );
         assert_eq!(
             plan_label(GONE_PLAN, names.as_ref()),
             format!("\"{GONE_PLAN}\""),
@@ -2675,7 +2727,8 @@ mod tests {
                 (POWER_SCHEMES_KEY.to_owned(), true),
                 (HIBERNATION_KEY.to_owned(), false),
                 (FAST_STARTUP_KEY.to_owned(), false)
-            ]
+            ],
+            "(watches of a kept configuration): expected the schemes subtree, hibernation and fast startup"
         );
     }
 
