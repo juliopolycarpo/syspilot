@@ -838,6 +838,41 @@ impl Aligned {
     }
 }
 
+/// Calls `read` with `first`, and with `bigger(needed)` each time it answers
+/// `ERROR_NOT_ENOUGH_MEMORY`, at most [`SIZE_ATTEMPTS`] times. `read` takes the
+/// buffer and the size field, as the `Perf*` calls do, and gives their status;
+/// on `ERROR_SUCCESS` the size field holds what was written, on
+/// `ERROR_NOT_ENOUGH_MEMORY` what is needed (a size, or a count for a buffer of
+/// items). Gives back the last buffer, so a caller that keeps its buffer keeps
+/// the grown one, and the size on success; `None` for any other status, for
+/// attempts that all found the buffer too small, and for a needed size of
+/// zero, which no larger buffer can answer.
+fn read_growing<B>(
+    first: B,
+    mut read: impl FnMut(&mut B, &mut u32) -> u32,
+    mut bigger: impl FnMut(u32) -> B,
+) -> (B, Option<u32>) {
+    let mut buffer = first;
+    for _ in 0..SIZE_ATTEMPTS {
+        let mut actual = 0u32;
+        match read(&mut buffer, &mut actual) {
+            ERROR_SUCCESS => return (buffer, Some(actual)),
+            ERROR_NOT_ENOUGH_MEMORY if actual != 0 => buffer = bigger(actual),
+            _ => return (buffer, None),
+        }
+    }
+    (buffer, None)
+}
+
+/// [`read_growing`] over a zeroed [`Aligned`] buffer that grows to the size
+/// asked for.
+fn read_growing_aligned(
+    start: usize,
+    read: impl FnMut(&mut Aligned, &mut u32) -> u32,
+) -> (Aligned, Option<u32>) {
+    read_growing(Aligned::new(start), read, |needed| Aligned::new(needed as usize))
+}
+
 /// The calls for real.
 struct Win32Counters;
 
@@ -846,13 +881,11 @@ struct Win32Counters;
 /// takes it.
 fn registration_info(set: SetId, code: i32, argument: u32) -> Option<Vec<u8>> {
     let guid = set.guid();
-    let mut buffer = Aligned::new(FIRST_READ_BYTES);
-    for _ in 0..SIZE_ATTEMPTS {
-        let mut actual = 0u32;
+    let (buffer, actual) = read_growing_aligned(FIRST_READ_BYTES, |buffer, actual| {
         // SAFETY: a null machine name is this machine; `guid` is a valid GUID;
         // `buffer` is writable for `capacity` bytes and 8-byte aligned;
         // `actual` is a valid out-pointer.
-        let status = unsafe {
+        unsafe {
             PerfQueryCounterSetRegistrationInfo(
                 ptr::null(),
                 &guid,
@@ -860,17 +893,11 @@ fn registration_info(set: SetId, code: i32, argument: u32) -> Option<Vec<u8>> {
                 argument,
                 buffer.as_mut_ptr(),
                 buffer.capacity(),
-                &mut actual,
+                actual,
             )
-        };
-        match status {
-            ERROR_SUCCESS => return Some(buffer.bytes(actual).to_vec()),
-            // `actual` is the size it needs.
-            ERROR_NOT_ENOUGH_MEMORY => buffer = Aligned::new(actual as usize),
-            _ => return None,
         }
-    }
-    None
+    });
+    Some(buffer.bytes(actual?).to_vec())
 }
 
 impl CounterApi for Win32Counters {
@@ -880,32 +907,29 @@ impl CounterApi for Win32Counters {
     }
 
     fn sets(&mut self) -> Vec<SetId> {
-        let mut guids = vec![GUID::default(); FIRST_SET_ROOM];
-        for _ in 0..SIZE_ATTEMPTS {
-            let mut actual = 0u32;
-            // SAFETY: a null machine name is this machine; `guids` is writable
-            // for the `len` GUIDs said; `actual` is a valid out-pointer.
-            let status = unsafe {
-                PerfEnumerateCounterSet(
-                    ptr::null(),
-                    guids.as_mut_ptr(),
-                    u32::try_from(guids.len()).unwrap_or(u32::MAX),
-                    &mut actual,
-                )
-            };
-            match status {
-                ERROR_SUCCESS => {
-                    guids.truncate(actual as usize);
-                    return guids.iter().map(SetId::from_guid).collect();
-                }
-                // `actual` is the count it needs; sets can appear meanwhile.
-                ERROR_NOT_ENOUGH_MEMORY | ERROR_MORE_DATA => {
-                    guids.resize(actual as usize + FIRST_SET_ROOM / 8, GUID::default());
-                }
-                _ => return Vec::new(),
-            }
-        }
-        Vec::new()
+        let (mut guids, actual) = read_growing(
+            vec![GUID::default(); FIRST_SET_ROOM],
+            |guids, actual| {
+                // SAFETY: a null machine name is this machine; `guids` is
+                // writable for the `len` GUIDs said; `actual` is a valid
+                // out-pointer.
+                let status = unsafe {
+                    PerfEnumerateCounterSet(
+                        ptr::null(),
+                        guids.as_mut_ptr(),
+                        u32::try_from(guids.len()).unwrap_or(u32::MAX),
+                        actual,
+                    )
+                };
+                // Either status says `actual` is the count it needs.
+                if status == ERROR_MORE_DATA { ERROR_NOT_ENOUGH_MEMORY } else { status }
+            },
+            // Sets can appear meanwhile, so ask for some more than needed.
+            |needed| vec![GUID::default(); needed as usize + FIRST_SET_ROOM / 8],
+        );
+        let Some(actual) = actual else { return Vec::new() };
+        guids.truncate(actual as usize);
+        guids.iter().map(SetId::from_guid).collect()
     }
 
     fn counter_names(&mut self, set: SetId) -> Vec<(u32, String)> {
@@ -967,53 +991,41 @@ impl Win32Reader {
 
 impl Reader for Win32Reader {
     fn order(&mut self) -> Option<Vec<u32>> {
-        let mut blocks = Aligned::new(FIRST_READ_BYTES);
-        for _ in 0..SIZE_ATTEMPTS {
-            let mut actual = 0u32;
+        let handle = self.handle;
+        let (blocks, actual) = read_growing_aligned(FIRST_READ_BYTES, |blocks, actual| {
             // SAFETY: `handle` is an open query; `blocks` is writable for
             // `capacity` bytes and aligned; `actual` is a valid out-pointer.
-            let status = unsafe {
-                PerfQueryCounterInfo(
-                    self.handle,
-                    blocks.as_mut_ptr().cast(),
-                    blocks.capacity(),
-                    &mut actual,
-                )
-            };
-            match status {
-                ERROR_SUCCESS => return counter_order(blocks.bytes(actual)),
-                ERROR_NOT_ENOUGH_MEMORY => blocks = Aligned::new(actual as usize),
-                _ => return None,
+            unsafe {
+                PerfQueryCounterInfo(handle, blocks.as_mut_ptr().cast(), blocks.capacity(), actual)
             }
-        }
-        None
+        });
+        counter_order(blocks.bytes(actual?))
     }
 
     fn read(&mut self) -> Option<&[u8]> {
-        for _ in 0..SIZE_ATTEMPTS {
-            let mut actual = 0u32;
-            // SAFETY: `handle` is an open query; `buffer` is writable for
-            // `capacity` bytes and 8-byte aligned, as a `PERF_DATA_HEADER`
-            // is; `actual` is a valid out-pointer.
-            let status = unsafe {
-                PerfQueryCounterData(
-                    self.handle,
-                    self.buffer.as_mut_ptr().cast(),
-                    self.buffer.capacity(),
-                    &mut actual,
-                )
-            };
-            match status {
-                ERROR_SUCCESS => return Some(self.buffer.bytes(actual)),
-                // `actual` is the size it needs. A quarter of slack saves
-                // growing again when a process starts before the next read.
-                ERROR_NOT_ENOUGH_MEMORY => {
-                    self.buffer = Aligned::new(actual as usize + actual as usize / 4);
+        let handle = self.handle;
+        // The buffer is kept between reads, grown or not.
+        let (buffer, actual) = read_growing(
+            std::mem::replace(&mut self.buffer, Aligned::new(0)),
+            |buffer, actual| {
+                // SAFETY: `handle` is an open query; `buffer` is writable for
+                // `capacity` bytes and 8-byte aligned, as a `PERF_DATA_HEADER`
+                // is; `actual` is a valid out-pointer.
+                unsafe {
+                    PerfQueryCounterData(
+                        handle,
+                        buffer.as_mut_ptr().cast(),
+                        buffer.capacity(),
+                        actual,
+                    )
                 }
-                _ => return None,
-            }
-        }
-        None
+            },
+            // A quarter of slack saves growing again when a process starts
+            // before the next read.
+            |needed| Aligned::new(needed as usize + needed as usize / 4),
+        );
+        self.buffer = buffer;
+        Some(self.buffer.bytes(actual?))
     }
 }
 
@@ -2756,5 +2768,103 @@ mod tests {
             took < BUDGET,
             "(CPU time to add the first counter in a fresh process): expected under {BUDGET:?} | received: {took:?}"
         );
+    }
+
+    // -- The grow-and-retry loop of the `Perf*` calls ------------------------
+
+    /// A read that needs `needed` bytes and answers success, with `written`
+    /// bytes, once the buffer holds that many; keeps the capacity of each call.
+    struct ScriptedRead {
+        needed: u32,
+        written: u32,
+        capacities: Vec<u32>,
+    }
+
+    impl ScriptedRead {
+        fn call(&mut self, buffer: &mut Aligned, actual: &mut u32) -> u32 {
+            self.capacities.push(buffer.capacity());
+            if buffer.capacity() >= self.needed {
+                *actual = self.written;
+                ERROR_SUCCESS
+            } else {
+                *actual = self.needed;
+                ERROR_NOT_ENOUGH_MEMORY
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_that_needs_more_grows_once_and_succeeds() {
+        let needed = len32(FIRST_READ_BYTES) * 2;
+        let mut script = ScriptedRead { needed, written: 100, capacities: Vec::new() };
+        let (buffer, actual) = read_growing_aligned(FIRST_READ_BYTES, |b, a| script.call(b, a));
+        assert_eq!(actual, Some(100), "(size written): expected the success size");
+        assert_eq!(
+            script.capacities,
+            [len32(FIRST_READ_BYTES), needed],
+            "(capacity of each call): expected the first size, then the size asked for"
+        );
+        assert_eq!(buffer.capacity(), needed, "(buffer kept): expected the grown one");
+    }
+
+    #[test]
+    fn a_read_that_keeps_needing_more_stops_after_size_attempts() {
+        let mut calls = 0usize;
+        let (buffer, actual) = read_growing_aligned(FIRST_READ_BYTES, |buffer, actual| {
+            calls += 1;
+            // Always one word more than the buffer has.
+            *actual = buffer.capacity() + 8;
+            ERROR_NOT_ENOUGH_MEMORY
+        });
+        assert_eq!(actual, None, "(result): expected none after the attempts ran out");
+        assert_eq!(calls, SIZE_ATTEMPTS, "(calls made): expected SIZE_ATTEMPTS");
+        // The buffer of the last answer is kept, which is what `read` relies on.
+        assert_eq!(
+            buffer.capacity(),
+            len32(FIRST_READ_BYTES) + 8 * len32(SIZE_ATTEMPTS),
+            "(buffer kept): expected the one grown after the last call"
+        );
+    }
+
+    /// Zero bytes needed is not an answer a larger buffer fixes: the reply
+    /// would be the same, so the read gives up at once instead of spending
+    /// every attempt on it.
+    #[test]
+    fn a_needed_size_of_zero_does_not_loop_forever() {
+        let mut calls = 0usize;
+        let (_, actual) = read_growing_aligned(FIRST_READ_BYTES, |_, actual| {
+            calls += 1;
+            *actual = 0;
+            ERROR_NOT_ENOUGH_MEMORY
+        });
+        assert_eq!(actual, None, "(result): expected none");
+        assert_eq!(calls, 1, "(calls made): expected one, no retry for a size of zero");
+    }
+
+    #[test]
+    fn a_read_that_fails_otherwise_is_not_retried() {
+        let mut calls = 0usize;
+        let (_, actual) = read_growing_aligned(FIRST_READ_BYTES, |_, _| {
+            calls += 1;
+            ERROR_MORE_DATA
+        });
+        assert_eq!(actual, None, "(result): expected none for a status that isn't a size");
+        assert_eq!(calls, 1, "(calls made): expected one");
+    }
+
+    #[test]
+    fn a_list_of_items_grows_by_count_through_the_same_loop() {
+        let mut room = Vec::new();
+        let (items, actual) = read_growing(
+            vec![0u8; 4],
+            |items, actual| {
+                room.push(items.len());
+                *actual = 10;
+                if items.len() >= 10 { ERROR_SUCCESS } else { ERROR_NOT_ENOUGH_MEMORY }
+            },
+            |needed| vec![0u8; needed as usize],
+        );
+        assert_eq!(room, [4, 10], "(room of each call): expected 4, then 10");
+        assert_eq!((items.len(), actual), (10, Some(10)), "(items, size): expected 10 and 10");
     }
 }
