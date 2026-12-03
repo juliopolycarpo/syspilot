@@ -322,8 +322,9 @@ fn parse_signers(text: &str) -> Result<Vec<Key>, String> {
         if let Some(options) = options {
             check_signer_options(number, options)?;
         }
-        let encoded =
-            key_fields.first().ok_or_else(|| problem("a key after ssh-ed25519", "nothing"))?;
+        let encoded = key_fields
+            .first()
+            .ok_or_else(|| signers_problem(number, "a key after ssh-ed25519", "nothing"))?;
         keys.push(typed_value(&decode_base64(encoded)?, "public key")?);
     }
     Ok(keys)
@@ -596,7 +597,24 @@ mod tests {
         );
         assert_eq!(
             parse_signers("name ssh-ed25519"),
-            Err("(signature): expected a key after ssh-ed25519 | received: nothing".to_owned())
+            Err("(installer/update-signers line 1): expected a key after ssh-ed25519 | received: nothing"
+                .to_owned())
+        );
+    }
+
+    #[test]
+    fn a_signers_line_that_ends_at_the_key_type_names_its_line() {
+        // The principal is `a`, so the line is `a ssh-ed25519`, on line 3.
+        assert_eq!(
+            parse_signers("# keys\n\na ssh-ed25519"),
+            Err("(installer/update-signers line 3): expected a key after ssh-ed25519 | received: nothing"
+                .to_owned())
+        );
+        // With options in front the key type is still the last field.
+        assert_eq!(
+            parse_signers("a namespaces=\"syspilot-update\" ssh-ed25519\n"),
+            Err("(installer/update-signers line 1): expected a key after ssh-ed25519 | received: nothing"
+                .to_owned())
         );
     }
 
