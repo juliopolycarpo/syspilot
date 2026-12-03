@@ -46,8 +46,12 @@ const VOLTAGE_CLIPPED: u8 = 0xFF;
 /// Volts per count at the pin.
 const VOLTS_PER_COUNT: f64 = 0.008;
 /// Inputs with the chip's internal 2:1 divider (AVCC, 3VCC, 3VSB, VBAT):
-/// the rail is twice the pin voltage.
+/// the rail is twice the pin voltage. Linux `nct6775` `scale_in`.
 const DIVIDED_INPUTS: [usize; 4] = [2, 3, 7, 8];
+/// The NCT6798D and NCT6799D divide three more: VTT, VIN5 and VIN6 (indices
+/// 9 to 11). Linux `scale_in_6798`; the NCT6799D's VHIF (index 16, register
+/// `0x470`) is not one of the inputs read here.
+const DIVIDED_INPUTS_6798: [usize; 7] = [2, 3, 7, 8, 9, 10, 11];
 /// The battery input, valid only while its monitor is enabled.
 const BATTERY_INPUT: usize = 8;
 const BATTERY_MONITOR_REGISTER: u16 = 0x005D;
@@ -268,6 +272,8 @@ struct Layout {
     slots: &'static [Slot],
     named: &'static [Named],
     voltages: &'static [u16],
+    /// Indices of `voltages` behind the chip's 2:1 divider.
+    divided_inputs: &'static [usize],
     fans: Fans,
     duty: &'static [u16],
 }
@@ -418,6 +424,7 @@ fn layout(chip: Chip) -> Layout {
             slots: &LEGACY_SLOTS,
             named: &LEGACY_NAMED_6771,
             voltages: &LEGACY_VOLTAGES,
+            divided_inputs: &DIVIDED_INPUTS,
             fans: Fans::Rpm16 { registers: &LEGACY_FAN_RPM[..4], minimum_rpm: 20 },
             duty: &DUTY_STANDARD[..3],
         },
@@ -425,6 +432,7 @@ fn layout(chip: Chip) -> Layout {
             slots: &LEGACY_SLOTS,
             named: &LEGACY_NAMED_6776,
             voltages: &LEGACY_VOLTAGES,
+            divided_inputs: &DIVIDED_INPUTS,
             fans: Fans::Rpm16 { registers: &LEGACY_FAN_RPM, minimum_rpm: 164 },
             duty: &DUTY_STANDARD[..3],
         },
@@ -432,6 +440,7 @@ fn layout(chip: Chip) -> Layout {
             slots: &NCT6779D_SLOTS,
             named: &NCT6779D_NAMED,
             voltages: &MODERN_VOLTAGES,
+            divided_inputs: &DIVIDED_INPUTS,
             fans: Fans::Counter13(&MODERN_FAN_COUNTERS[..5]),
             duty: &DUTY_STANDARD[..5],
         },
@@ -444,6 +453,7 @@ fn layout(chip: Chip) -> Layout {
             slots: &NCT679X_SLOTS,
             named: &NCT679X_NAMED,
             voltages: &MODERN_VOLTAGES,
+            divided_inputs: &DIVIDED_INPUTS,
             fans: Fans::Counter13(&MODERN_FAN_COUNTERS[..6]),
             duty: &DUTY_STANDARD[..6],
         },
@@ -451,6 +461,7 @@ fn layout(chip: Chip) -> Layout {
             slots: &NCT679X_SLOTS,
             named: &NCT679X_NAMED,
             voltages: &MODERN_VOLTAGES,
+            divided_inputs: &DIVIDED_INPUTS,
             fans: Fans::Counter13(&MODERN_FAN_COUNTERS),
             duty: &DUTY_STANDARD,
         },
@@ -458,6 +469,7 @@ fn layout(chip: Chip) -> Layout {
             slots: &NCT679X_SLOTS,
             named: &NCT679X_NAMED,
             voltages: &MODERN_VOLTAGES,
+            divided_inputs: &DIVIDED_INPUTS,
             fans: Fans::Counter13(&MODERN_FAN_COUNTERS),
             duty: &DUTY_RELOCATED,
         },
@@ -465,6 +477,7 @@ fn layout(chip: Chip) -> Layout {
             slots: &NCT679X_D_SLOTS,
             named: &NCT679X_D_NAMED,
             voltages: &MODERN_VOLTAGES,
+            divided_inputs: &DIVIDED_INPUTS_6798,
             fans: Fans::Counter13(&MODERN_FAN_COUNTERS),
             duty: &DUTY_RELOCATED,
         },
@@ -717,7 +730,7 @@ impl Nct67xx {
             if index == BATTERY_INPUT && !battery_monitored {
                 value = None;
             }
-            if DIVIDED_INPUTS.contains(&index) {
+            if layout.divided_inputs.contains(&index) {
                 value = value.map(|volts| volts * 2.0);
             }
             values.push(value);
@@ -1556,6 +1569,42 @@ mod tests {
                 volts[7],
                 Some(f64::from(0x10u8) * VOLTS_PER_COUNT * divider),
                 "(input 7, monitor register {enable:#x}): expected it not to depend on the monitor"
+            );
+        }
+    }
+
+    /// Regression: the NCT6798D and NCT6799D divide VTT, VIN5 and VIN6
+    /// (inputs 9 to 11, registers `0x489` to `0x48B`) by two like the 3.3 V
+    /// rails, as Linux `scale_in_6798` says, and a count of 0x70 showed 0.90 V
+    /// for the 1.79 V it is. Every other chip uses `scale_in`, where those
+    /// inputs read as the pin.
+    #[test]
+    fn the_nct6798d_and_nct6799d_double_inputs_9_to_11() {
+        let registers: Vec<(u16, u8)> = (0x480..=0x48F).map(|r| (r, 0x70u8)).collect();
+        for chip_kind in Chip::ALL {
+            if layout(chip_kind).voltages.len() < 16 {
+                continue;
+            }
+            let mut io = replay(&registers);
+            let mut chip = Nct67xx::new(chip_kind, BASE);
+            let volts = chip.read_voltages(&mut io, true).unwrap();
+            let pin = f64::from(0x70u8) * VOLTS_PER_COUNT;
+            let doubled = matches!(chip_kind, Chip::Nct6798D | Chip::Nct6799D);
+            for index in [9, 10, 11] {
+                let want = if doubled { 2.0 * pin } else { pin };
+                assert!(
+                    volts[index].is_some_and(|got| (got - want).abs() < 1e-9),
+                    "({} input {index} at 0x70 counts): expected {want} V | received: {:?}",
+                    chip_kind.name(),
+                    volts[index]
+                );
+            }
+            // The neighbours stay as they were on every chip: 12 is IN2, a pin.
+            assert!(
+                volts[12].is_some_and(|got| (got - pin).abs() < 1e-9),
+                "({} input 12 at 0x70 counts): expected {pin} V | received: {:?}",
+                chip_kind.name(),
+                volts[12]
             );
         }
     }
