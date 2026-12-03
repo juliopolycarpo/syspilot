@@ -2967,4 +2967,8 @@ virus scanner, an updater that is still running) stops the next installation
 until it lets go, where `File::create` used to truncate it. One more feature of
 `windows-sys` (`Win32_Storage_FileSystem`) and one module with `unsafe` for the
 rename request. The updater is not `syspilot-svc.exe`, so the size budget isn't
-touched.
+touched. One window stays: the handle is closed once the package has its name,
+and `msiexec` opens the package some moments after it starts, so a second
+updater's `clear_downloads` can delete it in between. That installation fails
+with Windows Installer's "can't open package" and nothing installs; no
+unverified bytes get in, because the name only ever comes from the rename.
