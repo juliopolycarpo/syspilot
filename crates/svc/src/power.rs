@@ -1252,9 +1252,16 @@ mod tests {
     fn keeping_records_what_is_in_effect_for_the_plans_in_use() {
         let (_, mut keeper) = laptop();
         let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
-        assert!(config.enforce);
+        assert!(
+            config.enforce,
+            "(config after turning keeping on): expected enforce | received: {config:?}"
+        );
         assert_eq!(config.plugged_in_plan.as_deref(), Some(BALANCED_PLAN), "the active plan");
-        assert_eq!((config.hibernation, config.fast_startup), (Some(true), Some(true)));
+        assert_eq!(
+            (config.hibernation, config.fast_startup),
+            (Some(true), Some(true)),
+            "(kept hibernation and fast startup): expected what is in effect"
+        );
         assert_eq!(
             config.values,
             [PlanValue {
@@ -1282,25 +1289,39 @@ mod tests {
         for second in 0..CONTEST_THRESHOLD as u64 {
             options.define(BALANCED_PLAN, VIDEO, DISPLAY_OFF, PowerValues { ac: 60, dc: 60 });
             let now = start + Duration::from_secs(second);
-            assert!(keeper.trigger(PowerTrigger::Changed, &config, now), "restore {second}");
+            assert!(
+                keeper.trigger(PowerTrigger::Changed, &config, now),
+                "(restore {second} of a value changed elsewhere): expected it put back | received: not handled"
+            );
             assert_eq!(
                 display_off(&options, BALANCED_PLAN),
-                Some(PowerValues { ac: 600, dc: 300 })
+                Some(PowerValues { ac: 600, dc: 300 }),
+                "(display-off of Balanced after restore {second}): expected the kept value"
             );
         }
         assert!(keeper.status().held_back, "(third restore in a minute): expected held back");
 
         options.define(BALANCED_PLAN, VIDEO, DISPLAY_OFF, PowerValues { ac: 60, dc: 60 });
         let later = start + Duration::from_secs(10);
-        assert!(!keeper.trigger(PowerTrigger::Changed, &config, later));
+        assert!(
+            !keeper.trigger(PowerTrigger::Changed, &config, later),
+            "(change while held back): expected nothing put back | received: handled"
+        );
         assert_eq!(
             display_off(&options, BALANCED_PLAN),
             Some(PowerValues { ac: 60, dc: 60 }),
             "(held back): expected the other writer's value left alone"
         );
 
-        assert!(keeper.trigger(PowerTrigger::ApplyAgain, &config, later));
-        assert_eq!(display_off(&options, BALANCED_PLAN), Some(PowerValues { ac: 600, dc: 300 }));
+        assert!(
+            keeper.trigger(PowerTrigger::ApplyAgain, &config, later),
+            "(apply again while held back): expected it handled | received: not handled"
+        );
+        assert_eq!(
+            display_off(&options, BALANCED_PLAN),
+            Some(PowerValues { ac: 600, dc: 300 }),
+            "(display-off of Balanced after applying again): expected the kept value"
+        );
         let status = keeper.status();
         assert_eq!(
             (status.held_back, status.problem),
@@ -1317,10 +1338,20 @@ mod tests {
         for minute in 0..5 {
             options.activate_externally(SAVER);
             let now = start + Duration::from_secs(61 * minute);
-            assert!(keeper.trigger(PowerTrigger::Changed, &config, now));
+            assert!(
+                keeper.trigger(PowerTrigger::Changed, &config, now),
+                "(restore at {minute} x 61 s): expected the plan put back | received: not handled"
+            );
         }
-        assert!(!keeper.status().held_back);
-        assert_eq!(keeper.status().active_plan, BALANCED_PLAN);
+        let status = keeper.status();
+        assert!(
+            !status.held_back,
+            "(five restores 61 s apart): expected not held back | received: {status:?}"
+        );
+        assert_eq!(
+            status.active_plan, BALANCED_PLAN,
+            "(plan after the last restore): expected the kept plan"
+        );
     }
 
     #[test]
@@ -1333,8 +1364,12 @@ mod tests {
         for trigger in [PowerTrigger::Boot, PowerTrigger::Resume, PowerTrigger::Changed] {
             keeper.trigger(trigger, &config, now);
         }
-        assert_eq!(keeper.status().active_plan, SAVER);
-        assert_eq!(options.writes(), 0);
+        assert_eq!(
+            keeper.status().active_plan,
+            SAVER,
+            "(plan picked elsewhere, nothing kept): expected it left alone"
+        );
+        assert_eq!(options.writes(), 0, "(writes when nothing is kept)");
         assert!(watches(&config).is_empty(), "(not enforced): expected no watched key");
     }
 
@@ -1343,22 +1378,46 @@ mod tests {
         let (options, mut keeper) = laptop();
         let plans = balanced_when_plugged_in_saver_on_battery();
         let config = apply(&mut keeper, &PowerConfig::default(), plans);
-        assert!(!config.enforce);
+        assert!(
+            !config.enforce,
+            "(config of plans chosen without keeping): expected enforce off | received: {config:?}"
+        );
         let now = Instant::now();
         keeper.trigger(PowerTrigger::Boot, &config, now);
 
         options.set_on_battery(true);
-        assert!(keeper.trigger(PowerTrigger::SourceChanged, &config, now));
-        assert_eq!(keeper.status().active_plan, SAVER);
+        assert!(
+            keeper.trigger(PowerTrigger::SourceChanged, &config, now),
+            "(switch to battery): expected the plan switched | received: not handled"
+        );
+        assert_eq!(
+            keeper.status().active_plan,
+            SAVER,
+            "(plan after switching to battery): expected the battery plan"
+        );
         // A battery level change is reported the same way and does nothing.
         options.activate_externally(BALANCED_PLAN);
-        assert!(!keeper.trigger(PowerTrigger::SourceChanged, &config, now));
-        assert_eq!(keeper.status().active_plan, BALANCED_PLAN);
+        assert!(
+            !keeper.trigger(PowerTrigger::SourceChanged, &config, now),
+            "(battery level change on battery): expected nothing done | received: handled"
+        );
+        assert_eq!(
+            keeper.status().active_plan,
+            BALANCED_PLAN,
+            "(plan picked on battery after a level change): expected it left alone"
+        );
 
         options.set_on_battery(false);
         options.activate_externally(SAVER);
-        assert!(keeper.trigger(PowerTrigger::SourceChanged, &config, now));
-        assert_eq!(keeper.status().active_plan, BALANCED_PLAN);
+        assert!(
+            keeper.trigger(PowerTrigger::SourceChanged, &config, now),
+            "(switch back to the mains): expected the plan switched | received: not handled"
+        );
+        assert_eq!(
+            keeper.status().active_plan,
+            BALANCED_PLAN,
+            "(plan after switching to the mains): expected the plugged-in plan"
+        );
     }
 
     #[test]
@@ -1369,12 +1428,19 @@ mod tests {
         let now = Instant::now();
         keeper.trigger(PowerTrigger::Boot, &config, now);
         options.set_on_battery(true);
-        assert!(keeper.trigger(PowerTrigger::Resume, &config, now));
+        assert!(
+            keeper.trigger(PowerTrigger::Resume, &config, now),
+            "(wake after unplugging): expected the plan switched | received: not handled"
+        );
         assert_eq!(keeper.status().active_plan, SAVER, "(woke on battery): expected its plan");
         // Waking on the same source leaves the user's choice alone.
         options.activate_externally(BALANCED_PLAN);
         keeper.trigger(PowerTrigger::Resume, &config, now);
-        assert_eq!(keeper.status().active_plan, BALANCED_PLAN);
+        assert_eq!(
+            keeper.status().active_plan,
+            BALANCED_PLAN,
+            "(woke on the same source after a pick): expected the user's choice left alone"
+        );
     }
 
     #[test]
@@ -1387,7 +1453,10 @@ mod tests {
         };
         // Shut down plugged in, on its plan, then started on battery.
         options.set_on_battery(true);
-        assert!(keeper.trigger(PowerTrigger::Boot, &config, Instant::now()));
+        assert!(
+            keeper.trigger(PowerTrigger::Boot, &config, Instant::now()),
+            "(boot on battery): expected the plan switched | received: not handled"
+        );
         assert_eq!(
             keeper.status().active_plan,
             SAVER,
@@ -1403,7 +1472,10 @@ mod tests {
         // (see `nothing_is_put_back_unless_it_is_kept`).
         options.activate_externally(SAVER);
         let mut keeper = PowerKeeper::new(Box::new(options));
-        assert!(keeper.trigger(PowerTrigger::Boot, &config, Instant::now()));
+        assert!(
+            keeper.trigger(PowerTrigger::Boot, &config, Instant::now()),
+            "(boot with another plan picked): expected the kept plan put back | received: not handled"
+        );
         assert_eq!(
             keeper.status().active_plan,
             BALANCED_PLAN,
@@ -1421,8 +1493,14 @@ mod tests {
             keeper.trigger(PowerTrigger::Changed, &config, now);
         }
         options.activate_externally(SAVER);
-        assert!(keeper.status().held_back);
-        assert!(keeper.trigger(PowerTrigger::Resume, &config, now));
+        assert!(
+            keeper.status().held_back,
+            "(restores up to the threshold): expected held back before the wake"
+        );
+        assert!(
+            keeper.trigger(PowerTrigger::Resume, &config, now),
+            "(wake while held back): expected it handled | received: not handled"
+        );
         let status = keeper.status();
         assert_eq!(status.active_plan, BALANCED_PLAN, "(after a wake): expected the kept plan");
         assert!(!status.held_back, "(after a wake): expected keeping to start over");
@@ -1434,7 +1512,11 @@ mod tests {
         options.set_on_battery(true);
         let plans = balanced_when_plugged_in_saver_on_battery();
         apply(&mut keeper, &PowerConfig::default(), plans);
-        assert_eq!(keeper.status().active_plan, SAVER);
+        assert_eq!(
+            keeper.status().active_plan,
+            SAVER,
+            "(plans chosen while on battery): expected the battery plan activated"
+        );
     }
 
     #[test]

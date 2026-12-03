@@ -229,12 +229,42 @@ pub struct FileStore {
     dir: DataDir,
     /// The time between two tries to read a file that can't be read yet.
     read_pause: Duration,
+    /// What a test runs after each try that failed, before the pause.
+    #[cfg(test)]
+    after_failed_try: Option<TryHook>,
+}
+
+/// A test's callback for [`FileStore`], with the `Debug` the store derives.
+#[cfg(test)]
+#[derive(Clone)]
+struct TryHook(std::sync::Arc<dyn Fn() + Send + Sync>);
+
+#[cfg(test)]
+impl std::fmt::Debug for TryHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TryHook")
+    }
 }
 
 impl FileStore {
     /// A store on a directory prepared with [`DataDir::secure`].
     pub fn new(dir: DataDir) -> Self {
-        Self { dir, read_pause: READ_RETRY }
+        Self {
+            dir,
+            read_pause: READ_RETRY,
+            #[cfg(test)]
+            after_failed_try: None,
+        }
+    }
+
+    /// The same store running `hook` after each failed try to read a file,
+    /// so that a test releases a held file at a known point between two
+    /// tries, not after a sleep it has to hope is long enough. The service
+    /// never calls it.
+    #[cfg(test)]
+    fn after_each_failed_try(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.after_failed_try = Some(TryHook(std::sync::Arc::new(hook)));
+        self
     }
 
     /// The same store with `pause` between two tries to read a file that
@@ -275,6 +305,10 @@ impl StateStore for FileStore {
                     return Err(format!("{name} couldn't be read: {error}"));
                 }
                 Err(_) => {
+                    #[cfg(test)]
+                    if let Some(hook) = &self.after_failed_try {
+                        (hook.0)();
+                    }
                     tried += 1;
                     std::thread::sleep(self.read_pause);
                 }
@@ -325,6 +359,8 @@ mod tests {
     use crate::privilege::is_process_elevated;
     use crate::region::RegionKeeper;
     use crate::testing::{TempDir, make_junction};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Instant;
     use syspilot_engine::enforcer::{REJECTED_APPLIED_STATE_NAME, TriggerEvent};
     use syspilot_proto::catalog::Catalog;
@@ -335,10 +371,18 @@ mod tests {
     #[test]
     fn data_dir_is_named_after_the_instance() {
         let dir = DataDir::for_instance(&Instance::named("SysPilot-Test").unwrap());
-        assert!(dir.root().ends_with("SysPilot-Test"), "{}", dir.root().display());
-        assert!(dir.state().ends_with(r"SysPilot-Test\state"));
-        assert!(dir.logs().ends_with(r"SysPilot-Test\logs"));
-        assert!(dir.updates().ends_with(r"SysPilot-Test\updates"));
+        for (what, path, tail) in [
+            ("root", dir.root().to_path_buf(), "SysPilot-Test"),
+            ("state", dir.state(), r"SysPilot-Test\state"),
+            ("logs", dir.logs(), r"SysPilot-Test\logs"),
+            ("updates", dir.updates(), r"SysPilot-Test\updates"),
+        ] {
+            assert!(
+                path.ends_with(tail),
+                "(data directory, {what}): expected a path ending in {tail} | received: {}",
+                path.display()
+            );
+        }
     }
 
     #[test]
@@ -349,11 +393,21 @@ mod tests {
         if !is_process_elevated() {
             // A standard user may not hand ownership to Administrators.
             let problem = dir.secure().unwrap_err();
-            assert!(problem.starts_with("create "), "{problem}");
+            assert!(
+                problem.starts_with("create "),
+                "(secure as a standard user): expected a refusal naming the directory it creates | received: {problem}"
+            );
             return;
         }
         dir.secure().unwrap();
-        assert!(dir.state().is_dir() && dir.logs().is_dir() && dir.updates().is_dir());
+        let missing: Vec<_> = [dir.state(), dir.logs(), dir.updates()]
+            .into_iter()
+            .filter(|path| !path.is_dir())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "(directories after secure): expected state, logs and updates | received missing: {missing:?}"
+        );
         // The second run meets the directories it created and accepts them.
         dir.secure().unwrap();
     }
@@ -479,9 +533,21 @@ mod tests {
 
         assert_eq!(store.load(PROFILE_NAME).as_deref(), Some("schema = 1\n"));
         assert_eq!(store.load("applied.toml").as_deref(), Some("two"));
-        assert!(dir.root().join(PROFILE_NAME).is_file());
-        assert!(dir.state().join("applied.toml").is_file());
-        assert!(!dir.state().join("applied.tmp").exists(), "no temporary file is left behind");
+        let profile = dir.root().join(PROFILE_NAME);
+        assert!(
+            profile.is_file(),
+            "(profile): expected a file in the root | received none at {profile:?}"
+        );
+        let applied = dir.state().join("applied.toml");
+        assert!(
+            applied.is_file(),
+            "(applied.toml): expected a file in state | received none at {applied:?}"
+        );
+        let temporary = dir.state().join("applied.tmp");
+        assert!(
+            !temporary.exists(),
+            "(temporary file): expected none left behind | received: {temporary:?}"
+        );
     }
 
     /// The pause between tries to read a file a test holds for good. Nothing
@@ -574,18 +640,27 @@ mod tests {
         let temp = TempDir::new("storage", "released");
         let dir = DataDir::at(temp.path().to_owned());
         fs::create_dir_all(dir.state()).unwrap();
-        let store = FileStore::new(dir.clone());
         let path = dir.state().join("applied.toml");
         fs::write(&path, "units = []\n").unwrap();
-        let held = hold_exclusively(&path);
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(READ_RETRY * 2);
-            drop(held);
-        });
+        // The file is released after the first try that finds it held, so the
+        // second try reads it whatever the machine's load: no sleep is raced.
+        let held = Mutex::new(Some(hold_exclusively(&path)));
+        let failed_tries = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&failed_tries);
+        let store = FileStore::new(dir.clone()).retrying_every(HELD_RETRY).after_each_failed_try(
+            move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                held.lock().unwrap_or_else(PoisonError::into_inner).take();
+            },
+        );
 
         let text = store.load("applied.toml");
-        release.join().unwrap();
         assert_eq!(text.as_deref(), Some("units = []\n"), "(file held briefly): expected its text");
+        assert_eq!(
+            failed_tries.load(Ordering::SeqCst),
+            1,
+            "(tries that found the file held): expected exactly the first"
+        );
     }
 
     /// A [`Core`] over `store` and a fake machine, with nothing in the catalog.
@@ -812,7 +887,10 @@ mod tests {
         let temp = TempDir::new("storage", "missing");
         let store = FileStore::new(DataDir::at(temp.path().to_owned()));
         let problem = store.save("applied.toml", "x").unwrap_err();
-        assert!(problem.starts_with("save ") && problem.contains("applied.toml"), "{problem}");
+        assert!(
+            problem.starts_with("save ") && problem.contains("applied.toml"),
+            "(save into a missing directory): expected a reason starting `save ` and naming applied.toml | received: {problem}"
+        );
     }
 
     #[test]
@@ -822,7 +900,11 @@ mod tests {
         fs::create_dir_all(dir.state()).unwrap();
         fs::write(dir.state().join("x"), "x").unwrap();
         dir.remove().unwrap();
-        assert!(!dir.root().exists());
+        assert!(
+            !dir.root().exists(),
+            "(data directory after remove): expected it gone | received: {:?}",
+            dir.root()
+        );
         dir.remove().unwrap();
     }
 }
