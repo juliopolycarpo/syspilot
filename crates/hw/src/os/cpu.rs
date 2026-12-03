@@ -147,12 +147,23 @@ const ENTRY_BYTES: usize = size_of::<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>()
 // The documented x64 layout: five 64-bit times, a 32-bit count and padding.
 const _: () = assert!(ENTRY_BYTES == 48);
 
+/// Active processor groups: 1 on a machine of up to 64 logical processors.
+fn processor_groups() -> u16 {
+    // SAFETY: trivially safe; no pointers involved.
+    unsafe { GetActiveProcessorGroupCount() }
+}
+
+/// Active logical processors of `group`, or of all groups for
+/// `ALL_PROCESSOR_GROUPS`. Zero for a group the machine doesn't have.
+fn active_processors(group: u16) -> u32 {
+    // SAFETY: trivially safe; no pointers involved.
+    unsafe { GetActiveProcessorCount(group) }
+}
+
 impl KernelTimes {
     fn new() -> Self {
-        // SAFETY: trivially safe; no pointers involved.
-        let groups = unsafe { GetActiveProcessorGroupCount() }.max(1);
-        // SAFETY: trivially safe; no pointers involved.
-        let active = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        let groups = processor_groups().max(1);
+        let active = active_processors(ALL_PROCESSOR_GROUPS);
         // Room for one group; a group that turns out larger makes the first
         // call report the size it needs.
         let per_group = (active as usize).div_ceil(usize::from(groups)).max(1);
@@ -164,8 +175,7 @@ impl KernelTimes {
     /// at startup after a processor was added. Costs one call that reads a
     /// count, and allocates only when the count has grown.
     fn make_room_for(&mut self, group: u16) {
-        // SAFETY: trivially safe; no pointers involved.
-        let active = unsafe { GetActiveProcessorCount(group) };
+        let active = active_processors(group);
         let wanted = entries_to_hold(active, self.entries.len());
         if wanted > self.entries.len() {
             self.entries.resize(wanted, SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default());
@@ -543,8 +553,7 @@ mod tests {
     fn the_kernel_answers_one_group_at_a_time() {
         let mut kernel = KernelTimes::new();
         for group in 0..kernel.groups {
-            // SAFETY: trivially safe; no pointers involved.
-            let active = unsafe { GetActiveProcessorCount(group) } as usize;
+            let active = active_processors(group) as usize;
             let mut one = Vec::new();
             assert!(kernel.read_group(group, &mut one), "(group {group}): expected a read");
             assert_eq!(
@@ -555,8 +564,7 @@ mod tests {
         }
         let mut all = Vec::new();
         assert!(kernel.read(&mut all), "(all groups): expected a read");
-        // SAFETY: trivially safe; no pointers involved.
-        let active = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as usize;
+        let active = active_processors(ALL_PROCESSOR_GROUPS) as usize;
         assert_eq!(all.len(), active, "(entries of all groups): expected the active count");
     }
 
@@ -621,9 +629,7 @@ mod tests {
     }
 
     fn one_group_machine() -> bool {
-        // SAFETY: trivially safe; no pointers involved.
-        let groups = unsafe { GetActiveProcessorGroupCount() };
-        groups == 1
+        processor_groups() == 1
     }
 
     /// The calls that answer for group 0: the `Ex` call, and the plain one
@@ -637,8 +643,36 @@ mod tests {
     }
 
     fn active_processors_of_group_zero() -> usize {
-        // SAFETY: trivially safe; no pointers involved.
-        unsafe { GetActiveProcessorCount(0) as usize }
+        active_processors(0) as usize
+    }
+
+    #[test]
+    fn the_groups_hold_the_processors_the_standard_library_counts() {
+        let per_group: u32 = (0..processor_groups()).map(active_processors).sum();
+        assert!(processor_groups() >= 1, "(processor groups): expected at least 1");
+        assert_eq!(
+            per_group,
+            active_processors(ALL_PROCESSOR_GROUPS),
+            "(sum over groups): expected the all-groups count"
+        );
+        // `available_parallelism` honours the process's affinity and job
+        // limits, so it can be lower but never higher than the machine's count.
+        let parallelism = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert!(
+            parallelism <= per_group as usize,
+            "(available_parallelism): expected at most {per_group} | received: {parallelism}"
+        );
+        assert!(parallelism >= 1);
+    }
+
+    #[test]
+    fn a_group_the_machine_does_not_have_has_no_processors() {
+        let groups = processor_groups();
+        assert_eq!(
+            active_processors(groups),
+            0,
+            "(active processors of group {groups}): expected 0"
+        );
     }
 
     /// How far a counter may seem to step back between two reads of it: the
@@ -731,8 +765,7 @@ mod tests {
 
     #[test]
     fn the_ex_call_refuses_a_group_the_machine_does_not_have() {
-        // SAFETY: trivially safe; no pointers involved.
-        let groups = unsafe { GetActiveProcessorGroupCount() };
+        let groups = processor_groups();
         for group in [groups, groups + 1, u16::MAX] {
             let answer = call_kernel(Some(group), active_processors_of_group_zero() + 16);
             assert_eq!(
