@@ -165,21 +165,18 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
             .get(sensor.device as usize)
             .map_or("", |device| device.name.as_str());
         let name = format!("Show {}", sensor.label);
-        let row = Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(GAP_MEDIUM)
-            .children((
-                StackPanel::new().children((
-                    widgets::body(&sensor.label),
-                    widgets::caption(format!("{device} · {}", sensor.key)),
-                )),
-                widgets::column(1).content(
-                    Button::new()
-                        .automation_name(name)
-                        .on_click(app.press(Press::HideSensor(sensor.key.clone(), false), context))
-                        .content("Show"),
-                ),
-            ));
+        let show = Button::new()
+            .automation_name(name)
+            .on_click(app.press(Press::HideSensor(sensor.key.clone(), false), context))
+            .content("Show");
+        let row = widgets::beside_spaced(
+            GAP_MEDIUM,
+            StackPanel::new().children((
+                widgets::body(&sensor.label),
+                widgets::caption(format!("{device} · {}", sensor.key)),
+            )),
+            Some(show.into()),
+        );
         KeyedView::new(sensor.key.clone(), row)
     });
     widgets::card().content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(rows)).into()

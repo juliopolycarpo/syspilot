@@ -9,6 +9,7 @@ use windows_reactor::*;
 
 use crate::app::{App, Page, Press};
 use crate::model::{self, Tone, Trends};
+use crate::pages::tweaks;
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT, TEXT_SUBTITLE};
 
 /// Where the fan documentation lives: the page that says how a curve is
@@ -177,35 +178,22 @@ fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Option
 /// legible, and never usable: the app sends no fan request.
 fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let following = status.fans.channels.iter().any(|channel| channel.active);
-    widgets::card().content(
-        Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(GAP_MEDIUM)
-            .children((
-            StackPanel::new().spacing(GAP_TIGHT).children((
-                widgets::strong("Follow curves"),
-                widgets::caption("Curves are set in the profile file; see the documentation."),
-                widgets::caption(
-                    "This switch shows what SysPilot does. It can't be changed from the app yet.",
-                ),
-                widgets::link(
-                    "Read the documentation",
-                    DOCS_LINK,
-                    app.press(Press::OpenLink(DOCS_LINK.to_owned()), context),
-                ),
-            )),
-            // Disabled on purpose; the position shows what the service does.
-            widgets::column(1).content(
-                ToggleSwitch::new()
-                    .is_on(following)
-                    .is_enabled(false)
-                    .automation_name("Follow curves")
-                    .min_width(0.0)
-                    .on_content("On")
-                    .off_content("Off"),
-            ),
-        )),
-    ).into()
+    let text = StackPanel::new().spacing(GAP_TIGHT).children((
+        widgets::strong("Follow curves"),
+        widgets::caption("Curves are set in the profile file; see the documentation."),
+        widgets::caption(
+            "This switch shows what SysPilot does. It can't be changed from the app yet.",
+        ),
+        widgets::link(
+            "Read the documentation",
+            DOCS_LINK,
+            app.press(Press::OpenLink(DOCS_LINK.to_owned()), context),
+        ),
+    ));
+    // Disabled on purpose, with no handler; the position shows what the
+    // service does.
+    let shown = tweaks::switch_control("Follow curves", following, false);
+    widgets::card().content(widgets::beside_spaced(GAP_MEDIUM, text, Some(shown.into()))).into()
 }
 
 /// The fans page.

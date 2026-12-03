@@ -359,10 +359,17 @@ pub fn beside(text: impl Into<View>, control: impl Into<View>) -> View {
 /// Like [`beside`], for a row that may have no control: the second column
 /// is then left empty.
 pub fn beside_optional(text: impl Into<View>, control: Option<View>) -> View {
+    beside_spaced(GAP_LARGE, text, control)
+}
+
+/// Like [`beside_optional`], with `gap` between the text and the control: the
+/// rows that sit close together in a card keep it tighter than a row of a
+/// page does.
+pub fn beside_spaced(gap: f64, text: impl Into<View>, control: Option<View>) -> View {
     let cell = filled(column(1), control);
     Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Auto])
-        .column_spacing(GAP_LARGE)
+        .column_spacing(gap)
         .children((text.into(), cell))
         .into()
 }
@@ -959,6 +966,36 @@ mod tests {
             .children((text.clone(), column(1).content(control.clone())))
             .into();
         assert_eq!(beside(text, control), expected, "(row): expected text | control");
+    }
+
+    #[test]
+    fn a_row_spaced_by_a_gap_is_the_row_with_that_gap_and_may_have_no_control() {
+        let (text, control) = row_parts();
+        let expected: View = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(GAP_MEDIUM)
+            .children((text.clone(), column(1).content(control.clone())))
+            .into();
+        assert_eq!(
+            beside_spaced(GAP_MEDIUM, text.clone(), Some(control.clone())),
+            expected,
+            "(row spaced by GAP_MEDIUM): expected the row with a gap of 12"
+        );
+        assert_eq!(
+            beside_spaced(GAP_LARGE, text.clone(), Some(control.clone())),
+            beside(text.clone(), control),
+            "(row spaced by GAP_LARGE): expected the usual row"
+        );
+        let alone: View = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(GAP_MEDIUM)
+            .children((text.clone(), column(1)))
+            .into();
+        assert_eq!(
+            beside_spaced(GAP_MEDIUM, text, None),
+            alone,
+            "(row with no control): expected an empty second column"
+        );
     }
 
     #[test]
