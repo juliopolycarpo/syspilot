@@ -334,7 +334,14 @@ const KILLED_TUNER_GRACE: Duration = Duration::from_secs(2);
 /// Runs one job in the tuner process and waits for its report, at most
 /// [`JOB_TIMEOUT_MS`].
 fn run_tuner_process(job: TuneJob, killed: &LastKilled) -> Outcome {
-    run_tuner(job, || spawn_sibling(TUNER_EXECUTABLE), JOB_TIMEOUT_MS, PIPE_GRACE, killed)
+    run_tuner(
+        job,
+        || spawn_sibling(TUNER_EXECUTABLE),
+        JOB_TIMEOUT_MS,
+        PIPE_GRACE,
+        KILLED_TUNER_GRACE,
+        killed,
+    )
 }
 
 /// Fails unless the tuner that was ended at its timeout, if any, has ended.
@@ -373,9 +380,10 @@ fn run_tuner(
     spawn: impl FnOnce() -> io::Result<Spawned>,
     timeout_ms: u32,
     pipe_grace: Duration,
+    killed_grace: Duration,
     killed: &LastKilled,
 ) -> Outcome {
-    settle_last_tuner(killed, KILLED_TUNER_GRACE)?;
+    settle_last_tuner(killed, killed_grace)?;
     let (mut process, mut input, mut output) =
         spawn().map_err(|error| format!("The tuner couldn't be started: {error}"))?;
     // Written from a thread of its own, so that a tuner that never takes a
@@ -3539,6 +3547,10 @@ mod tests {
     /// thing it waits for is itself, so it is as short as can be felt.
     const STUCK_TUNER_LIMIT_MS: u32 = 100;
 
+    /// The wait for a tuner ended at its timeout, short so that a test of a
+    /// tuner that stays doesn't wait out the service's [`KILLED_TUNER_GRACE`].
+    const SHORT_KILLED_GRACE: Duration = Duration::from_millis(100);
+
     #[test]
     fn a_tuner_that_never_reports_is_given_up_on_at_the_timeout_without_waiting_for_it_and_kept_for_the_next_job()
      {
@@ -3564,7 +3576,14 @@ mod tests {
                 spawned
             };
             let killed = LastKilled::default();
-            let outcome = run_tuner(job, spawn, STUCK_TUNER_LIMIT_MS, PIPE_GRACE, &killed);
+            let outcome = run_tuner(
+                job,
+                spawn,
+                STUCK_TUNER_LIMIT_MS,
+                PIPE_GRACE,
+                SHORT_KILLED_GRACE,
+                &killed,
+            );
             let took = started.get().elapsed();
             // `ping` outlived the kill with the pipes, or the test would not
             // show that nothing waits for them. Looked for by name: `cmd`
@@ -3614,8 +3633,14 @@ mod tests {
             spawned
         };
         let killed = LastKilled::default();
-        let outcome =
-            run_tuner(TuneJob::default(), spawn, 5000, Duration::from_millis(200), &killed);
+        let outcome = run_tuner(
+            TuneJob::default(),
+            spawn,
+            5000,
+            Duration::from_millis(200),
+            SHORT_KILLED_GRACE,
+            &killed,
+        );
         let took = started.get().elapsed();
         assert!(
             tree.runs("PING.EXE"),
@@ -3678,6 +3703,7 @@ mod tests {
             counting_spawn(&calls),
             JOB_TIMEOUT_MS,
             PIPE_GRACE,
+            SHORT_KILLED_GRACE,
             &killed,
         );
         let still_there = killed.0.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -3695,7 +3721,7 @@ mod tests {
         let refusal = outcome.expect_err("(job over a running tuner): expected it refused");
         assert_eq!(
             refusal,
-            "(tuner): expected the last tuner ended before another starts | received: it is still running 2 s after it was told to end",
+            "(tuner): expected the last tuner ended before another starts | received: it is still running 0.1 s after it was told to end",
             "(refusal): expected the last tuner named"
         );
     }
@@ -3711,6 +3737,7 @@ mod tests {
             counting_spawn(&calls),
             JOB_TIMEOUT_MS,
             PIPE_GRACE,
+            SHORT_KILLED_GRACE,
             &killed,
         );
         assert_eq!(calls.get(), 1, "(tuners started after the last one ended): expected one");
