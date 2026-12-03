@@ -986,6 +986,16 @@ mod tests {
         command_wait(request, &holding(stored)).as_secs()
     }
 
+    /// Asserts the seconds a request is allowed beyond the client's limit.
+    #[track_caller]
+    fn assert_seconds(request: &Request, stored: &[CustomAction], expected: u64, case: &str) {
+        let received = seconds(request, stored);
+        assert_eq!(
+            received, expected,
+            "(seconds allowed, {case}): expected {expected} | received: {received}"
+        );
+    }
+
     #[test]
     fn a_request_that_runs_no_command_is_given_no_extra_time() {
         let stored = [custom("custom.kept", true, command(600, true, true))];
@@ -1011,20 +1021,20 @@ mod tests {
     fn switching_a_command_on_allows_twice_the_time_of_its_check_and_apply() {
         let on = |action| Request::PutCustom(custom("custom.new", true, action));
         // Apply alone: 600 s, twice over.
-        assert_eq!(seconds(&on(command(600, false, false)), &[]), 1_200);
+        assert_seconds(&on(command(600, false, false)), &[], 1_200, "switched on, apply only");
         // Check and apply: 1200 s, twice over. An undo doesn't run.
-        assert_eq!(seconds(&on(command(600, true, true)), &[]), 2_400);
+        assert_seconds(&on(command(600, true, true)), &[], 2_400, "switched on, check and apply");
     }
 
     #[test]
     fn switching_a_command_off_or_removing_it_allows_twice_the_time_of_its_undo() {
         let stored = [custom("custom.kept", true, command(600, true, true))];
         let off = Request::PutCustom(custom("custom.kept", false, command(600, true, true)));
-        assert_eq!(seconds(&off, &stored), 1_200, "(switched off)");
+        assert_seconds(&off, &stored, 1_200, "switched off");
         let remove = Request::RemoveCustom { id: "custom.kept".to_owned() };
-        assert_eq!(seconds(&remove, &stored), 1_200, "(removed)");
+        assert_seconds(&remove, &stored, 1_200, "removed");
         let without_undo = [custom("custom.kept", true, command(600, true, false))];
-        assert_eq!(seconds(&remove, &without_undo), 0, "(removed, with no undo)");
+        assert_seconds(&remove, &without_undo, 0, "removed, with no undo");
     }
 
     #[test]
@@ -1033,25 +1043,25 @@ mod tests {
         let changed = Request::PutCustom(custom("custom.kept", true, command(100, true, false)));
         // 300 s of undo at the old timeout, then 200 s of check and apply at
         // the new one, twice over.
-        assert_eq!(seconds(&changed, &stored), 1_000);
+        assert_seconds(&changed, &stored, 1_000, "changed while on");
     }
 
     #[test]
     fn an_action_that_is_off_has_no_undo_to_run() {
         let stored = [custom("custom.kept", false, command(600, true, true))];
         let on = Request::PutCustom(custom("custom.kept", true, command(100, false, false)));
-        assert_eq!(seconds(&on, &stored), 200, "(switched on)");
+        assert_seconds(&on, &stored, 200, "switched on");
         let again = Request::Reapply { id: "custom.kept".to_owned() };
-        assert_eq!(seconds(&again, &stored), 0, "(applied again, off)");
+        assert_seconds(&again, &stored, 0, "applied again, off");
         let remove = Request::RemoveCustom { id: "custom.kept".to_owned() };
-        assert_eq!(seconds(&remove, &stored), 0, "(removed, off)");
+        assert_seconds(&remove, &stored, 0, "removed, off");
     }
 
     #[test]
     fn applying_a_stored_command_again_allows_twice_the_time_of_its_check_and_apply() {
         let stored = [custom("custom.kept", true, command(600, true, true))];
         let again = Request::Reapply { id: "custom.kept".to_owned() };
-        assert_eq!(seconds(&again, &stored), 2_400);
+        assert_seconds(&again, &stored, 2_400, "applied again");
     }
 
     #[test]

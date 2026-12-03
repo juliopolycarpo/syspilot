@@ -525,8 +525,11 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 /// being renamed, which may keep its own name in another case.
 pub fn name_taken(power: &PowerStatus, name: &str, except: Option<&str>) -> Option<String> {
     let wanted = name.trim();
+    // Plan names are often not English ("Économie"), so case is folded for
+    // every letter, not only ASCII.
+    let folded = wanted.to_lowercase();
     let taken = power.plans.iter().any(|plan| {
-        Some(plan.guid.as_str()) != except && plan.name.trim().eq_ignore_ascii_case(wanted)
+        Some(plan.guid.as_str()) != except && plan.name.trim().to_lowercase() == folded
     });
     taken.then(|| format!("There is already a plan named \"{wanted}\". Choose another name."))
 }
@@ -1430,6 +1433,18 @@ mod tests {
             received,
             Ok(PowerChange::RenamePlan { plan: HIGH.into(), name: "Fast".into() }),
             "(rename High performance to Fast): expected the change | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_that_differs_only_in_the_case_of_an_accented_letter_is_taken() {
+        let mut power = laptop();
+        power.plans.push(plan("6e5c2e1a-0000-4000-8000-000000000001", "Économie"));
+        let received = name_taken(&power, "économie", None);
+        assert_eq!(
+            received.as_deref(),
+            Some("There is already a plan named \"économie\". Choose another name."),
+            "(add \"économie\" beside \"Économie\"): expected the name refused | received: {received:?}"
         );
     }
 
