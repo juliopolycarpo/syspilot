@@ -612,6 +612,10 @@ impl PowerOptions for FakePowerOptions {
         values.ac = ac.unwrap_or(values.ac);
         values.dc = dc.unwrap_or(values.dc);
         state.writes += 1;
+        // As the Windows implementation does, the values are written first
+        // and the active plan is read after, to decide on activation. A read
+        // that fails is reported with the values already in place.
+        state.check_read(PowerRead::ActivePlan, "read the active power plan")?;
         // Activation comes last and only the active plan needs it, so a
         // refusal leaves the values written.
         if state.activation_refused && state.active == plan {
@@ -1574,6 +1578,35 @@ mod tests {
         options.stop_failing_activation();
         assert_eq!(options.write_value(PLAN, "sub", "set", Some(3), None), Ok(()));
         assert_eq!(options.set_active_plan(OTHER), Ok(()));
+    }
+
+    #[test]
+    fn an_unreadable_active_plan_fails_a_write_after_the_values_are_stored() {
+        const OTHER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+        let options = FakePowerOptions::default();
+        for plan in [PLAN, OTHER] {
+            options.add_plan(plan, "A plan");
+            options.define(plan, "sub", "set", PowerValues { ac: 600, dc: 300 });
+        }
+        options.fail_reads(PowerRead::ActivePlan);
+
+        // Windows can't tell whether the plan is the active one, so it can't
+        // tell whether to activate it: the values are in, and the failure is
+        // reported after them.
+        let error = options
+            .write_value(OTHER, "sub", "set", None, Some(7))
+            .expect_err("(write with the active plan unreadable): expected the read failure");
+        assert_eq!(error.kind, OsErrorKind::AccessDenied, "(unreadable active plan): {error}");
+        assert!(
+            error.context.contains("active power plan"),
+            "(unreadable active plan): expected the read named | received: {:?}",
+            error.context
+        );
+        assert_eq!(
+            options.value(OTHER, "sub", "set"),
+            Some(PowerValues { ac: 600, dc: 7 }),
+            "(unreadable active plan): expected the values written before the read"
+        );
     }
 
     #[test]

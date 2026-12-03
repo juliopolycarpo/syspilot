@@ -109,14 +109,18 @@ fn plan_exists(scheme: &GUID) -> bool {
 }
 
 /// Writes a setting's values in `scheme`; `None` leaves that power source
-/// alone. `activate` makes them take effect, which the active scheme needs.
+/// alone. The values of the active scheme take effect only when it is
+/// activated again, and `is_active` says whether `scheme` is that one. It is
+/// asked after the writes: the scheme holds the values whether or not the
+/// active one can be read, so a read that fails is reported after them, not
+/// instead of them.
 fn write_values(
     scheme: &GUID,
     subgroup: &str,
     setting: &str,
     ac: Option<u32>,
     dc: Option<u32>,
-    activate: bool,
+    is_active: impl FnOnce() -> Result<bool, OsError>,
 ) -> Result<(), OsError> {
     let context = || format!("write power setting {subgroup}/{setting}");
     let (subgroup_guid, setting_guid) = (guid(subgroup, "subgroup")?, guid(setting, "setting")?);
@@ -138,7 +142,7 @@ fn write_values(
             return Err(os_error(context(), status));
         }
     }
-    if !activate {
+    if !is_active()? {
         return Ok(());
     }
     // Written indexes take effect only when the scheme is activated again,
@@ -386,8 +390,8 @@ impl PowerOptions for WinPowerOptions {
     ) -> Result<(), OsError> {
         let scheme = guid(plan, "plan")?;
         // `GUID` has no `PartialEq`; the printed forms compare the same.
-        let active = guid_text(&active_scheme()?) == guid_text(&scheme);
-        write_values(&scheme, subgroup, setting, ac, dc, active)
+        let is_active = || Ok(guid_text(&active_scheme()?) == guid_text(&scheme));
+        write_values(&scheme, subgroup, setting, ac, dc, is_active)
     }
 
     fn create_plan(&self, from: &str, name: &str) -> Result<String, OsError> {

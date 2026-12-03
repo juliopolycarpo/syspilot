@@ -3249,6 +3249,29 @@ mod tests {
         assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left");
     }
 
+    /// Windows reads the active plan after it wrote the values, to decide on
+    /// activation. A plan unit names its plan, so nothing else needs the
+    /// active one: an unreadable active plan must not stop the values from
+    /// being written, or a revert from writing the originals back.
+    #[test]
+    fn an_unreadable_active_plan_does_not_stop_plan_values_from_being_written_and_reverted() {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.fail_reads(crate::fake::PowerRead::ActivePlan);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced (active plan unreadable)", 100);
+        fixture.assert_ac(SAVER, "saver (active plan unreadable)", 100);
+        assert_eq!(
+            kinds_of(&fixture.enforcer),
+            [HistoryKind::Refused, HistoryKind::Refused],
+            "(write reported after the values): expected the read failure told for each plan"
+        );
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced (turned off)", 5);
+        fixture.assert_ac(SAVER, "saver (turned off)", 30);
+    }
+
     /// The reported bug: a tweak captured on the active plan was applied again
     /// to whichever plan became active, and reverted into it with the first
     /// plan's original.
