@@ -447,6 +447,8 @@ struct PowerOptionsState {
     failing_values: Vec<(String, String, String)>,
     /// Whether activating a plan is refused.
     activation_refused: bool,
+    /// Whether adding, renaming and removing a plan is refused.
+    plan_changes_refused: bool,
 }
 
 impl PowerOptionsState {
@@ -546,6 +548,13 @@ impl FakePowerOptions {
     /// nothing.
     pub fn fail_activation(&self) {
         lock(&self.0).activation_refused = true;
+    }
+
+    /// Makes [`PowerOptions::create_plan`], [`PowerOptions::rename_plan`] and
+    /// [`PowerOptions::delete_plan`] fail from now on, with access denied and
+    /// nothing changed.
+    pub fn fail_plan_changes(&self) {
+        lock(&self.0).plan_changes_refused = true;
     }
 
     /// Lets plans be activated again after [`Self::fail_activation`].
@@ -664,6 +673,10 @@ impl PowerOptions for FakePowerOptions {
 
     fn create_plan(&self, from: &str, name: &str) -> Result<String, OsError> {
         let mut state = lock(&self.0);
+        if state.plan_changes_refused {
+            let context = format!("copy power plan {from}");
+            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
+        }
         let values = state.plan_mut(from, || format!("copy power plan {from}"))?.values.clone();
         state.created += 1;
         let guid = format!("00000000-0000-4000-8000-{:012x}", state.created);
@@ -674,6 +687,10 @@ impl PowerOptions for FakePowerOptions {
 
     fn rename_plan(&self, plan: &str, name: &str) -> Result<(), OsError> {
         let mut state = lock(&self.0);
+        if state.plan_changes_refused {
+            let context = format!("rename power plan {plan}");
+            return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
+        }
         state.plan_mut(plan, || format!("rename power plan {plan}"))?.name = name.to_owned();
         state.writes += 1;
         Ok(())
@@ -682,7 +699,7 @@ impl PowerOptions for FakePowerOptions {
     fn delete_plan(&self, plan: &str) -> Result<(), OsError> {
         let mut state = lock(&self.0);
         let context = format!("delete power plan {plan}");
-        if state.active == plan {
+        if state.plan_changes_refused || state.active == plan {
             // Windows refuses to delete the active plan with access denied.
             return Err(OsError::new(OsErrorKind::AccessDenied, context, 5));
         }
@@ -1519,6 +1536,34 @@ mod tests {
         assert_eq!(options.delete_plan(missing).unwrap_err().kind, OsErrorKind::NotFound);
         assert_eq!(options.set_active_plan(missing).unwrap_err().kind, OsErrorKind::NotFound);
         assert_eq!(options.writes(), 0, "(failed calls): expected no write counted");
+    }
+
+    #[test]
+    fn plan_changes_made_to_fail_are_refused_and_leave_the_plans_alone() {
+        let options = FakePowerOptions::default();
+        options.add_plan(PLAN, "Balanced");
+        let spare = options.create_plan(PLAN, "Quiet").unwrap();
+        let writes = options.writes();
+        options.fail_plan_changes();
+        let failures = [
+            options.create_plan(PLAN, "Calm").map(|_| ()),
+            options.rename_plan(&spare, "Calm"),
+            options.delete_plan(&spare),
+        ];
+        for failure in failures {
+            assert_eq!(
+                failure.map_err(|error| error.kind),
+                Err(OsErrorKind::AccessDenied),
+                "(plan change after fail_plan_changes): expected access denied"
+            );
+        }
+        let names: Vec<String> = options.plans().unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(
+            names,
+            ["Balanced", "Quiet"],
+            "(plans after refused changes): expected as before"
+        );
+        assert_eq!(options.writes(), writes, "(refused changes): expected no write counted");
     }
 
     #[test]
