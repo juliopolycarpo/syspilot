@@ -115,7 +115,7 @@ try {
     $shots = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-window-finder-$PID"
     New-Item -ItemType Directory -Force $shots | Out-Null
     Test-Capture 'capture to an absolute path' (Join-Path $shots 'absolute\shot.png') (Join-Path $shots 'absolute\shot.png')
-    Push-Location $shots
+    Push-Location -LiteralPath $shots
     try {
         Test-Capture 'capture to a relative path' 'relative\shot.png' (Join-Path $shots 'relative\shot.png')
     } finally {

@@ -36,15 +36,21 @@ try {
     # SHA-256 of "abc", from FIPS 180-2.
     $expected = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
 
-    Assert-Equal 'returned hash' $expected (Write-Checksum $package)
+    $returned = Write-Checksum $package
+    Assert-Equal 'returned hash' $expected $returned
+    # Assert-Equal compares text without regard to case, and Get-FileHash
+    # returns upper case: these two are what would show a hash left as it came.
+    Assert-Equal 'case of the returned hash' 'lower case' $(if ($returned -cmatch '^[0-9a-f]{64}$') { 'lower case' } else { $returned })
     $written = [IO.File]::ReadAllBytes("$package.sha256")
+    $writtenText = [Text.Encoding]::ASCII.GetString($written)
+    Assert-Equal 'case of the hash in the checksum file' 'lower case' $(if ($writtenText -cmatch '^[0-9a-f]{64}  ') { 'lower case' } else { $writtenText })
     $line = [Text.Encoding]::ASCII.GetBytes("$expected  SysPilot-[0.0.0]-x64.msi`n")
     Assert-Equal 'checksum file' (Show-Bytes $line) (Show-Bytes $written)
 
     # A relative path is taken from PowerShell's location, and the file name
     # in the line carries no folder.
     Remove-Item -LiteralPath "$package.sha256"
-    Push-Location $root
+    Push-Location -LiteralPath $root
     try {
         Write-Checksum 'SysPilot-[0.0.0]-x64.msi' | Out-Null
     } finally {

@@ -70,6 +70,6 @@ foreach ($thread in (Get-ContextSwitches).GetEnumerator()) {
     Threads           = $after.Threads.Count
     CpuMilliseconds   = [math]::Round(($after.TotalProcessorTime - $cpuBefore).TotalMilliseconds, 1)
     ContextSwitches   = $switches
-    ExecutableMB      = [math]::Round((Get-Item $after.Path).Length / 1MB, 2)
+    ExecutableMB      = [math]::Round((Get-Item -LiteralPath $after.Path).Length / 1MB, 2)
     SensorWorkers     = @(Get-Process syspilot-sensors -ErrorAction SilentlyContinue).Count
 }

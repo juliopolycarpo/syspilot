@@ -1,17 +1,19 @@
 <#
 .SYNOPSIS
-    Checks that the scripts that handle repository paths read them as they are,
-    with -LiteralPath, so that a checkout in a folder with brackets in its name
+    Checks that the scripts read the paths they are given as they are, with
+    -LiteralPath, so that a checkout in a folder with brackets in its name
     works.
 
 .DESCRIPTION
     -Path treats [ and ] as a wildcard set: in a folder named `syspilot [1]`,
     `Test-Path -Path .\syspilot [1]\x` looks for a folder named `syspilot 1`
-    and says that the build is missing. package.ps1, sign-release.ps1 and
-    capture-pages.ps1 build their paths from the repository's, so each of their
-    commands that takes a path has to name -LiteralPath. The check reads the
-    syntax tree of each script, and runs on made-up scripts first. Needs
-    nothing else, so CI runs it, in PowerShell 7 and in Windows PowerShell 5.1.
+    and says that the build is missing. The scripts build their paths from the
+    repository's, from the user's temp folder or from what a caller passes, so
+    each of their commands that takes a path has to name -LiteralPath. Every
+    script in this folder is checked, so a new one is covered without being
+    added to a list. The check reads the syntax tree of each script, and runs
+    on made-up scripts first. Needs nothing else, so CI runs it, in PowerShell
+    7 and in Windows PowerShell 5.1.
 
 .EXAMPLE
     ./scripts/test-literal-path.ps1
@@ -23,7 +25,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'assert.ps1')
 
 # The commands whose arguments are paths, with the aliases the scripts could use.
-$pathCommands = 'Test-Path', 'Resolve-Path', 'Remove-Item', 'Get-ChildItem', 'Get-Content', 'Set-Content', 'Copy-Item', 'ri', 'rm', 'del', 'gci', 'ls', 'dir', 'gc', 'sc', 'cpi', 'copy', 'cp'
+$pathCommands = 'Test-Path', 'Resolve-Path', 'Remove-Item', 'Get-ChildItem', 'Get-Content', 'Set-Content', 'Add-Content', 'Copy-Item', 'Move-Item',
+    'Get-Item', 'Get-FileHash', 'Out-File', 'Push-Location', 'Set-Location',
+    'ri', 'rm', 'del', 'gci', 'ls', 'dir', 'gc', 'sc', 'ac', 'cpi', 'copy', 'cp', 'mi', 'move', 'mv', 'gi', 'pushd', 'sl', 'cd'
 
 # The text of each command in `$Script` that takes a path and doesn't name
 # -LiteralPath, however the parameter is abbreviated, apart from `$Allowed`,
@@ -51,6 +55,10 @@ Assert-Equal '-Path' 'Set-Content -Path $x -Value 1' ((Get-PathCommandWithoutLit
 Assert-Equal 'two commands, one flagged' 'Resolve-Path $x' ((Get-PathCommandWithoutLiteralPath "Test-Path -LiteralPath `$x`nResolve-Path `$x") -join '; ')
 Assert-Equal '-LiteralPath' '' ((Get-PathCommandWithoutLiteralPath 'Test-Path -LiteralPath $x') -join '; ')
 Assert-Equal '-LiteralPath after a switch' '' ((Get-PathCommandWithoutLiteralPath 'Remove-Item -Force -LiteralPath $x') -join '; ')
+Assert-Equal 'Get-Item' 'Get-Item $x' ((Get-PathCommandWithoutLiteralPath 'Get-Item $x') -join '; ')
+Assert-Equal 'Get-FileHash' 'Get-FileHash -Algorithm SHA256 $x' ((Get-PathCommandWithoutLiteralPath 'Get-FileHash -Algorithm SHA256 $x') -join '; ')
+Assert-Equal 'Push-Location' 'Push-Location $x' ((Get-PathCommandWithoutLiteralPath 'Push-Location $x') -join '; ')
+Assert-Equal 'Get-Item -LiteralPath' '' ((Get-PathCommandWithoutLiteralPath 'Get-Item -LiteralPath $x') -join '; ')
 Assert-Equal '-Lit abbreviation' '' ((Get-PathCommandWithoutLiteralPath 'Test-Path -Lit $x') -join '; ')
 Assert-Equal 'another command' '' ((Get-PathCommandWithoutLiteralPath 'Join-Path $x y; Get-Process $x') -join '; ')
 Assert-Equal 'a command that is allowed' '' ((Get-PathCommandWithoutLiteralPath 'Get-ChildItem Cert:\CurrentUser\My' 'Get-ChildItem Cert:\CurrentUser\My') -join '; ')
@@ -60,7 +68,10 @@ Assert-Equal 'a comment that mentions one' '' ((Get-PathCommandWithoutLiteralPat
 # repository path: the certificate stores, and the pipeline that copies what
 # Get-ChildItem -LiteralPath listed (the objects bind as literal paths).
 $allowed = 'Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My -CodeSigningCert', 'Copy-Item -Recurse -Destination $stage'
-foreach ($name in 'package.ps1', 'sign-release.ps1', 'capture-pages.ps1') {
+$names = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' | ForEach-Object Name | Sort-Object)
+# A folder read as empty would check nothing and pass.
+Assert-Equal 'scripts found' $true ($names -contains 'package.ps1' -and $names -contains 'test-package.ps1')
+foreach ($name in $names) {
     $script = Get-Content -LiteralPath (Join-Path $PSScriptRoot $name) -Raw
     Assert-Equal "$name names -LiteralPath for every path" '' ((Get-PathCommandWithoutLiteralPath $script $allowed) -join '; ')
 }

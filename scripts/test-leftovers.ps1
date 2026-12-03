@@ -25,10 +25,10 @@ $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 try {
     # The namesake: what Get-ChildItem -Recurse -Path would find.
     New-Item -ItemType Directory -Force (Join-Path $root 'deeper\gone.x') | Out-Null
-    Set-Content (Join-Path $root 'deeper\gone.x\inside.txt') 'not in the folder asked for'
+    Set-Content -LiteralPath (Join-Path $root 'deeper\gone.x\inside.txt') -Value 'not in the folder asked for'
     $kept = Join-Path $root 'kept'
     New-Item -ItemType Directory -Force (Join-Path $kept 'sub') | Out-Null
-    Set-Content (Join-Path $kept 'sub\a.txt') 'a'
+    Set-Content -LiteralPath (Join-Path $kept 'sub\a.txt') -Value 'a'
     $hidden = New-Item -Force (Join-Path $kept 'hidden.txt')
     $hidden.Attributes = 'Hidden'
     $empty = New-Item -ItemType Directory -Force (Join-Path $root 'empty')

@@ -132,4 +132,4 @@ foreach ($image in $images) {
     $writer.Write([byte[]] $image)
 }
 $writer.Dispose()
-'{0} ({1:N0} bytes, {2} sizes)' -f $Path, (Get-Item $Path).Length, $sizes.Count
+'{0} ({1:N0} bytes, {2} sizes)' -f $Path, (Get-Item -LiteralPath $Path).Length, $sizes.Count
