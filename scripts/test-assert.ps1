@@ -28,7 +28,7 @@ $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "SysPilot-Test-assert-$PID"
 
 # A script that dot-sources assert.ps1 and then runs `$Body`, which ends with
-# Complete-Assertion. A body that prints $script:failures first gets each
+# Complete-Assertion. A body that prints $script:AssertionFailures first gets each
 # failure on a line of its own in the output: Write-Error output is wrapped at
 # the width of the console, which would split a message.
 function New-CaseScript([string] $Name, [string] $Body) {
@@ -70,7 +70,7 @@ try {
     Assert-Equal 'list received' $listMessage (Get-ThrownMessage { Get-EqualityFailure 'list' 1 @(1, 2) })
     Assert-Equal 'list received, empty' $listMessage (Get-ThrownMessage { Get-EqualityFailure 'list' 'x' @() })
     Assert-Equal 'a list is refused by Assert-Equal' $listMessage (Get-ThrownMessage { Assert-Equal 'list' @() @(1, 2) })
-    Assert-Equal 'a refused list records no failure' 0 $script:failures.Count
+    Assert-Equal 'a refused list records no failure' 0 $script:AssertionFailures.Count
     Assert-Equal 'equal strings have no failure' $null (Get-EqualityFailure 'text' 'a, b' 'a, b')
     Assert-Equal 'different strings fail' '(text): expected a | received: b' (Get-EqualityFailure 'text' 'a' 'b')
     # Text is compared with its case; -IgnoreCase opts out for a pair whose
@@ -91,7 +91,7 @@ try {
 
     # 1b. A pair that differs only in case fails by default and passes with
     # -IgnoreCase, through Assert-Equal and not only Get-EqualityFailure.
-    $caseFailing = Invoke-CaseScript (New-CaseScript 'case-failing' ("Assert-Equal 'upper and lower' 'A' 'a'", "`$script:failures", "Complete-Assertion 'case-failing'" -join "`n"))
+    $caseFailing = Invoke-CaseScript (New-CaseScript 'case-failing' ("Assert-Equal 'upper and lower' 'A' 'a'", "`$script:AssertionFailures", "Complete-Assertion 'case-failing'" -join "`n"))
     Assert-Equal 'case: exit code of a different case' 1 $caseFailing.Code
     Assert-Output 'case: failure of a different case' $caseFailing.Output '(upper and lower): expected A | received: a'
     $caseIgnored = Invoke-CaseScript (New-CaseScript 'case-ignored' "Assert-Equal 'upper and lower' 'A' 'a' -IgnoreCase`nComplete-Assertion 'case-ignored'")
@@ -101,13 +101,19 @@ try {
     # 2. Four cases fail: exit code 1, each is listed and no pass is claimed.
     # Two differ in value. The other two are equal to -eq across two types, 0
     # and '' and `$true and 'True', and name both types.
-    $failing = Invoke-CaseScript (New-CaseScript 'failing' ("Assert-Equal 'sum' 5 (2 + 2)", "Assert-Equal 'product' 5 (2 * 2)", "Assert-Equal 'zero and nothing' 0 ''", "Assert-Equal 'true and text' `$true 'True'", "`$script:failures", "Complete-Assertion 'failing'" -join "`n"))
+    $failing = Invoke-CaseScript (New-CaseScript 'failing' ("Assert-Equal 'sum' 5 (2 + 2)", "Assert-Equal 'product' 5 (2 * 2)", "Assert-Equal 'zero and nothing' 0 ''", "Assert-Equal 'true and text' `$true 'True'", "`$script:AssertionFailures", "Complete-Assertion 'failing'" -join "`n"))
     Assert-Equal 'failing: exit code' 1 $failing.Code
     Assert-Output 'failing: first value failure' $failing.Output '(sum): expected 5 | received: 4'
     Assert-Output 'failing: second value failure' $failing.Output '(product): expected 5 | received: 4'
     Assert-Output 'failing: zero and nothing' $failing.Output '(zero and nothing): expected 0 [Int32] | received: nothing [String]'
     Assert-Output 'failing: true and text' $failing.Output '(true and text): expected True [Boolean] | received: True [String]'
     Assert-Equal 'failing: no pass claimed' $false $failing.Output.Contains('all cases passed')
+
+    # 3. A test script's own $failures, which test-workflow-permissions.ps1
+    # once assigned at script scope, doesn't erase the recorded failures.
+    $ownList = Invoke-CaseScript (New-CaseScript 'own-list' ("Assert-Equal 'sum' 5 (2 + 2)", "`$failures = @()", "Complete-Assertion 'own-list'" -join "`n"))
+    Assert-Equal 'own list: exit code' 1 $ownList.Code
+    Assert-Output 'own list: failure' $ownList.Output '(sum): expected 5 | received: 4'
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
