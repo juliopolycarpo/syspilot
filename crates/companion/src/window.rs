@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use syspilot_proto::update::CompanionTheme;
+use syspilot_proto::win::os_build;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -238,7 +239,7 @@ impl State {
     fn style_window(&mut self, window: HWND, look: Look) {
         let dark = matches!(look, Look::Fluent(Scheme::Dark, _));
         _ = set_dwm_integer(window, DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
-        let wanted = wanted_backdrop(system::build(), matches!(look, Look::Contrast(_)));
+        let wanted = wanted_backdrop(os_build(), matches!(look, Look::Contrast(_)));
         let accepted = wanted == Backdrop::Mica && set_mica(window, true);
         if !accepted {
             set_mica(window, false);

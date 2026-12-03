@@ -6,7 +6,7 @@ use std::time::Duration;
 use syspilot_engine::win;
 use syspilot_proto::Instance;
 use syspilot_proto::update::INSTALL_LOG;
-use syspilot_proto::win::machine_text;
+use syspilot_proto::win::os_build;
 
 use crate::catalog;
 use crate::core::Core;
@@ -25,13 +25,6 @@ use crate::worker::WorkerHardware;
 /// What a command that needs administrator rights says without them.
 pub const NEEDS_ELEVATION: &str =
     "This needs administrator rights. Run it from an elevated terminal.";
-
-/// Reads the Windows build number, e.g. 26100. Zero when it cannot be read.
-pub fn os_build() -> u32 {
-    machine_text(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber")
-        .and_then(|text| text.trim().parse().ok())
-        .unwrap_or(0)
-}
 
 /// Runs the service on the calling thread until it is told to stop.
 /// `on_ready` is called once the service accepts requests.
@@ -103,14 +96,3 @@ pub fn serve(
 /// How long a stopping service waits for its last answers and events to
 /// be written.
 const WRITE_GRACE: Duration = Duration::from_secs(1);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn os_build_is_a_plausible_windows_build() {
-        let build = os_build();
-        assert!(build >= 10240, "expected a Windows 10 or later build number | received: {build}");
-    }
-}

@@ -1,39 +1,23 @@
-//! What Windows says about how windows should look: its build, light or
-//! dark, a contrast theme, the accent colour and whether to animate.
+//! What Windows says about how windows should look: light or dark, a
+//! contrast theme, the accent colour and whether to animate.
 
 use std::ffi::c_void;
 
 use syspilot_proto::update::CompanionTheme;
+use syspilot_proto::win::high_contrast;
 use windows::UI::ViewManagement::{UIColorType, UISettings};
-use windows::Wdk::System::SystemServices::RtlGetVersion;
-use windows::Win32::Foundation::{ERROR_SUCCESS, STATUS_SUCCESS};
+use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
     COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SystemParametersInfoW,
+    SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, w};
 
 use crate::theme::{Accent, Color, Look, Scheme, SystemColors};
-
-/// The Windows build number, e.g. 22631.
-pub fn build() -> u32 {
-    let mut version = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `version` is a valid, sized OSVERSIONINFOW. Unlike
-    // GetVersionEx, this reports the real version whatever the manifest
-    // declares.
-    let status = unsafe { RtlGetVersion(&mut version) };
-    if status == STATUS_SUCCESS { version.dwBuildNumber } else { 0 }
-}
 
 /// Whether Windows wants apps light. Light when it does not say, as
 /// Windows itself is by default.
@@ -65,19 +49,7 @@ fn system_color(index: SYS_COLOR_INDEX) -> Color {
 
 /// The contrast theme's colours, when one is on.
 pub fn contrast_colors() -> Option<SystemColors> {
-    let mut contrast =
-        HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
-    // SAFETY: `contrast` is a valid HIGHCONTRASTW with its size set, as
-    // SPI_GETHIGHCONTRAST takes.
-    let read = unsafe {
-        SystemParametersInfoW(
-            SPI_GETHIGHCONTRAST,
-            contrast.cbSize,
-            Some((&raw mut contrast).cast::<c_void>()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    (read.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)).then(|| SystemColors {
+    high_contrast().then(|| SystemColors {
         window: system_color(COLOR_WINDOW),
         window_text: system_color(COLOR_WINDOWTEXT),
         highlight: system_color(COLOR_HIGHLIGHT),
@@ -132,13 +104,6 @@ pub fn look(choice: CompanionTheme) -> Look {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_build_is_a_windows_10_or_later_build() {
-        // Windows 10 1809, the oldest this runs on, is build 17763.
-        let build = build();
-        assert!(build >= 17763, "(Windows build): expected 17763 or later | received: {build}");
-    }
 
     #[test]
     fn the_accent_is_opaque() {

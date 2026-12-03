@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_PIPE_BUSY,
-    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LocalFree, STATUS_SUCCESS,
 };
 use windows_sys::Win32::Globalization::{EnumUILanguagesW, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::Security::Authorization::{
@@ -40,11 +41,13 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ,
     RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
-use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows_sys::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW, OSVERSIONINFOW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation,
 };
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
 use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::sensor::{SECTION_BYTES, SECTION_WORDS, SectionError, SectionReader};
@@ -86,6 +89,48 @@ pub fn windows_directory() -> io::Result<PathBuf> {
         )));
     }
     Ok(PathBuf::from(OsString::from_wide(&buffer[..written as usize])))
+}
+
+/// The Windows build number, e.g. 26100; 0 when the kernel doesn't answer.
+///
+/// `RtlGetVersion` reports the real version whatever the caller's manifest
+/// declares, which `GetVersionEx` doesn't.
+pub fn os_build() -> u32 {
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..OSVERSIONINFOW::default()
+    };
+    // SAFETY: `version` is a valid OSVERSIONINFOW with its size set, which
+    // is all `RtlGetVersion` takes.
+    let status = unsafe { RtlGetVersion(&mut version) };
+    if status == STATUS_SUCCESS { version.dwBuildNumber } else { 0 }
+}
+
+/// Whether the `dwFlags` of a `HIGHCONTRAST` structure say a contrast theme
+/// is on. The other bits describe the hot key and the settings page.
+fn contrast_flags_say_on(flags: u32) -> bool {
+    flags & HCF_HIGHCONTRASTON != 0
+}
+
+/// Asks Windows whether a contrast theme is on. `None` when the question
+/// itself fails.
+fn query_high_contrast() -> Option<bool> {
+    let mut settings = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        dwFlags: 0,
+        lpszDefaultScheme: ptr::null_mut(),
+    };
+    // SAFETY: `settings` is a correctly sized HIGHCONTRASTW that lives for
+    // the call; SPI_GETHIGHCONTRAST only writes into it.
+    let answered = unsafe {
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, settings.cbSize, (&raw mut settings).cast(), 0)
+    };
+    (answered != 0).then(|| contrast_flags_say_on(settings.dwFlags))
+}
+
+/// Whether a Windows contrast theme is on now; off when Windows can't say.
+pub fn high_contrast() -> bool {
+    query_high_contrast().unwrap_or(false)
 }
 
 /// `X:\ProgramData` for the drive `windows_directory` is on, where `X:\` is a
@@ -1119,6 +1164,41 @@ mod tests {
 
     fn unique_name(tag: &str) -> String {
         format!(r"Local\SysPilot-Test.{tag}.{}", std::process::id())
+    }
+
+    #[test]
+    fn the_os_build_is_the_one_the_registry_records() {
+        let build = os_build();
+        // Windows 10 1809, the oldest this runs on, is build 17763.
+        assert!(build >= 17763, "(Windows build): expected 17763 or later | received: {build}");
+        let recorded =
+            machine_text(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber")
+                .and_then(|text| text.trim().parse::<u32>().ok());
+        assert_eq!(
+            recorded,
+            Some(build),
+            "(Windows build): expected RtlGetVersion to match CurrentBuildNumber | received: {build}"
+        );
+    }
+
+    #[test]
+    fn only_the_on_bit_turns_contrast_on() {
+        assert!(contrast_flags_say_on(HCF_HIGHCONTRASTON));
+        assert!(contrast_flags_say_on(HCF_HIGHCONTRASTON | 0x2));
+        assert!(!contrast_flags_say_on(0));
+        // HCF_AVAILABLE and HCF_HOTKEYACTIVE alone do not mean on.
+        assert!(!contrast_flags_say_on(0x2 | 0x4));
+    }
+
+    #[test]
+    fn windows_answers_the_high_contrast_question() {
+        let answer = query_high_contrast();
+        assert!(answer.is_some(), "(SPI_GETHIGHCONTRAST): expected an answer | received: failure");
+        assert_eq!(
+            high_contrast(),
+            answer.unwrap_or(false),
+            "(high contrast): expected the asked answer"
+        );
     }
 
     #[test]
