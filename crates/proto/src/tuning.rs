@@ -231,6 +231,24 @@ pub const CONTESTED_TEXT: &str = "Something else keeps changing these values, of
 /// ([`TuningState::Held`]). The page adds what to do about it.
 pub const HELD_TEXT: &str = "Windows didn't shut down normally after these values were last set, so SysPilot hasn't set them again.";
 
+/// What the Tuning page and the history say of a device whose values are not
+/// set because cards of its kind changed places ([`TuningState::HeldMoved`]).
+/// The page adds what to do about it.
+pub const HELD_MOVED_TEXT: &str = "Cards of this kind changed slots, so SysPilot can't tell which card these values belong to and hasn't set them.";
+
+/// The kind of card a device key names: the key without its bus number, so
+/// `gpu.amd-699f.bus-3` and `gpu.amd-699f.bus-4` are the same kind. `None` for
+/// a key that doesn't end in `.bus-` and digits, which names no kind.
+///
+/// Two cards of one kind differ only by bus, and a renumbered bus swaps their
+/// keys without telling them apart. The service uses the kind to find the
+/// cards whose saved values may now be on the wrong one.
+pub fn card_kind(key: &str) -> Option<&str> {
+    let (kind, bus) = key.rsplit_once(".bus-")?;
+    (!kind.is_empty() && !bus.is_empty() && bus.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(kind)
+}
+
 /// How a device stands relative to its profile setting.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TuningState {
@@ -258,6 +276,11 @@ pub enum TuningState {
     },
     /// The setting names a device this machine does not have right now.
     Missing,
+    /// Not applied on purpose: two or more cards of one kind share a device
+    /// ID and their keys changed since the service last saw them, so each
+    /// saved setting may now name the other card. They are held back until
+    /// the user confirms them: applies them again or saves values for one.
+    HeldMoved,
 }
 
 /// One tunable device as the service reports it.
@@ -386,6 +409,32 @@ mod tests {
             current: 0,
             wanted: None,
         }
+    }
+
+    #[test]
+    fn a_card_kind_is_the_key_without_its_bus() {
+        for (key, kind) in [
+            ("gpu.amd-699f.bus-3", Some("gpu.amd-699f")),
+            ("gpu.amd-699f.bus-14", Some("gpu.amd-699f")),
+            ("gpu.amd-unknown.bus-0", Some("gpu.amd-unknown")),
+            ("gpu.amd-699f", None),
+            ("gpu.amd-699f.bus-", None),
+            ("gpu.amd-699f.bus-x", None),
+            (".bus-3", None),
+            ("", None),
+        ] {
+            assert_eq!(card_kind(key), kind, "(card kind of {key:?}): expected {kind:?}");
+        }
+    }
+
+    /// Postcard encodes a variant by its index: a state added in the middle
+    /// would read as another one on an app and a service of different builds.
+    #[test]
+    fn the_state_that_holds_moved_cards_back_goes_last() {
+        let encoded = postcard::to_allocvec(&TuningState::HeldMoved).unwrap();
+        assert_eq!(encoded, [7], "(HeldMoved on the wire): expected variant index 7");
+        let missing = postcard::to_allocvec(&TuningState::Missing).unwrap();
+        assert_eq!(missing, [6], "(Missing on the wire): expected variant index 6");
     }
 
     #[test]
@@ -552,6 +601,7 @@ mod tests {
             TuningState::Held,
             TuningState::Failed { reason: "the driver refused".into() },
             TuningState::Missing,
+            TuningState::HeldMoved,
         ];
         for state in states {
             let status = TuningStatus {

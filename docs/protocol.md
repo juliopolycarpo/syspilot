@@ -27,7 +27,7 @@ requests; version 5 added `Profile.power`, `ServiceStatus.power`, the `power`
 catalog category and the two power requests; version 6 added the `edge`
 catalog category and `Tweak.section`; version 7 added `Profile.region`,
 `ServiceStatus.region`, the `region` catalog category and the `ChangeRegion`
-and `ApplyRegion` requests.
+and `ApplyRegion` requests; version 8 added the tuning state `HeldMoved`.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -216,7 +216,7 @@ The first `Status` after the service starts waits for that look. Each device is 
 | `interface` | What its values are set through, in words, e.g. "AMD Radeon driver (Overdrive N)". |
 | `controls`  | One `TuningControl` per value the driver offers.                           |
 | `enabled`   | Whether the profile has a setting in effect for it.                        |
-| `state`     | `Unmanaged` (no setting in effect), `Applied`, `Different` (other values right now; being set), `Contested` (something else keeps changing them; given up until the next trigger), `Held` (not set since a start that followed an abnormal stop), `Failed { reason }` or `Missing` (a setting for a device that is not there; it has no controls). |
+| `state`     | `Unmanaged` (no setting in effect), `Applied`, `Different` (other values right now; being set), `Contested` (something else keeps changing them; given up until the next trigger), `Held` (not set since a start that followed an abnormal stop), `Failed { reason }`, `Missing` (a setting for a device that is not there; it has no controls) or `HeldMoved` (not set: cards that share a PCI device ID changed their keys since the service last saw them, so a saved setting may name the other card; `ApplyTuning` or a saved change confirms it). |
 
 Each control is a `TuningControl`:
 

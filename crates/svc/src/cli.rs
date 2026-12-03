@@ -484,6 +484,10 @@ fn tuning_section(tuning: &TuningStatus) -> String {
             }
             TuningState::Failed { reason } => format!("setting failed: {reason}"),
             TuningState::Missing => "setting for a device that isn't there".to_owned(),
+            TuningState::HeldMoved => {
+                "setting held back: cards of this kind changed slots; apply again to confirm"
+                    .to_owned()
+            }
         };
         let _ = writeln!(out, "  {} - {state}", device.name);
         for control in device.controls.iter().filter(|control| control.current != control.default) {
@@ -1086,6 +1090,24 @@ mod tests {
         assert!(
             text.contains(syspilot_proto::region::HELD_BACK_TEXT),
             "(region section): expected the held-back line | received:\n{text}"
+        );
+    }
+
+    #[test]
+    fn the_tuning_section_says_why_a_card_that_changed_slots_is_held_back() {
+        let status = TuningStatus {
+            devices: vec![syspilot_proto::tuning::TuningDevice {
+                name: "Radeon RX 550 Series".into(),
+                state: TuningState::HeldMoved,
+                ..Default::default()
+            }],
+            problem: None,
+        };
+        let text = tuning_section(&status);
+        let expected = "  Radeon RX 550 Series - setting held back: cards of this kind changed slots; apply again to confirm\n";
+        assert!(
+            text.contains(expected),
+            "(tuning section): expected {expected:?} | received: {text:?}"
         );
     }
 
