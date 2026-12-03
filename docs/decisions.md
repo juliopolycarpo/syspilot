@@ -3407,3 +3407,41 @@ pins the sampling thread any more, so there's no affinity to restore, and the
 restore remains only for a pin that didn't land. The pin is also kept for as
 long as the worker runs, so those processors keep one thread of the worker
 ready to run on them.
+
+## 85. A drive's health is read on a thread of the drive provider
+
+**Decision.** `DriveProvider` (`crates/hw/src/os/storage.rs`) reads temperature
+and wear on one thread for all its drives, and `sample_at` only reports the
+latest values. When a read is due (`HEALTH_MIN_INTERVAL`, counted from the
+sampling clock as before) `sample_at` hands the thread a request and goes on;
+the thread reads each drive that has a health sensor, publishes each result as
+it comes, and sleeps on a channel until the next request. A request that comes
+while the last read still runs is dropped and made again on the next sample,
+so reads never queue. The new values show from the first sample after the read
+ends. Each drive is opened twice, one handle for the counters and one for the
+health reads, because a handle opened without `FILE_FLAG_OVERLAPPED` runs one
+request at a time and the counter read would otherwise wait behind a slow
+health read. The probe's first health read stays on the calling thread. A
+thread that panics blanks the values instead of leaving the last one on show.
+Dropping the provider ends the thread.
+
+**Why.** Timed apart on a machine with two SATA drives and one NVMe drive over
+120 rounds, the counter query (`IOCTL_DISK_PERFORMANCE`) took 0.02 to 0.1 ms,
+and the health read took 4 ms at the median on the SATA drives (28 ms at most)
+and 11 ms on the NVMe drive, with outliers of 100 to 310 ms on the NVMe drive
+(#418 saw 115 to 271 ms). The counters were never the stall. The health read
+is a command the drive has to answer, and a sample waited for it.
+
+**Alternatives.** A timer inside the thread, so that it refreshes on its own
+clock, was not taken: the sampling clock already decides when a read is due,
+and tests drive it with fake instants, so the thread holds no timer. One
+thread per drive would let a slow drive hold up only itself; one thread is
+enough, since a slow read delays other drives' health by at most its own
+length and never a sample. Sharing one handle per drive was dropped for the
+serialising above.
+
+**Cost.** One thread per provider (and 256 KiB of stack reserve), a second
+handle per drive, and a temperature or wear value that shows up to one sample
+(1 s) later than it did. A drive that never answers keeps the thread busy, and
+the provider's drop waits for it, which a worker being stopped by the service
+doesn't notice (decision 82 ends it with the job).

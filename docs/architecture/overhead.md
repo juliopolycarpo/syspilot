@@ -162,8 +162,18 @@ mode (60 one-second samples, release build, driver 2.2.0, two runs each):
 The bench probes the same providers as the worker, so the rows are what the
 readers add. A machine has one reader per core its processor provider reads,
 not per logical processor: 2 on a 4-thread machine with Hyper-Threading, 4 on 8
-threads, 32 on 64. Each thread reserves 256 KiB of stack, which is address space and not
-private memory.
+threads, 32 on 64. Each thread reserves 256 KiB of stack, which is address
+space and not private memory.
+
+The drive provider adds one more thread (decision 85) that reads temperature
+and wear, so a slow drive delays only its own values. With both: 19 threads and
+4.34 to 4.49 MB of private memory, the same memory within the run-to-run
+spread. The stalls the threads remove, in the bench's `hub-trace` mode (60
+samples a run): before, 3 of 60 samples took over 100 ms in one run (up to 641
+ms, 638 ms of it in the storage provider) and none in another; after, none in
+two runs, and the slowest sample took 24 ms and 69 ms. In `hub` mode the mean
+wall time per sample fell from 14.8 and 21.6 ms to 3.7 and 4.2 ms, and the
+slowest from 54 and 118 ms to 36 and 20 ms.
 
 ### The app
 
