@@ -586,6 +586,8 @@ enum Work {
     Listen,
     /// Waiting to try the service again.
     Retry,
+    /// A request the user's click made, on its way to the service.
+    Send,
 }
 
 /// Where the app's background work runs: on the toolkit's thread pool in the
@@ -981,23 +983,18 @@ impl App {
 
     /// Sends the request of a button, unless it can't start (see
     /// [`Self::can_start`]). The request is out until its answer.
-    pub(super) fn send_action(
-        &mut self,
-        action: &Action,
-        request: Request,
-        context: &ComponentContext<Self>,
-    ) {
+    fn send_action(&mut self, action: &Action, request: Request, background: &impl Background) {
         if self.can_start(action) {
-            self.send(Some(action.key()), request, context);
+            self.send(Some(action.key()), request, background);
         }
     }
 
-    fn send(&mut self, entry: Option<String>, request: Request, context: &ComponentContext<Self>) {
+    fn send(&mut self, entry: Option<String>, request: Request, background: &impl Background) {
         if let Some(key) = &entry {
             self.settling.sent(key);
         }
         let backend = Arc::clone(&self.backend);
-        _ = context.spawn_background(move |_| Message::Sent(entry, backend.send(&request)));
+        background.run(Work::Send, move || Message::Sent(entry, backend.send(&request)));
     }
 
     /// Like [`Self::send`] for a request under a device's switch, with the
@@ -1022,7 +1019,7 @@ impl App {
         &mut self,
         entry: Option<String>,
         result: Result<(), Failure>,
-        context: &ComponentContext<Self>,
+        background: &impl Background,
     ) {
         if let Err(failure) = &result {
             // A refused interval is not saved, so the box must not keep
@@ -1036,7 +1033,7 @@ impl App {
             // this answer; refused, it goes back at once (see [`Settling`]).
             self.settling.answered(&id, result.is_ok(), &mut self.pending);
         }
-        self.load(context);
+        self.load(background);
     }
 
     /// The service took "Update now". Windows Installer is about to close
@@ -2323,7 +2320,7 @@ mod tests {
     /// A [`Background`] that keeps what it is given, in the order given, and
     /// runs nothing until a test says so.
     #[derive(Default)]
-    struct RecordingBackground {
+    pub(super) struct RecordingBackground {
         /// What was started and has not been run yet, by work name.
         waiting: Mutex<Vec<(&'static str, Task)>>,
         /// The names of everything ever started, in order.
@@ -2337,6 +2334,7 @@ mod tests {
                 Work::Hardware => "hardware",
                 Work::Listen => "listen",
                 Work::Retry => "retry",
+                Work::Send => "send",
             };
             lock(&self.names).push(name);
             lock(&self.waiting).push((name, Box::new(task)));
@@ -2360,20 +2358,112 @@ mod tests {
             let waiting = self.take_waiting();
             waiting.into_iter().map(|(name, task)| (name, std::thread::spawn(task))).collect()
         }
+
+        /// Runs what is waiting under `name`, in order, and returns the
+        /// messages: the answers the app is to be handed. The rest keeps
+        /// waiting.
+        pub(super) fn run_named(&self, name: &str) -> Vec<Message> {
+            let (named, rest): (Vec<_>, Vec<_>) =
+                self.take_waiting().into_iter().partition(|(waiting, _)| *waiting == name);
+            lock(&self.waiting).extend(rest);
+            named.into_iter().map(|(_, task)| task()).collect()
+        }
     }
 
     /// Hands the app a message the way `update` does, for the ones that
-    /// keep it connected.
-    fn deliver(app: &mut App, message: Message, background: &RecordingBackground) {
+    /// keep it connected and for the answers to requests.
+    pub(super) fn deliver(app: &mut App, message: Message, background: &RecordingBackground) {
         match message {
             Message::Signal(Ok(signal)) => app.signalled(signal, background),
             Message::Signal(Err(failure)) => app.listener_ended(failure, background),
             Message::Loaded(result) => app.loaded(result, background),
             Message::HardwareLoaded(result) => app.hardware_arrived(result, background),
+            Message::Sent(entry, result) => app.request_done(entry, result, background),
             other => panic!(
-                "(message to deliver): expected Loaded, HardwareLoaded or Signal | received: {}",
+                "(message to deliver): expected Loaded, HardwareLoaded, Signal or Sent | received: {}",
                 describe(&other)
             ),
+        }
+    }
+
+    /// The service answering the requests of a click: it records every
+    /// request that reaches it and gives the answer the test chose. A load
+    /// reads `snapshot`.
+    pub(super) struct RecordingService {
+        received: Mutex<Vec<Request>>,
+        answer: Result<(), Failure>,
+        snapshot: Mutex<Snapshot>,
+    }
+
+    impl RecordingService {
+        /// A service that answers every request with `answer` and reports
+        /// `snapshot`.
+        pub(super) fn answering(answer: Result<(), Failure>, snapshot: Snapshot) -> Arc<Self> {
+            Arc::new(Self {
+                received: Mutex::new(Vec::new()),
+                answer,
+                snapshot: Mutex::new(snapshot),
+            })
+        }
+
+        /// The requests that reached the service, in order.
+        pub(super) fn received(&self) -> Vec<Request> {
+            lock(&self.received).clone()
+        }
+    }
+
+    impl Backend for RecordingService {
+        fn load(&self) -> Result<Snapshot, Failure> {
+            Ok(lock(&self.snapshot).clone())
+        }
+
+        fn load_without_hardware(&self) -> Result<Snapshot, Failure> {
+            Ok(lock(&self.snapshot).clone().without_hardware())
+        }
+
+        fn load_hardware(&self) -> Result<Hardware, Failure> {
+            lock(&self.snapshot).hardware().ok_or(Failure::NotRunning)
+        }
+
+        fn send(&self, request: &Request) -> Result<(), Failure> {
+            lock(&self.received).push(request.clone());
+            self.answer.clone()
+        }
+
+        fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
+            Err(Failure::NotRunning)
+        }
+
+        fn region_choices(&self) -> Result<RegionChoices, Failure> {
+            Ok(RegionChoices::default())
+        }
+    }
+
+    /// What the healthy demo reports, hardware answers included.
+    pub(super) fn demo_snapshot() -> Snapshot {
+        use crate::demo::{DemoBackend, Scenario};
+        DemoBackend::new(Scenario::Healthy).load().unwrap_or_else(|failure| {
+            panic!("(demo load): expected a snapshot | received: {failure:?}")
+        })
+    }
+
+    /// An app on `page` that has loaded what `service` reports and may change
+    /// things: the link is up and the user is an administrator.
+    pub(super) fn app_on(service: &Arc<RecordingService>, page: Page) -> App {
+        let mut app = launched_on(service.clone(), page);
+        let mut snapshot = lock(&service.snapshot).clone();
+        snapshot.elevated = true;
+        app.snapshot = snapshot;
+        app.link = Link::Ready;
+        app
+    }
+
+    /// The requests of the clicks so far reach the service, and the app is
+    /// handed their answers, as the toolkit's pool and `update` do. The loads
+    /// the answers start stay waiting.
+    pub(super) fn answer_sent(app: &mut App, background: &RecordingBackground) {
+        for message in background.run_named("send") {
+            deliver(app, message, background);
         }
     }
 
