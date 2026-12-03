@@ -236,7 +236,10 @@ try {
 
     # 2. An update, with a profile to keep and the app open.
     $profile = Join-Path $logs 'profile.toml'
-    Set-Content -Encoding utf8 -LiteralPath $profile -Value @'
+    # Written without a byte order mark, which Windows PowerShell 5.1's
+    # `-Encoding utf8` adds: the test is of the installer, not of how the
+    # profile reader treats a marked file.
+    $profileText = @'
 schema = 1
 updates = "automatic"
 
@@ -245,6 +248,7 @@ id = "custom.package-test"
 title = "Package test value"
 action = { registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Msi', name = "Kept", data = { dword = 1 } } }
 '@
+    [IO.File]::WriteAllText($profile, $profileText, [Text.UTF8Encoding]::new($false))
     Invoke-Service 'apply' $profile | Out-Null
     Assert-Same 'setting applied' 1 (Get-ItemProperty $scratch).Kept
     New-Item -ItemType Directory -Force $preferences | Out-Null
