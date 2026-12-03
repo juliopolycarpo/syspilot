@@ -459,7 +459,7 @@ impl PowerKeeper {
                 let copy = self
                     .options
                     .create_plan(&from, name.trim())
-                    .map_err(|error| failed("create the plan", &error))?;
+                    .map_err(|error| failed("add the plan", &error))?;
                 self.created = Some(CreatedPlan { source: from, copy });
             }
             PowerChange::RenamePlan { plan, name } => {
@@ -487,7 +487,7 @@ impl PowerKeeper {
                 }
                 self.options
                     .delete_plan(&plan)
-                    .map_err(|error| failed("delete the plan", &error))?;
+                    .map_err(|error| failed("remove the plan", &error))?;
                 next.values.retain(|value| value.plan != plan);
             }
         }
@@ -1517,6 +1517,43 @@ mod tests {
         assert_eq!(keeper.status().plan(&created.guid), None);
         let missing = keeper.change(PowerChange::DeletePlan { plan: created.guid }, &config);
         assert_eq!(missing.unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    /// The page says "Add", "Rename" and "Remove" for plans (the glossary's
+    /// words), so a refusal by Windows says the same.
+    #[test]
+    fn a_plan_change_windows_refuses_is_worded_as_the_page_words_it() {
+        let (options, mut keeper) = laptop();
+        let config = PowerConfig::default();
+        let added = PowerChange::CreatePlan { from: SAVER.into(), name: "Quiet".into() };
+        let renamed = PowerChange::RenamePlan { plan: SAVER.into(), name: "Calm".into() };
+        let removed = PowerChange::DeletePlan { plan: SAVER.into() };
+        options.fail_plan_changes();
+        for (change, expected) in [
+            (
+                added,
+                format!(
+                    "Windows didn't add the plan. copy power plan {SAVER}: access denied (error 5)"
+                ),
+            ),
+            (
+                renamed,
+                format!(
+                    "Windows didn't rename the plan. rename power plan {SAVER}: access denied (error 5)"
+                ),
+            ),
+            (
+                removed,
+                format!(
+                    "Windows didn't remove the plan. delete power plan {SAVER}: access denied (error 5)"
+                ),
+            ),
+        ] {
+            let error = keeper.change(change, &config).expect_err("(refused plan change)");
+            assert_eq!(error.code, ErrorCode::Failed);
+            assert_eq!(error.message, expected, "(refused plan change): message");
+        }
+        assert_eq!(options.writes(), 0, "(refused changes): expected nothing written");
     }
 
     /// Review of #92: a desktop whose profile came from a laptop had no way
