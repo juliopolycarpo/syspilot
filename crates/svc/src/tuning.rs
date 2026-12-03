@@ -916,7 +916,10 @@ impl Tuning {
     /// single card, a set of keys that is the same, and a set that no setting
     /// in effect names are not held; they become what is known.
     fn check_cards(&mut self, report: &TuneReport) {
-        if report.problem.is_some() {
+        // Neither judged nor learned while the profile is unread: with no
+        // setting known nothing is named, so the cards as they are would be
+        // taken as the known ones and the hold lost for good.
+        if report.problem.is_some() || self.settings_unread {
             return;
         }
         let mut moved = BTreeSet::new();
@@ -2221,6 +2224,31 @@ mod tests {
             kept.contains(&format!("\"{TWIN}\" = \"{} {}\"", new[0], new[1])),
             "(cards kept): expected the keys seen | received: {kept:?}"
         );
+    }
+
+    /// A look made before the profile is read finds no setting that names a
+    /// card. It must not take the renumbered keys as the known ones: the
+    /// settings read late would find nothing to hold, and the card on bus 4
+    /// would get the values saved for the other.
+    #[test]
+    fn cards_are_neither_judged_nor_learned_while_the_profile_is_unread() {
+        let new = [on(TWIN, 4), on(TWIN, 5)];
+        let known = format!("\"{TWIN}\" = \"{} {}\"\n", on(TWIN, 3), on(TWIN, 4));
+        let mut fixture = Fixture::unread(FakeApplyMark::holding_cards_text(&known));
+        fixture.tuner.state().backend.devices = vec![device_on(TWIN, 4), device_on(TWIN, 5)];
+
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert_eq!(
+            fixture.mark.cards_text().clone(),
+            Some(known),
+            "(cards kept after a look with the profile unread): expected the keys as they were"
+        );
+
+        fixture.tuning.set_settings_read_late(saved_twins(), fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.writes(), 0, "(writes after the late read): expected none");
+        fixture.assert_held_for_moved_slots(&new[..1], "after the late read");
     }
 
     #[test]
