@@ -3,15 +3,16 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HMODULE, HWND};
-use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWLP_USERDATA, GetWindowLongPtrW, IsWindowVisible, KillTimer, SHOW_WINDOW_CMD,
+    GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, IsWindowVisible, KillTimer, SHOW_WINDOW_CMD,
     SetForegroundWindow, SetTimer, ShowWindow,
 };
 use windows::core::{GUID, Interface, Result};
@@ -144,10 +145,7 @@ impl WindowHandle {
 
     /// The size of the client area, with `left` and `top` at 0
     /// (`GetClientRect`); an error for a handle that is not a window.
-    #[cfg(test)]
-    pub fn client_rect(self) -> Result<windows::Win32::Foundation::RECT> {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    pub fn client_rect(self) -> Result<RECT> {
         let mut rect = RECT::default();
         // SAFETY: `rect` is a valid out-reference; a bad handle makes the call
         // fail and leaves it alone.
@@ -158,14 +156,55 @@ impl WindowHandle {
     /// The outer rectangle in screen coordinates, frame included
     /// (`GetWindowRect`); an error for a handle that is not a window.
     #[cfg(test)]
-    pub fn window_rect(self) -> Result<windows::Win32::Foundation::RECT> {
-        use windows::Win32::Foundation::RECT;
+    pub fn window_rect(self) -> Result<RECT> {
         use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
         let mut rect = RECT::default();
         // SAFETY: `rect` is a valid out-reference; a bad handle makes the call
         // fail and leaves it alone.
         unsafe { GetWindowRect(self.0, &mut rect) }?;
         Ok(rect)
+    }
+
+    /// Turns a point of the client area into one of the screen
+    /// (`ClientToScreen`); an error for a handle that is not a window.
+    pub fn client_to_screen(self, point: POINT) -> Result<POINT> {
+        let mut converted = point;
+        // SAFETY: `converted` is a valid in-out reference; a bad handle makes
+        // the call fail and leaves it alone.
+        unsafe { ClientToScreen(self.0, &mut converted) }.ok()?;
+        Ok(converted)
+    }
+
+    /// Turns a point of the screen into one of the client area
+    /// (`ScreenToClient`); an error for a handle that is not a window.
+    pub fn screen_to_client(self, point: POINT) -> Result<POINT> {
+        let mut converted = point;
+        // SAFETY: `converted` is a valid in-out reference; a bad handle makes
+        // the call fail and leaves it alone.
+        unsafe { ScreenToClient(self.0, &mut converted) }.ok()?;
+        Ok(converted)
+    }
+
+    /// Sends the mouse to the window until the button is up or
+    /// [`WindowHandle::release_capture`] is called (`SetCapture`), and answers
+    /// whether it asked. Windows only gives the capture to a window of the
+    /// calling thread and ignores any other; a null handle is refused here,
+    /// where the system would take it as a release.
+    pub fn capture(self) -> bool {
+        if self.0.is_invalid() {
+            return false;
+        }
+        // SAFETY: only the handle, which the system validates.
+        unsafe { SetCapture(self.0) };
+        true
+    }
+
+    /// Gives the mouse back (`ReleaseCapture`), and answers whether
+    /// Windows accepted that. Releasing with no capture held is accepted too.
+    /// It belongs to the thread, not to a window, so there is no handle.
+    pub fn release_capture() -> bool {
+        // SAFETY: no arguments; with no capture on the thread it does nothing.
+        unsafe { ReleaseCapture() }.is_ok()
     }
 
     /// The pointer-sized value the window keeps for its owner (`GWLP_USERDATA`),
@@ -329,6 +368,67 @@ mod tests {
             Err(invalid_window),
             "(window rectangle of null): expected ERROR_INVALID_WINDOW_HANDLE"
         );
+    }
+
+    #[test]
+    fn a_point_of_the_client_area_goes_to_the_screen_and_back() {
+        let scratch = ScratchWindow::new();
+        let window = WindowHandle(scratch.0);
+        // The window sits at the screen's origin, so the frame decides the shift.
+        let origin = window.client_to_screen(POINT::default()).expect("the client origin");
+        let outer = window.window_rect().expect("the window's rectangle");
+        assert!(
+            origin.x >= outer.left && origin.y >= outer.top,
+            "(client origin on screen): expected it inside the window {outer:?} | received: {origin:?}"
+        );
+        let back = window.screen_to_client(origin).expect("the screen origin of the client");
+        assert_eq!(
+            (back.x, back.y),
+            (0, 0),
+            "(client origin through the screen and back): expected 0, 0 | received: {back:?}"
+        );
+    }
+
+    #[test]
+    fn a_point_cannot_be_turned_by_no_window() {
+        let none = WindowHandle(HWND::default());
+        let invalid_window = ERROR_INVALID_WINDOW_HANDLE.to_hresult();
+        let to_screen = none.client_to_screen(POINT { x: 3, y: 4 }).map_err(|error| error.code());
+        assert_eq!(
+            to_screen,
+            Err(invalid_window),
+            "(client to screen for null): expected ERROR_INVALID_WINDOW_HANDLE"
+        );
+        let to_client = none.screen_to_client(POINT { x: 3, y: 4 }).map_err(|error| error.code());
+        assert_eq!(
+            to_client,
+            Err(invalid_window),
+            "(screen to client for null): expected ERROR_INVALID_WINDOW_HANDLE"
+        );
+    }
+
+    #[test]
+    fn a_window_holds_the_mouse_until_it_is_released() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+        let scratch = ScratchWindow::new();
+        let window = WindowHandle(scratch.0);
+        assert!(window.capture(), "(capture): expected the request made");
+        // SAFETY: a plain query of this thread's capture.
+        let holder = unsafe { GetCapture() };
+        assert_eq!(holder, scratch.0, "(capture holder): expected the scratch window");
+        assert!(WindowHandle::release_capture(), "(release): expected Windows to accept it");
+        // SAFETY: a plain query of this thread's capture.
+        let after = unsafe { GetCapture() };
+        assert!(after.is_invalid(), "(after release): expected no capture | received: {after:?}");
+        assert!(
+            WindowHandle::release_capture(),
+            "(release with no capture): expected Windows to accept it"
+        );
+    }
+
+    #[test]
+    fn no_window_takes_the_mouse() {
+        assert!(!WindowHandle(HWND::default()).capture(), "(null capture): expected a refusal");
     }
 
     #[test]
