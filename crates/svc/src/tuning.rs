@@ -2254,7 +2254,12 @@ mod tests {
         assert_eq!(fixture.power_limit_of(&lone), -15, "(the card that was saved)");
         assert_eq!(fixture.power_limit_of(&twins[0]), 0, "(the held card): expected untouched");
         fixture.assert_held_for_moved_slots(&twins[..1], "after saving another card");
-        assert!(fixture.writes() > writes_before, "(writes): expected the other card's save");
+        let calls = fixture.tuner.state().backend.calls.clone();
+        assert_eq!(
+            calls[writes_before..],
+            [(lone.clone(), BTreeMap::from([("power-limit".to_owned(), -15)]))],
+            "(writes after the save): expected the other card's alone"
+        );
     }
 
     /// Renumbered cards that no saved setting in effect names have nothing to
@@ -2270,11 +2275,12 @@ mod tests {
         fixture.reboot_onto(&keys, settings);
         fixture.pass(0);
         assert_eq!(fixture.state_on(&keys[2]), TuningState::Applied);
-        let kept = fixture.mark.cards_text().clone().unwrap_or_default();
-        let expected = format!("\"{TWIN}\" = \"{} {}\"", keys[0], keys[1]);
-        assert!(
-            kept.contains(&expected),
-            "(cards kept): expected {expected:?} | received: {kept:?}"
+        let expected =
+            format!("\"{TWIN}\" = \"{} {}\"\n\"{LONE}\" = \"{}\"\n", keys[0], keys[1], keys[2]);
+        assert_eq!(
+            fixture.mark.cards_text().clone(),
+            Some(expected),
+            "(cards kept): expected the keys of both kinds as they stand"
         );
     }
 
@@ -2305,10 +2311,10 @@ mod tests {
         );
         fixture.pass(0);
         assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4): expected applied");
-        let kept = fixture.mark.cards_text().clone().unwrap_or_default();
-        assert!(
-            kept.contains(&format!("\"{TWIN}\" = \"{} {}\"", new[0], new[1])),
-            "(cards kept): expected the keys seen | received: {kept:?}"
+        assert_eq!(
+            fixture.mark.cards_text().clone(),
+            Some(format!("\"{TWIN}\" = \"{} {}\"\n", new[0], new[1])),
+            "(cards kept): expected the keys seen"
         );
     }
 
@@ -2401,10 +2407,10 @@ mod tests {
         assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), -30, "(the card left, once confirmed)");
         fixture.pass(45);
         assert_eq!(fixture.state_on(&on(TWIN, 4)), TuningState::Applied);
-        let kept = mark.cards_text().clone().unwrap_or_default();
-        assert!(
-            kept.contains(&format!("\"{TWIN}\" = \"{}\"", on(TWIN, 4))),
-            "(cards kept after confirming): expected only bus 4 | received: {kept:?}"
+        assert_eq!(
+            mark.cards_text().clone(),
+            Some(format!("\"{TWIN}\" = \"{}\"\n", on(TWIN, 4))),
+            "(cards kept after confirming): expected only bus 4"
         );
     }
 
@@ -2467,20 +2473,23 @@ mod tests {
             "(first look): expected pending | received: not pending"
         );
         fixture.pass(0);
-        assert!(
-            fixture.told().contains(&TuningEvent::about(&twin, HistoryKind::Contested, HELD_TEXT)),
-            "(history under the start's hold): expected the start's reason for {twin}"
+        assert_eq!(
+            fixture.told(),
+            [
+                TuningEvent::about(&twin, HistoryKind::Contested, HELD_TEXT),
+                TuningEvent::about(&lone, HistoryKind::Contested, HELD_TEXT),
+            ],
+            "(history under the start's hold): expected the start's reason for {twin} and {lone}"
         );
 
         // A save for the other model lifts the start's hold, not the twins'.
         settings[2] = setting_for(&lone, -15);
         fixture.tuning.set_settings(settings, fixture.now);
         fixture.pass(0);
-        let told = fixture.told();
-        assert!(
-            told.contains(&held_for_slots(&twin)),
-            "(history after the start's hold was lifted): expected {:?} | received: {told:?}",
-            held_for_slots(&twin)
+        assert_eq!(
+            fixture.told(),
+            [held_for_slots(&twin)],
+            "(history after the start's hold was lifted): expected the hold for the moved slots"
         );
         assert_eq!(fixture.power_limit_of(&lone), -15, "(the card that was saved)");
         fixture.assert_held_for_moved_slots(&[twin], "after the save");
@@ -2541,7 +2550,8 @@ mod tests {
         );
         let device = fixture.device();
         assert_eq!((device.enabled, &device.state), (false, &TuningState::Unmanaged));
-        assert_eq!(device.controls.len(), 2);
+        let keys: Vec<&str> = device.controls.iter().map(|control| control.key.as_str()).collect();
+        assert_eq!(keys, ["power-limit", "core-p7-voltage"], "(controls of the card)");
         assert_eq!(fixture.tuning.next_wake(fixture.now), None, "and then nothing again");
     }
 
@@ -3634,9 +3644,10 @@ mod tests {
             calls.get()
         );
         let refusal = outcome.expect_err("(job over a running tuner): expected it refused");
-        assert!(
-            refusal.starts_with("(tuner): expected the last tuner ended before another starts"),
-            "(refusal): expected the last tuner named | received: {refusal}"
+        assert_eq!(
+            refusal,
+            "(tuner): expected the last tuner ended before another starts | received: it is still running 2 s after it was told to end",
+            "(refusal): expected the last tuner named"
         );
     }
 
@@ -4359,16 +4370,20 @@ mod tests {
         // Each round: set, undone three times, given up.
         fixture.pass(0);
         undo_values(&mut fixture, 3);
-        assert_eq!(give_ups_in(&fixture.told()), 1, "(first round): expected the give-up told");
+        assert_eq!(
+            fixture.told(),
+            first_round_told(),
+            "(first round): expected the sets and the give-up told"
+        );
 
         fixture.tuning.logged_on(fixture.now);
         fixture.pass(0);
         undo_values(&mut fixture, 3);
         let lines = fixture.told();
         assert_eq!(
-            give_ups_in(&lines),
-            0,
-            "(next sign-in, given up again): expected no second give-up | received: {lines:?}"
+            lines,
+            [signed_in(), changed(), changed()],
+            "(next sign-in, given up again): expected no second give-up"
         );
     }
 
@@ -4439,16 +4454,20 @@ mod tests {
         let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
         fixture.pass(0);
         undo_values(&mut fixture, 3);
-        assert_eq!(give_ups_in(&fixture.told()), 1, "(first round): expected the give-up told");
+        assert_eq!(
+            fixture.told(),
+            first_round_told(),
+            "(first round): expected the sets and the give-up told"
+        );
 
         fixture.tuning.apply_again(fixture.now);
         fixture.pass(0);
         undo_values(&mut fixture, 3);
         let lines = fixture.told();
         assert_eq!(
-            give_ups_in(&lines),
-            1,
-            "(given up again after apply again): expected the give-up told | received: {lines:?}"
+            lines,
+            [changed(), changed(), gave_up()],
+            "(given up again after apply again): expected the give-up told"
         );
     }
 
@@ -4543,8 +4562,26 @@ mod tests {
         line(HistoryKind::Failed, &format!("The values couldn't be set: {reason}"))
     }
 
-    fn give_ups_in(lines: &[TuningEvent]) -> usize {
-        lines.iter().filter(|line| line.kind == HistoryKind::Contested).count()
+    fn restart() -> TuningEvent {
+        line(HistoryKind::Restored, "Set 1 value again after a restart")
+    }
+
+    fn changed() -> TuningEvent {
+        line(HistoryKind::Restored, "Set 1 value again after something else changed them")
+    }
+
+    fn signed_in() -> TuningEvent {
+        line(HistoryKind::Restored, "Set 1 value again after someone signed in")
+    }
+
+    fn gave_up() -> TuningEvent {
+        line(HistoryKind::Contested, CONTESTED_TEXT)
+    }
+
+    /// What the first round of a start tells when something else undoes the
+    /// values three times: the set, two puts back and the give-up.
+    fn first_round_told() -> Vec<TuningEvent> {
+        vec![restart(), changed(), changed(), gave_up()]
     }
 
     /// The told lines the mark keeps for one refusal of [`CARD`]'s
@@ -4676,7 +4713,11 @@ mod tests {
         let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
         fixture.pass(0);
         undo_values(&mut fixture, 3);
-        assert_eq!(give_ups_in(&fixture.told()), 1, "(first boot): expected the give-up told");
+        assert_eq!(
+            fixture.told(),
+            first_round_told(),
+            "(first boot): expected the sets and the give-up told"
+        );
 
         // The service starts, then the tool wins at sign-in. The start's own
         // round finds the values holding, which says nothing of the tool.
@@ -4687,9 +4728,9 @@ mod tests {
         undo_values(&mut fixture, 4);
         let lines = fixture.told();
         assert_eq!(
-            give_ups_in(&lines),
-            0,
-            "(second boot, given up at sign-in again): expected no second give-up | received: {lines:?}"
+            lines,
+            [restart(), changed(), changed(), changed()],
+            "(second boot, given up at sign-in again): expected no second give-up"
         );
     }
 
@@ -4705,9 +4746,9 @@ mod tests {
         undo_values(&mut fixture, 3);
         let lines = fixture.told();
         assert_eq!(
-            give_ups_in(&lines),
-            0,
-            "(second boot, given up in the start's round): expected no second give-up | received: {lines:?}"
+            lines,
+            [restart(), changed(), changed()],
+            "(second boot, given up in the start's round): expected no second give-up"
         );
     }
 
@@ -4733,9 +4774,9 @@ mod tests {
         undo_values(&mut fixture, 4);
         let lines = fixture.told();
         assert_eq!(
-            give_ups_in(&lines),
-            1,
-            "(tool back after rounds without it): expected the give-up told | received: {lines:?}"
+            lines,
+            [restart(), changed(), changed(), changed(), gave_up()],
+            "(tool back after rounds without it): expected the give-up told"
         );
     }
 
@@ -4748,7 +4789,11 @@ mod tests {
         let mut fixture = Fixture::new(same());
         fixture.pass(0);
         undo_values(&mut fixture, 3);
-        assert_eq!(give_ups_in(&fixture.told()), 1, "(first boot): expected the give-up told");
+        assert_eq!(
+            fixture.told(),
+            first_round_told(),
+            "(first boot): expected the sets and the give-up told"
+        );
 
         // The tool is gone at the second boot: the sign-in round finds the
         // values held at each of its looks, and nothing triggers after it.
@@ -4772,9 +4817,9 @@ mod tests {
         undo_values(&mut fixture, 4);
         let lines = fixture.told();
         assert_eq!(
-            give_ups_in(&lines),
-            1,
-            "(third boot, the tool back): expected the give-up told | received: {lines:?}"
+            lines,
+            [changed(), changed(), changed(), gave_up()],
+            "(third boot, the tool back): expected the give-up told"
         );
     }
 
@@ -4787,7 +4832,11 @@ mod tests {
         let mut fixture = Fixture::new(same());
         fixture.pass(0);
         undo_values(&mut fixture, 3);
-        assert_eq!(give_ups_in(&fixture.told()), 1, "(first boot): expected the give-up told");
+        assert_eq!(
+            fixture.told(),
+            first_round_told(),
+            "(first boot): expected the sets and the give-up told"
+        );
 
         fixture.restart(same());
         for seconds in [0, 45, 180] {
@@ -4805,9 +4854,9 @@ mod tests {
         undo_values(&mut fixture, 4);
         let lines = fixture.told();
         assert_eq!(
-            give_ups_in(&lines),
-            0,
-            "(sign-in after the start's round ended): expected no second give-up | received: {lines:?}"
+            lines,
+            [restart(), changed(), changed(), changed()],
+            "(sign-in after the start's round ended): expected no second give-up"
         );
     }
 
@@ -4823,9 +4872,9 @@ mod tests {
         undo_values(&mut fixture, 3);
         let lines = fixture.told();
         assert_eq!(
-            give_ups_in(&lines),
-            1,
-            "(second boot, values changed): expected the give-up told | received: {lines:?}"
+            lines,
+            first_round_told(),
+            "(second boot, values changed): expected the give-up told"
         );
     }
 
