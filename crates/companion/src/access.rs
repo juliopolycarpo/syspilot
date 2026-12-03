@@ -64,13 +64,19 @@ pub struct View {
 pub struct Shared {
     view: RefCell<Option<View>>,
     root: RefCell<Option<IRawElementProviderSimple>>,
+    /// The threads the providers read the view on, which a test compares
+    /// with the window's.
+    #[cfg(test)]
+    read_on: std::sync::Mutex<Vec<std::thread::ThreadId>>,
 }
 
 // SAFETY: the `RefCell`s and the interface pointer inside are only touched on
-// the window's thread: the providers ask UI Automation for `UseComThreading`
-// and the thread is a single-threaded apartment (see `Element`), so COM calls
-// into them there and nowhere else. The toolkit that makes COM objects
-// require `Send + Sync` of their state, which this is not by type.
+// the window's thread. That holds only while the providers (see `Element`)
+// are not agile (`Agile = false`: no `IAgileObject`, no free-threaded
+// `IMarshal`), ask UI Automation for `UseComThreading` and live in a
+// single-threaded apartment: then COM calls into them on that thread and
+// nowhere else. The toolkit that makes COM objects requires `Send + Sync`
+// of their state, which this is not by type.
 unsafe impl Send for Shared {}
 
 // SAFETY: as for `Send` above: no second thread ever holds a reference.
@@ -206,17 +212,24 @@ fn runtime_number(part: Part) -> i32 {
 /// part has offered through `GetPatternProvider`.
 ///
 /// The state is sound to share only when every call arrives on the
-/// window's thread. That holds because `ProviderOptions` asks for
-/// `UseComThreading` AND the thread is a single-threaded apartment:
-/// `Window::open` fails unless `initialise_com` made it one. On a
-/// multithreaded thread UI Automation would call from its own threads
-/// and race the state.
+/// window's thread. That holds because of three things together:
+/// `ProviderOptions` asks for `UseComThreading`, the thread is a
+/// single-threaded apartment (`Window::open` fails unless
+/// `initialise_com` made it one), and `Agile = false` below. `implement`
+/// makes an object agile by default: it answers `IAgileObject` and a
+/// free-threaded `IMarshal`, so marshalling it into another apartment
+/// hands over the raw pointer and UI Automation's worker threads call the
+/// provider directly, racing the window. Without agility COM gives them
+/// a proxy, and the call comes back to the window's thread through its
+/// message loop. `Agile = false` does not enforce the affinity by itself
+/// (in the multithreaded apartment it changes nothing); the STA does.
 #[implement(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
     IRawElementProviderFragmentRoot,
     IInvokeProvider,
-    IRangeValueProvider
+    IRangeValueProvider,
+    Agile = false
 )]
 struct Element {
     shared: Arc<Shared>,
@@ -275,6 +288,8 @@ fn simple(shared: &Arc<Shared>, part: Part) -> IRawElementProviderSimple {
 
 impl Element {
     fn with_view<T>(&self, read: impl FnOnce(&View) -> T) -> Option<T> {
+        #[cfg(test)]
+        self.shared.read_on.lock().expect("the test hook's lock").push(std::thread::current().id());
         let view = self.shared.view.try_borrow().ok()?;
         view.as_ref().map(read)
     }
@@ -618,13 +633,22 @@ impl Access {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::System::Com::Marshal::{CoMarshalInterThreadInterfaceInStream, IMarshal};
+    use windows::Win32::System::Com::StructuredStorage::CoGetInterfaceAndReleaseStream;
+    use windows::Win32::System::Com::{
+        COINIT_MULTITHREADED, CoInitializeEx, IAgileObject, IStream,
+    };
     use windows::Win32::System::Ole::{
         SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
 
     use super::*;
     use crate::layout::{GRID, lay_out};
     use crate::watch::Step;
+    use crate::win32::initialise_com;
 
     #[test]
     fn parts_are_read_in_the_order_they_are_drawn() {
@@ -739,6 +763,84 @@ mod tests {
         assert!(
             none.is_null(),
             "(root's runtime ID): expected null, the window's | received: {none:?}"
+        );
+    }
+
+    #[test]
+    fn a_provider_is_not_agile_and_has_no_free_threaded_marshaller() {
+        let shared = Arc::new(Shared::default());
+        let provider = simple(&shared, Part::Bar);
+        assert!(
+            provider.cast::<IAgileObject>().is_err(),
+            "(provider's IAgileObject): expected E_NOINTERFACE | received: an agile object"
+        );
+        assert!(
+            provider.cast::<IMarshal>().is_err(),
+            "(provider's IMarshal): expected E_NOINTERFACE | received: a marshaller"
+        );
+    }
+
+    /// An interface pointer on its way to another apartment.
+    struct InTransit(IStream);
+
+    // SAFETY: the stream holds the marshalled form of an interface, made to
+    // be read once by another apartment; nobody uses it on this thread
+    // after the hand-over.
+    unsafe impl Send for InTransit {}
+
+    #[test]
+    fn a_provider_used_from_another_apartment_is_called_on_the_window_thread() {
+        initialise_com().expect("COM on the test thread");
+        let shared = Arc::new(Shared::default());
+        let provider = simple(&shared, Part::Bar);
+        // SAFETY: a live interface of the IID it is marshalled as.
+        let stream = unsafe {
+            CoMarshalInterThreadInterfaceInStream(&IRawElementProviderSimple::IID, &provider)
+        }
+        .expect("marshal the provider into a stream");
+        let transit = InTransit(stream);
+        let worker = std::thread::spawn(move || {
+            // SAFETY: no reserved argument; this thread has no COM yet.
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                .ok()
+                .expect("a multithreaded apartment for the worker");
+            // Move the whole wrapper in (a closure would capture only the
+            // field, which is not `Send`). The call below releases the
+            // stream itself, so ours must not.
+            let transit = transit;
+            let stream = ManuallyDrop::new(transit.0);
+            // SAFETY: the stream was made by the marshal above and is read
+            // once; `stream` is never dropped, so the release the call does
+            // is the only one.
+            let reached: IRawElementProviderSimple =
+                unsafe { CoGetInterfaceAndReleaseStream(&*stream) }
+                    .expect("the provider in the worker's apartment");
+            // SAFETY: a live provider, asked as a UI Automation worker would.
+            unsafe { reached.GetPropertyValue(UIA_NamePropertyId) }
+                .expect("the name, through whatever COM handed over");
+        });
+        // Calls into this apartment arrive as messages: pump them until the
+        // worker is done, as the window's loop does.
+        let started = Instant::now();
+        while !worker.is_finished() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "(worker's call): expected it back within 10 s | received: no answer"
+            );
+            let mut message = MSG::default();
+            // SAFETY: a message buffer of our own; no window filter.
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                // SAFETY: a message just taken from this thread's queue.
+                unsafe { DispatchMessageW(&message) };
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        worker.join().expect("the worker finished");
+        let read_on = shared.read_on.lock().expect("the test hook's lock").clone();
+        assert_eq!(
+            read_on,
+            [std::thread::current().id()],
+            "(threads that read the view): expected only the window's, once | received: {read_on:?}"
         );
     }
 
