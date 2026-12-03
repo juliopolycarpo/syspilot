@@ -376,16 +376,19 @@ NCT6779D and later:
    a chip with `FEAT_AVCC3` (`it87_find` marks it internal: the IT8603E,
    IT8613E, IT8622E and IT8689E), and input 3 when bit 0 of configuration
    register `0x2C` of the GPIO device says AVCC is routed to it (the IT8620E
-   and IT8628E have their own branch for it; the older scaled chips take the
-   same bit in the shared branch).
+   and IT8628E have their own branch for it; the IT8721F, IT8728F, IT8771E,
+   IT8772E, IT8792E and IT87952E take the same bit in the shared branch).
+   No other input is doubled: inputs 7 and 8 are marked internal by feature
+   and chip type alone, not by a register.
    SysPilot doubles 7 and 8 on the chips the drivers scale, except the
    IT8790E, whose step is disputed, and the IT8631E and IT8638E, which neither
    driver has (#226). It doubles 9 on the IT8613E and IT8689E, and 3 on the
-   IT8620E and IT8628E when detection reads that bit set (a read of the GPIO
-   device inside the configuration-mode guard). It leaves 3 as the converter
-   reports it on the other chips, because it does not read the register there,
-   and 9 on the out-of-tree-only chips, whose `FEAT_AVCC3` it has not
-   checked. LibreHardwareMonitor's board tables
+   IT8620E, IT8628E, IT8721F, IT8728F, IT8771E, IT8772E, IT8792E and IT87952E
+   when detection reads that bit set (a read of the GPIO device inside the
+   configuration-mode guard). It leaves 3 as the converter reports it on the
+   other chips (the IT8613E and IT8689E have no such bit in mainline, the
+   IT8790E is unscaled here, the out-of-tree-only chips are unchecked), and 9
+   on the out-of-tree-only chips, whose `FEAT_AVCC3` it has not checked. LibreHardwareMonitor's board tables
    double the same two inputs (`Ri` = `Rf` = 10 on the IT8628E, IT8686E and
    IT8665E boards).
 

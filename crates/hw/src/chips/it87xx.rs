@@ -239,12 +239,26 @@ impl Chip {
     }
 
     /// Whether detection has to read [`PIN_SELECT_REGISTER`]: the chips for
-    /// which `it87` takes input 3 as AVCC when its bit 0 is set (the IT8620E
-    /// and IT8628E have their own branch of `it87_find` for it). The older
-    /// chips with the same bit are left out until someone checks them against
-    /// a board.
+    /// which mainline `it87_find` marks input 3 as AVCC (`internal |= BIT(0)`)
+    /// when its bit 0 is set, and whose converter the driver scales. The IT8620E
+    /// and IT8628E have a branch of their own; the IT8721F, IT8728F, IT8771E,
+    /// IT8772E, IT8792E and IT87952E fall to the shared branch, which reads
+    /// the same register of the same GPIO device. Left out: the chips without
+    /// that bit in mainline (IT8613E and IT8689E read no such register), the
+    /// IT8790E (unscaled here, its gain is disputed) and the out-of-tree-only
+    /// chips, which nobody has checked against a board.
     pub fn reads_avcc_pin_select(self) -> bool {
-        matches!(self, Self::It8620E | Self::It8628E)
+        matches!(
+            self,
+            Self::It8620E
+                | Self::It8628E
+                | Self::It8721F
+                | Self::It8728F
+                | Self::It8771E
+                | Self::It8772E
+                | Self::It8792E
+                | Self::It87952E
+        )
     }
 
     /// Whether the chip has the AVCC3 feature: input 9 is AVCC behind the
@@ -1169,39 +1183,66 @@ mod tests {
         );
     }
 
-    /// Voltage input 3 reads double on the IT8620E and IT8628E only when the
-    /// pin-selection bit says AVCC is on it, and not at all on a chip whose
-    /// meaning of that bit this module has not checked.
+    /// The chips whose own branch of mainline `it87_find` reads the bit.
+    const AVCC_PIN_SELECT_OWN_BRANCH: [Chip; 2] = [Chip::It8620E, Chip::It8628E];
+    /// The scaled chips that fall to the shared branch of `it87_find`, which
+    /// reads the same register of the same GPIO device.
+    const AVCC_PIN_SELECT_SHARED_BRANCH: [Chip; 6] =
+        [Chip::It8721F, Chip::It8728F, Chip::It8771E, Chip::It8772E, Chip::It8792E, Chip::It87952E];
+
+    fn vin3_at_100_counts(chip_kind: Chip, avcc_on_vin3: bool) -> f64 {
+        let chip = It87xx::new(chip_kind, 0, BASE).with_avcc_on_vin3(avcc_on_vin3);
+        let mut io = replay(&registers(&[(0x23, 100)]));
+        chip.read_voltages(&mut io).unwrap()[3].unwrap_or(f64::NAN)
+    }
+
+    /// Voltage input 3 reads double only when the pin-selection bit says AVCC
+    /// is on it, on every chip whose `it87_find` marks it. Regression: the
+    /// shared-branch chips showed half of the rail.
     #[test]
     fn the_avcc_pin_select_bit_doubles_voltage_input_3() {
-        let vin3_at_100_counts = |chip_kind: Chip, avcc_on_vin3: bool| {
-            let chip = It87xx::new(chip_kind, 0, BASE).with_avcc_on_vin3(avcc_on_vin3);
-            let mut io = replay(&registers(&[(0x23, 100)]));
-            chip.read_voltages(&mut io).unwrap()[3].unwrap_or(f64::NAN)
-        };
-        for chip_kind in [Chip::It8620E, Chip::It8628E] {
+        for (group, chips) in [
+            ("own branch", AVCC_PIN_SELECT_OWN_BRANCH.as_slice()),
+            ("shared branch", AVCC_PIN_SELECT_SHARED_BRANCH.as_slice()),
+        ] {
+            for &chip_kind in chips {
+                let gain = chip_kind.spec().gain;
+                let (with_bit, without_bit) =
+                    (vin3_at_100_counts(chip_kind, true), vin3_at_100_counts(chip_kind, false));
+                assert!(
+                    (with_bit - 100.0 * gain * 2.0).abs() < 1e-9,
+                    "({} VIN3, {group}, AVCC bit set): expected {} V | received: {with_bit} V",
+                    chip_kind.name(),
+                    100.0 * gain * 2.0
+                );
+                assert!(
+                    (without_bit - 100.0 * gain).abs() < 1e-9,
+                    "({} VIN3, {group}, AVCC bit clear): expected {} V | received: {without_bit} V",
+                    chip_kind.name(),
+                    100.0 * gain
+                );
+            }
+        }
+    }
+
+    /// A chip whose meaning of the bit is not checked here keeps the converter's
+    /// reading, even when told the bit is set.
+    #[test]
+    fn the_avcc_pin_select_bit_is_ignored_on_the_chips_that_do_not_read_it() {
+        for chip_kind in Chip::ALL {
+            if chip_kind.reads_avcc_pin_select() {
+                continue;
+            }
             let gain = chip_kind.spec().gain;
-            let (with_bit, without_bit) =
-                (vin3_at_100_counts(chip_kind, true), vin3_at_100_counts(chip_kind, false));
+            let received = vin3_at_100_counts(chip_kind, true);
             assert!(
-                (with_bit - 100.0 * gain * 2.0).abs() < 1e-9,
-                "({} VIN3 with the AVCC bit set): expected {} V | received: {with_bit} V",
-                chip_kind.name(),
-                100.0 * gain * 2.0
-            );
-            assert!(
-                (without_bit - 100.0 * gain).abs() < 1e-9,
-                "({} VIN3 with the AVCC bit clear): expected {} V | received: {without_bit} V",
+                (received - 100.0 * gain).abs() < 1e-9,
+                "({} VIN3 told AVCC is on it): expected {} V, the bit is not read there | \
+                 received: {received} V",
                 chip_kind.name(),
                 100.0 * gain
             );
         }
-        let other = vin3_at_100_counts(Chip::It8686E, true);
-        assert!(
-            (other - 1.2).abs() < 1e-9,
-            "(IT8686E VIN3 told AVCC is on it): expected 1.2 V, the bit is not read there | \
-             received: {other} V"
-        );
     }
 
     #[test]
@@ -1213,10 +1254,26 @@ mod tests {
     }
 
     #[test]
-    fn only_the_it8620e_and_it8628e_read_the_pin_select_register() {
+    fn only_the_chips_mainline_marks_input_3_for_read_the_pin_select_register() {
         let reading: Vec<_> =
             Chip::ALL.iter().filter(|c| c.reads_avcc_pin_select()).map(|c| c.name()).collect();
-        assert_eq!(reading, ["IT8620E", "IT8628E"]);
+        assert_eq!(
+            reading,
+            [
+                "IT8620E", "IT8628E", "IT8721F", "IT8728F", "IT8771E", "IT8772E", "IT8792E",
+                "IT87952E"
+            ]
+        );
+        let listed: Vec<Chip> = AVCC_PIN_SELECT_OWN_BRANCH
+            .iter()
+            .chain(&AVCC_PIN_SELECT_SHARED_BRANCH)
+            .copied()
+            .collect();
+        assert!(
+            Chip::ALL.iter().all(|chip| chip.reads_avcc_pin_select() == listed.contains(chip)),
+            "(pin-select chips): expected the two branch lists to match the chips read | \
+             received: {listed:?}"
+        );
     }
 
     #[test]

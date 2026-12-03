@@ -529,10 +529,37 @@ mod tests {
         assert_eq!(ite_pin_select(0x8628, 0x02), (Some(false), vec![0x04, 0x07]));
     }
 
+    /// The chips that fall to the shared branch of mainline `it87_find`, by the
+    /// id they answer to (the IT8792E and IT87952E carry the id of the family
+    /// member they extend).
+    #[test]
+    fn a_shared_branch_chip_reports_whether_its_pin_select_bit_puts_avcc_on_vin3() {
+        for id in [0x8721, 0x8728, 0x8771, 0x8772, 0x8733, 0x8695] {
+            assert_eq!(
+                ite_pin_select(id, 0x01),
+                (Some(true), vec![0x04, 0x07]),
+                "({id:#06x} with the AVCC bit set): expected AVCC on VIN3, GPIO device selected"
+            );
+            assert_eq!(
+                ite_pin_select(id, 0xFE),
+                (Some(false), vec![0x04, 0x07]),
+                "({id:#06x} with the AVCC bit clear): expected AVCC off VIN3, GPIO device selected"
+            );
+        }
+    }
+
     #[test]
     fn a_chip_whose_pin_select_bit_is_not_checked_is_not_asked() {
-        // The IT8686E selects the monitor and nothing else, whatever the register holds.
-        assert_eq!(ite_pin_select(0x8686, 0x01), (Some(false), vec![0x04]));
+        // These select the monitor and nothing else, whatever the register holds: the
+        // IT8686E is out-of-tree only, the IT8613E and IT8689E have no such bit in
+        // mainline, and the IT8790E is left unscaled.
+        for id in [0x8686, 0x8613, 0x8689, 0x8790] {
+            assert_eq!(
+                ite_pin_select(id, 0x01),
+                (Some(false), vec![0x04]),
+                "({id:#06x} with the register at 0x01): expected only the monitor selected, no GPIO read"
+            );
+        }
     }
 
     #[test]
@@ -540,6 +567,8 @@ mod tests {
         let mut fixture = Fixture::new();
         nuvoton_slot(&mut fixture, PRIMARY, 0xC5, 0x62, 0x0A20, 0x5CA3, 0x00);
         ite_slot(&mut fixture, SECONDARY, 0x8733, 0x0A30, 0x7F, 0x10);
+        // The IT8792E is asked for its pin-selection register.
+        set_config(&mut fixture, SECONDARY, 0x07, 0x2C, 0x00);
         let (detection, _) = run(fixture);
         let names: Vec<_> = detection.chips.iter().filter_map(Detected::name).collect();
         assert_eq!(names, ["NCT6779D", "IT8792E"]);
