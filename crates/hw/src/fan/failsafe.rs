@@ -2220,7 +2220,12 @@ mod tests {
         }
 
         fn forget_bus_contention(&mut self) {
-            locked(&self.registers).contention_forgotten += 1;
+            let mut registers = locked(&self.registers);
+            registers.contention_forgotten += 1;
+            // As on the real bus: with the time the mutex has been held
+            // forgotten, a write around it is not allowed until it has been
+            // held long enough again.
+            registers.bypass_allowed = false;
         }
 
         fn bus_mutex_acquisitions(&self) -> u64 {
