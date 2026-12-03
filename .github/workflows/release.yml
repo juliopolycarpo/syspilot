@@ -45,7 +45,13 @@ jobs:
       - name: Check that the tag is the workspace version
         shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+          # Without this check a cargo failure leaves $version empty and the
+          # message below blames the tag.
+          $metadata = cargo metadata --no-deps --format-version 1
+          if ($LASTEXITCODE -ne 0) {
+            throw "(cargo metadata): expected exit code 0 | received: $LASTEXITCODE"
+          }
+          $version = ($metadata | ConvertFrom-Json).packages |
             Where-Object name -eq 'syspilot-svc' | Select-Object -ExpandProperty version
           if ("v$version" -ne $env:GITHUB_REF_NAME) {
             throw "(tag): expected v$version, the version in Cargo.toml | received: $env:GITHUB_REF_NAME"
