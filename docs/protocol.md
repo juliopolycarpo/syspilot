@@ -337,6 +337,14 @@ Readers use the sequence number as a seqlock: read it, copy the data, read it
 again, and retry if it was odd or changed. A reader never blocks the writer and
 never sees half a sample.
 
+A reader that keeps the section open keeps the kernel object alive after the
+service that made it has stopped. The next service adopts it when SYSTEM or
+Administrators own it, and publishes an empty sample (time 0, no entries,
+generation 0) before it serves anything, so the old sample is never read as a
+new one. The sequence number only counts up across a restart, and a writer
+that died between its two stores leaves it odd, which the next publish
+corrects (decision 80).
+
 `Sensors` returns the metadata (name, unit, device) for each ID together with a
 `generation`. When the generation in the section differs from the one the
 client holds, the IDs mean something else and the client must fetch `Sensors`

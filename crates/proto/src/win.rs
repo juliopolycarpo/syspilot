@@ -33,8 +33,9 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, SECURITY_IDENTIFICATION};
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-    OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
+    CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION,
+    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
+    VirtualQuery,
 };
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Registry::{
@@ -50,7 +51,7 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
 use windows_sys::core::{BOOL, PCWSTR, PWSTR};
 
-use crate::sensor::{SECTION_BYTES, SECTION_WORDS, SectionError, SectionReader};
+use crate::sensor::{SECTION_BYTES, SECTION_WORDS, SectionError, SectionReader, SectionWriter};
 
 /// Converts a string to a NUL-terminated UTF-16 buffer for `…W` APIs.
 pub fn wide(text: &str) -> Vec<u16> {
@@ -795,21 +796,40 @@ unsafe impl Send for SectionView {}
 unsafe impl Sync for SectionView {}
 
 impl SectionView {
-    fn map(handle: OwnedHandle, access: u32) -> io::Result<Self> {
-        // SAFETY: `handle` is a valid section handle; mapping
-        // `SECTION_BYTES` from offset zero is within the section, or the
-        // call fails and returns null.
-        let view = unsafe { MapViewOfFile(handle.raw(), access, 0, 0, SECTION_BYTES) };
+    /// Maps `bytes` of the section from offset zero, all of it when `bytes`
+    /// is 0. A request past the end of the section fails.
+    fn map(handle: OwnedHandle, access: u32, bytes: usize) -> io::Result<Self> {
+        // SAFETY: `handle` is a valid section handle; mapping `bytes` from
+        // offset zero is within the section, or the call fails and returns
+        // null.
+        let view = unsafe { MapViewOfFile(handle.raw(), access, 0, 0, bytes) };
         if view.Value.is_null() {
             return Err(io::Error::last_os_error());
         }
         Ok(Self { view: view.Value.cast::<AtomicU64>(), _handle: handle })
     }
 
+    /// The bytes this view covers (`VirtualQuery`), rounded up to whole
+    /// pages. Only [`words`](Self::words)'s `SECTION_WORDS` of them are used.
+    fn mapped_bytes(&self) -> io::Result<usize> {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: the view's base address is mapped until `self` is dropped;
+        // `info` is writable for the size passed.
+        let written = unsafe {
+            VirtualQuery(self.view.cast(), &mut info, size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        if written == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.RegionSize)
+    }
+
     fn words(&self) -> &[AtomicU64] {
-        // SAFETY: the view is `SECTION_BYTES` long, page-aligned (so aligned
-        // for `AtomicU64`), zero-initialised by the kernel, and stays mapped
-        // until `self` is dropped. A writable view (`MappedSection`) may be
+        // SAFETY: the view is at least `SECTION_BYTES` long (`map` asked for
+        // that, and `MappedSection::create` checks an existing section's
+        // size), page-aligned (so aligned for `AtomicU64`), and stays mapped
+        // until `self` is dropped. Any bytes are a valid `AtomicU64`. A
+        // writable view (`MappedSection`) may be
         // loaded from and stored to, as `AtomicU64` permits shared mutation.
         // A read-only view (`ReadOnlySection`) is only ever loaded from, and
         // only with `Ordering::Relaxed`, the one atomic access defined on
@@ -835,13 +855,28 @@ pub struct MappedSection {
 
 impl MappedSection {
     /// Creates the section `name` with the given security descriptor and
-    /// maps it writable. Fails if an object of that name already exists, so
-    /// the service never adopts a section another process prepared.
+    /// maps it writable.
+    ///
+    /// A section of that name may already exist: a reader that opened the
+    /// previous service's section and kept its handle holds the kernel object
+    /// alive after that service is gone. It is adopted, with the security
+    /// descriptor it has, when LocalSystem or Administrators own it, and an
+    /// empty sample is published into it before this returns, so a reader of
+    /// the old mapping sees no stale values. The caller must be the only
+    /// writer: the service is, because it holds the first instance of its
+    /// pipe by then.
+    ///
+    /// Any other owner, or an existing section smaller than
+    /// [`SECTION_BYTES`], is refused with [`io::ErrorKind::AlreadyExists`]
+    /// and a message naming what was found: processes other than
+    /// administrators (LocalService, NetworkService) may create objects in
+    /// `Global\`, so one of them could have prepared it.
     pub fn create(name: &str, security: &SecurityDescriptor) -> io::Result<Self> {
-        let name = wide(name);
+        let wide_name = wide(name);
         let attributes = security.attributes();
-        // SAFETY: `attributes` (which borrows `security`) and `name` outlive
-        // the call; the size is a constant; `INVALID_HANDLE_VALUE` requests a
+        // SAFETY: `attributes` (which borrows `security`) and `wide_name`
+        // outlive the call; the size is a constant (the call ignores it for
+        // an existing section); `INVALID_HANDLE_VALUE` requests a
         // pagefile-backed section.
         let handle = unsafe {
             CreateFileMappingW(
@@ -850,7 +885,7 @@ impl MappedSection {
                 PAGE_READWRITE,
                 0,
                 SECTION_BYTES as u32,
-                name.as_ptr(),
+                wide_name.as_ptr(),
             )
         };
         // Read before any other API call: it reports an existing section
@@ -860,9 +895,30 @@ impl MappedSection {
         // or null on failure, which `new` refuses.
         let handle = unsafe { OwnedHandle::new(handle) }?;
         if already_exists {
-            return Err(io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS as i32));
+            refuse_unless_privileged(name, &handle)?;
         }
-        Ok(Self { view: SectionView::map(handle, FILE_MAP_READ | FILE_MAP_WRITE)? })
+        // A section that exists has the size its maker gave it, so map all of
+        // it and ask how much that is; a new one has `SECTION_BYTES`.
+        let requested = if already_exists { 0 } else { SECTION_BYTES };
+        let view = SectionView::map(handle, FILE_MAP_READ | FILE_MAP_WRITE, requested)?;
+        if already_exists {
+            let size = view.mapped_bytes()?;
+            if size < SECTION_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "(sensor section {name}): expected a new section or one of at least {SECTION_BYTES} bytes | received: an existing one of {size} bytes"
+                    ),
+                ));
+            }
+            // The old writer's last sample and its metadata generation are
+            // still in the words, and the new service numbers its sensor
+            // sets from 0 again (decision 63). An empty sample, published
+            // as any other is, hides them from a reader of the old mapping.
+            let mut writer = SectionWriter::new(view.words()).map_err(io::Error::other)?;
+            writer.publish(0, 0, []);
+        }
+        Ok(Self { view })
     }
 
     /// The section as atomic words, for [`crate::sensor::SectionWriter`].
@@ -871,6 +927,28 @@ impl MappedSection {
     /// through a read-only view, which would fault.
     pub fn words(&self) -> &[AtomicU64] {
         self.view.words()
+    }
+}
+
+/// Lets an existing section `name` through only when LocalSystem or
+/// Administrators own it. The error names the owner it found.
+fn refuse_unless_privileged(name: &str, section: &OwnedHandle) -> io::Result<()> {
+    match is_owned_by_system_or_administrators(section) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "(sensor section {name}): expected a new section or one owned by SYSTEM or Administrators | received: an existing one owned by {}",
+                object_owner_sid(section)
+                    .unwrap_or_else(|error| format!("an unreadable owner ({error})"))
+            ),
+        )),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!(
+                "(sensor section {name}): expected the owner of the existing section to be readable | received: {error}"
+            ),
+        )),
     }
 }
 
@@ -889,7 +967,7 @@ impl ReadOnlySection {
         // SAFETY: `OpenFileMappingW` returned `handle` to this caller alone,
         // or null on failure, which `new` refuses.
         let handle = unsafe { OwnedHandle::new(handle) }?;
-        Ok(Self { view: SectionView::map(handle, FILE_MAP_READ)? })
+        Ok(Self { view: SectionView::map(handle, FILE_MAP_READ, SECTION_BYTES)? })
     }
 
     /// A reader of the section, or why it is not one this build can read.
@@ -1149,7 +1227,7 @@ fn after_enumeration(status: u32) -> EnumerationStep {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sensor::{Sample, SectionWriter};
+    use crate::sensor::{Sample, SampleHeader};
     use crate::test_pipe;
     use windows_sys::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
@@ -1643,13 +1721,141 @@ mod tests {
         );
     }
 
+    /// The sections these tests make are owned by Administrators or SYSTEM,
+    /// which only an elevated token can ask for.
+    fn require_elevation(test: &str) {
+        let elevated = token_is_elevated(&own_token());
+        assert!(
+            matches!(elevated, Ok(true)),
+            "({test}): expected an elevated terminal, the test makes sections owned by Administrators or SYSTEM | received: {elevated:?}"
+        );
+    }
+
+    /// Readable by everyone, owned as `owner` says (`BA` or a string SID), the
+    /// way the service describes its own section. `SY` is not an option: a
+    /// token without `SeRestorePrivilege` enabled, such as the CI runner's,
+    /// can't assign it (`ERROR_INVALID_OWNER`). SYSTEM as an owner is covered
+    /// by `the_owner_of_a_directory_is_read_through_its_handle`.
+    fn section_security_owned_by(owner: &str) -> SecurityDescriptor {
+        SecurityDescriptor::from_sddl(&format!("O:{owner}D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)"))
+            .unwrap_or_else(|error| {
+                panic!("(SDDL with owner {owner}): expected a descriptor | received: {error}")
+            })
+    }
+
+    /// A section of `bytes` bytes made without `MappedSection`, to stand for
+    /// one that something else prepared.
+    fn raw_section(name: &str, bytes: u32, security: &SecurityDescriptor) -> OwnedHandle {
+        let wide_name = wide(name);
+        let attributes = security.attributes();
+        // SAFETY: `attributes` (which borrows `security`) and `wide_name`
+        // outlive the call; `INVALID_HANDLE_VALUE` requests a pagefile-backed
+        // section.
+        let handle = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                attributes.as_ptr(),
+                PAGE_READWRITE,
+                0,
+                bytes,
+                wide_name.as_ptr(),
+            )
+        };
+        // SAFETY: `CreateFileMappingW` returned `handle` to this caller
+        // alone, or null on failure, which `new` refuses.
+        unsafe { OwnedHandle::new(handle) }.unwrap_or_else(|error| {
+            panic!(
+                "(CreateFileMappingW {name}, {bytes} bytes): expected a section | received: {error}"
+            )
+        })
+    }
+
+    /// The service restarts while a reader still has the old section open:
+    /// the kernel object outlives the writer, and the new writer must take
+    /// it over instead of failing to start.
+    fn a_leftover_section_owned_by(owner: &str) {
+        let name = unique_name(&format!("leftover-{owner}"));
+        let security = section_security_owned_by(owner);
+        let first = MappedSection::create(&name, &security).unwrap();
+        SectionWriter::new(first.words()).unwrap().publish(
+            100,
+            7,
+            [Sample { id: 1, value: Some(10.0) }],
+        );
+        // The app's mapping: it outlives the service that made the section.
+        let read_only = ReadOnlySection::open(&name).unwrap();
+        let reader = read_only.reader().unwrap();
+        drop(first);
+
+        let second = MappedSection::create(&name, &security).unwrap_or_else(|error| {
+            panic!("(create over a leftover section owned by {owner}): expected it adopted | received: {error}")
+        });
+
+        let mut samples = Vec::new();
+        let header = reader.read(&mut samples).unwrap();
+        assert_eq!(
+            (header, samples.len()),
+            (SampleHeader { timestamp_ms: 0, generation: 0 }, 0),
+            "(old reader before the first publish): expected the empty sample, not the old one"
+        );
+        let mut writer = SectionWriter::new(second.words()).unwrap();
+        writer.publish(200, 1, [Sample { id: 2, value: Some(20.0) }]);
+        let header = reader.read(&mut samples).unwrap();
+        assert_eq!(
+            (header, samples.as_slice()),
+            (
+                SampleHeader { timestamp_ms: 200, generation: 1 },
+                &[Sample { id: 2, value: Some(20.0) }][..]
+            ),
+            "(old reader after the new writer's publish)"
+        );
+    }
+
     #[test]
-    fn creating_a_section_that_exists_is_refused() {
-        let name = unique_name("exclusive");
-        let security = SecurityDescriptor::from_sddl(TEST_SDDL).unwrap();
+    fn a_section_left_alive_by_a_reader_is_adopted_when_administrators_own_it() {
+        require_elevation("adopt a section owned by Administrators");
+        a_leftover_section_owned_by("BA");
+    }
+
+    #[test]
+    fn a_section_another_owner_made_is_refused() {
+        let user = token_user_sid(&own_token()).unwrap();
+        let name = unique_name("untrusted-owner");
+        let security = section_security_owned_by(&user);
         let _first = MappedSection::create(&name, &security).unwrap();
-        let error = MappedSection::create(&name, &security).err().unwrap();
-        assert_eq!(error.raw_os_error(), Some(ERROR_ALREADY_EXISTS as i32));
+
+        let error = MappedSection::create(&name, &security).err().unwrap_or_else(|| {
+            panic!(
+                "(create over a section owned by {user}): expected a refusal | received: adopted"
+            )
+        });
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::AlreadyExists,
+            "(create over a section owned by {user}): expected AlreadyExists | received: {error}"
+        );
+        assert!(
+            error.to_string().contains(&user),
+            "(create over a section owned by {user}): expected the message to name the owner | received: {error}"
+        );
+    }
+
+    #[test]
+    fn a_section_too_small_to_hold_the_layout_is_refused() {
+        require_elevation("refuse a small section owned by Administrators");
+        let name = unique_name("too-small");
+        let security = section_security_owned_by("BA");
+        let _small = raw_section(&name, 4096, &security);
+
+        let error = MappedSection::create(&name, &security).err().unwrap_or_else(|| {
+            panic!("(create over a 4096-byte section): expected a refusal | received: adopted")
+        });
+        assert!(
+            error.kind() == io::ErrorKind::AlreadyExists
+                && error.to_string().contains(&format!("at least {SECTION_BYTES} bytes"))
+                && error.to_string().contains("an existing one of 4096 bytes"),
+            "(create over a 4096-byte section): expected AlreadyExists naming {SECTION_BYTES} and 4096 bytes | received: {error}"
+        );
     }
 
     #[test]

@@ -2151,7 +2151,25 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             Self::build(fake.os(), fake, catalog, store, None, Some(tuning))
         }
 
+        /// A host of the instance `name`, which the test chooses to start the
+        /// service again over the sensor section of one that stopped.
+        fn named(name: &str, fake: &FakeOs, catalog: &str) -> Self {
+            Self::build_as(name, fake.os(), fake, catalog, MemoryStateStore::default(), None, None)
+        }
+
         fn build(
+            os: Os,
+            fake: &FakeOs,
+            catalog: &str,
+            store: MemoryStateStore,
+            updater: Option<Box<dyn Updater>>,
+            tuning: Option<(Box<dyn Tuner>, Box<dyn ApplyMark>)>,
+        ) -> Self {
+            Self::build_as(&unique_instance_name(), os, fake, catalog, store, updater, tuning)
+        }
+
+        fn build_as(
+            name: &str,
             os: Os,
             fake: &FakeOs,
             catalog: &str,
@@ -2163,7 +2181,6 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
                 is_process_elevated(),
                 "(test environment): expected an elevated process, which the Global\\ sensor section requires | received: a standard user"
             );
-            let name = unique_instance_name();
             let queue = EventQueue::new().unwrap();
             let region = FakeTimeAndLanguage::default();
             let keeper =
@@ -2171,7 +2188,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             let catalog = Catalog::parse(catalog).unwrap();
             let core =
                 Core::new(os, Box::new(fake.power.clone()), keeper, store, catalog, 26100, true);
-            let log_dir = std::env::temp_dir().join(&name);
+            let log_dir = std::env::temp_dir().join(name);
             std::fs::create_dir_all(&log_dir).unwrap();
             let (tuner, tuning_mark) = match tuning {
                 Some((tuner, mark)) => (Some(tuner), Some(mark)),
@@ -2179,7 +2196,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             };
             let hardware = FakeHardware::default();
             let parts = HostParts {
-                instance: Instance::named(&name).unwrap(),
+                instance: Instance::named(name).unwrap(),
                 console: true,
                 os_build: 26100,
                 hardware: Box::new(hardware.clone()),
@@ -2408,6 +2425,40 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             wait_after_the_due_sample(&mut stepped.host),
             LOG_INTERVAL,
             "(wait after the client left): expected the 5 s interval again"
+        );
+    }
+
+    /// An app that keeps the sensor section open outlives the service it
+    /// read: the next start (an update, a restart, the service manager's
+    /// recovery) finds the section still there and must run anyway, with the
+    /// old sample gone.
+    #[test]
+    fn a_host_started_over_a_section_an_app_kept_open_takes_it_over() {
+        let fake = FakeOs::default();
+        let name = unique_instance_name();
+        let mut first = SteppedHost::named(&name, &fake, CATALOG);
+        let _events = connect_sensor_client(&mut first, 7);
+        wait_after_the_due_sample(&mut first.host);
+        let section =
+            ReadOnlySection::open(&Instance::named(&name).unwrap().sensor_section_name()).unwrap();
+        let reader = section.reader().unwrap();
+        let mut samples = Vec::new();
+        reader.read(&mut samples).unwrap();
+        assert!(
+            !samples.is_empty(),
+            "(sample of the first host): expected the one reading of the fake hardware | received: none"
+        );
+        drop(first);
+
+        let _second = SteppedHost::named(&name, &fake, CATALOG);
+
+        let header = reader.read(&mut samples).unwrap();
+        assert_eq!(
+            (header.timestamp_ms, samples.len()),
+            (0, 0),
+            "(section after the restart): expected the empty sample | received: {} entries at {}",
+            samples.len(),
+            header.timestamp_ms
         );
     }
 
