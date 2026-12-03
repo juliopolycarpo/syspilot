@@ -3653,7 +3653,13 @@ mod tests {
             PIPE_GRACE,
             &killed,
         );
-        assert!(outcome.is_err(), "(outcome of a tuner that never reports): expected a failure");
+        // The timeout's own message: a failed spawn is also an `Err`, and
+        // would leave nothing in `killed` for the check below to find.
+        assert_eq!(
+            outcome,
+            Err("(tuner): expected its report within 0.1 s | received: nothing".to_owned()),
+            "(outcome of a tuner that never reports): expected the timeout's message"
+        );
         let kept = killed.0.lock().unwrap_or_else(PoisonError::into_inner).is_some();
         assert!(
             kept,
