@@ -52,7 +52,7 @@ fn curve(app: &App, channel: &FanChannelStatus, temperature: Option<f64>) -> Vie
     let shape = model::curve_shape(channel, temperature, CHART);
     let (low, high) = shape.domain;
     let plot = Border::new()
-        .border_thickness(1.0)
+        .border_thickness(widgets::CARD_BORDER)
         .border_brush(ThemeBrush::CardStroke)
         .automation_name(model::curve_description(&channel.curve))
         .grid_column(1)

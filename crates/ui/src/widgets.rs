@@ -24,6 +24,14 @@ pub const CARD_PADDING: f64 = 16.0;
 pub const CARD_BORDER: f64 = 1.0;
 /// Corner radius of cards.
 pub const CARD_RADIUS: f64 = 8.0;
+/// Corner radius of a state badge.
+const BADGE_RADIUS: f64 = 4.0;
+/// Padding above a badge's text.
+const BADGE_TOP: f64 = 2.0;
+/// Padding below a badge's text, a pixel more than above it.
+const BADGE_BOTTOM: f64 = 3.0;
+/// Height of a sparkline on a Home tile.
+pub const SPARKLINE_HEIGHT: f64 = 36.0;
 /// Widest a page's content gets; beyond this, lines become hard to read.
 pub const PAGE_MAX_WIDTH: f64 = 1000.0;
 /// Space at the sides and the bottom of a page, and at the sides of the
@@ -403,8 +411,8 @@ pub fn badge(badge: &Badge, palette: Palette) -> View {
         .font_weight(FontWeight::SEMI_BOLD);
     let (outline, outline_brush) = palette.outline();
     Border::new()
-        .padding(Thickness::new(GAP_SMALL, 2.0, GAP_SMALL, 3.0))
-        .corner_radius(4.0)
+        .padding(Thickness::new(GAP_SMALL, BADGE_TOP, GAP_SMALL, BADGE_BOTTOM))
+        .corner_radius(BADGE_RADIUS)
         .border_thickness(outline)
         .border_brush(outline_brush)
         .background(palette.wash(badge.tone))
@@ -419,7 +427,7 @@ pub fn banner(tone: Tone, palette: Palette, text: impl AsRef<str>, action: Optio
     Border::new()
         .padding(Thickness::new(CARD_PADDING, GAP_MEDIUM, CARD_PADDING, GAP_MEDIUM))
         .corner_radius(CARD_RADIUS)
-        .border_thickness(1.0)
+        .border_thickness(CARD_BORDER)
         .border_brush(ThemeBrush::CardStroke)
         .background(palette.wash(tone))
         .content(
@@ -643,8 +651,10 @@ pub fn sparkline(
 
 /// Size of the dots on a curve's points.
 const CURVE_DOT: f64 = 8.0;
-/// Opacity of the grid lines and of the marker line: quieter than the data.
+/// Opacity of the grid lines: quieter than the data.
 const CHART_GRID: f64 = 0.18;
+/// Opacity of the marker line at the current temperature on a curve.
+const CHART_MARKER: f64 = 0.6;
 
 /// A fan curve as a line chart: the points joined, a faint grid at 0, 50
 /// and 100 %, and a vertical line at the current temperature. `followed`
@@ -682,7 +692,7 @@ pub fn curve_chart(
             .y2(height)
             .stroke(ThemeBrush::PrimaryText)
             .stroke_thickness(1.0)
-            .opacity(0.6);
+            .opacity(CHART_MARKER);
         parts.push(line.into());
     }
     for pair in shape.points.windows(2) {

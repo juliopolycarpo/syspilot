@@ -104,7 +104,7 @@ fn readings(app: &App) -> View {
                 let chart = widgets::sparkline(
                     (first, &points),
                     CHART_POINTS,
-                    (layout.tile_width - 2.0 * CARD_PADDING, 36.0),
+                    (layout.tile_width - 2.0 * CARD_PADDING, widgets::SPARKLINE_HEIGHT),
                     model::chart_scale(vital.sensor.kind),
                     app.palette.chart(),
                 );
