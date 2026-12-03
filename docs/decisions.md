@@ -3454,3 +3454,29 @@ after it never start. That is the price of one thread; a fan curve that takes
 a drive's temperature as its source (`disk0.temp`, a key like any other)
 sees a missing reading and goes to full speed, where the frozen value would
 have held the fan at the last duty.
+
+## 86. The SPD page select waits for a DDR4 module that read as one
+
+**Decision.** With `spd-paging`, the DIMM survey (`crates/hw/src/dimm.rs`)
+reads SPD byte 2 of every module that isn't a DDR5 hub while it identifies the
+addresses, before any write, and selects SPD page 0 only if one of them reads
+`0x0C` (DDR4). A bus with DDR3 modules, DDR5 hubs or board EEPROMs only gets
+no write. The page 1 read and the restore to page 0 are unchanged.
+
+**Why.** The select is a write to `0x36` or `0x37`, which every DDR4 module on
+the bus obeys together. It is meaningless to anything else, and the survey
+sent it whenever one address wasn't a DDR5 hub, so a DDR3-only board or a
+board EEPROM on the bus got the write for nothing (#400).
+
+**Alternatives.** Keeping the select as a recovery for a DDR4 module another
+tool left on page 1 needs the write before byte 2 can be trusted, which is the
+write this avoids. Nothing the survey can read without a write tells a DDR4
+module on page 1 from a DDR3 or board EEPROM, so the choice is between
+recovering that case and writing to buses that have no DDR4. A read of the
+page-address register (the Linux `ee1004` driver does one) would settle it
+without a write, but the `Smbus` trait has no receive-byte transfer and none
+is verified on hardware.
+
+**Cost.** A DDR4 module left on page 1 shows as "not a memory module", as in
+the default build, until the page is back on 0. The EEPROMs power up on page 0
+and other tools restore it, so this is the rare case.

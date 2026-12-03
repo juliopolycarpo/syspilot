@@ -413,7 +413,9 @@ NCT6779D and later:
   so does making sure the bus is on page 0 before reading byte 2 and byte
   `0x0E`: without the select, a bus another tool left on page 1 shows the
   wrong bytes and a DDR4 module can be missed. SysPilot therefore reads page
-  0 only and makes no SMBus write unless built with `spd-paging`.
+  0 only and makes no SMBus write unless built with `spd-paging`, which
+  selects a page only when a module's byte 2 already reads `0x0C`
+  (decision 86).
 - On server platforms the DIMM bus can hang off the CPU's memory controller
   instead of the PCH; `SmbusI801` then finds no modules. This is what the
   reference machine shows.
