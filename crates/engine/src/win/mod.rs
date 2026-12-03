@@ -11,16 +11,15 @@ mod services;
 use std::ptr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use syspilot_proto::win::{OwnedHandle, last_error_code};
+use syspilot_proto::win::{current_process_token_with, last_error_code};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NOT_ALL_ASSIGNED, ERROR_PATH_NOT_FOUND,
-    ERROR_PRIVILEGE_NOT_HELD, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, LUID,
+    ERROR_PRIVILEGE_NOT_HELD, ERROR_SERVICE_DOES_NOT_EXIST, LUID,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::PCWSTR;
 
 pub use locale::WinTimeAndLanguage;
@@ -48,6 +47,12 @@ fn last_error(context: impl Into<String>) -> OsError {
     os_error(context, last_error_code())
 }
 
+/// Builds an [`OsError`] from the error a `syspilot_proto::win` helper
+/// returned, which carries the Win32 code.
+fn io_error(context: impl Into<String>, error: &std::io::Error) -> OsError {
+    os_error(context, error.raw_os_error().unwrap_or(0) as u32)
+}
+
 /// Runs `action` with the privilege `name` turned on in this process's
 /// token, and off again afterwards: LocalSystem's token holds most of its
 /// privileges turned off. `context` is what an error says was being done.
@@ -59,17 +64,8 @@ fn with_privilege<T>(
     context: &str,
     action: impl FnOnce() -> Result<T, OsError>,
 ) -> Result<T, OsError> {
-    let mut raw: HANDLE = ptr::null_mut();
-    // SAFETY: `GetCurrentProcess` has no preconditions and returns a
-    // pseudo-handle that needs no closing.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is valid; `raw` is a valid out-pointer.
-    if unsafe { OpenProcessToken(process, TOKEN_ADJUST_PRIVILEGES, &mut raw) } == 0 {
-        return Err(last_error(context));
-    }
-    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
-    // handle in `raw` that nothing else owns.
-    let token = unsafe { OwnedHandle::new(raw) }.map_err(|_| last_error(context))?;
+    let token = current_process_token_with(TOKEN_ADJUST_PRIVILEGES)
+        .map_err(|error| io_error(context, &error))?;
     let mut luid = LUID { LowPart: 0, HighPart: 0 };
     // SAFETY: a null system name is the local one; `name` is a
     // NUL-terminated string; `luid` is a valid out-pointer.
@@ -147,6 +143,16 @@ mod tests {
         assert_eq!(os_error("x", ERROR_SERVICE_DOES_NOT_EXIST).kind, OsErrorKind::NotFound);
         assert_eq!(os_error("x", 87).kind, OsErrorKind::Other);
         assert_eq!(os_error("open key", 87).to_string(), "open key: failed (error 87)");
+    }
+
+    #[test]
+    fn an_io_error_keeps_the_win32_code_and_its_kind() {
+        let denied = io_error("open the token", &std::io::Error::from_raw_os_error(5));
+        assert_eq!(
+            (denied.kind, denied.to_string()),
+            (OsErrorKind::AccessDenied, "open the token: access denied (error 5)".to_owned()),
+            "(io error 5): expected access denied with the code kept"
+        );
     }
 
     #[test]

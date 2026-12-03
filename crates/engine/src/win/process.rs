@@ -5,7 +5,9 @@ use std::ptr;
 use std::time::Duration;
 
 use syspilot_proto::action::{CommandLine, RunAs};
-use syspilot_proto::win::{OwnedHandle, last_error_code, token_user_sid, wide};
+use syspilot_proto::win::{
+    OwnedHandle, current_process_token, last_error_code, token_user_sid, wide,
+};
 use windows_sys::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
@@ -25,9 +27,8 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
-    CreateProcessW, GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
-    WaitForSingleObject,
+    CreateProcessW, GetCurrentThread, GetExitCodeProcess, OpenThreadToken, PROCESS_INFORMATION,
+    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
 use super::{last_error, os_error};
@@ -241,19 +242,7 @@ fn session_ids() -> Vec<(u32, bool)> {
 
 /// The SID of the user this process runs as.
 pub fn process_user_sid() -> Option<String> {
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: `GetCurrentProcess` has no preconditions; it returns a
-    // pseudo-handle that is always valid and needs no closing.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is the always-valid pseudo-handle from above; `token`
-    // is a valid out-pointer.
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-        return None;
-    }
-    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
-    // handle in `token` that nothing else owns.
-    let token = unsafe { OwnedHandle::new(token) }.ok()?;
-    token_user_sid(&token)
+    current_process_token().ok().and_then(|token| token_user_sid(&token))
 }
 
 /// The SID of the user the calling thread impersonates, if it does.
@@ -530,6 +519,7 @@ fn start_inside_job(
 
 #[cfg(test)]
 mod tests {
+    use syspilot_proto::win::current_process_token_with;
     use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE};
 
     use super::*;
@@ -616,17 +606,13 @@ mod tests {
     /// A primary token of this process's user, with the rights the user
     /// environment calls need. No elevation or other user is involved.
     fn own_token() -> OwnedHandle {
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: `GetCurrentProcess` has no preconditions.
-        let process = unsafe { GetCurrentProcess() };
-        // SAFETY: `process` is the always-valid pseudo-handle; `token` is a
-        // valid out-pointer.
-        let opened = unsafe {
-            OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &mut token)
-        };
-        assert_ne!(opened, 0, "(OpenProcessToken): expected the process token to open");
-        // SAFETY: the call succeeded, so `token` is a new handle nothing else owns.
-        unsafe { OwnedHandle::new(token) }.unwrap()
+        current_process_token_with(TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE).unwrap_or_else(
+            |error| {
+                panic!(
+                    "(current_process_token_with): expected the process token to open | received: {error}"
+                )
+            },
+        )
     }
 
     /// Sets a variable in this process's environment only, under a name no

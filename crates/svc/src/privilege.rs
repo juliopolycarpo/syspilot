@@ -9,15 +9,13 @@
 use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
-use syspilot_proto::win::{OwnedHandle, PipeStream, token_user_sid};
+use syspilot_proto::win::{OwnedHandle, PipeStream, process_token, token_user_sid};
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, RevertToSelf, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
     WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
-use windows_sys::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 /// Whether the calling thread's effective token has the Administrators
 /// group enabled. Any failure reads as "no".
@@ -145,15 +143,7 @@ fn process_owner_sid(process_id: u32) -> Option<String> {
     // SAFETY: `OpenProcess` returned `process` to this caller alone, or null
     // on failure, which `new` refuses.
     let process = unsafe { OwnedHandle::new(process) }.ok()?;
-    let mut token = ptr::null_mut();
-    // SAFETY: `process` was opened with the right this call needs; `token`
-    // is a valid out-pointer.
-    if unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &mut token) } == 0 {
-        return None;
-    }
-    // SAFETY: the call succeeded, so `OpenProcessToken` stored a new token
-    // handle in `token` that nothing else owns.
-    let token = unsafe { OwnedHandle::new(token) }.ok()?;
+    let token = process_token(&process, TOKEN_QUERY).ok()?;
     token_user_sid(&token)
 }
 

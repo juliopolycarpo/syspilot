@@ -18,15 +18,13 @@ use syspilot_engine::os::{Hive, RegValue, Registry, Sessions};
 use syspilot_engine::win::{WinRegistry, WinSessions, process_user_sid};
 use syspilot_proto::message::{ErrorCode, Request};
 use syspilot_proto::profile::Profile;
-use syspilot_proto::win::OwnedHandle;
+use syspilot_proto::win::{OwnedHandle, current_process_token_with};
 use syspilot_proto::{Client, ClientError, Instance};
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, ImpersonateLoggedOnUser, LUA_TOKEN, RevertToSelf, TOKEN_ALL_ACCESS,
 };
-use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
-};
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, WaitForSingleObject};
 
 const EXECUTABLE: &str = env!("CARGO_BIN_EXE_syspilot-svc");
 const SCRATCH_ROOT: &str = r"Software\SysPilot-Test";
@@ -218,21 +216,11 @@ struct StandardUser {
 
 impl StandardUser {
     fn impersonate() -> Self {
-        let (mut process_token, mut filtered): (HANDLE, HANDLE) =
-            (ptr::null_mut(), ptr::null_mut());
-        // SAFETY: takes no arguments and only returns the pseudo-handle of
-        // this process, which needs no closing.
-        let current_process = unsafe { GetCurrentProcess() };
-        // SAFETY: `current_process` is that always-valid pseudo-handle and the
-        // out-pointer `process_token` is valid for writes.
-        let opened =
-            unsafe { OpenProcessToken(current_process, TOKEN_ALL_ACCESS, &mut process_token) };
-        assert_ne!(opened, 0, "open the process token: {}", std::io::Error::last_os_error());
+        let mut filtered: HANDLE = ptr::null_mut();
         // Closed when it goes out of scope, on a failed assertion as well.
-        // SAFETY: the assert above passed, so `OpenProcessToken` stored a new
-        // token handle in `process_token` that nothing else owns.
-        let process_token =
-            unsafe { OwnedHandle::new(process_token) }.expect("(process token): expected a handle");
+        let process_token = current_process_token_with(TOKEN_ALL_ACCESS).unwrap_or_else(|error| {
+            panic!("(current_process_token_with): expected the process token | received: {error}")
+        });
         // SAFETY: `process_token` is valid; no SIDs or privileges are
         // listed explicitly; the flag asks for the standard-user variant.
         let created = unsafe {
