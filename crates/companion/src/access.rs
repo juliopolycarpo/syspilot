@@ -7,6 +7,7 @@
 //! ask to be called on the window's own thread, so they never race it.
 
 use std::cell::RefCell;
+use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 
@@ -74,8 +75,10 @@ pub struct Shared {
 // are not agile (`Agile = false`: no `IAgileObject`, no free-threaded
 // `IMarshal`), ask UI Automation for `UseComThreading` and live in a
 // single-threaded apartment: then COM calls into them on that thread and
-// nowhere else. The toolkit that makes COM objects requires `Send + Sync`
-// of their state, which this is not by type.
+// nowhere else. The window's own handle, `Access`, is `!Send` (checked below),
+// so safe code can't move a `Shared` to another thread either. The toolkit
+// that makes COM objects requires `Send + Sync` of their state, which this is
+// not by type.
 unsafe impl Send for Shared {}
 
 // SAFETY: as for `Send` above: no second thread ever holds a reference.
@@ -497,16 +500,33 @@ impl IRangeValueProvider_Impl for Element_Impl {
     }
 }
 
-/// The window's side of it.
+/// The window's side of it. It stays on the window's thread: the `Send` and
+/// `Sync` that `Shared` claims for the COM toolkit must not reach safe code
+/// through this handle, so the marker makes it neither.
 #[derive(Clone)]
 pub struct Access {
     shared: Arc<Shared>,
+    /// A raw pointer is neither `Send` nor `Sync`, which `Arc<Shared>` alone
+    /// would make this type.
+    not_thread_safe: PhantomData<*const ()>,
 }
+
+/// Compile-time proof that [`Access`] is not `Send`. The call is ambiguous,
+/// and so does not compile, when `Access` implements `Send`, because both
+/// impls then apply.
+const _: () = {
+    trait AmbiguousIfSend<Marker> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+    let _ = <Access as AmbiguousIfSend<_>>::check;
+};
 
 impl Access {
     /// Nothing on show yet.
     pub fn new() -> Self {
-        Self { shared: Arc::new(Shared::default()) }
+        Self { shared: Arc::new(Shared::default()), not_thread_safe: PhantomData }
     }
 
     /// The window now shows `view`.
