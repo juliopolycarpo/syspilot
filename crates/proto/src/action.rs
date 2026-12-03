@@ -126,9 +126,13 @@ pub enum RunAs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandLine {
     /// Absolute path of the executable. A leading `%Variable%` is expanded
-    /// by the service.
+    /// by the service, from the environment the command runs in: the
+    /// logged-on user's for [`RunAs::User`] (so `%LOCALAPPDATA%` is theirs,
+    /// not the system profile's), the service's own for [`RunAs::System`].
+    /// A variable that isn't set stays as written.
     pub program: String,
-    /// Arguments, passed without shell interpretation.
+    /// Arguments, passed without shell interpretation: no `%Variable%` in
+    /// them is expanded.
     #[serde(default)]
     pub args: Vec<String>,
 }
