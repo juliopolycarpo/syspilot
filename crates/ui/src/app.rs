@@ -541,7 +541,7 @@ pub struct App {
     /// The box a plan's new name is entered in, while one is renamed.
     pub rename_box: ElementRef<TextBox>,
     /// What the Time and language page offers to pick from, once loaded.
-    pub region_choices: Option<RegionChoices>,
+    pub region_choices: Option<model::region::LoadedChoices>,
     /// Whether the lists of the Time and language page are being asked for.
     region_choices_loading: bool,
     /// Whether the window is narrow enough for [`model::is_narrow`]. The

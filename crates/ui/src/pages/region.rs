@@ -1,14 +1,14 @@
 //! Time and language: the time zone and the clock, the user's languages,
 //! keyboards and formats, and the region tweaks (clock and spelling).
 
+use std::rc::Rc;
+
 use syspilot_proto::catalog::Category;
-use syspilot_proto::region::{
-    Language, RegionChoices, RegionConfig, RegionStatus, UserRegionStatus,
-};
+use syspilot_proto::region::{Language, RegionConfig, RegionStatus, UserRegionStatus};
 use windows_reactor::*;
 
 use crate::app::{Action, App, Message, RegionInput};
-use crate::model::region::{self as region_model, LanguageEdit};
+use crate::model::region::{self as region_model, LanguageEdit, LoadedChoices, Names};
 use crate::model::{self, Tone};
 use crate::pages::settings::{setting, setting_with_wide_control};
 use crate::pages::tweaks::{self, switch};
@@ -22,9 +22,9 @@ fn input(input: RegionInput) -> Message {
 }
 
 /// A list named `name` for screen readers.
-fn list(items: Vec<String>, selected: Option<usize>, name: &str, enabled: bool) -> ComboBox {
+fn list(items: &Names, selected: Option<usize>, name: &str, enabled: bool) -> ComboBox {
     ComboBox::new()
-        .items_source(items)
+        .items_source(items.iter().cloned())
         .selected_index(selected)
         .is_enabled(enabled)
         .automation_name(name)
@@ -89,7 +89,7 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
         .unwrap_or(false);
     let zone: View = match &app.region_choices {
         Some(choices) => list(
-            region_model::time_zone_names(choices),
+            &choices.time_zone_list,
             region_model::time_zone_index(choices, region),
             "Time zone",
             app.can_change() && !auto_zone,
@@ -160,13 +160,13 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
 /// One language: its name, its keyboards each with Remove, a list to add a
 /// keyboard from, and Move up and Remove.
 fn language_card(
-    choices: &RegionChoices,
+    choices: &LoadedChoices,
     language: &Language,
     first: bool,
     usable: bool,
     context: &ViewContext<App>,
 ) -> KeyedView {
-    let name = region_model::language_name(Some(choices), &language.tag);
+    let name = region_model::language_name(Some(&**choices), &language.tag);
     let mut lines = vec![KeyedView::new("name", widgets::strong(&name))];
     for tip in &language.keyboards {
         let keyboard = choices.keyboard_name(tip);
@@ -182,16 +182,12 @@ fn language_card(
         lines.push(KeyedView::new(format!("keyboard-{tip}"), row));
     }
     let tag = language.tag.clone();
-    let add_keyboard = list(
-        region_model::keyboard_names(choices),
-        None,
-        &format!("Add a keyboard to {name}"),
-        usable,
-    )
-    .placeholder_text("Add a keyboard")
-    .on_selection_changed(
-        context.callback(move |index| input(RegionInput::AddKeyboard(tag.clone(), index))),
-    );
+    let add_keyboard =
+        list(&choices.keyboard_list, None, &format!("Add a keyboard to {name}"), usable)
+            .placeholder_text("Add a keyboard")
+            .on_selection_changed(
+                context.callback(move |index| input(RegionInput::AddKeyboard(tag.clone(), index))),
+            );
     let (up, remove) =
         (LanguageEdit::MoveUp(language.tag.clone()), LanguageEdit::Remove(language.tag.clone()));
     let buttons =
@@ -218,7 +214,7 @@ fn language_card(
 fn language_and_keyboard(
     app: &App,
     user: &UserRegionStatus,
-    choices: &RegionChoices,
+    choices: &LoadedChoices,
     context: &ViewContext<App>,
 ) -> Vec<KeyedView> {
     // Off while the last edit of the languages is applied or not shown yet:
@@ -238,7 +234,7 @@ fn language_and_keyboard(
             "Windows display language",
             "The language of Windows' menus and messages. It changes the next time you sign in.",
             list(
-                region_model::display_language_names(choices),
+                &choices.display_language_list,
                 region_model::display_language_index(choices, user),
                 "Windows display language",
                 usable,
@@ -262,7 +258,7 @@ fn language_and_keyboard(
             app.narrow(),
             "Add a language",
             "It gets the keyboard Windows has for it, which you can change above.",
-            list(region_model::all_language_names(choices), None, "Add a language", usable)
+            list(&choices.language_list, None, "Add a language", usable)
                 .placeholder_text("Pick a language")
                 .on_selection_changed(
                     context.callback(|index| input(RegionInput::AddLanguage(index))),
@@ -276,7 +272,7 @@ fn language_and_keyboard(
             "Default keyboard",
             "The keyboard every app starts with. If something else changes it while these settings are kept, SysPilot puts it back.",
             list(
-                region_model::default_keyboard_items(choices, user),
+                &region_model::default_keyboard_items(choices, user).into_iter().map(Rc::from).collect(),
                 Some(region_model::default_keyboard_index(user)),
                 "Default keyboard",
                 usable,
@@ -293,7 +289,7 @@ fn language_and_keyboard(
             "Regional format",
             "How dates, times, numbers and money are written.",
             list(
-                region_model::all_language_names(choices),
+                &choices.language_list,
                 region_model::format_index(choices, user),
                 "Regional format",
                 usable,
@@ -308,7 +304,7 @@ fn language_and_keyboard(
             "Country or region",
             "Apps and the Microsoft Store use it to show what's local.",
             list(
-                region_model::location_names(choices),
+                &choices.location_list,
                 region_model::location_index(choices, user),
                 "Country or region",
                 usable,
@@ -368,4 +364,35 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     }
     content.extend(tweaks::listing(app, Category::Region, context));
     widgets::page(title, subtitle, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(items: &[&str]) -> Names {
+        items.iter().copied().map(Rc::from).collect()
+    }
+
+    #[test]
+    fn a_list_built_twice_from_the_same_names_is_the_same_view_with_those_items() {
+        let items = names(&["(UTC) Coordinated Universal Time", "(UTC-03:00) Brasilia"]);
+        let first: View = list(&items, Some(1), "Time zone", true).into();
+        let again: View = list(&items, Some(1), "Time zone", true).into();
+        let expected: View = ComboBox::new()
+            .items_source(["(UTC) Coordinated Universal Time", "(UTC-03:00) Brasilia"])
+            .selected_index(Some(1))
+            .is_enabled(true)
+            .automation_name("Time zone")
+            .width(LIST_WIDTH)
+            .into();
+        assert_eq!(
+            first, again,
+            "(two draws, same names): expected equal lists so the toolkit leaves them alone"
+        );
+        assert_eq!(
+            first, expected,
+            "(list): expected the items, selection, name and width the page lines up"
+        );
+    }
 }

@@ -87,7 +87,7 @@ impl App {
     pub(super) fn region_choices_loaded(&mut self, result: Result<Box<RegionChoices>, Failure>) {
         self.region_choices_loading = false;
         match result {
-            Ok(choices) => self.region_choices = Some(*choices),
+            Ok(choices) => self.region_choices = Some((*choices).into()),
             Err(failure) => {
                 self.fail(format!("The lists of time zones and languages didn't load. {failure}"));
             }
@@ -113,7 +113,7 @@ impl App {
         &self,
         pick: impl FnOnce(&RegionChoices, &UserRegionStatus) -> Option<T>,
     ) -> Option<T> {
-        pick(self.region_choices.as_ref()?, self.region_user()?)
+        pick(self.region_choices.as_deref()?, self.region_user()?)
     }
 
     pub(super) fn region_input(&mut self, input: RegionInput, background: &impl Background) {
@@ -270,7 +270,7 @@ mod tests {
     fn editing(answer: Result<(), Failure>) -> (App, Arc<RecordingService>, RecordingBackground) {
         let service = RecordingService::answering(answer, reporting(&["en-US", "pt-BR", "de-DE"]));
         let mut app = app_on(&service, Page::Region);
-        app.region_choices = Some(RegionChoices::default());
+        app.region_choices = Some(RegionChoices::default().into());
         (app, service, RecordingBackground::default())
     }
 
