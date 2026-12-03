@@ -7,11 +7,13 @@ use std::time::Duration;
 use syspilot_proto::action::{CommandLine, RunAs};
 use syspilot_proto::win::{OwnedHandle, last_error_code, token_user_sid, wide};
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, ERROR_PRIVILEGE_NOT_HELD, HANDLE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::System::Environment::{
-    CreateEnvironmentBlock, DestroyEnvironmentBlock, ExpandEnvironmentStringsW,
+    CreateEnvironmentBlock, DestroyEnvironmentBlock, ExpandEnvironmentStringsForUserW,
+    ExpandEnvironmentStringsW,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -110,6 +112,50 @@ fn expand_environment(text: &str) -> Result<String, OsError> {
             return Ok(String::from_utf16_lossy(&buffer[..needed - 1]));
         }
         buffer.resize(needed, 0);
+    }
+}
+
+/// The most UTF-16 units tried for an expansion. Windows paths stop at 32767
+/// units, so a result that needs more is not a path and fails.
+const MAX_EXPANSION_UNITS: usize = 1 << 16;
+
+/// Expands `%Variable%` references using the environment of the user that
+/// `token` belongs to (the one `CreateProcessAsUserW` gives their process),
+/// not this process's: the service's `LOCALAPPDATA` is the system profile's.
+fn expand_environment_for_user(text: &str, token: &OwnedHandle) -> Result<String, OsError> {
+    let source = wide(text);
+    let mut buffer = vec![0u16; 512];
+    loop {
+        // SAFETY: `token` is a valid primary token; `source` is
+        // NUL-terminated; `buffer` is valid for writes of the length passed.
+        let expanded = unsafe {
+            ExpandEnvironmentStringsForUserW(
+                token.raw(),
+                source.as_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+            )
+        };
+        if expanded != 0 {
+            let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+            return Ok(String::from_utf16_lossy(&buffer[..length]));
+        }
+        // Unlike `ExpandEnvironmentStringsW`, this function reports no needed
+        // size, so a buffer that is too small is doubled.
+        if last_error_code() != ERROR_INSUFFICIENT_BUFFER || buffer.len() >= MAX_EXPANSION_UNITS {
+            return Err(last_error(format!("expand {text} for the user")));
+        }
+        buffer.resize(buffer.len() * 2, 0);
+    }
+}
+
+/// Expands the variables of a command's program from the environment the
+/// command runs in: the user's for a command run with `user_token`, this
+/// process's otherwise.
+fn expand_program(program: &str, user_token: Option<&OwnedHandle>) -> Result<String, OsError> {
+    match user_token {
+        Some(token) => expand_environment_for_user(program, token),
+        None => expand_environment(program),
     }
 }
 
@@ -283,7 +329,9 @@ fn run_with_token(
     user_token: Option<OwnedHandle>,
     timeout: Duration,
 ) -> Result<i32, OsError> {
-    let program = expand_environment(&command.program)?;
+    // Expanded for the account the command runs as; arguments are passed as
+    // written, never expanded.
+    let program = expand_program(&command.program, user_token.as_ref())?;
     let context = || format!("run {program}");
     let application = wide(&program);
     // `CreateProcessW` may modify the command line buffer in place.
@@ -485,6 +533,8 @@ fn start_inside_job(
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE};
+
     use super::*;
 
     fn quoted(argument: &str) -> String {
@@ -564,6 +614,94 @@ mod tests {
                 expected.len()
             );
         }
+    }
+
+    /// A primary token of this process's user, with the rights the user
+    /// environment calls need. No elevation or other user is involved.
+    fn own_token() -> OwnedHandle {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: `GetCurrentProcess` has no preconditions.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: `process` is the always-valid pseudo-handle; `token` is a
+        // valid out-pointer.
+        let opened = unsafe {
+            OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &mut token)
+        };
+        assert_ne!(opened, 0, "(OpenProcessToken): expected the process token to open");
+        // SAFETY: the call succeeded, so `token` is a new handle nothing else owns.
+        unsafe { OwnedHandle::new(token) }.unwrap()
+    }
+
+    /// Sets a variable in this process's environment only, under a name no
+    /// user environment has, and returns the name.
+    fn process_only_variable(value: &str) -> &'static str {
+        const NAME: &str = "SYSPILOT_TEST_PROCESS_ONLY_VARIABLE";
+        // SAFETY: the name is unique to this test module and only the test
+        // that calls this reads it, so no other thread reads or writes it.
+        unsafe { std::env::set_var(NAME, value) };
+        NAME
+    }
+
+    #[test]
+    fn a_user_command_program_expands_from_the_user_not_this_process() {
+        let token = own_token();
+        let name = process_only_variable("from-the-process");
+        let text = format!(r"%{name}%\Tool\x.exe");
+        // The regression: this process's `ExpandEnvironmentStringsW` knows the
+        // variable, the user's environment does not.
+        let from_process = expand_program(&text, None).unwrap();
+        assert_eq!(
+            from_process, r"from-the-process\Tool\x.exe",
+            "(service command): expected this process's environment | received: {from_process}"
+        );
+        let from_user = expand_program(&text, Some(&token)).unwrap();
+        assert_eq!(
+            from_user, text,
+            "(user command, variable only in this process): expected it left as written, from \
+             the user's environment | received: {from_user}"
+        );
+    }
+
+    #[test]
+    fn a_user_command_program_gets_the_users_own_variables() {
+        let token = own_token();
+        let local = std::env::var("LOCALAPPDATA").unwrap();
+        let expanded = expand_program(r"%LOCALAPPDATA%\Tool\x.exe", Some(&token)).unwrap();
+        assert!(
+            expanded.eq_ignore_ascii_case(&format!(r"{local}\Tool\x.exe")),
+            "(own token): expected LOCALAPPDATA of this user {local} | received: {expanded}"
+        );
+        for plain in [r"C:\plain.exe", ""] {
+            let kept = expand_program(plain, Some(&token)).unwrap();
+            assert_eq!(kept, plain, "(text without variables): expected it unchanged");
+        }
+    }
+
+    #[test]
+    fn an_expansion_for_a_user_longer_than_the_first_buffer_is_whole() {
+        let token = own_token();
+        let root = expand_environment_for_user("%SystemRoot%", &token).unwrap();
+        // Around the 512 units tried first, past the next doubling, and a
+        // result that fits no buffer the loop will try.
+        for (plain, variables) in [(511 - root.len(), 1), (512 - root.len(), 1), (0, 200)] {
+            let text = format!("{}{}", "x".repeat(plain), "%SystemRoot%".repeat(variables));
+            let expected = format!("{}{}", "x".repeat(plain), root.repeat(variables));
+            let expanded = expand_environment_for_user(&text, &token).unwrap();
+            assert_eq!(
+                expanded,
+                expected,
+                "({plain} characters and {variables} variables, {} units expanded): \
+                 expected every unit",
+                expected.len()
+            );
+        }
+        let too_long = "x".repeat(MAX_EXPANSION_UNITS);
+        let refused = expand_environment_for_user(&too_long, &token);
+        assert!(
+            refused.is_err(),
+            "({MAX_EXPANSION_UNITS} units of text): expected an error, not a result | received: \
+             {refused:?}"
+        );
     }
 
     /// The steps `start_inside_job` takes, recorded in order. `fail_at` names

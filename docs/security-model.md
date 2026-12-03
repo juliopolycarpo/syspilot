@@ -284,7 +284,10 @@ with an administrator's rights must not trust the path:
 ### Commands
 
 - A command's program must be an absolute path or start with a `%Variable%\`
-  root; nothing is resolved through `PATH`.
+  root; nothing is resolved through `PATH`. The root is expanded from the
+  environment the command runs in: the signed-in user's for a command that
+  runs as the user, the service's for one that runs as LocalSystem. Arguments
+  are never expanded.
 - Commands are started without a shell, with arguments passed as an array and
   quoted by the launcher, inside a job object that kills the process tree when
   the command returns, on timeout or not.
