@@ -1314,7 +1314,12 @@ mod tests {
         let log = io.write_log();
         log.lock().unwrap().clear();
         chip.read(&mut io).unwrap();
-        for write in log.lock().unwrap().iter() {
+        let writes = log.lock().unwrap();
+        assert!(
+            writes.iter().any(|write| matches!(write, SuperIoWrite::HwmIndex { .. })),
+            "(nct67xx read): expected index writes to check | received: {writes:?}"
+        );
+        for write in writes.iter() {
             assert!(
                 matches!(write, SuperIoWrite::HwmIndex { .. } | SuperIoWrite::HwmBank { .. }),
                 "(nct67xx read): expected only index and bank writes | received: {write:?}"
