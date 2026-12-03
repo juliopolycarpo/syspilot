@@ -17,8 +17,8 @@ use syspilot_proto::message::{
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
-    CONTESTED_TEXT, HELD_TEXT, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState,
-    TuningUnit,
+    CONTESTED_TEXT, HELD_MOVED_TEXT, HELD_TEXT, TuningControl, TuningDevice, TuningKind,
+    TuningSetting, TuningState, TuningUnit,
 };
 
 use crate::widgets::{CARD_BORDER, CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
@@ -872,7 +872,10 @@ fn tuning_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
             // values and the Tuning page has nothing for the user to do.
             let needs_the_user = matches!(
                 device.state,
-                TuningState::Contested | TuningState::Held | TuningState::Failed { .. }
+                TuningState::Contested
+                    | TuningState::Held
+                    | TuningState::HeldMoved
+                    | TuningState::Failed { .. }
             );
             if !needs_the_user {
                 return None;
@@ -1707,7 +1710,7 @@ pub fn tuning_badge(state: &TuningState) -> Option<Badge> {
         TuningState::Applied => badge("Applied", Tone::Good),
         TuningState::Different => badge("Not applied yet", Tone::Caution),
         TuningState::Contested => badge(KEEPS_CHANGING, Tone::Caution),
-        TuningState::Held => badge("Held back", Tone::Caution),
+        TuningState::Held | TuningState::HeldMoved => badge("Held back", Tone::Caution),
         TuningState::Failed { .. } => badge("Failed", Tone::Bad),
         TuningState::Missing => badge("Not found", Tone::Neutral),
     }
@@ -1726,6 +1729,12 @@ pub fn tuning_note(state: &TuningState) -> Option<(String, bool)> {
         TuningState::Contested => Some((CONTESTED_TEXT.to_owned(), true)),
         TuningState::Held => Some((
             format!("{HELD_TEXT} Change them, or apply them again if they weren't the cause."),
+            true,
+        )),
+        TuningState::HeldMoved => Some((
+            format!(
+                "{HELD_MOVED_TEXT} Check them, then apply them again, or change them if they belong to the other card."
+            ),
             true,
         )),
         TuningState::Failed { reason } => {
@@ -3005,6 +3014,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             device("setting", TuningState::Different),
             device("contested", TuningState::Contested),
             device("held", TuningState::Held),
+            device("moved", TuningState::HeldMoved),
             device("failed", TuningState::Failed { reason: "driver refused".into() }),
         ];
         let mut snapshot = snapshot(Vec::new());
@@ -3018,12 +3028,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             [
                 ("Card contested", "Keeps changing", AttentionPlace::Tuning),
                 ("Card held", "Held back", AttentionPlace::Tuning),
+                ("Card moved", "Held back", AttentionPlace::Tuning),
                 ("Card failed", "Failed", AttentionPlace::Tuning),
             ],
-            "(tuning attention): expected the contested, held and failed devices, opening Tuning"
+            "(tuning attention): expected the contested, held, moved and failed devices, opening Tuning"
         );
         assert_eq!(
-            items[2].note, "The values couldn't be set. Driver refused.",
+            items[3].note, "The values couldn't be set. Driver refused.",
             "(failed device): expected the reason as a sentence"
         );
     }
@@ -4044,10 +4055,20 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             format!("{HELD_TEXT} Change them, or apply them again if they weren't the cause."),
             "(note of a held device): expected the shared sentence, then what to do"
         );
+        assert_eq!(badge_text(&TuningState::HeldMoved), Some("Held back"));
+        let moved = tuning_note(&TuningState::HeldMoved).map(|(text, _)| text).unwrap_or_default();
+        assert_eq!(
+            moved,
+            format!(
+                "{HELD_MOVED_TEXT} Check them, then apply them again, or change them if they belong to the other card."
+            ),
+            "(note of a device held for moved cards): expected the shared sentence, then what to do"
+        );
         // "Apply again" is offered where SysPilot stopped by itself.
         let offers = |state| tuning_note(&state).map(|(_, again)| again);
         assert_eq!(offers(TuningState::Contested), Some(true));
         assert_eq!(offers(TuningState::Held), Some(true));
+        assert_eq!(offers(TuningState::HeldMoved), Some(true));
         assert_eq!(offers(TuningState::Different), Some(false));
         assert_eq!(offers(TuningState::Missing), Some(false));
     }

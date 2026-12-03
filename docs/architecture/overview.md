@@ -96,6 +96,8 @@ sensor providers when someone needs values and tells subscribers what changed.
                         machine has run with them for a minute
   state\tuning-told.toml  the failure and the give-up of a tuned card last
                         told, so that a restart doesn't tell them again
+  state\tuning-cards.toml  the keys last seen for each kind of card, to
+                        notice identical cards that changed slots
   logs\                 sensor logs (CSV), readable by users
   updates\              a downloaded release and the log of installing it
 ```

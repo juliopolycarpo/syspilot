@@ -70,7 +70,7 @@ Changing anything needs the app to run as administrator.
 | Applied | Tuning is on and the device has your values. |
 | Not applied yet | Tuning is on and the device has other values right now. SysPilot is setting yours. |
 | Keeps changing | Something else keeps changing the values. SysPilot set them three times and stopped. **Apply again** starts over. |
-| Held back | Windows didn't shut down normally after the values were last set, so SysPilot hasn't set them again. Change them, or choose **Apply again** if they weren't the cause. A card that has your values anyway says **Applied**. |
+| Held back | SysPilot hasn't set the values, and the note says why. Either Windows didn't shut down normally after they were last set: change them, or choose **Apply again** if they weren't the cause. Or cards of one kind changed slots: see [Identical cards](#identical-cards). A card that has your values anyway says **Applied**. |
 | Failed | The values couldn't be set; the card says why. |
 | Not found | The profile has values for a device that isn't in this PC now. They are kept until you choose **Remove**. |
 
@@ -92,7 +92,7 @@ core-p7-voltage = 1000
 
 | Field | Meaning | Default |
 | --- | --- | --- |
-| `device` | The device's key, as `syspilot-svc status` and the Tuning page show it: vendor, PCI device ID and bus number. A card moved to another slot gets another key. | none |
+| `device` | The device's key, as `syspilot-svc status` and the Tuning page show it: vendor, PCI device ID and bus number. A card moved to another slot gets another key, and so can an identical card: see [Identical cards](#identical-cards). | none |
 | `enabled` | `false` keeps the values in the file and leaves the device to its driver. | `true` |
 | `values` | The values to hold, by control key. Anything not listed is held at the driver's default. | none |
 
@@ -161,8 +161,9 @@ What SysPilot does to a card on its own is a line on the History page, titled
 - **Restored**: values set again after a restart, a wake or a sign-in, or
   because something else changed them. The line says how many.
 - **Keeps changing**: SysPilot stopped setting the values, because something else
-  keeps changing them or because Windows did not shut down normally after
-  they were last set (**Held back**). A held-back card is listed when the app
+  keeps changing them, because Windows did not shut down normally after
+  they were last set, or because cards of one kind changed slots
+  (**Held back**). A held-back card is listed when the app
   first asks about the cards: after a start like that the service looks at
   nothing by itself.
 - **Failed**: the values couldn't be set, or the defaults couldn't be put back
@@ -182,6 +183,37 @@ Saving values, turning tuning on or off and **Apply again** leave no line for
 the cards they changed: the Tuning page shows the result. Another card set
 again then still gets its line. A failure does leave one, since it comes
 after the page was answered.
+
+## Identical cards
+
+Two cards of one model have the same PCI device ID, so their keys differ only
+by bus number (`gpu.amd-699f.bus-3` and `gpu.amd-699f.bus-4`). A new PCIe
+device ahead of them, or a firmware change, can renumber the buses: with the
+cards on buses 3 and 4 and each with values of its own, they move to 4 and 5,
+and the card now on bus 4 would get the values saved for the other one. Nothing
+would go past the driver's ranges, but the values would land on the wrong card.
+
+The service therefore keeps the keys it last saw for each kind of card in
+`state\tuning-cards.toml`. When two or more cards of a kind have other keys than
+that, and a setting in effect names one of them, it sets nothing on them. Each
+says **Held back**, and the history says that cards of this kind changed slots.
+The hold survives a restart. To end it:
+
+- Check the values on each card. Choose **Apply again** to set them as saved, or
+  change them and choose **Save** on a card of that kind. The app asks first when a clock
+  or a voltage would change, as it does for any apply.
+- Or put the cards back: when the keys are as they were, the hold ends by itself.
+
+The same goes for fewer cards than the service knows, when a setting in effect
+names one of them: a card that shows late at start, or one that was taken out,
+leaves the card seen held, since it may be either. A late card ends the hold by
+itself when it shows on the keys that were known; a card taken out for good is
+one question, and **Apply again** answers it. What the service knows doesn't
+change until then. A single card of a kind with one known card, identical cards
+on the keys they had, and cards of a kind no setting in effect names are not
+held. The first look on a PC that has no file yet, or one that can't be read,
+takes the cards as they are. Decision 78 in [decisions](decisions.md) has the
+reasons.
 
 ## With the driver's own app
 

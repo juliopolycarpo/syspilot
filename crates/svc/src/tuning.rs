@@ -23,6 +23,13 @@
 //! knows no settings yet, and keeps the mark and the hold until the profile
 //! is read (decision 54): what it then asks for is held back too.
 //!
+//! Cards that share a PCI device ID differ only by bus in their key, and a
+//! renumbered bus can hand one the other's saved values. The keys last seen
+//! per kind of card are kept on disk ([`CARDS_FILE`]); a look that finds two
+//! or more cards of a kind with other keys, one of them with a setting in
+//! effect, holds their settings back until the user confirms them
+//! (decision 78).
+//!
 //! A failure or a give-up is told once (see [`TuningEvent`]). What was told
 //! is kept on disk beside the mark ([`TOLD_FILE`]), so that a PC that
 //! restarts instead of sleeping does not tell the same thing at every boot.
@@ -52,8 +59,8 @@ use std::time::{Duration, Instant};
 use syspilot_proto::frame::{read_frame, write_frame};
 use syspilot_proto::message::HistoryKind;
 use syspilot_proto::tuning::{
-    CONTESTED_TEXT, HELD_TEXT, TUNER_EXECUTABLE, TuneJob, TuneReport, TunedDevice, TuningControl,
-    TuningDevice, TuningSetting, TuningState, TuningStatus, check_values,
+    CONTESTED_TEXT, HELD_MOVED_TEXT, HELD_TEXT, TUNER_EXECUTABLE, TuneJob, TuneReport, TunedDevice,
+    TuningControl, TuningDevice, TuningSetting, TuningState, TuningStatus, card_kind, check_values,
 };
 
 use crate::events::{Event, EventQueue};
@@ -113,6 +120,20 @@ const APPLY_MARK_FILE: &str = "tuning-applying";
 /// setting = "on power-limit=-20"
 /// ```
 const TOLD_FILE: &str = "tuning-told.toml";
+/// Name of the file that keeps which cards the service last saw, in the state
+/// directory (decision 78).
+///
+/// Cards that share a PCI device ID differ only by the bus in their key, so a
+/// renumbered bus can hand one the other's saved values. For each kind of card
+/// (the key without its bus, see [`card_kind`]) the file keeps the keys the
+/// service last saw, or last had confirmed after they changed. Written and
+/// read by hand like [`TOLD_FILE`], for the same reason: a line per kind, the
+/// kind as the key and its card keys as the value.
+///
+/// ```text
+/// "gpu.amd-699f" = "gpu.amd-699f.bus-3 gpu.amd-699f.bus-4"
+/// ```
+const CARDS_FILE: &str = "tuning-cards.toml";
 
 /// What a finished job reported, or why it failed.
 pub type Outcome = Result<TuneReport, String>;
@@ -133,6 +154,28 @@ fn fingerprint(setting: &TuningSetting) -> String {
         let _ = write!(text, " {key}={value}");
     }
     text
+}
+
+/// The cards in `report` grouped by kind: the keys of each kind, in order.
+fn card_groups(report: &TuneReport) -> Vec<Vec<String>> {
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    for device in &report.devices {
+        let Some(kind) = card_kind(&device.key) else { continue };
+        match groups.iter_mut().find(|group| kind_of(group) == kind) {
+            Some(group) => group.push(device.key.clone()),
+            None => groups.push(vec![device.key.clone()]),
+        }
+    }
+    for group in &mut groups {
+        group.sort();
+    }
+    groups
+}
+
+/// The kind of the cards in `group`, which holds keys of one kind and is not
+/// empty ([`card_groups`] makes such groups).
+fn kind_of(group: &[String]) -> &str {
+    group.first().and_then(|key| card_kind(key)).unwrap_or_default()
 }
 
 /// A refusal's text as a number in decimal, to tell one from another.
@@ -183,20 +226,33 @@ pub trait ApplyMark {
     /// Keeps `text` in place of what was kept before; empty text keeps
     /// nothing.
     fn remember_told(&mut self, _text: &str) {}
+    /// The text kept by [`ApplyMark::remember_cards`] before the service
+    /// started. Empty when none was kept or it cannot be read.
+    fn cards(&self) -> String {
+        String::new()
+    }
+    /// Keeps `text`, which says which cards the service last saw, in place of
+    /// what was kept before; empty text keeps nothing.
+    fn remember_cards(&mut self, _text: &str) {}
 }
 
 /// The mark as a file in the service's state directory, which only
-/// LocalSystem and administrators can write, and what was told as a second
-/// file beside it.
+/// LocalSystem and administrators can write, and what was told and which
+/// cards were seen as two more files beside it.
 pub struct FileApplyMark {
     mark: PathBuf,
     told: PathBuf,
+    cards: PathBuf,
 }
 
 impl FileApplyMark {
     /// The mark in `state_directory`.
     pub fn in_directory(state_directory: PathBuf) -> Self {
-        Self { mark: state_directory.join(APPLY_MARK_FILE), told: state_directory.join(TOLD_FILE) }
+        Self {
+            mark: state_directory.join(APPLY_MARK_FILE),
+            told: state_directory.join(TOLD_FILE),
+            cards: state_directory.join(CARDS_FILE),
+        }
     }
 }
 
@@ -227,6 +283,21 @@ impl ApplyMark for FileApplyMark {
             let _ = std::fs::remove_file(&self.told);
         } else {
             let _ = replace_file(&self.told, text);
+        }
+    }
+
+    fn cards(&self) -> String {
+        // A file that is missing or unreadable means no card was seen: the
+        // next look takes the cards as they are, and holds nothing.
+        std::fs::read_to_string(&self.cards).unwrap_or_default()
+    }
+
+    fn remember_cards(&mut self, text: &str) {
+        // When this can't be kept, a change of slots goes unnoticed once.
+        if text.is_empty() {
+            let _ = std::fs::remove_file(&self.cards);
+        } else {
+            let _ = replace_file(&self.cards, text);
         }
     }
 }
@@ -516,6 +587,23 @@ pub struct Tuning {
     /// so only a look that finds the values in place, or an apply that
     /// works, takes a device out.
     asked_for: BTreeSet<String>,
+    /// The keys the service last saw for each kind of card, or last had
+    /// confirmed after they changed (see [`CARDS_FILE`]).
+    known_cards: Vec<Vec<String>>,
+    /// What the mark holds of `known_cards`, as [`Tuning::cards_text`] makes
+    /// it.
+    cards_kept: String,
+    /// The kinds of card held back because two or more of them are there and
+    /// their keys changed since `known_cards` (decision 78). Nothing is applied
+    /// to their devices until the user confirms them. Worked out again by
+    /// every look, so a hold ends when the keys are back as they were.
+    moved: BTreeSet<String>,
+    /// The kinds of card the user confirmed (by saving values for one) and
+    /// whether they confirmed every kind ("Apply again"), until the next look
+    /// that reads the cards takes them as they stand. Kept for that look
+    /// because the last report may not list the cards at all.
+    confirm_kinds: BTreeSet<String>,
+    confirm_all: bool,
     /// What the tuning did on its own since [`Tuning::take_events`], oldest
     /// first.
     events: Vec<TuningEvent>,
@@ -560,8 +648,14 @@ impl Tuning {
             contest_told: BTreeSet::new(),
             told_kept: String::new(),
             asked_for: BTreeSet::new(),
+            known_cards: Vec::new(),
+            cards_kept: String::new(),
+            moved: BTreeSet::new(),
+            confirm_kinds: BTreeSet::new(),
+            confirm_all: false,
             events: Vec::new(),
         };
+        tuning.restore_cards();
         tuning.begin(now);
         tuning
     }
@@ -685,6 +779,9 @@ impl Tuning {
             .filter(|key| setting_of(old, key) != setting_of(new, key))
             .collect();
         self.forget_told_for(&asked);
+        // Saving values for a card is looking at it: the cards of its kind
+        // are taken as they stand, others held for their slots stay held.
+        self.confirm_cards(Some(&asked));
         // Added to what an earlier save still waits for.
         self.asked_for.extend(asked);
         self.settings = settings;
@@ -703,6 +800,9 @@ impl Tuning {
     fn release_hold(&mut self) {
         if std::mem::take(&mut self.held) {
             self.mark.clear();
+            // What was told under the hold was told with its reason. A card
+            // that stays held for its slots has its own line still to tell.
+            self.held_told.clear();
         }
     }
 
@@ -717,6 +817,7 @@ impl Tuning {
         let asked: BTreeSet<String> =
             self.settings.iter().map(|setting| setting.device.clone()).collect();
         self.forget_told_for(&asked);
+        self.confirm_cards(None);
         self.asked_for = asked;
         self.release_hold();
         self.trigger(now, Cause::User);
@@ -817,6 +918,148 @@ impl Tuning {
         // longer applies is dropped from it by the next keep.
         self.told_kept = text;
         self.keep_told();
+    }
+
+    /// Compares the cards in `report` with the keys last seen, and holds back
+    /// the kinds of card that can't be told apart from their keys and a saved
+    /// setting in effect names one of them: each saved setting may now name
+    /// the other card (decision 78). Those are two or more cards with other
+    /// keys than the known ones, a single card whose key isn't among several
+    /// known, and fewer cards than were known (a late adapter, or one taken
+    /// out). A kind seen for the first time, the same keys, and a kind that no
+    /// setting in effect names are not held. A held kind stays so until a look
+    /// sees the known keys again or the user confirms. A look that sees as many
+    /// cards as are known or more takes them as the known ones when nothing is
+    /// held; a look that sees fewer leaves the known ones as they are.
+    fn check_cards(&mut self, report: &TuneReport) {
+        // Neither judged nor learned while the profile is unread: with no
+        // setting known nothing is named, so the cards as they are would be
+        // taken as the known ones and the hold lost for good.
+        if report.problem.is_some() || self.settings_unread {
+            return;
+        }
+        let mut moved = BTreeSet::new();
+        for group in card_groups(report) {
+            let named = group.iter().any(|key| self.setting_in_effect(key).is_some());
+            let kind = kind_of(&group);
+            let confirmed = self.confirm_all || self.confirm_kinds.contains(kind);
+            match self.known_cards.iter_mut().find(|known| kind_of(known) == kind) {
+                None => self.known_cards.push(group),
+                Some(known) if *known == group => {}
+                Some(known) if confirmed => *known = group,
+                Some(known) => {
+                    // Cards that can't be told apart from the keys: several of
+                    // them with other keys, one with a key that wasn't there
+                    // while others were, or fewer than were known (a late
+                    // adapter, or one taken out: the card left may be either).
+                    let ambiguous = group.len() > 1
+                        || group.len() < known.len()
+                        || (known.len() > 1 && !known.contains(&group[0]));
+                    if named && ambiguous {
+                        // Held, and the known keys stay as they were: the
+                        // hold ends when a look sees them again, or when the
+                        // user confirms.
+                        moved.insert(kind.to_owned());
+                    } else if group.len() >= known.len() {
+                        *known = group;
+                    }
+                }
+            }
+        }
+        // Read: what the user confirmed is known now.
+        self.confirm_all = false;
+        self.confirm_kinds.clear();
+        self.moved = moved;
+        self.forget_holds_that_ended();
+        self.keep_cards();
+    }
+
+    /// The user looked at the cards: the kinds in `only` (every kind when
+    /// `None`) are no longer held back, and the next look that reads the cards
+    /// takes them as they stand. `only` holds device keys, of which the kinds
+    /// are what counts. Nothing depends on the last report, which may not
+    /// list the cards (an interface that failed to).
+    fn confirm_cards(&mut self, only: Option<&BTreeSet<String>>) {
+        match only {
+            None => {
+                self.confirm_all = true;
+                self.moved.clear();
+            }
+            Some(keys) => {
+                let kinds: Vec<&str> = keys.iter().filter_map(|key| card_kind(key)).collect();
+                self.confirm_kinds.extend(kinds.iter().map(|kind| (*kind).to_owned()));
+                self.moved.retain(|kind| !kinds.contains(&kind.as_str()));
+            }
+        }
+        self.forget_holds_that_ended();
+    }
+
+    /// Lets a hold on a card that is not held now be told again when it comes.
+    fn forget_holds_that_ended(&mut self) {
+        let (held, moved) = (self.held, &self.moved);
+        let keep = |key: &String| held || card_kind(key).is_some_and(|kind| moved.contains(kind));
+        self.held_told.retain(keep);
+    }
+
+    /// Whether `key` names a card that is held back until the user confirms
+    /// that cards of its kind changed slots.
+    fn moved_hold(&self, key: &str) -> bool {
+        card_kind(key).is_some_and(|kind| self.moved.contains(kind))
+    }
+
+    /// The keys last seen, as the text the mark keeps for the next start (see
+    /// [`CARDS_FILE`]). A kind that would need an escape is left out: at worst
+    /// its cards are taken as new at the next start.
+    fn cards_text(&self) -> String {
+        let mut text = String::new();
+        for group in &self.known_cards {
+            let keys = group.join(" ");
+            if is_plain(&keys) {
+                // Writing to a String can't fail.
+                let _ = writeln!(text, "\"{}\" = \"{keys}\"", kind_of(group));
+            }
+        }
+        text
+    }
+
+    /// Hands what was seen to the mark when it differs from what the mark
+    /// holds, so that a look that sees nothing new writes nothing.
+    fn keep_cards(&mut self) {
+        let text = self.cards_text();
+        if text != self.cards_kept {
+            self.mark.remember_cards(&text);
+            self.cards_kept = text;
+        }
+    }
+
+    /// Takes back the keys a service before this start saw. Text of another
+    /// shape than [`CARDS_FILE`] shows means fewer cards were seen: an entry
+    /// missing a key is left out, and what is left out is taken as new.
+    fn restore_cards(&mut self) {
+        let text = self.mark.cards();
+        for line in text.lines() {
+            // The keys sit between the quotes after the `=`; the kind before
+            // it is only there for the reader.
+            let quoted = line.split_once('=').and_then(|(_, keys)| {
+                keys.trim().strip_prefix('"')?.strip_suffix('"').filter(|keys| is_plain(keys))
+            });
+            let mut group: Vec<String> =
+                quoted.iter().flat_map(|keys| keys.split_whitespace().map(str::to_owned)).collect();
+            group.sort();
+            // One kind per line: anything else is a line this build didn't write.
+            let valid = group
+                .first()
+                .and_then(|key| card_kind(key))
+                .is_some_and(|kind| group.iter().all(|key| card_kind(key) == Some(kind)));
+            if valid {
+                self.known_cards.retain(|known| kind_of(known) != kind_of(&group));
+                self.known_cards.push(group);
+            }
+        }
+        // What the mark holds is what it was just asked for, so what could
+        // not be read is dropped from it by the next keep.
+        self.cards_kept = text;
+        self.keep_cards();
     }
 
     /// The machine woke up: drivers may have put their defaults back.
@@ -1107,6 +1350,8 @@ impl Tuning {
 
     /// Compares the devices with the settings and starts what is needed.
     fn after_look(&mut self, report: &TuneReport) {
+        // Before anything is decided: cards that changed slots get no apply.
+        self.check_cards(report);
         let present = |key: &str| report.devices.iter().find(|device| device.key == key);
         let reset: Vec<String> = self
             .managed
@@ -1123,11 +1368,13 @@ impl Tuning {
             let key = &setting.device;
             if !differs(device, setting) {
                 holding.push(key.clone());
-            } else if self.held {
-                // Nothing is written while a start's hold stands. That is
-                // news once: every look of the round finds the same.
+            } else if self.held || self.moved_hold(key) {
+                // Nothing is written while a start's hold stands, nor to
+                // cards that changed slots until the user confirms them.
+                // That is news once: every look of the round finds the same.
                 if self.held_told.insert(key.clone()) {
-                    self.events.push(TuningEvent::about(key, HistoryKind::Contested, HELD_TEXT));
+                    let text = if self.held { HELD_TEXT } else { HELD_MOVED_TEXT };
+                    self.events.push(TuningEvent::about(key, HistoryKind::Contested, text));
                 }
             } else if self.failed.contains_key(key) || self.contested.contains(key) {
                 // Not tried again until the next trigger.
@@ -1203,6 +1450,9 @@ impl Tuning {
         // the hold is only news for one that would be written.
         if self.held && differing {
             return TuningState::Held;
+        }
+        if self.moved_hold(&device.key) && differing {
+            return TuningState::HeldMoved;
         }
         if let Some(reason) = self.failed.get(&device.key) {
             return TuningState::Failed { reason: reason.to_owned() };
@@ -1328,13 +1578,14 @@ mod fake {
         }
     }
 
-    /// A mark in memory, with what was told kept as the text the real mark
-    /// keeps in its file. Clones share both, so a test can "restart" with a
-    /// clone.
+    /// A mark in memory, with what was told and which cards were seen kept as
+    /// the text the real mark keeps in its files. Clones share all of it, so a
+    /// test can "restart" with a clone.
     #[derive(Clone, Default)]
     pub struct FakeApplyMark {
         set: Arc<AtomicBool>,
         told: Arc<Mutex<Option<String>>>,
+        cards: Arc<Mutex<Option<String>>>,
     }
 
     impl FakeApplyMark {
@@ -1354,6 +1605,18 @@ mod fake {
         /// The kept text, `None` when nothing is kept (no file).
         pub fn told_text(&self) -> MutexGuard<'_, Option<String>> {
             self.told.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// A mark that holds `text` where the cards seen are kept.
+        pub fn holding_cards_text(text: &str) -> Self {
+            let mark = Self::default();
+            *mark.cards_text() = Some(text.to_owned());
+            mark
+        }
+
+        /// The kept text of the cards seen, `None` when nothing is kept.
+        pub fn cards_text(&self) -> MutexGuard<'_, Option<String>> {
+            self.cards.lock().unwrap_or_else(PoisonError::into_inner)
         }
     }
 
@@ -1376,6 +1639,14 @@ mod fake {
 
         fn remember_told(&mut self, text: &str) {
             *self.told_text() = (!text.is_empty()).then(|| text.to_owned());
+        }
+
+        fn cards(&self) -> String {
+            self.cards_text().clone().unwrap_or_default()
+        }
+
+        fn remember_cards(&mut self, text: &str) {
+            *self.cards_text() = (!text.is_empty()).then(|| text.to_owned());
         }
     }
 }
@@ -1618,6 +1889,586 @@ mod tests {
             };
             self.tuner.jobs().iter().map(kind).collect()
         }
+    }
+
+    /// Kind of the identical cards of the tests below: one PCI device ID.
+    const TWIN: &str = "gpu.amd-699f";
+    /// Kind of a card of another model.
+    const LONE: &str = "gpu.amd-67df";
+
+    fn on(kind: &str, bus: u32) -> String {
+        format!("{kind}.bus-{bus}")
+    }
+
+    fn device_on(kind: &str, bus: u32) -> TunedDevice {
+        TunedDevice { key: on(kind, bus), ..card() }
+    }
+
+    /// A setting for the device `key` that lists a power limit.
+    fn setting_for(key: &str, power_limit: i32) -> TuningSetting {
+        TuningSetting { device: key.into(), ..setting(&[("power-limit", power_limit)]) }
+    }
+
+    /// Cards that share a device ID and sit on buses 3 and 4, each with a
+    /// saved power limit of its own.
+    fn saved_twins() -> Vec<TuningSetting> {
+        vec![setting_for(&on(TWIN, 3), -10), setting_for(&on(TWIN, 4), -30)]
+    }
+
+    impl Fixture {
+        /// A start over `devices` instead of the single card.
+        fn over(
+            devices: Vec<TunedDevice>,
+            settings: Vec<TuningSetting>,
+            mark: FakeApplyMark,
+        ) -> Self {
+            let fixture = Self::with_mark(settings, mark);
+            fixture.tuner.state().backend.devices = devices;
+            fixture
+        }
+
+        /// What the fake's driver does when a PCIe device ahead of the cards
+        /// appears: the devices, in order, get these keys.
+        fn renumber(&self, keys: &[String]) {
+            let mut state = self.tuner.state();
+            assert_eq!(
+                state.backend.devices.len(),
+                keys.len(),
+                "(renumbered keys): expected one per device"
+            );
+            for (device, key) in state.backend.devices.iter_mut().zip(keys) {
+                device.key.clone_from(key);
+            }
+        }
+
+        /// The machine restarts with its cards on `keys`: the drivers start
+        /// at their defaults and the service starts with `settings`.
+        fn reboot_onto(&mut self, keys: &[String], settings: Vec<TuningSetting>) {
+            self.renumber(keys);
+            for device in &mut self.tuner.state().backend.devices {
+                for control in &mut device.controls {
+                    control.current = control.default;
+                }
+            }
+            self.restart(settings);
+        }
+
+        /// The power limit the device `key` has now, in the fake's driver.
+        fn power_limit_of(&self, key: &str) -> i32 {
+            let state = self.tuner.state();
+            let found = state.backend.devices.iter().find(|device| device.key == key);
+            let control = found.and_then(|d| d.controls.iter().find(|c| c.key == "power-limit"));
+            match control {
+                Some(control) => control.current,
+                None => panic!("(fake device): expected {key} with a power limit | received: none"),
+            }
+        }
+
+        /// Where the device `key` stands in the status.
+        fn state_on(&self, key: &str) -> TuningState {
+            let status = self.tuning.status();
+            let keys: Vec<_> = status.devices.iter().map(|device| device.key.clone()).collect();
+            match status.devices.into_iter().find(|device| device.key == key) {
+                Some(device) => device.state,
+                None => panic!("(tuning status): expected the device {key} | received: {keys:?}"),
+            }
+        }
+
+        /// How many writes the fake's driver has seen, of any device.
+        fn writes(&self) -> usize {
+            self.tuner.state().backend.calls.len()
+        }
+
+        #[track_caller]
+        fn assert_held_for_moved_slots(&self, keys: &[String], when: &str) {
+            for key in keys {
+                let state = self.state_on(key);
+                assert!(
+                    state == TuningState::HeldMoved,
+                    "(state of {key} {when}): expected HeldMoved | received: {state:?}"
+                );
+            }
+        }
+    }
+
+    /// The line the history gets for a card held for its slots.
+    fn held_for_slots(key: &str) -> TuningEvent {
+        TuningEvent::about(key, HistoryKind::Contested, HELD_MOVED_TEXT)
+    }
+
+    /// Two identical cards, each with its saved values, swap keys when a
+    /// device ahead of them renumbers the buses (3, 4 to 4, 5). Without the
+    /// hold the card now on bus 4 got the values saved for the other one.
+    #[test]
+    fn identical_cards_whose_buses_were_renumbered_are_held_until_the_user_confirms() {
+        let (old, new) = ([on(TWIN, 3), on(TWIN, 4)], [on(TWIN, 4), on(TWIN, 5)]);
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
+            saved_twins(),
+            FakeApplyMark::default(),
+        );
+        fixture.pass(0);
+        assert_eq!(
+            (fixture.power_limit_of(&old[0]), fixture.power_limit_of(&old[1])),
+            (-10, -30),
+            "(power limits before the renumbering): expected each card's own"
+        );
+        let writes_before = fixture.writes();
+        fixture.told();
+
+        fixture.reboot_onto(&new, saved_twins());
+        fixture.pass(0);
+        fixture.pass(45);
+
+        assert_eq!(
+            fixture.writes(),
+            writes_before,
+            "(writes after the renumbering): expected none | received: {:?}",
+            fixture.tuner.state().backend.calls
+        );
+        assert_eq!(fixture.power_limit_of(&new[0]), 0, "(card on bus 4): expected the default");
+        fixture.assert_held_for_moved_slots(&new[..1], "after the renumbering");
+        assert_eq!(
+            fixture.state_on(&new[1]),
+            TuningState::Unmanaged,
+            "(state of the card on bus 5): expected no setting for it"
+        );
+        assert_eq!(
+            fixture.told(),
+            [held_for_slots(&new[0])],
+            "(history after two looks): expected the hold told once"
+        );
+
+        // Held again by a service that starts later: it kept what it saw.
+        fixture.reboot_onto(&new, saved_twins());
+        fixture.pass(0);
+        assert_eq!(fixture.writes(), writes_before, "(writes after a second restart)");
+        fixture.assert_held_for_moved_slots(&new[..1], "after a second restart");
+
+        // The user confirms: the values are applied.
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4 after confirming)");
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
+
+        // And it is the keys of now that are known: no question next time.
+        fixture.reboot_onto(&new, saved_twins());
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4 after a restart)");
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
+    }
+
+    /// A card that appears or moves while the service runs is seen by the
+    /// next look, which a wake or a sign-in makes.
+    #[test]
+    fn a_renumbering_seen_while_running_holds_the_cards_and_putting_it_back_ends_the_hold() {
+        let (old, new) = ([on(TWIN, 3), on(TWIN, 4)], [on(TWIN, 4), on(TWIN, 5)]);
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
+            saved_twins(),
+            FakeApplyMark::default(),
+        );
+        fixture.pass(0);
+        let writes_before = fixture.writes();
+
+        fixture.renumber(&new);
+        fixture.tuning.resumed(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.writes(), writes_before, "(writes after the wake): expected none");
+        assert_eq!(
+            fixture.power_limit_of(&new[0]),
+            -10,
+            "(card now on bus 4): expected the values it had, not the ones saved for bus 4"
+        );
+        fixture.assert_held_for_moved_slots(&new[..1], "after the wake");
+
+        // The cards are where they were: nobody has to be asked.
+        fixture.renumber(&old);
+        fixture.tuning.logged_on(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.state_on(&old[0]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&old[1]), TuningState::Applied);
+    }
+
+    #[test]
+    fn identical_cards_on_the_buses_they_had_are_applied_as_before() {
+        let keys = [on(TWIN, 3), on(TWIN, 4)];
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
+            saved_twins(),
+            FakeApplyMark::default(),
+        );
+        fixture.pass(0);
+        fixture.reboot_onto(&keys, saved_twins());
+        fixture.pass(0);
+        assert_eq!(
+            (fixture.power_limit_of(&keys[0]), fixture.power_limit_of(&keys[1])),
+            (-10, -30),
+            "(power limits after a restart on the same buses): expected each card's own"
+        );
+        assert_eq!(fixture.state_on(&keys[0]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&keys[1]), TuningState::Applied);
+    }
+
+    /// A card with a device ID of its own can't trade keys with another, so
+    /// its move is only a card that was not found and a key nobody saved.
+    #[test]
+    fn a_card_of_another_model_that_moved_does_not_hold_the_identical_ones() {
+        let before = [on(TWIN, 3), on(TWIN, 4), on(LONE, 6)];
+        let after = [on(TWIN, 3), on(TWIN, 4), on(LONE, 7)];
+        let mut settings = saved_twins();
+        settings.push(setting_for(&on(LONE, 6), -5));
+        let devices = before.iter().map(|key| TunedDevice { key: key.clone(), ..card() });
+        let mut fixture =
+            Fixture::over(devices.collect(), settings.clone(), FakeApplyMark::default());
+        fixture.pass(0);
+
+        fixture.reboot_onto(&after, settings);
+        fixture.pass(0);
+        assert_eq!(fixture.state_on(&after[0]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&after[1]), TuningState::Applied);
+        assert_eq!(fixture.state_on(&after[2]), TuningState::Unmanaged);
+        assert_eq!(fixture.state_on(&before[2]), TuningState::Missing);
+
+        // Its saved values go to the key it has now, when the user says so.
+        fixture.tuning.set_settings(
+            vec![
+                setting_for(&after[0], -10),
+                setting_for(&after[1], -30),
+                setting_for(&after[2], -5),
+            ],
+            fixture.now,
+        );
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&after[2]), -5, "(card of another model, after save)");
+    }
+
+    /// One card left of two: it may be either of them, so its values wait for
+    /// the user, even on a bus that was one of the known ones.
+    #[test]
+    fn a_lone_card_left_of_two_identical_ones_is_held() {
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
+            saved_twins(),
+            FakeApplyMark::default(),
+        );
+        fixture.pass(0);
+        fixture.tuner.state().backend.devices.truncate(1);
+        fixture.reboot_onto(&[on(TWIN, 4)], saved_twins());
+        let writes_before = fixture.writes();
+        fixture.pass(0);
+        assert_eq!(fixture.writes(), writes_before, "(writes for the card left): expected none");
+        assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), 0, "(the card left): expected untouched");
+        fixture.assert_held_for_moved_slots(&[on(TWIN, 4)], "when one of two is left");
+    }
+
+    #[test]
+    fn saving_values_for_a_held_card_confirms_it_and_applies_what_was_saved() {
+        let new = [on(TWIN, 4), on(TWIN, 5)];
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
+            saved_twins(),
+            FakeApplyMark::default(),
+        );
+        fixture.pass(0);
+        fixture.reboot_onto(&new, saved_twins());
+        fixture.pass(0);
+        fixture.assert_held_for_moved_slots(&new[..1], "before the save");
+
+        // The user edits the values first: these are what they want on bus 4.
+        let edited = vec![setting_for(&new[0], -40), setting_for(&new[1], -10)];
+        fixture.tuning.set_settings(edited, fixture.now);
+        fixture.pass(0);
+        assert_eq!(
+            (fixture.power_limit_of(&new[0]), fixture.power_limit_of(&new[1])),
+            (-40, -10),
+            "(power limits after the save): expected the edited values"
+        );
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
+    }
+
+    #[test]
+    fn saving_values_for_another_card_leaves_the_held_cards_held() {
+        let (twins, lone) = ([on(TWIN, 4), on(TWIN, 5)], on(LONE, 6));
+        let devices = vec![device_on(TWIN, 3), device_on(TWIN, 4), device_on(LONE, 6)];
+        let mut settings = saved_twins();
+        settings.push(setting_for(&lone, -5));
+        let mut fixture = Fixture::over(devices, settings.clone(), FakeApplyMark::default());
+        fixture.pass(0);
+        fixture.reboot_onto(&[twins[0].clone(), twins[1].clone(), lone.clone()], settings.clone());
+        fixture.pass(0);
+        fixture.assert_held_for_moved_slots(&twins[..1], "before the save");
+        let writes_before = fixture.writes();
+
+        let mut saved = settings;
+        saved[2] = setting_for(&lone, -15);
+        fixture.tuning.set_settings(saved, fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&lone), -15, "(the card that was saved)");
+        assert_eq!(fixture.power_limit_of(&twins[0]), 0, "(the held card): expected untouched");
+        fixture.assert_held_for_moved_slots(&twins[..1], "after saving another card");
+        assert!(fixture.writes() > writes_before, "(writes): expected the other card's save");
+    }
+
+    /// Renumbered cards that no saved setting in effect names have nothing to
+    /// hold: their keys are taken as they are, so that a setting turned on
+    /// later is not a surprise.
+    #[test]
+    fn renumbered_cards_that_no_setting_names_are_not_held_and_become_the_known_ones() {
+        let keys = [on(TWIN, 4), on(TWIN, 5), on(LONE, 6)];
+        let before = vec![device_on(TWIN, 3), device_on(TWIN, 4), device_on(LONE, 6)];
+        let settings = vec![setting_for(&keys[2], -5)];
+        let mut fixture = Fixture::over(before, settings.clone(), FakeApplyMark::default());
+        fixture.pass(0);
+        fixture.reboot_onto(&keys, settings);
+        fixture.pass(0);
+        assert_eq!(fixture.state_on(&keys[2]), TuningState::Applied);
+        let kept = fixture.mark.cards_text().clone().unwrap_or_default();
+        let expected = format!("\"{TWIN}\" = \"{} {}\"", keys[0], keys[1]);
+        assert!(
+            kept.contains(&expected),
+            "(cards kept): expected {expected:?} | received: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn keys_kept_by_an_earlier_service_are_what_the_cards_are_compared_with() {
+        let text = format!("\"{TWIN}\" = \"{} {}\"\n", on(TWIN, 3), on(TWIN, 4));
+        let new = [on(TWIN, 4), on(TWIN, 5)];
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 4), device_on(TWIN, 5)],
+            saved_twins(),
+            FakeApplyMark::holding_cards_text(&text),
+        );
+        fixture.pass(0);
+        assert_eq!(fixture.writes(), 0, "(writes at the first start after a renumbering)");
+        fixture.assert_held_for_moved_slots(&new[..1], "at the first start");
+    }
+
+    /// A file that is cut short or from another version says nothing about
+    /// the cards: they are the known ones from now on, and nothing is held.
+    #[test]
+    fn a_cards_file_that_cannot_be_read_holds_nothing_and_is_written_again() {
+        let new = [on(TWIN, 4), on(TWIN, 5)];
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 4), device_on(TWIN, 5)],
+            saved_twins(),
+            // Lines this build didn't write: no keys, and a key of no card.
+            FakeApplyMark::holding_cards_text("[[cards]]\nkind = \"x\"\n\"y\" = \"z\"\n"),
+        );
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4): expected applied");
+        let kept = fixture.mark.cards_text().clone().unwrap_or_default();
+        assert!(
+            kept.contains(&format!("\"{TWIN}\" = \"{} {}\"", new[0], new[1])),
+            "(cards kept): expected the keys seen | received: {kept:?}"
+        );
+    }
+
+    /// A start over `devices` that shares `mark` (so the keys seen before) and
+    /// has looked at them.
+    fn start_over(
+        devices: Vec<TunedDevice>,
+        settings: Vec<TuningSetting>,
+        mark: &FakeApplyMark,
+    ) -> Fixture {
+        // The start before this one stopped in an orderly way.
+        let mut shared = mark.clone();
+        shared.clear();
+        let mut fixture = Fixture::over(devices, settings, shared);
+        fixture.pass(0);
+        fixture
+    }
+
+    /// A card that shows late, or is taken out, leaves the card seen held, as
+    /// it may be either, and the known keys as they were: the look that sees
+    /// both on those keys ends the hold by itself.
+    #[test]
+    fn a_look_that_sees_fewer_cards_holds_them_and_does_not_replace_the_known_ones() {
+        let keys = [on(TWIN, 3), on(TWIN, 4)];
+        let mark = FakeApplyMark::default();
+        let both = || vec![device_on(TWIN, 3), device_on(TWIN, 4)];
+        start_over(both(), saved_twins(), &mark);
+        let known = mark.cards_text().clone();
+
+        let mut late = start_over(vec![device_on(TWIN, 3)], saved_twins(), &mark);
+        assert_eq!(late.writes(), 0, "(writes for the card seen alone): expected none");
+        late.assert_held_for_moved_slots(&keys[..1], "when it is the only card seen");
+        assert_eq!(
+            *mark.cards_text(),
+            known,
+            "(cards kept after a look that saw one card): expected both keys as before"
+        );
+
+        // The adapter shows: both on the known keys, nothing to confirm.
+        late.tuner.state().backend.devices.push(device_on(TWIN, 4));
+        late.pass(45);
+        assert_eq!(
+            (late.power_limit_of(&keys[0]), late.power_limit_of(&keys[1])),
+            (-10, -30),
+            "(power limits once both are back): expected each card's own"
+        );
+        assert_eq!(late.state_on(&keys[0]), TuningState::Applied);
+        assert_eq!(late.state_on(&keys[1]), TuningState::Applied);
+    }
+
+    /// Known 3 and 4, the cards moved to 4 and 5, and the first look sees only
+    /// 4: held, since it may be either card. The known keys stay what they
+    /// were, so the look that sees both is held too (4 and 5 are not what was
+    /// known), until the user confirms.
+    #[test]
+    fn a_late_adapter_after_a_renumbering_is_held_until_the_user_confirms() {
+        let mark = FakeApplyMark::default();
+        start_over(vec![device_on(TWIN, 3), device_on(TWIN, 4)], saved_twins(), &mark);
+        let known = mark.cards_text().clone();
+
+        let mut fixture = start_over(vec![device_on(TWIN, 4)], saved_twins(), &mark);
+        assert_eq!(*mark.cards_text(), known, "(cards kept after seeing only bus 4)");
+        assert_eq!(fixture.writes(), 0, "(writes for the card seen alone): expected none");
+        fixture.assert_held_for_moved_slots(&[on(TWIN, 4)], "when only bus 4 is seen");
+
+        fixture.tuner.state().backend.devices.push(device_on(TWIN, 5));
+        fixture.pass(45);
+        assert_eq!(*mark.cards_text(), known, "(cards kept once both are seen)");
+        assert_eq!(fixture.writes(), 0, "(writes when both are seen): expected none");
+        fixture.assert_held_for_moved_slots(&[on(TWIN, 4)], "once both are seen");
+
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), -30, "(card on bus 4 after confirming)");
+        assert_eq!(fixture.state_on(&on(TWIN, 4)), TuningState::Applied);
+    }
+
+    /// A card taken out for good is one question: confirming makes the card
+    /// left the only known one, and it is set from its own key.
+    #[test]
+    fn a_card_taken_out_is_asked_about_once() {
+        let mark = FakeApplyMark::default();
+        start_over(vec![device_on(TWIN, 3), device_on(TWIN, 4)], saved_twins(), &mark);
+
+        let mut fixture = start_over(vec![device_on(TWIN, 4)], saved_twins(), &mark);
+        fixture.assert_held_for_moved_slots(&[on(TWIN, 4)], "after one card was taken out");
+
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.power_limit_of(&on(TWIN, 4)), -30, "(the card left, once confirmed)");
+        fixture.pass(45);
+        assert_eq!(fixture.state_on(&on(TWIN, 4)), TuningState::Applied);
+        let kept = mark.cards_text().clone().unwrap_or_default();
+        assert!(
+            kept.contains(&format!("\"{TWIN}\" = \"{}\"", on(TWIN, 4))),
+            "(cards kept after confirming): expected only bus 4 | received: {kept:?}"
+        );
+    }
+
+    /// Known 3 and 4, one card seen on bus 5: it may be either of them, and
+    /// its key was not among the known ones.
+    #[test]
+    fn a_single_card_whose_key_was_not_among_several_known_ones_is_held() {
+        let mark = FakeApplyMark::default();
+        start_over(vec![device_on(TWIN, 3), device_on(TWIN, 4)], saved_twins(), &mark);
+        let mut settings = saved_twins();
+        settings.push(setting_for(&on(TWIN, 5), -50));
+
+        let moved = start_over(vec![device_on(TWIN, 5)], settings, &mark);
+        assert_eq!(moved.writes(), 0, "(writes for the card on bus 5): expected none");
+        moved.assert_held_for_moved_slots(&[on(TWIN, 5)], "when it is the only card seen");
+    }
+
+    /// "Apply again" lifts the hold even when the last report couldn't list
+    /// the cards; the next look that can takes them as they stand. Without
+    /// that the hold came back with the next look, and nothing was applied.
+    #[test]
+    fn apply_again_confirms_the_cards_although_the_last_report_had_a_problem() {
+        let new = [on(TWIN, 4), on(TWIN, 5)];
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
+            saved_twins(),
+            FakeApplyMark::default(),
+        );
+        fixture.pass(0);
+        fixture.reboot_onto(&new, saved_twins());
+        fixture.pass(0);
+        fixture.assert_held_for_moved_slots(&new[..1], "before asking again");
+
+        // The interface fails to list its devices at the next look.
+        fixture.tuner.state().backend.unlisted = Some("the driver didn't answer".into());
+        fixture.pass(45);
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        fixture.tuner.state().backend.unlisted = None;
+        fixture.pass(45);
+        assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4 after asking again)");
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
+    }
+
+    /// Under a start's hold the cards that changed slots are told as held for
+    /// the start's reason. When a save lifts that hold but not theirs, the
+    /// history has to say why they stay held, which it never had.
+    #[test]
+    fn a_hold_for_moved_slots_is_told_once_the_start_hold_is_lifted() {
+        let (twin, lone) = (on(TWIN, 4), on(LONE, 6));
+        let known = format!("\"{TWIN}\" = \"{} {}\"\n", on(TWIN, 3), on(TWIN, 4));
+        let mark = FakeApplyMark::left_behind();
+        *mark.cards_text() = Some(known);
+        let mut settings = saved_twins();
+        settings.push(setting_for(&lone, -5));
+        let devices = vec![device_on(TWIN, 4), device_on(TWIN, 5), device_on(LONE, 6)];
+        let mut fixture = Fixture::over(devices, settings.clone(), mark);
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert!(
+            fixture.told().contains(&TuningEvent::about(&twin, HistoryKind::Contested, HELD_TEXT)),
+            "(history under the start's hold): expected the start's reason for {twin}"
+        );
+
+        // A save for the other model lifts the start's hold, not the twins'.
+        settings[2] = setting_for(&lone, -15);
+        fixture.tuning.set_settings(settings, fixture.now);
+        fixture.pass(0);
+        let told = fixture.told();
+        assert!(
+            told.contains(&held_for_slots(&twin)),
+            "(history after the start's hold was lifted): expected {:?} | received: {told:?}",
+            held_for_slots(&twin)
+        );
+        assert_eq!(fixture.power_limit_of(&lone), -15, "(the card that was saved)");
+        fixture.assert_held_for_moved_slots(&[twin], "after the save");
+    }
+
+    /// A look made before the profile is read finds no setting that names a
+    /// card. It must not take the renumbered keys as the known ones: the
+    /// settings read late would find nothing to hold, and the card on bus 4
+    /// would get the values saved for the other.
+    #[test]
+    fn cards_are_neither_judged_nor_learned_while_the_profile_is_unread() {
+        let new = [on(TWIN, 4), on(TWIN, 5)];
+        let known = format!("\"{TWIN}\" = \"{} {}\"\n", on(TWIN, 3), on(TWIN, 4));
+        let mut fixture = Fixture::unread(FakeApplyMark::holding_cards_text(&known));
+        fixture.tuner.state().backend.devices = vec![device_on(TWIN, 4), device_on(TWIN, 5)];
+
+        assert!(fixture.tuning.first_look_pending(fixture.now));
+        fixture.pass(0);
+        assert_eq!(
+            fixture.mark.cards_text().clone(),
+            Some(known),
+            "(cards kept after a look with the profile unread): expected the keys as they were"
+        );
+
+        fixture.tuning.set_settings_read_late(saved_twins(), fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.writes(), 0, "(writes after the late read): expected none");
+        fixture.assert_held_for_moved_slots(&new[..1], "after the late read");
+    }
+
+    #[test]
+    fn with_nothing_to_look_at_no_cards_file_is_written() {
+        let fixture = Fixture::new(Vec::new());
+        assert_eq!(
+            *fixture.mark.cards_text(),
+            None,
+            "(cards kept before any look): expected nothing"
+        );
     }
 
     #[test]
@@ -3999,6 +4850,27 @@ mod tests {
             "(told file): expected it removed when nothing is told | received: it exists"
         );
         mark.remember_told("");
+    }
+
+    #[test]
+    fn the_cards_seen_are_a_file_that_comes_and_goes() {
+        let scratch = TempDir::created("tuning", "cards");
+        let mut mark = FileApplyMark::in_directory(scratch.path().to_owned());
+        assert_eq!(mark.cards(), "", "(directory with no file)");
+
+        let cards = "\"gpu.amd-699f\" = \"gpu.amd-699f.bus-3\"\n";
+        mark.remember_cards(cards);
+        let file = scratch.path().join(CARDS_FILE);
+        assert!(file.is_file(), "(cards file): expected {file:?} to exist | received: nothing");
+        let reader = FileApplyMark::in_directory(scratch.path().to_owned());
+        assert_eq!(reader.cards(), cards, "(seen by another handle, as after a restart)");
+
+        mark.remember_cards("");
+        assert!(
+            !file.exists(),
+            "(cards file): expected it removed when nothing is kept | received: it exists"
+        );
+        mark.remember_cards("");
     }
 
     #[test]
