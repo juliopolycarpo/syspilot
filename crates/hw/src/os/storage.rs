@@ -165,11 +165,13 @@ pub(crate) trait HealthBackend: Send {
 /// What opening a drive gives: the counters and the health read apart, each
 /// with its own handle. A handle opened without `FILE_FLAG_OVERLAPPED` runs
 /// one request at a time, so a counter read sharing the handle of a slow
-/// health read would wait for it.
+/// health read would wait for it. `health` is `None` when the second handle
+/// couldn't be opened: the drive then has its counters and no temperature or
+/// wear.
 pub(crate) struct OpenedDrive {
     pub identity: DriveIdentity,
     pub counters: Box<dyn DriveBackend>,
-    pub health: Box<dyn HealthBackend>,
+    pub health: Option<Box<dyn HealthBackend>>,
 }
 
 /// Opens drives by number.
@@ -185,7 +187,7 @@ pub(crate) struct Drive {
     pub index: u32,
     pub identity: DriveIdentity,
     counters: Box<dyn DriveBackend>,
-    health: Box<dyn HealthBackend>,
+    health: Option<Box<dyn HealthBackend>>,
 }
 
 /// Opens every drive `opener` has, trying all numbers: gaps are normal.
@@ -682,21 +684,24 @@ fn open_drive_handle(index: u32) -> Option<OwnedHandle> {
 
 impl DriveOpener for WindowsDrives {
     /// Opens the drive twice, one handle for the counters and one for the
-    /// health reads. A drive that opens once and not again is left out.
+    /// health reads. A drive whose second open fails keeps its counters and
+    /// has no health.
     fn open(&mut self, index: u32) -> Option<OpenedDrive> {
         let counters = open_drive_handle(index)?;
-        let health = open_drive_handle(index)?;
+        let health = open_drive_handle(index);
         let identity = read_identity(&counters, index);
         let is_nvme = identity.bus == "NVMe";
         Some(OpenedDrive {
             identity,
             counters: Box::new(PhysicalCounters { handle: counters }),
-            health: Box::new(PhysicalHealth {
-                handle: health,
-                is_nvme,
-                queries: HealthQueries::new(),
-                answered: None,
-                reads_since_walk: 0,
+            health: health.map(|handle| -> Box<dyn HealthBackend> {
+                Box::new(PhysicalHealth {
+                    handle,
+                    is_nvme,
+                    queries: HealthQueries::new(),
+                    answered: None,
+                    reads_since_walk: 0,
+                })
             }),
         })
     }
@@ -867,14 +872,14 @@ impl DriveProvider {
         let mut sources = Vec::new();
         for (mut drive, device) in drives.into_iter().zip(names) {
             let throughput = drive.counters.io_counters().is_some();
-            let health = drive.health.health();
+            let health = drive.health.as_mut().map(|source| source.health()).unwrap_or_default();
             let (temperature, life) =
                 (health.temperature.is_some(), health.life_remaining.is_some());
             if !(throughput || temperature || life) {
                 continue;
             }
-            if temperature || life {
-                sources.push((sampled.len(), drive.health));
+            if let Some(source) = drive.health.filter(|_| temperature || life) {
+                sources.push((sampled.len(), source));
             }
             first.push(health);
             sampled.push(SampledDrive {
@@ -1681,6 +1686,8 @@ mod tests {
         health_delay: Duration,
         /// Whether the drives added next panic on health reads after the probe.
         health_panics: bool,
+        /// Drives whose second handle can't be opened.
+        without_health_handle: Vec<u32>,
     }
 
     impl FakeDisks {
@@ -1723,6 +1730,12 @@ mod tests {
             self
         }
 
+        /// Makes drive `index` open without a health handle, as a failed
+        /// second `CreateFileW` does.
+        fn without_health_handle(&mut self, index: u32) {
+            self.without_health_handle.push(index);
+        }
+
         /// The provider for every drive added so far, built at `now`.
         fn provider(&mut self, now: Instant) -> Option<DriveProvider> {
             DriveProvider::new(enumerate_drives(self), now)
@@ -1732,7 +1745,9 @@ mod tests {
     impl DriveOpener for FakeDisks {
         fn open(&mut self, index: u32) -> Option<OpenedDrive> {
             let (identity, counters, health) = self.present.remove(&index)?;
-            Some(OpenedDrive { identity, counters: Box::new(counters), health: Box::new(health) })
+            let health = (!self.without_health_handle.contains(&index))
+                .then(|| -> Box<dyn HealthBackend> { Box::new(health) });
+            Some(OpenedDrive { identity, counters: Box::new(counters), health })
         }
     }
 
@@ -2014,6 +2029,32 @@ mod tests {
             sample(&mut provider, due)[2..],
             [Some(41.0)],
             "(sample after the read): expected the new temperature"
+        );
+    }
+
+    /// Regression: a drive whose second handle failed to open was left out
+    /// altogether, where it used to show its throughput.
+    #[test]
+    fn a_drive_whose_health_handle_cannot_open_still_reports_its_counters() {
+        let mut disks = FakeDisks::default();
+        let reads = disks.add(
+            0,
+            "One handle",
+            &[counters(0, 0), counters(0, 0), counters(1_000, 500)],
+            &[health(Some(30.0), Some(90.0))],
+        );
+        disks.without_health_handle(0);
+        let start = Instant::now();
+        let mut provider = disks.provider(start).unwrap();
+        let keys: Vec<_> = provider.sensors().into_iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["disk0.read", "disk0.write"], "(sensors): expected counters only");
+        assert!(provider.health.is_none(), "(health thread): expected none");
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "(health reads): expected none");
+        sample(&mut provider, start);
+        assert_eq!(
+            sample(&mut provider, start + ONE_SECOND),
+            [Some(1_000.0), Some(500.0)],
+            "(sample): expected the throughput"
         );
     }
 

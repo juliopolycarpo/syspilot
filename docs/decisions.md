@@ -3421,7 +3421,8 @@ so reads never queue. The new values show from the first sample after the read
 ends. Each drive is opened twice, one handle for the counters and one for the
 health reads, because a handle opened without `FILE_FLAG_OVERLAPPED` runs one
 request at a time and the counter read would otherwise wait behind a slow
-health read. The probe's first health read stays on the calling thread. A
+health read; a drive whose second open fails keeps its counters and has no
+health. The probe's first health read stays on the calling thread. A
 thread that panics blanks the values instead of leaving the last one on show.
 Dropping the provider ends the thread.
 
