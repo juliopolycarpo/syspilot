@@ -1974,6 +1974,16 @@ mod tests {
             fixture
         }
 
+        /// The identical cards of [`saved_twins`], on buses 3 and 4, at a start
+        /// that left no mark and no keys seen.
+        fn twins_on_buses_3_and_4() -> Self {
+            Self::over(
+                vec![device_on(TWIN, 3), device_on(TWIN, 4)],
+                saved_twins(),
+                FakeApplyMark::default(),
+            )
+        }
+
         /// What the fake's driver does when a PCIe device ahead of the cards
         /// appears: the devices, in order, get these keys.
         fn renumber(&self, keys: &[String]) {
@@ -2049,11 +2059,7 @@ mod tests {
     #[test]
     fn identical_cards_whose_buses_were_renumbered_are_held_until_the_user_confirms() {
         let (old, new) = ([on(TWIN, 3), on(TWIN, 4)], [on(TWIN, 4), on(TWIN, 5)]);
-        let mut fixture = Fixture::over(
-            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
-            saved_twins(),
-            FakeApplyMark::default(),
-        );
+        let mut fixture = Fixture::twins_on_buses_3_and_4();
         fixture.pass(0);
         assert_eq!(
             (fixture.power_limit_of(&old[0]), fixture.power_limit_of(&old[1])),
@@ -2110,11 +2116,7 @@ mod tests {
     #[test]
     fn a_renumbering_seen_while_running_holds_the_cards_and_putting_it_back_ends_the_hold() {
         let (old, new) = ([on(TWIN, 3), on(TWIN, 4)], [on(TWIN, 4), on(TWIN, 5)]);
-        let mut fixture = Fixture::over(
-            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
-            saved_twins(),
-            FakeApplyMark::default(),
-        );
+        let mut fixture = Fixture::twins_on_buses_3_and_4();
         fixture.pass(0);
         let writes_before = fixture.writes();
 
@@ -2140,11 +2142,7 @@ mod tests {
     #[test]
     fn identical_cards_on_the_buses_they_had_are_applied_as_before() {
         let keys = [on(TWIN, 3), on(TWIN, 4)];
-        let mut fixture = Fixture::over(
-            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
-            saved_twins(),
-            FakeApplyMark::default(),
-        );
+        let mut fixture = Fixture::twins_on_buses_3_and_4();
         fixture.pass(0);
         fixture.reboot_onto(&keys, saved_twins());
         fixture.pass(0);
@@ -2194,11 +2192,7 @@ mod tests {
     /// the user, even on a bus that was one of the known ones.
     #[test]
     fn a_lone_card_left_of_two_identical_ones_is_held() {
-        let mut fixture = Fixture::over(
-            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
-            saved_twins(),
-            FakeApplyMark::default(),
-        );
+        let mut fixture = Fixture::twins_on_buses_3_and_4();
         fixture.pass(0);
         fixture.tuner.state().backend.devices.truncate(1);
         fixture.reboot_onto(&[on(TWIN, 4)], saved_twins());
@@ -2212,11 +2206,7 @@ mod tests {
     #[test]
     fn saving_values_for_a_held_card_confirms_it_and_applies_what_was_saved() {
         let new = [on(TWIN, 4), on(TWIN, 5)];
-        let mut fixture = Fixture::over(
-            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
-            saved_twins(),
-            FakeApplyMark::default(),
-        );
+        let mut fixture = Fixture::twins_on_buses_3_and_4();
         fixture.pass(0);
         fixture.reboot_onto(&new, saved_twins());
         fixture.pass(0);
@@ -2444,11 +2434,7 @@ mod tests {
     #[test]
     fn apply_again_confirms_the_cards_although_the_last_report_had_a_problem() {
         let new = [on(TWIN, 4), on(TWIN, 5)];
-        let mut fixture = Fixture::over(
-            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
-            saved_twins(),
-            FakeApplyMark::default(),
-        );
+        let mut fixture = Fixture::twins_on_buses_3_and_4();
         fixture.pass(0);
         fixture.reboot_onto(&new, saved_twins());
         fixture.pass(0);
@@ -3554,7 +3540,8 @@ mod tests {
     const STUCK_TUNER_LIMIT_MS: u32 = 100;
 
     #[test]
-    fn a_tuner_that_never_reports_is_given_up_on_at_the_timeout_without_waiting_for_it() {
+    fn a_tuner_that_never_reports_is_given_up_on_at_the_timeout_without_waiting_for_it_and_kept_for_the_next_job()
+     {
         // The second job is larger than a pipe's buffer, so that its write is
         // still under way when the timeout ends the tuner.
         let large = TuneJob {
@@ -3596,6 +3583,20 @@ mod tests {
             assert!(
                 took < Duration::from_secs(3),
                 "(time to give up on a tuner): expected about {STUCK_TUNER_LIMIT_MS} ms | received: {took:?}"
+            );
+            // The tuner ended at its timeout is kept for the next job to look
+            // at. The outcome above is the timeout's own message: a failed
+            // spawn is also an `Err`, and would leave nothing in `killed`.
+            let kept = killed.0.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+            assert!(
+                kept,
+                "(last killed tuner): expected the one ended at its timeout | received: none"
+            );
+            // The kill takes at once here, so the next job is let through.
+            assert_eq!(
+                settle_last_tuner(&killed, Duration::from_secs(10)),
+                Ok(()),
+                "(next job after the tuner ended at its timeout): expected it let through"
             );
         }
     }
@@ -3720,37 +3721,6 @@ mod tests {
         );
         let kept = killed.0.lock().unwrap_or_else(PoisonError::into_inner).is_some();
         assert!(!kept, "(last killed tuner): expected it forgotten once it ended");
-    }
-
-    #[test]
-    fn a_tuner_ended_at_its_timeout_is_kept_for_the_next_job() {
-        let tree = ProcessTreeJob::new().unwrap();
-        let killed = LastKilled::default();
-        let outcome = run_tuner(
-            TuneJob::default(),
-            || spawn_stuck_child(&tree),
-            STUCK_TUNER_LIMIT_MS,
-            PIPE_GRACE,
-            &killed,
-        );
-        // The timeout's own message: a failed spawn is also an `Err`, and
-        // would leave nothing in `killed` for the check below to find.
-        assert_eq!(
-            outcome,
-            Err("(tuner): expected its report within 0.1 s | received: nothing".to_owned()),
-            "(outcome of a tuner that never reports): expected the timeout's message"
-        );
-        let kept = killed.0.lock().unwrap_or_else(PoisonError::into_inner).is_some();
-        assert!(
-            kept,
-            "(last killed tuner): expected the one ended at its timeout | received: none"
-        );
-        // The kill takes at once here, so the next job is let through.
-        assert_eq!(
-            settle_last_tuner(&killed, Duration::from_secs(10)),
-            Ok(()),
-            "(next job after the tuner ended at its timeout is gone): expected it let through"
-        );
     }
 
     #[test]

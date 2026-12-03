@@ -1363,8 +1363,10 @@ mod tests {
         );
     }
 
+    /// Told and judged by the one run: the status and the history agree that
+    /// five restores a minute apart are no contest.
     #[test]
-    fn restores_spread_over_more_than_a_minute_are_not_a_contest() {
+    fn restores_spread_over_more_than_a_minute_are_neither_a_contest_nor_told_as_one() {
         let (options, mut keeper) = laptop();
         let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
         let start = Instant::now();
@@ -1384,6 +1386,15 @@ mod tests {
         assert_eq!(
             status.active_plan, BALANCED_PLAN,
             "(plan after the last restore): expected the kept plan"
+        );
+        let put_back = line(
+            HistoryKind::Restored,
+            r#"Put back "Balanced" as the plan in use after something else changed them"#,
+        );
+        assert_eq!(
+            told(&mut keeper),
+            vec![put_back; 5],
+            "(five restores a minute apart): expected five put-back lines and no hold-back line"
         );
     }
 
@@ -2131,30 +2142,6 @@ mod tests {
             told(&mut keeper),
             [line(HistoryKind::Restored, r#"Put back 1 setting of "Balanced""#)],
             "(apply again): expected the put back told, without a cause, and no new hold-back"
-        );
-    }
-
-    #[test]
-    fn restores_spread_over_more_than_a_minute_are_not_told_as_a_hold_back() {
-        let (options, mut keeper) = laptop();
-        let config = apply(&mut keeper, &PowerConfig::default(), PowerChange::Enforce(true));
-        let start = Instant::now();
-        for minute in 0..5 {
-            options.activate_externally(SAVER);
-            keeper.trigger(
-                PowerTrigger::Changed,
-                &config,
-                start + Duration::from_secs(61 * minute),
-            );
-        }
-        let put_back = line(
-            HistoryKind::Restored,
-            r#"Put back "Balanced" as the plan in use after something else changed them"#,
-        );
-        assert_eq!(
-            told(&mut keeper),
-            vec![put_back; 5],
-            "(five restores a minute apart): expected five put-back lines and no hold-back line"
         );
     }
 
