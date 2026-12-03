@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
     Checks that Invoke-BoundedProcess returns a program's exit code and
-    stops one that runs past its limit, and that it captures what a program
-    prints, also for one it had to stop.
+    stops one that runs past its limit, that it captures what a program
+    prints, also for one it had to stop, and that a program's input is the
+    input file's bytes and nothing more.
 
 .DESCRIPTION
     Runs Windows PowerShell as the program: once ending at once with a
@@ -144,8 +145,42 @@ try {
     $waited = ((Get-Date) - $started).TotalSeconds
     Assert-Equal 'failure of a program that never reads a large input' '(never-reading program): expected powershell.exe to end within 2 s | received: still running, so it was stopped' $message
     Assert-Equal 'large input stopped at the limit, not when the program ended' $true ($waited -lt 20)
+
+    # Every byte value, as a package is, under a UTF-8 console input encoding
+    # with a byte order mark: Windows PowerShell 5.1 fed that mark ahead of
+    # the file, so sign-release.ps1 refused a good signature (#441). CI's
+    # console isn't UTF-8, so the test makes it so. The program prints the
+    # bytes it read as hex.
+    $binaryInput = Join-Path $bracketFolder 'all-bytes.bin'
+    $allBytes = [byte[]] (0..255)
+    [IO.File]::WriteAllBytes($binaryInput, $allBytes)
+    $hex = "`"`$in = [Console]::OpenStandardInput(); `$read = New-Object IO.MemoryStream; `$in.CopyTo(`$read); [BitConverter]::ToString(`$read.ToArray())`""
+    $before = [Console]::InputEncoding
+    try {
+        try {
+            [Console]::InputEncoding = [Text.Encoding]::UTF8
+        } catch {
+            throw "(console input encoding): expected to set UTF-8 for the byte order mark test | received: $($_.Exception.Message)"
+        }
+        $lines = $null
+        $code = Invoke-BoundedProcess -What 'binary-reading program' -FilePath $powershell -Arguments '-NoProfile', '-Command', $hex -InputFile $binaryInput -Seconds 60 -Output ([ref] $lines)
+        Assert-Equal 'exit code of a program that reads every byte value' 0 $code
+        Assert-Equal 'bytes a program read under a UTF-8 console, without a byte order mark' ([BitConverter]::ToString($allBytes)) (@($lines) -join '|')
+        Assert-Equal 'console input encoding after the call' 'utf-8 with 3 preamble bytes' "$([Console]::InputEncoding.WebName) with $([Console]::InputEncoding.GetPreamble().Length) preamble bytes"
+    } finally {
+        [Console]::InputEncoding = $before
+    }
 } finally {
     Remove-Item -LiteralPath $bracketFolder -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# The encoding a start swaps in, by the console's: UTF-8 loses its byte
+# order mark and keeps its code page, one with no mark needs no swap, and
+# any other with a mark is refused by name instead of fed into the input.
+$plain = Get-InputEncodingWithoutPreamble ([Text.Encoding]::UTF8)
+Assert-Equal 'encoding swapped in for UTF-8 with a byte order mark' 'code page 65001 with 0 preamble bytes' "code page $($plain.CodePage) with $($plain.GetPreamble().Length) preamble bytes"
+Assert-Equal 'encoding swapped in for UTF-8 without a byte order mark' $true ($null -eq (Get-InputEncodingWithoutPreamble (New-Object Text.UTF8Encoding $false)))
+Assert-Equal 'encoding swapped in for ASCII' $true ($null -eq (Get-InputEncodingWithoutPreamble ([Text.Encoding]::ASCII)))
+Assert-Equal 'failure for UTF-32 with a byte order mark' '(standard input): expected a console input encoding with no byte order mark, or UTF-8 | received: utf-32' (Get-ThrownMessage { Get-InputEncodingWithoutPreamble ([Text.Encoding]::UTF32) })
 
 Complete-Assertion 'bounded process'

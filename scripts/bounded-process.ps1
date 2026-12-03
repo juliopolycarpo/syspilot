@@ -20,6 +20,25 @@ function Split-CapturedText([string] $Text) {
     }
 }
 
+# The encoding to start a program in so that its redirected standard input
+# begins with the input file's first byte, or $null when `$Encoding`, the
+# console's input encoding, already does. Windows PowerShell 5.1 (.NET
+# Framework) has no ProcessStartInfo.StandardInputEncoding: Process.Start
+# wraps the pipe in a StreamWriter in [Console]::InputEncoding and flushes its
+# preamble at once, so with a UTF-8 console every input began with a byte
+# order mark and sign-release.ps1 checked a signature over the wrong bytes
+# (#441). The same code page without the preamble leaves the console's code
+# page as it is. PowerShell 7 drops the preamble itself.
+function Get-InputEncodingWithoutPreamble([Parameter(Mandatory)] [Text.Encoding] $Encoding) {
+    if ($Encoding.GetPreamble().Length -eq 0) {
+        return $null
+    }
+    if ($Encoding.CodePage -ne 65001) {
+        throw "(standard input): expected a console input encoding with no byte order mark, or UTF-8 | received: $($Encoding.WebName)"
+    }
+    New-Object Text.UTF8Encoding $false
+}
+
 # The text a stream task read, waiting a little for it: a child that
 # outlived its parent can hold the pipe open past the parent's end.
 function Get-StreamText($Task) {
@@ -40,9 +59,10 @@ function Get-StreamText($Task) {
 # of the failure, since the caller never gets to read `$Output`. Without it
 # the program shares this console's output.
 #
-# With `$InputFile`, the bytes of that file are the program's standard input.
-# The limit covers feeding it too, so a program that never reads it is
-# stopped, not waited on.
+# With `$InputFile`, the bytes of that file, and only those, are the
+# program's standard input (see Get-InputEncodingWithoutPreamble). The limit
+# covers feeding it too, so a program that never reads it is stopped, not
+# waited on.
 function Invoke-BoundedProcess {
     param(
         [Parameter(Mandatory)] [string] $What,
@@ -70,10 +90,28 @@ function Invoke-BoundedProcess {
     $source = $null
     $process = $null
     try {
+        # The console's input encoding while a plain one stands in for it.
+        $consoleEncoding = $null
         if ($InputFile) {
             $source = [IO.File]::OpenRead($InputFile)
+            $plain = if ($PSVersionTable.PSEdition -eq 'Desktop') { Get-InputEncodingWithoutPreamble ([Console]::InputEncoding) }
+            if ($plain) {
+                $saved = [Console]::InputEncoding
+                try {
+                    [Console]::InputEncoding = $plain
+                } catch {
+                    # The setter calls SetConsoleCP, which fails with no console.
+                    throw "(standard input): expected to start $([IO.Path]::GetFileName($FilePath)) with no byte order mark on its input | received: $($_.Exception.Message)"
+                }
+                $consoleEncoding = $saved
+            }
         }
-        $process = [Diagnostics.Process]::Start($info)
+        try {
+            $process = [Diagnostics.Process]::Start($info)
+        } finally {
+            # Only the start reads it: the writer keeps the encoding it got.
+            if ($consoleEncoding) { [Console]::InputEncoding = $consoleEncoding }
+        }
         $deadline = (Get-Date).AddSeconds($Seconds)
         # Both streams are read from the start, so a program that fills one
         # pipe can't block on it while this waits on the other.
