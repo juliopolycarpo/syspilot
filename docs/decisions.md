@@ -2500,8 +2500,9 @@ something is taken, so the box never sees it; any other goes on as before.
 The dialogs and the number boxes are left to the toolkit. A `ContentDialog`
 presses its focused button on Enter and closes on Escape. The dialogs that
 delete open on Cancel (#106), so Enter there keeps what the user has; the
-others open on their action button, so Enter does what they offer. That was
-already so, and a runner check confirmed it for all six dialogs (#326).
+dialog for a tweak that weakens security does too (decision 76). The others
+open on their action button, so Enter does what they offer. A runner check
+confirmed this for all six dialogs (#326), before decision 76.
 
 **Why.** windows-reactor 0.101 has `KeyAccelerator`, but only on `Button` and
 `Grid`, for Enter and a few other keys and no Escape, and `on_preview_key_down`
@@ -3014,3 +3015,26 @@ nothing for one that went away, until the next time it is built. That is what it
 did before a worker failed, since the hub's list never changed while it lived.
 A sensor whose label changes between probes reads nothing in the replacement,
 because the match is on the whole spec.
+
+## 76. The dialog for a tweak that weakens security opens on Cancel
+
+**Decision.** `Dialog::Weakens` opens with focus on Cancel, through
+`Dialog::default_button` and `ContentDialog::default_button`, as the three
+dialogs that delete do (#106). Enter or Space pressed as it appears closes it
+and leaves the tweak off. "Turn on anyway" takes a Tab or a click. The other
+two dialogs, the Advanced level and a device's tuning values, still open on
+their action button.
+
+**Why.** Decision 62 left this dialog on its action button on the ground that a
+tweak can be turned off again. That holds for the setting, but not for the
+exposure: the PC is less protected from the moment the request is applied. A
+dialog that exists to slow that down shouldn't be passed by a key that was
+already on its way. The answer that changes nothing is the safe default for
+"is this what you meant?".
+
+**Alternative.** Leaving it on the action button and relying on the wording
+alone was dropped: the text is read after the key has been pressed. Moving the
+other two dialogs the same way was not asked for: showing a level changes no
+setting, and the tuning dialog is about unstable clocks, not about protection.
+
+**Cost.** One more key press for someone who turns such a tweak on on purpose.

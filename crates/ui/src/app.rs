@@ -296,18 +296,18 @@ impl Dialog {
     /// The button the dialog opens with focus on, which Enter or Space then
     /// presses.
     ///
-    /// Cancel for what deletes something the user can't get back, so that a key
-    /// pressed as the dialog appears keeps everything as it was. The others
-    /// leave the toolkit's choice (the action button): turning something on or
-    /// showing a level can be turned off again.
+    /// Cancel for what deletes something the user can't get back and for a
+    /// tweak that makes the PC less protected, so that a key pressed as the
+    /// dialog appears keeps everything as it was (decisions 62 and 76). The
+    /// others leave the toolkit's choice (the action button): showing a level
+    /// or setting a device's values can be undone with no loss.
     fn default_button(&self) -> ContentDialogButton {
         match self {
-            Self::RemoveCustom { .. } | Self::ClearHistory | Self::RemovePlan { .. } => {
-                ContentDialogButton::Close
-            }
-            Self::Weakens { .. } | Self::AdvancedLevel | Self::Tuning { .. } => {
-                ContentDialogButton::None
-            }
+            Self::RemoveCustom { .. }
+            | Self::ClearHistory
+            | Self::RemovePlan { .. }
+            | Self::Weakens { .. } => ContentDialogButton::Close,
+            Self::AdvancedLevel | Self::Tuning { .. } => ContentDialogButton::None,
         }
     }
 }
@@ -2031,13 +2031,14 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_that_deletes_opens_on_cancel_and_the_others_keep_the_toolkits_choice() {
-        let deleting = [
+    fn a_dialog_that_deletes_or_weakens_opens_on_cancel_and_the_others_keep_the_toolkits_choice() {
+        let guarded = [
             Dialog::ClearHistory,
             Dialog::RemoveCustom { id: "custom.a".into(), title: "A".into() },
             Dialog::RemovePlan { guid: "g".into(), name: "n".into() },
+            Dialog::Weakens { id: "a".into(), title: "A".into(), risk: "x".into() },
         ];
-        for dialog in deleting {
+        for dialog in guarded {
             let received = dialog.default_button();
             assert_eq!(
                 received,
@@ -2046,7 +2047,6 @@ mod tests {
             );
         }
         let reversible = [
-            Dialog::Weakens { id: "a".into(), title: "A".into(), risk: "x".into() },
             Dialog::AdvancedLevel,
             Dialog::Tuning { name: "Example GPU".into(), action: TuningAction::ApplyAgain },
         ];
