@@ -11,6 +11,7 @@
 //! message for them.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::RemoteDesktop::{
@@ -128,14 +129,18 @@ pub fn watch(window: HWND, on_change: impl Fn(bool) + 'static) -> Option<bool> {
     // belongs to another thread.
     let session_registered =
         unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } != 0;
-    let state = Box::into_raw(Box::new(Watch {
+    // The subclass owns one strong reference, which `WM_NCDESTROY` gives up.
+    // Each message in flight holds another for as long as it runs (see
+    // `hold_watch`), so a callback that destroys its own window can't free the
+    // state it is running from.
+    let state = Rc::into_raw(Rc::new(Watch {
         reasons: Cell::new(reasons),
         session_registered,
         on_change: Box::new(on_change),
     }));
-    // SAFETY: `watch_procedure` matches `SUBCLASSPROC`; `state` is a live
-    // allocation that `watch_procedure` takes back when the window is
-    // destroyed. The call fails for a window of another thread.
+    // SAFETY: `watch_procedure` matches `SUBCLASSPROC`; `state` is the
+    // subclass's strong reference, which `watch_procedure` takes back when the
+    // window is destroyed. The call fails for a window of another thread.
     let installed =
         unsafe { SetWindowSubclass(window, Some(watch_procedure), SUBCLASS_ID, state as usize) };
     if installed == 0 {
@@ -143,11 +148,28 @@ pub fn watch(window: HWND, on_change: impl Fn(bool) + 'static) -> Option<bool> {
             // SAFETY: undoes the registration made above for the same window.
             unsafe { WTSUnRegisterSessionNotification(window) };
         }
-        // SAFETY: the subclass was not installed, so nothing else has `state`.
-        drop(unsafe { Box::from_raw(state) });
+        // SAFETY: the subclass was not installed, so its reference is still
+        // the one `into_raw` gave up, and nothing else has `state`.
+        drop(unsafe { Rc::from_raw(state) });
         return None;
     }
     Some(reasons.unseen())
+}
+
+/// Takes a strong reference to the watch behind a subclass's reference data,
+/// to keep it alive for one message.
+///
+/// # Safety
+///
+/// `state` must be the pointer `watch` made with `Rc::into_raw`, and the
+/// subclass's own reference must not have been given up yet.
+unsafe fn hold_watch(state: usize) -> Rc<Watch> {
+    let pointer = state as *const Watch;
+    // SAFETY: the caller says `pointer` came from `Rc::into_raw` and the
+    // subclass's reference is alive, so the count is at least one.
+    unsafe { Rc::increment_strong_count(pointer) };
+    // SAFETY: the count was raised above, so this reference is ours to drop.
+    unsafe { Rc::from_raw(pointer) }
 }
 
 /// The subclass's window procedure.
@@ -159,25 +181,22 @@ unsafe extern "system" fn watch_procedure(
     _subclass_id: usize,
     state: usize,
 ) -> LRESULT {
+    // SAFETY: `state` is what `watch` gave `SetWindowSubclass`, and the
+    // subclass's reference is given up only at `WM_NCDESTROY`, the last message
+    // the window gets. This reference keeps the watch alive until the handler
+    // returns, also when a callback destroys the window and `WM_NCDESTROY`
+    // arrives from inside it.
+    let watch = unsafe { hold_watch(state) };
     match message {
         WM_SIZE => {
-            // SAFETY: `state` is the allocation `watch` made for this
-            // subclass; it is freed only at `WM_NCDESTROY`, which is the
-            // last message the window gets, and nothing but shared
-            // references to it exist.
-            let watch = unsafe { &*(state as *const Watch) };
             if let Some(minimised) = minimised_by_size_type(wparam) {
                 watch.change(|reasons| Reasons { minimised, ..reasons });
             }
         }
         WM_WTSSESSION_CHANGE => {
-            // SAFETY: as for `WM_SIZE`.
-            let watch = unsafe { &*(state as *const Watch) };
             watch.change(|reasons| reasons.after_session_event(wparam));
         }
         WM_DESTROY => {
-            // SAFETY: as for `WM_SIZE`.
-            let watch = unsafe { &*(state as *const Watch) };
             if watch.session_registered {
                 // SAFETY: gives up the registration `watch` made for this
                 // window, which still exists: the call the documentation asks
@@ -191,8 +210,9 @@ unsafe extern "system" fn watch_procedure(
             // message.
             unsafe { RemoveWindowSubclass(window, Some(watch_procedure), SUBCLASS_ID) };
             // SAFETY: the subclass is gone, so no later message reaches
-            // `state`, which `watch` leaked for this moment.
-            drop(unsafe { Box::from_raw(state as *mut Watch) });
+            // `state`; this gives up the reference `watch` leaked for this
+            // moment. Any message still running holds its own.
+            drop(unsafe { Rc::from_raw(state as *const Watch) });
         }
         _ => {}
     }
@@ -724,6 +744,45 @@ mod tests {
 
         drop(window);
         assert!(*dropped.borrow(), "(callback of a destroyed window): expected it dropped");
+    }
+
+    #[test]
+    fn a_callback_that_destroys_its_window_ends_the_watch_without_touching_freed_state() {
+        /// Says when it is dropped.
+        struct Flag(Rc<RefCell<bool>>);
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                *self.0.borrow_mut() = true;
+            }
+        }
+
+        let window = HiddenWindow::create(WS_OVERLAPPEDWINDOW);
+        let handle = window.0 as usize;
+        let dropped = Rc::new(RefCell::new(false));
+        let flag = Flag(Rc::clone(&dropped));
+        // What the callback saw of its own captured state right after the
+        // window was destroyed from inside it.
+        let dropped_in_callback = Rc::new(RefCell::new(None));
+        let seen = Rc::clone(&dropped_in_callback);
+        let seen_flag = Rc::clone(&dropped);
+        watch(window.0, move |_| {
+            _ = &flag;
+            // SAFETY: the window is alive and belongs to this thread.
+            unsafe { DestroyWindow(handle as HWND) };
+            *seen.borrow_mut() = Some(*seen_flag.borrow());
+        });
+
+        window.resized(SIZE_MINIMIZED);
+
+        assert_eq!(
+            *dropped_in_callback.borrow(),
+            Some(false),
+            "(callback that destroyed its window): expected its state kept until it returned | received: dropped during the call"
+        );
+        assert!(
+            *dropped.borrow(),
+            "(callback of a destroyed window): expected it dropped once the message ended"
+        );
     }
 
     #[test]
