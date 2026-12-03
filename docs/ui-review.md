@@ -64,7 +64,8 @@ built top to bottom.
 A page with a text box or a dialog also gets its keys pressed: type in the box
 (UI Automation's value pattern), press Enter and Escape with the keyboard and
 compare with decision 62. The table there says what each box does; a dialog
-that deletes must stay open on Cancel, so Enter in it keeps everything.
+that deletes, and the one for a tweak that weakens security, must stay open on
+Cancel, so Enter in it keeps everything.
 
 ## What is not covered
 
