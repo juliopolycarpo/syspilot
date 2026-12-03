@@ -923,6 +923,14 @@ but it is a write through the same mutex that failed the restore, so it often
 fails too; then the fan stays at its last duty and the record stays until a
 step or the next start's recovery hands it back.
 
+A restore that went through but whose record couldn't be cleared (a full disk,
+a read-only data directory) is not repeated: the channel remembers that its
+registers are back with the BIOS, and every retry, a tick's, a stop's and the
+drop's, only tries to clear the record. Repeating the restore wrote the duty
+and mode saved at takeover over a channel the BIOS already runs, about once a
+second for as long as the store kept failing. The memory is dropped when the
+record is cleared and when control is taken again.
+
 **Cost.** A plan change on a held bus costs up to two bus waits per channel (the
 restore and the try at full duty), about 200 ms for one channel and 600 ms for
 three, before the sample is read; with more channels than that it can still
