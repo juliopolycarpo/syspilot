@@ -25,6 +25,7 @@ ed25519-compact = { version = "2.6", default-features = false }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Networking_WinHttp",
+    "Win32_Storage_FileSystem",
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

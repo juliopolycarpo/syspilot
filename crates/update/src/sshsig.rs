@@ -59,8 +59,11 @@ pub struct FileSignature {
     signature: [u8; 64],
 }
 
+/// What an error about a signature or a key starts with.
+const PROBLEM_LABEL: &str = "(signature)";
+
 fn problem(expected: &str, received: impl std::fmt::Display) -> String {
-    format!("(signature): expected {expected} | received: {received}")
+    format!("{PROBLEM_LABEL}: expected {expected} | received: {received}")
 }
 
 /// Decodes standard base64 with padding. White space is skipped, as the
@@ -232,9 +235,24 @@ impl FileSignature {
     }
 }
 
+/// What an error about one line of the signers file starts with.
+fn signers_label(line: usize) -> String {
+    format!("(installer/update-signers line {line})")
+}
+
 /// An error about one line of the signers file, with the line's number.
 fn signers_problem(line: usize, expected: &str, received: impl std::fmt::Display) -> String {
-    format!("(installer/update-signers line {line}): expected {expected} | received: {received}")
+    format!("{}: expected {expected} | received: {received}", signers_label(line))
+}
+
+/// Moves an error made by [`problem`] (the base64 and key decoding, which
+/// the signature file shares) to line `line` of the signers file: the same
+/// words under the signers label.
+fn on_signers_line(line: usize, error: String) -> String {
+    match error.strip_prefix(PROBLEM_LABEL) {
+        Some(rest) => format!("{}{rest}", signers_label(line)),
+        None => error,
+    }
 }
 
 /// Splits `text` at every character `is_separator` accepts, except inside
@@ -322,9 +340,13 @@ fn parse_signers(text: &str) -> Result<Vec<Key>, String> {
         if let Some(options) = options {
             check_signer_options(number, options)?;
         }
-        let encoded =
-            key_fields.first().ok_or_else(|| problem("a key after ssh-ed25519", "nothing"))?;
-        keys.push(typed_value(&decode_base64(encoded)?, "public key")?);
+        let encoded = key_fields
+            .first()
+            .ok_or_else(|| signers_problem(number, "a key after ssh-ed25519", "nothing"))?;
+        let key = decode_base64(encoded)
+            .and_then(|blob| typed_value(&blob, "public key"))
+            .map_err(|error| on_signers_line(number, error))?;
+        keys.push(key);
     }
     Ok(keys)
 }
@@ -592,11 +614,57 @@ mod tests {
         assert_eq!(parse_signers("# nothing\n\nname only\n"), Ok(Vec::new()));
         assert_eq!(
             parse_signers("name ssh-ed25519 AAAA"),
-            Err("(signature): expected 4 bytes of public key | received: 3".to_owned())
+            Err("(installer/update-signers line 1): expected 4 bytes of public key | received: 3"
+                .to_owned())
         );
         assert_eq!(
             parse_signers("name ssh-ed25519"),
-            Err("(signature): expected a key after ssh-ed25519 | received: nothing".to_owned())
+            Err("(installer/update-signers line 1): expected a key after ssh-ed25519 | received: nothing"
+                .to_owned())
+        );
+    }
+
+    #[test]
+    fn a_signers_line_with_a_bad_key_names_its_line() {
+        // Cut short: three bytes cannot hold a length.
+        assert_eq!(
+            parse_signers("# keys\nname ssh-ed25519 AAAA"),
+            Err("(installer/update-signers line 2): expected 4 bytes of public key | received: 3"
+                .to_owned())
+        );
+        // Not base64, with options in front of the key type.
+        assert_eq!(
+            parse_signers("\nname namespaces=\"syspilot-update\" ssh-ed25519 A!AA"),
+            Err(
+                "(installer/update-signers line 2): expected base64 text | received: the byte 0x21"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn only_errors_with_the_signature_label_move_to_a_signers_line() {
+        assert_eq!(
+            on_signers_line(4, problem("base64 text", "the byte 0x21")),
+            "(installer/update-signers line 4): expected base64 text | received: the byte 0x21"
+        );
+        let other = "something else".to_owned();
+        assert_eq!(on_signers_line(4, other.clone()), other);
+    }
+
+    #[test]
+    fn a_signers_line_that_ends_at_the_key_type_names_its_line() {
+        // The principal is `a`, so the line is `a ssh-ed25519`, on line 3.
+        assert_eq!(
+            parse_signers("# keys\n\na ssh-ed25519"),
+            Err("(installer/update-signers line 3): expected a key after ssh-ed25519 | received: nothing"
+                .to_owned())
+        );
+        // With options in front the key type is still the last field.
+        assert_eq!(
+            parse_signers("a namespaces=\"syspilot-update\" ssh-ed25519\n"),
+            Err("(installer/update-signers line 1): expected a key after ssh-ed25519 | received: nothing"
+                .to_owned())
         );
     }
 

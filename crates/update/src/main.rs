@@ -15,7 +15,10 @@
 
 mod github;
 mod msi;
+mod partial;
 mod release;
+#[cfg(test)]
+mod scratch;
 mod sshsig;
 mod version;
 

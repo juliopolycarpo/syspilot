@@ -53,8 +53,8 @@ pub fn is_download_leftover(name: &str) -> bool {
 /// skipped, so one stuck file never keeps a download from starting. A skipped
 /// leftover is removed by a later call, and never read in the meantime: the
 /// updater installs the package it has just verified, by its own name, and
-/// creates that file over any leftover of the same name or fails there with
-/// a message that names it.
+/// never writes to a leftover of the same name: it fails there with a message
+/// that says something still has the last download open.
 ///
 /// Fails only when `directory` can't be listed.
 pub fn clear_downloads(directory: &Path) -> io::Result<()> {
