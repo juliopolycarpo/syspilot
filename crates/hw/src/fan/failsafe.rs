@@ -1328,8 +1328,6 @@ impl FanController {
         let mut events = Vec::new();
         // A tick means the final stop ended some time ago: the drop that
         // comes after it has no stop's time to spend.
-        // A tick means the final stop ended some time ago: the drop that
-        // comes after it has no stop's time to spend.
         self.drop_deadline = None;
         if self.mode != Mode::Running {
             for channel in &mut self.channels {
