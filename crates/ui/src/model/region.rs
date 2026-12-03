@@ -21,6 +21,11 @@ pub const SYNC_SWITCH: &str = "region.sync-clock";
 pub const AUTO_TIME_ZONE_SWITCH: &str = "region.auto-time-zone";
 /// Key under which the automatic time switch waits for the service.
 pub const AUTO_TIME_SWITCH: &str = "region.auto-time";
+/// Key under which an edit of the languages or keyboards waits for the
+/// service. An edit is the whole new list, built from the list as last
+/// reported, so the next one is built only after a load has shown this one.
+/// The colon keeps the key apart from the catalog's `region.*` entry IDs.
+pub const LANGUAGES_EDIT: &str = "region:languages";
 /// The first item of the default keyboard list: no override.
 pub const FIRST_KEYBOARD: &str = "The first keyboard of the first language";
 /// The banner while the service writes the user's language settings.

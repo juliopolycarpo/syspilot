@@ -47,93 +47,22 @@ pub fn can_start(can_change: bool, request_out: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::Arc;
 
     use syspilot_proto::message::Request;
-    use syspilot_proto::region::RegionChoices;
 
-    use super::super::settling::Settling;
+    use super::super::tests::{
+        RecordingBackground, RecordingService, answer_sent, app_on, demo_snapshot,
+    };
+    use super::super::{App, Page};
     use super::*;
-    use crate::backend::{Backend, Failure, Listener};
-    use crate::model::{Hardware, Snapshot};
+    use crate::backend::Failure;
 
-    /// A service that takes its time: it records every request that reaches
-    /// it and hands out the answer the test chose, when the test says so.
-    struct SlowBackend {
-        received: Mutex<Vec<Request>>,
-        answer: Result<(), Failure>,
-    }
-
-    impl SlowBackend {
-        fn answering(answer: Result<(), Failure>) -> Self {
-            Self { received: Mutex::new(Vec::new()), answer }
-        }
-
-        fn received(&self) -> usize {
-            self.received.lock().map_or(0, |received| received.len())
-        }
-    }
-
-    impl Backend for SlowBackend {
-        fn load(&self) -> Result<Snapshot, Failure> {
-            Ok(Snapshot::default())
-        }
-
-        fn load_without_hardware(&self) -> Result<Snapshot, Failure> {
-            Ok(Snapshot::default())
-        }
-
-        fn load_hardware(&self) -> Result<Hardware, Failure> {
-            Err(Failure::NotRunning)
-        }
-
-        fn send(&self, request: &Request) -> Result<(), Failure> {
-            if let Ok(mut received) = self.received.lock() {
-                received.push(request.clone());
-            }
-            self.answer.clone()
-        }
-
-        fn listen(&self) -> Result<Box<dyn Listener>, Failure> {
-            Err(Failure::NotRunning)
-        }
-
-        fn region_choices(&self) -> Result<RegionChoices, Failure> {
-            Ok(RegionChoices::default())
-        }
-    }
-
-    /// The app's side of a button, as `App::send_action` does it: a click
-    /// goes out only when [`can_start`] allows, and is counted until answered.
-    struct Button<'a> {
-        action: Action,
-        request: Request,
-        settling: &'a mut Settling,
-        backend: &'a SlowBackend,
-    }
-
-    impl Button<'_> {
-        fn enabled(&self) -> bool {
-            can_start(true, self.settling.is_out(&self.action.key()))
-        }
-
-        /// A click: sends when enabled. Returns whether it did.
-        fn click(&mut self) -> bool {
-            if !self.enabled() {
-                return false;
-            }
-            self.settling.sent(&self.action.key());
-            // The answer is not delivered yet: `answer` does that.
-            _ = self.backend.send(&self.request);
-            true
-        }
-
-        /// The service's answer reaches the app.
-        fn answer(&mut self, result: Result<(), Failure>) {
-            let mut pending = HashMap::new();
-            self.settling.answered(&self.action.key(), result.is_ok(), &mut pending);
-        }
+    /// An app on the Home page of a service that answers every request with
+    /// `answer`, and the background its work goes to.
+    fn clicking(answer: Result<(), Failure>) -> (App, Arc<RecordingService>, RecordingBackground) {
+        let service = RecordingService::answering(answer, demo_snapshot());
+        (app_on(&service, Page::Home), service, RecordingBackground::default())
     }
 
     #[test]
@@ -176,6 +105,8 @@ mod tests {
         }
     }
 
+    /// These drive `App::send_action` itself: taking the `can_start` check out
+    /// of it sends the second request.
     #[test]
     fn a_second_click_while_the_first_is_on_its_way_sends_nothing() {
         for (action, request) in [
@@ -186,24 +117,34 @@ mod tests {
             (Action::ApplyPower, Request::ApplyPower),
             (Action::ApplyRegion, Request::ApplyRegion),
         ] {
-            let backend = SlowBackend::answering(Ok(()));
-            let mut settling = Settling::default();
-            let mut button = Button {
-                action: action.clone(),
-                request,
-                settling: &mut settling,
-                backend: &backend,
-            };
-            assert!(button.click(), "({action:?}, first click): expected it to send");
-            assert!(!button.enabled(), "({action:?}, in flight): expected the button disabled");
-            assert!(!button.click(), "({action:?}, second click): expected nothing sent");
+            let (mut app, service, background) = clicking(Ok(()));
+            app.send_action(&action, request.clone(), &background);
+            assert!(
+                !app.can_start(&action),
+                "({action:?}, in flight): expected the button disabled"
+            );
+            app.send_action(&action, request, &background);
+            answer_sent(&mut app, &background);
+            let received = service.received();
             assert_eq!(
-                backend.received(),
+                received.len(),
                 1,
-                "({action:?}, two clicks): expected one request to reach the service | received: {}",
-                backend.received()
+                "({action:?}, two clicks): expected one request to reach the service | received: {received:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_click_without_the_right_to_change_sends_nothing() {
+        let (mut app, service, background) = clicking(Ok(()));
+        app.snapshot.elevated = false;
+        app.send_action(&Action::ApplyPower, Request::ApplyPower, &background);
+        answer_sent(&mut app, &background);
+        let received = service.received();
+        assert!(
+            received.is_empty(),
+            "(standard user clicks Apply again): expected nothing sent | received: {received:?}"
+        );
     }
 
     #[test]
@@ -215,31 +156,29 @@ mod tests {
             (Err(Failure::NotRunning), "service not running"),
         ];
         for (answer, case) in answers {
-            let backend = SlowBackend::answering(answer.clone());
-            let mut settling = Settling::default();
-            let mut button = Button {
-                action: Action::Update,
-                request: Request::InstallUpdate,
-                settling: &mut settling,
-                backend: &backend,
-            };
-            assert!(button.click(), "({case}, first click): expected it to send");
-            button.answer(answer);
-            assert!(button.enabled(), "({case}, answered): expected the button enabled again");
-            assert!(button.click(), "({case}, click after the answer): expected it to send");
+            let (mut app, service, background) = clicking(answer);
+            app.send_action(&Action::Update, Request::InstallUpdate, &background);
+            answer_sent(&mut app, &background);
+            assert!(
+                app.can_start(&Action::Update),
+                "({case}, answered): expected the button enabled again"
+            );
+            app.send_action(&Action::Update, Request::InstallUpdate, &background);
+            answer_sent(&mut app, &background);
+            let received = service.received();
             assert_eq!(
-                backend.received(),
+                received.len(),
                 2,
-                "({case}): expected both clicks to reach the service"
+                "({case}): expected both clicks to reach the service | received: {received:?}"
             );
         }
     }
 
     #[test]
     fn a_button_waits_only_for_its_own_request() {
-        let backend = SlowBackend::answering(Ok(()));
-        let mut settling = Settling::default();
-        settling.sent(&Action::Reapply("a".to_owned()).key());
+        let (mut app, _service, background) = clicking(Ok(()));
+        let tweak = Action::Reapply("a".to_owned());
+        app.send_action(&tweak, Request::Reapply { id: "a".to_owned() }, &background);
         for other in [
             Action::Reapply("b".to_owned()),
             Action::Update,
@@ -247,14 +186,8 @@ mod tests {
             Action::ApplyPower,
             Action::ApplyRegion,
         ] {
-            let button = Button {
-                action: other.clone(),
-                request: Request::ApplyPower,
-                settling: &mut settling,
-                backend: &backend,
-            };
             assert!(
-                button.enabled(),
+                app.can_start(&other),
                 "({other:?} while Apply again on tweak a is out): expected it enabled"
             );
         }

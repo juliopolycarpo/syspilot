@@ -3266,3 +3266,37 @@ refusal, not a resize, because the kernel can't grow an object that exists.
 learn it, which changes the protocol. A service can't remove the name of an
 object another process has open. Refusing, as before, leaves the service down
 for as long as anyone holds a handle.
+
+## 81. An edit built from a reported list waits for the load that shows the last one
+
+**Decision.** The app counts an edit of the languages and keyboards under the
+key `region:languages` (`LANGUAGES_EDIT`), as a switch or an "Apply again"
+button is counted under its own. While a request under the key is out, or its
+answer hasn't been shown by a load that started after it (`Settling::is_settled`),
+the language controls are disabled and `App::edit_languages` sends nothing. A
+refusal ends the wait at once, since nothing changed.
+
+**Why.** An edit is the whole new list, built from `user.languages` as last
+reported. Removing Portuguese and then German from English, Portuguese and
+German, quickly, sent English and German, then English and Portuguese: the
+second list was made before the report lost Portuguese, so it put it back. The
+old guard looked at `user.applying`, which only turns true once a status that
+says so arrives, so a click made between the first click and that status passed.
+
+The Power page's "Add" and "Save" for a plan are counted the same way, under
+`power:add-plan` and `power:rename-plan`, but only while the request is out:
+the first click takes the typed name out of the form, so a second click found
+no name and showed "A plan name needs 1 to 64 characters" for a plan that was
+being made. Their buttons are disabled meanwhile, and a second click sends
+nothing and says nothing. A refusal gives the name back only when the box is
+still empty, so text typed since stays.
+
+**Alternatives.** Building each edit on the list the previous edit sent was
+dropped: the app would then hold a second copy of the list that the service can
+refuse or change, and show it before the service said so. Queuing the second
+edit until the first is shown was dropped: the user chose it from a screen that
+no longer matches.
+
+**Cost.** The language controls are off for one round trip after each edit,
+which also covers the display language, format and country lists that share the
+`usable` flag of the section.

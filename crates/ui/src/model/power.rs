@@ -20,6 +20,11 @@ pub const KEEP_SWITCH: &str = "power:keep";
 pub const HIBERNATION_SWITCH: &str = "power:hibernation";
 /// Key under which the fast startup switch waits for the service.
 pub const FAST_STARTUP_SWITCH: &str = "power:fast-startup";
+/// Key under which "Add" waits for the service. It counts the request that
+/// makes a plan, so a second click sends nothing; no switch shows it.
+pub const ADD_PLAN_REQUEST: &str = "power:add-plan";
+/// Key under which "Save" of a plan's new name waits for the service.
+pub const RENAME_PLAN_REQUEST: &str = "power:rename-plan";
 
 /// The timeouts offered for a screen, sleep or hibernation timeout, in
 /// seconds: the steps Windows Settings offers, with "Never" (0) last as
@@ -574,6 +579,16 @@ pub enum PlanDraft {
     Add(String),
     /// The GUID of a plan to rename and the new name.
     Rename(String, String),
+}
+
+impl PlanDraft {
+    /// The key the request is counted under while it is out.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Add(_) => ADD_PLAN_REQUEST,
+            Self::Rename(..) => RENAME_PLAN_REQUEST,
+        }
+    }
 }
 
 impl PowerForm {
@@ -1241,6 +1256,25 @@ mod tests {
             Some((HIGH.into(), "Fast".into())),
             "(rename refused): expected the rename box open again with the name"
         );
+    }
+
+    #[test]
+    fn an_add_and_a_rename_are_counted_under_keys_of_their_own() {
+        let add = PlanDraft::Add("Quiet".into()).key();
+        let rename = PlanDraft::Rename(HIGH.into(), "Fast".into()).key();
+        assert_eq!(add, ADD_PLAN_REQUEST, "(Add): expected its own key | received: {add}");
+        assert_eq!(
+            rename, RENAME_PLAN_REQUEST,
+            "(Rename): expected its own key | received: {rename}"
+        );
+        assert_ne!(add, rename, "(Add and Rename): expected different keys | received: {add}");
+        for key in [add, rename] {
+            assert!(
+                key.starts_with("power:")
+                    && ![KEEP_SWITCH, HIBERNATION_SWITCH, FAST_STARTUP_SWITCH].contains(&key),
+                "(key {key}): expected a power: key no switch has"
+            );
+        }
     }
 
     #[test]

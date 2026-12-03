@@ -147,7 +147,10 @@ fn plan_card(
     let renaming = app.power_form.renaming.as_ref().filter(|(guid, _)| *guid == plan.guid);
     let (text, controls): (View, View) = if let Some((_, name)) = renaming {
         let problem = power_model::typed_name_problem(power, name, Some(&plan.guid));
-        let savable = power_model::rename_entered(&plan.name, name) && problem.is_none();
+        // Not while a save is out: its answer decides what the form shows.
+        let savable = power_model::rename_entered(&plan.name, name)
+            && problem.is_none()
+            && !app.plan_request_out(power_model::RENAME_PLAN_REQUEST);
         let field = TextBox::new()
             .text(name.clone())
             .automation_name(format!("New name of {}", plan.name))
@@ -248,6 +251,9 @@ fn plan_card(
 fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View {
     let enabled = app.can_change();
     let problem = power_model::typed_name_problem(power, &app.power_form.name, None);
+    // Not while an add is out: the box was emptied by it, and its answer
+    // gives the name back if the service refuses.
+    let addable = enabled && !app.plan_request_out(power_model::ADD_PLAN_REQUEST);
     let name = StackPanel::new().spacing(GAP_TIGHT).children((
         widgets::caption("Name"),
         // Enter is Add and Escape empties the box.
@@ -262,7 +268,7 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
                 })),
             widgets::on_enter_escape(
                 context,
-                keys::add_plan(enabled, &app.power_form.name, problem.is_some()),
+                keys::add_plan(addable, &app.power_form.name, problem.is_some()),
                 input(PowerInput::Add),
                 input(PowerInput::NewName(String::new())),
             ),
@@ -282,7 +288,7 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
     ));
     let add = Button::new()
         .style(ButtonStyle::Accent)
-        .is_enabled(enabled && power_model::name_entered(&app.power_form.name) && problem.is_none())
+        .is_enabled(addable && power_model::name_entered(&app.power_form.name) && problem.is_none())
         .vertical_alignment(VerticalAlignment::Bottom)
         .grid_column(2)
         .on_click(context.message(input(PowerInput::Add)))
