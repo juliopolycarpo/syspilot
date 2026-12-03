@@ -211,7 +211,7 @@ try {
     Assert-Same 'script installer removed' $false (Test-Path -LiteralPath (Join-Path $folder 'install.ps1'))
     Assert-Same 'script uninstaller removed' $false (Test-Path -LiteralPath (Join-Path $folder 'uninstall.ps1'))
     $staged = Join-Path $repository "dist\$instance-$built-x64\README.md"
-    Assert-Same 'older file replaced' (Get-FileHash $staged).Hash (Get-FileHash (Join-Path $folder 'README.md')).Hash
+    Assert-Same 'older file replaced' (Get-FileHash -LiteralPath $staged).Hash (Get-FileHash -LiteralPath (Join-Path $folder 'README.md')).Hash
     Assert-Same 'PawnIO modules installed' ($stagedModules -join ', ') ((Get-ModuleName (Join-Path $folder 'pawnio-modules')) -join ', ')
     # @(): PowerShell hands a single result back as the item, not as a list.
     $entries = @(Get-InstalledEntries)

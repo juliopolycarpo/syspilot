@@ -44,7 +44,7 @@ try {
     # A relative path is taken from PowerShell's location, and the file name
     # in the line carries no folder.
     Remove-Item -LiteralPath "$package.sha256"
-    Push-Location $root
+    Push-Location -LiteralPath $root
     try {
         Write-Checksum 'SysPilot-[0.0.0]-x64.msi' | Out-Null
     } finally {
