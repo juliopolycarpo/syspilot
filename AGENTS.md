@@ -36,7 +36,7 @@ cargo build --workspace
   `./scripts/test-app-diagnostics.ps1`, `./scripts/test-make-icon.ps1`,
   `./scripts/test-pawnio-modules.ps1`, `./scripts/test-release-package.ps1`,
   `./scripts/test-service-version.ps1`, `./scripts/test-package-output.ps1`,
-  `./scripts/test-literal-path.ps1` (CI runs these in
+  `./scripts/test-literal-path.ps1`, `./scripts/test-workflow-permissions.ps1` (CI runs these in
   pwsh and Windows PowerShell 5.1),
   `./scripts/test-window-finder.ps1` (needs a desktop).
 - Installer: `cargo xtask fetch-modules`, `./scripts/package.ps1` (builds release unless
