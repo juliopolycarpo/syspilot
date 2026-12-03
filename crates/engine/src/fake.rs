@@ -312,10 +312,12 @@ impl FakeServices {
     }
 
     /// Makes `set_start_type` fail partway for `service` when it sets an
-    /// automatic start: the start type is stored and then the call answers
-    /// access denied, as Windows does when `ChangeServiceConfig2W` refuses
-    /// the delayed-start flag after `ChangeServiceConfigW` has changed the
-    /// start type.
+    /// automatic start, either kind: the start type becomes automatic, the
+    /// delayed-start flag keeps its old value, and the call answers access
+    /// denied. That is what Windows leaves when `ChangeServiceConfig2W`
+    /// refuses the flag after `ChangeServiceConfigW` wrote the start type, so
+    /// a request for a delayed start reads as automatic unless the service
+    /// was delayed already.
     pub fn refuse_delayed_start(&self, service: &str) {
         lock(&self.0).delay_refused.insert(service.to_ascii_lowercase());
     }
@@ -351,13 +353,28 @@ impl Services for FakeServices {
             if read_start(&registry, service)?.is_none() {
                 return Err(OsError::new(OsErrorKind::NotFound, context, 1060));
             }
-            store_start(&registry, service, start);
+            if delay_refused {
+                // `ChangeServiceConfigW` wrote an automatic start for both
+                // kinds; the flag keeps what it held.
+                let key = service_key(service);
+                let automatic = Some(RegValue::from_dword(2));
+                lock(&registry.0).store(&Hive::Machine, &key, "Start", automatic);
+            } else {
+                store_start(&registry, service, start);
+            }
             state.changes += 1;
             return if delay_refused { Err(refusal()) } else { Ok(()) };
         }
         match state.start.get_mut(&name) {
             Some(current) => {
-                *current = start;
+                *current = match (delay_refused, *current) {
+                    // As above. Without the registry, the flag is only what
+                    // the stored start type says, so a service that was not
+                    // delayed automatic reads as automatic.
+                    (true, ServiceStart::AutomaticDelayed) => ServiceStart::AutomaticDelayed,
+                    (true, _) => ServiceStart::Automatic,
+                    (false, _) => start,
+                };
                 state.changes += 1;
                 if delay_refused { Err(refusal()) } else { Ok(()) }
             }
@@ -1611,25 +1628,45 @@ mod tests {
 
     #[test]
     fn a_refused_delayed_start_leaves_the_start_type_changed_for_an_automatic_start_only() {
-        let services = FakeServices::default();
-        services.install("Svc", ServiceStart::Disabled);
-        services.refuse_delayed_start("Svc");
+        // With the start types in the fake's own map and in a linked registry.
+        for linked in [false, true] {
+            let services = FakeServices::default();
+            if linked {
+                services.link_to(&FakeRegistry::default());
+            }
+            services.install("Svc", ServiceStart::Disabled);
+            services.refuse_delayed_start("Svc");
 
-        assert_eq!(
-            services.set_start_type("Svc", ServiceStart::Manual),
-            Ok(()),
-            "(manual start): expected no delayed-start flag to refuse"
-        );
-        let error = services
-            .set_start_type("Svc", ServiceStart::AutomaticDelayed)
-            .expect_err("(automatic start): expected the delayed-start flag refused");
-        assert_eq!(error.kind, OsErrorKind::AccessDenied, "(refused delayed start): {error}");
-        assert_eq!(
-            services.start_type("Svc"),
-            Ok(Some(ServiceStart::AutomaticDelayed)),
-            "(refused delayed start): expected the start type already changed"
-        );
-        assert_eq!(services.engine_changes(), 2);
+            assert_eq!(
+                services.set_start_type("Svc", ServiceStart::Manual),
+                Ok(()),
+                "(manual start, linked: {linked}): expected no delayed-start flag to refuse"
+            );
+            let error = services
+                .set_start_type("Svc", ServiceStart::AutomaticDelayed)
+                .expect_err("(automatic start): expected the delayed-start flag refused");
+            assert_eq!(
+                error.kind,
+                OsErrorKind::AccessDenied,
+                "(refused, linked: {linked}): {error}"
+            );
+            // The flag keeps its old value: not delayed, so automatic.
+            assert_eq!(
+                services.start_type("Svc"),
+                Ok(Some(ServiceStart::Automatic)),
+                "(delayed start refused, linked: {linked}): expected an automatic start"
+            );
+            assert_eq!(services.engine_changes(), 2);
+
+            // A service that was delayed already keeps the flag.
+            services.install("Svc", ServiceStart::AutomaticDelayed);
+            let _ = services.set_start_type("Svc", ServiceStart::Automatic);
+            assert_eq!(
+                services.start_type("Svc"),
+                Ok(Some(ServiceStart::AutomaticDelayed)),
+                "(automatic start refused on a delayed service, linked: {linked}): expected delayed"
+            );
+        }
     }
 
     #[test]

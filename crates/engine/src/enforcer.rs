@@ -4160,6 +4160,48 @@ dc = 5
         assert!(enforcer.applied.is_empty(), "(units): expected none left");
     }
 
+    /// Windows writes an automatic start for a delayed one too, and then the
+    /// refused flag keeps its old value: the service reads automatic, not the
+    /// delayed automatic the entry wants. The unit is kept, reads as
+    /// different, and the original comes back when the entry is turned off.
+    #[test]
+    fn a_refused_delayed_start_leaves_a_service_that_reads_different_and_still_reverts() {
+        use crate::os::{ServiceStart, Services};
+        let fake = FakeOs::default();
+        fake.services.install("SysPilotTestSvc", ServiceStart::Manual);
+        fake.services.refuse_delayed_start("SysPilotTestSvc");
+        let entry = service_entry_wanting(syspilot_proto::action::StartType::AutomaticDelayed);
+        let mut enforcer = fresh_enforcer(&fake);
+        enforcer.configure(vec![entry.clone()], ["test.service".to_owned()]);
+        enforcer.reconcile();
+        let start = |fake: &FakeOs| fake.services.start_type("SysPilotTestSvc");
+        assert_eq!(
+            start(&fake),
+            Ok(Some(ServiceStart::Automatic)),
+            "(delayed flag refused): expected an automatic start, as Windows leaves it"
+        );
+        // The service doesn't match, so the unit's problem is what shows;
+        // the fake of the first reconcile would have read it as compliant if
+        // it stored the type that was asked for.
+        assert_eq!(
+            enforcer.status()[0].state,
+            ActionState::NotEnforceable {
+                reason: "configure service SysPilotTestSvc: access denied (error 5)".into()
+            },
+            "(delayed flag refused): expected the entry not in place, with the refusal"
+        );
+        assert_eq!(enforcer.applied.len(), 1, "(units): expected the unit kept");
+
+        enforcer.configure(vec![entry], []);
+        enforcer.reconcile();
+        assert_eq!(
+            start(&fake),
+            Ok(Some(ServiceStart::Manual)),
+            "(turned off): expected the original start type"
+        );
+        assert!(enforcer.applied.is_empty(), "(units): expected none left");
+    }
+
     /// The program the apply command of [`command_entry`] runs.
     const APPLY_PROGRAM: &str = r"C:\apply.exe";
 
