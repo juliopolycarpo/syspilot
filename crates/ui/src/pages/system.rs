@@ -1,15 +1,24 @@
 //! What this PC is made of.
 
+use std::collections::HashMap;
+
 use windows_reactor::*;
 
 use crate::app::App;
 use crate::model::{self, ViewLevel};
 use crate::widgets::{self, GAP_SMALL, GAP_TIGHT};
 
+/// The rows that have a value, each keyed by its label, so that a value that
+/// appears or goes away doesn't move the keys of the rows after it. A label
+/// that repeats in one list gets the number of the repeat after it.
 fn facts(rows: impl IntoIterator<Item = (String, String)>) -> View {
-    let rows = rows.into_iter().filter(|(_, value)| !value.is_empty()).enumerate().map(
-        |(index, (label, value))| KeyedView::new(index.to_string(), widgets::fact(label, value)),
-    );
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let rows = rows.into_iter().filter(|(_, value)| !value.is_empty()).map(|(label, value)| {
+        let times = seen.entry(label.clone()).or_insert(0);
+        *times += 1;
+        let key = if *times == 1 { label.clone() } else { format!("{label} #{times}") };
+        KeyedView::new(key, widgets::fact(label, value))
+    });
     widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(rows)).into()
 }
 
@@ -52,4 +61,128 @@ pub fn view(app: &App) -> View {
         ));
     }
     widgets::page("System", "What this PC is made of.", content)
+}
+
+#[cfg(test)]
+mod tests {
+    use syspilot_proto::message::{InfoSection, SystemInfo, SystemSummary};
+
+    use super::*;
+    use crate::model::Snapshot;
+
+    fn rows(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items.iter().map(|(label, value)| ((*label).to_owned(), (*value).to_owned())).collect()
+    }
+
+    /// What `facts` draws for the rows given as (key, label, value), with the
+    /// keys spelled out.
+    fn expected_facts(keyed: &[(&str, &str, &str)]) -> View {
+        let rows = keyed
+            .iter()
+            .map(|(key, label, value)| KeyedView::new(*key, widgets::fact(*label, *value)));
+        widgets::card().content(StackPanel::new().spacing(GAP_SMALL).keyed_children(rows)).into()
+    }
+
+    #[test]
+    fn a_row_with_no_value_is_left_out_and_the_rest_keep_their_labels_as_keys() {
+        let received = facts(rows(&[("Computer", "WORKSTATION"), ("Model", ""), ("BIOS", "F4")]));
+        assert_eq!(
+            received,
+            expected_facts(&[("Computer", "Computer", "WORKSTATION"), ("BIOS", "BIOS", "F4")]),
+            "(facts with one empty value): expected the Model row left out | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn a_value_that_appears_does_not_change_the_keys_of_the_rows_after_it() {
+        let without = facts(rows(&[("Computer", "WORKSTATION"), ("Model", ""), ("BIOS", "F4")]));
+        let with =
+            facts(rows(&[("Computer", "WORKSTATION"), ("Model", "Example board"), ("BIOS", "F4")]));
+        assert_eq!(
+            without,
+            expected_facts(&[("Computer", "Computer", "WORKSTATION"), ("BIOS", "BIOS", "F4")]),
+            "(Model empty): expected the keys Computer and BIOS | received: {without:?}"
+        );
+        assert_eq!(
+            with,
+            expected_facts(&[
+                ("Computer", "Computer", "WORKSTATION"),
+                ("Model", "Model", "Example board"),
+                ("BIOS", "BIOS", "F4"),
+            ]),
+            "(Model set): expected BIOS to keep its key | received: {with:?}"
+        );
+    }
+
+    #[test]
+    fn a_label_that_repeats_gets_a_key_of_its_own() {
+        let received = facts(rows(&[("Slot", "A1"), ("Slot", "A2"), ("Size", "16 GB")]));
+        assert_eq!(
+            received,
+            expected_facts(&[
+                ("Slot", "Slot", "A1"),
+                ("Slot #2", "Slot", "A2"),
+                ("Size", "Size", "16 GB"),
+            ]),
+            "(repeated label): expected the second Slot keyed apart | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn a_pc_with_no_details_says_so_instead_of_listing_empty_rows() {
+        let app = App::showing(Snapshot::default());
+        let expected = widgets::page(
+            "System",
+            "What this PC is made of.",
+            [KeyedView::new(
+                "summary",
+                widgets::dim("The service reports no details about this PC."),
+            )],
+        );
+        let received = view(&app);
+        assert_eq!(
+            received, expected,
+            "(system page with no details): expected the one line | received: {received:?}"
+        );
+    }
+
+    #[test]
+    fn a_pc_with_details_lists_the_known_ones_and_points_to_the_advanced_level() {
+        let snapshot = Snapshot {
+            system: SystemInfo {
+                summary: SystemSummary {
+                    computer: "WORKSTATION".into(),
+                    gpus: vec!["GPU one".into(), "GPU two".into()],
+                    memory_bytes: 16 * 1024 * 1024 * 1024,
+                    ..SystemSummary::default()
+                },
+                sections: vec![InfoSection { title: "Processor".into(), rows: Vec::new() }],
+            },
+            ..Snapshot::default()
+        };
+        let app = App::showing(snapshot);
+        let expected = widgets::page(
+            "System",
+            "What this PC is made of.",
+            [
+                KeyedView::new(
+                    "summary",
+                    expected_facts(&[
+                        ("Computer", "Computer", "WORKSTATION"),
+                        ("Graphics", "Graphics", "GPU one, GPU two"),
+                        ("Memory", "Memory", &model::bytes_text(16.0 * 1024.0 * 1024.0 * 1024.0)),
+                    ]),
+                ),
+                KeyedView::new(
+                    "more",
+                    widgets::caption("The Advanced level lists every component in detail."),
+                ),
+            ],
+        );
+        let received = view(&app);
+        assert_eq!(
+            received, expected,
+            "(system page at the default level): expected the known facts and the Advanced note | received: {received:?}"
+        );
+    }
 }
