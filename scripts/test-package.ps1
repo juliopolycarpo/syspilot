@@ -60,9 +60,10 @@ if (-not ([Security.Principal.WindowsPrincipal] $identity).IsInRole($administrat
 # Fails the test unless `$received` is `$expected`. `$detail` is a script block
 # that is run only on a failure, and what it returns is added to the message:
 # for the things that are expensive or only worth saying when they went wrong.
-function Assert-Same([string] $what, $expected, $received, [scriptblock] $detail = $null) {
-    # The comparison is assert.ps1's: it checks the types and refuses a list.
-    $failure = Get-EqualityFailure $what $expected $received
+function Assert-Same([string] $what, $expected, $received, [scriptblock] $detail = $null, [switch] $IgnoreCase) {
+    # The comparison is assert.ps1's: it checks the types, compares text with
+    # its case unless `$IgnoreCase` is given, and refuses a list.
+    $failure = Get-EqualityFailure $what $expected $received -IgnoreCase:$IgnoreCase
     if ($failure) {
         $more = if ($detail) { " ($(& $detail))" } else { '' }
         throw "$failure$more"
@@ -212,12 +213,15 @@ try {
     Assert-Same 'script uninstaller removed' $false (Test-Path -LiteralPath (Join-Path $folder 'uninstall.ps1'))
     $staged = Join-Path $repository "dist\$instance-$built-x64\README.md"
     Assert-Same 'older file replaced' (Get-FileHash -LiteralPath $staged).Hash (Get-FileHash -LiteralPath (Join-Path $folder 'README.md')).Hash
-    Assert-Same 'PawnIO modules installed' ($stagedModules -join ', ') ((Get-ModuleName (Join-Path $folder 'pawnio-modules')) -join ', ')
+    # File names: Windows treats two spellings of one as the same file.
+    Assert-Same 'PawnIO modules installed' ($stagedModules -join ', ') ((Get-ModuleName (Join-Path $folder 'pawnio-modules')) -join ', ') -IgnoreCase
     # @(): PowerShell hands a single result back as the item, not as a list.
     $entries = @(Get-InstalledEntries)
     Assert-Same 'entries in Installed apps' 1 $entries.Count
     Assert-Same 'installed version' $built $entries[0].DisplayVersion
-    Assert-Same 'installed location' "$folder\" $entries[0].InstallLocation
+    # A path: the installer may spell Program Files in another case than the
+    # environment variable does.
+    Assert-Same 'installed location' "$folder\" $entries[0].InstallLocation -IgnoreCase
 
     # 2. An update, with a profile to keep and the app open.
     $profile = Join-Path $logs 'profile.toml'

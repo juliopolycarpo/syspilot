@@ -10,7 +10,8 @@
     leave 0 there, not the code of that command; one with a failed case has to
     leave 1 and list each failure. Values that PowerShell calls equal but
     that have two types, such as 0 and '', have to fail, and a list on either
-    side has to throw, not be filtered by -ne. Needs nothing else,
+    side has to throw, not be filtered by -ne. Text that differs only in case
+    has to fail, unless -IgnoreCase is given. Needs nothing else,
     so CI runs it, in PowerShell 7 and in Windows PowerShell 5.1.
 
 .EXAMPLE
@@ -72,6 +73,13 @@ try {
     Assert-Equal 'a refused list records no failure' 0 $script:failures.Count
     Assert-Equal 'equal strings have no failure' $null (Get-EqualityFailure 'text' 'a, b' 'a, b')
     Assert-Equal 'different strings fail' '(text): expected a | received: b' (Get-EqualityFailure 'text' 'a' 'b')
+    # Text is compared with its case; -IgnoreCase opts out for a pair whose
+    # case has no meaning.
+    Assert-Equal 'a different case fails' '(text): expected A | received: a' (Get-EqualityFailure 'text' 'A' 'a')
+    Assert-Equal 'a different case fails, the other way' '(text): expected hash | received: HASH' (Get-EqualityFailure 'text' 'hash' 'HASH')
+    Assert-Equal 'a different case passes with -IgnoreCase' $null (Get-EqualityFailure 'text' 'A' 'a' -IgnoreCase)
+    Assert-Equal 'a different text still fails with -IgnoreCase' '(text): expected a | received: b' (Get-EqualityFailure 'text' 'a' 'b' -IgnoreCase)
+    Assert-Equal 'a different type still fails with -IgnoreCase' '(type): expected 0 [Int32] | received: nothing [String]' (Get-EqualityFailure 'type' 0 '' -IgnoreCase)
     Assert-Equal 'a thrown message' 'boom' (Get-ThrownMessage { throw 'boom' })
     Assert-Equal 'nothing thrown' 'nothing thrown' (Get-ThrownMessage { 1 + 1 })
 
@@ -80,6 +88,15 @@ try {
     $passing = Invoke-CaseScript (New-CaseScript 'passing' "Assert-Equal 'int' 4 (2 + 2)`nAssert-Equal 'text' 'a' 'a'`nAssert-Equal 'bool' `$true `$true`nAssert-Equal 'null' `$null `$null`nComplete-Assertion 'passing'")
     Assert-Equal 'passing: exit code' 0 $passing.Code
     Assert-Output 'passing: report' $passing.Output 'passing: all cases passed'
+
+    # 1b. A pair that differs only in case fails by default and passes with
+    # -IgnoreCase, through Assert-Equal and not only Get-EqualityFailure.
+    $caseFailing = Invoke-CaseScript (New-CaseScript 'case-failing' ("Assert-Equal 'upper and lower' 'A' 'a'", "`$script:failures", "Complete-Assertion 'case-failing'" -join "`n"))
+    Assert-Equal 'case: exit code of a different case' 1 $caseFailing.Code
+    Assert-Output 'case: failure of a different case' $caseFailing.Output '(upper and lower): expected A | received: a'
+    $caseIgnored = Invoke-CaseScript (New-CaseScript 'case-ignored' "Assert-Equal 'upper and lower' 'A' 'a' -IgnoreCase`nComplete-Assertion 'case-ignored'")
+    Assert-Equal 'case: exit code with -IgnoreCase' 0 $caseIgnored.Code
+    Assert-Output 'case: report with -IgnoreCase' $caseIgnored.Output 'case-ignored: all cases passed'
 
     # 2. Four cases fail: exit code 1, each is listed and no pass is claimed.
     # Two differ in value. The other two are equal to -eq across two types, 0
