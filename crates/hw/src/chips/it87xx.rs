@@ -61,9 +61,21 @@ const DUTY_EXTENDED: [u8; 6] = [0x63, 0x6B, 0x73, 0x7B, 0xA3, 0xAB];
 const FAN_COUNTS_PER_MINUTE: f64 = 1.35e6;
 /// A voltage register at full scale is clipped.
 const VOLTAGE_CLIPPED: u8 = 0xFF;
-/// Voltage inputs fed by the chip's internal 2:1 divider: input 7 is the standby
-/// rail and input 8 the battery. Linux `it87` doubles both (`in_scaled`).
-const INTERNAL_RAIL_INPUTS: [usize; 2] = [7, 8];
+/// Voltage inputs the Linux `it87` driver doubles (`in_scaled`) because the
+/// chip feeds them through an internal 2:1 divider. Input 7 is the standby
+/// rail and input 8 the battery, on every chip with a scaled converter.
+const STANDBY_AND_BATTERY_INPUTS: u16 = (1 << 7) | (1 << 8);
+/// Input 9 is AVCC on a chip with the AVCC3 feature (`has_avcc3`), always
+/// behind the divider.
+const AVCC3_INPUT: u16 = 1 << 9;
+/// Input 3 is AVCC only when [`PIN_SELECT_REGISTER`] says the pin carries it.
+const AVCC_VIN3_INPUT: u16 = 1 << 3;
+/// Logical device of the GPIO block, which holds [`PIN_SELECT_REGISTER`].
+pub const GPIO_LOGICAL_DEVICE: u8 = 0x07;
+/// Super I/O configuration register "pin selection 2" (`IT87_SIO_PINX2_REG`).
+pub const PIN_SELECT_REGISTER: u8 = 0x2C;
+/// Bit of [`PIN_SELECT_REGISTER`] that puts AVCC on voltage input 3.
+const PIN_SELECT_AVCC_ON_VIN3: u8 = 0x01;
 
 /// The chips this module knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,9 +127,9 @@ struct Spec {
     /// [`SHARED_INPUT_SELECT`] says. Chips with temperatures 4 to 6 and without
     /// this read all three as temperatures (IT8655E and IT8665E).
     shared_inputs: bool,
-    /// Voltage inputs 7 and 8 (VSB and the battery) sit behind a divider inside
-    /// the chip, so a count is half the rail: [`INTERNAL_RAIL_INPUTS`] read double.
-    internal_rails: bool,
+    /// Bit `n` is set when voltage input `n` sits behind a divider inside the
+    /// chip, so a count is half the rail and the input reads double.
+    doubled_inputs: u16,
 }
 
 impl Spec {
@@ -146,7 +158,7 @@ const fn spec(
         gain,
         alternate_sixth: false,
         shared_inputs: false,
-        internal_rails: false,
+        doubled_inputs: 0,
     }
 }
 
@@ -217,7 +229,44 @@ impl Chip {
     }
 
     fn spec(self) -> Spec {
-        Spec { internal_rails: self.has_internal_rails(), ..self.base_spec() }
+        self.spec_with(false)
+    }
+
+    /// The spec of the chip when [`PIN_SELECT_REGISTER`] does (`avcc_on_vin3`)
+    /// or does not put AVCC on voltage input 3.
+    fn spec_with(self, avcc_on_vin3: bool) -> Spec {
+        Spec { doubled_inputs: self.doubled_inputs(avcc_on_vin3), ..self.base_spec() }
+    }
+
+    /// Whether detection has to read [`PIN_SELECT_REGISTER`]: the chips for
+    /// which `it87` takes input 3 as AVCC when its bit 0 is set (the IT8620E
+    /// and IT8628E have their own branch of `it87_find` for it). The older
+    /// chips with the same bit are left out until someone checks them against
+    /// a board.
+    pub fn reads_avcc_pin_select(self) -> bool {
+        matches!(self, Self::It8620E | Self::It8628E)
+    }
+
+    /// Whether the chip has the AVCC3 feature: input 9 is AVCC behind the
+    /// divider. Mainline `it87` sets `FEAT_AVCC3` on the IT8603E, IT8613E,
+    /// IT8622E and IT8689E, of which this module knows two.
+    fn has_avcc3(self) -> bool {
+        matches!(self, Self::It8613E | Self::It8689E)
+    }
+
+    /// The inputs that read double, as a bit set (see [`Spec::doubled_inputs`]).
+    fn doubled_inputs(self, avcc_on_vin3: bool) -> u16 {
+        if !self.has_internal_rails() {
+            return 0;
+        }
+        let mut inputs = STANDBY_AND_BATTERY_INPUTS;
+        if self.has_avcc3() {
+            inputs |= AVCC3_INPUT;
+        }
+        if avcc_on_vin3 && self.reads_avcc_pin_select() {
+            inputs |= AVCC_VIN3_INPUT;
+        }
+        inputs
     }
 
     /// Whether inputs 7 and 8 read half their rail. The Linux `it87` driver
@@ -326,6 +375,11 @@ pub fn identify(id: u16) -> Option<Chip> {
         0x8695 => Chip::It87952E,
         _ => return None,
     })
+}
+
+/// Whether the value of [`PIN_SELECT_REGISTER`] puts AVCC on voltage input 3.
+pub fn avcc_is_on_vin3(pin_select: u8) -> bool {
+    pin_select & PIN_SELECT_AVCC_ON_VIN3 != 0
 }
 
 /// Reads one monitor register. `None` when the address port did not read
@@ -494,6 +548,15 @@ impl It87xx {
         reader
     }
 
+    /// Tells the reader what detection read from [`PIN_SELECT_REGISTER`]:
+    /// whether bit 0 puts AVCC on voltage input 3, which then reads double.
+    /// It counts only on the chips [`Chip::reads_avcc_pin_select`] names.
+    #[must_use]
+    pub fn with_avcc_on_vin3(mut self, avcc_on_vin3: bool) -> Self {
+        self.spec = self.chip.spec_with(avcc_on_vin3);
+        self
+    }
+
     fn read_register(&self, io: &mut dyn SuperIo, register: u8) -> Result<Option<u8>, BusError> {
         read_checked(io, self.base, self.chip, register)
     }
@@ -560,11 +623,8 @@ impl It87xx {
 
     /// Volts for the count read from voltage input `index`.
     fn volts(&self, index: usize, raw: u8) -> f64 {
-        let divider = if self.spec.internal_rails && INTERNAL_RAIL_INPUTS.contains(&index) {
-            2.0
-        } else {
-            1.0
-        };
+        let doubled = index < u16::BITS as usize && self.spec.doubled_inputs & (1 << index) != 0;
+        let divider = if doubled { 2.0 } else { 1.0 };
         f64::from(raw) * self.spec.gain * divider
     }
 
@@ -995,6 +1055,11 @@ mod tests {
         (Chip::It87952E, 0.011, true),
     ];
 
+    /// The chips of this module that mainline `it87` gives `FEAT_AVCC3`
+    /// (the IT8603E, IT8613E, IT8622E and IT8689E): input 9 is AVCC behind
+    /// the divider, and `it87_find` marks it internal.
+    const AVCC3_CHIPS: [Chip; 2] = [Chip::It8613E, Chip::It8689E];
+
     #[test]
     fn the_table_of_gains_names_every_chip_once() {
         let named: Vec<Chip> = GAIN_AND_DIVIDER.iter().map(|&(chip, ..)| chip).collect();
@@ -1022,12 +1087,14 @@ mod tests {
     /// reach it through an internal 2:1 divider. The Linux driver doubles
     /// them (`in_scaled`); this code published 1.6 V for a 3.3 V battery. A
     /// fixed count of 137 on each of inputs 3, 7, 8 and 9 gives the expected
-    /// volts per chip: inputs 3 and 9 depend on a configuration bit the code
-    /// does not read, so they stay as the converter reports them.
+    /// volts per chip: input 3 stays as the converter reports it here (see
+    /// `the_avcc_pin_select_bit_doubles_voltage_input_3`) and input 9 is
+    /// doubled only on the chips in `AVCC3_CHIPS`.
     #[test]
     fn the_standby_rail_and_the_battery_read_twice_the_converter_count() {
         for (chip_kind, gain, doubled) in GAIN_AND_DIVIDER {
             let chip = It87xx::new(chip_kind, 0, BASE);
+            let avcc3 = if AVCC3_CHIPS.contains(&chip_kind) { 2.0 * gain } else { gain } * 137.0;
             let mut io = replay(&registers(&[(0x23, 137), (0x27, 137), (0x28, 137), (0x2F, 137)]));
             let volts = chip.read_voltages(&mut io).unwrap();
             let rail = if doubled { 2.0 * gain } else { gain } * 137.0;
@@ -1038,7 +1105,7 @@ mod tests {
                 (3, expected(3, gain * 137.0)),
                 (7, expected(7, rail)),
                 (8, expected(8, rail)),
-                (9, expected(9, gain * 137.0)),
+                (9, expected(9, avcc3)),
             ] {
                 let got = volts.get(index).copied().flatten();
                 assert!(
@@ -1052,6 +1119,104 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Regression: VIN9 (register `0x2F`) is AVCC behind the divider on the
+    /// chips with `FEAT_AVCC3`, and it showed half of its 3.3 V rail. 150
+    /// counts of the IT8613E's 11 mV is 1.65 V at the converter, 3.30 V at the
+    /// rail.
+    #[test]
+    fn vin9_reads_twice_its_count_on_the_chips_with_an_avcc3_input() {
+        for chip_kind in AVCC3_CHIPS {
+            let mut chip = It87xx::new(chip_kind, 0, BASE);
+            let mut io = replay(&registers(&[(SHARED_INPUT_SELECT, 0), (0x2F, 0x96)]));
+            let channels = chip.discover(&mut io).unwrap();
+            let values = chip.read(&mut io).unwrap();
+            let vin9 = channels
+                .iter()
+                .position(|channel| channel.key == "board.vin9")
+                .and_then(|position| values[position])
+                .unwrap_or(f64::NAN);
+            let gain = chip_kind.spec().gain;
+            assert!(
+                (vin9 - 150.0 * gain * 2.0).abs() < 1e-9,
+                "({} VIN9 at 150 counts): expected {} V | received: {vin9} V",
+                chip_kind.name(),
+                150.0 * gain * 2.0
+            );
+        }
+        let it8613e = It87xx::new(Chip::It8613E, 0, BASE);
+        let mut io = replay(&registers(&[(0x2F, 0x96)]));
+        let volts = it8613e.read_voltages(&mut io).unwrap();
+        assert!(
+            volts[9].is_some_and(|volts| (volts - 3.30).abs() < 1e-9),
+            "(IT8613E VIN9 at 0x96): expected 3.30 V | received: {:?}",
+            volts[9]
+        );
+    }
+
+    /// The IT8686E has no `FEAT_AVCC3` in the driver this table follows, so
+    /// its VIN9 stays as the converter reports it.
+    #[test]
+    fn vin9_is_not_doubled_on_a_chip_without_the_avcc3_feature() {
+        let chip = It87xx::new(Chip::It8686E, 0, BASE);
+        let mut io = replay(&registers(&[(SHARED_INPUT_SELECT, 0), (0x2F, 100)]));
+        let volts = chip.read_voltages(&mut io).unwrap();
+        assert!(
+            volts[9].is_some_and(|volts| (volts - 1.2).abs() < 1e-9),
+            "(IT8686E VIN9 at 100 counts): expected 1.2 V | received: {:?}",
+            volts[9]
+        );
+    }
+
+    /// Voltage input 3 reads double on the IT8620E and IT8628E only when the
+    /// pin-selection bit says AVCC is on it, and not at all on a chip whose
+    /// meaning of that bit this module has not checked.
+    #[test]
+    fn the_avcc_pin_select_bit_doubles_voltage_input_3() {
+        let vin3_at_100_counts = |chip_kind: Chip, avcc_on_vin3: bool| {
+            let chip = It87xx::new(chip_kind, 0, BASE).with_avcc_on_vin3(avcc_on_vin3);
+            let mut io = replay(&registers(&[(0x23, 100)]));
+            chip.read_voltages(&mut io).unwrap()[3].unwrap_or(f64::NAN)
+        };
+        for chip_kind in [Chip::It8620E, Chip::It8628E] {
+            let gain = chip_kind.spec().gain;
+            let (with_bit, without_bit) =
+                (vin3_at_100_counts(chip_kind, true), vin3_at_100_counts(chip_kind, false));
+            assert!(
+                (with_bit - 100.0 * gain * 2.0).abs() < 1e-9,
+                "({} VIN3 with the AVCC bit set): expected {} V | received: {with_bit} V",
+                chip_kind.name(),
+                100.0 * gain * 2.0
+            );
+            assert!(
+                (without_bit - 100.0 * gain).abs() < 1e-9,
+                "({} VIN3 with the AVCC bit clear): expected {} V | received: {without_bit} V",
+                chip_kind.name(),
+                100.0 * gain
+            );
+        }
+        let other = vin3_at_100_counts(Chip::It8686E, true);
+        assert!(
+            (other - 1.2).abs() < 1e-9,
+            "(IT8686E VIN3 told AVCC is on it): expected 1.2 V, the bit is not read there | \
+             received: {other} V"
+        );
+    }
+
+    #[test]
+    fn the_pin_select_bit_is_bit_zero() {
+        assert!(avcc_is_on_vin3(0x01));
+        assert!(avcc_is_on_vin3(0xFF));
+        assert!(!avcc_is_on_vin3(0x00));
+        assert!(!avcc_is_on_vin3(0xFE));
+    }
+
+    #[test]
+    fn only_the_it8620e_and_it8628e_read_the_pin_select_register() {
+        let reading: Vec<_> =
+            Chip::ALL.iter().filter(|c| c.reads_avcc_pin_select()).map(|c| c.name()).collect();
+        assert_eq!(reading, ["IT8620E", "IT8628E"]);
     }
 
     #[test]

@@ -372,12 +372,20 @@ NCT6779D and later:
    IT87952E (10.9 mV mainline, 11 mV out-of-tree) are disputed and kept as they
    were. With a scaling feature the driver doubles inputs 7 (VSB) and 8 (Vbat),
    which the chip feeds through an internal divider (the converter's full
-   scale, 3.06 V at 12 mV, is below a 3.3 V rail), and inputs 3 and 9 when
-   configuration register `0x2C` of the GPIO device says AVCC is routed to them.
+   scale, 3.06 V at 12 mV, is below a 3.3 V rail). It doubles input 9 too on
+   a chip with `FEAT_AVCC3` (`it87_find` marks it internal: the IT8603E,
+   IT8613E, IT8622E and IT8689E), and input 3 when bit 0 of configuration
+   register `0x2C` of the GPIO device says AVCC is routed to it (the IT8620E
+   and IT8628E have their own branch for it; the older scaled chips take the
+   same bit in the shared branch).
    SysPilot doubles 7 and 8 on the chips the drivers scale, except the
    IT8790E, whose step is disputed, and the IT8631E and IT8638E, which neither
-   driver has (#226). It leaves 3 and 9 as the converter reports them, because
-   it does not read that register. LibreHardwareMonitor's board tables
+   driver has (#226). It doubles 9 on the IT8613E and IT8689E, and 3 on the
+   IT8620E and IT8628E when detection reads that bit set (a read of the GPIO
+   device inside the configuration-mode guard). It leaves 3 as the converter
+   reports it on the other chips, because it does not read the register there,
+   and 9 on the out-of-tree-only chips, whose `FEAT_AVCC3` it has not
+   checked. LibreHardwareMonitor's board tables
    double the same two inputs (`Ri` = `Rf` = 10 on the IT8628E, IT8686E and
    IT8665E boards).
 
