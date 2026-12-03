@@ -28,6 +28,21 @@ const PACKAGE_MAX: u64 = 512 * 1024 * 1024;
 const DOWNLOAD_BUSY: &str =
     "Another update is already being downloaded. Try again in a few minutes.";
 
+/// What the user reads when the package of the version to install is still
+/// open: Windows Installer has it, after an installation that the service
+/// stopped waiting for.
+const INSTALLER_BUSY: &str =
+    "Windows Installer is still installing an update. Try again when it has finished.";
+
+/// Whether another process has `file` open, in any way. A file that isn't
+/// there is not.
+fn is_held_open(file: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    // No sharing: the open fails while anyone else has the file open.
+    let exclusive = fs::OpenOptions::new().read(true).share_mode(0).open(file);
+    exclusive.is_err_and(|error| partial::is_in_use(&error))
+}
+
 /// File name of the package of `version` in a release.
 pub fn package_name(version: Version) -> String {
     format!("SysPilot-{version}-x64.msi")
@@ -193,6 +208,14 @@ pub fn install(
     };
     clear_downloads(directory)
         .map_err(|error| format!("clear {}: {error}", directory.display()))?;
+    // What clear_downloads could not remove is held by someone. A package
+    // that an earlier try left to Windows Installer, which is still running
+    // after the service gave up on it (`INSTALL_TIMEOUT`), is the case that
+    // matters: say so now and not after downloading 30 MiB, when the rename
+    // onto it fails with a sharing violation.
+    if is_held_open(&directory.join(package_name(version))) {
+        return Err(INSTALLER_BUSY.to_owned());
+    }
     let package = download_verified(releases, trusted, version, &signature, directory)?;
 
     // The tag said which version this is; the signed package has the last
@@ -226,6 +249,7 @@ mod tests {
     use crate::sshsig::fixtures::TestSigner;
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
     /// A release host with one newest tag and the files put into it.
     #[derive(Default)]
@@ -479,6 +503,53 @@ mod tests {
         );
         assert_eq!(rival_installed.get(), 0, "(second install): expected nothing installed");
         assert_eq!(scratch.files(), ["SysPilot-0.2.2-x64.msi"]);
+    }
+
+    /// Opens `path` the way Windows Installer holds its package: readers
+    /// only.
+    fn hold_like_the_installer(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).unwrap()
+    }
+
+    #[test]
+    fn a_package_that_windows_installer_still_has_open_is_reported_before_downloading() {
+        let signer = TestSigner::new(1);
+        let mut releases = FakeReleases::signed("v0.2.2", PACKAGE, &signer);
+        let scratch = ScratchDirectory::new("installer-busy");
+        // The service gave up on an installation after `INSTALL_TIMEOUT` and
+        // the user tries again while `msiexec` still has the package open.
+        let package = scratch.0.join("SysPilot-0.2.2-x64.msi");
+        fs::write(&package, b"being installed").unwrap();
+        let _installer = hold_like_the_installer(&package);
+        let packages = FakePackages::declaring("0.2.2");
+
+        let problem =
+            install(&mut releases, &packages, &[signer.key()], version("0.2.0"), &scratch.0)
+                .unwrap_err();
+
+        assert_eq!(problem, INSTALLER_BUSY);
+        assert_eq!(releases.fetched, ["SysPilot-0.2.2-x64.msi.sig"], "no package was fetched");
+        assert!(packages.installed.borrow().is_empty());
+        assert_eq!(scratch.files(), ["SysPilot-0.2.2-x64.msi"], "no download file was made");
+        assert_eq!(
+            fs::read(&package).unwrap(),
+            b"being installed",
+            "(package): expected it untouched"
+        );
+    }
+
+    #[test]
+    fn a_file_is_held_open_only_while_someone_has_it() {
+        let scratch = ScratchDirectory::new("held-open");
+        let file = scratch.0.join("a.msi");
+        assert!(!is_held_open(&file), "(absent file): expected not held open");
+        fs::write(&file, b"x").unwrap();
+        assert!(!is_held_open(&file), "(file nobody has open): expected not held open");
+        let holder = hold_like_the_installer(&file);
+        assert!(is_held_open(&file), "(file open by another handle): expected held open");
+        drop(holder);
+        assert!(!is_held_open(&file), "(file after its holder closed): expected not held open");
     }
 
     #[test]

@@ -1821,7 +1821,12 @@ Windows Installer was running: worse than waiting for it. The tuner's limit
 ends its process only, and so does this one. The installation that follows
 has a limit of its own, `INSTALL_TIMEOUT`, which runs while the state is
 `Installing`. A partial download that the kill leaves is removed by the next
-look (`remove_installed_packages`).
+look (`remove_installed_packages`). When that installation outlives its limit
+and the user tries again, the package is still open in `msiexec`: the updater
+finds it can't open the file exclusively, before it downloads anything, and
+fails with "Windows Installer is still installing an update. Try again when it
+has finished." (`INSTALLER_BUSY`), where the rename onto it would have failed
+with a sharing violation after the whole download.
 
 **Alternatives.** A deadline in the `Updates` state machine, with the job ended
 through the `Updater` trait. The thread that waits for the updater already
