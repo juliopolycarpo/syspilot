@@ -598,6 +598,12 @@ pub struct Tuning {
     /// to their devices until the user confirms them. Worked out again by
     /// every look, so a hold ends when the keys are back as they were.
     moved: BTreeSet<String>,
+    /// The kinds of card the user confirmed (by saving values for one) and
+    /// whether they confirmed every kind ("Apply again"), until the next look
+    /// that reads the cards takes them as they stand. Kept for that look
+    /// because the last report may not list the cards at all.
+    confirm_kinds: BTreeSet<String>,
+    confirm_all: bool,
     /// What the tuning did on its own since [`Tuning::take_events`], oldest
     /// first.
     events: Vec<TuningEvent>,
@@ -645,6 +651,8 @@ impl Tuning {
             known_cards: Vec::new(),
             cards_kept: String::new(),
             moved: BTreeSet::new(),
+            confirm_kinds: BTreeSet::new(),
+            confirm_all: false,
             events: Vec::new(),
         };
         tuning.restore_cards();
@@ -929,36 +937,41 @@ impl Tuning {
         for group in card_groups(report) {
             let named = group.iter().any(|key| self.setting_in_effect(key).is_some());
             let kind = kind_of(&group);
+            let confirmed = self.confirm_all || self.confirm_kinds.contains(kind);
             match self.known_cards.iter_mut().find(|known| kind_of(known) == kind) {
                 None => self.known_cards.push(group),
                 Some(known) if *known == group => {}
+                Some(known) if confirmed => *known = group,
                 Some(_) if group.len() > 1 && named => _ = moved.insert(kind.to_owned()),
                 Some(known) => *known = group,
             }
         }
+        // Read: what the user confirmed is known now.
+        self.confirm_all = false;
+        self.confirm_kinds.clear();
         self.moved = moved;
         self.forget_holds_that_ended();
         self.keep_cards();
     }
 
     /// The user looked at the cards: the kinds in `only` (every kind when
-    /// `None`) are taken as they stand in the last report, and no longer held
-    /// back. `only` holds device keys, of which the kinds are what counts.
+    /// `None`) are no longer held back, and the next look that reads the cards
+    /// takes them as they stand. `only` holds device keys, of which the kinds
+    /// are what counts. Nothing depends on the last report, which may not
+    /// list the cards (an interface that failed to).
     fn confirm_cards(&mut self, only: Option<&BTreeSet<String>>) {
-        // A report that couldn't list its cards says nothing about them.
-        if let Some((report, _)) = self.report.as_ref().filter(|(r, _)| r.problem.is_none()) {
-            for group in card_groups(report) {
-                let kind = kind_of(&group);
-                if only.is_some_and(|keys| keys.iter().all(|key| card_kind(key) != Some(kind))) {
-                    continue;
-                }
-                self.moved.remove(kind);
-                self.known_cards.retain(|known| kind_of(known) != kind);
-                self.known_cards.push(group);
+        match only {
+            None => {
+                self.confirm_all = true;
+                self.moved.clear();
+            }
+            Some(keys) => {
+                let kinds: Vec<&str> = keys.iter().filter_map(|key| card_kind(key)).collect();
+                self.confirm_kinds.extend(kinds.iter().map(|kind| (*kind).to_owned()));
+                self.moved.retain(|kind| !kinds.contains(&kind.as_str()));
             }
         }
         self.forget_holds_that_ended();
-        self.keep_cards();
     }
 
     /// Lets a hold on a card that is not held now be told again when it comes.
@@ -2227,6 +2240,33 @@ mod tests {
             kept.contains(&format!("\"{TWIN}\" = \"{} {}\"", new[0], new[1])),
             "(cards kept): expected the keys seen | received: {kept:?}"
         );
+    }
+
+    /// "Apply again" lifts the hold even when the last report couldn't list
+    /// the cards; the next look that can takes them as they stand. Without
+    /// that the hold came back with the next look, and nothing was applied.
+    #[test]
+    fn apply_again_confirms_the_cards_although_the_last_report_had_a_problem() {
+        let new = [on(TWIN, 4), on(TWIN, 5)];
+        let mut fixture = Fixture::over(
+            vec![device_on(TWIN, 3), device_on(TWIN, 4)],
+            saved_twins(),
+            FakeApplyMark::default(),
+        );
+        fixture.pass(0);
+        fixture.reboot_onto(&new, saved_twins());
+        fixture.pass(0);
+        fixture.assert_held_for_moved_slots(&new[..1], "before asking again");
+
+        // The interface fails to list its devices at the next look.
+        fixture.tuner.state().backend.unlisted = Some("the driver didn't answer".into());
+        fixture.pass(45);
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        fixture.tuner.state().backend.unlisted = None;
+        fixture.pass(45);
+        assert_eq!(fixture.power_limit_of(&new[0]), -30, "(card on bus 4 after asking again)");
+        assert_eq!(fixture.state_on(&new[0]), TuningState::Applied);
     }
 
     /// Under a start's hold the cards that changed slots are told as held for
