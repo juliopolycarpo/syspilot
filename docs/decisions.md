@@ -2893,3 +2893,29 @@ there. An error keeps the state honest.
 **Cost.** A real value of more than 1 MiB can't be a unit's target or be
 restored from a snapshot. None exists in the catalog; a recipe that needs one
 fails visibly.
+
+## 73. A reset that failed is looked at again, three times, then left alone
+
+**Decision.** When the reset that puts a card's defaults back fails (the tuner
+reports a problem for the card, or fails or times out), the service schedules
+one more look 1, 2 and 4 minutes after the first, second and third failure of
+the round (`RESET_RETRY` and `RESET_RETRIES` in `tuning.rs`), counted again at
+each trigger. The failure is a history line, "The defaults couldn't be put
+back", told once per reason like a failed apply. After the third retry the card
+is left alone until the next trigger.
+
+**Why.** The round's looks (0, 45 and 180 s) were the only tries. A reset that
+failed at all three, from a tuner that hung or a driver that was busy, left the
+card with values nobody asked for until a wake or a sign-in, while the Tuning
+page said the setting was off. A failed apply schedules its look (the survival
+look), a failed reset did not.
+
+**Alternatives.** Retrying every minute until it works was dropped: a driver
+that refuses a reset for good would keep a timer running for as long as the
+service does, against the rule that a timeout exists only while something is
+due. The doubling and the three tries are those of the clock sync
+(`SYNC_RETRY`); both retry something that a busy or not yet ready system
+usually accepts a little later.
+
+**Cost.** Up to three more looks, each followed by a reset, after a reset that
+never works, in the minutes after the setting was turned off.

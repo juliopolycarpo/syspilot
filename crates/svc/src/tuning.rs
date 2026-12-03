@@ -68,6 +68,13 @@ const LOOKS_AFTER_TRIGGER: [Duration; 3] =
 /// is still running then, and so the machine, has survived the values: the
 /// look only has to end, whatever it reads.
 const SURVIVAL_PERIOD: Duration = Duration::from_secs(60);
+/// How long after a failed reset the devices are looked at again, doubled for
+/// each retry after the first (decision 73).
+const RESET_RETRY: Duration = Duration::from_secs(60);
+/// How many times a failed reset is tried again in one round, on top of the
+/// round's own looks. A device that keeps refusing is left alone after that
+/// until the next trigger, as one that keeps changing is.
+const RESET_RETRIES: u32 = 3;
 /// Applies in one round before a device counts as contested.
 const MAX_APPLIES: u8 = 3;
 /// How old a report may be before a client's `RefreshTuning` has it made
@@ -463,6 +470,10 @@ pub struct Tuning {
     looks: BTreeSet<Instant>,
     /// Applies per device since the last trigger.
     applies: BTreeMap<String, u8>,
+    /// Looks scheduled since the last trigger because a reset failed, at most
+    /// [`RESET_RETRIES`]. Without them a reset that fails at each look of the
+    /// round leaves the device with its values until the next trigger.
+    reset_retries: u32,
     /// Devices whose values something keeps changing. Nothing is applied to
     /// them until the next trigger; the other devices are not affected.
     contested: BTreeSet<String>,
@@ -536,6 +547,7 @@ impl Tuning {
             round: 0,
             looks: BTreeSet::new(),
             applies: BTreeMap::new(),
+            reset_retries: 0,
             contested: BTreeSet::new(),
             held: false,
             applied_at: None,
@@ -635,6 +647,7 @@ impl Tuning {
             self.forget_give_ups_not_repeated();
         }
         self.applies.clear();
+        self.reset_retries = 0;
         self.contested.clear();
         self.failed.clear();
         self.kept.clear();
@@ -936,6 +949,14 @@ impl Tuning {
                     self.applied_at = Some(now);
                     self.look_at(now + SURVIVAL_PERIOD);
                 }
+                // The devices of a reset keep what they have: tell it and
+                // look again, or the round's last look may be the end of it.
+                if current && !job.reset.is_empty() {
+                    for key in &job.reset {
+                        self.tell_reset_failure(key, &reason);
+                    }
+                    self.look_again_for_reset(now);
+                }
                 self.problem = Some(reason);
                 return false;
             }
@@ -958,13 +979,34 @@ impl Tuning {
     /// their request was answered, and the page may not be open to show it.
     /// The same refusal again, at a later wake or sign-in, is told once.
     fn tell_failure(&mut self, device: &str, reason: &str) {
+        self.tell_failed(device, "The values couldn't be set", reason);
+    }
+
+    /// Queues the line for a reset of `device` that did not work, told like
+    /// [`Tuning::tell_failure`]: once for the same reason, until a reset or an
+    /// apply works.
+    fn tell_reset_failure(&mut self, device: &str, reason: &str) {
+        self.tell_failed(device, "The defaults couldn't be put back", reason);
+    }
+
+    fn tell_failed(&mut self, device: &str, what: &str, reason: &str) {
         let key = reason_key(reason);
         if self.failure_told.get(device) == Some(&key) {
             return;
         }
         self.failure_told.insert(device.to_owned(), key);
-        let detail = format!("The values couldn't be set: {reason}");
+        let detail = format!("{what}: {reason}");
         self.events.push(TuningEvent::about(device, HistoryKind::Failed, detail));
+    }
+
+    /// Has the devices looked at again after a reset failed, a little later
+    /// each time and at most [`RESET_RETRIES`] times in a round. A look finds
+    /// the device still holding values nobody asks for and resets it.
+    fn look_again_for_reset(&mut self, now: Instant) {
+        if self.reset_retries < RESET_RETRIES {
+            self.look_at(now + RESET_RETRY * 2u32.pow(self.reset_retries));
+            self.reset_retries += 1;
+        }
     }
 
     /// Records what an apply or a reset did and has the result looked at.
@@ -987,12 +1029,28 @@ impl Tuning {
             let device = report.devices.iter().find(|device| device.key == key);
             device.and_then(|device| device.problem.clone()).or_else(|| report.problem.clone())
         };
+        let mut reset_failed = false;
         for key in &job.reset {
             // A reset that failed, or never ran, is tried again by the next
             // look.
-            if problem_of(key).is_none() {
-                self.managed.remove(key);
+            match problem_of(key) {
+                None => {
+                    self.managed.remove(key);
+                    // A failure after this is news again.
+                    self.failure_told.remove(key);
+                }
+                Some(problem) => {
+                    reset_failed = true;
+                    if current {
+                        self.tell_reset_failure(key, &problem);
+                    }
+                }
             }
+        }
+        // The looks of the round may all be used up by now, with the device
+        // still holding values nobody asks for.
+        if reset_failed && current {
+            self.look_again_for_reset(now);
         }
         for setting in &job.apply {
             let read_back = report.devices.iter().find(|device| device.key == setting.device);
@@ -1421,6 +1479,12 @@ mod tests {
             self.now += Duration::from_secs(seconds);
             self.tuning.run_due(self.now);
             self.settle();
+        }
+
+        /// Like [`Fixture::pass`], to `seconds` after `start`.
+        fn pass_to(&mut self, start: Instant, seconds: u64) {
+            let elapsed = self.now.duration_since(start).as_secs();
+            self.pass(seconds - elapsed);
         }
 
         fn settle(&mut self) {
@@ -2095,6 +2159,134 @@ mod tests {
             "(jobs after turning off): expected a reset to follow the failed apply"
         );
         assert_eq!(fixture.current("power-limit"), 0);
+    }
+
+    /// A card that holds -20 and whose setting was just turned off: the round
+    /// has looks at 0, 45 and 180 s, each of which resets the card. Returns
+    /// the fixture and the instant the setting was turned off.
+    fn fixture_with_a_setting_just_turned_off() -> (Fixture, Instant) {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        fixture.overwrite("power-limit", -20);
+        fixture.pass(0);
+        fixture.assert_managed("after the look that found the values in place");
+        fixture.turn_off(&[("power-limit", -20)]);
+        let start = fixture.now;
+        (fixture, start)
+    }
+
+    #[track_caller]
+    fn assert_wake(fixture: &Fixture, expected: Option<u64>, when: &str) {
+        let received = fixture.tuning.next_wake(fixture.now).map(|wait| wait.as_secs());
+        assert!(
+            received == expected,
+            "(next wake {when}): expected {expected:?} s | received: {received:?} s"
+        );
+    }
+
+    #[test]
+    fn a_reset_the_card_refuses_at_every_look_of_the_round_is_looked_at_again_and_then_given_up() {
+        let (mut fixture, start) = fixture_with_a_setting_just_turned_off();
+        let reason = "(driver): expected ADL_OK (0) | received: -1";
+        fixture.refuse(reason);
+
+        // The round's own looks (0, 45 and 180 s) and the retries a failure
+        // schedules (60 s after the first, 120 after the second, 240 after
+        // the third), until the retries are used up.
+        fixture.pass_to(start, 0);
+        assert_wake(&fixture, Some(45), "after the reset at 0 s");
+        fixture.pass_to(start, 45);
+        fixture.pass_to(start, 60);
+        fixture.pass_to(start, 165);
+        fixture.pass_to(start, 180);
+        assert_eq!(fixture.count_jobs("reset"), 5, "(resets by the last look of the round)");
+        assert_wake(&fixture, Some(120), "after the last look of the round");
+        fixture.assert_managed("after resets that failed");
+
+        fixture.pass_to(start, 300);
+        assert_eq!(fixture.count_jobs("reset"), 6, "(resets with the retries used up)");
+        assert_wake(&fixture, None, "after the retries are used up");
+        fixture.pass_to(start, 3600);
+        assert_eq!(fixture.count_jobs("reset"), 6, "(resets an hour later): expected none more");
+
+        // The same refusal at each try is one line, in the words of a reset.
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Failed, &format!("The defaults couldn't be put back: {reason}"))]
+        );
+
+        // A trigger gives the device its tries again.
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.count_jobs("reset"), 7, "(resets after Apply again)");
+        assert_wake(&fixture, Some(45), "after Apply again");
+    }
+
+    #[test]
+    fn a_reset_that_works_on_a_retry_ends_the_retries() {
+        let (mut fixture, start) = fixture_with_a_setting_just_turned_off();
+        fixture.refuse("(driver): expected ADL_OK (0) | received: -1");
+        fixture.pass_to(start, 0);
+        fixture.pass_to(start, 45);
+        assert_eq!(fixture.count_jobs("reset"), 2, "(resets while the card refuses)");
+
+        fixture.tuner.state().backend.failing.clear();
+        fixture.pass_to(start, 60);
+        assert_eq!(fixture.count_jobs("reset"), 3, "(resets by the retry)");
+        assert_eq!(fixture.current("power-limit"), 0, "(power-limit): expected the default back");
+        assert!(
+            fixture.tuning.managed.is_empty(),
+            "(managed devices after the reset worked): expected none | received: {:?}",
+            fixture.tuning.managed
+        );
+
+        // The looks already scheduled find nothing to reset, and no retry
+        // follows them.
+        fixture.pass_to(start, 3600);
+        assert_eq!(fixture.count_jobs("reset"), 3, "(resets an hour later): expected none more");
+        assert_wake(&fixture, None, "after the reset worked");
+    }
+
+    #[test]
+    fn a_reset_the_tuner_fails_at_every_look_of_the_round_is_looked_at_again_and_told() {
+        let (mut fixture, start) = fixture_with_a_setting_just_turned_off();
+        let reason = "(tuner): expected a report within 15 s | received: none";
+        // Runs the look that is due and fails the reset it decides on, as a
+        // tuner that hangs does.
+        let fail_the_reset = |fixture: &mut Fixture, seconds: u64| {
+            fixture.now = start + Duration::from_secs(seconds);
+            fixture.tuning.run_due(fixture.now);
+            fixture.end_running_job();
+            fixture.assert_last_job("reset", "after the look");
+            fixture.tuner.state().failure = Some(reason.to_owned());
+            fixture.end_running_job();
+        };
+        for seconds in [0, 45, 60, 165, 180] {
+            fail_the_reset(&mut fixture, seconds);
+        }
+        assert_wake(&fixture, Some(120), "after the last look of the round");
+        fixture.assert_managed("after resets whose tuner failed");
+        assert_eq!(fixture.tuning.status().problem.as_deref(), Some(reason));
+
+        fail_the_reset(&mut fixture, 300);
+        assert_wake(&fixture, None, "after the retries are used up");
+        assert_eq!(
+            fixture.told(),
+            [line(HistoryKind::Failed, &format!("The defaults couldn't be put back: {reason}"))]
+        );
+
+        // The tuner is back: the next trigger resets the card.
+        fixture.tuning.apply_again(fixture.now);
+        fixture.pass(0);
+        assert_eq!(fixture.current("power-limit"), 0, "(power-limit after Apply again)");
+    }
+
+    #[test]
+    fn a_failed_apply_schedules_its_survival_look_and_no_reset_retry() {
+        let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
+        let start = fixture.now;
+        fixture.refuse("(driver): expected ADL_OK (0) | received: -1");
+        fixture.pass_to(start, 0);
+        assert_eq!(fixture.tuning.reset_retries, 0, "(reset retries after a failed apply)");
     }
 
     #[test]
