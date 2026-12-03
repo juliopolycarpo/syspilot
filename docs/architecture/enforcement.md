@@ -41,6 +41,15 @@ deadline the engine keeps while a unit's snapshot, the units or the history
 are not saved or can't be read (30 seconds, doubling up to an hour; none once
 they are).
 
+If the write fails, the engine reads the state again (decision 77). A state
+that still equals the snapshot drops the unit: nothing changed, and the next
+reconcile tries again. A write can fail after part of it landed (a power plan's
+values are written and then its activation is refused; a service's start type
+changes and then its delayed-start flag is refused), so any other state, or one
+that can't be read, keeps the unit and its snapshot with the failure as its
+problem, and turning the entry off writes the original back. A command has no
+state: its unit goes, and its `undo` doesn't run for an apply that failed.
+
 ## Saved originals that can't be read
 
 The snapshots are in `state\applied.toml`. The engine reads the file when it

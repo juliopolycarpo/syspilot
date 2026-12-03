@@ -1702,10 +1702,30 @@ impl Enforcer {
         };
         if let Some(was) = was {
             if let Err(error) = ops::apply(&self.os, &action, &target) {
+                let problem = Some(Problem::from_error(&error));
+                // The backends make several writes (a power plan's AC and DC
+                // values and then its activation, a service's start type and
+                // then its delay), so the apply can fail after one landed.
+                // The unit stays, with its snapshot, unless the state still
+                // equals it: dropping it then would let the next reconcile
+                // take the tweaked value as the original, and turning the
+                // entry off would revert nothing. A state that can't be read
+                // can't prove that nothing changed, so the unit stays then
+                // too. A command holds no state, so its unit goes.
+                let saved =
+                    self.applied.iter().find(|unit| unit.is(&key)).map(|unit| &unit.snapshot);
+                let untouched = saved.is_some_and(|saved| {
+                    ops::holds_snapshot(&self.os, &action, &target, saved).unwrap_or(false)
+                });
+                if !untouched {
+                    self.schedule_interval(&key);
+                    return self.set_problem(&key, &action, problem);
+                }
                 // Nothing was changed, so there is nothing to revert later.
+                // The saved snapshot goes at the next save.
                 self.applied.retain(|unit| !unit.is(&key));
                 self.applied_dirty = true;
-                return self.set_problem(&key, &action, Some(Problem::from_error(&error)));
+                return self.set_problem(&key, &action, problem);
             }
             let described = self.describe_unit(&action, &target);
             let detail =
@@ -2846,6 +2866,21 @@ mod tests {
         );
     }
 
+    /// A write refused before anything changed leaves no unit: the state
+    /// still equals the snapshot, so there is nothing to revert, and the next
+    /// reconcile captures the original again.
+    #[test]
+    fn an_apply_that_changed_nothing_keeps_no_unit() {
+        let mut fixture = Fixture::new();
+        fixture.fake.registry.protect(&Hive::Machine, KEY);
+        fixture.enforcer.reconcile();
+        assert!(
+            fixture.enforcer.applied.is_empty(),
+            "(write refused, value untouched): expected no unit | received: {:?}",
+            unit_entries_of(&fixture.enforcer)
+        );
+    }
+
     /// A revert that kept failing rewrote the stored state and reported a
     /// change at every reconcile.
     #[test]
@@ -2875,6 +2910,36 @@ mod tests {
             "(revert failing again): expected the failure told once"
         );
         assert_eq!(fixture.enforcer.pending_reverts(), 1, "(revert failing again): still owed");
+    }
+
+    /// A unit kept after an apply that created its key and was refused the
+    /// value (decision 77) has an original that is absent, and the value is
+    /// absent still. Asking Windows to delete it fails when the key can't be
+    /// opened for writing, so the revert stayed pending at every reconcile.
+    #[test]
+    fn a_revert_of_a_value_that_is_absent_already_is_done_though_deletes_are_refused() {
+        let fake = FakeOs::default();
+        let mut enforcer = fresh_enforcer(&fake);
+        let entries = vec![registry_entry("test.value", Scope::Machine, "Value", 1)];
+        enforcer.configure(entries.clone(), ["test.value".to_owned()]);
+        enforcer.reconcile();
+        // The state that apply leaves when the key was made and the value
+        // refused: the key is there, empty, and nothing can be deleted in it.
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", None);
+        fake.registry.refuse_deletes(&Hive::Machine, KEY);
+
+        enforcer.configure(entries, Vec::<String>::new());
+        assert!(enforcer.reconcile(), "(entry turned off): expected a change");
+        assert_eq!(
+            enforcer.pending_reverts(),
+            0,
+            "(value absent already): expected no revert owed"
+        );
+        assert!(enforcer.applied.is_empty(), "(units): expected none left");
+        assert!(
+            !fake.registry.has_key(&Hive::Machine, KEY),
+            "(created key): expected it removed | received: {KEY} left"
+        );
     }
 
     #[test]
@@ -3168,6 +3233,73 @@ mod tests {
         fixture.assert_ac(BALANCED, "balanced", 5);
         fixture.assert_ac(SAVER, "saver", 30);
         assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left");
+    }
+
+    /// Windows writes the AC value of the active plan and then activates the
+    /// plan, so a refused activation fails an apply that changed the value.
+    /// The unit was dropped as if nothing was written: the next reconcile took
+    /// the tweaked value as the original, and turning the entry off put
+    /// nothing back.
+    #[test]
+    fn an_apply_refused_at_the_activation_still_reverts_to_the_original() {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.fail_activation();
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced (active, activation refused)", 100);
+        fixture.assert_ac(SAVER, "saver (not active, no activation)", 100);
+        assert_eq!(
+            kinds_of(&fixture.enforcer),
+            [HistoryKind::Refused, HistoryKind::Applied],
+            "(activation refused): expected the refusal of Balanced told once, then Saver applied"
+        );
+        assert_eq!(
+            fixture.unit_plans(),
+            [Some(BALANCED.to_owned()), Some(SAVER.to_owned())],
+            "(units): expected the unit of the plan that was written kept"
+        );
+
+        // The next reconcile must not record the tweak as the original.
+        fixture.enforcer.reconcile();
+        let originals: Vec<Snapshot> =
+            fixture.enforcer.applied.iter().map(|unit| unit.snapshot.clone()).collect();
+        assert_eq!(
+            originals,
+            [
+                Snapshot::Power(PowerValues { ac: 5, dc: 5 }),
+                Snapshot::Power(PowerValues { ac: 30, dc: 20 })
+            ],
+            "(second reconcile): expected the saved originals kept"
+        );
+
+        fixture.fake.power.stop_failing_activation();
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced (turned off)", 5);
+        fixture.assert_ac(SAVER, "saver (turned off)", 30);
+        assert!(fixture.enforcer.applied.is_empty(), "(units): expected none left");
+    }
+
+    /// Windows reads the active plan after it wrote the values, to decide on
+    /// activation. A plan unit names its plan, so nothing else needs the
+    /// active one: an unreadable active plan must not stop the values from
+    /// being written, or a revert from writing the originals back.
+    #[test]
+    fn an_unreadable_active_plan_does_not_stop_plan_values_from_being_written_and_reverted() {
+        let mut fixture = PowerFixture::new();
+        fixture.fake.power.fail_reads(crate::fake::PowerRead::ActivePlan);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced (active plan unreadable)", 100);
+        fixture.assert_ac(SAVER, "saver (active plan unreadable)", 100);
+        assert_eq!(
+            kinds_of(&fixture.enforcer),
+            [HistoryKind::Refused, HistoryKind::Refused],
+            "(write reported after the values): expected the read failure told for each plan"
+        );
+
+        fixture.enforcer.configure(vec![power_entry()], []);
+        fixture.enforcer.reconcile();
+        fixture.assert_ac(BALANCED, "balanced (turned off)", 5);
+        fixture.assert_ac(SAVER, "saver (turned off)", 30);
     }
 
     /// The reported bug: a tweak captured on the active plan was applied again
@@ -3948,9 +4080,14 @@ dc = 5
 
     /// An entry wanting the service `SysPilotTestSvc` disabled.
     fn service_entry() -> Entry {
+        service_entry_wanting(syspilot_proto::action::StartType::Disabled)
+    }
+
+    /// An entry wanting the service `SysPilotTestSvc` to start as `start`.
+    fn service_entry_wanting(start: syspilot_proto::action::StartType) -> Entry {
         let action = Action::Service(syspilot_proto::action::ServiceAction {
             service: "SysPilotTestSvc".into(),
-            start: syspilot_proto::action::StartType::Disabled,
+            start,
         });
         let triggers = vec![action.default_triggers()];
         Entry {
@@ -4014,8 +4151,114 @@ dc = 5
         );
     }
 
+    /// The service control manager changes the start type and then the
+    /// delayed-start flag, so a refused flag fails an apply that changed the
+    /// start type. The unit was dropped, and turning the entry off left the
+    /// service on its tweaked start type.
+    #[test]
+    fn a_service_apply_refused_after_the_start_type_changed_still_reverts() {
+        use crate::os::{ServiceStart, Services};
+        let fake = FakeOs::default();
+        fake.services.install("SysPilotTestSvc", ServiceStart::Disabled);
+        fake.services.refuse_delayed_start("SysPilotTestSvc");
+        let entry = service_entry_wanting(syspilot_proto::action::StartType::Automatic);
+        let mut enforcer = fresh_enforcer(&fake);
+        enforcer.configure(vec![entry.clone()], ["test.service".to_owned()]);
+        enforcer.reconcile();
+        let start = |fake: &FakeOs| fake.services.start_type("SysPilotTestSvc");
+        assert_eq!(
+            start(&fake),
+            Ok(Some(ServiceStart::Automatic)),
+            "(delayed-start flag refused): expected the start type already changed"
+        );
+
+        // The next reconcile must not record the tweak as the original.
+        enforcer.reconcile();
+        assert_eq!(
+            enforcer.applied.iter().map(|unit| unit.snapshot.clone()).collect::<Vec<_>>(),
+            [Snapshot::Service { start: ServiceStart::Disabled }],
+            "(second reconcile): expected the saved original kept"
+        );
+
+        enforcer.configure(vec![entry], []);
+        enforcer.reconcile();
+        assert_eq!(
+            start(&fake),
+            Ok(Some(ServiceStart::Disabled)),
+            "(turned off): expected the original start type"
+        );
+        assert!(enforcer.applied.is_empty(), "(units): expected none left");
+    }
+
+    /// Windows writes an automatic start for a delayed one too, and then the
+    /// refused flag keeps its old value: the service reads automatic, not the
+    /// delayed automatic the entry wants. The unit is kept, reads as
+    /// different, and the original comes back when the entry is turned off.
+    #[test]
+    fn a_refused_delayed_start_leaves_a_service_that_reads_different_and_still_reverts() {
+        use crate::os::{ServiceStart, Services};
+        let fake = FakeOs::default();
+        fake.services.install("SysPilotTestSvc", ServiceStart::Manual);
+        fake.services.refuse_delayed_start("SysPilotTestSvc");
+        let entry = service_entry_wanting(syspilot_proto::action::StartType::AutomaticDelayed);
+        let mut enforcer = fresh_enforcer(&fake);
+        enforcer.configure(vec![entry.clone()], ["test.service".to_owned()]);
+        enforcer.reconcile();
+        let start = |fake: &FakeOs| fake.services.start_type("SysPilotTestSvc");
+        assert_eq!(
+            start(&fake),
+            Ok(Some(ServiceStart::Automatic)),
+            "(delayed flag refused): expected an automatic start, as Windows leaves it"
+        );
+        // The service doesn't match, so the unit's problem is what shows;
+        // the fake of the first reconcile would have read it as compliant if
+        // it stored the type that was asked for.
+        assert_eq!(
+            enforcer.status()[0].state,
+            ActionState::NotEnforceable {
+                reason: "configure service SysPilotTestSvc: access denied (error 5)".into()
+            },
+            "(delayed flag refused): expected the entry not in place, with the refusal"
+        );
+        assert_eq!(enforcer.applied.len(), 1, "(units): expected the unit kept");
+
+        enforcer.configure(vec![entry], []);
+        enforcer.reconcile();
+        assert_eq!(
+            start(&fake),
+            Ok(Some(ServiceStart::Manual)),
+            "(turned off): expected the original start type"
+        );
+        assert!(enforcer.applied.is_empty(), "(units): expected none left");
+    }
+
     /// The program the apply command of [`command_entry`] runs.
     const APPLY_PROGRAM: &str = r"C:\apply.exe";
+
+    /// A command that failed ran something no snapshot describes, and its
+    /// `undo` is for a command that worked: it runs neither at once nor when
+    /// the entry is turned off.
+    #[test]
+    fn a_command_whose_apply_failed_keeps_no_unit_and_never_runs_its_undo() {
+        let fake = FakeOs::default();
+        fake.launcher.script(APPLY_PROGRAM, Ok(5));
+        let mut entry = command_entry(vec![Trigger::Boot]);
+        if let Action::Command(action) = &mut entry.actions[0] {
+            action.undo = Some(CommandLine { program: r"C:\undo.exe".into(), args: vec![] });
+        }
+        let mut enforcer = fresh_enforcer(&fake);
+        enforcer.configure(vec![entry.clone()], ["custom.command".to_owned()]);
+        enforcer.reconcile();
+        assert!(enforcer.applied.is_empty(), "(apply exited 5): expected no unit");
+
+        enforcer.configure(vec![entry], Vec::<String>::new());
+        enforcer.reconcile();
+        assert_eq!(
+            launched_programs(&fake),
+            [APPLY_PROGRAM],
+            "(entry turned off): expected the undo not run"
+        );
+    }
 
     fn command_entry(triggers: Vec<Trigger>) -> Entry {
         let action = Action::Command(CommandAction {

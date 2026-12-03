@@ -57,8 +57,8 @@ impl ScHandle {
 
 impl Drop for ScHandle {
     fn drop(&mut self) {
-        // SAFETY: `self.0` is a non-null handle from `OpenSCManagerW` or
-        // `OpenServiceW`, closed exactly once.
+        // SAFETY: `self.0` is a non-null handle from `OpenSCManagerW`,
+        // `OpenServiceW` or `CreateServiceW`, closed exactly once.
         unsafe { CloseServiceHandle(self.0) };
     }
 }

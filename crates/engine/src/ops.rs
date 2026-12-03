@@ -208,6 +208,52 @@ pub fn capture(os: &Os, action: &Action, target: &Target) -> Result<Snapshot, Os
     }
 }
 
+/// Whether the system still holds what `snapshot` captured, for the part of
+/// the state `action` writes. Asked after an [`apply`] that failed: the
+/// backends make several writes, so a failure can come after some landed,
+/// and only a state that still equals the snapshot proves that nothing did.
+///
+/// A command has no state, and running its `undo` for an apply that failed
+/// would be wrong, so it always holds. A setting that is gone holds too: there
+/// is nothing left to put back.
+pub fn holds_snapshot(
+    os: &Os,
+    action: &Action,
+    target: &Target,
+    snapshot: &Snapshot,
+) -> Result<bool, OsError> {
+    match (action, snapshot) {
+        (Action::Registry(action), Snapshot::Registry { value, first_missing_key }) => {
+            let hive = hive_for(action, target);
+            if os.registry.read(&hive, &action.key, &action.name)? != *value {
+                return Ok(false);
+            }
+            // A key made on the way to a write that failed is still a change.
+            match first_missing_key {
+                Some(root) => Ok(!os.registry.key_exists(&hive, root)?),
+                None => Ok(true),
+            }
+        }
+        (Action::Service(action), Snapshot::Service { start }) => {
+            Ok(os.services.start_type(&action.service)?.is_none_or(|now| now == *start))
+        }
+        (Action::Power(action), Snapshot::Power(saved)) => {
+            let plan = power_plan(os, target)?;
+            let Some(now) = os.power.read_value(&plan, &action.subgroup, &action.setting)? else {
+                return Ok(true);
+            };
+            // Only the sources the action writes: the other one is not its.
+            Ok(action.ac.is_none_or(|_| now.ac == saved.ac)
+                && action.dc.is_none_or(|_| now.dc == saved.dc))
+        }
+        (Action::Command(_), _) => Ok(true),
+        _ => Err(OsError::stated(format!(
+            "compare {} with its snapshot: the stored snapshot is for another action kind",
+            action.describe()
+        ))),
+    }
+}
+
 /// Brings the system into the desired state.
 pub fn apply(os: &Os, action: &Action, target: &Target) -> Result<(), OsError> {
     match action {
@@ -240,6 +286,11 @@ pub fn revert(
             let hive = hive_for(action, target);
             match value {
                 Some(value) => os.registry.write(&hive, &action.key, &action.name, value)?,
+                // A value that is absent already is the original: nothing to
+                // delete. Asking Windows anyway fails when the key can't be
+                // opened for writing, and an apply that created the key and
+                // was refused its value (decision 77) would never revert.
+                None if os.registry.read(&hive, &action.key, &action.name)?.is_none() => {}
                 None => os.registry.delete_value(&hive, &action.key, &action.name)?,
             }
             if let Some(root) = first_missing_key {
@@ -497,6 +548,25 @@ mod tests {
     }
 
     #[test]
+    fn revert_of_a_value_that_is_absent_already_deletes_nothing() {
+        let fake = FakeOs::default();
+        let os = fake.os();
+        let action = registry_action(Scope::Machine, RegData::Dword(1));
+        let snapshot = Snapshot::Registry { value: None, first_missing_key: None };
+        fake.registry.create_key(&Hive::Machine, KEY);
+        fake.registry.refuse_deletes(&Hive::Machine, KEY);
+
+        revert(&os, &action, &Target::Machine, &snapshot).unwrap();
+        assert_eq!(fake.registry.engine_writes(), 0, "(value absent): expected no delete");
+
+        // A value that is there is still deleted, and a refusal is an error.
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(1)));
+        let error = revert(&os, &action, &Target::Machine, &snapshot)
+            .expect_err("(value present, deletes refused): expected the refusal");
+        assert_eq!(error.kind, crate::os::OsErrorKind::AccessDenied, "(refused delete): {error}");
+    }
+
+    #[test]
     fn revert_keeps_created_keys_that_someone_else_filled() {
         let fake = FakeOs::default();
         let os = fake.os();
@@ -513,6 +583,97 @@ mod tests {
         revert(&os, &action, &Target::Machine, &snapshot).unwrap();
         assert!(!fake.registry.has_key(&Hive::Machine, KEY), "the empty leaf is removed");
         assert!(fake.registry.has_key(&Hive::Machine, r"SOFTWARE\SysPilot-Test"));
+    }
+
+    #[test]
+    fn a_registry_state_holds_its_snapshot_until_the_value_or_a_created_key_changes() {
+        let fake = FakeOs::default();
+        let os = fake.os();
+        let action = registry_action(Scope::Machine, RegData::Dword(1));
+        let holds =
+            |snapshot: &Snapshot| holds_snapshot(&os, &action, &Target::Machine, snapshot).unwrap();
+
+        // The value was there: it holds while it is the same.
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(7)));
+        let found = capture(&os, &action, &Target::Machine).unwrap();
+        assert!(holds(&found), "(value untouched): expected the snapshot held");
+        fake.registry.set_external(&Hive::Machine, KEY, "Value", Some(RegValue::from_dword(1)));
+        assert!(!holds(&found), "(value written): expected the snapshot not held");
+
+        // The value was missing under a key that was missing: a key left
+        // behind by a write that failed is a change.
+        let other = r"SOFTWARE\SysPilot-Test\Other";
+        let other_action = Action::Registry(RegistryAction {
+            scope: Scope::Machine,
+            key: other.into(),
+            name: "Value".into(),
+            data: RegData::Dword(1),
+        });
+        let missing = capture(&os, &other_action, &Target::Machine).unwrap();
+        let holds_other = |snapshot: &Snapshot| {
+            holds_snapshot(&os, &other_action, &Target::Machine, snapshot).unwrap()
+        };
+        assert!(holds_other(&missing), "(nothing created): expected the snapshot held");
+        fake.registry.create_key(&Hive::Machine, other);
+        assert!(!holds_other(&missing), "(key created): expected the snapshot not held");
+    }
+
+    #[test]
+    fn a_service_state_holds_its_snapshot_until_the_start_type_changes() {
+        let fake = FakeOs::default();
+        let os = fake.os();
+        fake.services.install("SysPilotTestSvc", ServiceStart::Manual);
+        let action = Action::Service(ServiceAction {
+            service: "SysPilotTestSvc".into(),
+            start: StartType::Disabled,
+        });
+        let snapshot = capture(&os, &action, &Target::Machine).unwrap();
+        let holds = || holds_snapshot(&os, &action, &Target::Machine, &snapshot).unwrap();
+        assert!(holds(), "(start type untouched): expected the snapshot held");
+        fake.services.install("SysPilotTestSvc", ServiceStart::Disabled);
+        assert!(!holds(), "(start type changed): expected the snapshot not held");
+    }
+
+    #[test]
+    fn a_power_state_holds_its_snapshot_for_the_sources_the_action_writes() {
+        let fake = FakeOs::default();
+        let os = fake.os();
+        fake.power.add_plan(BALANCED, "Balanced");
+        fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 5, dc: 6 });
+        let action = Action::Power(PowerAction {
+            subgroup: SUBGROUP.into(),
+            setting: SETTING.into(),
+            ac: Some(100),
+            dc: None,
+        });
+        let target = Target::Plan(BALANCED.into());
+        let snapshot = capture(&os, &action, &target).unwrap();
+        let holds = || holds_snapshot(&os, &action, &target, &snapshot).unwrap();
+        assert!(holds(), "(values untouched): expected the snapshot held");
+        // The DC source isn't the action's: a change there is not its own.
+        fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 5, dc: 9 });
+        assert!(holds(), "(other source changed): expected the snapshot held");
+        fake.power.define(BALANCED, SUBGROUP, SETTING, PowerValues { ac: 100, dc: 9 });
+        assert!(!holds(), "(AC written): expected the snapshot not held");
+    }
+
+    #[test]
+    fn a_command_always_holds_its_snapshot_and_a_snapshot_of_another_kind_is_an_error() {
+        let fake = FakeOs::default();
+        let os = fake.os();
+        let command = command_action(true, true);
+        assert_eq!(
+            holds_snapshot(&os, &command, &Target::Machine, &Snapshot::Command),
+            Ok(true),
+            "(command): expected nothing to undo after a failed apply"
+        );
+        let action = registry_action(Scope::Machine, RegData::Dword(1));
+        let error = holds_snapshot(&os, &action, &Target::Machine, &Snapshot::Command)
+            .expect_err("(registry action, command snapshot): expected an error");
+        assert!(
+            error.context.contains("snapshot is for another action kind"),
+            "(mismatched snapshot): expected the kinds named | received: {error}"
+        );
     }
 
     #[test]
