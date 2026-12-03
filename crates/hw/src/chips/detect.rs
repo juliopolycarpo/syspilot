@@ -106,6 +106,11 @@ pub enum Detected {
         version: u8,
         /// Base of the monitor's index/data ports.
         base: u16,
+        /// Whether the pin-selection register routes AVCC to voltage input 3,
+        /// which then reads double. Read only on the chips that have the
+        /// register's meaning checked ([`it87xx::Chip::reads_avcc_pin_select`]);
+        /// `false` on the rest.
+        avcc_on_vin3: bool,
     },
     /// A chip that answered but cannot be read.
     Unsupported {
@@ -322,6 +327,14 @@ fn scan_ite(io: &mut dyn SuperIo, slot: SuperIoSlot) -> Result<Option<Detected>,
     let base = mode.config_read_word(BASE_ADDRESS_REGISTER)?;
     let verify = mode.config_read_word(BASE_ADDRESS_REGISTER)?;
     let version = mode.config_read(it87xx::VERSION_REGISTER)? & 0x0F;
+    // Read only, like the rest of the scan. Selecting the GPIO device moves the
+    // selection off the monitor, which nothing below needs.
+    let avcc_on_vin3 = if chip.reads_avcc_pin_select() {
+        mode.select_logical_device(it87xx::GPIO_LOGICAL_DEVICE)?;
+        it87xx::avcc_is_on_vin3(mode.config_read(it87xx::PIN_SELECT_REGISTER)?)
+    } else {
+        false
+    };
     mode.leave()?;
 
     let unsupported = |reason: String| Detected::Unsupported {
@@ -334,7 +347,9 @@ fn scan_ite(io: &mut dyn SuperIo, slot: SuperIoSlot) -> Result<Option<Detected>,
         return Ok(Some(unsupported(reason)));
     }
     match it87xx::verify(io, base, chip)? {
-        it87xx::Verification::Verified => Ok(Some(Detected::Ite { slot, chip, version, base })),
+        it87xx::Verification::Verified => {
+            Ok(Some(Detected::Ite { slot, chip, version, base, avcc_on_vin3 }))
+        }
         it87xx::Verification::Rejected(reason) => Ok(Some(unsupported(reason))),
     }
 }
@@ -473,7 +488,8 @@ mod tests {
                 slot: PRIMARY,
                 chip: it87xx::Chip::It8686E,
                 version: 5,
-                base: 0x0290
+                base: 0x0290,
+                avcc_on_vin3: false,
             }]
         );
         assert!(writes.contains(&SuperIoWrite::Exit(Unlock::Ite)), "{writes:?}");
@@ -481,6 +497,42 @@ mod tests {
             detection.chips[0].describe(),
             "IT8686E (version 0x5) at ports 0x2e/0x2f, monitor at 0x0290"
         );
+    }
+
+    /// What detection reports of `id`'s pin-selection register `pin_select`
+    /// (GPIO device, register `0x2C`), and the logical devices it selected.
+    fn ite_pin_select(id: u16, pin_select: u8) -> (Option<bool>, Vec<u8>) {
+        let mut fixture = Fixture::new();
+        ite_slot(&mut fixture, PRIMARY, id, 0x0290, 0x90, 0x1B);
+        set_config(&mut fixture, PRIMARY, 0x07, 0x2C, pin_select);
+        empty_slot(&mut fixture, SECONDARY);
+        let (detection, writes) = run(fixture);
+        let devices = writes
+            .iter()
+            .filter_map(|write| match write {
+                SuperIoWrite::LogicalDevice(device) => Some(*device),
+                _ => None,
+            })
+            .collect();
+        let avcc = match detection.chips.first() {
+            Some(Detected::Ite { avcc_on_vin3, .. }) => Some(*avcc_on_vin3),
+            _ => None,
+        };
+        (avcc, devices)
+    }
+
+    #[test]
+    fn an_it8620e_reports_whether_its_pin_select_bit_puts_avcc_on_vin3() {
+        assert_eq!(ite_pin_select(0x8620, 0x01), (Some(true), vec![0x04, 0x07]));
+        assert_eq!(ite_pin_select(0x8620, 0x00), (Some(false), vec![0x04, 0x07]));
+        assert_eq!(ite_pin_select(0x8628, 0x03), (Some(true), vec![0x04, 0x07]));
+        assert_eq!(ite_pin_select(0x8628, 0x02), (Some(false), vec![0x04, 0x07]));
+    }
+
+    #[test]
+    fn a_chip_whose_pin_select_bit_is_not_checked_is_not_asked() {
+        // The IT8686E selects the monitor and nothing else, whatever the register holds.
+        assert_eq!(ite_pin_select(0x8686, 0x01), (Some(false), vec![0x04]));
     }
 
     #[test]
