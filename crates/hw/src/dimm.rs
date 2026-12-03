@@ -21,10 +21,12 @@
 //! The cost is that a bus another program left on page 1 shows the wrong
 //! bytes for those facts, so a DDR4 module can be listed as "not a memory
 //! module" and its sensor missed until the page is back on 0 (the EEPROMs
-//! power up on page 0). With the `spd-paging` feature the scan first selects
+//! power up on page 0). With the `spd-paging` feature, and only when a module
+//! reads as DDR4 (byte 2 is `0x0C`, read before any write), the scan selects
 //! page 0, reads page 1 once for the module manufacturer and part number, and
-//! selects page 0 again. That is the one SMBus write SysPilot has: a write to
-//! `0x36` or `0x37`, which all modules on the bus obey together.
+//! selects page 0 again. A bus with no DDR4 module gets no write. That is the
+//! one SMBus write SysPilot has: a write to `0x36` or `0x37`, which all
+//! modules on the bus obey together.
 //!
 //! The scan runs once, at probe. Serial numbers, manufacturing dates and
 //! locations are never read: nothing here identifies one physical module.
@@ -348,10 +350,33 @@ struct Identification {
     slot: u8,
     byte_0: u8,
     byte_1: u8,
+    /// SPD byte 2, the memory type. Not read for a DDR5 hub, whose register 2
+    /// is something else.
+    byte_2: Option<u8>,
 }
 
 fn is_ddr5_hub(identification: &Identification) -> bool {
     identification.byte_0 == 0x51 && identification.byte_1 == 0x18
+}
+
+/// SPD byte 2 of a DDR4 module.
+const DDR4_MEMORY_TYPE: u8 = 0x0C;
+
+/// Reads the identification bytes of `slot`, or `None` when nothing answers.
+fn identify(smbus: &mut dyn Smbus, slot: u8) -> Result<Option<Identification>, BusError> {
+    let address = FIRST_ADDRESS + slot;
+    let read = |smbus: &mut dyn Smbus, command| match smbus.read_byte_data(address, command) {
+        Err(error) if error.is_no_device() => Ok(None),
+        other => other.map(Some),
+    };
+    let Some(byte_0) = read(smbus, 0)? else { return Ok(None) };
+    let Some(byte_1) = read(smbus, 1)? else { return Ok(None) };
+    let mut identification = Identification { slot, byte_0, byte_1, byte_2: None };
+    if !is_ddr5_hub(&identification) {
+        let Some(byte_2) = read(smbus, 2)? else { return Ok(None) };
+        identification.byte_2 = Some(byte_2);
+    }
+    Ok(Some(identification))
 }
 
 /// Scans the eight slots and reads what each module reports about itself.
@@ -365,17 +390,9 @@ pub fn survey(smbus: &mut dyn Smbus) -> Survey {
     let mut stopped = None;
     let mut present = Vec::new();
     for slot in 0..SLOT_COUNT {
-        let address = FIRST_ADDRESS + slot;
-        match smbus.read_byte_data(address, 0) {
-            Ok(byte_0) => match smbus.read_byte_data(address, 1) {
-                Ok(byte_1) => present.push(Identification { slot, byte_0, byte_1 }),
-                Err(error) if error.is_no_device() => {}
-                Err(error) => {
-                    stopped = Some(format!("slot {slot}: {error}"));
-                    break;
-                }
-            },
-            Err(error) if error.is_no_device() => {}
+        match identify(smbus, slot) {
+            Ok(Some(identification)) => present.push(identification),
+            Ok(None) => {}
             Err(error) => {
                 stopped = Some(format!("slot {slot}: {error}"));
                 break;
@@ -385,11 +402,15 @@ pub fn survey(smbus: &mut dyn Smbus) -> Survey {
 
     let mut modules = Vec::new();
     if stopped.is_none() && !present.is_empty() {
-        // DDR5 hubs need no page select; anything else might be a DDR4
-        // module that another tool left on page 1. Without the `spd-paging`
-        // feature that case is not handled (see the module documentation).
+        // Only DDR4 modules have SPD pages, so the select is a write that
+        // DDR3 modules, DDR5 hubs and board EEPROMs never need. A DDR4 module
+        // is told apart by byte 2 (`0x0C`), which was read before any select:
+        // it reads right while the bus is on page 0, the state the EEPROMs
+        // power up in. A module another tool left on page 1 shows another
+        // byte 2 and is not found; deciding that case needs a write, which a
+        // bus without DDR4 modules must not get (see the module documentation).
         #[cfg(feature = "spd-paging")]
-        if present.iter().any(|module| !is_ddr5_hub(module))
+        if present.iter().any(|module| module.byte_2 == Some(DDR4_MEMORY_TYPE))
             && let Err(error) = smbus.select_spd_page(0)
             && !error.is_no_device()
         {
@@ -525,12 +546,12 @@ fn read_page_zero(
     let address = FIRST_ADDRESS + identification.slot;
     let location =
         ("SMBus address".to_owned(), format!("{address:#04x} (slot {})", identification.slot));
-    if is_ddr5_hub(identification) {
+    // `identify` leaves byte 2 unread for a DDR5 hub only.
+    let Some(byte_2) = identification.byte_2 else {
         return read_ddr5_hub(smbus, identification.slot, location);
-    }
-    let byte_2 = smbus.read_byte_data(address, 2)?;
+    };
     match byte_2 {
-        0x0C => read_ddr4(smbus, identification.slot, location),
+        DDR4_MEMORY_TYPE => read_ddr4(smbus, identification.slot, location),
         0x0B => Ok(Staged {
             slot: identification.slot,
             generation: Generation::Ddr3,
@@ -1384,6 +1405,80 @@ mod tests {
         assert_eq!(survey.modules[0].generation, Generation::Ddr3);
         assert_eq!(survey.modules[0].section.rows[0], ("Type".into(), "DDR3 SDRAM".into()));
         assert_eq!(survey.modules[0].sensor, None, "(DDR3 module): expected no sensor");
+    }
+
+    #[cfg(feature = "spd-paging")]
+    fn add_ddr3_module(fixture: &mut Fixture, slot: u8) {
+        for (offset, value) in [(0, 0x92), (1, 0x10), (2, 0x0B)] {
+            fixture.set(smbus_byte_key(FIRST_ADDRESS + slot, 0, offset), value);
+        }
+    }
+
+    #[cfg(feature = "spd-paging")]
+    fn add_board_eeprom(fixture: &mut Fixture, slot: u8) {
+        for (offset, value) in [(0, 0x55), (1, 0xAA), (2, 0x7E)] {
+            fixture.set(smbus_byte_key(FIRST_ADDRESS + slot, 0, offset), value);
+        }
+    }
+
+    /// The page numbers the survey selected, and the modules it listed.
+    #[cfg(feature = "spd-paging")]
+    fn survey_page_selects(fixture: Fixture) -> (Vec<u8>, Survey) {
+        let mut bus = ReplaySmbus::new(fixture);
+        let log = bus.page_select_log();
+        let survey = survey(&mut bus);
+        let selects = log.lock().unwrap().clone();
+        (selects, survey)
+    }
+
+    #[cfg(feature = "spd-paging")]
+    #[test]
+    fn a_ddr3_only_bus_gets_no_page_select() {
+        let mut fixture = Fixture::new();
+        add_ddr3_module(&mut fixture, 0);
+        add_ddr3_module(&mut fixture, 2);
+        let (selects, survey) = survey_page_selects(fixture);
+        assert_eq!(survey.stopped, None);
+        assert_eq!(
+            selects,
+            Vec::<u8>::new(),
+            "(DDR3-only bus): expected no SPD page select | received: pages {selects:?}"
+        );
+        let generations: Vec<Generation> = survey.modules.iter().map(|m| m.generation).collect();
+        assert_eq!(generations, [Generation::Ddr3, Generation::Ddr3]);
+    }
+
+    #[cfg(feature = "spd-paging")]
+    #[test]
+    fn a_board_eeprom_alone_gets_no_page_select() {
+        let mut fixture = Fixture::new();
+        add_board_eeprom(&mut fixture, 2);
+        let (selects, survey) = survey_page_selects(fixture);
+        assert_eq!(survey.stopped, None);
+        assert_eq!(
+            selects,
+            Vec::<u8>::new(),
+            "(board EEPROM only): expected no SPD page select | received: pages {selects:?}"
+        );
+        assert_eq!(survey.modules[0].generation, Generation::Unknown(0x7E));
+    }
+
+    #[cfg(feature = "spd-paging")]
+    #[test]
+    fn a_ddr4_module_among_ddr3_and_unknown_modules_selects_and_restores_the_page() {
+        let mut fixture = Fixture::new();
+        add_ddr3_module(&mut fixture, 0);
+        add_ddr4_module(&mut fixture, 1, 0x9401);
+        add_board_eeprom(&mut fixture, 3);
+        let (selects, survey) = survey_page_selects(fixture);
+        assert_eq!(survey.stopped, None);
+        assert_eq!(
+            selects,
+            [0, 1, 0],
+            "(mixed bus with one DDR4 module): expected page 0, page 1 once, page 0 again"
+        );
+        let generations: Vec<Generation> = survey.modules.iter().map(|m| m.generation).collect();
+        assert_eq!(generations, [Generation::Ddr3, Generation::Ddr4, Generation::Unknown(0x7E)]);
     }
 
     #[test]
