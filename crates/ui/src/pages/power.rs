@@ -28,20 +28,15 @@ fn keep(app: &App, config: Option<&PowerConfig>, context: &ViewContext<App>) -> 
     let Some(config) = config else { return widgets::card().content(detail).into() };
     let checked = app.standing(power_model::KEEP_SWITCH, config.enforce);
     widgets::card()
-        .content(
-            StackPanel::new().spacing(GAP_TIGHT).children((
-                CheckBox::new()
-                    .is_checked(checked)
-                    .is_enabled(app.can_change())
-                    .on_is_checked_changed(widgets::on_checked(context, |on| {
-                        input(PowerInput::Keep(on))
-                    }))
-                    .automation_name("Keep these settings")
-                    .min_width(0.0)
-                    .content("Keep these settings"),
-                detail,
-            )),
-        )
+        .content(StackPanel::new().spacing(GAP_TIGHT).children((
+            widgets::check_box(
+                "Keep these settings",
+                checked,
+                app.can_change(),
+                widgets::on_checked(context, |on| input(PowerInput::Keep(on))),
+            ),
+            detail,
+        )))
         .into()
 }
 

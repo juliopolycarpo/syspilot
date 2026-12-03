@@ -204,12 +204,12 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 app.narrow(),
                 "Advanced settings",
                 "Off by default; remembers your choice. Adds technical detail, fans, tuning, custom actions and history. You can also toggle this in the title bar.",
-                CheckBox::new()
-                    .is_checked(app.level() == ViewLevel::Advanced)
-                    .on_is_checked_changed(widgets::on_checked(context, Message::ShowAdvanced))
-                    .automation_name(model::SHOW_ADVANCED)
-                    .min_width(0.0)
-                    .content(model::SHOW_ADVANCED),
+                widgets::check_box(
+                    model::SHOW_ADVANCED,
+                    app.level() == ViewLevel::Advanced,
+                    true,
+                    widgets::on_checked(context, Message::ShowAdvanced),
+                ),
             ),
         ),
         KeyedView::new(

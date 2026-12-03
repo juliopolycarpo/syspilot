@@ -40,23 +40,19 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
     let sync = app.standing(region_model::SYNC_SWITCH, config.sync_clock);
     widgets::card().content(
         StackPanel::new().spacing(GAP_TIGHT).children((
-            CheckBox::new()
-                .is_checked(kept)
-                .is_enabled(app.can_change())
-                .on_is_checked_changed(widgets::on_checked(context, |on| input(RegionInput::Keep(on))))
-                .automation_name("Keep these settings")
-                .min_width(0.0)
-                .content("Keep these settings"),
+            widgets::check_box(
+                "Keep these settings",
+                kept,
+                app.can_change(),
+                widgets::on_checked(context, |on| input(RegionInput::Keep(on))),
+            ),
             detail,
-            CheckBox::new()
-                .is_checked(sync)
-                .is_enabled(app.can_change())
-                .on_is_checked_changed(widgets::on_checked(context, |on| {
-                    input(RegionInput::SyncAfterApplying(on))
-                }))
-                .automation_name("Sync the clock after applying")
-                .min_width(0.0)
-                .content("Sync the clock after applying"),
+            widgets::check_box(
+                "Sync the clock after applying",
+                sync,
+                app.can_change(),
+                widgets::on_checked(context, |on| input(RegionInput::SyncAfterApplying(on))),
+            ),
             widgets::dim(
                 "Syncs the clock with the internet after each change here, when Windows starts, when the PC wakes up, and when settings are put back. This fixes a clock that another operating system or a BIOS reset left wrong.",
             ),
