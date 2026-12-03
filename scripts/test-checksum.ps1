@@ -38,12 +38,9 @@ try {
 
     $returned = Write-Checksum $package
     Assert-Equal 'returned hash' $expected $returned
-    # Assert-Equal compares text without regard to case, and Get-FileHash
-    # returns upper case: these two are what would show a hash left as it came.
-    Assert-Equal 'case of the returned hash' 'lower case' $(if ($returned -cmatch '^[0-9a-f]{64}$') { 'lower case' } else { $returned })
+    # Assert-Equal compares with case, so a hash left in Get-FileHash's upper
+    # case fails here and in the byte comparison of the checksum file below.
     $written = [IO.File]::ReadAllBytes("$package.sha256")
-    $writtenText = [Text.Encoding]::ASCII.GetString($written)
-    Assert-Equal 'case of the hash in the checksum file' 'lower case' $(if ($writtenText -cmatch '^[0-9a-f]{64}  ') { 'lower case' } else { $writtenText })
     $line = [Text.Encoding]::ASCII.GetBytes("$expected  SysPilot-[0.0.0]-x64.msi`n")
     Assert-Equal 'checksum file' (Show-Bytes $line) (Show-Bytes $written)
 

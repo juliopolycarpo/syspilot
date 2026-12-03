@@ -42,6 +42,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-package.ps1')
+. (Join-Path $PSScriptRoot 'bounded-process.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $signers = Join-Path $repository 'installer\update-signers'
 $namespace = 'syspilot-update'
@@ -94,10 +95,12 @@ try {
 
 # Check it the way a user can, with OpenSSH and the list in the repository.
 # ssh-keygen reads the signed file from its standard input.
-$verify = Start-Process -FilePath $keygen -NoNewWindow -Wait -PassThru -RedirectStandardInput $Package `
-    -ArgumentList '-Y', 'verify', '-f', "`"$signers`"", '-I', $Signer, '-n', $namespace, '-s', "`"$signature`""
-if ($verify.ExitCode -ne 0) {
-    throw "(signature): expected ssh-keygen to verify $signature | received: exit code $($verify.ExitCode)"
+# Not Start-Process -RedirectStandardInput: it reads a path with brackets as
+# a pattern. The limit is generous: the call only checks a signature.
+$verifyCode = Invoke-BoundedProcess -What 'signature check' -FilePath $keygen -InputFile $Package -Seconds 120 `
+    -Arguments '-Y', 'verify', '-f', "`"$signers`"", '-I', $Signer, '-n', $namespace, '-s', "`"$signature`""
+if ($verifyCode -ne 0) {
+    throw "(signature): expected ssh-keygen to verify $signature | received: exit code $verifyCode"
 }
 
 # And the way an installed copy will, with the updater itself when it has

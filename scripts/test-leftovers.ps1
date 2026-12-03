@@ -63,7 +63,21 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "(icacls deny): expected exit code 0 | received: $LASTEXITCODE, for $closed"
     }
-    Assert-Equal 'folder with an unreadable subfolder' "closed, unreadable: $closed" ((Get-LeftoverName (Split-Path $closed)) -join ', ')
+    # A process with the backup privilege enabled (a shell started from an
+    # elevated Git Bash has it) reads through the deny entry, so the folder
+    # isn't unreadable and the check below would fail for that reason, not
+    # for a fault in Get-LeftoverName. Say so and skip the check.
+    $readable = $true
+    try {
+        $null = [IO.Directory]::GetFileSystemEntries($closed)
+    } catch [UnauthorizedAccessException] {
+        $readable = $false
+    }
+    if ($readable) {
+        Add-AssertionFailure "(test environment): expected $closed to be unreadable after the deny entry | received: it listed, so this process reads through the ACL; SeBackupPrivilege is enabled, as in a shell started from an elevated Git Bash. Run the test from a PowerShell terminal"
+    } else {
+        Assert-Equal 'folder with an unreadable subfolder' "closed, unreadable: $closed" ((Get-LeftoverName (Split-Path $closed)) -join ', ')
+    }
 
     # The installer's log is UTF-16, as /l*v writes it. The same failure is
     # counted once, and a line that isn't about a folder is left out.

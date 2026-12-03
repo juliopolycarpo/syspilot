@@ -138,7 +138,7 @@ if (Test-Path -LiteralPath $modules) {
 
 # Signs one of SysPilot's own files with the Authenticode certificate.
 function Add-PublisherSignature([string] $File) {
-    $arguments = @{ FilePath = $File; Certificate = $certificate; HashAlgorithm = 'SHA256' }
+    $arguments = @{ LiteralPath = $File; Certificate = $certificate; HashAlgorithm = 'SHA256' }
     if ($TimestampServer) {
         $arguments.TimestampServer = $TimestampServer
     }
