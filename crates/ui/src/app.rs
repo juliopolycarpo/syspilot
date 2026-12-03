@@ -2379,8 +2379,9 @@ mod tests {
             Message::Loaded(result) => app.loaded(result, background),
             Message::HardwareLoaded(result) => app.hardware_arrived(result, background),
             Message::Sent(entry, result) => app.request_done(entry, result, background),
+            Message::PlanSent(draft, result) => app.plan_sent(draft, result, background),
             other => panic!(
-                "(message to deliver): expected Loaded, HardwareLoaded, Signal or Sent | received: {}",
+                "(message to deliver): expected Loaded, HardwareLoaded, Signal, Sent or PlanSent | received: {}",
                 describe(&other)
             ),
         }
