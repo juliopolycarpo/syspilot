@@ -101,10 +101,13 @@ type MainDestroy = unsafe extern "C" fn(Context) -> i32;
 type AdapterCount = unsafe extern "C" fn(Context, *mut i32) -> i32;
 type AdapterInfoGet = unsafe extern "C" fn(Context, *mut AdapterInfo, i32) -> i32;
 type OverdriveCaps = unsafe extern "C" fn(Context, i32, *mut i32, *mut i32, *mut i32) -> i32;
-type CapabilitiesGet = unsafe extern "C" fn(Context, i32, *mut OdnCapabilities) -> i32;
+/// A function that takes the context, an adapter index and one structure `T`
+/// to fill or read, which [`AdlLibrary::adapter_call`] calls.
+type AdapterCall<T> = unsafe extern "C" fn(Context, i32, *mut T) -> i32;
+type CapabilitiesGet = AdapterCall<OdnCapabilities>;
 type LevelsCall = unsafe extern "C" fn(Context, i32, *mut LevelsHeader) -> i32;
-type FanCall = unsafe extern "C" fn(Context, i32, *mut OdnFan) -> i32;
-type PowerCall = unsafe extern "C" fn(Context, i32, *mut OdnPower) -> i32;
+type FanCall = AdapterCall<OdnFan>;
+type PowerCall = AdapterCall<OdnPower>;
 
 /// Memory for the library's own allocations. None of the functions bound
 /// here allocates through it; it exists because creating a context requires
@@ -431,6 +434,27 @@ fn write_levels(
     checked(function, code)
 }
 
+impl AdlLibrary {
+    /// Calls `call`, one of the library's per-adapter functions bound as
+    /// `AdapterCall<T>`, with the open context, `adapter` and `value`, and
+    /// turns its code into a result named after `function`.
+    fn adapter_call<T>(
+        &self,
+        function: &'static str,
+        call: AdapterCall<T>,
+        adapter: i32,
+        value: &mut T,
+    ) -> Result<(), AdlError> {
+        // SAFETY: `call` was bound by `open` with the signature the SDK
+        // declares, and `export`'s contract fixes the structure it takes as
+        // `T`, whose layout is that of the SDK's structure. `value` is an
+        // exclusive reference, valid for the reads and writes of one `T`, and
+        // the context is open until `self` drops.
+        let code = unsafe { call(self.context, adapter, value) };
+        checked(function, code)
+    }
+}
+
 impl Drop for AdlLibrary {
     fn drop(&mut self) {
         // SAFETY: the context was created by this library and is destroyed
@@ -486,11 +510,8 @@ impl AdlApi for AdlLibrary {
 
     fn capabilities(&mut self, adapter: i32) -> Result<OdnCapabilities, AdlError> {
         let mut capabilities = OdnCapabilities::default();
-        // SAFETY: `OdnCapabilities` has the layout of `ADLODNCapabilitiesX2`
-        // and is valid for the write.
-        let code =
-            unsafe { (self.functions.capabilities)(self.context, adapter, &mut capabilities) };
-        checked("ADL2_OverdriveN_CapabilitiesX2_Get", code)?;
+        let call = self.functions.capabilities;
+        self.adapter_call("ADL2_OverdriveN_CapabilitiesX2_Get", call, adapter, &mut capabilities)?;
         Ok(capabilities)
     }
 
@@ -526,32 +547,30 @@ impl AdlApi for AdlLibrary {
 
     fn fan(&mut self, adapter: i32) -> Result<OdnFan, AdlError> {
         let mut fan = OdnFan::default();
-        // SAFETY: `OdnFan` has the layout of `ADLODNFanControl`.
-        let code = unsafe { (self.functions.fan_get)(self.context, adapter, &mut fan) };
-        checked("ADL2_OverdriveN_FanControl_Get", code)?;
+        let call = self.functions.fan_get;
+        self.adapter_call("ADL2_OverdriveN_FanControl_Get", call, adapter, &mut fan)?;
         Ok(fan)
     }
 
     fn set_fan(&mut self, adapter: i32, fan: &OdnFan) -> Result<(), AdlError> {
+        // A copy: the library takes a mutable pointer, though it only reads.
         let mut fan = *fan;
-        // SAFETY: as in `fan`; the library reads the structure.
-        let code = unsafe { (self.functions.fan_set)(self.context, adapter, &mut fan) };
-        checked("ADL2_OverdriveN_FanControl_Set", code)
+        let call = self.functions.fan_set;
+        self.adapter_call("ADL2_OverdriveN_FanControl_Set", call, adapter, &mut fan)
     }
 
     fn power(&mut self, adapter: i32) -> Result<OdnPower, AdlError> {
         let mut power = OdnPower::default();
-        // SAFETY: `OdnPower` has the layout of `ADLODNPowerLimitSetting`.
-        let code = unsafe { (self.functions.power_get)(self.context, adapter, &mut power) };
-        checked("ADL2_OverdriveN_PowerLimit_Get", code)?;
+        let call = self.functions.power_get;
+        self.adapter_call("ADL2_OverdriveN_PowerLimit_Get", call, adapter, &mut power)?;
         Ok(power)
     }
 
     fn set_power(&mut self, adapter: i32, power: &OdnPower) -> Result<(), AdlError> {
+        // A copy, as in `set_fan`.
         let mut power = *power;
-        // SAFETY: as in `power`; the library reads the structure.
-        let code = unsafe { (self.functions.power_set)(self.context, adapter, &mut power) };
-        checked("ADL2_OverdriveN_PowerLimit_Set", code)
+        let call = self.functions.power_set;
+        self.adapter_call("ADL2_OverdriveN_PowerLimit_Set", call, adapter, &mut power)
     }
 }
 
