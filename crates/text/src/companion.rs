@@ -17,7 +17,7 @@ pub fn footer_note(language: Language) -> &'static str {
     language.pick(Text {
         en: "SysPilot opens again by itself when the update is done, unless this window is closed first. Closing it doesn't stop the update.",
         pt_br: "O SysPilot abre sozinho quando a atualização terminar, a menos que esta janela seja fechada antes. Fechá-la não interrompe a atualização.",
-        es: "SysPilot se vuelve a abrir solo cuando termina la actualización, a menos que antes se cierre esta ventana. Cerrarla no detiene la actualización.",
+        es: "SysPilot se vuelve a abrir por sí solo cuando termine la actualización, a menos que antes se cierre esta ventana. Cerrarla no detiene la actualización.",
         fr: "SysPilot se rouvre de lui-même à la fin de la mise à jour, sauf si cette fenêtre est fermée avant. La fermer n'arrête pas la mise à jour.",
     })
 }
