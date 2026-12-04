@@ -51,13 +51,15 @@ pub fn is_singular(language: Language, count: u64) -> bool {
 pub fn duration(language: Language, seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
     let day = language.pick(Text { en: "d", pt_br: "d", es: "d", fr: "j" });
+    // French keeps a number with its unit: a line can't break inside "2 h".
+    let space = if language == Language::French { "\u{a0}" } else { " " };
     match (days, hours, minutes) {
-        (0, 0, 0) => format!("{seconds} s"),
-        (0, 0, _) => format!("{minutes} min"),
-        (0, _, 0) => format!("{hours} h"),
-        (0, _, _) => format!("{hours} h {minutes} min"),
-        (_, 0, _) => format!("{days} {day}"),
-        _ => format!("{days} {day} {hours} h"),
+        (0, 0, 0) => format!("{seconds}{space}s"),
+        (0, 0, _) => format!("{minutes}{space}min"),
+        (0, _, 0) => format!("{hours}{space}h"),
+        (0, _, _) => format!("{hours}{space}h {minutes}{space}min"),
+        (_, 0, _) => format!("{days}{space}{day}"),
+        _ => format!("{days}{space}{day} {hours}{space}h"),
     }
 }
 
@@ -197,9 +199,12 @@ mod tests {
         assert_eq!(duration(en, 300), "5 min");
         assert_eq!(duration(en, 7200), "2 h");
         assert_eq!(duration(en, 7500), "2 h 5 min");
+        // French keeps each number with its unit.
+        assert_eq!(duration(Language::French, 7500), "2\u{a0}h 5\u{a0}min");
+        assert_eq!(duration(Language::French, 90_000), "1\u{a0}j 1\u{a0}h");
         assert_eq!(duration(en, 86_400), "1 d");
         assert_eq!(duration(en, 86_400 * 2 + 3600 * 4), "2 d 4 h");
-        assert_eq!(duration(Language::French, 86_400 * 2 + 3600 * 4), "2 j 4 h");
+        assert_eq!(duration(Language::French, 86_400 * 2 + 3600 * 4), "2\u{a0}j 4\u{a0}h");
         assert_eq!(duration(Language::Spanish, 86_400), "1 d");
     }
 
@@ -235,7 +240,7 @@ mod tests {
         assert_eq!(ago(Language::Spanish, 1000, 1000), "Ahora mismo");
         assert_eq!(ago(Language::Spanish, 1000, 959), "Hace 41 s");
         assert_eq!(ago(Language::French, 1000, 1000), "À l'instant");
-        assert_eq!(ago(Language::French, 200_000, 200_000 - 90_000), "Il y a 1 j 1 h");
+        assert_eq!(ago(Language::French, 200_000, 200_000 - 90_000), "Il y a 1\u{a0}j 1\u{a0}h");
     }
 
     #[test]
@@ -259,7 +264,7 @@ mod tests {
             (
                 Language::French,
                 "SysPilot est à jour. Dernière vérification\u{a0}: à l'instant.",
-                "SysPilot est à jour. Dernière vérification\u{a0}: il y a 3 h.",
+                "SysPilot est à jour. Dernière vérification\u{a0}: il y a 3\u{a0}h.",
             ),
         ] {
             assert_eq!(up_to_date_checked(language, 1000, 970), recent, "({language:?} recent)");
