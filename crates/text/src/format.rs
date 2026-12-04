@@ -88,7 +88,7 @@ pub fn up_to_date_checked(language: Language, now_unix: u64, checked_unix: u64) 
         }
         Language::PortugueseBrazil => {
             let ago = if recent { "agora mesmo".to_owned() } else { format!("há {duration}") };
-            format!("O SysPilot está atualizado. Última verificação {ago}.")
+            format!("O SysPilot está atualizado. Última verificação: {ago}.")
         }
         Language::Spanish => {
             let ago = if recent { "ahora mismo".to_owned() } else { format!("hace {duration}") };
@@ -133,7 +133,7 @@ pub fn restored_times(language: Language, count: u32) -> String {
         }
         Language::PortugueseBrazil => {
             let times = if once { "uma vez".to_owned() } else { format!("{count} vezes") };
-            format!("Algo mudou essa configuração e o SysPilot restaurou {times}.")
+            format!("Algo mudou essa configuração e o SysPilot a restaurou {times}.")
         }
         Language::Spanish => {
             let times = if once { "una vez".to_owned() } else { format!("{count} veces") };
@@ -229,8 +229,8 @@ mod tests {
             ),
             (
                 Language::PortugueseBrazil,
-                "O SysPilot está atualizado. Última verificação agora mesmo.",
-                "O SysPilot está atualizado. Última verificação há 3 h.",
+                "O SysPilot está atualizado. Última verificação: agora mesmo.",
+                "O SysPilot está atualizado. Última verificação: há 3 h.",
             ),
             (
                 Language::Spanish,
@@ -262,8 +262,8 @@ mod tests {
             ),
             (
                 Language::PortugueseBrazil,
-                "Algo mudou essa configuração e o SysPilot restaurou uma vez.",
-                "Algo mudou essa configuração e o SysPilot restaurou 4 vezes.",
+                "Algo mudou essa configuração e o SysPilot a restaurou uma vez.",
+                "Algo mudou essa configuração e o SysPilot a restaurou 4 vezes.",
             ),
             (
                 Language::Spanish,
