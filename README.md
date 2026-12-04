@@ -4,7 +4,7 @@ SysPilot keeps a Windows 10 or 11 PC the way you set it up. You pick privacy,
 security, performance, power and Microsoft Edge settings from a catalog where
 every entry cites Microsoft's own documentation. A small service applies them,
 notices when an update or another program changes one back, and restores it.
-Turning a setting off puts back exactly what was there before.
+Turning a setting off puts back what was there before.
 
 It also shows the PC's sensors (temperatures, loads, fan speeds), and costs
 close to nothing while nobody is looking.
@@ -23,9 +23,9 @@ close to nothing while nobody is looking.
 
 - **Settings stay set.** Each setting is watched with a registry notification,
   so a change is put back within milliseconds, without polling.
-- **Everything is reversible.** SysPilot records what was there before it
-  writes, including "nothing". Turning a setting off, or uninstalling, puts
-  that back.
+- **Reversible.** SysPilot records what was there before it writes,
+  including "nothing". Turning a setting off, or uninstalling, puts that back.
+  The few Advanced settings that can't be put back exactly say so.
 - **It doesn't fight.** If another program keeps rewriting a value, SysPilot
   backs off and shows the setting as *Keeps changing* instead of burning CPU.
 - **It doesn't force Windows.** A setting Windows protects is shown as
@@ -110,8 +110,8 @@ registry values, services and commands. See
 ## Safety
 
 SysPilot changes system settings. The catalog is conservative and sourced, and
-every change can be undone, but you decide what to turn on: read what a
-setting does and its side effects first, especially at the Advanced level.
+almost every change can be put back, but you decide what to turn on: read what
+a setting does and its side effects first, especially at the Advanced level.
 Tuning a graphics card can make it unstable even with values its driver
 accepts; start from the defaults and move in small steps
 ([tuning](docs/tuning.md#if-windows-stops)). To report a vulnerability, see
