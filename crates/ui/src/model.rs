@@ -789,23 +789,7 @@ pub fn tweak_side_effects(tweak: &Tweak, language: Language) -> String {
 
 /// Localized section heading for a catalog section name.
 fn section_name(section: &str, language: Language) -> String {
-    if language == Language::English || section.is_empty() {
-        return section.to_owned();
-    }
-    match section {
-        "Sync and sign-in" => "Sincronização e login",
-        "Tracking prevention" => "Prevenção contra rastreamento",
-        "Copilot and sidebar" => "Copilot e barra lateral",
-        "Bars and new tab page" => "Barras e página de nova guia",
-        "Search" => "Pesquisa",
-        "Privacy" => "Privacidade",
-        "System" => "Sistema",
-        "Performance" => "Desempenho",
-        "Clock" => "Relógio",
-        "Spelling and typing" => "Ortografia e digitação",
-        other => other,
-    }
-    .to_owned()
+    syspilot_text::catalog::section(language, section).unwrap_or(section).to_owned()
 }
 
 /// The details of the tweak `id`, or `None` when the catalog has no such

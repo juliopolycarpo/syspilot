@@ -1,5 +1,9 @@
 # Brazilian Portuguese (pt-BR) translations for catalog/tweaks/region.toml.
 
+[section]
+"Clock" = "Relógio"
+"Spelling and typing" = "Ortografia e digitação"
+
 [[tweak]]
 id = "region.secure-time-seeding"
 title = "Corrigir um relógio muito adiantado ou atrasado via conexões seguras"

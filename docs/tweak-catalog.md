@@ -216,8 +216,10 @@ The app shows an entry in the user's language from
 language. Each `[[tweak]]` there has the entry's `id` and its translated
 `title` and `summary`, plus `risk` and `side-effects` when the English entry
 has them. `detail` stays in English: it is the Advanced level's technical
-text, with policy paths and registry values. A new or reworded entry needs
-the same change in every language's file.
+text, with policy paths and registry values. A `[section]` table at the top
+of the file translates the file's `section` headings, keyed by the English
+heading. A new or reworded entry or heading needs the same change in every
+language's file.
 
 ```toml
 [[tweak]]
@@ -251,5 +253,6 @@ that it says what the entry claims.
 
 `catalog_translations` checks that every language translates every entry,
 names no ID the catalog lacks, and has a `risk` and `side-effects` exactly
-where the English entry does, each different from the English text. A key it
+where the English entry does, and a heading for every section, each
+different from the English text. A key it
 doesn't know, such as a misspelt `side_effects`, fails the parse.
