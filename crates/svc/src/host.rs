@@ -572,9 +572,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             Request::SetProfile(profile) => Some(&profile.tuning),
             _ => None,
         };
-        if let Some(message) = settings.and_then(|settings| self.tuning.refusal(settings)) {
-            let refused =
-                Response::Refused(Refusal::new(ErrorCode::Invalid, RefusalReason::Stated(message)));
+        if let Some(reason) = settings.and_then(|settings| self.tuning.refusal(settings)) {
+            let refused = Response::Refused(Refusal::new(ErrorCode::Invalid, reason));
             return (refused, Effects::default());
         }
         let response = match request {

@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use syspilot_proto::frame::{read_frame, write_frame};
-use syspilot_proto::message::HistoryKind;
+use syspilot_proto::message::{HistoryKind, RefusalReason};
 use syspilot_proto::tuning::{
     CONTESTED_TEXT, HELD_MOVED_TEXT, HELD_TEXT, TUNER_EXECUTABLE, TuneJob, TuneReport, TunedDevice,
     TuningControl, TuningDevice, TuningSetting, TuningState, TuningStatus, card_kind, check_values,
@@ -385,7 +385,7 @@ fn run_tuner(
 ) -> Outcome {
     settle_last_tuner(killed, killed_grace)?;
     let (mut process, mut input, mut output) =
-        spawn().map_err(|error| format!("The tuner couldn't be started: {error}"))?;
+        spawn().map_err(|error| format!("(tuner): expected it started | received: {error}"))?;
     // Written from a thread of its own, so that a tuner that never takes a
     // job larger than the pipe's buffer still ends at the timeout: ending it
     // fails the write. Dropping the input after the job is what tells the
@@ -501,11 +501,11 @@ fn differing_values(device: &TunedDevice, setting: &TuningSetting) -> usize {
 /// Why `settings` cannot be taken, judged against the devices in `report`:
 /// a value outside its range or for a control the device lacks. Devices the
 /// report does not list are not judged.
-fn refusal(report: &TuneReport, settings: &[TuningSetting]) -> Option<String> {
+fn refusal(report: &TuneReport, settings: &[TuningSetting]) -> Option<RefusalReason> {
     settings.iter().find_map(|setting| {
         let device = report.devices.iter().find(|device| device.key == setting.device)?;
-        let problem = check_values(&device.controls, &setting.values).err()?;
-        Some(format!("{}: {problem}", device.name))
+        let error = check_values(&device.controls, &setting.values).err()?;
+        Some(RefusalReason::TuningValues { device: device.name.clone(), error })
     })
 }
 
@@ -811,7 +811,7 @@ impl Tuning {
 
     /// Why `settings` cannot be taken, judged against what is known about
     /// the devices. `None` when nothing is known to be wrong.
-    pub fn refusal(&self, settings: &[TuningSetting]) -> Option<String> {
+    pub fn refusal(&self, settings: &[TuningSetting]) -> Option<RefusalReason> {
         self.report.as_ref().and_then(|(report, _)| refusal(report, settings))
     }
 
@@ -2947,12 +2947,13 @@ mod tests {
         fixture.assert_mark(true, "right after the apply");
         // The service has run a minute with the values; that the look which
         // finds out cannot read the devices does not change it.
-        fixture.tuner.state().failure = Some("The tuner couldn't be started: not found".into());
+        fixture.tuner.state().failure =
+            Some("(tuner): expected it started | received: not found".into());
         fixture.pass(60);
         assert_eq!(fixture.kinds_of_jobs(), ["look", "apply", "look"], "(jobs started)");
         assert_eq!(
             fixture.tuning.status().problem.as_deref(),
-            Some("The tuner couldn't be started: not found"),
+            Some("(tuner): expected it started | received: not found"),
             "(status problem after a look that failed)"
         );
         fixture.assert_mark(false, "after a look that failed 60 s after the apply");
@@ -3743,7 +3744,7 @@ mod tests {
         assert_eq!(calls.get(), 1, "(tuners started after the last one ended): expected one");
         assert_eq!(
             outcome,
-            Err("The tuner couldn't be started: no tuner in this test".to_owned()),
+            Err("(tuner): expected it started | received: no tuner in this test".to_owned()),
             "(outcome): expected the spawn's own failure, not a refusal"
         );
         let kept = killed.0.lock().unwrap_or_else(PoisonError::into_inner).is_some();
@@ -3944,14 +3945,22 @@ mod tests {
         fixture.tuning.first_look_pending(fixture.now);
         fixture.pass(0);
         assert_eq!(
-            fixture.tuning.refusal(&[setting(&[("power-limit", 90)])]).as_deref(),
+            fixture
+                .tuning
+                .refusal(&[setting(&[("power-limit", 90)])])
+                .map(|r| r.to_string())
+                .as_deref(),
             Some(
                 "Radeon RX 550 Series: (tuning.values.power-limit): expected -75..=75 | received: 90"
             ),
             "(setting outside the range): expected a refusal naming the card"
         );
         assert_eq!(
-            fixture.tuning.refusal(&[setting(&[("fan-max-speed", 1)])]).as_deref(),
+            fixture
+                .tuning
+                .refusal(&[setting(&[("fan-max-speed", 1)])])
+                .map(|r| r.to_string())
+                .as_deref(),
             Some(
                 r#"Radeon RX 550 Series: (tuning.values): expected a control of the device | received: "fan-max-speed""#
             ),
@@ -3989,14 +3998,15 @@ mod tests {
     #[test]
     fn a_tuner_that_fails_is_the_statuss_problem_and_a_later_look_clears_it() {
         let mut fixture = Fixture::new(Vec::new());
-        fixture.tuner.state().failure = Some("The tuner couldn't be started: not found".into());
+        fixture.tuner.state().failure =
+            Some("(tuner): expected it started | received: not found".into());
         fixture.tuning.first_look_pending(fixture.now);
         fixture.pass(0);
         assert!(!fixture.tuning.first_look_pending(fixture.now), "a failed look is still a look");
         let status = fixture.tuning.status();
         assert_eq!(
             status.problem.as_deref(),
-            Some("The tuner couldn't be started: not found"),
+            Some("(tuner): expected it started | received: not found"),
             "(status problem after a failed look)"
         );
         assert_eq!(status.devices, [], "(devices after a failed look): expected none");
@@ -4351,11 +4361,12 @@ mod tests {
     #[test]
     fn a_tuner_that_fails_during_a_look_tells_nothing_about_a_device() {
         let mut fixture = Fixture::new(vec![setting(&[("power-limit", -20)])]);
-        fixture.tuner.state().failure = Some("The tuner couldn't be started: not found".into());
+        fixture.tuner.state().failure =
+            Some("(tuner): expected it started | received: not found".into());
         fixture.pass(0);
         assert_eq!(
             fixture.tuning.status().problem.as_deref(),
-            Some("The tuner couldn't be started: not found"),
+            Some("(tuner): expected it started | received: not found"),
             "(status problem after a look that failed)"
         );
         assert_eq!(
