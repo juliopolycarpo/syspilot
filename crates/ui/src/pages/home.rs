@@ -37,6 +37,9 @@ fn headline(
         (Language::PortugueseBrazil, count) if overview.applied == count => {
             format!("Todos os {count} ajustes ativados estão aplicados.")
         }
+        (Language::PortugueseBrazil, count) if overview.applied == 1 => {
+            format!("1 de {count} ajustes ativados está aplicado.")
+        }
         (Language::PortugueseBrazil, count) => {
             format!("{} de {count} ajustes ativados estão aplicados.", overview.applied)
         }
@@ -47,8 +50,11 @@ fn headline(
         (Language::Spanish, count) if overview.applied == count => {
             format!("Los {count} ajustes que activaste están aplicados.")
         }
+        (Language::Spanish, count) if overview.applied == 1 => {
+            format!("1 de los {count} ajustes que activaste está aplicado.")
+        }
         (Language::Spanish, count) => {
-            format!("{} de {count} ajustes que activaste están aplicados.", overview.applied)
+            format!("{} de los {count} ajustes que activaste están aplicados.", overview.applied)
         }
         (Language::French, 0) => "Aucun réglage n'est encore activé.".to_owned(),
         (Language::French, 1) if overview.applied == 1 => {
@@ -57,8 +63,14 @@ fn headline(
         (Language::French, count) if overview.applied == count => {
             format!("Les {count} réglages que vous avez activés sont en place.")
         }
+        (Language::French, count) if overview.applied <= 1 => {
+            format!("{} des {count} réglages que vous avez activés est en place.", overview.applied)
+        }
         (Language::French, count) => {
-            format!("Réglages activés en place\u{a0}: {} sur {count}.", overview.applied)
+            format!(
+                "{} des {count} réglages que vous avez activés sont en place.",
+                overview.applied
+            )
         }
     };
     match attention {
@@ -130,6 +142,20 @@ fn headline(
     }
 }
 
+/// How many tweaks are in place, under the Home page's first figure. One
+/// tweak takes the singular, as each language counts.
+fn in_place_text(applied: usize, language: Language) -> String {
+    let one =
+        syspilot_text::format::is_singular(language, u64::try_from(applied).unwrap_or(u64::MAX));
+    match language {
+        Language::English => format!("{applied} in place"),
+        Language::PortugueseBrazil | Language::Spanish => {
+            format!("{applied} {}", if one { "aplicado" } else { "aplicados" })
+        }
+        Language::French => format!("{applied} en place"),
+    }
+}
+
 fn figure(column: i32, value: String, label: &str, detail: String) -> View {
     widgets::card()
         .grid_column(column)
@@ -180,12 +206,7 @@ fn figures(overview: &Overview, language: Language) -> View {
                 .to_owned(),
         )
     };
-    let in_place = match language {
-        Language::English => format!("{} in place", overview.applied),
-        Language::PortugueseBrazil => format!("{} aplicados", overview.applied),
-        Language::Spanish => format!("{} aplicados", overview.applied),
-        Language::French => format!("{} en place", overview.applied),
-    };
+    let in_place = in_place_text(overview.applied, language);
     Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Star(1.0), GridLength::Star(1.0)])
         .column_spacing(GAP_MEDIUM)
@@ -517,6 +538,14 @@ mod tests {
     use syspilot_proto::catalog::Category;
 
     use super::*;
+
+    #[test]
+    fn one_tweak_in_place_takes_the_singular() {
+        assert_eq!(in_place_text(1, Language::PortugueseBrazil), "1 aplicado");
+        assert_eq!(in_place_text(1, Language::Spanish), "1 aplicado");
+        assert_eq!(in_place_text(3, Language::Spanish), "3 aplicados");
+        assert_eq!(in_place_text(3, Language::English), "3 in place");
+    }
 
     fn overview(enabled: usize, applied: usize) -> Overview {
         Overview { enabled, applied, ..Overview::default() }

@@ -248,7 +248,7 @@ fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) 
         })),
         widgets::caption(app.language.pick(Text {
             en: "This switch shows what SysPilot does. It can't be changed from the app yet.",
-            pt_br: "Esta chave mostra o que o SysPilot faz. Ainda não pode ser alterada pelo aplicativo.",
+            pt_br: "Esta opção mostra o que o SysPilot faz. Ainda não pode ser alterada pelo aplicativo.",
             es: "Este interruptor muestra lo que hace SysPilot. Aún no se puede cambiar desde la aplicación.",
             fr: "Ce commutateur montre ce que fait SysPilot. Il ne peut pas encore être modifié depuis l'application.",
         })),

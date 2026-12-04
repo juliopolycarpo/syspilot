@@ -157,7 +157,7 @@ pub fn failed(app: &App, failure: &Failure) -> View {
             en: "SysPilot tries again every few seconds.",
             pt_br: "O SysPilot tenta novamente a cada poucos segundos.",
             es: "SysPilot lo vuelve a intentar cada pocos segundos.",
-            fr: "SysPilot réessaie toutes les quelques secondes.",
+            fr: "SysPilot réessaie à quelques secondes d'intervalle.",
         }))
         .into(),
     ];
