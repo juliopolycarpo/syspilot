@@ -308,6 +308,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "syspilot-text"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "syspilot-tune"
 version = "0.5.0"
 dependencies = [
