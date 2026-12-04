@@ -2,9 +2,9 @@
 
 [[tweak]]
 id = "reliability.crash-dump-automatic"
-title = "Guardar un volcado de memoria automático al producirse un bloqueo"
-summary = "Después de un bloqueo del sistema, Windows guarda un volcado de memoria automático que puedes usar para encontrar la causa."
-side-effects = "Después de cada bloqueo se escribe un archivo de volcado en el disco."
+title = "Guardar un volcado de memoria automático tras un error del sistema"
+summary = "Después de un error del sistema, Windows guarda un volcado de memoria automático que puedes usar para encontrar la causa."
+side-effects = "Después de cada error del sistema se escribe un archivo de volcado en el disco."
 
 [[tweak]]
 id = "reliability.long-paths"
@@ -17,7 +17,7 @@ id = "reliability.update-no-auto-restart"
 title = "Desactivar el reinicio automático mientras hay una sesión iniciada"
 summary = "Windows Update no reinicia el PC por su cuenta mientras un usuario tiene la sesión iniciada."
 risk = "Las actualizaciones de seguridad pueden esperar un reinicio indefinidamente, así que los fallos conocidos siguen abiertos en un PC donde casi nunca se cierra la sesión."
-side-effects = "Las actualizaciones quedan sin terminar hasta que alguien reinicia el PC, lo que retrasa las correcciones que contienen. Microsoft no incluye esta directiva para Windows 11, donde puede que no haga nada."
+side-effects = "Las actualizaciones quedan sin terminar hasta que alguien reinicie el PC, lo que retrasa las correcciones que contienen. Microsoft no incluye esta directiva para Windows 11, donde puede que no haga nada."
 
 [[tweak]]
 id = "reliability.update-active-hours"
@@ -46,22 +46,22 @@ side-effects = "Sensor de almacenamiento puede eliminar algunos archivos del usu
 
 [[tweak]]
 id = "reliability.crash-no-auto-restart"
-title = "Desactivar el reinicio automático después de un bloqueo del sistema"
-summary = "Después de un bloqueo del sistema, Windows se queda en la pantalla de error para que puedas leer el código de detención, en lugar de reiniciar de inmediato."
-side-effects = "Un PC que nadie vigila se queda detenido después de un bloqueo hasta que alguien lo reinicia a mano."
+title = "Desactivar el reinicio automático después de un error del sistema"
+summary = "Después de un error del sistema, Windows se queda en la pantalla de error para que puedas leer el código de detención, en lugar de reiniciar de inmediato."
+side-effects = "Un PC que nadie vigila se queda detenido después de un error del sistema hasta que alguien lo reinicie a mano."
 
 [[tweak]]
 id = "reliability.keyboard-crash"
-title = "Permitir forzar un bloqueo desde el teclado"
-summary = "Mantener presionada la tecla Ctrl derecha y presionar Bloq Despl dos veces bloquea el PC a propósito, para que puedas capturar un volcado de un sistema que no responde."
-risk = "Cualquiera que esté frente al teclado puede bloquear este PC a propósito, y pulsar las teclas por error lo detiene al instante y se pierde el trabajo sin guardar."
-side-effects = "Solo se escribe un volcado de memoria por bloqueo si los volcados de memoria están activados."
+title = "Permitir forzar un error del sistema desde el teclado"
+summary = "Mantener presionada la tecla Ctrl derecha y presionar Bloq Despl dos veces provoca a propósito un error del sistema, para que puedas capturar un volcado de un sistema que no responde."
+risk = "Cualquiera que esté frente al teclado puede provocar un error del sistema en este PC a propósito, y presionar las teclas por error lo detiene al instante y se pierde el trabajo sin guardar."
+side-effects = "El volcado de memoria solo se escribe si los volcados de memoria están activados."
 
 [[tweak]]
 id = "reliability.user-mode-crash-dumps"
-title = "Guardar un volcado de memoria completo cuando una aplicación se bloquea"
-summary = "Cuando un programa se bloquea, Windows guarda un volcado de memoria completo que un desarrollador puede abrir en un depurador."
-side-effects = "Cada bloqueo escribe un archivo tan grande como la memoria de la aplicación, que puede contener contraseñas y otros datos privados que la aplicación tenía abiertos."
+title = "Guardar un volcado de memoria completo cuando una aplicación deja de funcionar"
+summary = "Cuando un programa deja de funcionar, Windows guarda un volcado de memoria completo que un desarrollador puede abrir en un depurador."
+side-effects = "Cada vez escribe un archivo tan grande como la memoria de la aplicación, que puede contener contraseñas y otros datos privados que la aplicación tenía abiertos."
 
 [[tweak]]
 id = "reliability.disk-failure-prediction"

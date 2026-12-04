@@ -2,15 +2,15 @@
 
 [[tweak]]
 id = "power.disk-idle-timeout-ac"
-title = "Mantener el disco duro encendido mientras está conectado"
+title = "Mantener el disco duro encendido con el PC conectado"
 summary = "Los discos duros siguen recibiendo energía mientras el PC está conectado, así que un disco en reposo ya no retrasa la apertura de archivos."
 side-effects = "Las unidades consumen energía en reposo mientras el PC está conectado."
 
 [[tweak]]
 id = "power.core-parking-ac"
-title = "Mantener todos los núcleos del procesador activos mientras está conectado"
+title = "Mantener todos los núcleos del procesador activos con el PC conectado"
 summary = "Todos los núcleos de la CPU siguen disponibles mientras el PC está conectado, en lugar de suspenderse cuando están inactivos, a costa de un mayor consumo en reposo."
-side-effects = "Mayor consumo en reposo y más calor mientras está conectado."
+side-effects = "Mayor consumo en reposo y más calor con el PC conectado."
 
 [[tweak]]
 id = "power.power-throttling"
@@ -20,6 +20,6 @@ side-effects = "Mayor consumo de energía y menos duración de la batería en lo
 
 [[tweak]]
 id = "power.processor-minimum-state-ac"
-title = "Mantener el procesador a máxima velocidad mientras está conectado"
+title = "Mantener el procesador a máxima velocidad con el PC conectado"
 summary = "El procesador no se ralentiza cuando está inactivo mientras el PC está conectado, a costa de un mayor consumo en reposo y más calor."
 side-effects = "Mayor consumo en reposo y más calor mientras está conectado."

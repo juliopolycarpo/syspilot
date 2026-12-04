@@ -13,7 +13,7 @@ summary = "Cuando el reloj está muy desfasado, por ejemplo después de restable
 id = "region.correct-any-offset"
 title = "Corregir el reloj sin importar cuánto esté desfasado"
 summary = "Windows ajusta el reloj desde internet incluso cuando la diferencia supera las 15 horas, como ocurre después de restablecer la BIOS."
-risk = "Un servidor de hora que envíe una hora incorrecta puede mover el reloj cualquier cantidad, no solo hasta 15 horas."
+risk = "Un servidor de hora que envíe una hora incorrecta puede adelantar o atrasar el reloj sin límite, no solo hasta 15 horas."
 
 [[tweak]]
 id = "region.autocorrect"
