@@ -15,7 +15,7 @@ use syspilot_proto::profile::{CustomAction, LoggingConfig, UpdateMode};
 use syspilot_proto::region::RegionChoices;
 use syspilot_proto::tuning::{TuningDevice, TuningSetting};
 use syspilot_proto::win::high_contrast;
-use syspilot_text::{Language, LanguageChoice};
+use syspilot_text::{Language, LanguageChoice, Text};
 use windows_reactor::*;
 
 use crate::backend::{Backend, BackendHandle, Change, Failure, Listener};
@@ -162,17 +162,19 @@ impl Page {
     /// Name in the pane.
     pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Home => language.pick("Home", "Início"),
+            Self::Home => language.pick(Text { en: "Home", pt_br: "Início" }),
             Self::Power => model::category_name(Category::Power, language),
             Self::Region => model::category_name(Category::Region, language),
             Self::Tweaks(category) => model::category_name(category, language),
-            Self::Sensors => language.pick("Sensors", "Sensores"),
-            Self::Fans => language.pick("Fans", "Ventoinhas"),
-            Self::Tuning => language.pick("Tuning", "Ajuste fino"),
-            Self::System => language.pick("System", "Sistema"),
-            Self::Custom => language.pick("Custom actions", "Ações personalizadas"),
-            Self::History => language.pick("History", "Histórico"),
-            Self::Settings => language.pick("Settings", "Configurações"),
+            Self::Sensors => language.pick(Text { en: "Sensors", pt_br: "Sensores" }),
+            Self::Fans => language.pick(Text { en: "Fans", pt_br: "Ventoinhas" }),
+            Self::Tuning => language.pick(Text { en: "Tuning", pt_br: "Ajuste fino" }),
+            Self::System => language.pick(Text { en: "System", pt_br: "Sistema" }),
+            Self::Custom => {
+                language.pick(Text { en: "Custom actions", pt_br: "Ações personalizadas" })
+            }
+            Self::History => language.pick(Text { en: "History", pt_br: "Histórico" }),
+            Self::Settings => language.pick(Text { en: "Settings", pt_br: "Configurações" }),
         }
     }
 
@@ -1868,10 +1870,10 @@ impl Component for App {
                 .vertical_alignment(VerticalAlignment::Center)
                 .margin(Thickness::new(0.0, 0.0, widgets::GAP_MEDIUM, 0.0))
                 .content(show_advanced)
-                .tooltip(self.language.pick(
-                    "Show technical details, fans, tuning, custom actions and history",
-                    "Mostrar detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico",
-                )),
+                .tooltip(self.language.pick(Text {
+                    en: "Show technical details, fans, tuning, custom actions and history",
+                    pt_br: "Mostrar detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico",
+                })),
         );
 
         Grid::new()
@@ -1890,18 +1892,19 @@ impl App {
                 // A mapper that captures nothing: the toolkit finds a callback made
                 // by one unchanged from draw to draw, and so the button too.
                 .on_click(context.callback(|()| Message::Elevate))
-                .content(
-                    self.language.pick("Restart as administrator", "Reiniciar como administrador"),
-                );
+                .content(self.language.pick(Text {
+                    en: "Restart as administrator",
+                    pt_br: "Reiniciar como administrador",
+                }));
             banners.push(KeyedView::new(
                 "read-only",
                 widgets::banner(
                     Tone::Neutral,
                     self.palette,
-                    self.language.pick(
-                        "You can look around, but changing settings needs administrator rights.",
-                        "Você pode explorar o aplicativo, mas alterar configurações exige direitos de administrador.",
-                    ),
+                    self.language.pick(Text {
+                        en: "You can look around, but changing settings needs administrator rights.",
+                        pt_br: "Você pode explorar o aplicativo, mas alterar configurações exige direitos de administrador.",
+                    }),
                     Some(restart.into()),
                 ),
             ));
@@ -1918,7 +1921,9 @@ impl App {
                     .is_enabled(self.can_start(&Action::Update))
                     .style(ButtonStyle::Accent)
                     .on_click(context.callback(|()| Message::InstallUpdate))
-                    .content(self.language.pick("Update now", "Atualizar agora"))
+                    .content(
+                        self.language.pick(Text { en: "Update now", pt_br: "Atualizar agora" }),
+                    )
                     .into()
             });
             banners.push(KeyedView::new(
@@ -1937,7 +1942,7 @@ impl App {
             let dismiss = Button::new()
                 .style(ButtonStyle::Subtle)
                 .on_click(context.callback(|()| Message::DismissNotice))
-                .content(self.language.pick("Dismiss", "Dispensar"));
+                .content(self.language.pick(Text { en: "Dismiss", pt_br: "Dispensar" }));
             banners.push(KeyedView::new(
                 "notice",
                 widgets::banner(*tone, self.palette, text.clone(), Some(dismiss.into())),
@@ -1992,17 +1997,20 @@ impl App {
         let (title, text, agree) = match &self.dialog {
             Some(Dialog::Weakens { title, risk, .. }) => {
                 let (question, text) = model::weakens_question(title, risk, language);
-                (question, text, language.pick("Turn on anyway", "Ativar mesmo assim"))
+                (question, text, language.pick(Text {
+                    en: "Turn on anyway",
+                    pt_br: "Ativar mesmo assim",
+                }))
             }
             Some(Dialog::AdvancedLevel) => {
                 let show_advanced = model::show_advanced(language);
                 (
                     format!("{show_advanced}?"),
                     language
-                        .pick(
-                            "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.",
-                            "O nível Avançado adiciona configurações que exigem mais cuidado: algumas trocam segurança ou estabilidade por outro benefício, e algumas não podem ser desfeitas exatamente. Cada uma mostra o que altera, qual é o risco e onde a Microsoft documenta.\n\nEle também adiciona ações personalizadas e o histórico do que o SysPilot fez.",
-                        )
+                        .pick(Text {
+                            en: "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.",
+                            pt_br: "O nível Avançado adiciona configurações que exigem mais cuidado: algumas trocam segurança ou estabilidade por outro benefício, e algumas não podem ser desfeitas exatamente. Cada uma mostra o que altera, qual é o risco e onde a Microsoft documenta.\n\nEle também adiciona ações personalizadas e o histórico do que o SysPilot fez.",
+                        })
                         .to_owned(),
                     show_advanced,
                 )
@@ -2013,22 +2021,31 @@ impl App {
                     Language::PortugueseBrazil => format!("Remover \"{title}\"?"),
                 },
                 language
-                    .pick(
-                        "SysPilot stops enforcing it and puts back what was there before, where that is possible.",
-                        "O SysPilot para de mantê-la e restaura o valor anterior sempre que possível.",
-                    )
+                    .pick(Text {
+                        en: "SysPilot stops enforcing it and puts back what was there before, where that is possible.",
+                        pt_br: "O SysPilot para de mantê-la e restaura o valor anterior sempre que possível.",
+                    })
                     .to_owned(),
-                language.pick("Remove", "Remover"),
+                language.pick(Text {
+                    en: "Remove",
+                    pt_br: "Remover",
+                }),
             ),
             Some(Dialog::ClearHistory) => (
-                language.pick("Clear the history?", "Limpar o histórico?").to_owned(),
+                language.pick(Text {
+                    en: "Clear the history?",
+                    pt_br: "Limpar o histórico?",
+                }).to_owned(),
                 language
-                    .pick(
-                        "The record of what SysPilot applied, restored and turned off is cleared. Your settings stay as they are.",
-                        "O registro do que o SysPilot aplicou, restaurou e desativou será apagado. Suas configurações permanecem como estão.",
-                    )
+                    .pick(Text {
+                        en: "The record of what SysPilot applied, restored and turned off is cleared. Your settings stay as they are.",
+                        pt_br: "O registro do que o SysPilot aplicou, restaurou e desativou será apagado. Suas configurações permanecem como estão.",
+                    })
                     .to_owned(),
-                language.pick("Clear", "Limpar"),
+                language.pick(Text {
+                    en: "Clear",
+                    pt_br: "Limpar",
+                }),
             ),
             Some(Dialog::Tuning { name, .. }) => (
                 match language {
@@ -2038,12 +2055,15 @@ impl App {
                     }
                 },
                 language
-                    .pick(
-                        "Values the device can't hold make it unstable: the picture can freeze or go black, and Windows can stop. A voltage that is too high makes it hotter and can shorten its life.\n\nIf Windows stops, SysPilot doesn't set these values again by itself after the restart. Turning tuning off puts the driver's defaults back.",
-                        "Valores que o dispositivo não suporta causam instabilidade: a imagem pode congelar ou apagar e o Windows pode travar. Uma tensão muito alta aumenta o calor e pode reduzir a vida útil.\n\nSe o Windows travar, o SysPilot não aplica esses valores novamente sozinho após reiniciar. Desativar o ajuste fino restaura os padrões do driver.",
-                    )
+                    .pick(Text {
+                        en: "Values the device can't hold make it unstable: the picture can freeze or go black, and Windows can stop. A voltage that is too high makes it hotter and can shorten its life.\n\nIf Windows stops, SysPilot doesn't set these values again by itself after the restart. Turning tuning off puts the driver's defaults back.",
+                        pt_br: "Valores que o dispositivo não suporta causam instabilidade: a imagem pode congelar ou apagar e o Windows pode travar. Uma tensão muito alta aumenta o calor e pode reduzir a vida útil.\n\nSe o Windows travar, o SysPilot não aplica esses valores novamente sozinho após reiniciar. Desativar o ajuste fino restaura os padrões do driver.",
+                    })
                     .to_owned(),
-                language.pick("Set these values", "Definir estes valores"),
+                language.pick(Text {
+                    en: "Set these values",
+                    pt_br: "Definir estes valores",
+                }),
             ),
             Some(Dialog::RemovePlan { name, .. }) => (
                 match language {
@@ -2051,19 +2071,22 @@ impl App {
                     Language::PortugueseBrazil => format!("Remover o plano \"{name}\"?"),
                 },
                 language
-                    .pick(
-                        "Windows deletes the plan and its settings. This can't be undone.",
-                        "O Windows exclui o plano e suas configurações. Isso não pode ser desfeito.",
-                    )
+                    .pick(Text {
+                        en: "Windows deletes the plan and its settings. This can't be undone.",
+                        pt_br: "O Windows exclui o plano e suas configurações. Isso não pode ser desfeito.",
+                    })
                     .to_owned(),
-                language.pick("Remove", "Remover"),
+                language.pick(Text {
+                    en: "Remove",
+                    pt_br: "Remover",
+                }),
             ),
             None => (String::new(), String::new(), ""),
         };
         ContentDialog::new()
             .title(title)
             .primary_button_text(agree)
-            .close_button_text(language.pick("Cancel", "Cancelar"))
+            .close_button_text(language.pick(Text { en: "Cancel", pt_br: "Cancelar" }))
             .default_button(
                 self.dialog.as_ref().map_or(ContentDialogButton::None, Dialog::default_button),
             )

@@ -2,7 +2,7 @@
 
 use syspilot_proto::message::{DriverState, ServiceStatus};
 use syspilot_proto::sensor::{DeviceInfo, SensorInfo};
-use syspilot_text::Language;
+use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
 use crate::app::{App, Flip, Press};
@@ -48,7 +48,7 @@ fn reading(
         Some((low, high)) if advanced => format!(
             "{} {} {}",
             model::reading_text(Some(low), sensor.kind),
-            app.language.pick("to", "a"),
+            app.language.pick(Text { en: "to", pt_br: "a" }),
             model::reading_text(Some(high), sensor.kind)
         ),
         _ => String::new(),
@@ -185,7 +185,7 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
         let show = Button::new()
             .automation_name(name)
             .on_click(app.press(Press::HideSensor(sensor.key.clone(), false), context))
-            .content(app.language.pick("Show", "Mostrar"));
+            .content(app.language.pick(Text { en: "Show", pt_br: "Mostrar" }));
         let row = widgets::beside_spaced(
             GAP_MEDIUM,
             StackPanel::new().children((
@@ -271,7 +271,7 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
     let action: Option<View> = (!matches!(status.driver, DriverState::Ready { .. })).then(|| {
         Button::new()
             .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-            .content(app.language.pick("Get PawnIO", "Obter o PawnIO"))
+            .content(app.language.pick(Text { en: "Get PawnIO", pt_br: "Obter o PawnIO" }))
             .tooltip(status.driver_url.clone())
     });
     let features = status.features.iter().map(|feature| {
@@ -322,10 +322,10 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
     if sensors.sensors.is_empty() {
         content.push(KeyedView::new(
             "empty",
-            widgets::dim(app.language.pick(
-                "The service reports no sensors on this PC.",
-                "O serviço não relata sensores neste PC.",
-            )),
+            widgets::dim(app.language.pick(Text {
+                en: "The service reports no sensors on this PC.",
+                pt_br: "O serviço não relata sensores neste PC.",
+            })),
         ));
     }
     let hidden_keys = &app.preferences.hidden_sensors;
@@ -370,16 +370,18 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
     if let Some(status) = &app.snapshot.status {
         content.push(KeyedView::new(
             "access-heading",
-            widgets::heading(app.language.pick("Hardware access", "Acesso ao hardware")),
+            widgets::heading(
+                app.language.pick(Text { en: "Hardware access", pt_br: "Acesso ao hardware" }),
+            ),
         ));
         content.push(KeyedView::new("access", hardware_access(app, status, context)));
     }
     widgets::page(
-        app.language.pick("Sensors", "Sensores"),
-        app.language.pick(
-            "What this PC's hardware reports, once a second, with the last minute as a line.",
-            "O que o hardware deste PC relata a cada segundo, com o último minuto em linha.",
-        ),
+        app.language.pick(Text { en: "Sensors", pt_br: "Sensores" }),
+        app.language.pick(Text {
+            en: "What this PC's hardware reports, once a second, with the last minute as a line.",
+            pt_br: "O que o hardware deste PC relata a cada segundo, com o último minuto em linha.",
+        }),
         content,
     )
 }

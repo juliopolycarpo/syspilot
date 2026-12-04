@@ -3491,7 +3491,11 @@ and stays language-neutral. Automatic language selection reads the signed-in
 user's ordered display languages with Win32 `GetUserPreferredUILanguages`
 (`MUI_LANGUAGE_NAME`), picks the first supported entry, and falls back to
 English; a `LanguageChoice` preference (`system`, `en`, `pt-br`) overrides it
-when set.
+when set. A string written at its call site goes through
+`language.pick(Text { en, pt_br })`: each translation sits in a field named
+after its language, so the compiler asks for every field and a translation
+can't land in another language's slot, as it could between positional
+arguments.
 
 **Why.** `windows-reactor` 0.101 exposes no localization API, and the update
 companion cannot load Windows App SDK / MRT Core while Windows Installer

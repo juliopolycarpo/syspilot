@@ -9,7 +9,7 @@ use syspilot_proto::action::{
 };
 use syspilot_proto::invalid::InvalidField;
 use syspilot_proto::profile::{CUSTOM_ID_PREFIX, CUSTOM_TITLE_MAX, CustomAction};
-use syspilot_text::Language;
+use syspilot_text::{Language, Text};
 
 /// Seconds a custom command may run before it is stopped.
 const COMMAND_TIMEOUT_SECS: u32 = 60;
@@ -376,10 +376,10 @@ impl CustomForm {
             // The ID is made from the letters A to Z and the digits of the
             // name, so a name of other letters only can't be used.
             return Err(language
-                .pick(
-                    "Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.",
-                    "O nome precisa de pelo menos uma letra de A a Z ou um dígito, pois o SysPilot cria o ID da ação a partir dele.",
-                )
+                .pick(Text {
+                    en: "Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.",
+                    pt_br: "O nome precisa de pelo menos uma letra de A a Z ou um dígito, pois o SysPilot cria o ID da ação a partir dele.",
+                })
                 .to_owned());
         }
         // The service enforces the same limit, but its refusal is a

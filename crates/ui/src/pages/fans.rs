@@ -5,7 +5,7 @@
 
 use syspilot_proto::message::{FanChannelStatus, ServiceStatus};
 use syspilot_proto::sensor::SensorKind;
-use syspilot_text::Language;
+use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
 use crate::app::{App, Page, Press};
@@ -46,10 +46,10 @@ fn figure(label: &str, value: String) -> View {
 /// has no curve for the channel.
 fn curve(app: &App, channel: &FanChannelStatus, temperature: Option<f64>) -> View {
     if channel.curve.is_empty() {
-        return widgets::dim(app.language.pick(
-            "No curve is set for this fan.",
-            "Nenhuma curva está definida para esta ventoinha.",
-        ))
+        return widgets::dim(app.language.pick(Text {
+            en: "No curve is set for this fan.",
+            pt_br: "Nenhuma curva está definida para esta ventoinha.",
+        }))
         .width(CHART.0 + DUTY_LABELS)
         .vertical_alignment(VerticalAlignment::Center)
         .into();
@@ -143,14 +143,14 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
             "figures",
             StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_MEDIUM).children((
                 figure(
-                    app.language.pick("Speed", "Velocidade"),
+                    app.language.pick(Text { en: "Speed", pt_br: "Velocidade" }),
                     model::reading_text(readings.speed, SensorKind::Fan),
                 ),
                 figure(
-                    app.language.pick("Duty", "Ciclo"),
+                    app.language.pick(Text { en: "Duty", pt_br: "Ciclo" }),
                     model::reading_text(readings.duty, SensorKind::Duty),
                 ),
-                figure(app.language.pick("Target", "Alvo"), target),
+                figure(app.language.pick(Text { en: "Target", pt_br: "Alvo" }), target),
             )),
         ),
         KeyedView::new("state", widgets::body(state.text)),
@@ -185,7 +185,7 @@ fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Option
     let action: Option<View> = gate.needs_driver.then(|| {
         Button::new()
             .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-            .content(app.language.pick("Get PawnIO", "Obter o PawnIO"))
+            .content(app.language.pick(Text { en: "Get PawnIO", pt_br: "Obter o PawnIO" }))
             .tooltip(status.driver_url.clone())
     });
     Some(widgets::banner(gate.tone, app.palette, gate.text, action))
@@ -195,19 +195,22 @@ fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Option
 /// legible, and never usable: the app sends no fan request.
 fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let following = status.fans.channels.iter().any(|channel| channel.active);
-    let follow_label = app.language.pick("Follow curves", "Seguir curvas");
+    let follow_label = app.language.pick(Text { en: "Follow curves", pt_br: "Seguir curvas" });
     let text = StackPanel::new().spacing(GAP_TIGHT).children((
         widgets::strong(follow_label),
-        widgets::caption(app.language.pick(
-            "Curves are set in the profile file; see the documentation.",
-            "As curvas são definidas no arquivo de perfil; veja a documentação.",
-        )),
-        widgets::caption(app.language.pick(
-            "This switch shows what SysPilot does. It can't be changed from the app yet.",
-            "Esta chave mostra o que o SysPilot faz. Ainda não pode ser alterada pelo aplicativo.",
-        )),
+        widgets::caption(app.language.pick(Text {
+            en: "Curves are set in the profile file; see the documentation.",
+            pt_br: "As curvas são definidas no arquivo de perfil; veja a documentação.",
+        })),
+        widgets::caption(app.language.pick(Text {
+            en: "This switch shows what SysPilot does. It can't be changed from the app yet.",
+            pt_br: "Esta chave mostra o que o SysPilot faz. Ainda não pode ser alterada pelo aplicativo.",
+        })),
         widgets::link(
-            app.language.pick("Read the documentation", "Ler a documentação"),
+            app.language.pick(Text {
+                en: "Read the documentation",
+                pt_br: "Ler a documentação",
+            }),
             DOCS_LINK,
             app.press(Press::OpenLink(DOCS_LINK.to_owned()), context),
         ),
@@ -220,17 +223,17 @@ fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) 
 
 /// The fans page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let title = app.language.pick("Fans", "Ventoinhas");
+    let title = app.language.pick(Text { en: "Fans", pt_br: "Ventoinhas" });
     let Some(status) = &app.snapshot.status else {
         return widgets::page(
             title,
             &model::fan_page_subtitle("", app.language),
             [KeyedView::new(
                 "empty",
-                widgets::dim(app.language.pick(
-                    "The service reports nothing about fans.",
-                    "O serviço não relata nada sobre ventoinhas.",
-                )),
+                widgets::dim(app.language.pick(Text {
+                    en: "The service reports nothing about fans.",
+                    pt_br: "O serviço não relata nada sobre ventoinhas.",
+                })),
             )],
         );
     };
@@ -245,9 +248,9 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             "no-channels",
             StackPanel::new().spacing(GAP_SMALL).children((
                 widgets::dim(model::fan_channels_missing_text(&status.fans, app.language)),
-                Button::new()
-                    .on_click(app.press(Press::Go(Page::Sensors), context))
-                    .content(app.language.pick("Open Sensors", "Abrir Sensores")),
+                Button::new().on_click(app.press(Press::Go(Page::Sensors), context)).content(
+                    app.language.pick(Text { en: "Open Sensors", pt_br: "Abrir Sensores" }),
+                ),
             )),
         ));
     }

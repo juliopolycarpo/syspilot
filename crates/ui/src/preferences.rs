@@ -12,7 +12,7 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 use syspilot_proto::update::CompanionTheme;
 use syspilot_proto::win::{current_process_token, token_user_sid};
-use syspilot_text::{Language, LanguageChoice};
+use syspilot_text::{Language, LanguageChoice, Text};
 
 use crate::folder_checks::windows_volume_serial;
 use crate::model::ViewLevel;
@@ -43,9 +43,10 @@ impl Theme {
     /// Display name in `language`.
     pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::System => language.pick("Use Windows setting", "Usar configuração do Windows"),
-            Self::Light => language.pick("Light", "Claro"),
-            Self::Dark => language.pick("Dark", "Escuro"),
+            Self::System => language
+                .pick(Text { en: "Use Windows setting", pt_br: "Usar configuração do Windows" }),
+            Self::Light => language.pick(Text { en: "Light", pt_br: "Claro" }),
+            Self::Dark => language.pick(Text { en: "Dark", pt_br: "Escuro" }),
         }
     }
 

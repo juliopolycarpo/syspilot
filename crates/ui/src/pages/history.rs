@@ -2,6 +2,8 @@
 
 use windows_reactor::*;
 
+use syspilot_text::Text;
+
 use crate::app::{App, Message};
 use crate::model;
 use crate::widgets::{self, GAP_MEDIUM, GAP_TIGHT};
@@ -14,15 +16,18 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     if !app.snapshot.elevated {
         content.push(KeyedView::new(
             "locked",
-            widgets::dim(app.language.pick(
-                "The history can name programs and settings of other users, so only administrators can read it.",
-                "O histórico pode citar programas e configurações de outros usuários, por isso apenas administradores podem lê-lo.",
-            )),
+            widgets::dim(app.language.pick(Text {
+                en: "The history can name programs and settings of other users, so only administrators can read it.",
+                pt_br: "O histórico pode citar programas e configurações de outros usuários, por isso apenas administradores podem lê-lo.",
+            })),
         ));
     } else if app.snapshot.history.is_empty() {
         content.push(KeyedView::new(
             "empty",
-            widgets::dim(app.language.pick("Nothing has happened yet.", "Nada aconteceu ainda.")),
+            widgets::dim(
+                app.language
+                    .pick(Text { en: "Nothing has happened yet.", pt_br: "Nada aconteceu ainda." }),
+            ),
         ));
     } else {
         content.push(KeyedView::new(
@@ -30,7 +35,9 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             Button::new()
                 .on_click(context.message(Message::AskClearHistory))
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .content(app.language.pick("Clear history", "Limpar histórico")),
+                .content(
+                    app.language.pick(Text { en: "Clear history", pt_br: "Limpar histórico" }),
+                ),
         ));
     }
 
@@ -65,11 +72,11 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     content.extend(events);
 
     widgets::page(
-        app.language.pick("History", "Histórico"),
-        app.language.pick(
-            "What SysPilot applied, restored and turned off on this PC.",
-            "O que o SysPilot aplicou, restaurou e desativou neste PC.",
-        ),
+        app.language.pick(Text { en: "History", pt_br: "Histórico" }),
+        app.language.pick(Text {
+            en: "What SysPilot applied, restored and turned off on this PC.",
+            pt_br: "O que o SysPilot aplicou, restaurou e desativou neste PC.",
+        }),
         content,
     )
 }
