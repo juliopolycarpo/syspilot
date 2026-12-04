@@ -25,7 +25,8 @@ use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Globalization::{
     CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringEx, EnumSystemGeoID,
     EnumSystemLocalesEx, GEO_FRIENDLYNAME, GEOCLASS_NATION, GetGeoInfoW, GetLocaleInfoEx,
-    LINGUISTIC_IGNORECASE, LOCALE_SLOCALIZEDDISPLAYNAME, LOCALE_SPECIFICDATA, LocaleNameToLCID,
+    LINGUISTIC_IGNORECASE, LOCALE_SDECIMAL, LOCALE_SLOCALIZEDDISPLAYNAME, LOCALE_SPECIFICDATA,
+    LocaleNameToLCID,
 };
 use windows_sys::Win32::UI::Shell::SHLoadIndirectString;
 use windows_sys::core::{BOOL, PCWSTR};
@@ -244,6 +245,22 @@ fn time_zones() -> Vec<NamedChoice> {
     zones.into_iter().map(|(_, zone)| zone).collect()
 }
 
+/// The decimal separator of the user's regional format, such as `,` for
+/// Portuguese (Brazil), or `None` when Windows doesn't say or says more
+/// than one character.
+pub fn decimal_separator() -> Option<char> {
+    let mut buffer = [0u16; 8];
+    // SAFETY: a null locale name is the user's; `buffer` is valid for
+    // writes of the length passed.
+    let written = unsafe {
+        GetLocaleInfoEx(ptr::null(), LOCALE_SDECIMAL, buffer.as_mut_ptr(), buffer.len() as i32)
+    };
+    let text = name_written(written, &buffer)?;
+    let mut characters = text.chars();
+    let separator = characters.next()?;
+    characters.next().is_none().then_some(separator)
+}
+
 /// Everything the Time and language page picks from, as this PC has it.
 pub fn region_choices() -> RegionChoices {
     RegionChoices {
@@ -390,6 +407,15 @@ mod tests {
             (written, name_written(written, &buffer)),
             (0, None),
             "(en-US name in 4 characters): expected Windows to report 0 and no name"
+        );
+    }
+
+    #[test]
+    fn the_regional_format_has_one_decimal_separator() {
+        let separator = decimal_separator();
+        assert!(
+            separator.is_some_and(|separator| !separator.is_alphanumeric()),
+            "(LOCALE_SDECIMAL): expected one character that is not a digit | received: {separator:?}"
         );
     }
 
