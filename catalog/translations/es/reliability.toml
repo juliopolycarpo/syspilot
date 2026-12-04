@@ -16,7 +16,7 @@ side-effects = "Es posible que el Explorador de archivos no abra ni muestre arch
 id = "reliability.update-no-auto-restart"
 title = "Desactivar el reinicio automático mientras hay una sesión iniciada"
 summary = "Windows Update no reinicia el PC por su cuenta mientras un usuario tiene la sesión iniciada."
-risk = "Las actualizaciones de seguridad pueden esperar un reinicio indefinidamente, así que los fallos conocidos siguen abiertos en un PC donde casi nunca se cierra la sesión."
+risk = "Las actualizaciones de seguridad pueden esperar un reinicio indefinidamente, así que las vulnerabilidades conocidas siguen sin corregirse en un PC donde casi nunca se cierra la sesión."
 side-effects = "Las actualizaciones quedan sin terminar hasta que alguien reinicie el PC, lo que retrasa las correcciones que contienen. Microsoft no incluye esta directiva para Windows 11, donde puede que no haga nada."
 
 [[tweak]]

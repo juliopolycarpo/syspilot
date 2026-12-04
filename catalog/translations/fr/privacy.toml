@@ -18,13 +18,13 @@ summary = "Windows ne vous demande plus votre avis."
 [[tweak]]
 id = "privacy.recent-items"
 title = "Masquer les fichiers récents dans Démarrer et l'Explorateur de fichiers"
-summary = "Démarrer, l'Explorateur de fichiers et les Listes de raccourcis ne listent plus les fichiers et éléments que vous avez ouverts récemment."
+summary = "Démarrer, l'Explorateur de fichiers et les listes de raccourcis ne listent plus les fichiers et éléments que vous avez ouverts récemment."
 
 [[tweak]]
 id = "privacy.diagnostic-data-required"
 title = "Envoyer uniquement les données de diagnostic obligatoires"
 summary = "Windows envoie uniquement les données de diagnostic dont il a besoin pour rester sécurisé et à jour, et le bouton bascule des données de diagnostic facultatives est grisé dans Paramètres."
-side-effects = "Les données de diagnostic obligatoires sont toujours envoyées. Windows grise le contrôle Données de diagnostic facultatives dans Paramètres tant que la stratégie est définie."
+side-effects = "Les données de diagnostic obligatoires sont toujours envoyées."
 
 [[tweak]]
 id = "privacy.diagnostic-log-collection"
@@ -34,7 +34,7 @@ summary = "Windows ne collecte pas de journaux de diagnostic supplémentaires po
 [[tweak]]
 id = "privacy.crash-dump-collection"
 title = "Limiter la collecte des fichiers d'image mémoire"
-summary = "Le Rapport d'erreurs Windows envoie uniquement de petits fichiers d'image mémoire, jamais d'images complètes ni de tas, même quand les données de diagnostic facultatives sont activées."
+summary = "Le Rapport d'erreurs Windows envoie uniquement de petits fichiers d'image mémoire, jamais d'images complètes ni d'images du tas, même quand les données de diagnostic facultatives sont activées."
 
 [[tweak]]
 id = "privacy.service-configuration-downloads"
@@ -101,7 +101,7 @@ side-effects = "La recherche affiche uniquement des résultats de ce PC."
 [[tweak]]
 id = "privacy.cortana"
 title = "Désactiver Cortana"
-summary = "Cortana est désactivé. La recherche trouve toujours les fichiers, applications et paramètres de ce PC."
+summary = "Cortana est désactivée. La recherche trouve toujours les fichiers, applications et paramètres de ce PC."
 
 [[tweak]]
 id = "privacy.app-launch-tracking"

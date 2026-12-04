@@ -24,7 +24,7 @@ summary = "Inicio, el Explorador de archivos y las Listas de accesos directos de
 id = "privacy.diagnostic-data-required"
 title = "Enviar solo los datos de diagnóstico obligatorios"
 summary = "Windows envía solo los datos de diagnóstico que necesita para mantenerse seguro y actualizado, y el interruptor de datos de diagnóstico opcionales aparece atenuado en Configuración."
-side-effects = "Los datos de diagnóstico obligatorios se siguen enviando. Windows atenúa el control de datos de diagnóstico opcionales en Configuración mientras la directiva esté configurada."
+side-effects = "Los datos de diagnóstico obligatorios se siguen enviando."
 
 [[tweak]]
 id = "privacy.diagnostic-log-collection"
@@ -44,13 +44,13 @@ side-effects = "Microsoft indica que las aplicaciones que usan Services Configur
 
 [[tweak]]
 id = "privacy.customer-experience-improvement-program"
-title = "Salir del Programa para la mejora de la experiencia del usuario"
-summary = "Todos los usuarios de este PC quedan fuera del Programa para la mejora de la experiencia del usuario de Windows (CEIP)."
+title = "Salir del Programa para la mejora de la experiencia del cliente"
+summary = "Todos los usuarios de este PC quedan fuera del Programa para la mejora de la experiencia del cliente de Windows (CEIP)."
 
 [[tweak]]
 id = "privacy.application-telemetry"
 title = "Desactivar la telemetría de aplicaciones"
-summary = "Windows deja de recopilar datos sobre cómo usan las aplicaciones sus funciones."
+summary = "Windows deja de recopilar datos sobre cómo usan las aplicaciones las funciones de Windows."
 
 [[tweak]]
 id = "privacy.inventory-collector"

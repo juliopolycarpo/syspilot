@@ -10,7 +10,7 @@ side-effects = "Os discos consomem energia mesmo ociosos enquanto o PC está na 
 id = "power.core-parking-ac"
 title = "Manter todos os núcleos do processador ativos na tomada"
 summary = "Todos os núcleos da CPU ficam disponíveis enquanto o PC está na tomada em vez de serem suspensos quando ociosos, ao custo de maior consumo em repouso."
-side-effects = "Maior consumo de energia em repouso e mais calor na tomada."
+side-effects = "Maior consumo de energia em repouso e mais calor enquanto o PC está na tomada."
 
 [[tweak]]
 id = "power.power-throttling"
@@ -22,4 +22,4 @@ side-effects = "Maior consumo de energia e menor duração da bateria em noteboo
 id = "power.processor-minimum-state-ac"
 title = "Manter o processador em velocidade máxima na tomada"
 summary = "O processador não reduz a frequência quando ocioso enquanto o PC está na tomada, ao custo de maior consumo de energia e calor em repouso."
-side-effects = "Maior consumo de energia em repouso e mais calor na tomada."
+side-effects = "Maior consumo de energia em repouso e mais calor enquanto o PC está na tomada."

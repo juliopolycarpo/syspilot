@@ -56,7 +56,7 @@ side-effects = "Usuários padrão não podem mais instalar drivers de impressora
 
 [[tweak]]
 id = "security.insecure-guest-logons"
-title = "Bloquear logons de convidado SMB inseguros"
+title = "Bloquear logons de convidado SMB não seguros"
 summary = "Este PC recusa logons de convidado em servidores SMB que não exigem credenciais."
 side-effects = "A Microsoft observa que aparelhos NAS domésticos costumam depender de logons de convidado não seguros, então eles param de funcionar até você lhes dar credenciais."
 
@@ -130,5 +130,5 @@ summary = "Informa se os avisos de elevação aparecem na área de trabalho segu
 
 [[tweak]]
 id = "security.audit-uac-secure-ui-paths"
-title = "Verificar se aplicativos UIAccess elevam apenas de caminhos seguros"
+title = "Verificar se aplicativos UIAccess só são elevados a partir de locais seguros"
 summary = "Informa se o UAC eleva aplicativos UIAccess apenas quando estão instalados em locais seguros. É apenas verificado, nunca alterado."

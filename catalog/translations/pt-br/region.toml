@@ -7,7 +7,7 @@
 [[tweak]]
 id = "region.secure-time-seeding"
 title = "Corrigir um relógio muito adiantado ou atrasado via conexões seguras"
-summary = "Quando o relógio está muito fora de hora, por exemplo após redefinir a BIOS ou com a bateria do relógio descarregada, o Windows o corrige usando a hora informada por sites seguros."
+summary = "Quando o relógio está muito errado, por exemplo após redefinir a BIOS ou com a bateria do relógio descarregada, o Windows o corrige usando a hora informada por sites seguros."
 
 [[tweak]]
 id = "region.correct-any-offset"
@@ -22,7 +22,7 @@ summary = "O Windows para de corrigir palavras escritas incorretamente enquanto 
 
 [[tweak]]
 id = "region.highlight-misspelled"
-title = "Desativar destaque de palavras com erros"
+title = "Desativar realce de palavras com erros"
 summary = "O Windows para de sublinhar palavras escritas incorretamente enquanto você digita, e a opção fica esmaecida nas Configurações."
 
 [[tweak]]

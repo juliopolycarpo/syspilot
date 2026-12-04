@@ -21,7 +21,7 @@ side-effects = "Les mises à jour restent inachevées jusqu'à ce que quelqu'un 
 
 [[tweak]]
 id = "reliability.update-active-hours"
-title = "Limiter les redémarrages de mise à jour entre minuit et 6 h"
+title = "Limiter les redémarrages de mise à jour à la plage de minuit à 6 h"
 summary = "Windows Update ne redémarre pas le PC de lui-même entre 6 h et minuit, donc les redémarrages pour les mises à jour ont lieu la nuit."
 side-effects = "Les heures d'activité définies dans Paramètres ne s'appliquent plus. Un PC éteint la nuit met plus de temps à terminer les mises à jour qui demandent un redémarrage."
 
@@ -36,7 +36,7 @@ side-effects = "Les mises à jour, y compris les correctifs de sécurité, atten
 id = "reliability.update-exclude-drivers"
 title = "Exclure les pilotes de Windows Update"
 summary = "Windows Update n'installe plus les mises à jour de pilotes avec les mises à jour qualité, donc une mauvaise mise à jour de pilote ne peut pas arriver sans prévenir."
-side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y compris leurs correctifs de sécurité, depuis le fabricant du PC ou celui du périphérique."
+side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y compris leurs correctifs de sécurité, auprès du fabricant du PC ou de celui du périphérique."
 
 [[tweak]]
 id = "reliability.storage-sense"

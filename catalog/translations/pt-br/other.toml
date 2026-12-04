@@ -3,7 +3,7 @@
 [[tweak]]
 id = "other.transparency"
 title = "Desativar efeitos de transparência"
-summary = "O Windows e superfícies como o Iniciar e a barra de tarefas usam cores sólidas em vez de translúcidas."
+summary = "Janelas e superfícies como o Iniciar e a barra de tarefas usam cores sólidas em vez de translúcidas."
 
 [[tweak]]
 id = "other.start-recommendations"
@@ -30,18 +30,18 @@ side-effects = "Win+V deixa de listar as cópias anteriores."
 id = "other.consumer-experiences"
 title = "Desativar experiências do consumidor da Microsoft"
 summary = "O Windows para de mostrar sugestões no Iniciar e notificações de assinatura, e deixa de instalar aplicativos promovidos após a configuração."
-side-effects = "Não tem efeito em edições que não sejam Enterprise e Education."
+side-effects = "Só tem efeito nas edições Enterprise e Education."
 
 [[tweak]]
 id = "other.windows-spotlight"
 title = "Desativar todos os recursos do Destaque do Windows"
 summary = "O Destaque do Windows na tela de bloqueio, dicas do Windows e sugestões relacionadas ficam desativados para o usuário."
-side-effects = "Não tem efeito em edições que não sejam Enterprise e Education."
+side-effects = "Só tem efeito nas edições Enterprise e Education."
 
 [[tweak]]
 id = "other.apps-for-websites"
 title = "Desativar aplicativos para sites"
-summary = "Links em sites registrados em um aplicativo deixam de abrir esse aplicativo diretamente."
+summary = "Links de sites associados a um aplicativo deixam de abrir esse aplicativo diretamente."
 
 [[tweak]]
 id = "other.search-highlights"

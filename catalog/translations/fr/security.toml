@@ -4,7 +4,7 @@
 id = "security.lsa-protection"
 title = "Exécuter la LSA en tant que processus protégé"
 summary = "L'Autorité de sécurité locale, qui détient les informations d'identification de connexion, s'exécute en tant que processus protégé dans lequel seuls les plug-ins et pilotes correctement signés peuvent se charger."
-side-effects = "Les plug-ins et pilotes LSA qui ne sont pas correctement signés ne se chargent pas. Un débogueur ne peut pas s'attacher à LSASS tant qu'il s'exécute en tant que processus protégé."
+side-effects = "Les plug-ins et pilotes LSA qui ne sont pas correctement signés ne se chargent pas. Un débogueur ne peut pas s'attacher à LSASS tant que celui-ci s'exécute en tant que processus protégé."
 
 [[tweak]]
 id = "security.memory-integrity"
