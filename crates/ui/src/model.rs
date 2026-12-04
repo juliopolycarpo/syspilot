@@ -549,7 +549,7 @@ pub fn entry_note(status: &EntryStatus, language: Language) -> Option<String> {
                 es: "Windows no permite este cambio.",
                 fr: "Windows n'autorise pas cette modification.",
             });
-            Some(match windows_words(reason, language) {
+            Some(match windows_words(reason, language, SYSTEM_MESSAGES.get().copied()) {
                 Some(words) => format!("{lead} {words}"),
                 None => lead.to_owned(),
             })
@@ -1583,11 +1583,25 @@ pub fn use_system_messages(lookup: fn(u32, Language) -> Option<String>) {
     let _ = SYSTEM_MESSAGES.set(lookup);
 }
 
-/// A sentence for `error`: what was refused in `language`, then Windows' own
-/// words for its code when there are some. The operation and its registry
-/// path are left out: they are technical detail, in the history.
+/// A sentence for `error` in `language`: Windows' own words for its code
+/// when it has some, else what kind of refusal it was. The operation and its
+/// registry path are left out: they are technical detail, in the history.
 pub fn system_error_text(error: &SystemError, language: Language) -> String {
-    let lead = match error.kind {
+    system_error_words(error, language, SYSTEM_MESSAGES.get().copied())
+}
+
+/// [`system_error_text`] with Windows' messages from `lookup`. Windows'
+/// words stand alone: they already say what the kind would ("Access is
+/// denied."), and both would read as the same sentence twice.
+fn system_error_words(
+    error: &SystemError,
+    language: Language,
+    lookup: Option<fn(u32, Language) -> Option<String>>,
+) -> String {
+    if let Some(words) = windows_words(error, language, lookup) {
+        return words;
+    }
+    let kind = match error.kind {
         SystemErrorKind::AccessDenied => language.pick(Text {
             en: "Windows refused access.",
             pt_br: "O Windows negou o acesso.",
@@ -1613,20 +1627,20 @@ pub fn system_error_text(error: &SystemError, language: Language) -> String {
             fr: "Windows a signalé une erreur.",
         }),
     };
-    match windows_words(error, language) {
-        Some(words) => format!("{lead} {words}"),
-        None => lead.to_owned(),
-    }
+    kind.to_owned()
 }
 
-/// Windows' own words for `error`'s code in `language`, as a sentence, if it
-/// has a code and Windows has a message for it.
-fn windows_words(error: &SystemError, language: Language) -> Option<String> {
+/// Windows' own words for `error`'s code in `language` from `lookup`, as a
+/// sentence, if it has a code and Windows has a message for it.
+fn windows_words(
+    error: &SystemError,
+    language: Language,
+    lookup: Option<fn(u32, Language) -> Option<String>>,
+) -> Option<String> {
     if error.code == 0 {
         return None;
     }
-    let lookup = SYSTEM_MESSAGES.get()?;
-    lookup(error.code, language).map(|message| sentence(&message))
+    lookup?(error.code, language).map(|message| sentence(&message))
 }
 
 /// Why an action couldn't be applied, as sentences in `language`.
@@ -3943,6 +3957,48 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let (other, _) =
             weakens_question("Allow forcing a crash from the keyboard", "x", Language::English);
         assert_eq!(other, question);
+    }
+
+    /// Windows' message table as `FormatMessageW` gives it: a message for
+    /// access denied only, with the line break Windows ends it with.
+    fn fake_windows_messages(code: u32, language: Language) -> Option<String> {
+        (code == 5).then(|| {
+            language
+                .pick(Text {
+                    en: "Access is denied.\r\n",
+                    pt_br: "Acesso negado.\r\n",
+                    es: "Acceso denegado.\r\n",
+                    fr: "Accès refusé.\r\n",
+                })
+                .to_owned()
+        })
+    }
+
+    /// The reported bug: "O Windows negou o acesso. Acesso negado." said the
+    /// refusal twice, SysPilot's words then Windows'.
+    #[test]
+    fn a_refusal_windows_words_is_said_once_in_its_words() {
+        let error = |code: u32| SystemError {
+            context: r"write HKLM\SOFTWARE\X\Value".into(),
+            kind: SystemErrorKind::AccessDenied,
+            code,
+        };
+        let lookup: Option<fn(u32, Language) -> Option<String>> = Some(fake_windows_messages);
+        assert_eq!(
+            system_error_words(&error(5), Language::PortugueseBrazil, lookup),
+            "Acesso negado.",
+            "(code Windows words): expected Windows' words alone"
+        );
+        assert_eq!(
+            system_error_words(&error(1234), Language::PortugueseBrazil, lookup),
+            "O Windows negou o acesso.",
+            "(code Windows doesn't word): expected the kind of refusal"
+        );
+        assert_eq!(
+            system_error_words(&error(5), Language::French, None),
+            "Windows a refusé l'accès.",
+            "(no lookup): expected the kind of refusal"
+        );
     }
 
     #[test]
