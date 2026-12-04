@@ -1,3 +1,28 @@
 // The lowest-numbered icon is the one Explorer, the taskbar and shortcuts
 // show for the executable.
 1 ICON "syspilot.ico"
+
+// What the Start menu shortcut says of the app, in each language the app
+// speaks: the installer points the shortcut at string 101. English is the
+// neutral table, the one Windows falls back to.
+#pragma code_page(65001)
+
+STRINGTABLE LANGUAGE 0x09, 0x01
+BEGIN
+    101 "Keeps this PC the way you set it up"
+END
+
+STRINGTABLE LANGUAGE 0x16, 0x01
+BEGIN
+    101 "Mantém este PC do jeito que você configurou"
+END
+
+STRINGTABLE LANGUAGE 0x0A, 0x00
+BEGIN
+    101 "Mantiene este PC como lo configuraste"
+END
+
+STRINGTABLE LANGUAGE 0x0C, 0x00
+BEGIN
+    101 "Garde ce PC tel que vous l'avez configuré"
+END

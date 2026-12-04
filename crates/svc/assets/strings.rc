@@ -1,0 +1,26 @@
+// The service's description in each language the app speaks. The installer
+// registers it as "@<path>,-101", and services.msc shows the string in the
+// language of whoever looks. English is the neutral table, the one Windows
+// falls back to; Spanish and French are neutral for their language, so
+// every country's variant finds them.
+#pragma code_page(65001)
+
+STRINGTABLE LANGUAGE 0x09, 0x01
+BEGIN
+    101 "Keeps the settings you chose in SysPilot applied and serves hardware readings to the SysPilot app. Stopping it leaves settings as they are but no longer restores them."
+END
+
+STRINGTABLE LANGUAGE 0x16, 0x01
+BEGIN
+    101 "Mantém aplicadas as configurações que você escolheu no SysPilot e fornece as leituras do hardware ao aplicativo SysPilot. Pará-lo deixa as configurações como estão, mas elas deixam de ser restauradas."
+END
+
+STRINGTABLE LANGUAGE 0x0A, 0x00
+BEGIN
+    101 "Mantiene aplicada la configuración que elegiste en SysPilot y proporciona las lecturas del hardware a la aplicación SysPilot. Si lo detienes, la configuración se queda como está, pero ya no se restaura."
+END
+
+STRINGTABLE LANGUAGE 0x0C, 0x00
+BEGIN
+    101 "Maintient les paramètres choisis dans SysPilot et fournit les mesures du matériel à l'application SysPilot. L'arrêter laisse les paramètres tels quels, mais ils ne sont plus rétablis."
+END
