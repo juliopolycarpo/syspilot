@@ -1,5 +1,15 @@
 # Brazilian Portuguese (pt-BR) translations for catalog/tweaks/edge.toml.
 
+[section]
+"Sync and sign-in" = "Sincronização e login"
+"Tracking prevention" = "Prevenção contra rastreamento"
+"Copilot and sidebar" = "Copilot e barra lateral"
+"Bars and new tab page" = "Barras e página de nova guia"
+"Search" = "Pesquisa"
+"Privacy" = "Privacidade"
+"System" = "Sistema"
+"Performance" = "Desempenho"
+
 [[tweak]]
 id = "edge.sync"
 title = "Desativar sincronização no Edge"

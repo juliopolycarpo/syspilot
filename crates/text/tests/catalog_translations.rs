@@ -1,7 +1,7 @@
 //! Verifies that every built-in catalog translation overlay matches
 //! `catalog/tweaks/*.toml` one-for-one: no missing tweaks, no stale IDs, no
-//! empty strings, and `risk` and `side-effects` translated exactly where the
-//! English tweak has them.
+//! empty strings, `risk` and `side-effects` translated exactly where the
+//! English tweak has them, and every section heading translated.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -81,6 +81,12 @@ fn every_overlay_covers_every_builtin_tweak_and_nothing_else() {
     let catalog = load_builtin_catalog();
     assert!(!catalog.tweaks.is_empty(), "(built-in catalog): expected at least one tweak");
     let catalog_ids: BTreeSet<&str> = catalog.tweaks.iter().map(|t| t.id.as_str()).collect();
+    let catalog_sections: BTreeSet<&str> = catalog
+        .tweaks
+        .iter()
+        .map(|t| t.section.as_str())
+        .filter(|section| !section.is_empty())
+        .collect();
 
     let mut problems = Vec::new();
     for language in Language::ALL.into_iter().filter(|&language| language != Language::English) {
@@ -96,7 +102,7 @@ fn every_overlay_covers_every_builtin_tweak_and_nothing_else() {
                 continue;
             }
         };
-        let overlay_ids: BTreeSet<&str> = overlay.keys().map(String::as_str).collect();
+        let overlay_ids: BTreeSet<&str> = overlay.tweaks.keys().map(String::as_str).collect();
         for missing in catalog_ids.difference(&overlay_ids) {
             problems.push(format!("({tag} {missing}): expected a translation | received: none"));
         }
@@ -106,8 +112,27 @@ fn every_overlay_covers_every_builtin_tweak_and_nothing_else() {
             ));
         }
         for tweak in &catalog.tweaks {
-            if let Some(text) = overlay.get(tweak.id.as_str()) {
+            if let Some(text) = overlay.tweaks.get(tweak.id.as_str()) {
                 check_tweak(&mut problems, tag, tweak, text);
+            }
+        }
+        let overlay_sections: BTreeSet<&str> =
+            overlay.sections.keys().map(String::as_str).collect();
+        for missing in catalog_sections.difference(&overlay_sections) {
+            problems.push(format!(
+                "({tag} section {missing:?}): expected a translation | received: none"
+            ));
+        }
+        for extra in overlay_sections.difference(&catalog_sections) {
+            problems.push(format!(
+                "({tag} section {extra:?}): expected a section of the built-in catalog | received: an unknown section"
+            ));
+        }
+        for (english, translated) in &overlay.sections {
+            if translated.trim().is_empty() || translated == english {
+                problems.push(format!(
+                    "({tag} section {english:?}): expected a translated heading | received: {translated:?}"
+                ));
             }
         }
     }

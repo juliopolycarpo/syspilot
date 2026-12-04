@@ -3,7 +3,8 @@
 //! The service keeps the catalog language-neutral in English. The app overlays
 //! `title`, `summary` and, where the English entry has them, `risk` and
 //! `side-effects` from the files in `catalog/translations/<tag>/`, leaving
-//! `detail` (policy paths, registry values) in English.
+//! `detail` (policy paths, registry values) in English. The same files
+//! translate the section headings that group entries on a page.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -44,8 +45,20 @@ struct OverlayEntry {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OverlayFile {
+    /// Section headings of the catalog file, English to translated.
+    #[serde(default)]
+    section: HashMap<String, String>,
     #[serde(default)]
     tweak: Vec<OverlayEntry>,
+}
+
+/// One language's translations of the built-in catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overlay {
+    /// Translated entries, by tweak ID.
+    pub tweaks: HashMap<String, TweakText>,
+    /// Translated section headings, by English heading.
+    pub sections: HashMap<String, String>,
 }
 
 /// Every embedded PT-BR catalog overlay file.
@@ -60,15 +73,22 @@ const PT_BR_FILES: [(&str, &str); 8] = [
     ("security.toml", include_str!("../../../catalog/translations/pt-br/security.toml")),
 ];
 
-/// Parses a set of `(file_name, toml_text)` overlay files into a map keyed by
-/// tweak ID. Returns an error naming the file and offending ID if a file fails
-/// to parse or contains a duplicate ID.
-pub fn parse_overlay(files: &[(&str, &str)]) -> Result<HashMap<String, TweakText>, String> {
-    let mut map = HashMap::new();
+/// Parses a set of `(file_name, toml_text)` overlay files. Returns an error
+/// naming the file and the offending ID or heading if a file fails to parse
+/// or repeats one.
+pub fn parse_overlay(files: &[(&str, &str)]) -> Result<Overlay, String> {
+    let mut overlay = Overlay::default();
     for &(file, text) in files {
         let parsed: OverlayFile = toml::from_str(text).map_err(|error| {
             format!("(catalog overlay {file}): expected valid TOML | received: {error}")
         })?;
+        for (english, translated) in parsed.section {
+            if overlay.sections.insert(english.clone(), translated).is_some() {
+                return Err(format!(
+                    "(catalog overlay {file}): expected unique section | received duplicate: {english}"
+                ));
+            }
+        }
         for entry in parsed.tweak {
             let id = entry.id;
             let text = TweakText {
@@ -77,36 +97,47 @@ pub fn parse_overlay(files: &[(&str, &str)]) -> Result<HashMap<String, TweakText
                 risk: entry.risk,
                 side_effects: entry.side_effects,
             };
-            if map.insert(id.clone(), text).is_some() {
+            if overlay.tweaks.insert(id.clone(), text).is_some() {
                 return Err(format!(
                     "(catalog overlay {file}): expected unique tweak id | received duplicate: {id}"
                 ));
             }
         }
     }
-    Ok(map)
+    Ok(overlay)
 }
 
-/// Returns the parsed PT-BR overlay, cached after first access.
-fn pt_br_overlay() -> &'static HashMap<String, TweakText> {
-    static OVERLAY: OnceLock<HashMap<String, TweakText>> = OnceLock::new();
-    OVERLAY.get_or_init(|| parse_overlay(&PT_BR_FILES).unwrap_or_default())
+/// The parsed overlay of `language`, cached after first access. `None` for
+/// [`Language::English`], the catalog's own language. A file that doesn't
+/// parse leaves the overlay empty, so the English text shows; the
+/// `catalog_translations` test fails on it first.
+fn cached_overlay(language: Language) -> Option<&'static Overlay> {
+    static PT_BR: OnceLock<Overlay> = OnceLock::new();
+    match language {
+        Language::English => None,
+        Language::PortugueseBrazil => {
+            Some(PT_BR.get_or_init(|| parse_overlay(&PT_BR_FILES).unwrap_or_default()))
+        }
+    }
 }
 
 /// Looks up the translated text for built-in tweak `id` in `language`.
 /// Returns `None` for [`Language::English`] (the catalog's own source
 /// language) or when no translation exists for `id`.
 pub fn tweak(language: Language, id: &str) -> Option<&'static TweakText> {
-    match language {
-        Language::English => None,
-        Language::PortugueseBrazil => pt_br_overlay().get(id),
-    }
+    cached_overlay(language)?.tweaks.get(id)
+}
+
+/// Looks up the translated section heading `english` in `language`, or
+/// `None` for English or a heading the overlay lacks.
+pub fn section(language: Language, english: &str) -> Option<&'static str> {
+    cached_overlay(language)?.sections.get(english).map(String::as_str)
 }
 
 /// Returns the full embedded overlay for `language`, if that language has one.
 /// Used by integration tests to verify complete coverage against the built-in
 /// catalog.
-pub fn overlay_for(language: Language) -> Result<Option<HashMap<String, TweakText>>, String> {
+pub fn overlay_for(language: Language) -> Result<Option<Overlay>, String> {
     match language {
         Language::English => Ok(None),
         Language::PortugueseBrazil => parse_overlay(&PT_BR_FILES).map(Some),
@@ -158,5 +189,30 @@ side_effects = \"C\"
     fn english_uses_source_catalog_directly() {
         assert_eq!(tweak(Language::English, "privacy.advertising-id"), None);
         assert!(tweak(Language::PortugueseBrazil, "privacy.advertising-id").is_some());
+        assert_eq!(section(Language::English, "Search"), None);
+        assert_eq!(section(Language::PortugueseBrazil, "Search"), Some("Pesquisa"));
+    }
+
+    #[test]
+    fn a_section_in_two_files_is_refused_with_the_heading() {
+        let twice = [
+            (
+                "a.toml",
+                "[section]
+\"Search\" = \"A\"
+",
+            ),
+            (
+                "b.toml",
+                "[section]
+\"Search\" = \"B\"
+",
+            ),
+        ];
+        let error = parse_overlay(&twice).unwrap_err();
+        assert!(
+            error.contains("b.toml") && error.contains("Search"),
+            "(duplicate section): expected the file and the heading in the error | received: {error}"
+        );
     }
 }
