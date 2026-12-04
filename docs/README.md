@@ -2,6 +2,8 @@
 
 | Document                                              | Read it to learn                                              |
 | ----------------------------------------------------- | ------------------------------------------------------------- |
+| [User guide](user-guide.md)                           | What each page of the app does, quiet installs, updates, the command line and profiles. |
+| [Roadmap](roadmap.md)                                 | What SysPilot does today and what comes next.                 |
 | [Architecture overview](architecture/overview.md)     | The processes, the crates and how a request flows.            |
 | [Enforcement](architecture/enforcement.md)            | How settings are applied, watched, restored and reverted.     |
 | [Overhead budget](architecture/overhead.md)           | What the resident service may cost and how that is measured.  |
