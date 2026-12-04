@@ -42,8 +42,16 @@ use crate::region::{NoRegionRunner, RegionKeeper};
 use crate::runtime::NEEDS_ELEVATION;
 use crate::storage::{DataDir, FileStore, attributes_of, open_itself};
 
-const DESCRIPTION: &str = "Keeps the settings you chose in SysPilot applied and serves hardware \
-    readings to the SysPilot app. Stopping it leaves settings as they are but no longer restores them.";
+/// The string in this executable's string table (`assets/strings.rc`) that
+/// describes the service, in each language the app speaks.
+const DESCRIPTION_STRING: u16 = 101;
+
+/// The service's description as an indirect string, `@<path>,-101`: Windows
+/// reads string 101 of `executable` in the language of whoever looks, as it
+/// does for its own services.
+fn description(executable: &Path) -> String {
+    format!("@{},-{DESCRIPTION_STRING}", executable.display())
+}
 /// How long to wait for the service to start or stop.
 const STATE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -151,8 +159,8 @@ fn program_files_roots() -> Vec<PathBuf> {
         .collect()
 }
 
-fn configure(service: &ScHandle) -> Result<(), String> {
-    let mut description = wide(DESCRIPTION);
+fn configure(service: &ScHandle, executable: &Path) -> Result<(), String> {
+    let mut description = wide(&description(executable));
     let info = SERVICE_DESCRIPTIONW { lpDescription: description.as_mut_ptr() };
     // SAFETY: `service` is valid; `info` matches the info level and points
     // at a NUL-terminated string that outlives the call.
@@ -263,7 +271,7 @@ pub fn install(instance: &Instance, start: bool) -> Result<String, String> {
         }
         (service, "updated")
     };
-    configure(&service)?;
+    configure(&service, &executable)?;
 
     if !start {
         return Ok(format!("{} service {verb}.", instance.name()));
@@ -529,6 +537,16 @@ pub fn uninstall(
 mod tests {
     use super::*;
     use crate::testing::make_junction;
+
+    #[test]
+    fn the_description_points_windows_at_the_string_table_of_the_executable() {
+        let executable = Path::new(r"C:\Program Files\SysPilot\syspilot-svc.exe");
+        assert_eq!(
+            description(executable),
+            r"@C:\Program Files\SysPilot\syspilot-svc.exe,-101",
+            "(service description): expected an indirect string to string 101"
+        );
+    }
 
     #[test]
     fn delete_on_close_is_the_one_byte_the_kernel_reads() {

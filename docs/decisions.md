@@ -3514,3 +3514,31 @@ the fallback if future languages outgrow typed match functions.
 differences (such as `2 h ago` vs `há 2 h`, or singular/plural counts) are
 expressed as typed Rust helper functions rather than external translator files.
 
+
+## 88. Windows shows the service and shortcut descriptions from string tables
+
+**Decision.** The service's description and the Start menu shortcut's
+description are string 101 of a string table in `syspilot-svc.exe`
+(`crates/svc/assets/strings.rc`) and in `syspilot.exe`
+(`crates/ui/assets/app.rc`), with one table per language the app speaks:
+en-US, pt-BR, and Spanish and French neutral for their language, so that
+every country's variant finds them. The service registers its description as
+the indirect string `@<path>,-101`, and the installer gives the shortcut
+`DescriptionResourceDll` and `DescriptionResourceId`. Windows reads the
+string in the language of whoever looks, as it does for its own services.
+English isn't the language-neutral table: `LoadString` asks for the neutral
+language first, and an exact match there would beat the user's language.
+
+**Why.** The two descriptions are the only installer text a user sees
+outside a failure. A string table costs the service under a kilobyte and
+links nothing, where `syspilot-text` stays out of it (decision 87).
+
+**Alternatives.** Translating the package itself (`.wxl` files) would need
+one package per language, or language transforms that nothing applies
+without a bootstrapper. Only the downgrade message would gain from that, so
+it stays English.
+
+**Cost.** The shell caches a resolved indirect string by path
+(`MuiCache`), so a changed description can show its old text on a machine
+that already read it. Each string is kept in two places, the `.rc` file and
+the test that reads it back.

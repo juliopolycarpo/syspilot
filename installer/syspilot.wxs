@@ -83,18 +83,26 @@
       </Files>
 
       <Component Id="App">
+        <!-- The shortcut's description is string 101 of the app's own string
+             table (crates/ui/assets/app.rc), which Windows reads in the
+             language of whoever looks; Description is what older shells
+             show instead. -->
         <File Id="AppExecutable" Source="$(Stage)\syspilot.exe" KeyPath="yes">
           <?if $(Instance) = "SysPilot" ?>
             <Shortcut Id="StartMenuShortcut"
                       Directory="ProgramMenuFolder"
                       Name="$(Instance)"
                       Description="Keeps this PC the way you set it up"
+                      DescriptionResourceDll="[#AppExecutable]"
+                      DescriptionResourceId="101"
                       WorkingDirectory="INSTALLFOLDER" />
           <?else?>
             <Shortcut Id="StartMenuShortcut"
                       Directory="ProgramMenuFolder"
                       Name="$(Instance)"
                       Description="Keeps this PC the way you set it up"
+                      DescriptionResourceDll="[#AppExecutable]"
+                      DescriptionResourceId="101"
                       Arguments="--instance $(Instance)"
                       WorkingDirectory="INSTALLFOLDER" />
           <?endif?>

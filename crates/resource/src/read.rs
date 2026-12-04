@@ -66,6 +66,70 @@ fn value_range(
     (end <= block_len).then_some(start..end)
 }
 
+/// The string `id` of the string table in `language` (a `LANGID`, such as
+/// `0x0416` for Portuguese (Brazil)) of the file at `path`, or `None` if the
+/// file has no such table or no such string. The language is matched exactly,
+/// with none of the fallbacks Windows uses when it loads a string.
+pub fn resource_string(path: &str, id: u16, language: u16) -> Option<String> {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{
+        FindResourceExW, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW,
+        LoadResource, LockResource, SizeofResource,
+    };
+    /// `RT_STRING`, the resource type of a string table block.
+    const RT_STRING: u16 = 6;
+
+    let file = wide(path);
+    // SAFETY: a NUL-terminated path; the file is mapped as data, never run.
+    let module = unsafe {
+        LoadLibraryExW(
+            file.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        )
+    };
+    if module.is_null() {
+        return None;
+    }
+    // A string table is stored in blocks of 16: string `id` is entry
+    // `id % 16` of block `id / 16 + 1`, named by that number.
+    let block_name = usize::from(id / 16 + 1) as *const u16;
+    let kind = usize::from(RT_STRING) as *const u16;
+    // SAFETY: `module` is loaded; the type and name are integer resources.
+    let found = unsafe { FindResourceExW(module, kind, block_name, language) };
+    let block = if found.is_null() {
+        None
+    } else {
+        // SAFETY: `found` came from `module`, which is still loaded.
+        let size = unsafe { SizeofResource(module, found) } as usize;
+        // SAFETY: as above.
+        let loaded = unsafe { LoadResource(module, found) };
+        // SAFETY: `loaded` is a resource of `module`, or null, which gives null.
+        let start = unsafe { LockResource(loaded) };
+        // SAFETY: the resource is `size` bytes at `start` while `module` is
+        // loaded, and it is copied out before the module is freed.
+        (!start.is_null())
+            .then(|| unsafe { std::slice::from_raw_parts(start.cast::<u8>(), size) }.to_vec())
+    };
+    // SAFETY: `module` was loaded above and nothing of it is used after this.
+    unsafe { FreeLibrary(module) };
+    string_in_table(&block?, usize::from(id % 16))
+}
+
+/// Entry `index` of a string table block: 16 strings, each a UTF-16 length
+/// followed by that many units, with no terminator. An empty entry is `None`.
+fn string_in_table(block: &[u8], index: usize) -> Option<String> {
+    let (units, _) = block.as_chunks::<2>();
+    let units: Vec<u16> = units.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let mut at = 0;
+    for _ in 0..index {
+        at += 1 + usize::from(*units.get(at)?);
+    }
+    let length = usize::from(*units.get(at)?);
+    let text = units.get(at + 1..at + 1 + length)?;
+    (length > 0).then(|| String::from_utf16_lossy(text))
+}
+
 /// Panics unless the executable at `path` carries the version resource that
 /// `embed` writes for `description`, `binary` and `version`.
 pub fn assert_version_resource(path: &str, description: &str, binary: &str, version: &str) {
@@ -94,6 +158,32 @@ mod tests {
     // What the reader returns for a file that has a resource is tested by
     // each executable's `tests/version_resource.rs`, on the file cargo built:
     // a Windows file's language block depends on the machine's language.
+
+    #[test]
+    fn a_string_table_entry_is_found_by_its_place_in_the_block() {
+        // Entries 0 and 2 are empty, 1 is "ab", 3 is "caf\u{e9}"; the rest of
+        // the 16 are left out, as a block cut short.
+        let units: [u16; 8] = [0, 2, u16::from(b'a'), u16::from(b'b'), 0, 4, 0x63, 0x61];
+        let mut block: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        block.extend([0x66, 0, 0xe9, 0]);
+        for (index, expected) in
+            [(0, None), (1, Some("ab")), (2, None), (3, Some("caf\u{e9}")), (4, None), (15, None)]
+        {
+            let received = string_in_table(&block, index);
+            assert_eq!(
+                received.as_deref(),
+                expected,
+                "(string table entry {index}): expected {expected:?} | received: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_string_table_of_a_missing_file_is_none() {
+        let path = r"C:\syspilot-test-no-such-folder\missing.exe";
+        let received = resource_string(path, 101, 0x0409);
+        assert_eq!(received, None, "(missing file {path}): expected None | received: {received:?}");
+    }
 
     #[test]
     fn a_file_that_is_missing_is_none() {

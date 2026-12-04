@@ -15,7 +15,7 @@
 mod read;
 mod write;
 
-pub use read::{assert_version_resource, version_string};
+pub use read::{assert_version_resource, resource_string, version_string};
 #[cfg(feature = "write")]
 pub use write::embed;
 pub use write::script;
