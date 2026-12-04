@@ -27,6 +27,9 @@ fn headline(
         (Language::English, count) if overview.applied == count => {
             format!("All {count} tweaks you turned on are in place.")
         }
+        (Language::English, count) if overview.applied == 1 => {
+            format!("1 of {count} tweaks you turned on is in place.")
+        }
         (Language::English, count) => {
             format!("{} of {count} tweaks you turned on are in place.", overview.applied)
         }
@@ -549,6 +552,22 @@ mod tests {
 
     fn overview(enabled: usize, applied: usize) -> Overview {
         Overview { enabled, applied, ..Overview::default() }
+    }
+
+    /// Regression test: one tweak in place out of several read "1 of 3
+    /// tweaks you turned on are in place."
+    #[test]
+    fn one_of_several_tweaks_in_place_takes_the_singular() {
+        let (_, detail, _) = headline(&overview(3, 1), 0, false, Language::English);
+        assert!(
+            detail.contains("1 of 3 tweaks you turned on is in place."),
+            "(1 of 3 in place): expected the singular verb | received: {detail:?}"
+        );
+        let (_, detail, _) = headline(&overview(3, 2), 0, false, Language::English);
+        assert!(
+            detail.contains("2 of 3 tweaks you turned on are in place."),
+            "(2 of 3 in place): expected the plural verb | received: {detail:?}"
+        );
     }
 
     #[test]
