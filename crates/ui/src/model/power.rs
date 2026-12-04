@@ -450,9 +450,9 @@ pub fn unread_text(language: Language) -> &'static str {
 pub fn held_back_text(language: Language) -> &'static str {
     language.pick(Text {
         en: HELD_BACK_TEXT,
-        pt_br: "Algo continuou alterando as configurações de energia, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
-        es: "Algo siguió cambiando la configuración de energía, así que SysPilot dejó de restaurarla. Vuelve a aplicarla cuando el otro programa no se esté ejecutando.",
-        fr: "Quelque chose modifiait sans cesse les paramètres d'alimentation, SysPilot a donc cessé de les rétablir. Appliquez-les à nouveau quand l'autre programme ne s'exécute plus.",
+        pt_br: "Algo continuou alterando as configurações de energia, então o SysPilot parou de restaurá-las até o PC reiniciar ou sair da suspensão, ou até você aplicá-las novamente.",
+        es: "Algo siguió cambiando la configuración de energía, así que SysPilot dejó de restaurarla hasta que el PC se reinicie o se reanude, o hasta que vuelvas a aplicarla.",
+        fr: "Quelque chose modifiait sans cesse les paramètres d'alimentation, SysPilot a donc cessé de les rétablir jusqu'au redémarrage ou à la sortie de veille du PC, ou jusqu'à ce que vous les appliquiez à nouveau.",
     })
 }
 
@@ -1294,6 +1294,26 @@ impl PowerForm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_held_back_note_says_when_keeping_starts_again_in_every_language() {
+        // What lifts the hold: a restart, a wake, or "Apply again".
+        let cases = [
+            (Language::English, ["restarts", "wakes up", "apply them again"]),
+            (Language::PortugueseBrazil, ["reiniciar", "suspensão", "aplicá-las novamente"]),
+            (Language::Spanish, ["reinicie", "reanude", "vuelvas a aplicarla"]),
+            (Language::French, ["redémarrage", "sortie de veille", "appliquiez à nouveau"]),
+        ];
+        for (language, words) in cases {
+            let text = held_back_text(language);
+            for word in words {
+                assert!(
+                    text.contains(word),
+                    "({language:?}): expected the condition {word:?} | received: {text:?}"
+                );
+            }
+        }
+    }
     use syspilot_proto::message::SystemErrorKind;
     use syspilot_proto::power::{BALANCED_PLAN, PowerHardware, PowerSettingValue};
 
