@@ -902,7 +902,7 @@ mod tests {
 
     /// Draws a working screen into `window` with `painter`.
     fn paint_a_frame(painter: &mut Painter, window: HWND) -> Result<Drawn> {
-        let screen = Screen::working(None, Step::Preparing, 0);
+        let screen = Screen::working(None, Step::Preparing, 0, syspilot_text::Language::English);
         let layout = lay_out(&screen, painter);
         let palette = Palette::new(Look::Fluent(Scheme::Light, Accent::DEFAULT));
         let frame = Frame {

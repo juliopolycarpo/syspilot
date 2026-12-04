@@ -211,10 +211,11 @@ mod tests {
     use super::*;
     use crate::screen::Screen;
     use crate::watch::Step;
+    use syspilot_text::Language;
 
     #[test]
     fn everything_stays_inside_the_window_and_the_card() {
-        let screen = Screen::working(Some("0.3.1"), Step::Installing, 400);
+        let screen = Screen::working(Some("0.3.1"), Step::Installing, 400, Language::English);
         let layout = lay_out(&screen, &GRID);
         let inside = |rect: &Rect, outer: &Rect, name: &str| {
             assert!(
@@ -242,13 +243,14 @@ mod tests {
 
     #[test]
     fn blocks_follow_each_other_without_overlapping() {
-        let before = Screen::working(None, Step::Installing, 400);
+        let before = Screen::working(None, Step::Installing, 400, Language::English);
         let screen = Screen::failed(
             "Failed",
             "A reason long enough to wrap onto a second line \
             of the card, and then some more words.",
             true,
             Some(&before),
+            Language::English,
         );
         let layout = lay_out(&screen, &GRID);
         let mut tops: Vec<(f32, f32, &str)> =
@@ -272,8 +274,9 @@ mod tests {
 
     #[test]
     fn the_window_keeps_its_size_from_step_to_done() {
-        let working = lay_out(&Screen::working(Some("0.3.1"), Step::Preparing, 0), &GRID);
-        let done = lay_out(&Screen::done(Some("0.3.1")), &GRID);
+        let working =
+            lay_out(&Screen::working(Some("0.3.1"), Step::Preparing, 0, Language::English), &GRID);
+        let done = lay_out(&Screen::done(Some("0.3.1"), Language::English), &GRID);
         assert_eq!(
             (working.width, working.height),
             (done.width, done.height),
@@ -283,7 +286,7 @@ mod tests {
 
     #[test]
     fn buttons_sit_at_the_right_in_screen_order_and_fit_their_label() {
-        let screen = Screen::failed("h", "r", true, None);
+        let screen = Screen::failed("h", "r", true, None, Language::English);
         let layout = lay_out(&screen, &GRID);
         let [open, close] = layout.buttons[..] else {
             panic!("(failure with Open): expected two buttons | received: {:?}", layout.buttons)
@@ -297,7 +300,7 @@ mod tests {
 
     #[test]
     fn marks_sit_beside_their_step_in_the_badge_column() {
-        let layout = lay_out(&Screen::working(None, Step::Preparing, 0), &GRID);
+        let layout = lay_out(&Screen::working(None, Step::Preparing, 0, Language::English), &GRID);
         for (mark, text) in &layout.rows {
             let middle = |rect: &Rect| rect.y + rect.height / 2.0;
             assert!((middle(mark) - middle(text)).abs() < 0.01, "{mark:?} {text:?}");

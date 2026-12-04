@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use syspilot_proto::win::wide;
+use syspilot_text::{Language, companion as text};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, S_OK, WPARAM};
 use windows_sys::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_ERROR_ICON, TDCBF_CLOSE_BUTTON,
@@ -26,8 +27,6 @@ use crate::screen::{self, Mark, Row, Screen};
 use crate::surface::{Choice, ProgressEnd, Surface, icon_name};
 use crate::watch::{Phase, Step};
 
-/// The dialog's title.
-const TITLE: &str = "SysPilot update";
 /// The button that opens the app from the failure dialog.
 const OPEN_BUTTON: i32 = 100;
 /// Width of both dialogs, in dialog units: room for the path of Windows
@@ -289,13 +288,13 @@ fn progress_config(texts: &ProgressTexts, progress: &RefCell<Progress<'_>>) -> T
 
 /// Shows the update as it runs, following the phases published in
 /// `shared`, until the watch ends it or the user closes the window.
-fn show_progress(shared: &Mutex<Phase>, follower: Follower) -> ProgressEnd {
-    let first = screen::Screen::working(None, Step::Preparing, 0);
+fn show_progress(shared: &Mutex<Phase>, follower: Follower, language: Language) -> ProgressEnd {
+    let first = screen::Screen::working(None, Step::Preparing, 0, language);
     let texts = ProgressTexts {
-        title: wide(TITLE),
+        title: wide(text::title(language)),
         instruction: wide(&first.headline),
         content: wide(&checklist(&first.rows)),
-        footer: wide(screen::NOTE),
+        footer: wide(text::footer_note(language)),
     };
     let progress = RefCell::new(Progress {
         shared,
@@ -327,9 +326,9 @@ fn show_progress(shared: &Mutex<Phase>, follower: Follower) -> ProgressEnd {
 
 /// Says that something went wrong, why, and, when `can_open`, offers to
 /// open the app.
-fn show_failure(headline: &str, reason: &str, can_open: bool) -> Choice {
-    let (title, headline, reason) = (wide(TITLE), wide(headline), wide(reason));
-    let open_text = wide("Open SysPilot");
+fn show_failure(headline: &str, reason: &str, can_open: bool, language: Language) -> Choice {
+    let (title, headline, reason) = (wide(text::title(language)), wide(headline), wide(reason));
+    let open_text = wide(text::open_app_button(language));
     let buttons = [TASKDIALOG_BUTTON { nButtonID: OPEN_BUTTON, pszButtonText: open_text.as_ptr() }];
     let config = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
@@ -356,15 +355,24 @@ fn show_failure(headline: &str, reason: &str, can_open: bool) -> Choice {
 
 /// The task dialogs as a [`Surface`]: one dialog for the progress and
 /// another, in its place, for a failure.
-pub struct TaskDialogs;
+pub struct TaskDialogs {
+    language: Language,
+}
+
+impl TaskDialogs {
+    /// Creates a task-dialog surface in `language`.
+    pub fn new(language: Language) -> Self {
+        Self { language }
+    }
+}
 
 impl Surface for TaskDialogs {
     fn follow(&mut self, shared: &Arc<Mutex<Phase>>, follower: Follower) -> ProgressEnd {
-        show_progress(shared, follower)
+        show_progress(shared, follower, self.language)
     }
 
     fn fail(&mut self, headline: &str, reason: &str, can_open: bool) -> Choice {
-        show_failure(headline, reason, can_open)
+        show_failure(headline, reason, can_open, self.language)
     }
 
     fn hide(&mut self) {}
@@ -387,6 +395,7 @@ mod tests {
             follower: Follower::new(
                 None,
                 GiveUp::new(Duration::from_secs(60), Phase::Failed("gave up".to_owned())),
+                Language::English,
             ),
             content: wide("sentinel content"),
             instruction: wide("sentinel headline"),
@@ -405,7 +414,10 @@ mod tests {
         let first = (progress.content.clone(), progress.instruction.clone());
         assert_eq!(
             first,
-            (wide(&checklist(&rows(Some(Step::Preparing)))), wide("Updating SysPilot")),
+            (
+                wide(&checklist(&rows(Some(Step::Preparing), Language::English))),
+                wide("Updating SysPilot"),
+            ),
             "(first tick): expected the texts of the first step"
         );
 
@@ -432,14 +444,14 @@ mod tests {
         progress.tick(&DialogWindow(raw(&window)));
         assert_eq!(
             progress.content,
-            wide(&checklist(&rows(Some(Step::Installing)))),
+            wide(&checklist(&rows(Some(Step::Installing), Language::English))),
             "(tick after the step changed): expected the new checklist"
         );
     }
 
     #[test]
     fn the_texts_are_looked_at_again_only_when_rows_or_headline_differ() {
-        let at = |step, position| Screen::working(None, step, position);
+        let at = |step, position| Screen::working(None, step, position, Language::English);
         assert!(texts_may_differ(None, &at(Step::Preparing, 0)), "(nothing shown yet)");
         assert!(
             !texts_may_differ(Some(&at(Step::Preparing, 0)), &at(Step::Preparing, 400)),
@@ -450,7 +462,7 @@ mod tests {
             "(step changed): expected the rows to differ"
         );
         assert!(
-            texts_may_differ(Some(&at(Step::Preparing, 0)), &Screen::done(None)),
+            texts_may_differ(Some(&at(Step::Preparing, 0)), &Screen::done(None, Language::English)),
             "(done): expected the headline and rows to differ"
         );
     }
@@ -458,21 +470,23 @@ mod tests {
     #[test]
     fn the_checklist_ticks_what_is_done_and_marks_what_runs() {
         assert_eq!(
-            checklist(&rows(Some(Step::Installing))),
+            checklist(&rows(Some(Step::Installing), Language::English)),
             "\u{2714}   Download and check the new version\n\
              \u{25B6}   Install it\n\
              \u{25CB}   Start SysPilot again"
         );
         assert!(
-            checklist(&rows(None)).lines().all(|line| line.starts_with('\u{2714}')),
+            checklist(&rows(None, Language::English))
+                .lines()
+                .all(|line| line.starts_with('\u{2714}')),
             "(done): expected every step ticked | received: {}",
-            checklist(&rows(None))
+            checklist(&rows(None, Language::English))
         );
     }
 
     fn progress_texts() -> ProgressTexts {
         ProgressTexts {
-            title: wide(TITLE),
+            title: wide(text::title(Language::English)),
             instruction: wide("Updating"),
             content: wide("first checklist"),
             footer: wide("a note"),
@@ -491,6 +505,7 @@ mod tests {
             follower: Follower::new(
                 None,
                 GiveUp::new(Duration::from_secs(60), Phase::Failed("gave up".to_owned())),
+                Language::English,
             ),
             content: texts.content.clone(),
             instruction: texts.instruction.clone(),
@@ -706,7 +721,11 @@ mod tests {
     fn the_checklist_has_the_same_number_of_lines_at_every_step() {
         // The dialog does not resize while the update runs.
         for step in Step::ALL {
-            assert_eq!(checklist(&rows(Some(step))).lines().count(), Step::ALL.len(), "{step:?}");
+            assert_eq!(
+                checklist(&rows(Some(step), Language::English)).lines().count(),
+                Step::ALL.len(),
+                "{step:?}"
+            );
         }
     }
 }

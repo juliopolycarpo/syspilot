@@ -11,6 +11,7 @@ use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 
+use syspilot_text::{Language, companion as text};
 use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
@@ -56,6 +57,8 @@ pub struct View {
     pub layout: Layout,
     /// The button the keyboard is on.
     pub focus: Option<usize>,
+    /// Active UI language for screen-reader labels.
+    pub language: Language,
 }
 
 /// The view and the one root element, shared by the window and every
@@ -139,21 +142,21 @@ fn part_at(screen: &Screen, layout: &Layout, x: f32, y: f32) -> Option<Part> {
 }
 
 /// What a screen reader reads for `part`.
-pub fn name(screen: &Screen, part: Part) -> String {
+pub fn name(screen: &Screen, part: Part, language: Language) -> String {
     match part {
         Part::Root => String::new(),
         Part::Headline => screen.headline.clone(),
         Part::Row(index) => screen.rows.get(index).map_or_else(String::new, |row| {
             let state = match row.mark {
-                Mark::Done => "done",
-                Mark::Current => "in progress",
-                Mark::Pending => "not started",
-                Mark::Failed => "stopped here",
+                Mark::Done => text::mark_done(language),
+                Mark::Current => text::mark_current(language),
+                Mark::Pending => text::mark_pending(language),
+                Mark::Failed => text::mark_failed(language),
             };
             format!("{}, {state}", row.text)
         }),
         Part::Reason => screen.reason.clone().unwrap_or_default(),
-        Part::Bar => "Update progress".to_owned(),
+        Part::Bar => text::progress_bar_name(language).to_owned(),
         Part::Note => screen.note.unwrap_or_default().to_owned(),
         Part::Button(index) => {
             screen.buttons.get(index).map_or_else(String::new, |button| button.label.to_owned())
@@ -329,7 +332,7 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         let part = self.part;
         let value = self.with_view(|view| match property {
             UIA_NamePropertyId if part != Part::Root => {
-                VARIANT::from(name(&view.screen, part).as_str())
+                VARIANT::from(name(&view.screen, part, view.language).as_str())
             }
             UIA_ControlTypePropertyId => match part {
                 Part::Root => VARIANT::default(),
@@ -670,7 +673,7 @@ mod tests {
 
     #[test]
     fn parts_are_read_in_the_order_they_are_drawn() {
-        let screen = Screen::working(None, Step::Installing, 400);
+        let screen = Screen::working(None, Step::Installing, 400, Language::English);
         assert_eq!(
             parts(&screen),
             [
@@ -683,7 +686,7 @@ mod tests {
                 Part::Button(0)
             ]
         );
-        let failed = Screen::failed("h", "r", true, None);
+        let failed = Screen::failed("h", "r", true, None, Language::English);
         assert_eq!(
             parts(&failed),
             [Part::Headline, Part::Reason, Part::Button(0), Part::Button(1)]
@@ -692,27 +695,41 @@ mod tests {
 
     #[test]
     fn a_step_is_read_with_where_it_stands() {
-        let screen = Screen::working(None, Step::Installing, 400);
-        assert_eq!(name(&screen, Part::Row(0)), "Download and check the new version, done");
-        assert_eq!(name(&screen, Part::Row(1)), "Install it, in progress");
-        assert_eq!(name(&screen, Part::Row(2)), "Start SysPilot again, not started");
-        let failed = Screen::failed("h", "r", false, Some(&screen));
-        assert_eq!(name(&failed, Part::Row(1)), "Install it, stopped here");
-        assert_eq!(name(&failed, Part::Button(0)), "Close");
+        let screen = Screen::working(None, Step::Installing, 400, Language::English);
+        assert_eq!(
+            name(&screen, Part::Row(0), Language::English),
+            "Download and check the new version, done"
+        );
+        assert_eq!(name(&screen, Part::Row(1), Language::English), "Install it, in progress");
+        assert_eq!(
+            name(&screen, Part::Row(2), Language::English),
+            "Start SysPilot again, not started"
+        );
+        let failed = Screen::failed("h", "r", false, Some(&screen), Language::English);
+        assert_eq!(name(&failed, Part::Row(1), Language::English), "Install it, stopped here");
+        assert_eq!(name(&failed, Part::Button(0), Language::English), "Close");
+
+        let pt = Screen::working(None, Step::Installing, 400, Language::PortugueseBrazil);
+        assert_eq!(
+            name(&pt, Part::Row(0), Language::PortugueseBrazil),
+            "Baixar e verificar a nova versão, concluído"
+        );
+        assert_eq!(name(&pt, Part::Row(1), Language::PortugueseBrazil), "Instalar, em andamento");
+        assert_eq!(name(&pt, Part::Bar, Language::PortugueseBrazil), "Progresso da atualização");
     }
 
     #[test]
     fn the_first_screen_says_what_runs_and_each_new_step_is_told() {
-        let preparing = Screen::working(Some("0.3.1"), Step::Preparing, 100);
+        let preparing = Screen::working(Some("0.3.1"), Step::Preparing, 100, Language::English);
         assert_eq!(
             announcement(None, &preparing).as_deref(),
             Some("Updating SysPilot to 0.3.1. Download and check the new version")
         );
-        let moved = Screen::working(Some("0.3.1"), Step::Preparing, 200);
+        let moved = Screen::working(Some("0.3.1"), Step::Preparing, 200, Language::English);
         assert_eq!(announcement(Some(&preparing), &moved), None, "(bar moved): expected silence");
-        let installing = Screen::working(Some("0.3.1"), Step::Installing, 400);
+        let installing = Screen::working(Some("0.3.1"), Step::Installing, 400, Language::English);
         assert_eq!(announcement(Some(&moved), &installing).as_deref(), Some("Install it"));
-        let done = Screen::done(Some("0.3.1"));
+        let done = Screen::done(Some("0.3.1"), Language::English);
         assert_eq!(
             announcement(Some(&installing), &done).as_deref(),
             Some("SysPilot 0.3.1 is installed")
@@ -721,8 +738,14 @@ mod tests {
 
     #[test]
     fn a_failure_is_told_with_its_reason_once() {
-        let before = Screen::working(None, Step::Installing, 400);
-        let failed = Screen::failed("The update didn't finish", "Because.", true, Some(&before));
+        let before = Screen::working(None, Step::Installing, 400, Language::English);
+        let failed = Screen::failed(
+            "The update didn't finish",
+            "Because.",
+            true,
+            Some(&before),
+            Language::English,
+        );
         assert_eq!(
             announcement(Some(&before), &failed).as_deref(),
             Some("The update didn't finish. Because.")
@@ -732,9 +755,12 @@ mod tests {
 
     #[test]
     fn the_bar_is_read_in_whole_percent() {
-        assert_eq!(percent(&Screen::working(None, Step::Installing, 612)), Some(61));
-        assert_eq!(percent(&Screen::done(None)), Some(100));
-        assert_eq!(percent(&Screen::failed("h", "r", false, None)), None);
+        assert_eq!(
+            percent(&Screen::working(None, Step::Installing, 612, Language::English)),
+            Some(61)
+        );
+        assert_eq!(percent(&Screen::done(None, Language::English)), Some(100));
+        assert_eq!(percent(&Screen::failed("h", "r", false, None, Language::English)), None);
     }
 
     /// The integers of a SAFEARRAY made by [`IntegerVector`], which it
@@ -864,7 +890,7 @@ mod tests {
 
     #[test]
     fn a_point_finds_the_part_drawn_there() {
-        let screen = Screen::failed("h", "r", true, None);
+        let screen = Screen::failed("h", "r", true, None, Language::English);
         let layout = lay_out(&screen, &GRID);
         let close = layout.buttons[1];
         assert_eq!(part_at(&screen, &layout, close.x + 2.0, close.y + 2.0), Some(Part::Button(1)));

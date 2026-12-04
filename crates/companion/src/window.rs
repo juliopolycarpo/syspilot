@@ -16,6 +16,8 @@ use std::time::Instant;
 
 use syspilot_proto::update::CompanionTheme;
 use syspilot_proto::win::os_build;
+use syspilot_proto::win::wide;
+use syspilot_text::{Language, companion as text};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -61,8 +63,6 @@ use crate::theme::{Backdrop, Look, Palette, Scheme, backdrop, wanted_backdrop};
 use crate::watch::{Phase, Step};
 use crate::win32::{WindowHandle, create_in_process, dpi_of, initialise_com, module};
 
-/// The window's title, as the task dialog had it.
-const TITLE: PCWSTR = w!("SysPilot update");
 const CLASS: PCWSTR = w!("SysPilotCompanion");
 /// A dialog's frame: a title and Close, nothing to resize or maximise.
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0);
@@ -153,6 +153,7 @@ impl Taskbar {
 /// Everything the window procedure works with.
 struct State {
     theme: CompanionTheme,
+    language: Language,
     painter: Painter,
     palette: Palette,
     backdrop: Backdrop,
@@ -334,6 +335,7 @@ impl State {
             screen: screen.clone(),
             layout: new_layout.clone(),
             focus: (!screen.buttons.is_empty()).then_some(self.focus),
+            language: self.language,
         });
         self.layout = new_layout;
         self.screen = Some(screen);
@@ -710,8 +712,8 @@ unsafe extern "system" fn window_procedure(
 }
 
 impl Window {
-    /// Makes the window, hidden, in the app's `theme`.
-    pub fn open(theme: CompanionTheme) -> Result<Self> {
+    /// Makes the window, hidden, in the app's `theme` and `language`.
+    pub fn open(theme: CompanionTheme, language: Language) -> Result<Self> {
         // COM for this thread, for Direct2D's helpers and the taskbar, and
         // as a single-threaded apartment, which the accessibility providers
         // need. A thread that is already multithreaded fails here, and the
@@ -721,6 +723,7 @@ impl Window {
         let look = system::look(theme);
         let state = Rc::new(RefCell::new(State {
             theme,
+            language,
             painter,
             palette: Palette::new(look),
             backdrop: Backdrop::Solid,
@@ -743,7 +746,8 @@ impl Window {
             pending: Vec::new(),
             retry_pending: false,
         }));
-        let first = lay_out(&Screen::working(None, Step::Preparing, 0), &state.borrow().painter);
+        let first =
+            lay_out(&Screen::working(None, Step::Preparing, 0, language), &state.borrow().painter);
         let (x, y, width, height) = placement(&first);
         state.borrow_mut().layout = first;
 
@@ -763,15 +767,16 @@ impl Window {
         // SAFETY: `class` is valid; registering twice fails harmlessly.
         unsafe { RegisterClassW(&class) };
         let state_pointer = Rc::as_ptr(&state);
-        // SAFETY: the class is registered; the state outlives the window,
-        // as `Window` destroys the window before dropping its `Rc`. The
-        // pointer is read, never written through, and only ever turned into
-        // a shared reference (see `window_procedure`).
+        let title = wide(text::title(language));
+        // SAFETY: the class is registered; `title` is NUL-terminated for the
+        // call; the state outlives the window, as `Window` destroys the window
+        // before dropping its `Rc`. The pointer is read, never written through,
+        // and only ever turned into a shared reference (see `window_procedure`).
         let handle = unsafe {
             CreateWindowExW(
                 EX_STYLE,
                 CLASS,
-                TITLE,
+                PCWSTR(title.as_ptr()),
                 STYLE,
                 x,
                 y,
@@ -861,7 +866,8 @@ impl Surface for Window {
     fn fail(&mut self, headline: &str, reason: &str, can_open: bool) -> Choice {
         {
             let mut state = self.state.borrow_mut();
-            let screen = Screen::failed(headline, reason, can_open, state.screen.as_ref());
+            let screen =
+                Screen::failed(headline, reason, can_open, state.screen.as_ref(), state.language);
             state.mode = Mode::Failing { choice: None };
             state.show_screen(self.handle, screen);
         }
@@ -905,15 +911,19 @@ mod tests {
     fn follow_already_ended(window: &mut Window, ended: Phase) -> ProgressEnd {
         let shared = Arc::new(Mutex::new(ended));
         let give_up = GiveUp::new(Duration::from_secs(60), Phase::Failed("stuck".into()));
-        window.follow(&shared, Follower::new(None, give_up))
+        window.follow(&shared, Follower::new(None, give_up, Language::English))
     }
 
     /// A window showing a failure with two buttons, and the mouse position
     /// (client pixels, as a mouse message has it) in the middle of the first.
     fn window_with_a_button() -> (Window, LPARAM) {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
         let mut state = window.state.borrow_mut();
-        state.show_screen(window.handle, Screen::failed("It failed", "Why", true, None));
+        state.show_screen(
+            window.handle,
+            Screen::failed("It failed", "Why", true, None, Language::English),
+        );
         state.mode = Mode::Failing { choice: None };
         let button = state.layout.buttons[0];
         let scale = dpi_of(window.handle) as f32 / 96.0;
@@ -941,7 +951,7 @@ mod tests {
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
                 .ok()
                 .expect("a fresh thread joins as multithreaded");
-            Window::open(CompanionTheme::Light).err().map(|error| error.code())
+            Window::open(CompanionTheme::Light, Language::English).err().map(|error| error.code())
         })
         .join()
         .expect("the thread ends");
@@ -954,10 +964,16 @@ mod tests {
 
     #[test]
     fn a_screen_of_another_height_resizes_the_window_and_its_target_while_the_state_is_busy() {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
-        let working = Screen::working(None, Step::Installing, 10);
-        let failed =
-            Screen::failed("It failed", &"A long reason. ".repeat(12), false, Some(&working));
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
+        let working = Screen::working(None, Step::Installing, 10, Language::English);
+        let failed = Screen::failed(
+            "It failed",
+            &"A long reason. ".repeat(12),
+            false,
+            Some(&working),
+            Language::English,
+        );
         let mut state = window.state.borrow_mut();
         for (what, screen) in [("working", working), ("failed", failed)] {
             // The state is borrowed here, so the WM_SIZE this sends finds it
@@ -1068,7 +1084,8 @@ mod tests {
     #[test]
     fn an_update_that_ended_before_the_window_showed_never_shows_it() {
         for ended in [Phase::AlreadyCurrent, Phase::Failed("why".into())] {
-            let mut window = Window::open(CompanionTheme::Light).expect("a hidden window");
+            let mut window =
+                Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
             let end = follow_already_ended(&mut window, ended.clone());
             assert_eq!(
                 end,
@@ -1091,7 +1108,8 @@ mod tests {
 
     #[test]
     fn the_follower_ticks_at_frame_rate_only_while_windows_animates() {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
         let mut state = window.state.borrow_mut();
         for (animate, expected) in [(true, TICK_MS), (false, SLOW_TICK_MS)] {
             state.animate = animate;
@@ -1110,7 +1128,8 @@ mod tests {
 
     #[test]
     fn a_tick_timer_that_runs_moves_to_the_period_the_setting_now_asks_for() {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
         let mut state = window.state.borrow_mut();
         state.animate = false;
         // Not following: no timer to move, and none is started.
@@ -1126,7 +1145,7 @@ mod tests {
         let give_up = GiveUp::new(Duration::from_secs(60), Phase::Failed("stuck".into()));
         state.mode = Mode::Following {
             shared: Arc::new(Mutex::new(Phase::Working(Step::Preparing))),
-            follower: Follower::new(None, give_up),
+            follower: Follower::new(None, give_up, Language::English),
             end: None,
         };
         state.retime(window.handle);
@@ -1156,7 +1175,8 @@ mod tests {
 
     #[test]
     fn a_window_with_no_tick_timer_starts_a_retry_when_a_paint_gives_up_or_fails() {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
         let mut state = window.state.borrow_mut();
         // The failure screen runs no tick timer: only the retry can draw.
         assert!(!state.retry_pending, "(new window): expected no retry waiting");
@@ -1170,7 +1190,8 @@ mod tests {
 
     #[test]
     fn the_retry_is_spent_when_it_fires_so_that_a_failing_paint_can_start_it_again() {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
         window.state.borrow_mut().schedule(window.handle, Redraw::Later);
         // SAFETY: a live window of this thread; the timer id is the only
         // argument, and the message carries no pointer.
@@ -1192,7 +1213,8 @@ mod tests {
 
     #[test]
     fn a_good_frame_stops_the_retry() {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
         let mut state = window.state.borrow_mut();
         state.schedule(window.handle, Redraw::Later);
         state.schedule(window.handle, Redraw::Never);
@@ -1205,7 +1227,8 @@ mod tests {
 
     #[test]
     fn a_window_is_moved_and_sized_to_the_outer_rectangle_given() {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
         set_window_position(window.handle, (10, 20), (300, 200), SWP_NOZORDER | SWP_NOACTIVATE);
         let rect = WindowHandle(window.handle).window_rect().expect("the window's rectangle");
         assert_eq!(
@@ -1217,7 +1240,8 @@ mod tests {
 
     #[test]
     fn a_window_attribute_is_set_on_a_window_and_refused_on_none() {
-        let window = Window::open(CompanionTheme::Light).expect("a hidden window");
+        let window =
+            Window::open(CompanionTheme::Light, Language::English).expect("a hidden window");
         let set = set_dwm_integer(window.handle, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
         assert!(
             set.is_ok(),

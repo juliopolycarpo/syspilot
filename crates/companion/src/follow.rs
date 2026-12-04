@@ -4,6 +4,8 @@
 
 use std::time::{Duration, Instant};
 
+use syspilot_text::Language;
+
 use crate::progress::position;
 use crate::screen::Screen;
 use crate::watch::{Phase, Step};
@@ -64,12 +66,13 @@ pub struct Follower {
     /// When the update was first seen done.
     done_since: Option<Instant>,
     give_up: GiveUp,
+    language: Language,
 }
 
 impl Follower {
     /// Follows an update to `target`, when known.
-    pub fn new(target: Option<&str>, give_up: GiveUp) -> Self {
-        Self { target: target.map(str::to_owned), step: None, done_since: None, give_up }
+    pub fn new(target: Option<&str>, give_up: GiveUp, language: Language) -> Self {
+        Self { target: target.map(str::to_owned), step: None, done_since: None, give_up, language }
     }
 
     /// The screen for `phase` at `now`, or the end.
@@ -82,7 +85,7 @@ impl Follower {
                     _ => self.step.insert((step, now)).1,
                 };
                 let at = position(step, now.saturating_duration_since(since));
-                Tick::Show(Screen::working(self.target.as_deref(), step, at))
+                Tick::Show(Screen::working(self.target.as_deref(), step, at, self.language))
             }
             Phase::Ready => {
                 let since = *self.done_since.get_or_insert(now);
@@ -90,7 +93,7 @@ impl Follower {
                 if now.saturating_duration_since(since) >= DONE_PAUSE {
                     Tick::End(Phase::Ready)
                 } else {
-                    Tick::Show(Screen::done(self.target.as_deref()))
+                    Tick::Show(Screen::done(self.target.as_deref(), self.language))
                 }
             }
             Phase::Failed(_) | Phase::AlreadyCurrent => Tick::End(phase.clone()),
@@ -107,7 +110,7 @@ mod tests {
     fn follower(opened: Instant) -> Follower {
         let give_up =
             GiveUp::counting_from(opened, Duration::from_secs(60), Phase::Failed("stuck".into()));
-        Follower::new(Some("0.3.1"), give_up)
+        Follower::new(Some("0.3.1"), give_up, Language::English)
     }
 
     fn shown(tick: Tick) -> Screen {
