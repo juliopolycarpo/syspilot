@@ -179,9 +179,9 @@ pub fn rolled_back_reason(language: Language, log: &str) -> String {
 /// Failure reason: the service still reports an available update that never started.
 pub fn not_started_reason(language: Language) -> &'static str {
     match language {
-        Language::English => "The update wasn't started. Try Update now again.",
+        Language::English => "The update wasn't started. Try \"Update now\" again.",
         Language::PortugueseBrazil => {
-            "A atualização não foi iniciada. Tente Atualizar agora novamente."
+            "A atualização não foi iniciada. Tente \"Atualizar agora\" novamente."
         }
     }
 }
@@ -257,15 +257,26 @@ mod tests {
             ] {
                 assert!(!text.is_empty(), "({language:?}): expected non-empty string");
             }
-            assert!(updating_headline(language, Some("0.6.0")).contains("0.6.0"));
-            assert!(!updating_headline(language, None).is_empty());
-            assert!(done_headline(language, Some("0.6.0")).contains("0.6.0"));
-            assert!(!done_headline(language, None).is_empty());
-            assert!(timed_out_reason(language, 30, "C:\\log").contains("30"));
-            assert!(timed_out_reason(language, 30, "C:\\log").contains("C:\\log"));
-            assert!(rolled_back_reason(language, "C:\\log").contains("C:\\log"));
-            assert!(service_didnt_start_reason(language, "C:\\log").contains("C:\\log"));
-            assert!(app_spawn_failed_reason(language, "syspilot.exe", "denied").contains("denied"));
+            for (what, text, part) in [
+                ("updating headline", updating_headline(language, Some("0.6.0")), "0.6.0"),
+                ("done headline", done_headline(language, Some("0.6.0")), "0.6.0"),
+                ("timed out minutes", timed_out_reason(language, 30, "C:\\log"), "30"),
+                ("timed out log", timed_out_reason(language, 30, "C:\\log"), "C:\\log"),
+                ("rolled back log", rolled_back_reason(language, "C:\\log"), "C:\\log"),
+                ("service log", service_didnt_start_reason(language, "C:\\log"), "C:\\log"),
+                ("spawn error", app_spawn_failed_reason(language, "a.exe", "denied"), "denied"),
+            ] {
+                assert!(
+                    text.contains(part),
+                    "({language:?} {what}): expected text with {part:?} | received: {text:?}"
+                );
+            }
+            for (what, text) in [
+                ("updating headline", updating_headline(language, None)),
+                ("done headline", done_headline(language, None)),
+            ] {
+                assert!(!text.is_empty(), "({language:?} {what}): expected text | received: none");
+            }
         }
     }
 }
