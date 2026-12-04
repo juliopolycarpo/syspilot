@@ -2,6 +2,7 @@
 
 use syspilot_proto::message::{DriverState, ServiceStatus};
 use syspilot_proto::sensor::{DeviceInfo, SensorInfo};
+use syspilot_text::Language;
 use windows_reactor::*;
 
 use crate::app::{App, Flip, Press};
@@ -13,7 +14,10 @@ const HIDE_GLYPH: &str = "\u{ED1A}";
 
 /// The small button at the end of an Advanced row that hides the reading.
 fn hide_button(app: &App, sensor: &SensorInfo, context: &ViewContext<App>) -> View {
-    let name = format!("Hide {}", sensor.label);
+    let name = match app.language {
+        Language::English => format!("Hide {}", sensor.label),
+        Language::PortugueseBrazil => format!("Ocultar {}", sensor.label),
+    };
     Button::new()
         .style(ButtonStyle::Subtle)
         // Secondary to the reading, like a caption; hover still shows it.
@@ -42,8 +46,9 @@ fn reading(
     };
     let range = match trends.range(sensor.id) {
         Some((low, high)) if advanced => format!(
-            "{} to {}",
+            "{} {} {}",
             model::reading_text(Some(low), sensor.kind),
+            app.language.pick("to", "a"),
             model::reading_text(Some(high), sensor.kind)
         ),
         _ => String::new(),
@@ -151,11 +156,20 @@ fn sensor_row(stacked: bool, advanced: bool, label: &str, parts: RowParts) -> Vi
 /// Simple level only their number, since showing one is an Advanced action.
 fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>) -> View {
     if app.level() == ViewLevel::Simple {
-        return widgets::caption(format!(
-            "{} hidden readings can be shown again at the Advanced level.",
-            hidden.len()
-        ))
-        .into();
+        let line = match app.language {
+            Language::English => format!(
+                "{} hidden readings can be shown again at the Advanced level.",
+                hidden.len()
+            ),
+            Language::PortugueseBrazil if hidden.len() == 1 => {
+                "1 leitura oculta pode ser exibida novamente no nível Avançado.".to_owned()
+            }
+            Language::PortugueseBrazil => format!(
+                "{} leituras ocultas podem ser exibidas novamente no nível Avançado.",
+                hidden.len()
+            ),
+        };
+        return widgets::caption(line).into();
     }
     let rows = hidden.iter().map(|sensor| {
         let device = app
@@ -164,11 +178,14 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
             .devices
             .get(sensor.device as usize)
             .map_or("", |device| device.name.as_str());
-        let name = format!("Show {}", sensor.label);
+        let name = match app.language {
+            Language::English => format!("Show {}", sensor.label),
+            Language::PortugueseBrazil => format!("Mostrar {}", sensor.label),
+        };
         let show = Button::new()
             .automation_name(name)
             .on_click(app.press(Press::HideSensor(sensor.key.clone(), false), context))
-            .content("Show");
+            .content(app.language.pick("Show", "Mostrar"));
         let row = widgets::beside_spaced(
             GAP_MEDIUM,
             StackPanel::new().children((
@@ -188,13 +205,27 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
 /// An `Expander` centers its content at the width the content asks for unless
 /// told to stretch it, which has the rows fill the control as wide as the rows
 /// of the card above them (decision 45).
-fn folded_group(device: &str, count: usize, unfolded: bool, rows: Vec<KeyedView>) -> Expander {
+fn folded_group(
+    device: &str,
+    count: usize,
+    unfolded: bool,
+    language: Language,
+    rows: Vec<KeyedView>,
+) -> Expander {
+    let name = match language {
+        Language::English => format!("More readings of {device}"),
+        Language::PortugueseBrazil => format!("Mais leituras de {device}"),
+    };
+    let header = match language {
+        Language::English => format!("More readings ({count})"),
+        Language::PortugueseBrazil => format!("Mais leituras ({count})"),
+    };
     Expander::new()
         .is_expanded(unfolded)
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .horizontal_content_alignment(HorizontalAlignment::Stretch)
-        .automation_name(format!("More readings of {device}"))
-        .header(widgets::body(format!("More readings ({count})")))
+        .automation_name(name)
+        .header(widgets::body(header))
         .content(StackPanel::new().spacing(GAP_MEDIUM).keyed_children(rows))
 }
 
@@ -209,11 +240,18 @@ fn per_unit_readings(
     context: &ViewContext<App>,
 ) -> View {
     if app.level() == ViewLevel::Simple {
-        return widgets::caption(format!(
-            "{} more readings are listed at the Advanced level.",
-            sensors.len()
-        ))
-        .into();
+        let line = match app.language {
+            Language::English => {
+                format!("{} more readings are listed at the Advanced level.", sensors.len())
+            }
+            Language::PortugueseBrazil if sensors.len() == 1 => {
+                "Mais 1 leitura aparece no nível Avançado.".to_owned()
+            }
+            Language::PortugueseBrazil => {
+                format!("Mais {} leituras aparecem no nível Avançado.", sensors.len())
+            }
+        };
+        return widgets::caption(line).into();
     }
     let unfolded = app.unfolded.contains(&device.name);
     let rows: Vec<KeyedView> = if unfolded {
@@ -221,7 +259,7 @@ fn per_unit_readings(
     } else {
         Vec::new()
     };
-    folded_group(&device.name, sensors.len(), unfolded, rows)
+    folded_group(&device.name, sensors.len(), unfolded, app.language, rows)
         .on_is_expanded_changed(app.flip(Flip::Unfold(device.name.clone()), context))
         .into()
 }
@@ -233,7 +271,7 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
     let action: Option<View> = (!matches!(status.driver, DriverState::Ready { .. })).then(|| {
         Button::new()
             .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-            .content("Get PawnIO")
+            .content(app.language.pick("Get PawnIO", "Obter o PawnIO"))
             .tooltip(status.driver_url.clone())
     });
     let features = status.features.iter().map(|feature| {
@@ -252,7 +290,12 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
                     widgets::caption(if feature.available {
                         feature.detail.clone()
                     } else {
-                        format!("Not available. {}", feature.detail)
+                        match app.language {
+                            Language::English => format!("Not available. {}", feature.detail),
+                            Language::PortugueseBrazil => {
+                                format!("Indisponível. {}", feature.detail)
+                            }
+                        }
                     }),
                 )),
             ));
@@ -279,7 +322,10 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
     if sensors.sensors.is_empty() {
         content.push(KeyedView::new(
             "empty",
-            widgets::dim("The service reports no sensors on this PC."),
+            widgets::dim(app.language.pick(
+                "The service reports no sensors on this PC.",
+                "O serviço não relata sensores neste PC.",
+            )),
         ));
     }
     let hidden_keys = &app.preferences.hidden_sensors;
@@ -314,19 +360,26 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
     }
     let hidden = model::hidden_sensors(sensors, hidden_keys);
     if !hidden.is_empty() {
-        content.push(KeyedView::new(
-            "hidden-heading",
-            widgets::heading(format!("Hidden readings ({})", hidden.len())),
-        ));
+        let heading = match app.language {
+            Language::English => format!("Hidden readings ({})", hidden.len()),
+            Language::PortugueseBrazil => format!("Leituras ocultas ({})", hidden.len()),
+        };
+        content.push(KeyedView::new("hidden-heading", widgets::heading(heading)));
         content.push(KeyedView::new("hidden", hidden_readings(app, &hidden, context)));
     }
     if let Some(status) = &app.snapshot.status {
-        content.push(KeyedView::new("access-heading", widgets::heading("Hardware access")));
+        content.push(KeyedView::new(
+            "access-heading",
+            widgets::heading(app.language.pick("Hardware access", "Acesso ao hardware")),
+        ));
         content.push(KeyedView::new("access", hardware_access(app, status, context)));
     }
     widgets::page(
-        "Sensors",
-        "What this PC's hardware reports, once a second, with the last minute as a line.",
+        app.language.pick("Sensors", "Sensores"),
+        app.language.pick(
+            "What this PC's hardware reports, once a second, with the last minute as a line.",
+            "O que o hardware deste PC relata a cada segundo, com o último minuto em linha.",
+        ),
         content,
     )
 }
@@ -391,7 +444,8 @@ mod tests {
     #[test]
     fn a_folded_group_stretches_its_rows_across_the_control_and_gives_the_panel_no_width() {
         let row = || vec![KeyedView::new("cpu0.core1.load", TextBlock::new().text("Core 1"))];
-        let received: View = folded_group("Intel Core i7", 12, true, row()).into();
+        let received: View =
+            folded_group("Intel Core i7", 12, true, Language::English, row()).into();
         let expected: View = Expander::new()
             .is_expanded(true)
             .horizontal_alignment(HorizontalAlignment::Stretch)

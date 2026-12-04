@@ -5,6 +5,7 @@
 
 use syspilot_proto::message::{FanChannelStatus, ServiceStatus};
 use syspilot_proto::sensor::SensorKind;
+use syspilot_text::Language;
 use windows_reactor::*;
 
 use crate::app::{App, Page, Press};
@@ -45,10 +46,13 @@ fn figure(label: &str, value: String) -> View {
 /// has no curve for the channel.
 fn curve(app: &App, channel: &FanChannelStatus, temperature: Option<f64>) -> View {
     if channel.curve.is_empty() {
-        return widgets::dim("No curve is set for this fan.")
-            .width(CHART.0 + DUTY_LABELS)
-            .vertical_alignment(VerticalAlignment::Center)
-            .into();
+        return widgets::dim(app.language.pick(
+            "No curve is set for this fan.",
+            "Nenhuma curva está definida para esta ventoinha.",
+        ))
+        .width(CHART.0 + DUTY_LABELS)
+        .vertical_alignment(VerticalAlignment::Center)
+        .into();
     }
     let shape = model::curve_shape(channel, temperature, CHART);
     let (low, high) = shape.domain;
@@ -86,10 +90,11 @@ fn curve(app: &App, channel: &FanChannelStatus, temperature: Option<f64>) -> Vie
         ));
     let now = temperature
         .map(|value| {
-            format!(
-                "Vertical line: now {}",
-                model::reading_text(Some(value), SensorKind::Temperature)
-            )
+            let reading = model::reading_text(Some(value), SensorKind::Temperature);
+            match app.language {
+                Language::English => format!("Vertical line: now {reading}"),
+                Language::PortugueseBrazil => format!("Linha vertical: agora {reading}"),
+            }
         })
         .unwrap_or_default();
     StackPanel::new()
@@ -111,9 +116,15 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
     let state = model::fan_state(channel, app.language);
     let dash = || "—".to_owned();
     let target = channel.target_duty_pct.map_or_else(dash, |duty| format!("{duty} %"));
-    let inputs = match &channel.tach_sensor {
-        Some(tach) => format!("{} · fan input {tach}", channel.channel),
-        None => format!("{} · fan input not named", channel.channel),
+    let inputs = match (&channel.tach_sensor, app.language) {
+        (Some(tach), Language::English) => format!("{} · fan input {tach}", channel.channel),
+        (Some(tach), Language::PortugueseBrazil) => {
+            format!("{} · entrada de ventoinha {tach}", channel.channel)
+        }
+        (None, Language::English) => format!("{} · fan input not named", channel.channel),
+        (None, Language::PortugueseBrazil) => {
+            format!("{} · entrada de ventoinha sem nome", channel.channel)
+        }
     };
 
     let mut text: Vec<KeyedView> = vec![
@@ -131,9 +142,15 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
         KeyedView::new(
             "figures",
             StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_MEDIUM).children((
-                figure("Speed", model::reading_text(readings.speed, SensorKind::Fan)),
-                figure("Duty", model::reading_text(readings.duty, SensorKind::Duty)),
-                figure("Target", target),
+                figure(
+                    app.language.pick("Speed", "Velocidade"),
+                    model::reading_text(readings.speed, SensorKind::Fan),
+                ),
+                figure(
+                    app.language.pick("Duty", "Ciclo"),
+                    model::reading_text(readings.duty, SensorKind::Duty),
+                ),
+                figure(app.language.pick("Target", "Alvo"), target),
             )),
         ),
         KeyedView::new("state", widgets::body(state.text)),
@@ -168,7 +185,7 @@ fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Option
     let action: Option<View> = gate.needs_driver.then(|| {
         Button::new()
             .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-            .content("Get PawnIO")
+            .content(app.language.pick("Get PawnIO", "Obter o PawnIO"))
             .tooltip(status.driver_url.clone())
     });
     Some(widgets::banner(gate.tone, app.palette, gate.text, action))
@@ -178,31 +195,43 @@ fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Option
 /// legible, and never usable: the app sends no fan request.
 fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
     let following = status.fans.channels.iter().any(|channel| channel.active);
+    let follow_label = app.language.pick("Follow curves", "Seguir curvas");
     let text = StackPanel::new().spacing(GAP_TIGHT).children((
-        widgets::strong("Follow curves"),
-        widgets::caption("Curves are set in the profile file; see the documentation."),
-        widgets::caption(
+        widgets::strong(follow_label),
+        widgets::caption(app.language.pick(
+            "Curves are set in the profile file; see the documentation.",
+            "As curvas são definidas no arquivo de perfil; veja a documentação.",
+        )),
+        widgets::caption(app.language.pick(
             "This switch shows what SysPilot does. It can't be changed from the app yet.",
-        ),
+            "Esta chave mostra o que o SysPilot faz. Ainda não pode ser alterada pelo aplicativo.",
+        )),
         widgets::link(
-            "Read the documentation",
+            app.language.pick("Read the documentation", "Ler a documentação"),
             DOCS_LINK,
             app.press(Press::OpenLink(DOCS_LINK.to_owned()), context),
         ),
     ));
     // Disabled on purpose, with no handler; the position shows what the
     // service does.
-    let shown = tweaks::switch_control("Follow curves", following, false, app.language);
+    let shown = tweaks::switch_control(follow_label, following, false, app.language);
     widgets::card().content(widgets::beside_spaced(GAP_MEDIUM, text, Some(shown.into()))).into()
 }
 
 /// The fans page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
+    let title = app.language.pick("Fans", "Ventoinhas");
     let Some(status) = &app.snapshot.status else {
         return widgets::page(
-            "Fans",
+            title,
             &model::fan_page_subtitle("", app.language),
-            [KeyedView::new("empty", widgets::dim("The service reports nothing about fans."))],
+            [KeyedView::new(
+                "empty",
+                widgets::dim(app.language.pick(
+                    "The service reports nothing about fans.",
+                    "O serviço não relata nada sobre ventoinhas.",
+                )),
+            )],
         );
     };
     let subtitle = model::fan_page_subtitle(&status.fans.board, app.language);
@@ -218,7 +247,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 widgets::dim(model::fan_channels_missing_text(&status.fans, app.language)),
                 Button::new()
                     .on_click(app.press(Press::Go(Page::Sensors), context))
-                    .content("Open Sensors"),
+                    .content(app.language.pick("Open Sensors", "Abrir Sensores")),
             )),
         ));
     }
@@ -228,7 +257,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         });
         content.extend(cards);
     });
-    widgets::page("Fans", &subtitle, content)
+    widgets::page(title, &subtitle, content)
 }
 
 #[cfg(test)]

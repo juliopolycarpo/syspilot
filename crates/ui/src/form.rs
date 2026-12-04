@@ -9,21 +9,60 @@ use syspilot_proto::action::{
 };
 use syspilot_proto::invalid::InvalidField;
 use syspilot_proto::profile::{CUSTOM_ID_PREFIX, CUSTOM_TITLE_MAX, CustomAction};
+use syspilot_text::Language;
 
 /// Seconds a custom command may run before it is stopped.
 const COMMAND_TIMEOUT_SECS: u32 = 60;
 
 /// Choices of the "What to keep in place" box.
-pub const KINDS: [&str; 3] = ["Registry value", "Service start type", "Command"];
+pub fn kinds(language: Language) -> [&'static str; 3] {
+    match language {
+        Language::English => ["Registry value", "Service start type", "Command"],
+        Language::PortugueseBrazil => {
+            ["Valor do registro", "Tipo de inicialização de serviço", "Comando"]
+        }
+    }
+}
+
 /// Choices of the registry "Where" box, in [`Scope`] order.
-pub const SCOPES: [&str; 2] = ["This PC (HKEY_LOCAL_MACHINE)", "Every user (HKEY_CURRENT_USER)"];
+pub fn scopes(language: Language) -> [&'static str; 2] {
+    match language {
+        Language::English => ["This PC (HKEY_LOCAL_MACHINE)", "Every user (HKEY_CURRENT_USER)"],
+        Language::PortugueseBrazil => {
+            ["Este PC (HKEY_LOCAL_MACHINE)", "Todos os usuários (HKEY_CURRENT_USER)"]
+        }
+    }
+}
+
 /// Choices of the registry "Type" box.
-pub const DATA_TYPES: [&str; 4] =
-    ["Number (DWORD)", "Large number (QWORD)", "Text (SZ)", "The value must not exist"];
+pub fn data_types(language: Language) -> [&'static str; 4] {
+    match language {
+        Language::English => {
+            ["Number (DWORD)", "Large number (QWORD)", "Text (SZ)", "The value must not exist"]
+        }
+        Language::PortugueseBrazil => {
+            ["Número (DWORD)", "Número grande (QWORD)", "Texto (SZ)", "O valor não deve existir"]
+        }
+    }
+}
+
 /// Choices of the service "Start type" box, in [`StartType`] order.
-pub const START_TYPES: [&str; 4] = ["Automatic", "Automatic (delayed start)", "Manual", "Disabled"];
+pub fn start_types(language: Language) -> [&'static str; 4] {
+    match language {
+        Language::English => ["Automatic", "Automatic (delayed start)", "Manual", "Disabled"],
+        Language::PortugueseBrazil => {
+            ["Automático", "Automático (início atrasado)", "Manual", "Desativado"]
+        }
+    }
+}
+
 /// Choices of the command "Run as" box, in [`RunAs`] order.
-pub const ACCOUNTS: [&str; 2] = ["System", "The signed-in user"];
+pub fn accounts(language: Language) -> [&'static str; 2] {
+    match language {
+        Language::English => ["System", "The signed-in user"],
+        Language::PortugueseBrazil => ["Sistema", "O usuário conectado"],
+    }
+}
 
 /// A text field of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,15 +86,15 @@ pub enum Field {
 /// A choice box of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
-    /// Index into [`KINDS`].
+    /// Index into [`kinds`].
     Kind,
-    /// Index into [`SCOPES`].
+    /// Index into [`scopes`].
     Scope,
-    /// Index into [`DATA_TYPES`].
+    /// Index into [`data_types`].
     DataType,
-    /// Index into [`START_TYPES`].
+    /// Index into [`start_types`].
     Start,
-    /// Index into [`ACCOUNTS`].
+    /// Index into [`accounts`].
     Account,
 }
 
@@ -64,27 +103,27 @@ pub enum Choice {
 pub struct CustomForm {
     /// Name shown in the list.
     pub title: String,
-    /// Index into [`KINDS`].
+    /// Index into [`kinds`].
     pub kind: usize,
-    /// Index into [`SCOPES`].
+    /// Index into [`scopes`].
     pub scope: usize,
     /// Registry key path below the hive.
     pub key: String,
     /// Registry value name.
     pub name: String,
-    /// Index into [`DATA_TYPES`].
+    /// Index into [`data_types`].
     pub data_type: usize,
     /// Registry data as typed.
     pub data: String,
     /// Service key name.
     pub service: String,
-    /// Index into [`START_TYPES`].
+    /// Index into [`start_types`].
     pub start: usize,
     /// Program path.
     pub program: String,
     /// Program arguments as typed.
     pub arguments: String,
-    /// Index into [`ACCOUNTS`].
+    /// Index into [`accounts`].
     pub account: usize,
 }
 
@@ -138,27 +177,60 @@ fn slug(title: &str) -> String {
 /// form's own labels. `InvalidField` prints field paths such as
 /// `registry.key` and `received: …` for logs and tests; the user sees
 /// "Key", "Value name" and a sentence that says what to type instead.
-fn refusal(invalid: &InvalidField) -> String {
-    let nul = "can't contain a NUL character";
-    match invalid.field.as_str() {
-        "registry.key" if invalid.expected.starts_with("no hive prefix") => {
+fn refusal(invalid: &InvalidField, language: Language) -> String {
+    match (invalid.field.as_str(), language) {
+        ("registry.key", Language::English) if invalid.expected.starts_with("no hive prefix") => {
             "Key starts with a hive such as HKEY_LOCAL_MACHINE. Leave it out and choose the hive under Where.".to_owned()
         }
-        "registry.key" => {
+        ("registry.key", Language::PortugueseBrazil)
+            if invalid.expected.starts_with("no hive prefix") =>
+        {
+            "A chave começa com um hive como HKEY_LOCAL_MACHINE. Remova-o e escolha o hive em Onde.".to_owned()
+        }
+        ("registry.key", Language::English) => {
             r"Key needs a path below the hive, like SOFTWARE\Vendor\Key, with no empty parts, no part longer than 255 characters and no NUL character.".to_owned()
         }
-        "registry.name" => format!("Value name {nul} or be longer than 16383 characters."),
-        "registry.data" => format!("Data {nul}."),
-        "service.service" => "Service name needs the service's key name, such as Spooler, not its display name. It can't be longer than 256 characters or contain a slash or backslash.".to_owned(),
-        "command.apply.program" if invalid.expected.starts_with("arguments") => {
-            format!("Arguments {nul}.")
+        ("registry.key", Language::PortugueseBrazil) => {
+            r"A chave precisa de um caminho abaixo do hive, como SOFTWARE\Fabricante\Chave, sem partes vazias, sem parte com mais de 255 caracteres e sem caractere NUL.".to_owned()
         }
-        "command.apply.program" => {
+        ("registry.name", Language::English) => {
+            "Value name can't contain a NUL character or be longer than 16383 characters."
+                .to_owned()
+        }
+        ("registry.name", Language::PortugueseBrazil) => {
+            "O nome do valor não pode conter caractere NUL nem ter mais de 16383 caracteres."
+                .to_owned()
+        }
+        ("registry.data", Language::English) => "Data can't contain a NUL character.".to_owned(),
+        ("registry.data", Language::PortugueseBrazil) => {
+            "Os dados não podem conter caractere NUL.".to_owned()
+        }
+        ("service.service", Language::English) => "Service name needs the service's key name, such as Spooler, not its display name. It can't be longer than 256 characters or contain a slash or backslash.".to_owned(),
+        ("service.service", Language::PortugueseBrazil) => "O nome do serviço precisa ser o nome de chave do serviço, como Spooler, não o nome de exibição. Não pode ter mais de 256 caracteres nem conter barra ou barra invertida.".to_owned(),
+        ("command.apply.program", Language::English)
+            if invalid.expected.starts_with("arguments") =>
+        {
+            "Arguments can't contain a NUL character.".to_owned()
+        }
+        ("command.apply.program", Language::PortugueseBrazil)
+            if invalid.expected.starts_with("arguments") =>
+        {
+            "Os argumentos não podem conter caractere NUL.".to_owned()
+        }
+        ("command.apply.program", Language::English) => {
             // Validation takes a drive or a variable as the root, and refuses
             // network (\\server\share) paths, which are full paths too.
             r"Program needs a path that starts with a drive or a variable, such as C:\Windows\System32\ipconfig.exe or %SystemRoot%\System32\ipconfig.exe, with no quotation marks inside it.".to_owned()
         }
-        _ => format!("A value in the form isn't valid: expected {}.", invalid.expected),
+        ("command.apply.program", Language::PortugueseBrazil) => {
+            r"O programa precisa de um caminho que comece com uma unidade ou variável, como C:\Windows\System32\ipconfig.exe ou %SystemRoot%\System32\ipconfig.exe, sem aspas no interior.".to_owned()
+        }
+        (_, Language::English) => {
+            format!("A value in the form isn't valid: expected {}.", invalid.expected)
+        }
+        (_, Language::PortugueseBrazil) => {
+            format!("Um valor no formulário não é válido: esperado {}.", invalid.expected)
+        }
     }
 }
 
@@ -231,21 +303,29 @@ impl CustomForm {
         } = index;
     }
 
-    fn registry_data(&self) -> Result<RegData, String> {
+    fn registry_data(&self, language: Language) -> Result<RegData, String> {
         let number = || {
-            parse_number(&self.data).ok_or_else(|| {
-                format!(
+            parse_number(&self.data).ok_or_else(|| match language {
+                Language::English => format!(
                     "Data needs a whole number such as 1 or 0x10, not \"{}\".",
                     self.data.trim()
-                )
+                ),
+                Language::PortugueseBrazil => format!(
+                    "Os dados precisam de um número inteiro como 1 ou 0x10, não \"{}\".",
+                    self.data.trim()
+                ),
             })
         };
         match self.data_type {
-            0 => u32::try_from(number()?).map(RegData::Dword).map_err(|_| {
-                format!(
+            0 => u32::try_from(number()?).map(RegData::Dword).map_err(|_| match language {
+                Language::English => format!(
                     "Data needs a number from 0 to 4294967295, not {}. A large number (QWORD) holds more.",
                     self.data.trim()
-                )
+                ),
+                Language::PortugueseBrazil => format!(
+                    "Os dados precisam de um número de 0 a 4294967295, não {}. Um número grande (QWORD) aceita valores maiores.",
+                    self.data.trim()
+                ),
             }),
             1 => number().map(RegData::Qword),
             2 => Ok(RegData::Sz(self.data.clone())),
@@ -253,13 +333,13 @@ impl CustomForm {
         }
     }
 
-    fn action(&self) -> Result<Action, String> {
+    fn action(&self, language: Language) -> Result<Action, String> {
         match self.kind {
             0 => Ok(Action::Registry(RegistryAction {
                 scope: if self.scope == 0 { Scope::Machine } else { Scope::User },
                 key: self.key.trim().trim_matches('\\').to_owned(),
                 name: self.name.trim().to_owned(),
-                data: self.registry_data()?,
+                data: self.registry_data(language)?,
             })),
             1 => Ok(Action::Service(ServiceAction {
                 service: self.service.trim().to_owned(),
@@ -285,21 +365,37 @@ impl CustomForm {
 
     /// Builds the action, or says what is wrong with the form. `is_taken`
     /// tells whether an ID is already in use.
-    pub fn build(&self, is_taken: impl Fn(&str) -> bool) -> Result<CustomAction, String> {
+    pub fn build(
+        &self,
+        is_taken: impl Fn(&str) -> bool,
+        language: Language,
+    ) -> Result<CustomAction, String> {
         let title = self.title.trim();
         let word = slug(title);
         if word.is_empty() {
             // The ID is made from the letters A to Z and the digits of the
             // name, so a name of other letters only can't be used.
-            return Err("Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.".to_owned());
+            return Err(language
+                .pick(
+                    "Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.",
+                    "O nome precisa de pelo menos uma letra de A a Z ou um dígito, pois o SysPilot cria o ID da ação a partir dele.",
+                )
+                .to_owned());
         }
         // The service enforces the same limit, but its refusal is a
         // `(profile.custom[..].title): expected …` line, not a sentence.
         if title.chars().count() > CUSTOM_TITLE_MAX {
-            return Err(format!("Name can't be longer than {CUSTOM_TITLE_MAX} characters."));
+            return Err(match language {
+                Language::English => {
+                    format!("Name can't be longer than {CUSTOM_TITLE_MAX} characters.")
+                }
+                Language::PortugueseBrazil => {
+                    format!("O nome não pode ter mais de {CUSTOM_TITLE_MAX} caracteres.")
+                }
+            });
         }
-        let action = self.action()?;
-        action.validate().map_err(|invalid| refusal(&invalid))?;
+        let action = self.action(language)?;
+        action.validate().map_err(|invalid| refusal(&invalid, language))?;
         let base = format!("{CUSTOM_ID_PREFIX}{word}");
         let id = std::iter::once(base.clone())
             .chain((2..).map(|number| format!("{base}-{number}")))
@@ -402,7 +498,7 @@ mod tests {
 
     #[test]
     fn registry_form_becomes_a_per_user_registry_action() {
-        let custom = registry_form().build(|_| false).unwrap();
+        let custom = registry_form().build(|_| false, Language::English).unwrap();
         assert_eq!(custom.id, "custom.keep-num-lock-on");
         assert_eq!(custom.title, "Keep Num Lock on!");
         assert!(custom.enabled);
@@ -420,7 +516,7 @@ mod tests {
     #[test]
     fn taken_id_gets_a_number() {
         let taken = ["custom.keep-num-lock-on", "custom.keep-num-lock-on-2"];
-        let custom = registry_form().build(|id| taken.contains(&id)).unwrap();
+        let custom = registry_form().build(|id| taken.contains(&id), Language::English).unwrap();
         assert_eq!(custom.id, "custom.keep-num-lock-on-3");
     }
 
@@ -429,21 +525,23 @@ mod tests {
         let mut form = registry_form();
         form.data_type = 0;
         form.data = " 0x10 ".into();
-        let Action::Registry(registry) = form.build(|_| false).unwrap().action else {
+        let Action::Registry(registry) = form.build(|_| false, Language::English).unwrap().action
+        else {
             panic!("(form): expected a registry action");
         };
         assert_eq!(registry.data, RegData::Dword(16));
 
         form.data = "ten".into();
-        let refusal = form.build(|_| false).unwrap_err();
+        let refusal = form.build(|_| false, Language::English).unwrap_err();
         assert_eq!(refusal, "Data needs a whole number such as 1 or 0x10, not \"ten\".");
         form.data = "4294967296".into();
         assert_eq!(
-            form.build(|_| false).unwrap_err(),
+            form.build(|_| false, Language::English).unwrap_err(),
             "Data needs a number from 0 to 4294967295, not 4294967296. A large number (QWORD) holds more."
         );
         form.data_type = 1;
-        let Action::Registry(registry) = form.build(|_| false).unwrap().action else {
+        let Action::Registry(registry) = form.build(|_| false, Language::English).unwrap().action
+        else {
             panic!("(form): expected a registry action");
         };
         assert_eq!(registry.data, RegData::Qword(4_294_967_296), "a QWORD holds it");
@@ -454,18 +552,18 @@ mod tests {
         const NEEDS_A_LETTER: &str = "Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.";
         let mut form = registry_form();
         form.title = " !!! ".into();
-        let refusal = form.build(|_| false).unwrap_err();
+        let refusal = form.build(|_| false, Language::English).unwrap_err();
         assert_eq!(refusal, NEEDS_A_LETTER);
         // Letters outside A to Z give no ID either, and the message says why.
         form.title = "ação".into();
-        let built = form.build(|_| false).map(|custom| custom.id);
+        let built = form.build(|_| false, Language::English).map(|custom| custom.id);
         assert_eq!(
             built,
             Ok("custom.a-o".to_owned()),
             "(\"ação\", A to Z letters make the ID): expected the ID built from them"
         );
         form.title = "日本語".into();
-        let refusal = form.build(|_| false).unwrap_err();
+        let refusal = form.build(|_| false, Language::English).unwrap_err();
         assert_eq!(
             refusal, NEEDS_A_LETTER,
             "(\"日本語\", no A to Z letter): expected the ID sentence"
@@ -477,21 +575,22 @@ mod tests {
         let mut form = registry_form();
         // The limit counts characters: 120 of "é" (240 bytes) still fit.
         form.title = format!("a{}", "é".repeat(CUSTOM_TITLE_MAX - 1));
-        let built = form.build(|_| false).map(|custom| (custom.id, custom.title));
+        let built =
+            form.build(|_| false, Language::English).map(|custom| (custom.id, custom.title));
         assert_eq!(
             built,
             Ok(("custom.a".to_owned(), form.title.clone())),
             "(Name of 120 characters): expected built with its whole Name"
         );
         form.title.push('é');
-        let refusal = form.build(|_| false).unwrap_err();
+        let refusal = form.build(|_| false, Language::English).unwrap_err();
         assert_eq!(
             refusal, "Name can't be longer than 120 characters.",
             "(Name of 121 characters): expected the length sentence | received: {refusal:?}"
         );
         // Spaces around the Name are trimmed before counting.
         form.title = format!("  a{}  ", "é".repeat(CUSTOM_TITLE_MAX - 1));
-        let built = form.build(|_| false).map(|custom| custom.title);
+        let built = form.build(|_| false, Language::English).map(|custom| custom.title);
         assert_eq!(
             built,
             Ok(form.title.trim().to_owned()),
@@ -503,7 +602,7 @@ mod tests {
     /// in the form's own words, not `InvalidField`'s `(field): expected …`.
     #[test]
     fn validation_refusals_are_sentences_that_name_the_forms_labels() {
-        let refused = |form: CustomForm| form.build(|_| false).unwrap_err();
+        let refused = |form: CustomForm| form.build(|_| false, Language::English).unwrap_err();
 
         // Every way a key can be malformed gets the sentence that lists them
         // all: an empty key, a part over 255 characters and a NUL.
@@ -594,7 +693,7 @@ mod tests {
             expected: "at least one of ac and dc",
             received: "neither".into(),
         };
-        let text = refusal(&unknown);
+        let text = refusal(&unknown, Language::English);
         assert_eq!(text, "A value in the form isn't valid: expected at least one of ac and dc.");
         assert!(!text.contains('|') && !text.starts_with('('), "{text}");
     }
@@ -609,7 +708,7 @@ mod tests {
             ..CustomForm::default()
         };
         assert_eq!(
-            service.build(|_| false).unwrap().action,
+            service.build(|_| false, Language::English).unwrap().action,
             Action::Service(ServiceAction {
                 service: "Spooler".into(),
                 start: StartType::Disabled
@@ -624,7 +723,8 @@ mod tests {
             account: 1,
             ..CustomForm::default()
         };
-        let Action::Command(action) = command.build(|_| false).unwrap().action else {
+        let Action::Command(action) = command.build(|_| false, Language::English).unwrap().action
+        else {
             panic!("(form): expected a command action");
         };
         assert_eq!(action.apply.program, r"C:\Windows\System32\ipconfig.exe");
@@ -684,5 +784,16 @@ mod tests {
             word,
         ];
         assert_eq!(received, expected, "(slug): expected no trailing dash, cut or not");
+    }
+
+    #[test]
+    fn portuguese_brazil_form_choices_and_errors_are_localized() {
+        let pt = Language::PortugueseBrazil;
+        assert_eq!(kinds(pt)[0], "Valor do registro");
+        assert_eq!(accounts(pt)[1], "O usuário conectado");
+        let mut form = registry_form();
+        form.title = " !!! ".into();
+        let error = form.build(|_| false, pt).unwrap_err();
+        assert!(error.starts_with("O nome precisa de pelo menos uma letra"), "{error}");
     }
 }
