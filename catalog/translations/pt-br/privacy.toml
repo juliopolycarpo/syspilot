@@ -24,6 +24,7 @@ summary = "O Iniciar, o Explorador de Arquivos e as Listas de Atalhos deixam de 
 id = "privacy.diagnostic-data-required"
 title = "Enviar apenas dados de diagnóstico obrigatórios"
 summary = "O Windows envia apenas os dados de diagnóstico necessários para se manter seguro e atualizado, e a opção de dados de diagnóstico opcionais nas Configurações fica esmaecida."
+side-effects = "Os dados de diagnóstico obrigatórios continuam sendo enviados. O Windows esmaece a opção de dados de diagnóstico opcionais nas Configurações enquanto a política estiver definida."
 
 [[tweak]]
 id = "privacy.diagnostic-log-collection"
@@ -39,6 +40,7 @@ summary = "O Relatório de Erros do Windows envia apenas despejos pequenos, nunc
 id = "privacy.service-configuration-downloads"
 title = "Desativar downloads de configuração de serviço"
 summary = "Os componentes do Windows param de baixar atualizações de configuração do serviço Services Configuration (OneSettings) da Microsoft."
+side-effects = "A Microsoft documenta que aplicativos que usam o Services Configuration podem parar de funcionar."
 
 [[tweak]]
 id = "privacy.customer-experience-improvement-program"
@@ -54,11 +56,13 @@ summary = "O Windows para de coletar dados sobre como os aplicativos usam seus r
 id = "privacy.inventory-collector"
 title = "Desativar o coletor de inventário"
 summary = "O Windows para de fazer um inventário dos aplicativos, arquivos, dispositivos e drivers deste PC e enviá-lo à Microsoft."
+side-effects = "O Assistente de Compatibilidade de Programas deixa de coletar dados de instalação."
 
 [[tweak]]
 id = "privacy.activity-history"
 title = "Desativar histórico de atividades"
 summary = "O Windows para de registrar seu histórico de atividades neste PC e de enviá-lo à Microsoft."
+side-effects = "Recursos que dependem do seu histórico de atividades não têm nada para mostrar."
 
 [[tweak]]
 id = "privacy.clipboard-sync"
@@ -69,6 +73,7 @@ summary = "O conteúdo da área de transferência deixa de ser compartilhado com
 id = "privacy.online-speech-recognition"
 title = "Desativar reconhecimento de fala online"
 summary = "Sua entrada de voz deixa de ser enviada aos serviços de fala da Microsoft."
+side-effects = "O ditado e os recursos de voz que precisam do serviço de fala online da Microsoft deixam de funcionar."
 
 [[tweak]]
 id = "privacy.inking-typing-collection"
@@ -79,16 +84,19 @@ summary = "O Windows para de coletar o que você digita e escreve para melhorar 
 id = "privacy.find-my-device"
 title = "Desativar Localizar Meu Dispositivo"
 summary = "O Windows para de dar suporte ao Localizar Meu Dispositivo, então você não poderá localizar este PC se ele for perdido."
+side-effects = "Você não consegue localizar um PC perdido ou roubado com o Localizar Meu Dispositivo."
 
 [[tweak]]
 id = "privacy.location"
 title = "Desativar localização para este dispositivo"
 summary = "A localização fica desativada para todo o PC, impedindo que aplicativos e recursos do Windows acessem sua posição."
+side-effects = "Aplicativos e recursos do Windows que dependem da localização deixam de funcionar."
 
 [[tweak]]
 id = "privacy.web-search"
 title = "Desativar resultados da web na Pesquisa"
 summary = "A Pesquisa para de enviar o que você digita para a web e deixa de exibir resultados da internet."
+side-effects = "A pesquisa mostra apenas resultados deste PC."
 
 [[tweak]]
 id = "privacy.cortana"
@@ -99,6 +107,7 @@ summary = "A Cortana fica desativada. A Pesquisa continua encontrando arquivos, 
 id = "privacy.app-launch-tracking"
 title = "Parar de rastrear a abertura de aplicativos"
 summary = "O Windows deixa de rastrear quais aplicativos você abre para melhorar o Iniciar e os resultados da pesquisa."
+side-effects = "Os resultados do Iniciar e da pesquisa deixam de ser ordenados pelo que você abre."
 
 [[tweak]]
 id = "privacy.language-list"
@@ -109,6 +118,7 @@ summary = "Os sites deixam de ler sua lista de idiomas para exibir conteúdo rel
 id = "privacy.settings-sync"
 title = "Desativar sincronização de configurações"
 summary = "O Windows para de sincronizar suas configurações entre dispositivos, e não é possível reativar a sincronização nas Configurações."
+side-effects = "As configurações que você sincroniza hoje deixam de acompanhar você nos seus outros dispositivos."
 
 [[tweak]]
 id = "privacy.malicious-software-removal-reports"
@@ -119,18 +129,22 @@ summary = "A Ferramenta de Remoção de Software Mal-Intencionado do Windows (MS
 id = "privacy.windows-error-reporting"
 title = "Desativar o Relatório de Erros do Windows"
 summary = "O Windows para de coletar e enviar relatórios de problemas quando aplicativos travam."
+side-effects = "Os relatórios de problemas, e as buscas de soluções que dependem deles, param."
 
 [[tweak]]
 id = "privacy.recall-snapshots"
 title = "Desativar salvamento de capturas do Recall"
 summary = "O Windows para de salvar capturas de tela para o Recall e exclui as que já foram salvas."
+side-effects = "As capturas já salvas para o Recall são excluídas, e desativar este item não as traz de volta."
 
 [[tweak]]
 id = "privacy.recall"
 title = "Desativar e remover o Recall"
 summary = "O Recall é desativado e removido do Windows, e as capturas salvas por ele são excluídas."
+side-effects = "As capturas já salvas para o Recall são excluídas, e desativar este item não as traz de volta."
 
 [[tweak]]
 id = "privacy.delivery-optimization-peering"
 title = "Desativar downloads ponto a ponto"
 summary = "O Windows baixa atualizações e aplicativos apenas dos servidores da Microsoft ou de um servidor de cache, sem compartilhá-los com outros PCs."
+side-effects = "Os downloads não podem usar outros PCs da sua rede como fonte, então uma conexão lenta com a internet pesa mais."

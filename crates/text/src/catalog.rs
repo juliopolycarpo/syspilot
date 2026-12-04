@@ -1,9 +1,9 @@
 //! Per-language overlays for the built-in tweak catalog (`catalog/tweaks/`).
 //!
 //! The service keeps the catalog language-neutral in English. The app overlays
-//! `title`, `summary` and (for weakening tweaks) `risk` from the files in
-//! `catalog/translations/<tag>/`, leaving `detail` (policy paths, registry
-//! values) in English.
+//! `title`, `summary` and, where the English entry has them, `risk` and
+//! `side-effects` from the files in `catalog/translations/<tag>/`, leaving
+//! `detail` (policy paths, registry values) in English.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -21,20 +21,28 @@ pub struct TweakText {
     pub summary: String,
     /// Translated risk explanation, present when the English tweak carries one.
     pub risk: Option<String>,
+    /// Translated side effects, present when the English tweak lists some.
+    pub side_effects: Option<String>,
 }
 
-/// One `[[tweak]]` table in a translation overlay file.
+/// One `[[tweak]]` table in a translation overlay file. Unknown keys are
+/// refused, so a misspelt field fails the coverage test instead of leaving
+/// its English text on screen.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OverlayEntry {
     id: String,
     title: String,
     summary: String,
     #[serde(default)]
     risk: Option<String>,
+    #[serde(default, rename = "side-effects")]
+    side_effects: Option<String>,
 }
 
 /// Top-level shape of a translation overlay file.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OverlayFile {
     #[serde(default)]
     tweak: Vec<OverlayEntry>,
@@ -63,7 +71,12 @@ pub fn parse_overlay(files: &[(&str, &str)]) -> Result<HashMap<String, TweakText
         })?;
         for entry in parsed.tweak {
             let id = entry.id;
-            let text = TweakText { title: entry.title, summary: entry.summary, risk: entry.risk };
+            let text = TweakText {
+                title: entry.title,
+                summary: entry.summary,
+                risk: entry.risk,
+                side_effects: entry.side_effects,
+            };
             if map.insert(id.clone(), text).is_some() {
                 return Err(format!(
                     "(catalog overlay {file}): expected unique tweak id | received duplicate: {id}"
@@ -120,6 +133,24 @@ mod tests {
         assert!(
             error.contains("b.toml") && error.contains("privacy.advertising-id"),
             "(duplicate id): expected file and id in error | received: {error}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused_with_the_file() {
+        let misspelt = [(
+            "a.toml",
+            "[[tweak]]
+id = \"privacy.advertising-id\"
+title = \"A\"
+summary = \"B\"
+side_effects = \"C\"
+",
+        )];
+        let error = parse_overlay(&misspelt).unwrap_err();
+        assert!(
+            error.contains("a.toml") && error.contains("side_effects"),
+            "(misspelt key): expected the file and the key in the error | received: {error}"
         );
     }
 

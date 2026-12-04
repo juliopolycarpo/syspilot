@@ -24,16 +24,19 @@ summary = "O Copilot no Windows e o botão na barra de tarefas ficam desativados
 id = "other.clipboard-history"
 title = "Desativar histórico da área de transferência"
 summary = "O Windows para de guardar a lista do que você copiou, então Win+V não tem nada a mostrar."
+side-effects = "Win+V deixa de listar as cópias anteriores."
 
 [[tweak]]
 id = "other.consumer-experiences"
 title = "Desativar experiências do consumidor da Microsoft"
 summary = "O Windows para de mostrar sugestões no Iniciar e notificações de assinatura, e deixa de instalar aplicativos promovidos após a configuração."
+side-effects = "Não tem efeito em edições que não sejam Enterprise e Education."
 
 [[tweak]]
 id = "other.windows-spotlight"
 title = "Desativar todos os recursos do Destaque do Windows"
 summary = "O Destaque do Windows na tela de bloqueio, dicas do Windows e sugestões relacionadas ficam desativados para o usuário."
+side-effects = "Não tem efeito em edições que não sejam Enterprise e Education."
 
 [[tweak]]
 id = "other.apps-for-websites"
@@ -49,21 +52,25 @@ summary = "A Pesquisa para de exibir destaques na caixa de pesquisa e na página
 id = "other.task-view"
 title = "Ocultar o botão Visão de Tarefas"
 summary = "O botão Visão de Tarefas deixa de aparecer na barra de tarefas."
+side-effects = "A opção Visão de Tarefas nas Configurações fica esmaecida."
 
 [[tweak]]
 id = "other.start-recommended-section"
 title = "Remover a seção Recomendados do Iniciar"
 summary = "O menu Iniciar deixa de exibir a seção Recomendados por completo. \"Ocultar recomendações no Iniciar\" desativa apenas as dicas e atalhos."
+side-effects = "Arquivos e aplicativos que o Iniciar recomendaria deixam de aparecer lá."
 
 [[tweak]]
 id = "other.start-recently-added-apps"
 title = "Ocultar aplicativos adicionados recentemente no Iniciar"
 summary = "O Iniciar deixa de listar os aplicativos instalados recentemente."
+side-effects = "A opção Mostrar aplicativos adicionados recentemente nas Configurações fica esmaecida."
 
 [[tweak]]
 id = "other.start-most-used-apps"
 title = "Ocultar aplicativos mais usados no Iniciar"
 summary = "O Iniciar deixa de listar os aplicativos que você mais usa."
+side-effects = "A opção Mostrar aplicativos mais usados nas Configurações fica esmaecida."
 
 [[tweak]]
 id = "other.start-more-pins"

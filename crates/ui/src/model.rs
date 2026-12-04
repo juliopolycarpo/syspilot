@@ -780,6 +780,13 @@ pub fn tweak_risk(tweak: &Tweak, language: Language) -> Option<String> {
         .or_else(|| tweak.risk.clone())
 }
 
+/// Localized side effects of a built-in tweak, empty when it lists none.
+pub fn tweak_side_effects(tweak: &Tweak, language: Language) -> String {
+    syspilot_text::catalog::tweak(language, &tweak.id)
+        .and_then(|text| text.side_effects.clone())
+        .unwrap_or_else(|| tweak.side_effects.clone())
+}
+
 /// Localized section heading for a catalog section name.
 fn section_name(section: &str, language: Language) -> String {
     if language == Language::English || section.is_empty() {
@@ -816,10 +823,11 @@ pub fn tweak_details(snapshot: &Snapshot, id: &str, language: Language) -> Optio
     if let Some(risk) = tweak_risk(tweak, language) {
         facts.push((language.pick(Text { en: "Risk", pt_br: "Risco" }), risk));
     }
-    if !tweak.side_effects.is_empty() {
+    let side_effects = tweak_side_effects(tweak, language);
+    if !side_effects.is_empty() {
         facts.push((
             language.pick(Text { en: "Side effects", pt_br: "Efeitos colaterais" }),
-            tweak.side_effects.clone(),
+            side_effects,
         ));
     }
     match tweak.reboot {
@@ -3395,6 +3403,25 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             Some(details.source.as_str()),
             snapshot.catalog.get("privacy.ads").map(|tweak| tweak.source.as_str()),
             "(details source): expected the tweak's own source"
+        );
+    }
+
+    #[test]
+    fn side_effects_come_from_the_overlay_of_the_language() {
+        let snapshot = snapshot(vec![]);
+        let mut tweak =
+            snapshot.catalog.get("privacy.ads").expect("(fixture): expected privacy.ads").clone();
+        // A built-in ID, so the PT-BR overlay has its side effects.
+        tweak.id = "edge.preload".to_owned();
+        assert_eq!(
+            tweak_side_effects(&tweak, Language::English),
+            "Ads are less relevant.",
+            "(English side effects): expected the catalog's own text"
+        );
+        assert_eq!(
+            tweak_side_effects(&tweak, Language::PortugueseBrazil),
+            "As páginas podem demorar um pouco mais para abrir.",
+            "(PT-BR side effects): expected the overlay's text"
         );
     }
 

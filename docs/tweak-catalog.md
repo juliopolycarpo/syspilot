@@ -209,10 +209,29 @@ direction = "weakens"
 risk = "Programs running on this PC can read memory they shouldn't be able to see."
 ```
 
+## Translations
+
+The app shows an entry in the user's language from
+`catalog/translations/<tag>/<category>.toml`, one file per catalog file and
+language. Each `[[tweak]]` there has the entry's `id` and its translated
+`title` and `summary`, plus `risk` and `side-effects` when the English entry
+has them. `detail` stays in English: it is the Advanced level's technical
+text, with policy paths and registry values. A new or reworded entry needs
+the same change in every language's file.
+
+```toml
+[[tweak]]
+id = "security.smb1-server"
+title = "Desativar o servidor SMBv1"
+summary = "Este PC deixa de aceitar conexões SMBv1. SMB 2 e SMB 3 continuam funcionando."
+side-effects = "Computadores e programas antigos que só usam SMBv1 não conseguem mais se conectar aos compartilhamentos deste PC."
+```
+
 ## Validate
 
 ```sh
 cargo nextest run -p syspilot-proto --test builtin_catalog
+cargo nextest run -p syspilot-text --test catalog_translations
 ```
 
 The test parses every `*.toml` file under `catalog/tweaks/` with
@@ -229,3 +248,8 @@ a separate test and lists every offending entry:
 
 The test checks shape, not truth. Reviewers still open the cited page and confirm
 that it says what the entry claims.
+
+`catalog_translations` checks that every language translates every entry,
+names no ID the catalog lacks, and has a `risk` and `side-effects` exactly
+where the English entry does, each different from the English text. A key it
+doesn't know, such as a misspelt `side_effects`, fails the parse.

@@ -4,86 +4,103 @@
 id = "security.lsa-protection"
 title = "Executar LSA como processo protegido"
 summary = "A Autoridade de Segurança Local, que guarda credenciais de entrada, roda como um processo protegido no qual apenas plug-ins e drivers assinados corretamente podem ser carregados."
+side-effects = "Plug-ins e drivers da LSA que não estão assinados corretamente não são carregados. Um depurador não consegue se anexar ao LSASS enquanto ele é executado como processo protegido."
 
 [[tweak]]
 id = "security.memory-integrity"
 title = "Ativar integridade da memória"
 summary = "O Windows verifica o código do kernel com proteção baseada em virtualização e bloqueia drivers que falham na verificação."
+side-effects = "Drivers incompatíveis são bloqueados. A Microsoft avisa que o sistema pode falhar se drivers incompatíveis forem carregados, então teste em um PC primeiro."
 
 [[tweak]]
 id = "security.ntlmv2-only"
 title = "Exigir NTLMv2 para login na rede"
 summary = "Este PC se autentica em servidores de rede apenas com NTLMv2, nunca com as respostas antigas LM ou NTLM."
+side-effects = "Servidores, dispositivos NAS e impressoras que só aceitam LM ou NTLM não conseguem mais se autenticar."
 
 [[tweak]]
 id = "security.smb-client-signing"
 title = "Exigir assinatura SMB em conexões de saída"
 summary = "Este PC recusa usar compartilhamentos de arquivos SMB em servidores que não assinam suas mensagens."
+side-effects = "Servidores e dispositivos que não aceitam assinatura SMB não podem mais ser acessados."
 
 [[tweak]]
 id = "security.smb-server-signing"
 title = "Exigir assinatura SMB em conexões de entrada"
 summary = "Este PC recusa conexões SMB de clientes que não assinam suas mensagens."
+side-effects = "Clientes e dispositivos que não aceitam assinatura SMB não podem mais usar compartilhamentos deste PC."
 
 [[tweak]]
 id = "security.smb1-server"
 title = "Desativar o servidor SMBv1"
 summary = "Este PC deixa de aceitar conexões SMBv1. SMB 2 e SMB 3 continuam funcionando."
+side-effects = "Computadores e programas antigos que só usam SMBv1 não conseguem mais se conectar aos compartilhamentos deste PC."
 
 [[tweak]]
 id = "security.llmnr"
 title = "Desativar LLMNR"
 summary = "O Windows deixa de usar resolução de nomes multicast local (LLMNR), um recurso alternativo ao qual qualquer dispositivo na rede local pode responder."
+side-effects = "Dispositivos da sub-rede local sem registro DNS deixam de ser encontrados pelo nome via LLMNR."
 
 [[tweak]]
 id = "security.wdigest"
 title = "Desativar cache de credenciais WDigest"
 summary = "O Windows não mantém credenciais de entrada WDigest na memória, onde malwares poderiam lê-las."
+side-effects = "A Microsoft observa que suas credenciais podem ser pedidas com mais frequência quando você usa o WDigest."
 
 [[tweak]]
 id = "security.printer-driver-installation"
 title = "Exigir direitos de administrador para instalar drivers de impressora"
 summary = "Apenas administradores podem instalar drivers de impressora de um servidor de impressão por meio do Apontar e Imprimir."
+side-effects = "Usuários padrão não podem mais instalar drivers de impressora a partir de um servidor de impressão. Um administrador precisa fazer isso."
 
 [[tweak]]
 id = "security.insecure-guest-logons"
 title = "Bloquear logons de convidado SMB inseguros"
 summary = "Este PC recusa logons de convidado em servidores SMB que não exigem credenciais."
+side-effects = "A Microsoft observa que aparelhos NAS domésticos costumam depender de logons de convidado não seguros, então eles param de funcionar até você lhes dar credenciais."
 
 [[tweak]]
 id = "security.autorun"
 title = "Desativar Execução Automática em todos os tipos de unidade"
 summary = "O Windows nunca executa os comandos de um arquivo autorun.inf quando você insere uma unidade ou disco."
+side-effects = "Discos e unidades que dependiam da Execução Automática não iniciam mais seus instaladores sozinhos."
 
 [[tweak]]
 id = "security.autoplay-non-volume-devices"
 title = "Desativar Reprodução Automática para celulares e câmeras"
 summary = "Conectar um celular, câmera ou outro dispositivo MTP deixa de iniciar a Reprodução Automática."
+side-effects = "O Windows deixa de oferecer a importação de fotos ou a abertura de um aplicativo quando você conecta um celular ou câmera; abra-o você mesmo."
 
 [[tweak]]
 id = "security.solicited-remote-assistance"
 title = "Desativar Assistência Remota solicitada"
 summary = "Ninguém pode pedir ajuda pela Assistência Remota neste PC, e programas de mensagens instantâneas não podem ser usados para se conectar a ele."
+side-effects = "Convites da Assistência Remota enviados por email, transferência de arquivo ou mensagem instantânea deixam de funcionar."
 
 [[tweak]]
 id = "security.offered-remote-assistance"
 title = "Desativar Assistência Remota oferecida"
 summary = "A equipe de suporte não pode oferecer Assistência Remota a este PC a menos que alguém aqui tenha pedido."
+side-effects = "Equipes de suporte que oferecem Assistência Remota sem convite não conseguem mais acessar este PC."
 
 [[tweak]]
 id = "security.remote-desktop"
 title = "Bloquear conexões de Área de Trabalho Remota para este PC"
 summary = "Ninguém pode se conectar a este PC com a Área de Trabalho Remota. Conectar-se deste PC a outros continua funcionando."
+side-effects = "Você não consegue acessar este PC pela Área de Trabalho Remota, nem mesmo dos seus outros dispositivos."
 
 [[tweak]]
 id = "security.powershell-scripts"
 title = "Bloquear scripts do Windows PowerShell"
 summary = "O Windows PowerShell não executa arquivos de script, independentemente da política de execução definida por um usuário ou programa. Comandos digitados no prompt continuam funcionando."
+side-effects = "Instaladores, tarefas agendadas e ferramentas que executam arquivos .ps1 pelo Windows PowerShell falham, e os scripts de perfil do PowerShell deixam de ser carregados."
 
 [[tweak]]
 id = "security.remote-desktop-nla"
 title = "Exigir NLA para conexões de entrada da Área de Trabalho Remota"
 summary = "Usuários da Área de Trabalho Remota precisam se autenticar antes que uma sessão seja criada, limitando o que um cliente não autenticado pode alcançar."
+side-effects = "Clientes da Área de Trabalho Remota que não aceitam a Autenticação no Nível da Rede não conseguem mais se conectar."
 
 [[tweak]]
 id = "security.speculative-execution-mitigations"
