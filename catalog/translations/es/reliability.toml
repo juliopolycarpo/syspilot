@@ -1,0 +1,69 @@
+# Spanish (es) translations for catalog/tweaks/reliability.toml.
+
+[[tweak]]
+id = "reliability.crash-dump-automatic"
+title = "Guardar un volcado de memoria automático tras un error del sistema"
+summary = "Después de un error del sistema, Windows guarda un volcado de memoria automático que puedes usar para encontrar la causa."
+side-effects = "Después de cada error del sistema se escribe un archivo de volcado en el disco."
+
+[[tweak]]
+id = "reliability.long-paths"
+title = "Permitir rutas de archivo de más de 260 caracteres"
+summary = "Las aplicaciones compatibles pueden abrir archivos cuya ruta completa tiene más de 260 caracteres."
+side-effects = "Es posible que el Explorador de archivos no abra ni muestre archivos cuya ruta una aplicación alargó a más de 260 caracteres."
+
+[[tweak]]
+id = "reliability.update-no-auto-restart"
+title = "Desactivar el reinicio automático mientras hay una sesión iniciada"
+summary = "Windows Update no reinicia el PC por su cuenta mientras un usuario tiene la sesión iniciada."
+risk = "Las actualizaciones de seguridad pueden esperar un reinicio indefinidamente, así que los fallos conocidos siguen abiertos en un PC donde casi nunca se cierra la sesión."
+side-effects = "Las actualizaciones quedan sin terminar hasta que alguien reinicie el PC, lo que retrasa las correcciones que contienen. Microsoft no incluye esta directiva para Windows 11, donde puede que no haga nada."
+
+[[tweak]]
+id = "reliability.update-active-hours"
+title = "Limitar los reinicios por actualizaciones al horario entre medianoche y las 6:00"
+summary = "Windows Update no reinicia el PC por su cuenta entre las 6:00 y la medianoche, así que los reinicios por actualizaciones ocurren de noche."
+side-effects = "Las horas activas que configuraste en Configuración dejan de aplicarse. Un PC que está apagado de noche tarda más en terminar las actualizaciones que necesitan un reinicio."
+
+[[tweak]]
+id = "reliability.update-ask-before-download"
+title = "Preguntar antes de descargar las actualizaciones de Windows"
+summary = "Windows Update te avisa cuando hay actualizaciones listas y espera a que las descargues e instales en Configuración."
+risk = "Las actualizaciones de seguridad no se instalan hasta que las descargas, así que un PC que no vigilas queda expuesto a fallos que ya tienen corrección."
+side-effects = "Las actualizaciones, incluidas las correcciones de seguridad, esperan a que las inicies en Configuración."
+
+[[tweak]]
+id = "reliability.update-exclude-drivers"
+title = "Excluir los controladores de Windows Update"
+summary = "Windows Update deja de instalar actualizaciones de controladores junto con las actualizaciones de calidad, así que una actualización de controlador defectuosa no puede llegar sin aviso."
+side-effects = "Tienes que instalar tú mismo las actualizaciones de controladores, incluidas las correcciones de seguridad, desde el fabricante del PC o del dispositivo."
+
+[[tweak]]
+id = "reliability.storage-sense"
+title = "Activar Sensor de almacenamiento"
+summary = "Windows libera espacio en el disco por su cuenta cuando queda poco espacio libre."
+side-effects = "Sensor de almacenamiento puede eliminar algunos archivos del usuario para liberar espacio, y los usuarios no pueden desactivarlo mientras la directiva esté configurada."
+
+[[tweak]]
+id = "reliability.crash-no-auto-restart"
+title = "Desactivar el reinicio automático después de un error del sistema"
+summary = "Después de un error del sistema, Windows se queda en la pantalla de error para que puedas leer el código de detención, en lugar de reiniciar de inmediato."
+side-effects = "Un PC que nadie vigila se queda detenido después de un error del sistema hasta que alguien lo reinicie a mano."
+
+[[tweak]]
+id = "reliability.keyboard-crash"
+title = "Permitir forzar un error del sistema desde el teclado"
+summary = "Mantener presionada la tecla Ctrl derecha y presionar Bloq Despl dos veces provoca a propósito un error del sistema, para que puedas capturar un volcado de un sistema que no responde."
+risk = "Cualquiera que esté frente al teclado puede provocar un error del sistema en este PC a propósito, y presionar las teclas por error lo detiene al instante y se pierde el trabajo sin guardar."
+side-effects = "El volcado de memoria solo se escribe si los volcados de memoria están activados."
+
+[[tweak]]
+id = "reliability.user-mode-crash-dumps"
+title = "Guardar un volcado de memoria completo cuando una aplicación deja de funcionar"
+summary = "Cuando un programa deja de funcionar, Windows guarda un volcado de memoria completo que un desarrollador puede abrir en un depurador."
+side-effects = "Cada vez escribe un archivo tan grande como la memoria de la aplicación, que puede contener contraseñas y otros datos privados que la aplicación tenía abiertos."
+
+[[tweak]]
+id = "reliability.disk-failure-prediction"
+title = "Mantener actualizada la predicción de fallos de disco"
+summary = "Windows sigue descargando actualizaciones del modelo que usa para predecir que un disco de almacenamiento está a punto de fallar."

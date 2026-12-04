@@ -79,6 +79,20 @@ fn logging_detail(folder: Option<&str>, language: Language) -> String {
             "Grava as leituras em arquivos CSV, mesmo enquanto esta janela estiver fechada."
                 .to_owned()
         }
+        (Language::Spanish, Some(folder)) => format!(
+            "Escribe las lecturas en archivos CSV en {folder}, incluso mientras esta ventana está cerrada."
+        ),
+        (Language::Spanish, None) => {
+            "Escribe las lecturas en archivos CSV, incluso mientras esta ventana está cerrada."
+                .to_owned()
+        }
+        (Language::French, Some(folder)) => format!(
+            "Écrit les mesures dans des fichiers CSV dans {folder}, même quand cette fenêtre est fermée."
+        ),
+        (Language::French, None) => {
+            "Écrit les mesures dans des fichiers CSV, même quand cette fenêtre est fermée."
+                .to_owned()
+        }
     }
 }
 
@@ -89,15 +103,25 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
             .content(widgets::dim(language.pick(Text {
                 en: "Sensor logging can be set up by administrators.",
                 pt_br: "O registro de sensores pode ser configurado por administradores.",
+                es: "Los administradores pueden configurar el registro de sensores.",
+                fr: "Les administrateurs peuvent configurer le journal des capteurs.",
             })))
             .into();
     };
     let folder = app.snapshot.status.as_ref().map(|status| status.log_dir.as_str());
     let on = app.standing(LOGGING_SWITCH, profile.logging.enabled);
-    let record_title =
-        language.pick(Text { en: "Record sensor readings", pt_br: "Gravar leituras dos sensores" });
-    let interval_title =
-        language.pick(Text { en: "Seconds between rows", pt_br: "Segundos entre registros" });
+    let record_title = language.pick(Text {
+        en: "Record sensor readings",
+        pt_br: "Gravar leituras dos sensores",
+        es: "Registrar las lecturas de los sensores",
+        fr: "Enregistrer les mesures des capteurs",
+    });
+    let interval_title = language.pick(Text {
+        en: "Seconds between rows",
+        pt_br: "Segundos entre registros",
+        es: "Segundos entre filas",
+        fr: "Secondes entre les lignes",
+    });
     StackPanel::new()
         .spacing(GAP_SMALL)
         .children((
@@ -118,6 +142,8 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                 language.pick(Text {
                     en: "How often a row is written (1 to 3600 s). Old files are removed automatically.",
                     pt_br: "Frequência com que uma linha é gravada (1 a 3600 s). Arquivos antigos são removidos automaticamente.",
+                    es: "Cada cuánto se escribe una fila (de 1 a 3600 s). Los archivos antiguos se eliminan automáticamente.",
+                    fr: "La fréquence d'écriture d'une ligne (de 1 à 3600 s). Les anciens fichiers sont supprimés automatiquement.",
                 }),
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::Auto])
@@ -139,6 +165,8 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                                     .pick(Text {
                                         en: "Seconds between rows slider",
                                         pt_br: "Controle deslizante de segundos entre registros",
+                                        es: "Control deslizante de segundos entre filas",
+                                        fr: "Curseur des secondes entre les lignes",
                                     })
                                     .to_owned(),
                                 interval_title.to_owned(),
@@ -160,6 +188,8 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                 .content(language.pick(Text {
                     en: "Open the sensor log folder",
                     pt_br: "Abrir a pasta do log de sensores",
+                    es: "Abrir la carpeta del registro de sensores",
+                    fr: "Ouvrir le dossier du journal des capteurs",
                 })),
         ))
         .into()
@@ -181,17 +211,29 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
     // reports Checking or Installing only after it has the request.
     let button = Button::new().is_enabled(app.can_start(&Action::Update) && !busy);
     let act = if found {
-        button
-            .style(ButtonStyle::Accent)
-            .on_click(context.message(Message::InstallUpdate))
-            .content(language.pick(Text { en: "Update now", pt_br: "Atualizar agora" }))
+        button.style(ButtonStyle::Accent).on_click(context.message(Message::InstallUpdate)).content(
+            language.pick(Text {
+                en: "Update now",
+                pt_br: "Atualizar agora",
+                es: "Actualizar ahora",
+                fr: "Mettre à jour maintenant",
+            }),
+        )
     } else {
-        button
-            .on_click(context.message(Message::CheckForUpdate))
-            .content(language.pick(Text { en: "Check now", pt_br: "Verificar agora" }))
+        button.on_click(context.message(Message::CheckForUpdate)).content(language.pick(Text {
+            en: "Check now",
+            pt_br: "Verificar agora",
+            es: "Comprobar ahora",
+            fr: "Vérifier maintenant",
+        }))
     };
     let mode = UpdateMode::ALL.iter().position(|mode| *mode == update.mode);
-    let new_versions = language.pick(Text { en: "New versions", pt_br: "Novas versões" });
+    let new_versions = language.pick(Text {
+        en: "New versions",
+        pt_br: "Novas versões",
+        es: "Nuevas versiones",
+        fr: "Nouvelles versions",
+    });
     StackPanel::new()
         .spacing(GAP_SMALL)
         .children((
@@ -218,40 +260,68 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
 fn about(app: &App, context: &ViewContext<App>) -> View {
     let language = app.language;
     let mut rows = vec![(
-        language.pick(Text { en: "App", pt_br: "Aplicativo" }),
+        language
+            .pick(Text { en: "App", pt_br: "Aplicativo", es: "Aplicación", fr: "Application" }),
         env!("CARGO_PKG_VERSION").to_owned(),
     )];
     if let Some(status) = &app.snapshot.status {
         rows.push((
-            language.pick(Text { en: "Service", pt_br: "Serviço" }),
+            language.pick(Text { en: "Service", pt_br: "Serviço", es: "Servicio", fr: "Service" }),
             status.version.clone(),
         ));
         rows.push((
-            language.pick(Text { en: "Running for", pt_br: "Em execução há" }),
-            model::duration_text(status.uptime_secs),
+            language.pick(Text {
+                en: "Running for",
+                pt_br: "Em execução há",
+                es: "En ejecución desde hace",
+                fr: "En cours d'exécution depuis",
+            }),
+            syspilot_text::format::duration(language, status.uptime_secs),
         ));
         rows.push((
-            language.pick(Text { en: "Windows build", pt_br: "Compilação do Windows" }),
+            language.pick(Text {
+                en: "Windows build",
+                pt_br: "Compilação do Windows",
+                es: "Compilación de Windows",
+                fr: "Build de Windows",
+            }),
             status.os_build.to_string(),
         ));
         if status.console || status.instance != syspilot_proto::PRODUCT_NAME {
             let mode = if status.console {
-                language.pick(Text { en: "console run", pt_br: "execução no console" })
+                language.pick(Text {
+                    en: "console run",
+                    pt_br: "execução no console",
+                    es: "ejecución en consola",
+                    fr: "exécution en console",
+                })
             } else {
-                language.pick(Text { en: "service", pt_br: "serviço" })
+                language.pick(Text {
+                    en: "service",
+                    pt_br: "serviço",
+                    es: "servicio",
+                    fr: "service",
+                })
             };
             rows.push((
-                language.pick(Text { en: "Instance", pt_br: "Instância" }),
+                language.pick(Text {
+                    en: "Instance",
+                    pt_br: "Instância",
+                    es: "Instancia",
+                    fr: "Instance",
+                }),
                 format!("{} ({mode})", status.instance),
             ));
         }
     }
     rows.push((
-        language.pick(Text { en: "License", pt_br: "Licença" }),
+        language.pick(Text { en: "License", pt_br: "Licença", es: "Licencia", fr: "Licence" }),
         language
             .pick(Text {
                 en: "GPL-3.0-or-later. SysPilot comes with no warranty.",
                 pt_br: "GPL-3.0-or-later. O SysPilot não oferece garantias.",
+                es: "GPL-3.0-or-later. SysPilot no ofrece ninguna garantía.",
+                fr: "GPL-3.0-or-later. SysPilot est fourni sans aucune garantie.",
             })
             .to_owned(),
     ));
@@ -264,6 +334,8 @@ fn about(app: &App, context: &ViewContext<App>) -> View {
                 language.pick(Text {
                     en: "Source code, documentation and issues",
                     pt_br: "Código-fonte, documentação e problemas",
+                    es: "Código fuente, documentación e incidencias",
+                    fr: "Code source, documentation et signalements",
                 }),
                 PROJECT_LINK,
                 context.message(Message::OpenLink(PROJECT_LINK.to_owned())),
@@ -278,8 +350,10 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let theme = Theme::ALL.iter().position(|theme| *theme == app.preferences.theme);
     let chosen_language =
         LanguageChoice::ALL.iter().position(|choice| *choice == app.preferences.language);
-    let colors_label = language.pick(Text { en: "Colors", pt_br: "Cores" });
-    let language_label = language.pick(Text { en: "Language", pt_br: "Idioma" });
+    let colors_label =
+        language.pick(Text { en: "Colors", pt_br: "Cores", es: "Colores", fr: "Couleurs" });
+    let language_label =
+        language.pick(Text { en: "Language", pt_br: "Idioma", es: "Idioma", fr: "Langue" });
     let mut content = vec![
         KeyedView::new(
             "level",
@@ -288,10 +362,14 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 language.pick(Text {
                     en: "Advanced settings",
                     pt_br: "Configurações avançadas",
+                    es: "Configuración avanzada",
+                    fr: "Paramètres avancés",
                 }),
                 language.pick(Text {
                     en: "Off by default; remembers your choice. Adds technical detail, fans, tuning, custom actions and history. You can also toggle this in the title bar.",
                     pt_br: "Desativado por padrão; lembra sua escolha. Adiciona detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico. Você também pode alternar na barra de título.",
+                    es: "Desactivada de forma predeterminada; recuerda tu elección. Agrega detalles técnicos, ventiladores, ajuste fino, acciones personalizadas e historial. También puedes cambiarla en la barra de título.",
+                    fr: "Désactivé par défaut\u{a0}; votre choix est mémorisé. Ajoute les détails techniques, les ventilateurs, le réglage fin, les actions personnalisées et l'historique. Vous pouvez aussi le changer dans la barre de titre.",
                 }),
                 widgets::check_box(
                     model::show_advanced(language),
@@ -309,6 +387,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 language.pick(Text {
                     en: "Light, dark, or the same as Windows.",
                     pt_br: "Claro, escuro ou igual ao Windows.",
+                    es: "Claro, oscuro o igual que Windows.",
+                    fr: "Clair, sombre ou comme Windows.",
                 }),
                 ComboBox::new()
                     .items_source(Theme::ALL.map(|theme| theme.label(language)))
@@ -326,6 +406,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 language.pick(Text {
                     en: "Follows Windows by default, or pick a language for SysPilot.",
                     pt_br: "Segue o Windows por padrão, ou escolha um idioma para o SysPilot.",
+                    es: "Sigue a Windows de forma predeterminada, o elige un idioma para SysPilot.",
+                    fr: "Suit Windows par défaut, ou choisissez une langue pour SysPilot.",
                 }),
                 ComboBox::new()
                     .items_source(LanguageChoice::ALL.map(|choice| choice.label(language)))
@@ -340,6 +422,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             widgets::heading(language.pick(Text {
                 en: "Sensor log",
                 pt_br: "Log de sensores",
+                es: "Registro de sensores",
+                fr: "Journal des capteurs",
             })),
         ),
         KeyedView::new("logging", logging(app, context)),
@@ -347,27 +431,47 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     if let Some(status) = &app.snapshot.status {
         content.push(KeyedView::new(
             "updates-heading",
-            widgets::heading(language.pick(Text { en: "Updates", pt_br: "Atualizações" })),
+            widgets::heading(language.pick(Text {
+                en: "Updates",
+                pt_br: "Atualizações",
+                es: "Actualizaciones",
+                fr: "Mises à jour",
+            })),
         ));
         content.push(KeyedView::new("updates", updates(app, status, context)));
         content.push(KeyedView::new(
             "access-heading",
-            widgets::heading(
-                language.pick(Text { en: "Hardware access", pt_br: "Acesso ao hardware" }),
-            ),
+            widgets::heading(language.pick(Text {
+                en: "Hardware access",
+                pt_br: "Acesso ao hardware",
+                es: "Acceso al hardware",
+                fr: "Accès au matériel",
+            })),
         ));
         content.push(KeyedView::new("access", hardware_access(app, status, context)));
     }
     content.push(KeyedView::new(
         "about-heading",
-        widgets::heading(language.pick(Text { en: "About", pt_br: "Sobre" })),
+        widgets::heading(language.pick(Text {
+            en: "About",
+            pt_br: "Sobre",
+            es: "Acerca de",
+            fr: "À propos",
+        })),
     ));
     content.push(KeyedView::new("about", about(app, context)));
     widgets::page(
-        language.pick(Text { en: "Settings", pt_br: "Configurações" }),
+        language.pick(Text {
+            en: "Settings",
+            pt_br: "Configurações",
+            es: "Configuración",
+            fr: "Paramètres",
+        }),
         language.pick(Text {
             en: "How SysPilot looks, what it records and how it stays current.",
             pt_br: "Aparência do SysPilot, o que ele registra e como se mantém atualizado.",
+            es: "El aspecto de SysPilot, lo que registra y cómo se mantiene al día.",
+            fr: "L'apparence de SysPilot, ce qu'il enregistre et comment il reste à jour.",
         }),
         content,
     )

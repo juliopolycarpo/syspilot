@@ -43,7 +43,12 @@ fn action_row(
                 .is_enabled(app.can_change())
                 .on_click(remove)
                 .automation_name(model::custom_remove_name(&custom.title, app.language))
-                .content(app.language.pick(Text { en: "Remove", pt_br: "Remover" })),
+                .content(app.language.pick(Text {
+                    en: "Remove",
+                    pt_br: "Remover",
+                    es: "Quitar",
+                    fr: "Supprimer",
+                })),
             switch(
                 &custom.title,
                 app.switch_position(&custom.id),
@@ -118,17 +123,24 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
             context,
             &keys,
             Field::Title,
-            language.pick(Text { en: "Name", pt_br: "Nome" }),
+            language.pick(Text { en: "Name", pt_br: "Nome", es: "Nombre", fr: "Nom" }),
             &form.title,
             language.pick(Text {
                 en: "Hide recommendations in Start",
                 pt_br: "Ocultar recomendações no menu Iniciar",
+                es: "Ocultar las recomendaciones en Inicio",
+                fr: "Masquer les recommandations dans Démarrer",
             }),
         ),
         choice_field(
             context,
             Choice::Kind,
-            language.pick(Text { en: "What to keep in place", pt_br: "O que manter configurado" }),
+            language.pick(Text {
+                en: "What to keep in place",
+                pt_br: "O que manter configurado",
+                es: "Qué mantener",
+                fr: "Ce qu'il faut maintenir",
+            }),
             &kinds,
             form.kind,
         ),
@@ -140,7 +152,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
             fields.push(choice_field(
                 context,
                 Choice::Scope,
-                language.pick(Text { en: "Where", pt_br: "Onde" }),
+                language.pick(Text { en: "Where", pt_br: "Onde", es: "Dónde", fr: "Emplacement" }),
                 &scopes,
                 form.scope,
             ));
@@ -148,7 +160,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                 context,
                 &keys,
                 Field::Key,
-                language.pick(Text { en: "Key", pt_br: "Chave" }),
+                language.pick(Text { en: "Key", pt_br: "Chave", es: "Clave", fr: "Clé" }),
                 &form.key,
                 r"SOFTWARE\Policies\Microsoft\Windows\Explorer",
             ));
@@ -156,14 +168,19 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                 context,
                 &keys,
                 Field::Name,
-                language.pick(Text { en: "Value name", pt_br: "Nome do valor" }),
+                language.pick(Text {
+                    en: "Value name",
+                    pt_br: "Nome do valor",
+                    es: "Nombre del valor",
+                    fr: "Nom de la valeur",
+                }),
                 &form.name,
                 "HideRecommendedSection",
             ));
             fields.push(choice_field(
                 context,
                 Choice::DataType,
-                language.pick(Text { en: "Type", pt_br: "Tipo" }),
+                language.pick(Text { en: "Type", pt_br: "Tipo", es: "Tipo", fr: "Type" }),
                 &data_types,
                 form.data_type,
             ));
@@ -172,7 +189,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                     context,
                     &keys,
                     Field::Data,
-                    language.pick(Text { en: "Data", pt_br: "Dados" }),
+                    language.pick(Text { en: "Data", pt_br: "Dados", es: "Datos", fr: "Données" }),
                     &form.data,
                     "1",
                 ));
@@ -187,6 +204,8 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                 language.pick(Text {
                     en: "Service name (not its display name)",
                     pt_br: "Nome do serviço (não o nome de exibição)",
+                    es: "Nombre del servicio (no su nombre para mostrar)",
+                    fr: "Nom du service (pas son nom complet)",
                 }),
                 &form.service,
                 "Spooler",
@@ -194,7 +213,12 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
             fields.push(choice_field(
                 context,
                 Choice::Start,
-                language.pick(Text { en: "Start type", pt_br: "Tipo de inicialização" }),
+                language.pick(Text {
+                    en: "Start type",
+                    pt_br: "Tipo de inicialização",
+                    es: "Tipo de inicio",
+                    fr: "Type de démarrage",
+                }),
                 &start_types,
                 form.start,
             ));
@@ -205,8 +229,12 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                 context,
                 &keys,
                 Field::Program,
-                language
-                    .pick(Text { en: "Program (full path)", pt_br: "Programa (caminho completo)" }),
+                language.pick(Text {
+                    en: "Program (full path)",
+                    pt_br: "Programa (caminho completo)",
+                    es: "Programa (ruta completa)",
+                    fr: "Programme (chemin complet)",
+                }),
                 &form.program,
                 r"C:\Windows\System32\ipconfig.exe",
             ));
@@ -214,14 +242,24 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                 context,
                 &keys,
                 Field::Arguments,
-                language.pick(Text { en: "Arguments", pt_br: "Argumentos" }),
+                language.pick(Text {
+                    en: "Arguments",
+                    pt_br: "Argumentos",
+                    es: "Argumentos",
+                    fr: "Arguments",
+                }),
                 &form.arguments,
                 "/flushdns",
             ));
             fields.push(choice_field(
                 context,
                 Choice::Account,
-                language.pick(Text { en: "Run as", pt_br: "Executar como" }),
+                language.pick(Text {
+                    en: "Run as",
+                    pt_br: "Executar como",
+                    es: "Ejecutar como",
+                    fr: "Exécuter en tant que",
+                }),
                 &accounts,
                 form.account,
             ));
@@ -230,6 +268,8 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                 widgets::caption(language.pick(Text {
                     en: "A command runs at every start or sign-in. SysPilot can't tell whether it is still in effect and can't undo it; a profile file can add a check and an undo command.",
                     pt_br: "Um comando é executado a cada inicialização ou entrada. O SysPilot não consegue saber se ele continua em vigor nem desfazê-lo; um arquivo de perfil pode adicionar um comando de verificação e outro para desfazer.",
+                    es: "Un comando se ejecuta en cada inicio o inicio de sesión. SysPilot no puede saber si sigue en vigor ni deshacerlo; un archivo de perfil puede agregar un comando de comprobación y otro para deshacer.",
+                    fr: "Une commande s'exécute à chaque démarrage ou connexion. SysPilot ne peut pas savoir si elle est toujours en vigueur ni l'annuler\u{a0}; un fichier de profil peut ajouter une commande de vérification et une commande d'annulation.",
                 })),
             ));
         }
@@ -241,7 +281,12 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
             .is_enabled(app.can_change())
             .on_click(context.message(Message::AddCustom))
             .horizontal_alignment(HorizontalAlignment::Left)
-            .content(language.pick(Text { en: "Add and turn on", pt_br: "Adicionar e ativar" })),
+            .content(language.pick(Text {
+                en: "Add and turn on",
+                pt_br: "Adicionar e ativar",
+                es: "Agregar y activar",
+                fr: "Ajouter et activer",
+            })),
     ));
     widgets::card()
         .content(
@@ -275,6 +320,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             widgets::dim(app.language.pick(Text {
                 en: "Custom actions can contain commands that run as the system, so only administrators can read or change them.",
                 pt_br: "Ações personalizadas podem conter comandos executados como sistema, por isso apenas administradores podem lê-las ou alterá-las.",
+                es: "Las acciones personalizadas pueden contener comandos que se ejecutan como el sistema, así que solo los administradores pueden leerlas o cambiarlas.",
+                fr: "Les actions personnalisées peuvent contenir des commandes exécutées en tant que système\u{a0}; seuls les administrateurs peuvent donc les lire ou les modifier.",
             })),
         )),
         Some(profile) => {
@@ -284,6 +331,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     widgets::dim(app.language.pick(Text {
                         en: "You have no custom actions yet.",
                         pt_br: "Você ainda não tem ações personalizadas.",
+                        es: "Aún no tienes acciones personalizadas.",
+                        fr: "Vous n'avez pas encore d'action personnalisée.",
                     })),
                 ));
             }
@@ -298,6 +347,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     app.language.pick(Text {
                         en: "Add a custom action",
                         pt_br: "Adicionar uma ação personalizada",
+                        es: "Agregar una acción personalizada",
+                        fr: "Ajouter une action personnalisée",
                     }),
                 ),
             ));
@@ -308,10 +359,14 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         app.language.pick(Text {
             en: "Custom actions",
             pt_br: "Ações personalizadas",
+            es: "Acciones personalizadas",
+            fr: "Actions personnalisées",
         }),
         app.language.pick(Text {
             en: "Settings of your own that SysPilot keeps in place the same way as its tweaks, and puts back when you remove them.",
             pt_br: "Configurações próprias que o SysPilot mantém em vigor da mesma forma que seus ajustes e restaura quando você as remove.",
+            es: "Configuraciones propias que SysPilot mantiene igual que sus ajustes, y que restaura cuando las quitas.",
+            fr: "Vos propres paramètres, que SysPilot maintient comme ses réglages et rétablit quand vous les supprimez.",
         }),
         content,
     )

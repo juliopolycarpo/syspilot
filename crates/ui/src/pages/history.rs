@@ -19,15 +19,19 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             widgets::dim(app.language.pick(Text {
                 en: "The history can name programs and settings of other users, so only administrators can read it.",
                 pt_br: "O histórico pode citar programas e configurações de outros usuários, por isso apenas administradores podem lê-lo.",
+                es: "El historial puede nombrar programas y configuraciones de otros usuarios, así que solo los administradores pueden leerlo.",
+                fr: "L'historique peut citer des programmes et des paramètres d'autres utilisateurs\u{a0}; seuls les administrateurs peuvent donc le lire.",
             })),
         ));
     } else if app.snapshot.history.is_empty() {
         content.push(KeyedView::new(
             "empty",
-            widgets::dim(
-                app.language
-                    .pick(Text { en: "Nothing has happened yet.", pt_br: "Nada aconteceu ainda." }),
-            ),
+            widgets::dim(app.language.pick(Text {
+                en: "Nothing has happened yet.",
+                pt_br: "Nada aconteceu ainda.",
+                es: "Aún no ha pasado nada.",
+                fr: "Rien ne s'est encore passé.",
+            })),
         ));
     } else {
         content.push(KeyedView::new(
@@ -35,9 +39,12 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             Button::new()
                 .on_click(context.message(Message::AskClearHistory))
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .content(
-                    app.language.pick(Text { en: "Clear history", pt_br: "Limpar histórico" }),
-                ),
+                .content(app.language.pick(Text {
+                    en: "Clear history",
+                    pt_br: "Limpar histórico",
+                    es: "Borrar el historial",
+                    fr: "Effacer l'historique",
+                })),
         ));
     }
 
@@ -72,10 +79,17 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     content.extend(events);
 
     widgets::page(
-        app.language.pick(Text { en: "History", pt_br: "Histórico" }),
+        app.language.pick(Text {
+            en: "History",
+            pt_br: "Histórico",
+            es: "Historial",
+            fr: "Historique",
+        }),
         app.language.pick(Text {
             en: "What SysPilot applied, restored and turned off on this PC.",
             pt_br: "O que o SysPilot aplicou, restaurou e desativou neste PC.",
+            es: "Lo que SysPilot aplicó, restauró y desactivó en este PC.",
+            fr: "Ce que SysPilot a appliqué, rétabli et désactivé sur ce PC.",
         }),
         content,
     )

@@ -83,7 +83,7 @@ impl Options {
 /// Parses the arguments after the program name.
 ///
 /// `--instance <name>`, `--demo [scenario]`, `--page <tag>`,
-/// `--level simple|advanced`, `--theme light|dark`, `--language en|pt-br`.
+/// `--level simple|advanced`, `--theme light|dark`, `--language en|es|fr|pt-br`.
 fn parse(arguments: &[String]) -> Result<Options, String> {
     let mut options = Options::plain();
     let mut rest = arguments.iter().peekable();
@@ -128,9 +128,9 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                 });
             }
             "--language" => {
-                let tag = value("en or pt-br")?;
+                let tag = value(&Language::tags())?;
                 options.language = Some(Language::parse_tag(&tag).ok_or_else(|| {
-                    format!("(--language): expected en | pt-br | received: {tag}")
+                    format!("(--language): expected {} | received: {tag}", Language::tags())
                 })?);
             }
             launch::RELAUNCHED_ARGUMENT => options.relaunched = true,
@@ -234,8 +234,8 @@ mod tests {
             "(--theme): expected light | dark | received: pink"
         );
         assert_eq!(
-            parse(&arguments("--language fr")).unwrap_err(),
-            "(--language): expected en | pt-br | received: fr"
+            parse(&arguments("--language de")).unwrap_err(),
+            "(--language): expected en | es | fr | pt-br | received: de"
         );
         assert_eq!(options.instance.name(), "SysPilot-Test.ui");
         assert_eq!(options.page, Page::Tweaks(Category::Privacy));

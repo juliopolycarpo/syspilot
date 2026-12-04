@@ -1,0 +1,31 @@
+# Spanish (es) translations for catalog/tweaks/performance.toml.
+
+[[tweak]]
+id = "performance.window-animations"
+title = "Desactivar las animaciones de ventanas y controles"
+summary = "Las ventanas, los menús y los controles se abren, se cierran y se mueven sin animación."
+side-effects = "Los menús y las ventanas aparecen sin efectos de fundido ni de deslizamiento."
+
+[[tweak]]
+id = "performance.background-apps"
+title = "Impedir que las aplicaciones se ejecuten en segundo plano"
+summary = "Las aplicaciones de Microsoft Store ya no se ejecutan en segundo plano, así que solo funcionan mientras las usas."
+side-effects = "Microsoft indica que algunas aplicaciones, como Cortana y Búsqueda, podrían no funcionar como se espera."
+
+[[tweak]]
+id = "performance.game-recording"
+title = "Desactivar la grabación y transmisión de juegos"
+summary = "Windows ya no graba ni transmite las partidas, así que las herramientas de captura de Game Bar no están disponibles."
+side-effects = "Grabar clips y transmitir desde Game Bar deja de funcionar."
+
+[[tweak]]
+id = "performance.last-access-time"
+title = "Desactivar la actualización de la fecha de último acceso"
+summary = "Windows deja de actualizar la fecha de último acceso de los archivos, lo que ahorra algunas escrituras en disco. Los programas que dependen de esa fecha pueden ver valores desactualizados."
+side-effects = "Los programas que leen la fecha de último acceso, como algunas herramientas de copia de seguridad, pueden ver fechas desactualizadas."
+
+[[tweak]]
+id = "performance.background-task-cpu-share"
+title = "Reservar menos tiempo de CPU para las tareas en segundo plano"
+summary = "Mientras el audio, el video o los juegos usan la CPU, las tareas en segundo plano solo tienen garantizado el 10 % de ella, y esas aplicaciones reciben el resto."
+side-effects = "El trabajo en segundo plano, como las descargas o la indexación, puede ir más lento mientras el audio, el video o los juegos están ocupados."

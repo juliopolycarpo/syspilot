@@ -40,28 +40,67 @@ fn headline(
         (Language::PortugueseBrazil, count) => {
             format!("{} de {count} ajustes ativados estão aplicados.", overview.applied)
         }
+        (Language::Spanish, 0) => "Aún no hay ningún ajuste activado.".to_owned(),
+        (Language::Spanish, 1) if overview.applied == 1 => {
+            "1 ajuste está activado y aplicado.".to_owned()
+        }
+        (Language::Spanish, count) if overview.applied == count => {
+            format!("Los {count} ajustes que activaste están aplicados.")
+        }
+        (Language::Spanish, count) => {
+            format!("{} de {count} ajustes que activaste están aplicados.", overview.applied)
+        }
+        (Language::French, 0) => "Aucun réglage n'est encore activé.".to_owned(),
+        (Language::French, 1) if overview.applied == 1 => {
+            "1 réglage est activé et en place.".to_owned()
+        }
+        (Language::French, count) if overview.applied == count => {
+            format!("Les {count} réglages que vous avez activés sont en place.")
+        }
+        (Language::French, count) => {
+            format!("Réglages activés en place\u{a0}: {} sur {count}.", overview.applied)
+        }
     };
     match attention {
         0 if loading => (
-            language.pick(Text { en: HEADLINE_LOADING, pt_br: "Verificando seu PC" }).to_owned(),
+            language
+                .pick(Text {
+                    en: HEADLINE_LOADING,
+                    pt_br: "Verificando seu PC",
+                    es: "Comprobando tu PC",
+                    fr: "Vérification de votre PC",
+                })
+                .to_owned(),
             tweaks,
             Tone::Neutral,
         ),
         0 if overview.enabled == 0 => (
             language
-                .pick(Text { en: "SysPilot is ready", pt_br: "O SysPilot está pronto" })
+                .pick(Text {
+                    en: "SysPilot is ready",
+                    pt_br: "O SysPilot está pronto",
+                    es: "SysPilot está listo",
+                    fr: "SysPilot est prêt",
+                })
                 .to_owned(),
             language
                 .pick(Text {
                     en: "Pick a category to see what you can change.",
                     pt_br: "Escolha uma categoria para ver o que você pode alterar.",
+                    es: "Elige una categoría para ver lo que puedes cambiar.",
+                    fr: "Choisissez une catégorie pour voir ce que vous pouvez modifier.",
                 })
                 .to_owned(),
             Tone::Neutral,
         ),
         0 => (
             language
-                .pick(Text { en: "Everything is in place", pt_br: "Tudo está em ordem" })
+                .pick(Text {
+                    en: "Everything is in place",
+                    pt_br: "Tudo está em ordem",
+                    es: "Todo está en orden",
+                    fr: "Tout est en place",
+                })
                 .to_owned(),
             tweaks,
             Tone::Good,
@@ -71,6 +110,8 @@ fn headline(
                 .pick(Text {
                     en: "1 thing needs your attention",
                     pt_br: "1 item requer sua atenção",
+                    es: "1 elemento requiere tu atención",
+                    fr: "1 élément demande votre attention",
                 })
                 .to_owned(),
             tweaks,
@@ -80,6 +121,8 @@ fn headline(
             match language {
                 Language::English => format!("{count} things need your attention"),
                 Language::PortugueseBrazil => format!("{count} itens requerem sua atenção"),
+                Language::Spanish => format!("{count} elementos requieren tu atención"),
+                Language::French => format!("{count} éléments demandent votre attention"),
             },
             tweaks,
             Tone::Caution,
@@ -106,6 +149,8 @@ fn figures(overview: &Overview, language: Language) -> View {
                 .pick(Text {
                     en: "Shown at the Advanced level",
                     pt_br: "Exibido no nível Avançado",
+                    es: "Se muestra en el nivel Avanzado",
+                    fr: "Affiché au niveau Avancé",
                 })
                 .to_owned(),
         )
@@ -118,11 +163,19 @@ fn figures(overview: &Overview, language: Language) -> View {
                 Language::PortugueseBrazil => {
                     format!("{} de {}", overview.checks_passed, overview.checks_total)
                 }
+                Language::Spanish => {
+                    format!("{} de {}", overview.checks_passed, overview.checks_total)
+                }
+                Language::French => {
+                    format!("{} sur {}", overview.checks_passed, overview.checks_total)
+                }
             },
             language
                 .pick(Text {
                     en: "Security checks passed",
                     pt_br: "Verificações de segurança aprovadas",
+                    es: "Comprobaciones de seguridad correctas",
+                    fr: "Vérifications de sécurité réussies",
                 })
                 .to_owned(),
         )
@@ -130,6 +183,8 @@ fn figures(overview: &Overview, language: Language) -> View {
     let in_place = match language {
         Language::English => format!("{} in place", overview.applied),
         Language::PortugueseBrazil => format!("{} aplicados", overview.applied),
+        Language::Spanish => format!("{} aplicados", overview.applied),
+        Language::French => format!("{} en place", overview.applied),
     };
     Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Star(1.0), GridLength::Star(1.0)])
@@ -138,24 +193,41 @@ fn figures(overview: &Overview, language: Language) -> View {
             figure(
                 0,
                 overview.enabled.to_string(),
-                language.pick(Text { en: "Tweaks on", pt_br: "Ajustes ativos" }),
+                language.pick(Text {
+                    en: "Tweaks on",
+                    pt_br: "Ajustes ativos",
+                    es: "Ajustes activados",
+                    fr: "Réglages activés",
+                }),
                 in_place,
             ),
             figure(
                 1,
                 overview.restored.to_string(),
-                language.pick(Text { en: "Times restored", pt_br: "Restaurações" }),
+                language.pick(Text {
+                    en: "Times restored",
+                    pt_br: "Restaurações",
+                    es: "Restauraciones",
+                    fr: "Rétablissements",
+                }),
                 language
                     .pick(Text {
                         en: "Something changed a setting and SysPilot put it back",
                         pt_br: "Algo alterou uma configuração e o SysPilot a restaurou",
+                        es: "Algo cambió una configuración y SysPilot la restauró",
+                        fr: "Quelque chose a modifié un paramètre et SysPilot l'a rétabli",
                     })
                     .to_owned(),
             ),
             figure(
                 2,
                 checks.0,
-                language.pick(Text { en: "Checks", pt_br: "Verificações" }),
+                language.pick(Text {
+                    en: "Checks",
+                    pt_br: "Verificações",
+                    es: "Comprobaciones",
+                    fr: "Vérifications",
+                }),
                 checks.1,
             ),
         ))
@@ -231,6 +303,8 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
             let open = match language {
                 Language::English => format!("Open {}", destination.label(language)),
                 Language::PortugueseBrazil => format!("Abrir {}", destination.label(language)),
+                Language::Spanish => format!("Abrir {}", destination.label(language)),
+                Language::French => format!("Ouvrir la page {}", destination.label(language)),
             };
             Button::new().on_click(app.press(Press::Go(destination), context)).content(open).into()
         });
@@ -259,7 +333,12 @@ fn driver(app: &App, context: &ViewContext<App>) -> Option<View> {
     let (text, tone) = model::driver_text(&status.driver, app.language);
     let get = Button::new()
         .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-        .content(app.language.pick(Text { en: "Get PawnIO", pt_br: "Obter o PawnIO" }));
+        .content(app.language.pick(Text {
+            en: "Get PawnIO",
+            pt_br: "Obter o PawnIO",
+            es: "Obtener PawnIO",
+            fr: "Obtenir PawnIO",
+        }));
     Some(widgets::banner(tone, app.palette, text, Some(get.into())))
 }
 
@@ -274,11 +353,20 @@ fn category_tile(
 ) -> View {
     let CategoryCount { category, on, all } = *count;
     let on = if all == 0 {
-        language.pick(Text { en: "Checks only", pt_br: "Apenas verificações" }).to_owned()
+        language
+            .pick(Text {
+                en: "Checks only",
+                pt_br: "Apenas verificações",
+                es: "Solo comprobaciones",
+                fr: "Vérifications uniquement",
+            })
+            .to_owned()
     } else {
         match language {
             Language::English => format!("{on} of {all} on"),
             Language::PortugueseBrazil => format!("{on} de {all} ativados"),
+            Language::Spanish => format!("{on} de {all} activados"),
+            Language::French => format!("{on} sur {all} activés"),
         }
     };
     Button::new()
@@ -343,13 +431,21 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     if attention_count > 0 {
         content.push(KeyedView::new(
             "attention-heading",
-            widgets::heading(
-                language.pick(Text { en: "Needs attention", pt_br: "Requer atenção" }),
-            ),
+            widgets::heading(language.pick(Text {
+                en: "Needs attention",
+                pt_br: "Requer atenção",
+                es: "Requiere atención",
+                fr: "Demande votre attention",
+            })),
         ));
         content.push(KeyedView::new("attention", attention(app, context)));
     }
-    let right_now = language.pick(Text { en: "Right now", pt_br: "Agora" });
+    let right_now = language.pick(Text {
+        en: "Right now",
+        pt_br: "Agora",
+        es: "Ahora mismo",
+        fr: "En ce moment",
+    });
     if app.hardware_loading() {
         // The row keeps its place while the list is on its way, so the
         // tweaks below don't move when the readings arrive.
@@ -367,32 +463,53 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     Button::new()
                         .style(ButtonStyle::Subtle)
                         .on_click(app.press(Press::Go(Page::Sensors), context))
-                        .content(
-                            language.pick(Text { en: "All sensors", pt_br: "Todos os sensores" }),
-                        ),
+                        .content(language.pick(Text {
+                            en: "All sensors",
+                            pt_br: "Todos os sensores",
+                            es: "Todos los sensores",
+                            fr: "Tous les capteurs",
+                        })),
                 ),
             )),
         ));
         content.push(KeyedView::new("readings", readings(app)));
     }
     let heading = if app.level() == ViewLevel::Simple {
-        language.pick(Text { en: "Make Windows yours", pt_br: "Deixe o Windows do seu jeito" })
+        language.pick(Text {
+            en: "Make Windows yours",
+            pt_br: "Deixe o Windows do seu jeito",
+            es: "Haz Windows a tu manera",
+            fr: "Un Windows à votre façon",
+        })
     } else {
-        language.pick(Text { en: "Tweaks", pt_br: "Ajustes" })
+        language.pick(Text { en: "Tweaks", pt_br: "Ajustes", es: "Ajustes", fr: "Réglages" })
     };
     content.push(KeyedView::new("categories-heading", widgets::heading(heading)));
     content.push(KeyedView::new("categories", categories(app, context)));
 
     let computer = &app.snapshot.system.summary.computer;
     let subtitle = if computer.is_empty() {
-        language.pick(Text { en: "This PC at a glance.", pt_br: "Resumo deste PC." }).to_owned()
+        language
+            .pick(Text {
+                en: "This PC at a glance.",
+                pt_br: "Resumo deste PC.",
+                es: "Este PC de un vistazo.",
+                fr: "Ce PC en un coup d'œil.",
+            })
+            .to_owned()
     } else {
         match language {
             Language::English => format!("{computer} at a glance."),
             Language::PortugueseBrazil => format!("Resumo de {computer}."),
+            Language::Spanish => format!("{computer} de un vistazo."),
+            Language::French => format!("{computer} en un coup d'œil."),
         }
     };
-    widgets::page(language.pick(Text { en: "Home", pt_br: "Início" }), &subtitle, content)
+    widgets::page(
+        language.pick(Text { en: "Home", pt_br: "Início", es: "Inicio", fr: "Accueil" }),
+        &subtitle,
+        content,
+    )
 }
 
 #[cfg(test)]

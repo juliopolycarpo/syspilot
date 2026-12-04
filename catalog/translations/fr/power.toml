@@ -1,0 +1,25 @@
+# French (fr) translations for catalog/tweaks/power.toml.
+
+[[tweak]]
+id = "power.disk-idle-timeout-ac"
+title = "Garder le disque dur allumé sur secteur"
+summary = "Les disques durs restent alimentés quand le PC est sur secteur, donc un disque en veille ne retarde plus l'ouverture des fichiers."
+side-effects = "Les disques consomment de l'énergie au repos quand le PC est sur secteur."
+
+[[tweak]]
+id = "power.core-parking-ac"
+title = "Garder tous les cœurs du processeur actifs sur secteur"
+summary = "Chaque cœur du processeur reste disponible quand le PC est sur secteur au lieu d'être mis en veille au repos, au prix d'une consommation au repos plus élevée."
+side-effects = "Consommation et chaleur plus élevées au repos quand le PC est sur secteur."
+
+[[tweak]]
+id = "power.power-throttling"
+title = "Désactiver la limitation de l'alimentation"
+summary = "Windows cesse de ralentir les applications pour économiser l'énergie, donc les tâches en arrière-plan peuvent s'exécuter plus vite mais consomment plus."
+side-effects = "Consommation plus élevée et autonomie réduite sur les portables."
+
+[[tweak]]
+id = "power.processor-minimum-state-ac"
+title = "Garder le processeur à pleine vitesse sur secteur"
+summary = "Le processeur ne ralentit pas au repos quand le PC est sur secteur, au prix d'une consommation et d'une chaleur plus élevées au repos."
+side-effects = "Consommation et chaleur plus élevées au repos quand le PC est sur secteur."

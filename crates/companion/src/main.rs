@@ -13,7 +13,7 @@
 //! reserve (see [`dialog`]).
 //!
 //! `syspilot-companion --instance <name> --from <version> --app <path>
-//! [--to <version>] [--theme system|light|dark] [--language system|en|pt-br]`
+//! [--to <version>] [--theme system|light|dark] [--language system|en|es|fr|pt-br]`
 #![windows_subsystem = "windows"]
 
 mod access;
@@ -99,7 +99,10 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             }
             "--language" => {
                 language = LanguageChoice::parse(&value).ok_or_else(|| {
-                    format!("(--language): expected system | en | pt-br | received: {value}")
+                    format!(
+                        "(--language): expected {} | received: {value}",
+                        LanguageChoice::arguments()
+                    )
                 })?;
             }
             other => {
@@ -571,10 +574,10 @@ mod tests {
             "(--theme): expected system | light | dark | received: Dark"
         );
         let bad_lang =
-            parse(&arguments("--instance SysPilot --from 0.3.0 --app a.exe --language fr"));
+            parse(&arguments("--instance SysPilot --from 0.3.0 --app a.exe --language de"));
         assert_eq!(
             bad_lang.unwrap_err(),
-            "(--language): expected system | en | pt-br | received: fr"
+            "(--language): expected system | en | es | fr | pt-br | received: de"
         );
     }
 

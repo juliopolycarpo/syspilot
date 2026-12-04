@@ -22,17 +22,23 @@ pub enum Language {
     English,
     /// Brazilian Portuguese (`pt-BR`).
     PortugueseBrazil,
+    /// Spanish (`es`), neutral for Spain and Latin America.
+    Spanish,
+    /// French (`fr`).
+    French,
 }
 
 impl Language {
-    /// Every supported language, in display order.
-    pub const ALL: [Self; 2] = [Self::English, Self::PortugueseBrazil];
+    /// Every supported language, in display order: by its own name.
+    pub const ALL: [Self; 4] = [Self::English, Self::Spanish, Self::French, Self::PortugueseBrazil];
 
     /// Short kebab-case tag used on the command line and in preferences.
     pub fn tag(self) -> &'static str {
         match self {
             Self::English => "en",
             Self::PortugueseBrazil => "pt-br",
+            Self::Spanish => "es",
+            Self::French => "fr",
         }
     }
 
@@ -41,12 +47,10 @@ impl Language {
         Self::ALL.into_iter().find(|language| language.tag() == tag)
     }
 
-    /// BCP-47 tag of this language (`en-US`, `pt-BR`).
-    pub fn bcp47(self) -> &'static str {
-        match self {
-            Self::English => "en-US",
-            Self::PortugueseBrazil => "pt-BR",
-        }
+    /// The tags of every language, as an error message lists what it
+    /// expected: `en | es | fr | pt-br`.
+    pub fn tags() -> String {
+        Self::ALL.map(Self::tag).join(" | ")
     }
 
     /// Name of this language written in itself, so a user who switched to a
@@ -55,6 +59,8 @@ impl Language {
         match self {
             Self::English => "English",
             Self::PortugueseBrazil => "Português (Brasil)",
+            Self::Spanish => "Español",
+            Self::French => "Français",
         }
     }
 
@@ -74,6 +80,8 @@ impl Language {
         match self {
             Self::English => text.en,
             Self::PortugueseBrazil => text.pt_br,
+            Self::Spanish => text.es,
+            Self::French => text.fr,
         }
     }
 }
@@ -91,6 +99,10 @@ pub struct Text<T> {
     pub en: T,
     /// Brazilian Portuguese.
     pub pt_br: T,
+    /// Spanish.
+    pub es: T,
+    /// French.
+    pub fr: T,
 }
 
 /// The language preference the user chose in Settings or passed on the
@@ -107,19 +119,23 @@ pub enum LanguageChoice {
     /// Always Brazilian Portuguese.
     #[serde(rename = "pt-br")]
     PortugueseBrazil,
+    /// Always Spanish.
+    #[serde(rename = "es")]
+    Spanish,
+    /// Always French.
+    #[serde(rename = "fr")]
+    French,
 }
 
 impl LanguageChoice {
-    /// Every choice, in display order.
-    pub const ALL: [Self; 3] = [Self::System, Self::English, Self::PortugueseBrazil];
+    /// Every choice, in display order: the Windows setting, then each
+    /// language in [`Language::ALL`]'s order.
+    pub const ALL: [Self; 5] =
+        [Self::System, Self::English, Self::Spanish, Self::French, Self::PortugueseBrazil];
 
     /// The value on the command line and in `app.toml`.
     pub fn argument(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::English => "en",
-            Self::PortugueseBrazil => "pt-br",
-        }
+        self.fixed().map_or("system", Language::tag)
     }
 
     /// Reads a value written by [`Self::argument`].
@@ -127,36 +143,47 @@ impl LanguageChoice {
         Self::ALL.into_iter().find(|choice| choice.argument() == argument)
     }
 
+    /// The arguments of every choice, as an error message lists what it
+    /// expected: `system | en | es | fr | pt-br`.
+    pub fn arguments() -> String {
+        Self::ALL.map(Self::argument).join(" | ")
+    }
+
+    /// The language this choice always uses, or `None` for
+    /// [`Self::System`].
+    pub fn fixed(self) -> Option<Language> {
+        match self {
+            Self::System => None,
+            Self::English => Some(Language::English),
+            Self::PortugueseBrazil => Some(Language::PortugueseBrazil),
+            Self::Spanish => Some(Language::Spanish),
+            Self::French => Some(Language::French),
+        }
+    }
+
     /// Display label in the language selector. Explicit languages stay in
     /// their own script; `System` follows the active `language`.
     pub fn label(self, language: Language) -> &'static str {
-        match self {
-            Self::System => match language {
-                Language::English => "Use Windows setting",
-                Language::PortugueseBrazil => "Usar configuração do Windows",
-            },
-            Self::English => Language::English.native_name(),
-            Self::PortugueseBrazil => Language::PortugueseBrazil.native_name(),
+        match self.fixed() {
+            Some(fixed) => fixed.native_name(),
+            None => language.pick(Text {
+                en: "Use Windows setting",
+                pt_br: "Usar configuração do Windows",
+                es: "Usar la configuración de Windows",
+                fr: "Utiliser le paramètre de Windows",
+            }),
         }
     }
 
     /// Resolves this choice against `windows_languages`.
     pub fn resolve(self, windows_languages: &[String]) -> Language {
-        match self {
-            Self::System => Language::from_windows_list(windows_languages),
-            Self::English => Language::English,
-            Self::PortugueseBrazil => Language::PortugueseBrazil,
-        }
+        self.fixed().unwrap_or_else(|| Language::from_windows_list(windows_languages))
     }
 
     /// Resolves this choice for the current Windows user, querying Windows
     /// only when set to [`Self::System`].
     pub fn resolve_for_system(self) -> Language {
-        match self {
-            Self::System => Language::from_windows(),
-            Self::English => Language::English,
-            Self::PortugueseBrazil => Language::PortugueseBrazil,
-        }
+        self.fixed().unwrap_or_else(Language::from_windows)
     }
 }
 
@@ -165,6 +192,8 @@ impl From<Language> for LanguageChoice {
         match language {
             Language::English => Self::English,
             Language::PortugueseBrazil => Self::PortugueseBrazil,
+            Language::Spanish => Self::Spanish,
+            Language::French => Self::French,
         }
     }
 }
@@ -177,24 +206,27 @@ mod tests {
     fn every_language_survives_its_tag() {
         for language in Language::ALL {
             assert_eq!(Language::parse_tag(language.tag()), Some(language), "{language:?}");
-            assert!(!language.bcp47().is_empty(), "{language:?}");
             assert!(!language.native_name().is_empty(), "{language:?}");
         }
-        for other in ["", "EN", "pt-BR", "pt", "fr", "system"] {
+        for other in ["", "EN", "pt-BR", "pt", "es-ES", "fr-FR", "de", "system"] {
             assert_eq!(
                 Language::parse_tag(other),
                 None,
                 "(language tag): expected {other:?} to be refused | received: a language"
             );
         }
+        assert_eq!(Language::tags(), "en | es | fr | pt-br");
     }
 
     #[test]
     fn pick_returns_the_field_named_after_the_language() {
-        let text = Text { en: "Home", pt_br: "Início" };
-        for (language, expected) in
-            [(Language::English, "Home"), (Language::PortugueseBrazil, "Início")]
-        {
+        let text = Text { en: "Home", pt_br: "Início", es: "Inicio", fr: "Accueil" };
+        for (language, expected) in [
+            (Language::English, "Home"),
+            (Language::PortugueseBrazil, "Início"),
+            (Language::Spanish, "Inicio"),
+            (Language::French, "Accueil"),
+        ] {
             assert_eq!(
                 language.pick(text),
                 expected,
@@ -207,36 +239,55 @@ mod tests {
     fn every_language_choice_survives_its_argument() {
         for choice in LanguageChoice::ALL {
             assert_eq!(LanguageChoice::parse(choice.argument()), Some(choice), "{choice:?}");
+            assert_eq!(
+                choice.fixed().map(LanguageChoice::from).unwrap_or(LanguageChoice::System),
+                choice,
+                "({choice:?}): expected its language to choose it again"
+            );
         }
-        for other in ["", "System", "EN", "pt-BR", "es"] {
+        for other in ["", "System", "EN", "pt-BR", "es-ES", "de"] {
             assert_eq!(
                 LanguageChoice::parse(other),
                 None,
                 "(language choice): expected {other:?} to be refused | received: a choice"
             );
         }
+        assert_eq!(LanguageChoice::arguments(), "system | en | es | fr | pt-br");
     }
 
     #[test]
     fn explicit_choice_overrides_windows_languages() {
         let pt = vec!["pt-BR".to_owned()];
         let en = vec!["en-US".to_owned()];
+        let fr = vec!["fr-CA".to_owned()];
         assert_eq!(LanguageChoice::English.resolve(&pt), Language::English);
         assert_eq!(LanguageChoice::PortugueseBrazil.resolve(&en), Language::PortugueseBrazil);
+        assert_eq!(LanguageChoice::Spanish.resolve(&fr), Language::Spanish);
+        assert_eq!(LanguageChoice::French.resolve(&en), Language::French);
         assert_eq!(LanguageChoice::System.resolve(&pt), Language::PortugueseBrazil);
         assert_eq!(LanguageChoice::System.resolve(&en), Language::English);
+        assert_eq!(LanguageChoice::System.resolve(&fr), Language::French);
     }
 
     #[test]
     fn system_label_follows_active_language_and_explicit_names_stay_native() {
-        assert_eq!(LanguageChoice::System.label(Language::English), "Use Windows setting");
-        assert_eq!(
-            LanguageChoice::System.label(Language::PortugueseBrazil),
-            "Usar configuração do Windows"
-        );
+        for (active, expected) in [
+            (Language::English, "Use Windows setting"),
+            (Language::PortugueseBrazil, "Usar configuração do Windows"),
+            (Language::Spanish, "Usar la configuración de Windows"),
+            (Language::French, "Utiliser le paramètre de Windows"),
+        ] {
+            assert_eq!(LanguageChoice::System.label(active), expected, "({active:?})");
+        }
         for active in Language::ALL {
-            assert_eq!(LanguageChoice::English.label(active), "English");
-            assert_eq!(LanguageChoice::PortugueseBrazil.label(active), "Português (Brasil)");
+            for (choice, native) in [
+                (LanguageChoice::English, "English"),
+                (LanguageChoice::PortugueseBrazil, "Português (Brasil)"),
+                (LanguageChoice::Spanish, "Español"),
+                (LanguageChoice::French, "Français"),
+            ] {
+                assert_eq!(choice.label(active), native, "({choice:?} in {active:?})");
+            }
         }
     }
 }

@@ -1,0 +1,134 @@
+# Spanish (es) translations for catalog/tweaks/security.toml.
+
+[[tweak]]
+id = "security.lsa-protection"
+title = "Ejecutar LSA como proceso protegido"
+summary = "La Autoridad de seguridad local, que guarda las credenciales de inicio de sesión, se ejecuta como un proceso protegido en el que solo se pueden cargar complementos y controladores firmados correctamente."
+side-effects = "Los complementos y controladores de LSA que no están firmados correctamente no se cargan. Un depurador no puede asociarse a LSASS mientras se ejecuta como proceso protegido."
+
+[[tweak]]
+id = "security.memory-integrity"
+title = "Activar Integridad de memoria"
+summary = "Windows comprueba el código del kernel con protección basada en virtualización y bloquea los controladores que no pasan la comprobación."
+side-effects = "Los controladores que no son compatibles se bloquean. Microsoft advierte que el sistema puede fallar si se cargan controladores incompatibles, así que pruébalo primero en un solo PC."
+
+[[tweak]]
+id = "security.ntlmv2-only"
+title = "Exigir NTLMv2 para iniciar sesión en la red"
+summary = "Este PC se autentica en los servidores de red solo con NTLMv2, nunca con las respuestas LM o NTLM más antiguas."
+side-effects = "Los servidores, dispositivos NAS e impresoras que solo admiten LM o NTLM ya no pueden autenticarse."
+
+[[tweak]]
+id = "security.smb-client-signing"
+title = "Exigir la firma SMB en las conexiones salientes"
+summary = "Este PC se niega a usar recursos compartidos SMB en servidores que no firman sus mensajes."
+side-effects = "Ya no se puede acceder a los servidores y dispositivos que no admiten la firma SMB."
+
+[[tweak]]
+id = "security.smb-server-signing"
+title = "Exigir la firma SMB en las conexiones entrantes"
+summary = "Este PC rechaza las conexiones SMB de clientes que no firman sus mensajes."
+side-effects = "Los clientes y dispositivos que no admiten la firma SMB ya no pueden usar los recursos compartidos de este PC."
+
+[[tweak]]
+id = "security.smb1-server"
+title = "Desactivar el servidor SMBv1"
+summary = "Este PC ya no acepta conexiones SMBv1. SMB 2 y SMB 3 siguen funcionando."
+side-effects = "Los equipos y programas antiguos que solo usan SMBv1 ya no pueden conectarse a los recursos compartidos de este PC."
+
+[[tweak]]
+id = "security.llmnr"
+title = "Desactivar LLMNR"
+summary = "Windows deja de usar la resolución de nombres de multidifusión local de vínculo (LLMNR), un recurso alternativo al que puede responder cualquier dispositivo de la red local."
+side-effects = "Los dispositivos de la subred local que no tienen registro DNS dejan de resolverse por nombre mediante LLMNR."
+
+[[tweak]]
+id = "security.wdigest"
+title = "Desactivar el almacenamiento en caché de credenciales WDigest"
+summary = "Windows no guarda en memoria las credenciales de inicio de sesión de WDigest, donde el malware podría leerlas."
+side-effects = "Microsoft indica que es posible que se te pidan las credenciales más a menudo cuando usas WDigest."
+
+[[tweak]]
+id = "security.printer-driver-installation"
+title = "Exigir derechos de administrador para instalar controladores de impresora"
+summary = "Solo los administradores pueden instalar controladores de impresora desde un servidor de impresión mediante Point and Print."
+side-effects = "Los usuarios estándar ya no pueden instalar controladores de impresora desde un servidor de impresión. Tiene que hacerlo un administrador."
+
+[[tweak]]
+id = "security.insecure-guest-logons"
+title = "Bloquear los inicios de sesión de invitado no seguros en SMB"
+summary = "Este PC rechaza los inicios de sesión de invitado en servidores SMB que no piden credenciales."
+side-effects = "Microsoft indica que los dispositivos NAS domésticos suelen depender de inicios de sesión de invitado no seguros, así que dejan de funcionar hasta que les configures credenciales."
+
+[[tweak]]
+id = "security.autorun"
+title = "Desactivar Ejecución automática en todos los tipos de unidad"
+summary = "Windows nunca ejecuta los comandos de un archivo autorun.inf cuando insertas una unidad o un disco."
+side-effects = "Los discos y unidades que dependían de Ejecución automática ya no inician sus instaladores por sí solos."
+
+[[tweak]]
+id = "security.autoplay-non-volume-devices"
+title = "Desactivar Reproducción automática para teléfonos y cámaras"
+summary = "Conectar un teléfono, una cámara u otro dispositivo MTP ya no inicia Reproducción automática."
+side-effects = "Windows ya no ofrece importar fotos ni abrir una aplicación cuando conectas un teléfono o una cámara; ábrela tú mismo."
+
+[[tweak]]
+id = "security.solicited-remote-assistance"
+title = "Desactivar Asistencia remota solicitada"
+summary = "Nadie puede pedir ayuda mediante Asistencia remota en este PC, y no se pueden usar programas de mensajería instantánea para conectarse a él."
+side-effects = "Las invitaciones de Asistencia remota enviadas por correo electrónico, transferencia de archivos o mensajería instantánea dejan de funcionar."
+
+[[tweak]]
+id = "security.offered-remote-assistance"
+title = "Desactivar Asistencia remota ofrecida"
+summary = "El personal de soporte no puede ofrecer Asistencia remota a este PC a menos que alguien aquí la haya pedido."
+side-effects = "Los servicios de soporte que ofrecen Asistencia remota sin invitación ya no pueden llegar a este PC."
+
+[[tweak]]
+id = "security.remote-desktop"
+title = "Bloquear las conexiones de Escritorio remoto a este PC"
+summary = "Nadie puede conectarse a este PC con Escritorio remoto. Conectarse desde este PC a otros sigue funcionando."
+side-effects = "No puedes acceder a este PC con Escritorio remoto, ni siquiera desde tus otros dispositivos."
+
+[[tweak]]
+id = "security.powershell-scripts"
+title = "Bloquear los scripts de Windows PowerShell"
+summary = "Windows PowerShell no ejecuta ningún archivo de script, sea cual sea la directiva de ejecución que configure un usuario o un programa. Los comandos escritos en la línea de comandos se siguen ejecutando."
+side-effects = "Los instaladores, tareas programadas y herramientas que ejecutan archivos .ps1 mediante Windows PowerShell fallan, y los scripts de perfil de PowerShell ya no se cargan."
+
+[[tweak]]
+id = "security.remote-desktop-nla"
+title = "Exigir NLA para las conexiones entrantes de Escritorio remoto"
+summary = "Los usuarios de Escritorio remoto deben autenticarse antes de que se cree una sesión, lo que limita lo que puede alcanzar un cliente no autenticado."
+side-effects = "Los clientes de Escritorio remoto que no admiten Autenticación a nivel de red ya no pueden conectarse."
+
+[[tweak]]
+id = "security.speculative-execution-mitigations"
+title = "Desactivar las mitigaciones de Spectre variante 2 y Meltdown"
+summary = "Windows deja de aplicar sus mitigaciones para las vulnerabilidades de CPU Spectre variante 2 (CVE-2017-5715) y Meltdown (CVE-2017-5754)."
+risk = "Los programas que se ejecutan en este PC, incluidos los malintencionados, pueden leer memoria que no deberían poder ver, como contraseñas y claves de otros programas o del kernel, mediante ataques de canal lateral de la CPU."
+
+[[tweak]]
+id = "security.audit-secure-boot"
+title = "Comprobar que Arranque seguro esté activado"
+summary = "Indica si Arranque seguro está activado. Windows no puede activarlo, así que solo se comprueba; cámbialo en la configuración de la BIOS."
+
+[[tweak]]
+id = "security.audit-secure-boot-certificates"
+title = "Comprobar que los certificados de Arranque seguro estén actualizados"
+summary = "Indica si están instalados los certificados de Arranque seguro Windows UEFI CA 2023. Windows y el fabricante del PC controlan esa actualización, así que solo se comprueba."
+
+[[tweak]]
+id = "security.audit-uac-enabled"
+title = "Comprobar que UAC esté activado"
+summary = "Indica si Control de cuentas de usuario ejecuta a todos los administradores en Modo de aprobación de administrador. Solo se comprueba, nunca se cambia."
+
+[[tweak]]
+id = "security.audit-uac-secure-desktop"
+title = "Comprobar que los avisos de UAC usen el escritorio seguro"
+summary = "Indica si los avisos de elevación aparecen en el escritorio seguro. Solo se comprueba, nunca se cambia."
+
+[[tweak]]
+id = "security.audit-uac-secure-ui-paths"
+title = "Comprobar que las aplicaciones UIAccess solo se eleven desde ubicaciones seguras"
+summary = "Indica si UAC eleva las aplicaciones UIAccess solo cuando están instaladas en ubicaciones seguras. Solo se comprueba, nunca se cambia."

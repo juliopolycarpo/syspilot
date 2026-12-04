@@ -3485,17 +3485,17 @@ and other tools restore it, so this is the rare case.
 
 **Decision.** Localized strings for `syspilot` and `syspilot-companion` live in
 a shared library crate, `crates/text` (`syspilot-text`), with an exhaustive
-`Language` enum (`English`, `PortugueseBrazil`) and functions that match on
-every variant. The resident service (`syspilot-svc`) never links `syspilot-text`
-and stays language-neutral. Automatic language selection reads the signed-in
-user's ordered display languages with Win32 `GetUserPreferredUILanguages`
-(`MUI_LANGUAGE_NAME`), picks the first supported entry, and falls back to
-English; a `LanguageChoice` preference (`system`, `en`, `pt-br`) overrides it
-when set. A string written at its call site goes through
-`language.pick(Text { en, pt_br })`: each translation sits in a field named
-after its language, so the compiler asks for every field and a translation
-can't land in another language's slot, as it could between positional
-arguments.
+`Language` enum (`English`, `PortugueseBrazil`, `Spanish`, `French`) and
+functions that match on every variant. The resident service (`syspilot-svc`)
+never links `syspilot-text` and stays language-neutral. Automatic language
+selection reads the signed-in user's ordered display languages with Win32
+`GetUserPreferredUILanguages` (`MUI_LANGUAGE_NAME`), picks the first supported
+entry, and falls back to English; a `LanguageChoice` preference (`system`,
+`en`, `pt-br`, `es`, `fr`) overrides it when set. A string written at its call
+site goes through `language.pick(Text { en, pt_br, es, fr })`: each translation
+sits in a field named after its language, so the compiler asks for every field
+and a translation can't land in another language's slot, as it could between
+positional arguments.
 
 **Why.** `windows-reactor` 0.101 exposes no localization API, and the update
 companion cannot load Windows App SDK / MRT Core while Windows Installer

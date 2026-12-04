@@ -1,0 +1,31 @@
+# French (fr) translations for catalog/tweaks/performance.toml.
+
+[[tweak]]
+id = "performance.window-animations"
+title = "Désactiver les animations des fenêtres et des contrôles"
+summary = "Les fenêtres, menus et contrôles s'ouvrent, se ferment et se déplacent sans animation."
+side-effects = "Les menus et fenêtres apparaissent sans effet de fondu ni de glissement."
+
+[[tweak]]
+id = "performance.background-apps"
+title = "Bloquer l'exécution des applications en arrière-plan"
+summary = "Les applications du Microsoft Store ne s'exécutent plus en arrière-plan, elles ne fonctionnent donc que pendant que vous les utilisez."
+side-effects = "Microsoft indique que certaines applications, dont Cortana et la recherche, peuvent ne pas fonctionner comme prévu."
+
+[[tweak]]
+id = "performance.game-recording"
+title = "Désactiver l'enregistrement et la diffusion de jeux"
+summary = "Windows n'enregistre plus vos parties et ne les diffuse plus, donc les outils de capture de la Xbox Game Bar ne sont pas disponibles."
+side-effects = "L'enregistrement de clips et la diffusion depuis la Xbox Game Bar ne fonctionnent plus."
+
+[[tweak]]
+id = "performance.last-access-time"
+title = "Désactiver la mise à jour de la date du dernier accès"
+summary = "Windows ne met plus à jour la date du dernier accès aux fichiers, ce qui évite quelques écritures sur le disque. Les programmes qui s'appuient sur cette date peuvent voir des valeurs périmées."
+side-effects = "Les programmes qui lisent la date du dernier accès, comme certains outils de sauvegarde, peuvent voir des dates périmées."
+
+[[tweak]]
+id = "performance.background-task-cpu-share"
+title = "Réserver moins de temps processeur aux tâches en arrière-plan"
+summary = "Pendant que l'audio, la vidéo ou les jeux utilisent le processeur, les tâches en arrière-plan n'ont la garantie que de 10 % de celui-ci, et ces applications obtiennent le reste."
+side-effects = "Les tâches en arrière-plan comme les téléchargements ou l'indexation peuvent ralentir pendant que l'audio, la vidéo ou les jeux sont actifs."

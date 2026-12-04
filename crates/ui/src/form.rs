@@ -21,6 +21,8 @@ pub fn kinds(language: Language) -> [&'static str; 3] {
         Language::PortugueseBrazil => {
             ["Valor do registro", "Tipo de inicialização de serviço", "Comando"]
         }
+        Language::Spanish => ["Valor del Registro", "Tipo de inicio de servicio", "Comando"],
+        Language::French => ["Valeur du Registre", "Type de démarrage de service", "Commande"],
     }
 }
 
@@ -30,6 +32,12 @@ pub fn scopes(language: Language) -> [&'static str; 2] {
         Language::English => ["This PC (HKEY_LOCAL_MACHINE)", "Every user (HKEY_CURRENT_USER)"],
         Language::PortugueseBrazil => {
             ["Este PC (HKEY_LOCAL_MACHINE)", "Todos os usuários (HKEY_CURRENT_USER)"]
+        }
+        Language::Spanish => {
+            ["Este PC (HKEY_LOCAL_MACHINE)", "Todos los usuarios (HKEY_CURRENT_USER)"]
+        }
+        Language::French => {
+            ["Ce PC (HKEY_LOCAL_MACHINE)", "Chaque utilisateur (HKEY_CURRENT_USER)"]
         }
     }
 }
@@ -43,6 +51,15 @@ pub fn data_types(language: Language) -> [&'static str; 4] {
         Language::PortugueseBrazil => {
             ["Número (DWORD)", "Número grande (QWORD)", "Texto (SZ)", "O valor não deve existir"]
         }
+        Language::Spanish => {
+            ["Número (DWORD)", "Número grande (QWORD)", "Texto (SZ)", "El valor no debe existir"]
+        }
+        Language::French => [
+            "Nombre (DWORD)",
+            "Grand nombre (QWORD)",
+            "Texte (SZ)",
+            "La valeur ne doit pas exister",
+        ],
     }
 }
 
@@ -53,6 +70,10 @@ pub fn start_types(language: Language) -> [&'static str; 4] {
         Language::PortugueseBrazil => {
             ["Automático", "Automático (início atrasado)", "Manual", "Desativado"]
         }
+        Language::Spanish => {
+            ["Automático", "Automático (inicio retrasado)", "Manual", "Deshabilitado"]
+        }
+        Language::French => ["Automatique", "Automatique (début différé)", "Manuel", "Désactivé"],
     }
 }
 
@@ -61,6 +82,8 @@ pub fn accounts(language: Language) -> [&'static str; 2] {
     match language {
         Language::English => ["System", "The signed-in user"],
         Language::PortugueseBrazil => ["Sistema", "O usuário conectado"],
+        Language::Spanish => ["Sistema", "El usuario que inició sesión"],
+        Language::French => ["Système", "L'utilisateur connecté"],
     }
 }
 
@@ -231,6 +254,46 @@ fn refusal(invalid: &InvalidField, language: Language) -> String {
         (_, Language::PortugueseBrazil) => {
             format!("Um valor no formulário não é válido: esperado {}.", invalid.expected)
         }
+        ("registry.key", Language::Spanish) if invalid.expected.starts_with("no hive prefix") => {
+            "La clave empieza por un subárbol como HKEY_LOCAL_MACHINE. Quítalo y elige el subárbol en Dónde.".to_owned()
+        }
+        ("registry.key", Language::French) if invalid.expected.starts_with("no hive prefix") => {
+            "La clé commence par une ruche comme HKEY_LOCAL_MACHINE. Retirez-la et choisissez la ruche sous Emplacement.".to_owned()
+        }
+        ("registry.key", Language::Spanish) => {
+            r"La clave necesita una ruta bajo el subárbol, como SOFTWARE\Fabricante\Clave, sin partes vacías, sin partes de más de 255 caracteres y sin el carácter NUL.".to_owned()
+        }
+        ("registry.key", Language::French) => {
+            r"La clé doit avoir un chemin sous la ruche, comme SOFTWARE\Éditeur\Clé, sans partie vide, sans partie de plus de 255 caractères et sans caractère NUL.".to_owned()
+        }
+        ("registry.name", Language::Spanish) => {
+            "El nombre del valor no puede contener el carácter NUL ni tener más de 16383 caracteres.".to_owned()
+        }
+        ("registry.name", Language::French) => {
+            "Le nom de la valeur ne peut pas contenir de caractère NUL ni dépasser 16383 caractères.".to_owned()
+        }
+        ("registry.data", Language::Spanish) => "Los datos no pueden contener el carácter NUL.".to_owned(),
+        ("registry.data", Language::French) => "Les données ne peuvent pas contenir de caractère NUL.".to_owned(),
+        ("service.service", Language::Spanish) => "El nombre del servicio debe ser su nombre de clave, como Spooler, no su nombre para mostrar. No puede tener más de 256 caracteres ni contener una barra o una barra invertida.".to_owned(),
+        ("service.service", Language::French) => "Le nom du service doit être son nom de clé, comme Spooler, et non son nom complet. Il ne peut pas dépasser 256 caractères ni contenir de barre oblique ou de barre oblique inverse.".to_owned(),
+        ("command.apply.program", Language::Spanish) if invalid.expected.starts_with("arguments") => {
+            "Los argumentos no pueden contener el carácter NUL.".to_owned()
+        }
+        ("command.apply.program", Language::French) if invalid.expected.starts_with("arguments") => {
+            "Les arguments ne peuvent pas contenir de caractère NUL.".to_owned()
+        }
+        ("command.apply.program", Language::Spanish) => {
+            r"El programa necesita una ruta que empiece por una unidad o una variable, como C:\Windows\System32\ipconfig.exe o %SystemRoot%\System32\ipconfig.exe, sin comillas dentro.".to_owned()
+        }
+        ("command.apply.program", Language::French) => {
+            r"Le programme doit avoir un chemin qui commence par un lecteur ou une variable, comme C:\Windows\System32\ipconfig.exe ou %SystemRoot%\System32\ipconfig.exe, sans guillemets à l'intérieur.".to_owned()
+        }
+        (_, Language::Spanish) => {
+            format!("Un valor del formulario no es válido: se esperaba {}.", invalid.expected)
+        }
+        (_, Language::French) => {
+            format!("Une valeur du formulaire n'est pas valide. Attendu\u{a0}: {}.", invalid.expected)
+        }
     }
 }
 
@@ -314,6 +377,8 @@ impl CustomForm {
                     "Os dados precisam de um número inteiro como 1 ou 0x10, não \"{}\".",
                     self.data.trim()
                 ),
+                Language::Spanish => format!("Los datos necesitan un número entero como 1 o 0x10, no \"{}\".", self.data.trim()),
+                Language::French => format!("Les données doivent être un nombre entier comme 1 ou 0x10, pas «\u{a0}{}\u{a0}».", self.data.trim()),
             })
         };
         match self.data_type {
@@ -326,6 +391,8 @@ impl CustomForm {
                     "Os dados precisam de um número de 0 a 4294967295, não {}. Um número grande (QWORD) aceita valores maiores.",
                     self.data.trim()
                 ),
+                Language::Spanish => format!("Los datos necesitan un número de 0 a 4294967295, no {}. Un número grande (QWORD) admite más.", self.data.trim()),
+                Language::French => format!("Les données doivent être un nombre de 0 à 4294967295, pas {}. Un grand nombre (QWORD) peut en contenir davantage.", self.data.trim()),
             }),
             1 => number().map(RegData::Qword),
             2 => Ok(RegData::Sz(self.data.clone())),
@@ -379,6 +446,8 @@ impl CustomForm {
                 .pick(Text {
                     en: "Name needs at least one letter from A to Z or one digit, because SysPilot builds the action's ID from it.",
                     pt_br: "O nome precisa de pelo menos uma letra de A a Z ou um dígito, pois o SysPilot cria o ID da ação a partir dele.",
+                    es: "El nombre necesita al menos una letra de la A a la Z o un dígito, porque SysPilot crea el identificador de la acción a partir de él.",
+                    fr: "Le nom doit contenir au moins une lettre de A à Z ou un chiffre, car SysPilot en tire l'identifiant de l'action.",
                 })
                 .to_owned());
         }
@@ -391,6 +460,12 @@ impl CustomForm {
                 }
                 Language::PortugueseBrazil => {
                     format!("O nome não pode ter mais de {CUSTOM_TITLE_MAX} caracteres.")
+                }
+                Language::Spanish => {
+                    format!("El nombre no puede tener más de {CUSTOM_TITLE_MAX} caracteres.")
+                }
+                Language::French => {
+                    format!("Le nom ne peut pas dépasser {CUSTOM_TITLE_MAX} caractères.")
                 }
             });
         }

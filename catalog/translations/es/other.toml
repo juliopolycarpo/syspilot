@@ -1,0 +1,93 @@
+# Spanish (es) translations for catalog/tweaks/other.toml.
+
+[[tweak]]
+id = "other.transparency"
+title = "Desactivar los efectos de transparencia"
+summary = "Las ventanas y superficies como Inicio y la barra de tareas usan colores sólidos en lugar de translúcidos."
+
+[[tweak]]
+id = "other.start-recommendations"
+title = "Ocultar las recomendaciones en Inicio"
+summary = "El menú Inicio deja de mostrar consejos, accesos directos y aplicaciones nuevas recomendados."
+
+[[tweak]]
+id = "other.widgets"
+title = "Desactivar Widgets"
+summary = "La función Widgets se desactiva, incluido su contenido en la barra de tareas."
+
+[[tweak]]
+id = "other.windows-copilot"
+title = "Desactivar Copilot en Windows"
+summary = "Copilot en Windows y su botón de la barra de tareas se desactivan. La aplicación Microsoft Copilot más reciente no se ve afectada."
+
+[[tweak]]
+id = "other.clipboard-history"
+title = "Desactivar el historial del portapapeles"
+summary = "Windows deja de guardar una lista de lo que copiaste, así que Win+V no tiene nada que mostrar."
+side-effects = "Win+V ya no muestra lo que copiaste antes."
+
+[[tweak]]
+id = "other.consumer-experiences"
+title = "Desactivar las experiencias de consumidor de Microsoft"
+summary = "Windows deja de mostrar sugerencias en Inicio y notificaciones de suscripciones, y deja de instalar aplicaciones promocionadas después de la configuración inicial."
+side-effects = "No tiene efecto en ediciones que no sean Enterprise o Education."
+
+[[tweak]]
+id = "other.windows-spotlight"
+title = "Desactivar todas las funciones de Contenido destacado de Windows"
+summary = "Contenido destacado de Windows en la pantalla de bloqueo, los consejos de Windows y las sugerencias relacionadas se desactivan para el usuario."
+side-effects = "No tiene efecto en ediciones que no sean Enterprise o Education."
+
+[[tweak]]
+id = "other.apps-for-websites"
+title = "Desactivar las aplicaciones para sitios web"
+summary = "Los vínculos de sitios web registrados con una aplicación ya no abren esa aplicación directamente."
+
+[[tweak]]
+id = "other.search-highlights"
+title = "Desactivar los aspectos destacados de la búsqueda"
+summary = "Búsqueda deja de mostrar aspectos destacados en el cuadro de búsqueda y en la página principal de Búsqueda."
+
+[[tweak]]
+id = "other.task-view"
+title = "Ocultar el botón Vista de tareas"
+summary = "El botón Vista de tareas ya no aparece en la barra de tareas."
+side-effects = "El interruptor de Vista de tareas en Configuración aparece atenuado."
+
+[[tweak]]
+id = "other.start-recommended-section"
+title = "Quitar la sección de recomendaciones de Inicio"
+summary = "El menú Inicio ya no muestra la sección Recomendado. \"Ocultar las recomendaciones en Inicio\" solo desactiva sus consejos y accesos directos."
+side-effects = "Los archivos y aplicaciones que Inicio habría recomendado ya no aparecen ahí."
+
+[[tweak]]
+id = "other.start-recently-added-apps"
+title = "Ocultar las aplicaciones agregadas recientemente en Inicio"
+summary = "Inicio ya no muestra las aplicaciones que instalaste hace poco."
+side-effects = "El interruptor Mostrar aplicaciones agregadas recientemente de Configuración aparece atenuado."
+
+[[tweak]]
+id = "other.start-most-used-apps"
+title = "Ocultar las aplicaciones más usadas en Inicio"
+summary = "Inicio ya no muestra las aplicaciones que más usas."
+side-effects = "El interruptor Mostrar aplicaciones más usadas de Configuración aparece atenuado."
+
+[[tweak]]
+id = "other.start-more-pins"
+title = "Mostrar más elementos anclados en Inicio"
+summary = "Inicio da más espacio a las aplicaciones ancladas y menos a los elementos recomendados."
+
+[[tweak]]
+id = "other.autoplay"
+title = "Desactivar Reproducción automática"
+summary = "Windows ya no pregunta qué hacer, ni abre una aplicación, cuando insertas una unidad, una tarjeta de memoria o un disco, o conectas un dispositivo."
+
+[[tweak]]
+id = "other.lock-screen"
+title = "Omitir la pantalla de bloqueo"
+summary = "Al bloquear el PC se muestra directamente la pantalla de inicio de sesión, sin la imagen de la pantalla de bloqueo."
+
+[[tweak]]
+id = "other.game-bar-controller-button"
+title = "Impedir que el botón del mando abra Game Bar"
+summary = "Presionar el botón Xbox de un mando ya no abre Game Bar."

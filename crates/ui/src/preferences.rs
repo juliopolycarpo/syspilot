@@ -43,10 +43,18 @@ impl Theme {
     /// Display name in `language`.
     pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::System => language
-                .pick(Text { en: "Use Windows setting", pt_br: "Usar configuração do Windows" }),
-            Self::Light => language.pick(Text { en: "Light", pt_br: "Claro" }),
-            Self::Dark => language.pick(Text { en: "Dark", pt_br: "Escuro" }),
+            Self::System => language.pick(Text {
+                en: "Use Windows setting",
+                pt_br: "Usar configuração do Windows",
+                es: "Usar la configuración de Windows",
+                fr: "Utiliser le paramètre de Windows",
+            }),
+            Self::Light => {
+                language.pick(Text { en: "Light", pt_br: "Claro", es: "Claro", fr: "Clair" })
+            }
+            Self::Dark => {
+                language.pick(Text { en: "Dark", pt_br: "Escuro", es: "Oscuro", fr: "Sombre" })
+            }
         }
     }
 
@@ -746,6 +754,19 @@ mod tests {
     }
 
     #[test]
+    fn every_language_choice_reads_back_as_saved() {
+        for choice in LanguageChoice::ALL {
+            let saved = Preferences { language: choice, ..chosen() };
+            let text = to_text(&saved).unwrap();
+            assert_eq!(
+                parse(&text).language,
+                choice,
+                "(language): expected the saved choice to read back | file:\n{text}"
+            );
+        }
+    }
+
+    #[test]
     fn one_unreadable_key_leaves_the_others_as_the_user_chose_them() {
         let all_valid = [
             ("level", "\"advanced\""),
@@ -763,7 +784,7 @@ mod tests {
             ("advanced-acknowledged", "\"yes\""),
             ("theme", "\"sepia\""),
             ("theme", "[1]"),
-            ("language", "\"fr\""),
+            ("language", "\"de\""),
             ("language", "7"),
             ("hidden-sensors", "\"board.temp.auxtin1\""),
             ("hidden-sensors", "[1, 2]"),

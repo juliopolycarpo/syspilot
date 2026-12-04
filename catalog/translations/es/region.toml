@@ -1,0 +1,36 @@
+# Spanish (es) translations for catalog/tweaks/region.toml.
+
+[section]
+"Clock" = "Reloj"
+"Spelling and typing" = "Ortografía y escritura"
+
+[[tweak]]
+id = "region.secure-time-seeding"
+title = "Corregir un reloj muy desfasado a partir de conexiones seguras"
+summary = "Cuando el reloj está muy desfasado, por ejemplo después de restablecer la BIOS o con la pila del reloj agotada, Windows lo corrige con la hora que informan los sitios web seguros."
+
+[[tweak]]
+id = "region.correct-any-offset"
+title = "Corregir el reloj sin importar cuánto esté desfasado"
+summary = "Windows ajusta el reloj desde internet incluso cuando la diferencia supera las 15 horas, como ocurre después de restablecer la BIOS."
+risk = "Un servidor de hora que envíe una hora incorrecta puede adelantar o atrasar el reloj sin límite, no solo hasta 15 horas."
+
+[[tweak]]
+id = "region.autocorrect"
+title = "Desactivar la autocorrección de palabras mal escritas"
+summary = "Windows deja de corregir las palabras mal escritas mientras escribes, y la opción aparece atenuada en Configuración."
+
+[[tweak]]
+id = "region.highlight-misspelled"
+title = "Desactivar el resaltado de palabras mal escritas"
+summary = "Windows deja de subrayar las palabras mal escritas mientras escribes, y la opción aparece atenuada en Configuración."
+
+[[tweak]]
+id = "region.text-suggestions"
+title = "Desactivar las sugerencias de texto"
+summary = "Windows deja de sugerir palabras mientras escribes, y la opción aparece atenuada en Configuración."
+
+[[tweak]]
+id = "region.space-after-suggestion"
+title = "Desactivar el espacio después de elegir una sugerencia"
+summary = "Elegir una palabra sugerida ya no agrega un espacio después, y la opción aparece atenuada en Configuración."

@@ -1,0 +1,134 @@
+# French (fr) translations for catalog/tweaks/security.toml.
+
+[[tweak]]
+id = "security.lsa-protection"
+title = "Exécuter la LSA en tant que processus protégé"
+summary = "L'Autorité de sécurité locale, qui détient les informations d'identification de connexion, s'exécute en tant que processus protégé dans lequel seuls les plug-ins et pilotes correctement signés peuvent se charger."
+side-effects = "Les plug-ins et pilotes LSA qui ne sont pas correctement signés ne se chargent pas. Un débogueur ne peut pas s'attacher à LSASS tant qu'il s'exécute en tant que processus protégé."
+
+[[tweak]]
+id = "security.memory-integrity"
+title = "Activer l'intégrité de la mémoire"
+summary = "Windows vérifie le code du noyau avec une protection basée sur la virtualisation et bloque les pilotes qui ne passent pas la vérification."
+side-effects = "Les pilotes incompatibles sont bloqués. Microsoft avertit que le système peut tomber en panne si des pilotes incompatibles se chargent, donc testez d'abord sur un seul PC."
+
+[[tweak]]
+id = "security.ntlmv2-only"
+title = "Exiger NTLMv2 pour la connexion réseau"
+summary = "Ce PC s'authentifie auprès des serveurs réseau uniquement avec NTLMv2, jamais avec les anciennes réponses LM ou NTLM."
+side-effects = "Les serveurs, NAS et imprimantes qui ne prennent en charge que LM ou NTLM ne peuvent plus s'authentifier."
+
+[[tweak]]
+id = "security.smb-client-signing"
+title = "Exiger la signature SMB pour les connexions sortantes"
+summary = "Ce PC refuse d'utiliser les partages de fichiers SMB des serveurs qui ne signent pas leurs messages."
+side-effects = "Les serveurs et appareils qui ne prennent pas en charge la signature SMB ne sont plus accessibles."
+
+[[tweak]]
+id = "security.smb-server-signing"
+title = "Exiger la signature SMB pour les connexions entrantes"
+summary = "Ce PC refuse les connexions SMB des clients qui ne signent pas leurs messages."
+side-effects = "Les clients et appareils qui ne prennent pas en charge la signature SMB ne peuvent plus utiliser les partages de ce PC."
+
+[[tweak]]
+id = "security.smb1-server"
+title = "Désactiver le serveur SMBv1"
+summary = "Ce PC n'accepte plus les connexions SMBv1. SMB 2 et SMB 3 continuent de fonctionner."
+side-effects = "Les anciens ordinateurs et logiciels qui ne parlent que SMBv1 ne peuvent plus se connecter aux partages de ce PC."
+
+[[tweak]]
+id = "security.llmnr"
+title = "Désactiver LLMNR"
+summary = "Windows n'utilise plus la résolution de noms multidiffusion locale (LLMNR), une solution de repli à laquelle n'importe quel appareil du réseau local peut répondre."
+side-effects = "Les appareils du sous-réseau local qui n'ont pas d'enregistrement DNS ne sont plus résolus par leur nom via LLMNR."
+
+[[tweak]]
+id = "security.wdigest"
+title = "Désactiver la mise en cache des informations d'identification WDigest"
+summary = "Windows ne garde pas en mémoire les informations d'identification de connexion WDigest, où un logiciel malveillant pourrait les lire."
+side-effects = "Microsoft indique que vos informations d'identification peuvent vous être demandées plus souvent quand vous utilisez WDigest."
+
+[[tweak]]
+id = "security.printer-driver-installation"
+title = "Exiger les droits d'administrateur pour installer des pilotes d'imprimante"
+summary = "Seuls les administrateurs peuvent installer des pilotes d'imprimante depuis un serveur d'impression via Point and Print."
+side-effects = "Les utilisateurs standard ne peuvent plus installer de pilotes d'imprimante depuis un serveur d'impression. Un administrateur doit le faire."
+
+[[tweak]]
+id = "security.insecure-guest-logons"
+title = "Bloquer les connexions invité SMB non sécurisées"
+summary = "Ce PC refuse les connexions invité aux serveurs SMB qui ne demandent pas d'informations d'identification."
+side-effects = "Microsoft indique que les NAS grand public s'appuient souvent sur des connexions invité non sécurisées, donc ils cessent de fonctionner tant que vous ne leur donnez pas d'informations d'identification."
+
+[[tweak]]
+id = "security.autorun"
+title = "Désactiver AutoRun sur tous les types de lecteurs"
+summary = "Windows n'exécute jamais les commandes d'un fichier autorun.inf quand vous insérez un lecteur ou un disque."
+side-effects = "Les disques et lecteurs qui s'appuyaient sur AutoRun ne lancent plus leurs programmes d'installation d'eux-mêmes."
+
+[[tweak]]
+id = "security.autoplay-non-volume-devices"
+title = "Désactiver l'exécution automatique pour les téléphones et appareils photo"
+summary = "Connecter un téléphone, un appareil photo ou un autre appareil MTP ne lance plus l'exécution automatique."
+side-effects = "Windows ne propose plus d'importer des photos ou d'ouvrir une application quand vous connectez un téléphone ou un appareil photo. Ouvrez-la vous-même."
+
+[[tweak]]
+id = "security.solicited-remote-assistance"
+title = "Désactiver l'Assistance à distance sollicitée"
+summary = "Personne ne peut demander de l'aide par l'Assistance à distance sur ce PC, et les programmes de messagerie instantanée ne peuvent pas servir à s'y connecter."
+side-effects = "Les invitations d'Assistance à distance envoyées par e-mail, transfert de fichier ou messagerie instantanée ne fonctionnent plus."
+
+[[tweak]]
+id = "security.offered-remote-assistance"
+title = "Désactiver l'Assistance à distance proposée"
+summary = "Le personnel d'assistance ne peut pas proposer l'Assistance à distance à ce PC, sauf si quelqu'un ici l'a demandée."
+side-effects = "Les services d'assistance qui proposent l'Assistance à distance sans invitation ne peuvent plus atteindre ce PC."
+
+[[tweak]]
+id = "security.remote-desktop"
+title = "Bloquer les connexions Bureau à distance vers ce PC"
+summary = "Personne ne peut se connecter à ce PC avec Bureau à distance. Les connexions depuis ce PC vers d'autres continuent de fonctionner."
+side-effects = "Vous ne pouvez pas atteindre ce PC avec Bureau à distance, y compris depuis vos autres appareils."
+
+[[tweak]]
+id = "security.powershell-scripts"
+title = "Bloquer les scripts Windows PowerShell"
+summary = "Windows PowerShell n'exécute aucun fichier de script, quelle que soit la stratégie d'exécution définie par un utilisateur ou un programme. Les commandes tapées à l'invite s'exécutent toujours."
+side-effects = "Les programmes d'installation, tâches planifiées et outils qui exécutent des fichiers .ps1 via Windows PowerShell échouent, et les scripts de profil PowerShell ne se chargent plus."
+
+[[tweak]]
+id = "security.remote-desktop-nla"
+title = "Exiger la NLA pour les connexions Bureau à distance entrantes"
+summary = "Les utilisateurs du Bureau à distance doivent s'authentifier avant qu'une session soit créée, ce qui limite ce qu'un client non authentifié peut atteindre."
+side-effects = "Les clients Bureau à distance qui ne prennent pas en charge l'Authentification au niveau du réseau ne peuvent plus se connecter."
+
+[[tweak]]
+id = "security.speculative-execution-mitigations"
+title = "Désactiver les atténuations de Spectre variante 2 et Meltdown"
+summary = "Windows n'applique plus ses atténuations pour les vulnérabilités de processeur Spectre variante 2 (CVE-2017-5715) et Meltdown (CVE-2017-5754)."
+risk = "Les programmes qui s'exécutent sur ce PC, y compris les programmes malveillants, peuvent lire de la mémoire à laquelle ils ne devraient pas avoir accès, comme les mots de passe et les clés d'autres programmes ou du noyau, par des attaques par canal auxiliaire sur le processeur."
+
+[[tweak]]
+id = "security.audit-secure-boot"
+title = "Vérifier que le Démarrage sécurisé est activé"
+summary = "Indique si le Démarrage sécurisé est activé. Windows ne peut pas l'activer, il est donc seulement vérifié. Modifiez-le dans les paramètres du BIOS."
+
+[[tweak]]
+id = "security.audit-secure-boot-certificates"
+title = "Vérifier que les certificats du Démarrage sécurisé sont à jour"
+summary = "Indique si les certificats de Démarrage sécurisé Windows UEFI CA 2023 sont installés. Windows et le fabricant du PC contrôlent cette mise à jour, elle est donc seulement vérifiée."
+
+[[tweak]]
+id = "security.audit-uac-enabled"
+title = "Vérifier que l'UAC est activé"
+summary = "Indique si le Contrôle de compte d'utilisateur exécute tous les administrateurs en mode d'approbation Administrateur. Ce paramètre est seulement vérifié, jamais modifié."
+
+[[tweak]]
+id = "security.audit-uac-secure-desktop"
+title = "Vérifier que les invites de l'UAC utilisent le Bureau sécurisé"
+summary = "Indique si les invites d'élévation s'affichent sur le Bureau sécurisé. Ce paramètre est seulement vérifié, jamais modifié."
+
+[[tweak]]
+id = "security.audit-uac-secure-ui-paths"
+title = "Vérifier que les applications UIAccess ne s'élèvent qu'à partir d'emplacements sécurisés"
+summary = "Indique si l'UAC n'élève les applications UIAccess que lorsqu'elles sont installées dans des emplacements sécurisés. Ce paramètre est seulement vérifié, jamais modifié."

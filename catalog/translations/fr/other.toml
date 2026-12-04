@@ -1,0 +1,93 @@
+# French (fr) translations for catalog/tweaks/other.toml.
+
+[[tweak]]
+id = "other.transparency"
+title = "Désactiver les effets de transparence"
+summary = "Les fenêtres et les surfaces comme Démarrer et la barre des tâches utilisent des couleurs unies au lieu de couleurs translucides."
+
+[[tweak]]
+id = "other.start-recommendations"
+title = "Masquer les recommandations dans Démarrer"
+summary = "Le menu Démarrer n'affiche plus les conseils, raccourcis et nouvelles applications recommandés."
+
+[[tweak]]
+id = "other.widgets"
+title = "Désactiver les Widgets"
+summary = "La fonctionnalité Widgets est désactivée, y compris son contenu dans la barre des tâches."
+
+[[tweak]]
+id = "other.windows-copilot"
+title = "Désactiver Copilot dans Windows"
+summary = "Copilot dans Windows et son bouton dans la barre des tâches sont désactivés. La nouvelle application Microsoft Copilot n'est pas concernée."
+
+[[tweak]]
+id = "other.clipboard-history"
+title = "Désactiver l'historique du Presse-papiers"
+summary = "Windows ne garde plus la liste de ce que vous avez copié, donc Win+V n'a rien à afficher."
+side-effects = "Win+V ne liste plus les copies précédentes."
+
+[[tweak]]
+id = "other.consumer-experiences"
+title = "Désactiver les expériences consommateur de Microsoft"
+summary = "Windows cesse d'afficher des suggestions dans Démarrer et des notifications d'abonnement, et n'installe plus d'applications mises en avant après l'installation."
+side-effects = "Sans effet sur les éditions autres qu'Enterprise et Education."
+
+[[tweak]]
+id = "other.windows-spotlight"
+title = "Désactiver toutes les fonctionnalités Windows à la une"
+summary = "Windows à la une sur l'écran de verrouillage, les conseils Windows et les suggestions associées sont désactivés pour l'utilisateur."
+side-effects = "Sans effet sur les éditions autres qu'Enterprise et Education."
+
+[[tweak]]
+id = "other.apps-for-websites"
+title = "Désactiver les applications pour les sites web"
+summary = "Les liens des sites web associés à une application n'ouvrent plus directement cette application."
+
+[[tweak]]
+id = "other.search-highlights"
+title = "Désactiver les points forts de la recherche"
+summary = "La recherche n'affiche plus de points forts dans la zone de recherche ni sur sa page d'accueil."
+
+[[tweak]]
+id = "other.task-view"
+title = "Masquer le bouton Affichage des tâches"
+summary = "Le bouton Affichage des tâches n'apparaît plus dans la barre des tâches."
+side-effects = "Le bouton bascule Affichage des tâches est grisé dans Paramètres."
+
+[[tweak]]
+id = "other.start-recommended-section"
+title = "Supprimer la section Recommandations de Démarrer"
+summary = "Le menu Démarrer n'affiche plus du tout la section Recommandations. « Masquer les recommandations dans Démarrer » désactive seulement ses conseils et raccourcis."
+side-effects = "Les fichiers et applications que Démarrer aurait recommandés n'y sont plus listés."
+
+[[tweak]]
+id = "other.start-recently-added-apps"
+title = "Masquer les applications récemment ajoutées dans Démarrer"
+summary = "Démarrer ne liste plus les applications que vous avez installées récemment."
+side-effects = "Le bouton bascule Afficher les applications récemment ajoutées est grisé dans Paramètres."
+
+[[tweak]]
+id = "other.start-most-used-apps"
+title = "Masquer les applications les plus utilisées dans Démarrer"
+summary = "Démarrer ne liste plus les applications que vous utilisez le plus."
+side-effects = "Le bouton bascule Afficher les applications les plus utilisées est grisé dans Paramètres."
+
+[[tweak]]
+id = "other.start-more-pins"
+title = "Afficher plus d'épingles dans Démarrer"
+summary = "Démarrer donne plus de place aux applications épinglées et moins aux éléments recommandés."
+
+[[tweak]]
+id = "other.autoplay"
+title = "Désactiver l'exécution automatique"
+summary = "Windows ne demande plus quoi faire, et n'ouvre plus d'application, quand vous insérez un lecteur, une carte mémoire ou un disque, ou que vous connectez un appareil."
+
+[[tweak]]
+id = "other.lock-screen"
+title = "Ignorer l'écran de verrouillage"
+summary = "Verrouiller le PC affiche directement l'écran de connexion, sans l'image de l'écran de verrouillage."
+
+[[tweak]]
+id = "other.game-bar-controller-button"
+title = "Empêcher le bouton de la manette d'ouvrir la Xbox Game Bar"
+summary = "Appuyer sur le bouton Xbox d'une manette de jeu n'ouvre plus la Xbox Game Bar."
