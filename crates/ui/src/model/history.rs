@@ -176,10 +176,10 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
                     format!("Switched to {plan} because the PC is plugged in.")
                 }
                 (Language::PortugueseBrazil, true) => {
-                    format!("Mudou para {plan} porque o PC está na bateria.")
+                    format!("O SysPilot mudou para {plan} porque o PC está na bateria.")
                 }
                 (Language::PortugueseBrazil, false) => {
-                    format!("Mudou para {plan} porque o PC está ligado na tomada.")
+                    format!("O SysPilot mudou para {plan} porque o PC está ligado na tomada.")
                 }
                 (Language::Spanish, true) => {
                     format!("Se cambió a {plan} porque el PC funciona con batería.")
@@ -285,13 +285,15 @@ pub fn cause_text(cause: HistoryCause, language: Language) -> &'static str {
         HistoryCause::SignIn => Text {
             en: "after someone signed in",
             pt_br: "depois que alguém entrou na conta",
-            es: "tras iniciar sesión alguien",
+            es: "después de que alguien iniciara sesión",
             fr: "après l'ouverture d'une session",
         },
+        // Without a pronoun: the line may be about settings or values, and
+        // Portuguese and Spanish give them different genders.
         HistoryCause::ChangedElsewhere => Text {
             en: "after something else changed them",
-            pt_br: "depois que algo as alterou",
-            es: "después de que algo los cambiara",
+            pt_br: "depois de uma alteração externa",
+            es: "tras un cambio externo",
             fr: "après leur modification par autre chose",
         },
     })
@@ -449,6 +451,22 @@ mod tests {
         }
     }
 
+    /// "Something else changed them" ends lines about power settings and
+    /// time settings, feminine in Portuguese and Spanish, and lines about
+    /// tuning values, masculine: it takes no pronoun.
+    #[test]
+    fn the_cause_changed_elsewhere_takes_no_gendered_pronoun() {
+        for language in [Language::PortugueseBrazil, Language::Spanish] {
+            let text = cause_text(HistoryCause::ChangedElsewhere, language);
+            for pronoun in [" as ", " os ", " los ", " las "] {
+                assert!(
+                    !format!(" {text} ").contains(pronoun),
+                    "({language:?}): expected no gendered pronoun {pronoun:?} | received: {text:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn power_lines_are_worded_in_each_language() {
         let balanced = PlanRef { guid: "{b}".into(), name: Some("Balanced".into()) };
@@ -502,7 +520,7 @@ mod tests {
         };
         assert_eq!(
             line(&put_back, Language::Spanish),
-            "SysPilot restauró la zona horaria y el formato regional tras iniciar sesión alguien."
+            "SysPilot restauró la zona horaria y el formato regional después de que alguien iniciara sesión."
         );
         let synced = HistoryNote::ClockSynced { cause: HistoryCause::Restart };
         assert_eq!(
