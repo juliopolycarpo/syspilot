@@ -102,7 +102,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
         return widgets::card()
             .content(widgets::dim(language.pick(Text {
                 en: "Sensor logging can be set up by administrators.",
-                pt_br: "O registro de sensores pode ser configurado por administradores.",
+                pt_br: "O log de sensores pode ser configurado por administradores.",
                 es: "Los administradores pueden configurar el registro de sensores.",
                 fr: "Les administrateurs peuvent configurer le journal des capteurs.",
             })))
@@ -366,10 +366,10 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                     fr: "Paramètres avancés",
                 }),
                 language.pick(Text {
-                    en: "Off by default; remembers your choice. Adds technical detail, fans, tuning, custom actions and history. You can also toggle this in the title bar.",
-                    pt_br: "Desativado por padrão; lembra sua escolha. Adiciona detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico. Você também pode alternar na barra de título.",
-                    es: "Desactivada de forma predeterminada; recuerda tu elección. Agrega detalles técnicos, ventiladores, ajuste fino, acciones personalizadas e historial. También puedes cambiarla en la barra de título.",
-                    fr: "Désactivé par défaut\u{a0}; votre choix est mémorisé. Ajoute les détails techniques, les ventilateurs, le réglage fin, les actions personnalisées et l'historique. Vous pouvez aussi le changer dans la barre de titre.",
+                    en: "Off by default; SysPilot remembers your choice. Adds more settings, technical details, fans, tuning, custom actions and history. You can also change this in the title bar.",
+                    pt_br: "Desativadas por padrão; o SysPilot lembra sua escolha. Adiciona mais configurações, detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico. Você também pode alterar isso na barra de título.",
+                    es: "Desactivada de forma predeterminada; SysPilot recuerda tu elección. Agrega más configuraciones, detalles técnicos, ventiladores, ajuste fino, acciones personalizadas e historial. También puedes cambiarla en la barra de título.",
+                    fr: "Désactivés par défaut\u{a0}; SysPilot mémorise votre choix. Ajoute plus de paramètres, les détails techniques, les ventilateurs, le réglage fin, les actions personnalisées et l'historique. Vous pouvez aussi le changer dans la barre de titre.",
                 }),
                 widgets::check_box(
                     model::show_advanced(language),

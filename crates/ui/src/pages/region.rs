@@ -67,7 +67,7 @@ fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) ->
             ),
             widgets::dim(language.pick(Text {
                 en: "Syncs the clock with the internet after each change here, when Windows starts, when the PC wakes up, and when settings are put back. This fixes a clock that another operating system or a BIOS reset left wrong.",
-                pt_br: "Sincroniza o relógio com a internet após cada alteração aqui, quando o Windows inicia, quando o PC desperta e quando as configurações são restauradas. Isso corrige um relógio desajustado por outro sistema operacional ou por um reset da BIOS.",
+                pt_br: "Sincroniza o relógio com a internet após cada alteração aqui, quando o Windows inicia, quando o PC desperta e quando as configurações são restauradas. Isso corrige um relógio desajustado por outro sistema operacional ou por uma redefinição da BIOS.",
                 es: "Sincroniza el reloj con internet después de cada cambio aquí, cuando se inicia Windows, cuando el PC se reactiva y cuando se restaura la configuración. Esto corrige un reloj que otro sistema operativo o un restablecimiento de la BIOS dejó mal.",
                 fr: "Synchronise l'horloge avec Internet après chaque modification faite ici, au démarrage de Windows, à la sortie de veille du PC et quand les paramètres sont rétablis. Cela corrige une horloge qu'un autre système d'exploitation ou une réinitialisation du BIOS a déréglée.",
             })),

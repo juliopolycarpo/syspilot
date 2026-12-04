@@ -223,7 +223,7 @@ fn state_table(
             "clock",
             widgets::caption(app.language.pick(Text {
                 en: "Clock, MHz",
-                pt_br: "Clock, MHz",
+                pt_br: "Frequência, MHz",
                 es: "Frecuencia, MHz",
                 fr: "Fréquence, MHz",
             }))
@@ -244,9 +244,9 @@ fn state_table(
     let lines = rows.iter().map(|row| {
         let label = match app.language {
             Language::English => format!("{title} state {}", row.state),
-            Language::PortugueseBrazil => format!("{title} estado {}", row.state),
-            Language::Spanish => format!("{title} estado {}", row.state),
-            Language::French => format!("{title} état {}", row.state),
+            Language::PortugueseBrazil => format!("{title}, estado {}", row.state),
+            Language::Spanish => format!("{title}, estado {}", row.state),
+            Language::French => format!("{title}, état {}", row.state),
         };
         let state = widgets::body(format!("{}", row.state))
             .vertical_alignment(VerticalAlignment::Top)
@@ -259,8 +259,8 @@ fn state_table(
                     (format!("{label} clock slider, MHz"), format!("{label} clock, MHz"))
                 }
                 Language::PortugueseBrazil => (
-                    format!("Controle deslizante de clock de {label}, MHz"),
-                    format!("Clock de {label}, MHz"),
+                    format!("Controle deslizante de frequência de {label}, MHz"),
+                    format!("Frequência de {label}, MHz"),
                 ),
                 Language::Spanish => (
                     format!("Control deslizante de frecuencia de {label}, MHz"),
@@ -502,7 +502,7 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             "states-help",
             widgets::caption(app.language.pick(Text {
                 en: "The device moves to higher states as it gets busier. A clock may not be lower than in the state before it.",
-                pt_br: "O dispositivo passa para estados mais altos conforme a carga aumenta. Um clock não pode ser menor que o do estado anterior.",
+                pt_br: "O dispositivo passa para estados mais altos conforme a carga aumenta. Uma frequência não pode ser menor que a do estado anterior.",
                 es: "El dispositivo pasa a estados más altos a medida que tiene más carga. Una frecuencia no puede ser menor que la del estado anterior.",
                 fr: "L'appareil passe à des états plus élevés à mesure que sa charge augmente. Une fréquence ne peut pas être inférieure à celle de l'état précédent.",
             })),
@@ -586,7 +586,7 @@ fn nothing_to_tune(tuning: &TuningStatus, language: Language) -> &'static str {
     } else {
         language.pick(Text {
             en: "No device in this PC has a driver interface SysPilot can tune. Today that is AMD Radeon cards of the RX 400 and RX 500 series, through the Radeon driver.",
-            pt_br: "Nenhum dispositivo neste PC tem uma interface de driver que o SysPilot possa ajustar. Hoje isso inclui placas AMD Radeon das séries RX 400 e RX 500, pelo driver Radeon.",
+            pt_br: "Nenhum dispositivo neste PC tem uma interface de driver que o SysPilot possa ajustar. Hoje são as placas AMD Radeon das séries RX 400 e RX 500, pelo driver Radeon.",
             es: "Ningún dispositivo de este PC tiene una interfaz de controlador que SysPilot pueda ajustar. Hoy son las tarjetas AMD Radeon de las series RX 400 y RX 500, a través del controlador Radeon.",
             fr: "Aucun appareil de ce PC n'a d'interface de pilote que SysPilot puisse régler. Aujourd'hui, ce sont les cartes AMD Radeon des séries RX 400 et RX 500, par le pilote Radeon.",
         })
@@ -603,7 +603,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     });
     let subtitle = app.language.pick(Text {
         en: "Power limits, clocks and voltages of devices whose driver lets them be set.",
-        pt_br: "Limites de energia, clocks e tensões de dispositivos cujo driver permite ajustá-los.",
+        pt_br: "Limites de energia, frequências e tensões de dispositivos cujo driver permite ajustá-los.",
         es: "Límites de potencia, frecuencias y voltajes de los dispositivos cuyo controlador permite cambiarlos.",
         fr: "Limites de puissance, fréquences et tensions des appareils dont le pilote permet de les régler.",
     });

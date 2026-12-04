@@ -1912,10 +1912,10 @@ impl Component for App {
                 .margin(Thickness::new(0.0, 0.0, widgets::GAP_MEDIUM, 0.0))
                 .content(show_advanced)
                 .tooltip(self.language.pick(Text {
-                    en: "Show technical details, fans, tuning, custom actions and history",
-                    pt_br: "Mostrar detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico",
-                    es: "Mostrar detalles técnicos, ventiladores, ajuste fino, acciones personalizadas e historial",
-                    fr: "Afficher les détails techniques, les ventilateurs, le réglage fin, les actions personnalisées et l'historique",
+                    en: "Show more settings, technical details, fans, tuning, custom actions and history",
+                    pt_br: "Mostrar mais configurações, detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico",
+                    es: "Mostrar más configuraciones, detalles técnicos, ventiladores, ajuste fino, acciones personalizadas e historial",
+                    fr: "Afficher plus de paramètres, les détails techniques, les ventilateurs, le réglage fin, les actions personnalisées et l'historique",
                 })),
         );
 
@@ -2070,10 +2070,10 @@ impl App {
                     syspilot_text::format::question(language, show_advanced),
                     language
                         .pick(Text {
-                            en: "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.",
-                            pt_br: "O nível Avançado adiciona configurações que exigem mais cuidado: algumas trocam segurança ou estabilidade por outro benefício, e algumas não podem ser desfeitas exatamente. Cada uma mostra o que altera, qual é o risco e onde a Microsoft documenta.\n\nEle também adiciona ações personalizadas e o histórico do que o SysPilot fez.",
-                            es: "El nivel Avanzado agrega configuraciones que requieren más cuidado: algunas sacrifican seguridad o estabilidad a cambio de otra cosa, y algunas no se pueden deshacer con exactitud. Cada una indica qué cambia, cuál es el riesgo y dónde lo documenta Microsoft.\n\nTambién agrega las acciones personalizadas y el historial de lo que hizo SysPilot.",
-                            fr: "Le niveau Avancé ajoute des paramètres qui demandent plus de prudence\u{a0}: certains échangent de la sécurité ou de la stabilité contre autre chose, et certains ne peuvent pas être annulés exactement. Chacun indique ce qu'il change, quel est le risque et où Microsoft le documente.\n\nIl ajoute aussi les actions personnalisées et l'historique de ce que SysPilot a fait.",
+                            en: "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds fans, tuning, custom actions and the history of what SysPilot did.",
+                            pt_br: "O nível Avançado adiciona configurações que exigem mais cuidado: algumas trocam segurança ou estabilidade por outro benefício, e algumas não podem ser desfeitas exatamente. Cada uma mostra o que altera, qual é o risco e onde a Microsoft documenta.\n\nEle também adiciona ventoinhas, ajuste fino, ações personalizadas e o histórico do que o SysPilot fez.",
+                            es: "El nivel Avanzado agrega configuraciones que requieren más cuidado: algunas sacrifican seguridad o estabilidad a cambio de otra cosa, y algunas no se pueden deshacer con exactitud. Cada una indica qué cambia, cuál es el riesgo y dónde lo documenta Microsoft.\n\nTambién agrega ventiladores, ajuste fino, acciones personalizadas y el historial de lo que hizo SysPilot.",
+                            fr: "Le niveau Avancé ajoute des paramètres qui demandent plus de prudence\u{a0}: certains échangent de la sécurité ou de la stabilité contre autre chose, et certains ne peuvent pas être annulés exactement. Chacun indique ce qu'il change, quel est le risque et où Microsoft le documente.\n\nIl ajoute aussi les ventilateurs, le réglage fin, les actions personnalisées et l'historique de ce que SysPilot a fait.",
                         })
                         .to_owned(),
                     show_advanced,
@@ -2088,7 +2088,7 @@ impl App {
                 },
                 language
                     .pick(Text {
-                        en: "SysPilot stops enforcing it and puts back what was there before, where that is possible.",
+                        en: "SysPilot stops keeping it in place and puts back what was there before, where that's possible.",
                         pt_br: "O SysPilot para de mantê-la e restaura o valor anterior sempre que possível.",
                         es: "SysPilot deja de mantenerla y restaura lo que había antes, cuando es posible.",
                         fr: "SysPilot cesse de la maintenir et rétablit ce qu'il y avait avant, quand c'est possible.",
@@ -2127,7 +2127,7 @@ impl App {
                 match language {
                     Language::English => format!("Set your own clocks and voltages on {name}?"),
                     Language::PortugueseBrazil => {
-                        format!("Definir seus próprios clocks e tensões em {name}?")
+                        format!("Definir suas próprias frequências e tensões em {name}?")
                     }
                     Language::Spanish => format!("¿Establecer tus propias frecuencias y voltajes en {name}?"),
                     Language::French => format!("Définir vos propres fréquences et tensions sur {name}\u{a0}?"),
