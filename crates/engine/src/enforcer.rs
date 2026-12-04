@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use syspilot_proto::action::{Action, PowerAction, Trigger};
-use syspilot_proto::message::{ActionState, ActionStatus, EntryStatus, HistoryEvent, HistoryKind};
+use syspilot_proto::message::{
+    ActionState, ActionStatus, EntryStatus, HistoryEvent, HistoryKind, Inapplicable,
+};
 
 use crate::ops::{self, Detection, Snapshot, Target, WatchSpec};
 use crate::os::{Os, OsError, OsErrorKind, PowerValues};
@@ -95,7 +97,7 @@ pub struct Entry {
     /// Detect-only entry that is never applied.
     pub audit: bool,
     /// Why the entry cannot be used on this system, if so.
-    pub not_applicable: Option<String>,
+    pub not_applicable: Option<Inapplicable>,
 }
 
 /// Why an enabled entry is not enforced: it sets a value that an earlier
@@ -3032,7 +3034,7 @@ mod tests {
         let mut audit = registry_entry("test.audit", Scope::Machine, "Value", 1);
         audit.audit = true;
         let mut old_build = registry_entry("test.new", Scope::Machine, "Value", 1);
-        old_build.not_applicable = Some("needs Windows build 26100 or later".into());
+        old_build.not_applicable = Some(Inapplicable::NeedsBuild { min: 26100, current: 22631 });
         fixture
             .enforcer
             .configure(vec![audit, old_build], ["test.audit".to_owned(), "test.new".to_owned()]);
@@ -3050,7 +3052,9 @@ mod tests {
         );
         assert_eq!(
             status[1].state,
-            ActionState::NotApplicable { reason: "needs Windows build 26100 or later".into() }
+            ActionState::NotApplicable {
+                reason: Inapplicable::NeedsBuild { min: 26100, current: 22631 }
+            }
         );
     }
 
@@ -6174,7 +6178,7 @@ dc = 5
     #[test]
     fn combined_state_is_the_most_severe_part() {
         let failed = ActionState::Failed { error: "x".into() };
-        let not_applicable = ActionState::NotApplicable { reason: "x".into() };
+        let not_applicable = ActionState::NotApplicable { reason: Inapplicable::NoPlanHasSetting };
         assert_eq!(combine([].iter()), ActionState::Unknown);
         assert_eq!(
             combine([ActionState::Compliant, not_applicable.clone()].iter()),

@@ -274,7 +274,7 @@ pub enum ActionState {
     /// The target does not exist on this system, so there is nothing to do.
     NotApplicable {
         /// What is missing.
-        reason: String,
+        reason: Inapplicable,
     },
     /// Per-user state with no user logged on to evaluate it for.
     Unknown,
@@ -283,6 +283,48 @@ pub enum ActionState {
         /// The error.
         error: String,
     },
+}
+
+/// Why an action has nothing to do on this system
+/// ([`ActionState::NotApplicable`]). Sent as data, so that the app says it in
+/// its own language; [`Display`](std::fmt::Display) is the English of the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Inapplicable {
+    /// The service the action sets isn't installed.
+    ServiceMissing {
+        /// The service's key name.
+        service: String,
+    },
+    /// The service is a boot-start or system-start driver, which SysPilot
+    /// leaves alone.
+    BootDriver {
+        /// The service's key name.
+        service: String,
+    },
+    /// No power plan has the setting.
+    NoPlanHasSetting,
+    /// The entry needs a later Windows build than this one.
+    NeedsBuild {
+        /// The first build the entry works on.
+        min: u32,
+        /// This system's build.
+        current: u32,
+    },
+}
+
+impl std::fmt::Display for Inapplicable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ServiceMissing { service } => write!(f, "service {service} isn't installed"),
+            Self::BootDriver { service } => {
+                write!(f, "{service} is a boot-start driver and isn't managed")
+            }
+            Self::NoPlanHasSetting => f.write_str("no power plan has this setting"),
+            Self::NeedsBuild { min, current } => {
+                write!(f, "needs Windows build {min} or later (this is build {current})")
+            }
+        }
+    }
 }
 
 /// State of one action, with the value currently on the system.

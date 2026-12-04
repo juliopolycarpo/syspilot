@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, FanAvailability, FanChannelStatus, FanPhase, FanStatus,
-    HistoryEvent, HistoryKind, POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo, UpdateState,
-    UpdateStatus, tuning_history_device,
+    HistoryEvent, HistoryKind, Inapplicable, POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo,
+    UpdateState, UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -548,7 +548,7 @@ pub fn entry_note(status: &EntryStatus, language: Language) -> Option<String> {
             Language::Spanish => format!("Windows no permite este cambio. {reason}"),
             Language::French => format!("Windows n'autorise pas cette modification. {reason}"),
         }),
-        ActionState::NotApplicable { reason } => Some(sentence(reason)),
+        ActionState::NotApplicable { reason } => Some(inapplicable_text(reason, language)),
         ActionState::Failed { error } => Some(match language {
             Language::English => format!("This couldn't be applied. {error}"),
             Language::PortugueseBrazil => format!("Não foi possível aplicar. {error}"),
@@ -570,6 +570,56 @@ pub fn entry_note(status: &EntryStatus, language: Language) -> Option<String> {
 }
 
 /// Capitalises the first letter and ends with a full stop.
+/// Why an entry has nothing to do on this PC, as a sentence in `language`.
+pub fn inapplicable_text(reason: &Inapplicable, language: Language) -> String {
+    match (reason, language) {
+        (Inapplicable::ServiceMissing { service }, Language::English) => {
+            format!("The {service} service isn't installed on this PC.")
+        }
+        (Inapplicable::ServiceMissing { service }, Language::PortugueseBrazil) => {
+            format!("O serviço {service} não está instalado neste PC.")
+        }
+        (Inapplicable::ServiceMissing { service }, Language::Spanish) => {
+            format!("El servicio {service} no está instalado en este PC.")
+        }
+        (Inapplicable::ServiceMissing { service }, Language::French) => {
+            format!("Le service {service} n'est pas installé sur ce PC.")
+        }
+        (Inapplicable::BootDriver { service }, Language::English) => {
+            format!("{service} is a driver Windows starts at boot, so SysPilot leaves it alone.")
+        }
+        (Inapplicable::BootDriver { service }, Language::PortugueseBrazil) => format!(
+            "{service} é um driver que o Windows inicia na inicialização, então o SysPilot não mexe nele."
+        ),
+        (Inapplicable::BootDriver { service }, Language::Spanish) => format!(
+            "{service} es un controlador que Windows inicia al arrancar, así que SysPilot no lo toca."
+        ),
+        (Inapplicable::BootDriver { service }, Language::French) => format!(
+            "{service} est un pilote que Windows lance au démarrage, SysPilot n'y touche donc pas."
+        ),
+        (Inapplicable::NoPlanHasSetting, _) => language
+            .pick(Text {
+                en: "No power plan on this PC has this setting.",
+                pt_br: "Nenhum plano de energia deste PC tem esta configuração.",
+                es: "Ningún plan de energía de este PC tiene esta configuración.",
+                fr: "Aucun mode de gestion de l'alimentation de ce PC n'a ce paramètre.",
+            })
+            .to_owned(),
+        (Inapplicable::NeedsBuild { min, current }, Language::English) => {
+            format!("This needs Windows build {min} or later. This PC has build {current}.")
+        }
+        (Inapplicable::NeedsBuild { min, current }, Language::PortugueseBrazil) => format!(
+            "Isto precisa da compilação {min} do Windows ou mais recente. Este PC tem a compilação {current}."
+        ),
+        (Inapplicable::NeedsBuild { min, current }, Language::Spanish) => format!(
+            "Esto necesita la compilación {min} de Windows o una posterior. Este PC tiene la compilación {current}."
+        ),
+        (Inapplicable::NeedsBuild { min, current }, Language::French) => format!(
+            "Ceci nécessite la build {min} de Windows ou une version ultérieure. Ce PC a la build {current}."
+        ),
+    }
+}
+
 fn sentence(text: &str) -> String {
     let mut characters = text.trim().chars();
     let Some(first) = characters.next() else { return String::new() };
@@ -3622,7 +3672,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             ),
             (text(true, ActionState::Unknown, false), Some("Can't check"), "on, unknown"),
             (
-                text(false, ActionState::NotApplicable { reason: "x".into() }, false),
+                text(
+                    false,
+                    ActionState::NotApplicable { reason: Inapplicable::NoPlanHasSetting },
+                    false,
+                ),
                 Some("Not available"),
                 "off, not applicable",
             ),
@@ -3786,10 +3840,26 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             ),
             "(contested, retry in 125 s): expected the sentence with 2 min"
         );
-        let absent = ActionState::NotApplicable { reason: "needs Windows build 26100".into() };
+        let reason = Inapplicable::NeedsBuild { min: 26100, current: 22631 };
+        let absent = ActionState::NotApplicable { reason: reason.clone() };
         assert_eq!(
             entry_note(&status("a.b", false, absent), Language::English).unwrap(),
-            "Needs Windows build 26100."
+            "This needs Windows build 26100 or later. This PC has build 22631."
+        );
+        // The service sends the reason as data, so every language words it.
+        for language in Language::ALL {
+            let text = inapplicable_text(&reason, language);
+            assert!(
+                text.contains("26100") && text.contains("22631"),
+                "({language:?} build reason): expected both builds | received: {text:?}"
+            );
+        }
+        assert_eq!(
+            inapplicable_text(
+                &Inapplicable::ServiceMissing { service: "Fax".into() },
+                Language::French
+            ),
+            "Le service Fax n'est pas installé sur ce PC."
         );
         assert_eq!(
             entry_note(&status("a.b", true, ActionState::Compliant), Language::English),
