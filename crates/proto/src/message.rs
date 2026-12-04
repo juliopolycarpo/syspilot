@@ -287,7 +287,7 @@ pub enum ActionState {
 
 /// Why an action has nothing to do on this system
 /// ([`ActionState::NotApplicable`]). Sent as data, so that the app says it in
-/// its own language; [`fmt::Display`] is the English of the command line.
+/// its own language; [`Display`](std::fmt::Display) is the English of the command line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Inapplicable {
     /// The service the action sets isn't installed.
