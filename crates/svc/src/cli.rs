@@ -454,7 +454,10 @@ fn region_section(region: &RegionStatus) -> String {
     if region.held_back {
         let _ = writeln!(out, "  ! {}", syspilot_proto::region::HELD_BACK_TEXT);
     }
-    for problem in region.clock.problem.iter().chain(&region.problem) {
+    if let Some(failure) = &region.clock.problem {
+        let _ = writeln!(out, "  ! The clock couldn't be synced. {failure}");
+    }
+    for problem in &region.problems {
         let _ = writeln!(out, "  ! {problem}");
     }
     out
@@ -1075,12 +1078,12 @@ mod tests {
         view.region.auto_time_zone = Some(false);
         view.region.auto_time = None;
         view.region.held_back = true;
-        view.region.clock.problem = Some("The clock couldn't be synced.".into());
+        view.region.clock.problem = Some(syspilot_proto::region::JobFailure::NoTimeServer);
         let text = render_status(&view);
         for expected in [
             "  Time zone      E. South America Standard Time (set automatically: off)",
             "  Clock          set automatically: unknown, not synced by SysPilot yet",
-            "  ! The clock couldn't be synced.",
+            "  ! The clock couldn't be synced. No time server answered in time.",
         ] {
             assert!(
                 text.contains(expected),

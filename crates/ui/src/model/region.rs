@@ -9,10 +9,13 @@
 use std::rc::Rc;
 
 use syspilot_proto::region::{
-    ClockStatus, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange, RegionChoices, RegionConfig,
-    RegionStatus, UserRegionStatus, input_tip, same_language_tag,
+    ClockStatus, JobFailure, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange, RegionChoices,
+    RegionConfig, RegionProblem, RegionStatus, TimePart, UserPart, UserRegionStatus, input_tip,
+    same_language_tag,
 };
 use syspilot_text::{Language as UiLanguage, Text};
+
+use crate::model;
 
 pub use syspilot_proto::region::HELD_BACK_TEXT;
 
@@ -124,6 +127,260 @@ pub fn held_back_text(language: UiLanguage) -> &'static str {
         es: "Algo siguió cambiando la configuración de hora e idioma, así que SysPilot dejó de restaurarla. Vuelve a aplicarla cuando el otro programa no se esté ejecutando.",
         fr: "Quelque chose modifiait sans cesse les paramètres d'heure et de langue, SysPilot a donc cessé de les rétablir. Appliquez-les à nouveau quand l'autre programme ne s'exécute plus.",
     })
+}
+
+/// The catalog entry that lets Windows correct a clock however far off it
+/// is, which a sync refused as too large calls for.
+const CORRECT_ANY_OFFSET: &str = "region.correct-any-offset";
+
+/// Why the clock couldn't be synced, as sentences in `language`.
+pub fn clock_problem_text(failure: &JobFailure, language: UiLanguage) -> String {
+    let lead = language.pick(Text {
+        en: "The clock couldn't be synced.",
+        pt_br: "Não foi possível sincronizar o relógio.",
+        es: "No se pudo sincronizar el reloj.",
+        fr: "L'horloge n'a pas pu être synchronisée.",
+    });
+    format!("{lead} {}", job_failure_text(failure, language))
+}
+
+/// What went wrong with the time and language settings, as sentences in
+/// `language`, or `None` when nothing did.
+pub fn problems_text(problems: &[RegionProblem], language: UiLanguage) -> Option<String> {
+    let sentences: Vec<String> =
+        problems.iter().map(|problem| problem_text(problem, language)).collect();
+    (!sentences.is_empty()).then(|| sentences.join(" "))
+}
+
+fn problem_text(problem: &RegionProblem, language: UiLanguage) -> String {
+    match problem {
+        RegionProblem::TimeUnread { part, error } => {
+            let part = time_part_name(*part, language);
+            let lead = match language {
+                UiLanguage::English => format!("SysPilot couldn't read {part}."),
+                UiLanguage::PortugueseBrazil => format!("O SysPilot não conseguiu ler {part}."),
+                UiLanguage::Spanish => format!("SysPilot no pudo leer {part}."),
+                UiLanguage::French => format!("SysPilot n'a pas pu lire {part}."),
+            };
+            format!("{lead} {}", model::system_error_text(error, language))
+        }
+        RegionProblem::TimeNotPutBack { part, error } => {
+            let part = time_part_name(*part, language);
+            let lead = match language {
+                UiLanguage::English => format!("SysPilot couldn't put back {part}."),
+                UiLanguage::PortugueseBrazil => {
+                    format!("O SysPilot não conseguiu restaurar {part}.")
+                }
+                UiLanguage::Spanish => format!("SysPilot no pudo restaurar {part}."),
+                UiLanguage::French => format!("SysPilot n'a pas pu rétablir {part}."),
+            };
+            format!("{lead} {}", model::system_error_text(error, language))
+        }
+        RegionProblem::UserUnread(error) => {
+            let lead = language.pick(Text {
+                en: "SysPilot couldn't read your language settings.",
+                pt_br: "O SysPilot não conseguiu ler suas configurações de idioma.",
+                es: "SysPilot no pudo leer tu configuración de idioma.",
+                fr: "SysPilot n'a pas pu lire vos paramètres de langue.",
+            });
+            format!("{lead} {}", model::system_error_text(error, language))
+        }
+        RegionProblem::NoSession => language
+            .pick(Text {
+                en: "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.",
+                pt_br: "Idiomas, teclados e o formato regional só podem ser alterados para uma conta conectada a este PC. Se você abriu o SysPilot como outro administrador, entre com a conta cujas configurações deseja alterar.",
+                es: "Los idiomas, los teclados y el formato regional solo se pueden cambiar para una cuenta que haya iniciado sesión en este PC. Si abriste SysPilot como otro administrador, inicia sesión con la cuenta cuya configuración quieres cambiar.",
+                fr: "Les langues, les claviers et le format régional ne peuvent être modifiés que pour un compte connecté à ce PC. Si vous avez ouvert SysPilot en tant qu'autre administrateur, connectez-vous avec le compte dont vous voulez modifier les paramètres.",
+            })
+            .to_owned(),
+        RegionProblem::UserNotSet { parts, failure } => {
+            let names: Vec<&str> = parts.iter().map(|part| user_part_name(*part, language)).collect();
+            let parts = syspilot_text::format::list(language, &names);
+            let lead = match language {
+                UiLanguage::English => format!("Windows didn't set {parts}."),
+                UiLanguage::PortugueseBrazil => format!("O Windows não definiu {parts}."),
+                UiLanguage::Spanish => format!("Windows no estableció {parts}."),
+                UiLanguage::French => format!("Windows n'a pas défini {parts}."),
+            };
+            format!("{lead} {}", job_failure_text(failure, language))
+        }
+    }
+}
+
+/// A time setting's name in the middle of a sentence.
+fn time_part_name(part: TimePart, language: UiLanguage) -> &'static str {
+    match part {
+        TimePart::TimeZone => language.pick(Text {
+            en: "the time zone",
+            pt_br: "o fuso horário",
+            es: "la zona horaria",
+            fr: "le fuseau horaire",
+        }),
+        TimePart::AutoTimeZone => language.pick(Text {
+            en: "the automatic time zone setting",
+            pt_br: "o ajuste automático do fuso horário",
+            es: "el ajuste automático de la zona horaria",
+            fr: "le réglage automatique du fuseau horaire",
+        }),
+        TimePart::AutoTime => language.pick(Text {
+            en: "the automatic time setting",
+            pt_br: "o ajuste automático do horário",
+            es: "el ajuste automático de la hora",
+            fr: "le réglage automatique de l'heure",
+        }),
+    }
+}
+
+/// A language setting's name in the middle of a sentence.
+fn user_part_name(part: UserPart, language: UiLanguage) -> &'static str {
+    match part {
+        UserPart::Languages => language.pick(Text {
+            en: "the languages and keyboards",
+            pt_br: "os idiomas e teclados",
+            es: "los idiomas y teclados",
+            fr: "les langues et claviers",
+        }),
+        UserPart::DefaultKeyboard => language.pick(Text {
+            en: "the default keyboard",
+            pt_br: "o teclado padrão",
+            es: "el teclado predeterminado",
+            fr: "le clavier par défaut",
+        }),
+        UserPart::DisplayLanguage => language.pick(Text {
+            en: "the Windows display language",
+            pt_br: "o idioma de exibição do Windows",
+            es: "el idioma para mostrar de Windows",
+            fr: "la langue d'affichage de Windows",
+        }),
+        UserPart::Format => language.pick(Text {
+            en: "the regional format",
+            pt_br: "o formato regional",
+            es: "el formato regional",
+            fr: "le format régional",
+        }),
+        UserPart::Location => language.pick(Text {
+            en: "the country or region",
+            pt_br: "o país ou região",
+            es: "el país o región",
+            fr: "le pays ou la région",
+        }),
+    }
+}
+
+/// Why a job didn't do what it was started for, as sentences in `language`.
+fn job_failure_text(failure: &JobFailure, language: UiLanguage) -> String {
+    match failure {
+        JobFailure::Refused { step, .. } => {
+            let step = user_part_name(*step, language);
+            match language {
+                UiLanguage::English => format!("Windows refused to change {step}."),
+                UiLanguage::PortugueseBrazil => format!("O Windows não permitiu alterar {step}."),
+                UiLanguage::Spanish => format!("Windows no permitió cambiar {step}."),
+                UiLanguage::French => format!("Windows n'a pas permis de modifier {step}."),
+            }
+        }
+        JobFailure::ExitCode { program, code } => {
+            // w32tm's codes are HRESULTs, which Microsoft writes in hexadecimal.
+            let code = if program == "w32tm" {
+                format!("0x{:08X}", *code as u32)
+            } else {
+                code.to_string()
+            };
+            match language {
+                UiLanguage::English => format!("{program} ended with code {code}."),
+                UiLanguage::PortugueseBrazil => {
+                    format!("O {program} terminou com o código {code}.")
+                }
+                UiLanguage::Spanish => format!("{program} terminó con el código {code}."),
+                UiLanguage::French => format!("{program} s'est terminé avec le code {code}."),
+            }
+        }
+        JobFailure::NotSignedIn => language
+            .pick(Text {
+                en: "The account isn't signed in.",
+                pt_br: "A conta não está conectada.",
+                es: "La cuenta no ha iniciado sesión.",
+                fr: "Le compte n'est pas connecté.",
+            })
+            .to_owned(),
+        JobFailure::TimedOut { seconds } => {
+            let after = syspilot_text::format::duration(language, *seconds);
+            match language {
+                UiLanguage::English => {
+                    format!("It was still running after {after} and was stopped.")
+                }
+                UiLanguage::PortugueseBrazil => {
+                    format!("Ainda estava em execução após {after} e foi interrompido.")
+                }
+                UiLanguage::Spanish => {
+                    format!("Seguía ejecutándose después de {after} y se detuvo.")
+                }
+                UiLanguage::French => {
+                    format!("Il s'exécutait encore après {after} et a été arrêté.")
+                }
+            }
+        }
+        JobFailure::NotStarted(error) => {
+            let lead = language.pick(Text {
+                en: "It couldn't be started.",
+                pt_br: "Não foi possível iniciá-lo.",
+                es: "No se pudo iniciar.",
+                fr: "Il n'a pas pu être démarré.",
+            });
+            format!("{lead} {}", model::system_error_text(error, language))
+        }
+        JobFailure::NoW32tm => language
+            .pick(Text {
+                en: "Windows can't find w32tm.",
+                pt_br: "O Windows não encontra o w32tm.",
+                es: "Windows no encuentra w32tm.",
+                fr: "Windows ne trouve pas w32tm.",
+            })
+            .to_owned(),
+        JobFailure::TimeServiceDidNotStart(error) => {
+            let lead = language.pick(Text {
+                en: "The Windows Time service didn't start.",
+                pt_br: "O serviço Horário do Windows não foi iniciado.",
+                es: "El servicio Hora de Windows no se inició.",
+                fr: "Le service Temps Windows n'a pas démarré.",
+            });
+            format!("{lead} {}", model::system_error_text(error, language))
+        }
+        JobFailure::TimeServiceStopped => language
+            .pick(Text {
+                en: "The Windows Time service isn't running.",
+                pt_br: "O serviço Horário do Windows não está em execução.",
+                es: "El servicio Hora de Windows no se está ejecutando.",
+                fr: "Le service Temps Windows n'est pas en cours d'exécution.",
+            })
+            .to_owned(),
+        JobFailure::NoTimeServer => language
+            .pick(Text {
+                en: "No time server answered in time.",
+                pt_br: "Nenhum servidor de horário respondeu a tempo.",
+                es: "Ningún servidor de hora respondió a tiempo.",
+                fr: "Aucun serveur de temps n'a répondu à temps.",
+            })
+            .to_owned(),
+        JobFailure::ClockTooFar => {
+            let title = syspilot_text::catalog::tweak(language, CORRECT_ANY_OFFSET)
+                .map_or("Correct the clock however far off it is", |text| text.title.as_str());
+            match language {
+                UiLanguage::English => format!(
+                    "The clock is further off than Windows corrects on its own. Turn on \"{title}\", restart the PC, then sync again."
+                ),
+                UiLanguage::PortugueseBrazil => format!(
+                    "O relógio está mais errado do que o Windows corrige sozinho. Ative \"{title}\", reinicie o PC e sincronize novamente."
+                ),
+                UiLanguage::Spanish => format!(
+                    "El reloj está más desajustado de lo que Windows corrige por sí solo. Activa \"{title}\", reinicia el PC y vuelve a sincronizar."
+                ),
+                UiLanguage::French => format!(
+                    "L'horloge est plus décalée que ce que Windows corrige seul. Activez «\u{a0}{title}\u{a0}», redémarrez le PC, puis synchronisez à nouveau."
+                ),
+            }
+        }
+    }
 }
 
 /// The line under "Keep these settings", or for someone who can't read the
@@ -549,9 +806,83 @@ pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syspilot_proto::message::{SystemError, SystemErrorKind};
     use syspilot_proto::region::{LanguageChoice, LocationChoice, NamedChoice};
 
     const US_INTERNATIONAL: &str = "0416:00020409";
+
+    /// Every kind of problem, so that a test sees each sentence.
+    fn every_problem() -> Vec<RegionProblem> {
+        let denied = SystemError {
+            context: r"write HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation".into(),
+            kind: SystemErrorKind::AccessDenied,
+            code: 5,
+        };
+        vec![
+            RegionProblem::TimeUnread { part: TimePart::AutoTime, error: denied.clone() },
+            RegionProblem::TimeNotPutBack { part: TimePart::TimeZone, error: denied.clone() },
+            RegionProblem::UserUnread(denied.clone()),
+            RegionProblem::NoSession,
+            RegionProblem::UserNotSet {
+                parts: vec![UserPart::Languages, UserPart::Format, UserPart::Location],
+                failure: JobFailure::TimedOut { seconds: 120 },
+            },
+            RegionProblem::UserNotSet {
+                parts: vec![UserPart::Format],
+                failure: JobFailure::NotStarted(denied),
+            },
+        ]
+    }
+
+    #[test]
+    fn region_problems_are_worded_in_each_language_without_english_or_paths() {
+        assert_eq!(problems_text(&[], UiLanguage::French), None, "(no problems): expected none");
+        // Words the English sentences use and no other language's do.
+        let english = ["couldn't", "didn't", "Windows refused", "the time", "signed in"];
+        for language in UiLanguage::ALL {
+            let text = problems_text(&every_problem(), language).unwrap_or_default();
+            assert!(
+                !text.contains("HKLM"),
+                "({language:?} region problems): expected no registry path | received: {text}"
+            );
+            if language != UiLanguage::English {
+                for word in english {
+                    assert!(
+                        !text.contains(word),
+                        "({language:?} region problems): expected no English {word:?} | received: {text}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            problems_text(&every_problem()[4..5], UiLanguage::PortugueseBrazil).as_deref(),
+            Some(
+                "O Windows não definiu os idiomas e teclados, o formato regional e o país ou região. Ainda estava em execução após 2 min e foi interrompido."
+            ),
+            "(job that timed out): expected the parts as a list, then the reason"
+        );
+    }
+
+    #[test]
+    fn a_clock_too_far_off_names_the_setting_by_its_translated_title() {
+        for language in UiLanguage::ALL {
+            let text = clock_problem_text(&JobFailure::ClockTooFar, language);
+            let title = syspilot_text::catalog::tweak(language, CORRECT_ANY_OFFSET)
+                .map_or("Correct the clock however far off it is", |text| text.title.as_str());
+            assert!(
+                text.contains(title),
+                "({language:?} clock too far off): expected the title {title:?} | received: {text}"
+            );
+        }
+        assert_eq!(
+            clock_problem_text(
+                &JobFailure::ExitCode { program: "w32tm".into(), code: 0x8000_4005 },
+                UiLanguage::Spanish
+            ),
+            "No se pudo sincronizar el reloj. w32tm terminó con el código 0x80004005.",
+            "(w32tm's own code): expected it in hexadecimal"
+        );
+    }
     const ABNT: &str = "0416:00000416";
 
     fn choices() -> RegionChoices {

@@ -22,7 +22,7 @@ use syspilot_proto::power::{
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::region::{
-    ClockStatus, Language, LanguageChoice, LocationChoice, NamedChoice, RegionChange,
+    ClockStatus, JobFailure, Language, LanguageChoice, LocationChoice, NamedChoice, RegionChange,
     RegionChoices, RegionConfig, RegionStatus, UserRegion, UserRegionStatus,
 };
 use syspilot_proto::sensor::{DeviceClass, DeviceInfo, Sample, SensorInfo, SensorKind, SensorList};
@@ -892,11 +892,10 @@ fn region_status(scenario: Scenario) -> RegionStatus {
         clock: ClockStatus {
             syncing: false,
             synced_unix: Some(unix_now().saturating_sub(if held { 2 * 86_400 } else { 300 })),
-            problem: held
-                .then(|| "The clock couldn't be synced. No time server answered in time.".into()),
+            problem: held.then_some(JobFailure::NoTimeServer),
         },
         held_back: held,
-        problem: None,
+        problems: Vec::new(),
     }
 }
 
