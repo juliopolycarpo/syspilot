@@ -37,81 +37,119 @@ pub const TIMEOUT_STEPS: [u32; 16] =
 /// plan.
 pub const SAME_AS_PLUGGED_IN: &str = "Same as plugged in";
 
+/// A built-in power setting's title in every language, by its key. `None`
+/// for a key this table lacks; a test keeps `en` equal to the setting's
+/// own title and asks for every setting.
+fn setting_title_text(key: &str) -> Option<Text<&'static str>> {
+    Some(match key {
+        "display-off" => Text { en: "Turn off the screen after", pt_br: "Desligar a tela após" },
+        "sleep-after" => Text { en: "Put the PC to sleep after", pt_br: "Suspender o PC após" },
+        "hibernate-after" => Text { en: "Hibernate after", pt_br: "Hibernar após" },
+        "power-button" => {
+            Text { en: "Pressing the power button", pt_br: "Ao pressionar o botão de energia" }
+        }
+        "sleep-button" => {
+            Text { en: "Pressing the sleep button", pt_br: "Ao pressionar o botão de suspensão" }
+        }
+        "lid-close" => Text { en: "Closing the lid", pt_br: "Ao fechar a tampa" },
+        "energy-saver-at" => {
+            Text { en: "Turn energy saver on at", pt_br: "Ativar economia de energia em" }
+        }
+        "low-battery-level" => Text { en: "Low battery level", pt_br: "Nível de bateria fraca" },
+        "critical-battery-level" => {
+            Text { en: "Critical battery level", pt_br: "Nível crítico de bateria" }
+        }
+        "critical-battery-action" => {
+            Text { en: "At the critical battery level", pt_br: "No nível crítico de bateria" }
+        }
+        "hybrid-sleep" => Text { en: "Hybrid sleep", pt_br: "Suspensão híbrida" },
+        "wake-timers" => Text { en: "Wake timers", pt_br: "Temporizadores de despertar" },
+        "usb-selective-suspend" => {
+            Text { en: "USB selective suspend", pt_br: "Suspensão seletiva USB" }
+        }
+        "pcie-link-state" => Text {
+            en: "PCI Express link state power saving",
+            pt_br: "Gerenciamento de energia do estado de link PCI Express",
+        },
+        _ => return None,
+    })
+}
+
+/// A built-in power setting's detail sentence in every language, by its
+/// key, kept in step with the settings like [`setting_title_text`].
+fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
+    Some(match key {
+        "energy-saver-at" => Text {
+            en: "From this charge down, Windows dims the screen and limits background activity.",
+            pt_br: "A partir desta carga para baixo, o Windows reduz o brilho da tela e limita atividades em segundo plano.",
+        },
+        "low-battery-level" => Text {
+            en: "Windows warns that the battery is running low at this charge.",
+            pt_br: "O Windows avisa que a bateria está fraca nesta carga.",
+        },
+        "critical-battery-level" => Text {
+            en: "At this charge, Windows does what \"At the critical battery level\" says.",
+            pt_br: "Nesta carga, o Windows executa o que está em \"No nível crítico de bateria\".",
+        },
+        "critical-battery-action" => Text {
+            en: "Hibernate keeps what is open even if the battery then runs out. Sleep doesn't.",
+            pt_br: "Hibernar mantém tudo aberto mesmo que a bateria acabe depois. Suspender não.",
+        },
+        "hybrid-sleep" => Text {
+            en: "Sleep also saves what is open to the disk, so a power cut loses nothing.",
+            pt_br: "A suspensão também salva o que está aberto no disco, evitando perdas se faltar energia.",
+        },
+        "wake-timers" => Text {
+            en: "Lets scheduled tasks, such as Windows updates, wake the PC from sleep.",
+            pt_br: "Permite que tarefas agendadas, como atualizações do Windows, despertem o PC da suspensão.",
+        },
+        "usb-selective-suspend" => Text {
+            en: "Windows turns off idle USB devices to save power. Turn it off if a USB device drops out.",
+            pt_br: "O Windows desliga dispositivos USB ociosos para economizar energia. Desative se algum dispositivo USB desconectar.",
+        },
+        "pcie-link-state" => Text {
+            en: "Idle links to devices such as the graphics card use less power. Turn it off if a device misbehaves after waking.",
+            pt_br: "Links ociosos para dispositivos como a placa de vídeo consomem menos energia. Desative se algum dispositivo falhar após despertar.",
+        },
+        _ => return None,
+    })
+}
+
+/// A choice of a built-in power setting in every language, by its English
+/// label, kept in step with every setting's choices like
+/// [`setting_title_text`].
+fn choice_text(label: &str) -> Option<Text<&'static str>> {
+    Some(match label {
+        "Do nothing" => Text { en: "Do nothing", pt_br: "Nada a fazer" },
+        "Sleep" => Text { en: "Sleep", pt_br: "Suspender" },
+        "Hibernate" => Text { en: "Hibernate", pt_br: "Hibernar" },
+        "Shut down" => Text { en: "Shut down", pt_br: "Desligar" },
+        "Turn off the screen" => Text { en: "Turn off the screen", pt_br: "Desligar a tela" },
+        "Off" => Text { en: "Off", pt_br: "Desativado" },
+        "On" => Text { en: "On", pt_br: "Ativado" },
+        "Important ones only" => {
+            Text { en: "Important ones only", pt_br: "Somente os importantes" }
+        }
+        "Moderate" => Text { en: "Moderate", pt_br: "Moderada" },
+        "Maximum" => Text { en: "Maximum", pt_br: "Máxima" },
+        _ => return None,
+    })
+}
+
 /// Localized title of a built-in power setting.
 pub fn setting_title(spec: &PowerSettingSpec, language: Language) -> &'static str {
-    if language == Language::English {
-        return spec.title;
-    }
-    match spec.key {
-        "display-off" => "Desligar a tela após",
-        "sleep-after" => "Suspender o PC após",
-        "hibernate-after" => "Hibernar após",
-        "power-button" => "Ao pressionar o botão de energia",
-        "sleep-button" => "Ao pressionar o botão de suspensão",
-        "lid-close" => "Ao fechar a tampa",
-        "energy-saver-at" => "Ativar economia de energia em",
-        "low-battery-level" => "Nível de bateria fraca",
-        "critical-battery-level" => "Nível crítico de bateria",
-        "critical-battery-action" => "No nível crítico de bateria",
-        "hybrid-sleep" => "Suspensão híbrida",
-        "wake-timers" => "Temporizadores de despertar",
-        "usb-selective-suspend" => "Suspensão seletiva USB",
-        "pcie-link-state" => "Gerenciamento de energia do estado de link PCI Express",
-        _ => spec.title,
-    }
+    setting_title_text(spec.key).map_or(spec.title, |text| language.pick(text))
 }
 
 /// Localized detail sentence of a built-in power setting, if it has one.
 pub fn setting_detail(spec: &PowerSettingSpec, language: Language) -> Option<&'static str> {
     let detail = spec.detail?;
-    if language == Language::English {
-        return Some(detail);
-    }
-    Some(match spec.key {
-        "energy-saver-at" => {
-            "A partir desta carga para baixo, o Windows reduz o brilho da tela e limita atividades em segundo plano."
-        }
-        "low-battery-level" => "O Windows avisa que a bateria está fraca nesta carga.",
-        "critical-battery-level" => {
-            "Nesta carga, o Windows executa o que está em \"No nível crítico de bateria\"."
-        }
-        "critical-battery-action" => {
-            "Hibernar mantém tudo aberto mesmo que a bateria acabe depois. Suspender não."
-        }
-        "hybrid-sleep" => {
-            "A suspensão também salva o que está aberto no disco, evitando perdas se faltar energia."
-        }
-        "wake-timers" => {
-            "Permite que tarefas agendadas, como atualizações do Windows, despertem o PC da suspensão."
-        }
-        "usb-selective-suspend" => {
-            "O Windows desliga dispositivos USB ociosos para economizar energia. Desative se algum dispositivo USB desconectar."
-        }
-        "pcie-link-state" => {
-            "Links ociosos para dispositivos como a placa de vídeo consomem menos energia. Desative se algum dispositivo falhar após despertar."
-        }
-        _ => detail,
-    })
+    Some(setting_detail_text(spec.key).map_or(detail, |text| language.pick(text)))
 }
 
 /// Localized label for a discrete power setting choice.
 fn choice_label(label: &'static str, language: Language) -> &'static str {
-    if language == Language::English {
-        return label;
-    }
-    match label {
-        "Do nothing" => "Nada a fazer",
-        "Sleep" => "Suspender",
-        "Hibernate" => "Hibernar",
-        "Shut down" => "Desligar",
-        "Turn off the screen" => "Desligar a tela",
-        "Off" => "Desativado",
-        "On" => "Ativado",
-        "Important ones only" => "Somente os importantes",
-        "Moderate" => "Moderada",
-        "Maximum" => "Máxima",
-        other => other,
-    }
+    choice_text(label).map_or(label, |text| language.pick(text))
 }
 
 /// Localized [`SAME_AS_PLUGGED_IN`] label.
@@ -1810,6 +1848,46 @@ mod tests {
         );
         let received = name_problem("Quiet", Language::English);
         assert_eq!(received, None, "(name Quiet): expected no problem | received: {received:?}");
+    }
+
+    #[test]
+    fn every_power_setting_and_choice_has_its_translations() {
+        let mut problems = Vec::new();
+        for spec in POWER_SETTINGS {
+            match setting_title_text(spec.key) {
+                Some(text) if text.en == spec.title => {}
+                Some(text) => problems.push(format!(
+                    "({} title): expected en {:?} | received: {:?}",
+                    spec.key, spec.title, text.en
+                )),
+                None => problems
+                    .push(format!("({} title): expected translations | received: none", spec.key)),
+            }
+            match (spec.detail, setting_detail_text(spec.key)) {
+                (Some(detail), Some(text)) if text.en == detail => {}
+                (None, None) => {}
+                (detail, text) => problems.push(format!(
+                    "({} detail): expected en {detail:?} | received: {:?}",
+                    spec.key,
+                    text.map(|text| text.en)
+                )),
+            }
+            if let PowerSettingKind::Choice(choices) = spec.kind {
+                for (_, label) in choices {
+                    if choice_text(label).map(|text| text.en) != Some(*label) {
+                        problems.push(format!(
+                            "({} choice {label:?}): expected translations | received: none",
+                            spec.key
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "(power setting translations): expected one per setting, detail and choice:\n{}",
+            problems.join("\n")
+        );
     }
 
     #[test]
