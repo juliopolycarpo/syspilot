@@ -129,6 +129,17 @@ pub fn held_back_text(language: UiLanguage) -> &'static str {
     })
 }
 
+/// Why the languages can't be shown or changed for an account with no
+/// session here, as when the app was opened as another administrator.
+pub fn no_session_text(language: UiLanguage) -> &'static str {
+    language.pick(Text {
+        en: "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.",
+        pt_br: "Idiomas, teclados e o formato regional só podem ser alterados para uma conta conectada a este PC. Se você abriu o SysPilot como outro administrador, entre com a conta cujas configurações deseja alterar.",
+        es: "Los idiomas, los teclados y el formato regional solo se pueden cambiar para una cuenta que haya iniciado sesión en este PC. Si abriste SysPilot como otro administrador, inicia sesión con la cuenta cuya configuración quieres cambiar.",
+        fr: "Les langues, les claviers et le format régional ne peuvent être modifiés que pour un compte connecté à ce PC. Si vous avez ouvert SysPilot en tant qu'autre administrateur, connectez-vous avec le compte dont vous voulez modifier les paramètres.",
+    })
+}
+
 /// The catalog entry that lets Windows correct a clock however far off it
 /// is, which a sync refused as too large calls for.
 const CORRECT_ANY_OFFSET: &str = "region.correct-any-offset";
@@ -185,16 +196,10 @@ fn problem_text(problem: &RegionProblem, language: UiLanguage) -> String {
             });
             format!("{lead} {}", model::system_error_text(error, language))
         }
-        RegionProblem::NoSession => language
-            .pick(Text {
-                en: "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.",
-                pt_br: "Idiomas, teclados e o formato regional só podem ser alterados para uma conta conectada a este PC. Se você abriu o SysPilot como outro administrador, entre com a conta cujas configurações deseja alterar.",
-                es: "Los idiomas, los teclados y el formato regional solo se pueden cambiar para una cuenta que haya iniciado sesión en este PC. Si abriste SysPilot como otro administrador, inicia sesión con la cuenta cuya configuración quieres cambiar.",
-                fr: "Les langues, les claviers et le format régional ne peuvent être modifiés que pour un compte connecté à ce PC. Si vous avez ouvert SysPilot en tant qu'autre administrateur, connectez-vous avec le compte dont vous voulez modifier les paramètres.",
-            })
-            .to_owned(),
+        RegionProblem::NoSession => no_session_text(language).to_owned(),
         RegionProblem::UserNotSet { parts, failure } => {
-            let names: Vec<&str> = parts.iter().map(|part| user_part_name(*part, language)).collect();
+            let names: Vec<&str> =
+                parts.iter().map(|part| user_part_name(*part, language)).collect();
             let parts = syspilot_text::format::list(language, &names);
             let lead = match language {
                 UiLanguage::English => format!("Windows didn't set {parts}."),

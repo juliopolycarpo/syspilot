@@ -329,7 +329,7 @@ fn revert_everything(
     let tuning = crate::tuning::reset_job(&core.profile().tuning);
     match core.handle(Request::SetProfile(Profile::default()), true).0 {
         Response::Ok => Ok((core.enforcer().pending_reverts(), tuning)),
-        Response::Error(error) => {
+        Response::Refused(error) => {
             Err(format!("restore the settings of {}: {error}", instance.name()))
         }
         _ => Err("(revert): expected Ok or an error from the core".into()),

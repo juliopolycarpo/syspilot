@@ -3,7 +3,6 @@
 //! The views never talk to the pipe. They see a [`Backend`], which is the
 //! service in normal use and a scripted fixture in demo mode and in tests.
 
-use std::fmt;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -11,7 +10,9 @@ use std::time::Duration;
 use syspilot_proto::action::{Action, CommandAction};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::frame::FrameError;
-use syspilot_proto::message::{Event, Request, SystemInfo};
+use syspilot_proto::message::{
+    Event, RefusalReason, Request, SystemError, SystemErrorKind, SystemInfo,
+};
 use syspilot_proto::profile::Profile;
 use syspilot_proto::region::RegionChoices;
 use syspilot_proto::sensor::{Sample, SensorList};
@@ -23,53 +24,70 @@ use crate::model::{Hardware, Snapshot};
 /// Enforcement events shown in the history page.
 const HISTORY_LIMIT: u32 = 200;
 
-/// Why the backend could not answer.
+/// Why the backend could not answer, as data: the app says it in its own
+/// language with [`crate::model::refusal::request_failure_text`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     /// The service is not installed or not started.
     NotRunning,
-    /// Anything else, as a sentence for the user.
+    /// The service refused the request.
+    Refused(RefusalReason),
+    /// Talking to the service failed.
+    Connection(ConnectionProblem),
+    /// Anything else, as a sentence for the user. The demo's refusals.
     Other(String),
 }
 
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotRunning => f.write_str("The SysPilot service isn't running."),
-            Self::Other(message) => f.write_str(message),
-        }
-    }
+/// What went wrong talking to the service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionProblem {
+    /// The service is from another release.
+    Mismatch,
+    /// Something other than the service answers on its pipe.
+    Untrusted,
+    /// The service answered with something the app doesn't understand.
+    NotUnderstood,
+    /// The service closed the connection.
+    Closed,
+    /// The connection broke.
+    Broken,
+    /// The service didn't answer in time.
+    TimedOut,
+    /// Windows refused the connection.
+    CantConnect(SystemError),
 }
 
 /// `ClientError` is written for logs and tests ("(frame): expected …",
-/// "protocol mismatch: …"); the user gets a sentence about what happened to
-/// the connection. The service's own messages are passed on as it wrote them.
+/// "protocol mismatch: …"); the app gets what happened, which it words.
 impl From<ClientError> for Failure {
     fn from(error: ClientError) -> Self {
-        let sentence = match error {
+        let problem = match error {
             ClientError::NotRunning => return Self::NotRunning,
-            ClientError::Service(error) => error.message,
-            ClientError::ProtocolMismatch { message } => message,
-            ClientError::UntrustedServer => {
-                "Something other than the SysPilot service is answering where the service should, so SysPilot stopped talking to it."
-                    .to_owned()
+            ClientError::Refused(refusal) => return Self::Refused(refusal.reason),
+            // The connection was refused before it was set up, as when it
+            // has too many from this account: the service's own words.
+            ClientError::Service(error) => {
+                return Self::Refused(RefusalReason::Stated(error.message));
             }
+            ClientError::ProtocolMismatch { .. } => ConnectionProblem::Mismatch,
+            ClientError::UntrustedServer => ConnectionProblem::Untrusted,
             // A frame that does not decode arrived whole: the service answered,
             // in a shape this app doesn't know, not over a broken connection.
-            ClientError::UnexpectedResponse { .. } | ClientError::Frame(FrameError::Malformed(_)) => {
-                "The service answered with something the app doesn't understand.".to_owned()
-            }
-            ClientError::Frame(FrameError::Closed) => "The service closed the connection.".to_owned(),
-            ClientError::Frame(_) => "The connection to the service broke.".to_owned(),
+            ClientError::UnexpectedResponse { .. }
+            | ClientError::Frame(FrameError::Malformed(_)) => ConnectionProblem::NotUnderstood,
+            ClientError::Frame(FrameError::Closed) => ConnectionProblem::Closed,
+            ClientError::Frame(_) => ConnectionProblem::Broken,
             // The service kept the connection and said nothing, or had no
             // connection free. The app shows it like any other failure to
             // reach the service and tries again after a pause.
-            ClientError::TimedOut { .. } => "The service didn't answer in time.".to_owned(),
-            // Windows' own text already ends in "… . (os error 231)", so it
-            // stands after the sentence rather than inside parentheses.
-            ClientError::Io(error) => format!("SysPilot can't connect to its service. Windows says: {error}"),
+            ClientError::TimedOut { .. } => ConnectionProblem::TimedOut,
+            ClientError::Io(error) => ConnectionProblem::CantConnect(SystemError {
+                context: format!("connect to the service: {error}"),
+                kind: SystemErrorKind::Other,
+                code: error.raw_os_error().and_then(|code| u32::try_from(code).ok()).unwrap_or(0),
+            }),
         };
-        Self::Other(sentence)
+        Self::Connection(problem)
     }
 }
 
@@ -460,7 +478,7 @@ mod tests {
     };
     use syspilot_proto::client::Limit;
     use syspilot_proto::frame::{read_frame, write_frame};
-    use syspilot_proto::message::{ErrorCode, Response, ServiceError, Welcome};
+    use syspilot_proto::message::{ErrorCode, Refusal, Response, ServiceError, Welcome};
     use syspilot_proto::profile::CustomAction;
 
     use crate::demo::{DemoBackend, Scenario};
@@ -554,12 +572,18 @@ mod tests {
                 Request::Catalog => Response::Catalog((*snapshot.catalog).clone()),
                 Request::States if self.refuse_states.load(Ordering::Relaxed) => {
                     let message = "(states): the fake service refuses them".to_owned();
-                    Response::Error(ServiceError { code: ErrorCode::Failed, message })
+                    Response::Refused(Refusal::new(
+                        ErrorCode::Failed,
+                        RefusalReason::Stated(message),
+                    ))
                 }
                 Request::States => Response::States(snapshot.states.clone()),
                 Request::Sensors if self.refuse_sensors.load(Ordering::Relaxed) => {
                     let message = "(sensors): the fake service refuses them".to_owned();
-                    Response::Error(ServiceError { code: ErrorCode::Failed, message })
+                    Response::Refused(Refusal::new(
+                        ErrorCode::Failed,
+                        RefusalReason::Stated(message),
+                    ))
                 }
                 Request::Sensors => Response::Sensors(snapshot.sensors.clone()),
                 Request::SystemInfo => Response::SystemInfo(snapshot.system.clone()),
@@ -568,7 +592,10 @@ mod tests {
                 request if is_change(request) => Response::Ok,
                 other => {
                     let message = format!("(request): the fake service has no answer to {other:?}");
-                    Response::Error(ServiceError { code: ErrorCode::Invalid, message })
+                    Response::Refused(Refusal::new(
+                        ErrorCode::Invalid,
+                        RefusalReason::Stated(message),
+                    ))
                 }
             }
         }
@@ -698,7 +725,7 @@ mod tests {
         service.refuse_states.store(true, Ordering::Relaxed);
         let failure = load(&service, &cache).unwrap_err();
         assert!(
-            matches!(&failure, ClientError::Service(error) if error.code == ErrorCode::Failed),
+            matches!(&failure, ClientError::Refused(error) if error.code == ErrorCode::Failed),
             "(failed load): expected the service's refusal | received: {failure:?}"
         );
         assert!(cache.get("1.0.0").is_none(), "(cache after a failed load): expected it empty");
@@ -770,7 +797,7 @@ mod tests {
         service.refuse_sensors.store(true, Ordering::Relaxed);
         let failure = load_hardware(&mut service.connect(), &cache).unwrap_err();
         assert!(
-            matches!(&failure, ClientError::Service(error) if error.code == ErrorCode::Failed),
+            matches!(&failure, ClientError::Refused(error) if error.code == ErrorCode::Failed),
             "(refused list): expected the service's refusal | received: {failure:?}"
         );
         assert!(cache.get("1.0.0").is_none(), "(cache after a refused list): expected it empty");
@@ -784,7 +811,7 @@ mod tests {
         service.refuse_states.store(true, Ordering::Relaxed);
         let failure = load_without_hardware(&mut service.connect(), &cache).unwrap_err();
         assert!(
-            matches!(&failure, ClientError::Service(error) if error.code == ErrorCode::Failed),
+            matches!(&failure, ClientError::Refused(error) if error.code == ErrorCode::Failed),
             "(refused states): expected the service's refusal | received: {failure:?}"
         );
         assert!(cache.get("1.0.0").is_none(), "(cache after a failed part): expected it empty");
@@ -838,7 +865,7 @@ mod tests {
         // The stream has nothing more: the service closed it.
         assert_eq!(
             listener.next_change(),
-            Err(Failure::Other("The service closed the connection.".to_owned())),
+            Err(Failure::Connection(ConnectionProblem::Closed)),
             "(closed stream): expected the closed-connection failure"
         );
         assert!(cache.get("1.0.0").is_none(), "(cache after the stream closed): expected empty");
@@ -857,37 +884,39 @@ mod tests {
     }
 
     #[test]
-    fn other_failures_keep_the_service_message() {
-        let refused = ServiceError { code: ErrorCode::AccessDenied, message: "not allowed".into() };
-        let failure = Failure::from(ClientError::Service(refused));
-        assert_eq!(failure, Failure::Other("not allowed".into()));
-        assert_eq!(failure.to_string(), "not allowed");
+    fn a_refusal_keeps_its_reason_for_the_app_to_word() {
+        let refused = Refusal::new(ErrorCode::AccessDenied, RefusalReason::NeedsAdmin);
+        assert_eq!(
+            Failure::from(ClientError::Refused(refused)),
+            Failure::Refused(RefusalReason::NeedsAdmin),
+            "(refusal): expected its reason kept"
+        );
+        // A connection refused before the handshake has only words.
+        let busy = ServiceError { code: ErrorCode::Failed, message: "Too many.".into() };
+        assert_eq!(
+            Failure::from(ClientError::Service(busy)),
+            Failure::Refused(RefusalReason::Stated("Too many.".into())),
+            "(connection refused): expected the service's words"
+        );
     }
 
-    /// The text of a failure that is not the service's own message must be a
-    /// sentence for the user: none of the `(field): expected … | received: …`
-    /// or lowercase fragments that `ClientError` prints for logs.
     #[test]
-    fn a_broken_connection_is_told_in_sentences() {
-        let failure = |error: ClientError| Failure::from(error).to_string();
-        let mismatch = ClientError::ProtocolMismatch {
-            message: "The service speaks protocol version 3 and the app version 2. Update both to the same release.".into(),
-        };
-        assert_eq!(
-            failure(mismatch),
-            "The service speaks protocol version 3 and the app version 2. Update both to the same release."
-        );
+    fn a_broken_connection_is_told_as_what_happened() {
+        let failure = |error: ClientError| Failure::from(error);
+        let connection = |problem| Failure::Connection(problem);
+        let mismatch = ClientError::ProtocolMismatch { message: "3 and 2".into() };
+        assert_eq!(failure(mismatch), connection(ConnectionProblem::Mismatch));
         assert_eq!(
             failure(ClientError::UnexpectedResponse { expected: "Hello" }),
-            "The service answered with something the app doesn't understand."
+            connection(ConnectionProblem::NotUnderstood)
         );
         assert_eq!(
             failure(ClientError::Frame(FrameError::Closed)),
-            "The service closed the connection."
+            connection(ConnectionProblem::Closed)
         );
         assert_eq!(
             failure(ClientError::Frame(FrameError::Oversized { len: 9 })),
-            "The connection to the service broke."
+            connection(ConnectionProblem::Broken)
         );
         // A whole frame that does not decode is an answer the app can't read.
         // One payload byte that starts a variant index and never ends it.
@@ -900,39 +929,24 @@ mod tests {
         );
         assert_eq!(
             failure(ClientError::Frame(undecodable)),
-            "The service answered with something the app doesn't understand."
+            connection(ConnectionProblem::NotUnderstood)
         );
-        assert_eq!(
-            failure(ClientError::UntrustedServer),
-            "Something other than the SysPilot service is answering where the service should, so SysPilot stopped talking to it."
-        );
+        assert_eq!(failure(ClientError::UntrustedServer), connection(ConnectionProblem::Untrusted));
         // A service that kept the connection and said nothing is a failure
         // to reach it, not "not running": the app shows it, and tries again.
         assert_eq!(
-            Failure::from(ClientError::TimedOut { after: std::time::Duration::from_secs(120) }),
-            Failure::Other("The service didn't answer in time.".to_owned())
+            failure(ClientError::TimedOut { after: std::time::Duration::from_secs(120) }),
+            connection(ConnectionProblem::TimedOut)
         );
-        // A real Windows error, which carries its own period and "(os error N)".
+        // A Windows error keeps its code, for Windows' own words.
         let busy = std::io::Error::from_raw_os_error(231);
-        let expected = format!("SysPilot can't connect to its service. Windows says: {busy}");
-        assert_eq!(failure(ClientError::Io(busy)), expected);
         assert!(
-            !expected.contains(")).") && !expected.contains(".)"),
-            "(Windows error text): expected no nested parentheses | received: {expected:?}"
+            matches!(
+                failure(ClientError::Io(busy)),
+                Failure::Connection(ConnectionProblem::CantConnect(SystemError { code: 231, .. }))
+            ),
+            "(pipe busy): expected the Windows code kept"
         );
-        for error in [
-            ClientError::UntrustedServer,
-            ClientError::UnexpectedResponse { expected: "Hello" },
-            ClientError::Frame(FrameError::Closed),
-            ClientError::TimedOut { after: std::time::Duration::from_secs(3) },
-            ClientError::Io(std::io::Error::other("x")),
-        ] {
-            let text = Failure::from(error).to_string();
-            assert!(
-                !text.contains("expected") && !text.contains('|') && !text.starts_with('('),
-                "(failure text): expected a sentence | received: {text:?}"
-            );
-        }
     }
 
     /// The limit of a client in the tests that wait: what `REQUEST_TIMEOUT`

@@ -16,8 +16,8 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_hw::Hub;
 use syspilot_proto::Instance;
 use syspilot_proto::message::{
-    DriverState, ErrorCode, Event as ClientEvent, FanAvailability, Request, Response, ServiceError,
-    ServiceStatus, tuning_history_id,
+    DriverState, ErrorCode, Event as ClientEvent, FanAvailability, Refusal, RefusalReason, Request,
+    Response, ServiceStatus, tuning_history_id,
 };
 use syspilot_proto::profile::{FanCurve, UpdateMode};
 use syspilot_proto::sensor::{SectionWriter, SensorList};
@@ -552,10 +552,10 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         });
         match asked {
             Ok(()) => Response::Ok,
-            Err(message) => Response::Error(ServiceError {
-                code: ErrorCode::Unsupported,
-                message: message.into(),
-            }),
+            Err(message) => Response::Refused(Refusal::new(
+                ErrorCode::Unsupported,
+                RefusalReason::Stated(message.into()),
+            )),
         }
     }
 
@@ -576,7 +576,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             _ => None,
         };
         if let Some(message) = settings.and_then(|settings| self.tuning.refusal(settings)) {
-            let refused = Response::Error(ServiceError { code: ErrorCode::Invalid, message });
+            let refused =
+                Response::Refused(Refusal::new(ErrorCode::Invalid, RefusalReason::Stated(message)));
             return (refused, Effects::default());
         }
         let response = match request {
@@ -600,7 +601,8 @@ impl<S: StateStore + Clone + 'static> Host<S> {
             Request::Hello { .. } | Request::Subscribe { .. } => {
                 // The pipe module answers these; reaching here is a bug in it.
                 let message = "(request): expected the connection layer to handle this";
-                Response::Error(ServiceError { code: ErrorCode::Invalid, message: message.into() })
+                let reason = RefusalReason::Invalid(message.into());
+                Response::Refused(Refusal::new(ErrorCode::Invalid, reason))
             }
             request => return self.core.handle_as(request, elevated, sid),
         };
@@ -1882,9 +1884,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             Request::SetProfile(Profile { tuning: vec![power_limit(90)], ..Profile::default() }),
         ] {
             match client.request(&request) {
-                Err(syspilot_proto::ClientError::Service(error)) => {
+                Err(syspilot_proto::ClientError::Refused(error)) => {
                     assert_eq!(
-                        (error.code, error.message.as_str()),
+                        (error.code, error.to_string().as_str()),
                         (ErrorCode::Invalid, expected)
                     );
                 }

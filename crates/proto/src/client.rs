@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::frame::{FrameError, read_frame, write_frame};
-use crate::message::{ErrorCode, Event, Request, Response, ServiceError, Welcome};
+use crate::message::{ErrorCode, Event, Refusal, Request, Response, ServiceError, Welcome};
 use crate::product::{Instance, PROTOCOL_VERSION};
 use crate::win::{PipeStream, is_owned_by_system_or_administrators};
 
@@ -54,8 +54,10 @@ pub enum ClientError {
         /// What the service said about it.
         message: String,
     },
-    /// The service answered with an error.
+    /// The service refused the connection, before or at the handshake.
     Service(ServiceError),
+    /// The service refused the request.
+    Refused(Refusal),
     /// The service sent a response that does not fit the request.
     UnexpectedResponse {
         /// What the client was waiting for.
@@ -84,6 +86,7 @@ impl fmt::Display for ClientError {
             }
             Self::ProtocolMismatch { message } => write!(f, "protocol mismatch: {message}"),
             Self::Service(error) => write!(f, "{}", error.message),
+            Self::Refused(refusal) => refusal.fmt(f),
             Self::UnexpectedResponse { expected } => {
                 write!(f, "(response): expected {expected} | received: another response type")
             }
@@ -302,8 +305,9 @@ impl<S: Read + Write> Client<S> {
         &self.welcome
     }
 
-    /// Sends one request and returns its response. A [`Response::Error`]
-    /// becomes [`ClientError::Service`]. When the service doesn't answer in
+    /// Sends one request and returns its response. A [`Response::Refused`]
+    /// becomes [`ClientError::Refused`], a [`Response::Error`]
+    /// [`ClientError::Service`]. When the service doesn't answer in
     /// time the request fails with [`ClientError::TimedOut`], and so does
     /// every request after it: the connection may still receive the answer.
     pub fn request(&mut self, request: &Request) -> Result<Response, ClientError> {
@@ -327,6 +331,7 @@ impl<S: Read + Write> Client<S> {
             write_frame(stream, request)?;
             match read_frame(stream)? {
                 Response::Error(error) => Err(ClientError::Service(error)),
+                Response::Refused(refusal) => Err(ClientError::Refused(refusal)),
                 response => Ok(response),
             }
         });
@@ -503,6 +508,30 @@ mod tests {
         assert!(
             matches!(&error, ClientError::Service(refusal) if refusal.code == ErrorCode::AccessDenied),
             "(service error): expected Service(AccessDenied) | received: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_surfaces_with_its_reason() {
+        let refused = Response::Refused(crate::message::Refusal::new(
+            ErrorCode::AccessDenied,
+            crate::message::RefusalReason::NeedsAdmin,
+        ));
+        let transport = ScriptedTransport::replying(&[welcome(false), refused]);
+        let mut client = Client::handshake(transport).unwrap();
+        let error = client.command(&Request::ClearHistory).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ClientError::Refused(refusal)
+                    if refusal.reason == crate::message::RefusalReason::NeedsAdmin
+            ),
+            "(refusal): expected Refused(NeedsAdmin) | received: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "This needs administrator rights. Restart the app as administrator.",
+            "(refusal, command line): expected the English sentence"
         );
     }
 

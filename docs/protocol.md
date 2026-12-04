@@ -33,7 +33,8 @@ that the app words in its own language, instead of English text; version 10 made
 `NotEnforceable` carry a `SystemError` and `Failed` a `Failure`, for the same
 reason; version 11 made `RegionStatus.problems` a list of `RegionProblem`s and
 `ClockStatus.problem` a `JobFailure`; version 12 made `PowerStatus.problems` a
-list of `PowerProblem`s.
+list of `PowerProblem`s; version 13 answers a refused request with
+`Refused(Refusal)`, its reason as data, and keeps `Error` for the connection.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first
@@ -100,8 +101,16 @@ none either: a subscription with nothing to report is quiet.
 | `ChangeRegion(change)`          | `Ok`          | yes             |
 | `ApplyRegion`                   | `Ok`          | yes             |
 
-Any request can instead be answered with `Error { code, message }`. The message
-is written for the person using the app and can be shown as is.
+Any request can instead be answered with `Refused(Refusal { code, reason })`.
+The reason is data (`RefusalReason`: which entry, which plan, what Windows
+didn't do and its error), and the app words it in its own language; its
+English `Display` is what the command line prints. A reason in technical words
+(`Invalid`) is for a request the app wouldn't send.
+
+`Error { code, message }` refuses the connection itself, before or at the
+handshake: a protocol mismatch, a first frame that is not `Hello`, too many
+connections. Its shape never changes, so that an app and a service of
+different releases still read each other's `ProtocolMismatch`.
 
 | Code               | Meaning                                              |
 | ------------------ | ---------------------------------------------------- |

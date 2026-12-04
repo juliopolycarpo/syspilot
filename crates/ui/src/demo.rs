@@ -13,8 +13,8 @@ use syspilot_proto::catalog::Catalog;
 use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
     FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, Inapplicable, InfoSection,
-    POWER_HISTORY_ID, Request, ServiceStatus, SystemError, SystemErrorKind, SystemInfo,
-    SystemSummary, UpdateState, UpdateStatus, tuning_history_id,
+    POWER_HISTORY_ID, RefusalReason, Request, ServiceStatus, SystemError, SystemErrorKind,
+    SystemInfo, SystemSummary, UpdateState, UpdateStatus, WindowsAction, tuning_history_id,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PlanRef, PowerChange, PowerConfig, PowerHardware, PowerPart,
@@ -968,7 +968,9 @@ fn apply_region(
     config: &mut RegionConfig,
     change: &RegionChange,
 ) -> Result<(), Failure> {
-    change.validate().map_err(|problem| Failure::Other(problem.to_string()))?;
+    change
+        .validate()
+        .map_err(|problem| Failure::Refused(RefusalReason::Invalid(problem.to_string())))?;
     let choices = region_choices();
     let user = status.user.get_or_insert_with(region_user);
     match change {
@@ -990,9 +992,14 @@ fn apply_region(
         }
         RegionChange::TimeZone(id) => {
             if !choices.time_zones.iter().any(|zone| zone.id == *id) {
-                return Err(Failure::Other(format!(
-                    "Windows didn't set the time zone. There is no time zone {id}."
-                )));
+                return Err(Failure::Refused(RefusalReason::TimeZoneNotSet {
+                    error: SystemError {
+                        context: format!("set time zone {id}"),
+                        kind: SystemErrorKind::NotFound,
+                        code: 2,
+                    },
+                    still_off: None,
+                }));
             }
             status.time_zone = Some(id.clone());
             status.auto_time_zone = Some(false);
@@ -1109,17 +1116,23 @@ fn apply_power(
     config: &mut PowerConfig,
     change: &PowerChange,
 ) -> Result<(), Failure> {
-    let refuse = |text: &str| Failure::Other(text.to_owned());
-    change.validate().map_err(|problem| Failure::Other(problem.to_string()))?;
+    let refuse = Failure::Refused;
+    let no_plan = |plan: &str| refuse(RefusalReason::NoPowerPlan { plan: plan.to_owned() });
+    change.validate().map_err(|problem| refuse(RefusalReason::Invalid(problem.to_string())))?;
     let exists = |status: &PowerStatus, guid: &str| status.plan(guid).is_some();
     match change {
         PowerChange::Enforce(on) => {
             // As the service does, keeping starts from what is in effect, so
             // it needs both switches read.
             if *on && (status.hibernation.is_none() || status.fast_startup.is_none()) {
-                return Err(refuse(
-                    "Windows didn't say whether hibernation or fast startup is on.",
-                ));
+                return Err(refuse(RefusalReason::WindowsDidNot {
+                    action: WindowsAction::ReadHibernation,
+                    error: SystemError {
+                        context: "read the power capabilities".into(),
+                        kind: SystemErrorKind::AccessDenied,
+                        code: 5,
+                    },
+                }));
             }
             config.enforce = *on;
             config.hibernation = status.hibernation.filter(|_| *on);
@@ -1131,7 +1144,7 @@ fn apply_power(
         PowerChange::Plans { plugged_in, battery } => {
             let mut named = [plugged_in, battery].into_iter().flatten();
             if let Some(missing) = named.find(|guid| !exists(status, guid)) {
-                return Err(refuse(&format!("There is no power plan {missing}.")));
+                return Err(no_plan(missing));
             }
             config.plugged_in_plan.clone_from(plugged_in);
             config.battery_plan.clone_from(battery);
@@ -1145,7 +1158,7 @@ fn apply_power(
                 .iter_mut()
                 .find(|listed| listed.guid == *plan)
                 .and_then(|listed| listed.values.iter_mut().find(|value| value.setting == *setting))
-                .ok_or_else(|| refuse("The plan has no such setting."))?;
+                .ok_or_else(|| refuse(RefusalReason::Invalid(format!("(setting): {setting:?}"))))?;
             value.plugged_in = plugged_in.unwrap_or(value.plugged_in);
             value.battery = battery.unwrap_or(value.battery);
         }
@@ -1159,7 +1172,7 @@ fn apply_power(
         }
         PowerChange::FastStartup(on) => {
             if *on && status.hibernation != Some(true) {
-                return Err(refuse("Windows needs hibernation for fast startup."));
+                return Err(refuse(RefusalReason::FastStartupNeedsHibernation));
             }
             status.fast_startup = Some(*on);
             if config.enforce {
@@ -1167,7 +1180,7 @@ fn apply_power(
             }
         }
         PowerChange::CreatePlan { from, name } => {
-            let copy = status.plan(from).ok_or_else(|| refuse("There is no plan to copy."))?;
+            let copy = status.plan(from).ok_or_else(|| no_plan(from))?;
             // A GUID the demo has not used yet.
             let guid = (1..)
                 .map(|number: u32| format!("00000000-0000-4000-8000-{number:012x}"))
@@ -1181,7 +1194,7 @@ fn apply_power(
                 .plans
                 .iter_mut()
                 .find(|listed| listed.guid == *plan)
-                .ok_or_else(|| refuse("There is no such plan."))?;
+                .ok_or_else(|| no_plan(plan))?;
             listed.name.clone_from(name);
         }
         PowerChange::DeletePlan { plan } => {
@@ -1189,9 +1202,12 @@ fn apply_power(
             if !status.hardware.battery && config.battery_plan.as_ref() == Some(plan) {
                 config.battery_plan = None;
             }
+            if *plan == status.active_plan {
+                return Err(refuse(RefusalReason::PlanInUse));
+            }
             let mut used = [&config.plugged_in_plan, &config.battery_plan].into_iter().flatten();
-            if *plan == status.active_plan || used.any(|guid| guid == plan) {
-                return Err(refuse("SysPilot can't remove a plan that is in use."));
+            if used.any(|guid| guid == plan) {
+                return Err(refuse(RefusalReason::PlanChosen));
             }
             status.plans.retain(|listed| listed.guid != *plan);
         }
@@ -1325,7 +1341,7 @@ impl DemoBackend {
 
 /// What the service says to a request that needs an administrator.
 fn administrator_required() -> Failure {
-    Failure::Other("Administrator rights are required.".into())
+    Failure::Refused(RefusalReason::NeedsAdmin)
 }
 
 /// The state of the entry `id`, or the service's refusal for an unknown one.
@@ -1334,7 +1350,7 @@ fn entry_state<'a>(snapshot: &'a mut Snapshot, id: &str) -> Result<&'a mut Entry
         .states
         .iter_mut()
         .find(|status| status.id == id)
-        .ok_or_else(|| Failure::Other(format!("There is no entry called {id}.")))
+        .ok_or_else(|| Failure::Refused(RefusalReason::NoEntry { id: id.to_owned() }))
 }
 
 /// The service status and the profile, which only an administrator has.
@@ -1425,10 +1441,11 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
         }
         Request::SetTuning(settings) => {
             syspilot_proto::profile::validate_tuning(settings)
-                .map_err(|problem| Failure::Other(problem.to_string()))?;
+                .map_err(|problem| Failure::Refused(RefusalReason::Invalid(problem.to_string())))?;
             for setting in settings.iter().filter(|setting| setting.device == DEMO_CARD) {
-                check_values(&tuning_controls(), &setting.values)
-                    .map_err(|problem| Failure::Other(problem.to_string()))?;
+                check_values(&tuning_controls(), &setting.values).map_err(|problem| {
+                    Failure::Refused(RefusalReason::Invalid(problem.to_string()))
+                })?;
             }
             if let Some(profile) = &mut snapshot.profile {
                 profile.tuning.clone_from(settings);
@@ -1688,9 +1705,14 @@ mod tests {
         let refused = demo.send(&Request::ChangeRegion(RegionChange::TimeZone("Mars".into())));
         assert_eq!(
             refused,
-            Err(Failure::Other(
-                "Windows didn't set the time zone. There is no time zone Mars.".into()
-            )),
+            Err(Failure::Refused(RefusalReason::TimeZoneNotSet {
+                error: SystemError {
+                    context: "set time zone Mars".into(),
+                    kind: SystemErrorKind::NotFound,
+                    code: 2,
+                },
+                still_off: None,
+            })),
             "(unknown zone): expected a refusal | received: {refused:?}"
         );
         demo.send(&Request::ChangeRegion(RegionChange::Enforce(false))).unwrap();
@@ -1773,7 +1795,7 @@ mod tests {
         let in_use = change(&demo, PowerChange::DeletePlan { plan: DEMO_HIGH_PLAN.into() });
         assert_eq!(
             in_use,
-            Err(Failure::Other("SysPilot can't remove a plan that is in use.".into())),
+            Err(Failure::Refused(RefusalReason::PlanInUse)),
             "(active plan): expected a refusal | received: {in_use:?}"
         );
         change(&demo, PowerChange::DeletePlan { plan: copy.clone() }).unwrap();
@@ -1830,9 +1852,14 @@ mod tests {
         let refused = change(&unread, PowerChange::Enforce(true));
         assert_eq!(
             refused,
-            Err(Failure::Other(
-                "Windows didn't say whether hibernation or fast startup is on.".into()
-            )),
+            Err(Failure::Refused(RefusalReason::WindowsDidNot {
+                action: WindowsAction::ReadHibernation,
+                error: SystemError {
+                    context: "read the power capabilities".into(),
+                    kind: SystemErrorKind::AccessDenied,
+                    code: 5,
+                },
+            })),
             "(keep, switches unread): expected a refusal | received: {refused:?}"
         );
         assert!(!power_of(&unread).1.enforce, "(refused): expected nothing kept");
@@ -1875,7 +1902,7 @@ mod tests {
         );
         assert_eq!(
             change(&demo, PowerChange::FastStartup(true)),
-            Err(Failure::Other("Windows needs hibernation for fast startup.".into())),
+            Err(Failure::Refused(RefusalReason::FastStartupNeedsHibernation)),
             "(fast startup on, hibernation off): expected a refusal"
         );
 
@@ -2000,7 +2027,10 @@ mod tests {
         let demo = DemoBackend::new(Scenario::Healthy);
         let request = Request::SetTweak { id: "no.such-entry".into(), enabled: true };
         let refusal = demo.send(&request).unwrap_err();
-        assert_eq!(refusal, Failure::Other("There is no entry called no.such-entry.".into()));
+        assert_eq!(
+            refusal,
+            Failure::Refused(RefusalReason::NoEntry { id: "no.such-entry".into() })
+        );
     }
 
     #[test]
@@ -2013,7 +2043,7 @@ mod tests {
         assert!(!snapshot.states.is_empty());
         assert_eq!(
             demo.send(&Request::ClearHistory),
-            Err(Failure::Other("Administrator rights are required.".into())),
+            Err(Failure::Refused(RefusalReason::NeedsAdmin)),
             "(standard user clears the history): expected a refusal"
         );
     }
@@ -2196,7 +2226,9 @@ mod tests {
         let refusal = demo.send(&Request::SetTuning(settings)).unwrap_err();
         assert_eq!(
             refusal,
-            Failure::Other("(tuning.values.power-limit): expected -50..=50 | received: 90".into())
+            Failure::Refused(RefusalReason::Invalid(
+                "(tuning.values.power-limit): expected -50..=50 | received: 90".into()
+            ))
         );
         demo.send(&Request::ApplyTuning).unwrap();
         assert_eq!(tuning_of(&demo).devices[0].state, TuningState::Applied);

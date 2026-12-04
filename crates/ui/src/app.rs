@@ -1024,7 +1024,7 @@ impl App {
     fn disconnected(&mut self, failure: Failure, background: &impl Background) {
         self.link = match failure {
             Failure::NotRunning => Link::NotRunning,
-            Failure::Other(message) => Link::Failed(message),
+            failure => Link::Failed(failure),
         };
         // The list belongs to the service that is gone, and the next one to
         // answer may list others: it is asked for again, apart from the rest.
@@ -1102,7 +1102,7 @@ impl App {
             // showing it. Another request's refusal says nothing about it.
             self.logging_interval_draft =
                 logging::draft_after_refusal(self.logging_interval_draft, entry.as_deref());
-            self.fail(failure);
+            self.fail(model::refusal::request_failure_text(failure, self.language));
         }
         if let Some(id) = entry {
             // Taken, the switch is released by a load that started after
@@ -1874,7 +1874,7 @@ impl Component for App {
         let content = match &self.link {
             Link::Connecting => pages::offline::connecting(self.language),
             Link::NotRunning => pages::offline::not_running(self, context),
-            Link::Failed(message) => pages::offline::failed(self, message),
+            Link::Failed(failure) => pages::offline::failed(self, failure),
             Link::Ready => self.page_with_banners(context),
         };
 
@@ -3414,7 +3414,7 @@ mod tests {
     #[test]
     fn a_page_opened_with_the_link_down_and_nothing_on_its_way_tries_the_service_again() {
         // The link is down, no load runs and no retry waits.
-        let down = [Link::NotRunning, Link::Failed("unexpected".to_owned())];
+        let down = [Link::NotRunning, Link::Failed(Failure::Other("unexpected".to_owned()))];
         for link in &down {
             for page in [Page::Home, Page::Sensors, Page::Tweaks(Category::Privacy)] {
                 assert!(

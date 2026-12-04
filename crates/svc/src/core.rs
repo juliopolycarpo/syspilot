@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use syspilot_engine::clash::{Claimant, clashes, refused_by_an_earlier};
+use syspilot_engine::clash::{Claimant, Clash, clashes, refused_by_an_earlier};
 use syspilot_engine::enforcer::{
     Enforcer, EnforcerConfig, Entry, Refusal, StateStore, TriggerEvent,
 };
@@ -16,8 +16,8 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    ErrorCode, Failure, Inapplicable, POWER_HISTORY_ID, REGION_HISTORY_ID, Request, Response,
-    ServiceError,
+    ErrorCode, Failure, Inapplicable, POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request,
+    Response,
 };
 use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
@@ -139,8 +139,8 @@ fn save_carried_over(store: &impl StateStore, profile: &Profile) -> Option<Strin
     }
 }
 
-fn error(code: ErrorCode, message: impl Into<String>) -> Response {
-    Response::Error(ServiceError { code, message: message.into() })
+fn error(code: ErrorCode, reason: RefusalReason) -> Response {
+    Response::Refused(syspilot_proto::message::Refusal::new(code, reason))
 }
 
 /// Whether handling `request` ends in a change of the stored profile, and
@@ -164,8 +164,8 @@ fn writes_profile(request: &Request) -> bool {
 /// The refusal a request that needs an elevated administrator gets from
 /// anyone else. One wording, whichever part of the service answers.
 pub fn refusal(request: &Request, elevated: bool) -> Option<Response> {
-    let message = "This needs administrator rights. Restart the app as administrator.";
-    (request.requires_elevation() && !elevated).then(|| error(ErrorCode::AccessDenied, message))
+    (request.requires_elevation() && !elevated)
+        .then(|| error(ErrorCode::AccessDenied, RefusalReason::NeedsAdmin))
 }
 
 impl<S: StateStore + Clone + 'static> Core<S> {
@@ -274,13 +274,8 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     /// would change is stored, and what is stored must not be replaced
     /// unseen.
     fn profile_unread_refusal(&self) -> Response {
-        let reason = self.profile_unread.as_deref().unwrap_or_default();
-        error(
-            ErrorCode::Failed,
-            format!(
-                "The saved profile can't be read right now, so the change wasn't made. SysPilot tries again soon: {reason}"
-            ),
-        )
+        let detail = self.profile_unread.clone().unwrap_or_default();
+        error(ErrorCode::Failed, RefusalReason::ProfileUnread { detail })
     }
 
     /// Applies the profile at service start. Returns whether anything
@@ -546,7 +541,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                     effects = self.trigger(&TriggerEvent::Reapply { id });
                     Response::Ok
                 } else {
-                    error(ErrorCode::NotFound, format!("There is no entry with the ID {id}."))
+                    error(ErrorCode::NotFound, RefusalReason::NoEntry { id })
                 }
             }
             Request::SetProfile(profile) => self.set_profile(profile, &mut effects),
@@ -557,18 +552,23 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                     effects.logging = true;
                     self.commit(profile, &mut effects)
                 }
-                Err(problem) => error(ErrorCode::Invalid, problem.to_string()),
+                Err(problem) => {
+                    error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
+                }
             },
             Request::SetFans(fans) => {
                 if !self.fan_control && !fans.is_empty() {
-                    let message = "Fan control isn't enabled in this build.";
-                    return (error(ErrorCode::Unsupported, message), effects);
+                    let refused =
+                        error(ErrorCode::Unsupported, RefusalReason::FanControlNotInBuild);
+                    return (refused, effects);
                 }
                 let mut profile = self.profile.clone();
                 profile.fans = fans;
                 match profile.validate() {
                     Ok(()) => self.commit(profile, &mut effects),
-                    Err(problem) => error(ErrorCode::Invalid, problem.to_string()),
+                    Err(problem) => {
+                        error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
+                    }
                 }
             }
             Request::SetUpdates(mode) => {
@@ -585,7 +585,9 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                         effects.tuning = true;
                         self.commit(profile, &mut effects)
                     }
-                    Err(problem) => error(ErrorCode::Invalid, problem.to_string()),
+                    Err(problem) => {
+                        error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
+                    }
                 }
             }
             Request::ChangePower(change) => match self.power.change(change, &self.profile.power) {
@@ -610,7 +612,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                         None => Response::Ok,
                     }
                 }
-                Err(refusal) => Response::Error(refusal),
+                Err(refusal) => Response::Refused(refusal),
             },
             Request::ApplyPower => {
                 let applied = self.power_trigger(PowerTrigger::ApplyAgain, Instant::now());
@@ -644,7 +646,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                             None => Response::Ok,
                         }
                     }
-                    Err(refusal) => Response::Error(refusal),
+                    Err(refusal) => Response::Refused(refusal),
                 }
             }
             Request::ApplyRegion => {
@@ -658,16 +660,14 @@ impl<S: StateStore + Clone + 'static> Core<S> {
                     effects.states = true;
                     Response::Ok
                 }
-                Err(message) => error(ErrorCode::Failed, message),
+                Err(detail) => error(ErrorCode::Failed, RefusalReason::HistoryUnread { detail }),
             },
             Request::Shutdown => {
                 if self.console {
                     effects.stop = true;
                     Response::Ok
                 } else {
-                    let message =
-                        "A Windows service is stopped through the service control manager.";
-                    error(ErrorCode::Unsupported, message)
+                    error(ErrorCode::Unsupported, RefusalReason::ShutdownNotConsole)
                 }
             }
             Request::Hello { .. }
@@ -679,7 +679,8 @@ impl<S: StateStore + Clone + 'static> Core<S> {
             | Request::InstallUpdate
             | Request::ApplyTuning
             | Request::RefreshTuning => {
-                error(ErrorCode::Invalid, "(request): not valid at this point of the connection")
+                let message = "(request): not valid at this point of the connection";
+                error(ErrorCode::Invalid, RefusalReason::Invalid(message.into()))
             }
         };
         (response, effects)
@@ -687,15 +688,20 @@ impl<S: StateStore + Clone + 'static> Core<S> {
 
     fn set_tweak(&mut self, id: &str, enabled: bool, effects: &mut Effects) -> Response {
         let Some(tweak) = self.catalog.get(id) else {
-            return error(ErrorCode::NotFound, format!("There is no tweak with the ID {id}."));
+            return error(ErrorCode::NotFound, RefusalReason::NoTweak { id: id.into() });
         };
         if enabled {
             if tweak.audit {
-                let message = format!("{} is a check and can't be turned on.", tweak.title);
-                return error(ErrorCode::Invalid, message);
+                let reason = RefusalReason::IsACheck { id: id.into(), title: tweak.title.clone() };
+                return error(ErrorCode::Invalid, reason);
             }
             if let Some(reason) = self.inapplicable(tweak) {
-                return error(ErrorCode::Unsupported, format!("{}: {reason}.", tweak.title));
+                let reason = RefusalReason::TweakInapplicable {
+                    id: id.into(),
+                    title: tweak.title.clone(),
+                    reason,
+                };
+                return error(ErrorCode::Unsupported, reason);
             }
         }
         let mut profile = self.profile.clone();
@@ -711,7 +717,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
 
     fn put_custom(&mut self, custom: CustomAction, effects: &mut Effects) -> Response {
         if let Err(problem) = custom.validate() {
-            return error(ErrorCode::Invalid, problem.to_string());
+            return error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()));
         }
         let (id, enabled) = (custom.id.clone(), custom.enabled);
         let mut profile = self.profile.clone();
@@ -733,14 +739,14 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     fn clash_involving(&self, profile: &Profile, id: &str) -> Option<Response> {
         let claimants = claimants_of(&self.catalog, profile, self.os_build);
         clashes(&claimants).into_iter().find_map(|clash| {
-            let (subject, other) = if clash.first_id == id {
-                (&clash.first_title, &clash.second_title)
+            let subject_first = if clash.first_id == id {
+                true
             } else if clash.second_id == id {
-                (&clash.second_title, &clash.first_title)
+                false
             } else {
                 return None;
             };
-            Some(error(ErrorCode::Invalid, clash_message(subject, other)))
+            Some(error(ErrorCode::Invalid, clash_reason(clash, subject_first)))
         })
     }
 
@@ -749,10 +755,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let before = profile.custom.len();
         profile.custom.retain(|custom| custom.id != id);
         if profile.custom.len() == before {
-            return error(
-                ErrorCode::NotFound,
-                format!("There is no custom action with the ID {id}."),
-            );
+            return error(ErrorCode::NotFound, RefusalReason::NoCustom { id: id.into() });
         }
         self.commit(profile, effects)
     }
@@ -768,32 +771,31 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         // A profile exported before an entry was renamed or retired.
         migrate_profile(&mut profile);
         if let Err(problem) = profile.validate() {
-            return error(ErrorCode::Invalid, problem.to_string());
+            return error(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()));
         }
         for id in &profile.enabled {
             match self.catalog.get(id) {
                 None => {
                     let message =
                         format!("(profile.enabled): expected catalog tweak ids | received: {id:?}");
-                    return error(ErrorCode::Invalid, message);
+                    return error(ErrorCode::Invalid, RefusalReason::Invalid(message));
                 }
                 Some(tweak) if tweak.audit => {
                     let message =
                         format!("(profile.enabled): {id} is a check and can't be turned on");
-                    return error(ErrorCode::Invalid, message);
+                    return error(ErrorCode::Invalid, RefusalReason::Invalid(message));
                 }
                 Some(_) => {}
             }
         }
         if !self.fan_control && !profile.fans.is_empty() {
-            return error(ErrorCode::Unsupported, "Fan control isn't enabled in this build.");
+            return error(ErrorCode::Unsupported, RefusalReason::FanControlNotInBuild);
         }
         // The whole profile is new, so any pair in it is: the later entry is
         // the one named as the subject.
         let claimants = claimants_of(&self.catalog, &profile, self.os_build);
         if let Some(clash) = clashes(&claimants).into_iter().next() {
-            let message = clash_message(&clash.second_title, &clash.first_title);
-            return error(ErrorCode::Invalid, message);
+            return error(ErrorCode::Invalid, clash_reason(clash, false));
         }
         effects.logging = profile.logging != self.profile.logging;
         effects.updates = profile.updates != self.profile.updates;
@@ -826,13 +828,12 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         // The next start parses the saved profile and refuses all of it on
         // one bad value, so nothing it would refuse is saved.
         if let Err(problem) = profile.validate() {
-            let message = format!(
-                "SysPilot didn't save the change, because a setting it would keep isn't one it can load again: {problem}"
-            );
-            return error(ErrorCode::Failed, message);
+            let detail = problem.to_string();
+            return error(ErrorCode::Failed, RefusalReason::ProfileNotLoadable { detail });
         }
         if let Err(problem) = self.store.save(PROFILE_NAME, &profile.to_toml()) {
-            return error(ErrorCode::Failed, format!("The profile couldn't be saved: {problem}"));
+            let detail = problem.to_string();
+            return error(ErrorCode::Failed, RefusalReason::ProfileNotSaved { detail });
         }
         // `reconcile` reports what it applied, reverted or loaded. It does
         // not report what the states show without that: which entries are
@@ -940,12 +941,26 @@ fn claimants_of<'a>(
     tweaks.chain(customs).collect()
 }
 
-/// What the app shows when `subject` can't be on beside `other`. The value
-/// itself is for the history's detail, not for this line.
-fn clash_message(subject: &str, other: &str) -> String {
-    format!(
-        "{subject} sets the same setting as {other}, but to something else. Turn {other} off first."
-    )
+/// Why the entry of `clash` asked for can't be on beside the other: the
+/// first of the pair when `subject_first`, else the second. The value itself
+/// is for the history's detail, not for this refusal.
+fn clash_reason(clash: Clash, subject_first: bool) -> RefusalReason {
+    let Clash { first_id, first_title, second_id, second_title, .. } = clash;
+    if subject_first {
+        RefusalReason::Clash {
+            id: first_id,
+            title: first_title,
+            other_id: second_id,
+            other_title: second_title,
+        }
+    } else {
+        RefusalReason::Clash {
+            id: second_id,
+            title: second_title,
+            other_id: first_id,
+            other_title: first_title,
+        }
+    }
 }
 
 /// Carries a profile written for an older catalog over to this one, and the
@@ -1008,7 +1023,7 @@ mod tests {
     };
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_proto::action::{Action, RegData, RegistryAction, Scope, Trigger};
-    use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind};
+    use syspilot_proto::message::{ActionState, EntryStatus, HistoryEvent, HistoryKind, Refusal};
     use syspilot_proto::power::{BALANCED_PLAN, PowerChange, PowerConfig};
     use syspilot_proto::profile::{LoggingConfig, UpdateMode};
     use syspilot_proto::region::RegionChange;
@@ -1152,9 +1167,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             }
         }
 
-        fn refused(&mut self, request: Request, elevated: bool) -> ServiceError {
+        fn refused(&mut self, request: Request, elevated: bool) -> Refusal {
             match self.core.handle(request.clone(), elevated) {
-                (Response::Error(error), effects) => {
+                (Response::Refused(error), effects) => {
                     assert_eq!(effects, Effects::default(), "a refused request has no effect");
                     error
                 }
@@ -1292,9 +1307,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         assert_eq!(error.code, ErrorCode::Failed, "(clear of a history that can't be read)");
         assert!(
-            error.message.contains("history.toml couldn't be read"),
+            error.to_string().contains("history.toml couldn't be read"),
             "(clear of a history that can't be read): expected the reason | received: {}",
-            error.message
+            error
         );
         assert_eq!(
             fixture.store.bytes(HISTORY_STATE_NAME),
@@ -1351,11 +1366,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             let error = fixture.refused(request, false);
             assert_eq!(
                 error,
-                ServiceError {
-                    code: ErrorCode::AccessDenied,
-                    message: "This needs administrator rights. Restart the app as administrator."
-                        .into(),
-                },
+                Refusal::new(ErrorCode::AccessDenied, RefusalReason::NeedsAdmin),
                 "(without elevation, {asked}): expected the administrator refusal"
             );
         }
@@ -1380,18 +1391,18 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert_eq!(fixture.refused(set_tweak("other.nope", true), true).code, ErrorCode::NotFound);
         let audit = fixture.refused(set_tweak("security.check", true), true);
         assert_eq!(audit.code, ErrorCode::Invalid);
-        assert_eq!(audit.message, "A posture check is a check and can't be turned on.");
+        assert_eq!(audit.to_string(), "A posture check is a check and can't be turned on.");
         // A whole profile that turns a check on is refused in the same words.
         let with_check = Profile { enabled: vec!["security.check".into()], ..Profile::default() };
         let audit_profile = fixture.refused(Request::SetProfile(with_check), true);
         assert_eq!(
-            audit_profile.message,
+            audit_profile.to_string(),
             "(profile.enabled): security.check is a check and can't be turned on"
         );
         let future = fixture.refused(set_tweak("other.future", true), true);
         assert_eq!(future.code, ErrorCode::Unsupported);
         assert_eq!(
-            future.message,
+            future.to_string(),
             "Needs a future build: needs Windows build 99999 or later (this is build 26100)."
         );
         assert!(fixture.core.profile().enabled.is_empty());
@@ -1439,10 +1450,14 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         action
     }
 
-    fn assert_refused_as_a_clash(error: ServiceError, message: &str, what: &str) {
+    fn assert_refused_as_a_clash(error: Refusal, message: &str, what: &str) {
+        assert!(
+            matches!(error.reason, RefusalReason::Clash { .. }),
+            "({what}): expected a clash | received: {error:?}"
+        );
         assert_eq!(
-            error,
-            ServiceError { code: ErrorCode::Invalid, message: message.into() },
+            (error.code, error.to_string()),
+            (ErrorCode::Invalid, message.to_owned()),
             "({what}): expected the refusal to name both entries"
         );
     }
@@ -1724,12 +1739,14 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let error = fixture.refused(Request::PutCustom(custom("not-custom", true)), true);
         assert_eq!(
             error,
-            ServiceError {
-                code: ErrorCode::Invalid,
-                message: "(profile.custom[not-custom].id): expected custom.<lowercase-slug> \
+            Refusal::new(
+                ErrorCode::Invalid,
+                RefusalReason::Invalid(
+                    "(profile.custom[not-custom].id): expected custom.<lowercase-slug> \
                           | received: \"not-custom\""
-                    .into(),
-            },
+                        .into()
+                )
+            ),
             "(custom action not-custom): expected the refusal to name the ID field"
         );
     }
@@ -1764,7 +1781,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             let error = fixture.refused(Request::SetProfile(profile), true);
             assert_eq!(
                 error,
-                ServiceError { code: ErrorCode::Invalid, message: message.into() },
+                Refusal::new(ErrorCode::Invalid, RefusalReason::Invalid(message.into())),
                 "(profile enabling {id}): expected the refusal to name it"
             );
         }
@@ -1783,12 +1800,14 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let error = fixture.refused(Request::SetLogging(invalid), true);
         assert_eq!(
             error,
-            ServiceError {
-                code: ErrorCode::Invalid,
-                message: "(profile.logging.interval-secs): expected 1..=3600 seconds \
+            Refusal::new(
+                ErrorCode::Invalid,
+                RefusalReason::Invalid(
+                    "(profile.logging.interval-secs): expected 1..=3600 seconds \
                           | received: \"0\""
-                    .into(),
-            },
+                        .into()
+                )
+            ),
             "(logging interval 0): expected the refusal to name the field"
         );
     }
@@ -1838,7 +1857,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let error = fixture.refused(Request::SetTuning(twice), true);
         assert_eq!(error.code, ErrorCode::Invalid);
         assert_eq!(
-            error.message,
+            error.to_string(),
             "(profile.tuning): expected one setting per device | received: \"gpu.a\""
         );
         assert!(fixture.core.profile().tuning.is_empty());
@@ -2017,7 +2036,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             let error = held.refused(request, true);
             assert!(
                 error.code == ErrorCode::Failed
-                    && error.message.contains("The saved profile can't be read right now"),
+                    && error.to_string().contains("The saved profile can't be read right now"),
                 "(change {asked} while the profile can't be read): expected the refusal | received: {error:?}"
             );
         }
@@ -2131,9 +2150,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         );
         assert_eq!(store.bytes(REJECTED_PROFILE_NAME), None, "(copy while it can't be kept)");
         assert!(
-            error.message.contains("a copy couldn't be kept"),
+            error.to_string().contains("a copy couldn't be kept"),
             "(refusal): expected the reason | received: {}",
-            error.message
+            error
         );
 
         // The store keeps copies again: the profile is set aside, and the
@@ -2218,10 +2237,12 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             let error = fixture.refused(request, true);
             assert_eq!(
                 error,
-                ServiceError {
-                    code: ErrorCode::Invalid,
-                    message: "(request): not valid at this point of the connection".into(),
-                },
+                Refusal::new(
+                    ErrorCode::Invalid,
+                    RefusalReason::Invalid(
+                        "(request): not valid at this point of the connection".into()
+                    )
+                ),
                 "(host request {asked}): expected the core to refuse it"
             );
         }
@@ -2448,7 +2469,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let (response, effects) =
             fixture.core.handle(Request::ChangePower(PowerChange::Hibernation(false)), true);
         assert!(
-            matches!(&response, Response::Error(error) if error.code == ErrorCode::Failed),
+            matches!(&response, Response::Refused(error) if error.code == ErrorCode::Failed),
             "(profile not saved): expected a Failed error | received: {response:?}"
         );
         // Windows was written and written back: the page reads it again.
@@ -2491,7 +2512,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let change = Request::ChangeRegion(RegionChange::Format("en-US".into()));
         let (response, _) = fixture.core.handle_as(change, true, Some(SID));
         assert!(
-            matches!(&response, Response::Error(error) if error.code == ErrorCode::Failed),
+            matches!(&response, Response::Refused(error) if error.code == ErrorCode::Failed),
             "(profile not saved): expected a Failed error | received: {response:?}"
         );
         let started = runner.started();
@@ -2848,7 +2869,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         profile.region.user_mut("S-1-5-21-1-2-3-1001").format = Some("es-ES_tradnl".into());
         let response = fixture.core.commit(profile, &mut Effects::default());
         assert!(
-            matches!(&response, Response::Error(error) if error.code == ErrorCode::Failed),
+            matches!(&response, Response::Refused(error) if error.code == ErrorCode::Failed),
             "(format es-ES_tradnl): expected a Failed error | received: {response:?}"
         );
         assert_eq!(
