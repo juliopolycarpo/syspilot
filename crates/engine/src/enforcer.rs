@@ -997,6 +997,13 @@ impl Enforcer {
         self.flush();
     }
 
+    /// [`Enforcer::note`] with what happened as data the app words; the
+    /// line's detail is the technical part, empty when the note says all.
+    pub fn note_as(&mut self, id: &str, kind: HistoryKind, note: HistoryNote) {
+        self.record_note(id, kind, String::new(), note);
+        self.flush();
+    }
+
     /// Deletes the history. Refused while the saved history can't be read:
     /// the lines in it are unknown, and the ones in memory are only part of
     /// it, so nothing is deleted.

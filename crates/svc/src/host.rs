@@ -3445,7 +3445,7 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
             let lines: Vec<_> = events
                 .into_iter()
                 .filter(|event| event.id == id)
-                .map(|event| (event.kind, event.detail))
+                .map(|event| (event.kind, event.text()))
                 .collect();
             assert!(
                 matches!(
@@ -3530,9 +3530,12 @@ registry = {{ scope = "user", key = '{key}', name = "Value", data = {{ dword = 1
         // History page reads again.
         wait_for(&mut events, ClientEvent::StatesChanged);
         let history = client.history(10).unwrap();
+        let texts: Vec<String> =
+            history.iter().map(syspilot_proto::message::HistoryEvent::text).collect();
         let lines: Vec<(&str, HistoryKind, &str)> = history
             .iter()
-            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .zip(&texts)
+            .map(|(event, text)| (event.id.as_str(), event.kind, text.as_str()))
             .collect();
         assert_eq!(
             lines,

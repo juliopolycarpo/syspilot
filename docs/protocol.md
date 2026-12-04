@@ -39,7 +39,8 @@ version 14 made `UpdateState::Failed` carry an `UpdateFailure`; version 15
 made `ServiceStatus.problems` a list of `StatusProblem`; version 16 gave
 each `Feature` a `FeatureProblem` and `FanAvailability::ReadOnly` a
 `FanReadOnly` reason; version 17 added `RefusalReason::TuningValues`; version 18 gave
-`HistoryEvent` a `HistoryNote`.
+`HistoryEvent` a `HistoryNote`; version 19 added the power settings'
+notes.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first

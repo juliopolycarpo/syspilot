@@ -607,6 +607,37 @@ impl std::fmt::Display for PlanRef {
     }
 }
 
+/// How many settings of a plan a history line put back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanCount {
+    /// The plan.
+    pub plan: PlanRef,
+    /// How many of its settings.
+    pub count: u32,
+}
+
+/// A machine-wide switch a history line put back, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchState {
+    /// [`PowerPart::Hibernation`] or [`PowerPart::FastStartup`].
+    pub part: PowerPart,
+    /// Whether it was put back on.
+    pub on: bool,
+}
+
+impl std::fmt::Display for SwitchState {
+    /// "hibernation on", as the middle of an English sentence says it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self.part {
+            PowerPart::Hibernation => "hibernation",
+            PowerPart::FastStartup => "fast startup",
+            PowerPart::Plans => "the power plans",
+            PowerPart::ActivePlan => "the active power plan",
+        };
+        write!(f, "{name} {}", if self.on { "on" } else { "off" })
+    }
+}
+
 /// Something of the power options a problem names that is no plan setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PowerPart {

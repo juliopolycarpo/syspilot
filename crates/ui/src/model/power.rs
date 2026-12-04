@@ -466,7 +466,7 @@ pub fn problem_lines(problems: &[PowerProblem], language: Language) -> Option<St
 
 /// A plan as a sentence names it: its name in quotes, or the GUID when the
 /// service couldn't read the names.
-fn plan_name(plan: &PlanRef, language: Language) -> String {
+pub(crate) fn plan_name(plan: &PlanRef, language: Language) -> String {
     match &plan.name {
         Some(name) => syspilot_text::format::quoted(language, name),
         None => plan.guid.clone(),

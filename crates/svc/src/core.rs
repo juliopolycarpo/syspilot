@@ -362,7 +362,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let events = self.power.take_events();
         let any = !events.is_empty();
         for event in events {
-            self.enforcer.note(POWER_HISTORY_ID, event.kind, event.detail);
+            self.enforcer.note_as(POWER_HISTORY_ID, event.kind, event.note);
         }
         any
     }
@@ -2120,7 +2120,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(effects.power, "(effects of the read): expected the power status told changed");
         let lines = held.history();
         assert!(
-            lines.iter().any(|line| line.detail.contains("because the PC is on battery")),
+            lines.iter().any(|line| line.text().contains("because the PC is on battery")),
             "(history once the profile is read): expected the switch told | received: {lines:?}"
         );
     }
@@ -2325,9 +2325,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             "(settings put back): expected the status and the history told changed | received: {effects:?}"
         );
         let history = fixture.history();
+        let texts: Vec<String> = history.iter().map(HistoryEvent::text).collect();
         let lines: Vec<(&str, HistoryKind, &str)> = history
             .iter()
-            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .zip(&texts)
+            .map(|(event, text)| (event.id.as_str(), event.kind, text.as_str()))
             .collect();
         assert_eq!(
             lines,
@@ -2374,9 +2376,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             "(hibernation and fast startup after the watches were armed): expected both put back"
         );
         let history = fixture.history();
+        let texts: Vec<String> = history.iter().map(HistoryEvent::text).collect();
         let lines: Vec<(&str, HistoryKind, &str)> = history
             .iter()
-            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .zip(&texts)
+            .map(|(event, text)| (event.id.as_str(), event.kind, text.as_str()))
             .collect();
         assert_eq!(
             lines,
@@ -2429,7 +2433,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             effects.power && effects.states,
             "(apply again, fast startup off): expected the history told | received: {effects:?}"
         );
-        assert_eq!(fixture.history()[0].detail, "Put back fast startup on");
+        assert_eq!(fixture.history()[0].text(), "Put back fast startup on");
     }
 
     /// Review of #98: importing a profile wrote "Put back …" for settings
@@ -2710,9 +2714,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             "(jobs after the second ended with its own writes in place): expected no third"
         );
         let history = fixture.history();
+        let texts: Vec<String> = history.iter().map(HistoryEvent::text).collect();
         let lines: Vec<(&str, HistoryKind, &str)> = history
             .iter()
-            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .zip(&texts)
+            .map(|(event, text)| (event.id.as_str(), event.kind, text.as_str()))
             .collect();
         let put_back = (
             REGION_HISTORY_ID,
@@ -2839,9 +2845,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         );
         assert_eq!(system.current_time_zone(), "UTC", "(time zone): expected it put back");
         let history = fixture.history();
+        let texts: Vec<String> = history.iter().map(HistoryEvent::text).collect();
         let lines: Vec<(&str, HistoryKind, &str)> = history
             .iter()
-            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .zip(&texts)
+            .map(|(event, text)| (event.id.as_str(), event.kind, text.as_str()))
             .collect();
         assert_eq!(
             lines,
