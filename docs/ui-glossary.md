@@ -64,7 +64,8 @@ Shown as a badge next to a tweak, a check or a history row.
 | Can't check | A check can't read the setting, or a turned-on tweak's state can't be read right now (a per-user setting, before that user signs in). |
 
 Shown as a badge next to a fan on the Fans page. A fan that has a problem also
-shows a line that starts with **Problem:** and says what the service reported.
+shows a line that says what the service reported; a technical one starts with
+**Problem:**.
 
 | Badge | Means |
 | ----- | ----- |

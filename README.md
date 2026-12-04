@@ -1,10 +1,10 @@
 # SysPilot
 
 SysPilot keeps a Windows 10 or 11 PC the way you set it up. You pick privacy,
-security, performance and power settings from a catalog where every entry
-cites Microsoft's own documentation. A small service applies them, notices
-when an update or another program changes one back, and restores it. Turning
-a setting off puts back exactly what was there before.
+security, performance, power and Microsoft Edge settings from a catalog where
+every entry cites Microsoft's own documentation. A small service applies them,
+notices when an update or another program changes one back, and restores it.
+Turning a setting off puts back exactly what was there before.
 
 It also shows the PC's sensors (temperatures, loads, fan speeds), and costs
 close to nothing while nobody is looking.
@@ -22,7 +22,7 @@ close to nothing while nobody is looking.
 ## Why SysPilot
 
 - **Settings stay set.** Each setting is watched with a registry notification,
-  so a change is undone within milliseconds, without polling.
+  so a change is put back within milliseconds, without polling.
 - **Everything is reversible.** SysPilot records what was there before it
   writes, including "nothing". Turning a setting off, or uninstalling, puts
   that back.
@@ -84,8 +84,8 @@ history. *Show advanced settings*, in the title bar, switches between them.
 | ![Privacy settings as switches](docs/images/privacy.png) | ![Sensors with the last minute as a line](docs/images/sensors.png) |
 
 Besides the catalog's categories, the app has pages for power plans, sleep
-and battery; time zone, clock, languages and keyboards; Microsoft Edge; the
-sensors; and, at the Advanced level, fans and graphics card tuning. The
+and battery; time zone, clock, languages and keyboards; the sensors; and, at
+the Advanced level, fans and graphics card tuning. The
 [user guide](docs/user-guide.md) describes each page.
 
 The app speaks English, Português (Brasil), Español and Français. It follows
@@ -94,8 +94,8 @@ Windows' display language, or the one you pick in Settings.
 To look around without changing anything, run `syspilot --demo`: made-up
 data, no service, no administrator rights.
 
-Everything the app does, the command line does too, from an elevated
-terminal:
+The command line reads everything the app shows and changes your settings,
+from an elevated terminal:
 
 ```console
 > syspilot-svc list
