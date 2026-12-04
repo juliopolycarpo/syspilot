@@ -63,8 +63,9 @@ The app and the update window speak English, Português (Brasil), Español and
 Français, and so do the catalog's titles and descriptions. By default they
 follow Windows' display language, falling back to English; Settings, under
 Language, picks one for SysPilot alone. Numbers use your regional format's
-decimal separator. Some messages that come from the service itself, such as
-the reason Windows gave for refusing a change, are still in English.
+decimal separator. Technical details that come from the service, such as a
+registry path or a driver's error, stay as they are, after a sentence in your
+language; a reason Windows gave comes in Windows' display language.
 
 ### Pages
 
@@ -111,8 +112,9 @@ administrator rights.
 
 ## The command line
 
-The service's own executable does everything the app does. From an elevated
-terminal:
+The service's own executable reads everything the app shows and changes
+tweaks, custom actions, the profile and updates. Power plans, the clock sync,
+the history and tuning are changed in the app. From an elevated terminal:
 
 ```console
 > syspilot-svc list
