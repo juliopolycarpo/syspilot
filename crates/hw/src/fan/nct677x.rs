@@ -636,6 +636,7 @@ mod tests {
         Phase, StoreError, Tuning, install_panic_release, remove_panic_release,
         serialize_panic_hook_tests, spawn_with_panic_hook,
     };
+    use syspilot_proto::message::FanProblem;
 
     const BASE: u16 = 0x0A20;
 
@@ -1249,8 +1250,10 @@ may-stop = false
             events.extend(second_controller.tick(&readings(Some(45.0)), 1.0));
         }
         assert!(
-            events.iter().any(|event| matches!(&event.event, ChannelEvent::Problem { detail }
-                if detail == "pwm1: fan control stopped after an internal error and stays off until the service restarts")),
+            events.iter().any(|event| matches!(
+                &event.event,
+                ChannelEvent::Problem { problem: FanProblem::Halted }
+            )),
             "(status of the new session): expected the stop of control reported | received: {events:?}"
         );
         assert!(
@@ -1460,8 +1463,10 @@ may-stop = false
             "(last two writes): expected the restore's saved duty, then the hold at full duty"
         );
         assert!(
-            events.iter().any(|event| matches!(&event.event, ChannelEvent::FailSafe { reason }
-                if reason.starts_with("pwm1: held at 100 % until the BIOS registers are written back"))),
+            events.iter().any(|event| matches!(
+                &event.event,
+                ChannelEvent::FailSafe { problem: FanProblem::HeldAtFullSpeed { .. } }
+            )),
             "(events): expected the hold at full duty reported | received: {events:?}"
         );
         assert_eq!(store.records().len(), 1, "(store): expected the record kept for the restore");
@@ -1727,8 +1732,10 @@ may-stop = false
         assert!(store.records().is_empty(), "the record is cleared");
         assert_eq!(controller.phase("pwm1"), Some(Phase::Bios));
         assert!(
-            events.iter().any(|event| matches!(&event.event, ChannelEvent::Problem { detail }
-                if detail == "pwm1: fan control stopped after an internal error and stays off until the service restarts")),
+            events.iter().any(|event| matches!(
+                &event.event,
+                ChannelEvent::Problem { problem: FanProblem::Halted }
+            )),
             "(status): expected the stop of control reported | received: {events:?}"
         );
         assert_eq!(rig.locks.live_guards(), 0);
@@ -2284,8 +2291,10 @@ may-stop = false
         assert_eq!(rig.register_without_the_mutex(0x109), BIOS_DUTY);
         assert!(store.records().is_empty(), "the record is cleared");
         assert!(
-            events.iter().any(|event| matches!(&event.event, ChannelEvent::Problem { detail }
-                if detail.contains("another program is holding the hardware bus"))),
+            events.iter().any(|event| matches!(
+                &event.event,
+                ChannelEvent::Problem { problem: FanProblem::HandedBackWithoutBus }
+            )),
             "(status): expected the hand-back to name the other program | {events:?}"
         );
         assert_eq!(rig.locks.live_guards(), 0);

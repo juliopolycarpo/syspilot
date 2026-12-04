@@ -11,9 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Failure, FanAvailability, FanChannelStatus, FanPhase,
-    FanReadOnly, FanStatus, Feature, FeatureProblem, HistoryEvent, HistoryKind, Inapplicable,
-    POWER_HISTORY_ID, Request, ServiceStatus, StatusProblem, SystemError, SystemErrorKind,
-    SystemInfo, UpdateState, UpdateStatus, tuning_history_device,
+    FanProblem, FanReadOnly, FanStatus, FanStep, Feature, FeatureProblem, HistoryEvent,
+    HistoryKind, Inapplicable, POWER_HISTORY_ID, Request, ServiceStatus, StatusProblem,
+    SystemError, SystemErrorKind, SystemInfo, UpdateState, UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -2867,13 +2867,174 @@ pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
     FanState { badge, text }
 }
 
-/// The problem of a channel as a sentence for the page, if it has one.
+/// The problem of a channel as sentences for the page, if it has one.
+/// Technical words (a driver's error, a sensor key) follow a lead in
+/// `language`, as they are.
 pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Option<String> {
-    let problem = channel.problem.as_deref().map(str::trim).filter(|text| !text.is_empty())?;
-    let label =
-        language.pick(Text { en: "Problem", pt_br: "Problema", es: "Problema", fr: "Problème" });
+    let problem = channel.problem.as_ref()?;
     let colon = syspilot_text::format::colon(language);
-    Some(format!("{label}{colon} {}", with_full_stop(problem)))
+    let bus_note = |without_bus: bool| {
+        if without_bus {
+            format!(
+                " {}",
+                language.pick(Text {
+                    en: "Another program is holding the hardware bus, so SysPilot didn't wait for it.",
+                    pt_br: "Outro programa está ocupando o barramento de hardware, então o SysPilot não esperou por ele.",
+                    es: "Otro programa está ocupando el bus de hardware, así que SysPilot no esperó a que lo liberara.",
+                    fr: "Un autre programme occupe le bus matériel, SysPilot ne l'a donc pas attendu.",
+                })
+            )
+        } else {
+            String::new()
+        }
+    };
+    let text = match problem {
+        FanProblem::Technical(text) => {
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let label = language.pick(Text {
+                en: "Problem",
+                pt_br: "Problema",
+                es: "Problema",
+                fr: "Problème",
+            });
+            format!("{label}{colon} {}", with_full_stop(text))
+        }
+        FanProblem::StepFailed { step, error } => {
+            format!("{}{colon} {}", fan_step_text(*step, language), with_full_stop(error))
+        }
+        FanProblem::FullSpeed { reason, without_bus } => format!(
+            "{} {}{}",
+            language.pick(Text {
+                en: "The fan runs at full speed because something went wrong.",
+                pt_br: "A ventoinha está na velocidade máxima porque algo deu errado.",
+                es: "El ventilador funciona a máxima velocidad porque algo falló.",
+                fr: "Le ventilateur tourne à pleine vitesse, car quelque chose a échoué.",
+            }),
+            with_full_stop(reason),
+            bus_note(*without_bus)
+        ),
+        FanProblem::HeldAtFullSpeed { cause, without_bus } => {
+            let lead = language.pick(Text {
+                en: "The fan stays at full speed until the BIOS settings can be put back.",
+                pt_br: "A ventoinha fica na velocidade máxima até que as configurações da BIOS possam ser restauradas.",
+                es: "El ventilador se mantiene a máxima velocidad hasta que se puedan restaurar los ajustes de la BIOS.",
+                fr: "Le ventilateur reste à pleine vitesse jusqu'à ce que les réglages du BIOS puissent être rétablis.",
+            });
+            let cause = cause
+                .as_ref()
+                .map(|(step, error)| {
+                    format!(" {}{colon} {}", fan_step_text(*step, language), with_full_stop(error))
+                })
+                .unwrap_or_default();
+            format!("{lead}{cause}{}", bus_note(*without_bus))
+        }
+        FanProblem::HandedBackWithoutBus => language
+            .pick(Text {
+                en: "Another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it.",
+                pt_br: "Outro programa está ocupando o barramento de hardware, então o SysPilot devolveu a ventoinha à BIOS sem esperar por ele.",
+                es: "Otro programa está ocupando el bus de hardware, así que SysPilot devolvió el ventilador a la BIOS sin esperar.",
+                fr: "Un autre programme occupe le bus matériel, SysPilot a donc rendu le ventilateur au BIOS sans l'attendre.",
+            })
+            .to_owned(),
+        FanProblem::Halted => language
+            .pick(Text {
+                en: "Fan control stopped after an internal error and stays off until the service restarts.",
+                pt_br: "O controle das ventoinhas parou após um erro interno e fica desligado até o serviço reiniciar.",
+                es: "El control de los ventiladores se detuvo tras un error interno y seguirá desactivado hasta que el servicio se reinicie.",
+                fr: "Le contrôle des ventilateurs s'est arrêté après une erreur interne et reste désactivé jusqu'au redémarrage du service.",
+            })
+            .to_owned(),
+        FanProblem::ManualWithoutOriginal { duty_pct } => match language {
+            Language::English => format!(
+                "The fan was found set by hand to {duty_pct}\u{a0}% with no saved BIOS settings, so SysPilot leaves it alone."
+            ),
+            Language::PortugueseBrazil => format!(
+                "A ventoinha estava fixada manualmente em {duty_pct}\u{a0}% sem configurações da BIOS salvas, então o SysPilot não mexe nela."
+            ),
+            Language::Spanish => format!(
+                "El ventilador estaba fijado a mano al {duty_pct}\u{a0}% sin ajustes de la BIOS guardados, así que SysPilot no lo toca."
+            ),
+            Language::French => format!(
+                "Le ventilateur était réglé à la main à {duty_pct}\u{a0}% sans réglages du BIOS enregistrés, SysPilot n'y touche donc pas."
+            ),
+        },
+    };
+    Some(text)
+}
+
+/// A step of fan control that failed, as the start of a sentence.
+fn fan_step_text(step: FanStep, language: Language) -> &'static str {
+    language.pick(match step {
+        FanStep::ReadingState => Text {
+            en: "The channel's state couldn't be read",
+            pt_br: "Não foi possível ler o estado do canal",
+            es: "No se pudo leer el estado del canal",
+            fr: "L'état du canal n'a pas pu être lu",
+        },
+        FanStep::ReadingOriginal => Text {
+            en: "The BIOS settings couldn't be read",
+            pt_br: "Não foi possível ler as configurações da BIOS",
+            es: "No se pudieron leer los ajustes de la BIOS",
+            fr: "Les réglages du BIOS n'ont pas pu être lus",
+        },
+        FanStep::SavingOriginal => Text {
+            en: "The BIOS settings couldn't be saved",
+            pt_br: "Não foi possível salvar as configurações da BIOS",
+            es: "No se pudieron guardar los ajustes de la BIOS",
+            fr: "Les réglages du BIOS n'ont pas pu être enregistrés",
+        },
+        FanStep::ReadingStoredOriginal => Text {
+            en: "The saved BIOS settings couldn't be read",
+            pt_br: "Não foi possível ler as configurações da BIOS salvas",
+            es: "No se pudieron leer los ajustes de la BIOS guardados",
+            fr: "Les réglages du BIOS enregistrés n'ont pas pu être lus",
+        },
+        FanStep::FollowingCurve => Text {
+            en: "The curve couldn't be followed",
+            pt_br: "Não foi possível seguir a curva",
+            es: "No se pudo seguir la curva",
+            fr: "La courbe n'a pas pu être suivie",
+        },
+        FanStep::TakingControl => Text {
+            en: "SysPilot couldn't take control of the fan",
+            pt_br: "O SysPilot não conseguiu assumir o controle da ventoinha",
+            es: "SysPilot no pudo tomar el control del ventilador",
+            fr: "SysPilot n'a pas pu prendre le contrôle du ventilateur",
+        },
+        FanStep::SettingDuty => Text {
+            en: "The fan speed couldn't be set",
+            pt_br: "Não foi possível definir a velocidade da ventoinha",
+            es: "No se pudo establecer la velocidad del ventilador",
+            fr: "La vitesse du ventilateur n'a pas pu être définie",
+        },
+        FanStep::RaisingToMinimum => Text {
+            en: "The fan couldn't be raised to its lowest allowed speed",
+            pt_br: "Não foi possível elevar a ventoinha à velocidade mínima permitida",
+            es: "No se pudo subir el ventilador a su velocidad mínima permitida",
+            fr: "Le ventilateur n'a pas pu être relevé à sa vitesse minimale autorisée",
+        },
+        FanStep::WritingFullSpeed => Text {
+            en: "The fan couldn't be set to full speed",
+            pt_br: "Não foi possível colocar a ventoinha na velocidade máxima",
+            es: "No se pudo poner el ventilador a máxima velocidad",
+            fr: "Le ventilateur n'a pas pu être mis à pleine vitesse",
+        },
+        FanStep::RestoringBios => Text {
+            en: "The BIOS settings couldn't be put back",
+            pt_br: "Não foi possível restaurar as configurações da BIOS",
+            es: "No se pudieron restaurar los ajustes de la BIOS",
+            fr: "Les réglages du BIOS n'ont pas pu être rétablis",
+        },
+        FanStep::ClearingStoredOriginal => Text {
+            en: "The saved BIOS settings couldn't be deleted",
+            pt_br: "Não foi possível excluir as configurações da BIOS salvas",
+            es: "No se pudieron eliminar los ajustes de la BIOS guardados",
+            fr: "Les réglages du BIOS enregistrés n'ont pas pu être supprimés",
+        },
+    })
 }
 
 /// What a channel's curve is driven by and how low it may go. `None` for a
@@ -6731,16 +6892,66 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(fan_state(&manual, Language::English).text, "Following its curve.");
     }
 
+    /// The sentences of a fan problem are in the app's language; only the
+    /// technical words inside are not.
+    #[test]
+    fn every_fan_problem_is_worded_in_each_language() {
+        let problems = [
+            FanProblem::StepFailed { step: FanStep::SettingDuty, error: "(bus): x".into() },
+            FanProblem::FullSpeed { reason: "(tick gap): x".into(), without_bus: true },
+            FanProblem::HeldAtFullSpeed {
+                cause: Some((FanStep::RestoringBios, "(bus): x".into())),
+                without_bus: false,
+            },
+            FanProblem::HandedBackWithoutBus,
+            FanProblem::Halted,
+            FanProblem::ManualWithoutOriginal { duty_pct: 30 },
+        ];
+        let english = [
+            "setting the duty",
+            "full speed",
+            "held at 100",
+            "another program",
+            "fan control stopped",
+            "manual mode",
+            "without waiting",
+        ];
+        for language in Language::ALL {
+            for problem in &problems {
+                let mut status = channel(FanPhase::FailSafe);
+                status.problem = Some(problem.clone());
+                let text = fan_problem_text(&status, language)
+                    .unwrap_or_else(|| panic!("({language:?} {problem:?}): expected a text"));
+                if language != Language::English {
+                    for word in english {
+                        assert!(
+                            !text.to_lowercase().contains(word),
+                            "({language:?} {problem:?}): expected no English {word:?} | received: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let mut held = channel(FanPhase::FailSafe);
+        held.problem = Some(problems[1].clone());
+        assert_eq!(
+            fan_problem_text(&held, Language::PortugueseBrazil).as_deref(),
+            Some(
+                "A ventoinha está na velocidade máxima porque algo deu errado. (tick gap): x. Outro programa está ocupando o barramento de hardware, então o SysPilot não esperou por ele."
+            )
+        );
+    }
+
     #[test]
     fn a_problem_is_shown_only_when_there_is_one() {
         let mut with_problem = channel(FanPhase::FailSafe);
         assert_eq!(fan_problem_text(&with_problem, Language::English), None);
-        with_problem.problem = Some("board.temp2 stopped answering".into());
+        with_problem.problem = Some(FanProblem::Technical("board.temp2 stopped answering".into()));
         assert_eq!(
             fan_problem_text(&with_problem, Language::English).as_deref(),
             Some("Problem: board.temp2 stopped answering.")
         );
-        with_problem.problem = Some("   ".into());
+        with_problem.problem = Some(FanProblem::Technical("   ".into()));
         assert_eq!(
             fan_problem_text(&with_problem, Language::English),
             None,

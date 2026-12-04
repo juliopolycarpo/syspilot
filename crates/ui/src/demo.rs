@@ -12,10 +12,10 @@ use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
-    FanPhase, FanReadOnly, FanStatus, Feature, FeatureProblem, HistoryCause, HistoryEvent,
-    HistoryKind, HistoryNote, Inapplicable, InfoSection, POWER_HISTORY_ID, RefusalReason, Request,
-    ServiceStatus, SystemError, SystemErrorKind, SystemInfo, SystemSummary, UpdateState,
-    UpdateStatus, WindowsAction, tuning_history_id,
+    FanPhase, FanProblem, FanReadOnly, FanStatus, Feature, FeatureProblem, HistoryCause,
+    HistoryEvent, HistoryKind, HistoryNote, Inapplicable, InfoSection, POWER_HISTORY_ID,
+    RefusalReason, Request, ServiceStatus, SystemError, SystemErrorKind, SystemInfo, SystemSummary,
+    UpdateState, UpdateStatus, WindowsAction, tuning_history_id,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PlanCount, PlanRef, PowerChange, PowerConfig, PowerHardware,
@@ -598,7 +598,12 @@ fn fans(scenario: Scenario) -> FanStatus {
             held.active = true;
             held.phase = FanPhase::FailSafe;
             held.target_duty_pct = Some(100);
-            held.problem = Some("The temperature sensor board.temp2 stopped answering".into());
+            held.problem = Some(FanProblem::FullSpeed {
+                reason:
+                    "(temperature source): expected a reading for `board.temp2` | received: none"
+                        .into(),
+                without_bus: false,
+            });
             FanStatus {
                 availability: FanAvailability::Controllable,
                 board: board.into(),
@@ -2169,8 +2174,8 @@ mod tests {
         let held = &fans.channels[2];
         assert_eq!(held.target_duty_pct, Some(100));
         assert_eq!(
-            held.problem.as_deref(),
-            Some("The temperature sensor board.temp2 stopped answering"),
+            held.problem.as_ref().map(ToString::to_string).as_deref(),
+            Some("(temperature source): expected a reading for `board.temp2` | received: none"),
             "(held channel): expected a problem text | received: {:?}",
             held.problem
         );

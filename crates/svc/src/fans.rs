@@ -5,7 +5,9 @@
 //! worker's frames). [`merge`] joins them; [`Watch`] decides when a change is
 //! worth telling clients about.
 
-use syspilot_proto::message::{FanAvailability, FanChannelStatus, FanPhase, FanRuntime, FanStatus};
+use syspilot_proto::message::{
+    FanAvailability, FanChannelStatus, FanPhase, FanProblem, FanRuntime, FanStatus,
+};
 use syspilot_proto::profile::{FanCurve, Profile};
 
 /// The curves the controller is to follow: the enabled ones, in place.
@@ -90,7 +92,7 @@ pub fn merge(
 /// wake every client for nothing a person can read.
 #[derive(Debug, Default)]
 pub struct Watch {
-    told: Vec<(String, FanPhase, Option<u8>, Option<String>)>,
+    told: Vec<(String, FanPhase, Option<u8>, Option<FanProblem>)>,
 }
 
 /// Width of the steps in which a changing target counts as a change.
@@ -246,7 +248,9 @@ mod tests {
     #[test]
     fn a_curve_on_a_channel_the_entry_lacks_appears_with_the_controllers_problem() {
         let missing = FanRuntime {
-            problem: Some("(fan curve): expected a channel of the board's entry".into()),
+            problem: Some(syspilot_proto::message::FanProblem::Technical(
+                "(fan curve): expected a channel of the board's entry".into(),
+            )),
             ..running(9, FanPhase::Bios, None)
         };
         let status =
@@ -255,7 +259,7 @@ mod tests {
         let extra = &status.channels[2];
         assert_eq!(extra.channel, "board.pwm9", "(channel of the extra row)");
         assert_eq!(
-            extra.problem.as_deref(),
+            extra.problem.as_ref().map(ToString::to_string).as_deref(),
             Some("(fan curve): expected a channel of the board's entry"),
             "(curve on a channel the entry lacks): expected the controller's problem verbatim"
         );
@@ -268,10 +272,10 @@ mod tests {
             channel: id.into(),
             phase: FanPhase::Blocked,
             target_duty_pct: None,
-            problem: Some(format!(
+            problem: Some(FanProblem::Technical(format!(
                 "(fan recovery): expected a stored original of a channel of the board's entry | \
                  received: {id}; the record is kept"
-            )),
+            ))),
         }
     }
 
@@ -306,7 +310,9 @@ mod tests {
     #[test]
     fn a_curve_and_a_report_for_the_same_unlisted_channel_make_one_row() {
         let both = FanRuntime {
-            problem: Some("(fan curve): expected a channel of the board's entry".into()),
+            problem: Some(syspilot_proto::message::FanProblem::Technical(
+                "(fan curve): expected a channel of the board's entry".into(),
+            )),
             ..running(9, FanPhase::Bios, None)
         };
         let status =
@@ -378,7 +384,7 @@ mod tests {
         );
 
         let failing = FanRuntime {
-            problem: Some("sensor lost".into()),
+            problem: Some(syspilot_proto::message::FanProblem::Technical("sensor lost".into())),
             ..running(1, FanPhase::FailSafe, Some(100))
         };
         assert_watch(&mut watch, std::slice::from_ref(&failing), true, "fail-safe with a problem");
