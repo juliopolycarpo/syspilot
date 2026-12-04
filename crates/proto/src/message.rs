@@ -898,8 +898,107 @@ pub struct Feature {
     pub title: String,
     /// Whether it works on this machine right now.
     pub available: bool,
-    /// What it found when available, or why it is not.
+    /// What it found, or the error, in technical words: chip names,
+    /// counts, a module's file name. Shown as it is.
     pub detail: String,
+    /// Why it doesn't work, when it doesn't.
+    pub problem: Option<FeatureProblem>,
+}
+
+/// Why a [`Feature`] doesn't work, as data the app words. Its
+/// [`Display`](std::fmt::Display) is the English of the command line; the
+/// feature's `detail` says more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeatureProblem {
+    /// The driver can't be used; [`DriverState`] says why.
+    NeedsDriver,
+    /// This build leaves it out.
+    NotInBuild,
+    /// Only Intel and AMD processors are supported.
+    ProcessorUnsupported,
+    /// No supported sensor chip was found on the board.
+    NoSensorChip,
+    /// The driver's module doesn't support this machine.
+    MachineUnsupported,
+    /// No memory module with a temperature sensor was found.
+    NoModuleSensor,
+    /// The hardware couldn't be read.
+    Unreadable,
+    /// The fans are read-only.
+    FansReadOnly(FanReadOnly),
+}
+
+impl std::fmt::Display for FeatureProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NeedsDriver => f.write_str("needs PawnIO"),
+            Self::NotInBuild => f.write_str("not part of this version"),
+            Self::ProcessorUnsupported => {
+                f.write_str("only Intel and AMD processors are supported")
+            }
+            Self::NoSensorChip => f.write_str("no supported sensor chip was found"),
+            Self::MachineUnsupported => f.write_str("this machine isn't supported"),
+            Self::NoModuleSensor => {
+                f.write_str("no memory module with a temperature sensor was found")
+            }
+            Self::Unreadable => f.write_str("it couldn't be read"),
+            Self::FansReadOnly(reason) => write!(f, "fans are read-only: {reason}"),
+        }
+    }
+}
+
+/// Why the fans are read-only, as data the app words.
+/// [`Display`](std::fmt::Display) is the English of the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FanReadOnly {
+    /// The driver can't be used; [`DriverState`] says why.
+    NeedsDriver,
+    /// The board's name couldn't be read.
+    NoBoardName,
+    /// The board's sensor chip has no fan control.
+    ChipWithoutControl {
+        /// The chip.
+        chip: String,
+    },
+    /// No supported sensor chip was found on the board.
+    NoChip,
+    /// The board isn't in the catalog.
+    NotInCatalog,
+    /// The board's entry hasn't been validated.
+    NotValidated,
+    /// The entry is for another chip than the board has.
+    ChipMismatch {
+        /// The chip the entry names.
+        catalog: String,
+        /// The chip found.
+        detected: String,
+    },
+    /// The board catalog couldn't be read.
+    CatalogUnread {
+        /// Why, in technical words.
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for FanReadOnly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NeedsDriver => f.write_str("PawnIO can't be used"),
+            Self::NoBoardName => f.write_str("the board's name couldn't be read"),
+            Self::ChipWithoutControl { chip } => {
+                write!(f, "the board's sensor chip is {chip}, which has no fan control")
+            }
+            Self::NoChip => f.write_str("no supported sensor chip was found on the board"),
+            Self::NotInCatalog => f.write_str("the board isn't in the catalog"),
+            Self::NotValidated => f.write_str("the board's entry hasn't been validated"),
+            Self::ChipMismatch { catalog, detected } => {
+                write!(f, "the entry is for {catalog} but the board has {detected}")
+            }
+            Self::CatalogUnread { detail } => {
+                write!(f, "the board catalog couldn't be read: {detail}")
+            }
+        }
+    }
 }
 
 /// Whether SysPilot may drive the fans of this machine, and if not, why.
@@ -911,9 +1010,9 @@ pub enum FanAvailability {
     NotInBuild,
     /// Fan speeds are shown and nothing is written.
     ReadOnly {
-        /// Why, in words for the user: PawnIO is missing, the board is not in
-        /// the catalog, or its entry has not been validated.
-        reason: String,
+        /// Why: PawnIO can't be used, the board is not in the catalog, or
+        /// its entry has not been validated.
+        reason: FanReadOnly,
     },
     /// The board's entry is validated, the driver works and curves in the
     /// profile are followed.
@@ -1268,7 +1367,7 @@ mod tests {
                 channels: vec![channel],
             },
             FanStatus {
-                availability: FanAvailability::ReadOnly { reason: "not validated".into() },
+                availability: FanAvailability::ReadOnly { reason: FanReadOnly::NotValidated },
                 board,
                 channels: vec![],
             },

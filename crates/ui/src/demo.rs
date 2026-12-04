@@ -12,9 +12,10 @@ use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
-    FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, Inapplicable, InfoSection,
-    POWER_HISTORY_ID, RefusalReason, Request, ServiceStatus, SystemError, SystemErrorKind,
-    SystemInfo, SystemSummary, UpdateState, UpdateStatus, WindowsAction, tuning_history_id,
+    FanPhase, FanReadOnly, FanStatus, Feature, FeatureProblem, HistoryEvent, HistoryKind,
+    Inapplicable, InfoSection, POWER_HISTORY_ID, RefusalReason, Request, ServiceStatus,
+    SystemError, SystemErrorKind, SystemInfo, SystemSummary, UpdateState, UpdateStatus,
+    WindowsAction, tuning_history_id,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PlanRef, PowerChange, PowerConfig, PowerHardware, PowerPart,
@@ -591,9 +592,9 @@ fn fans(scenario: Scenario) -> FanStatus {
         Scenario::FanReadOnly | Scenario::FanNoDriver => FanStatus {
             availability: FanAvailability::ReadOnly {
                 reason: if scenario == Scenario::FanNoDriver {
-                    "PawnIO isn't installed".into()
+                    FanReadOnly::NeedsDriver
                 } else {
-                    "the board's entry hasn't been validated".into()
+                    FanReadOnly::NotValidated
                 },
             },
             board: board.into(),
@@ -606,9 +607,7 @@ fn fans(scenario: Scenario) -> FanStatus {
             ],
         },
         Scenario::FanUnknownBoard => FanStatus {
-            availability: FanAvailability::ReadOnly {
-                reason: "the board catalog has no entry for it".into(),
-            },
+            availability: FanAvailability::ReadOnly { reason: FanReadOnly::NotInCatalog },
             board: String::new(),
             channels: Vec::new(),
         },
@@ -617,14 +616,19 @@ fn fans(scenario: Scenario) -> FanStatus {
 }
 
 /// The detail of the "Fan control" feature row.
-fn fan_feature_detail(scenario: Scenario) -> (bool, &'static str) {
+fn fan_feature_detail(scenario: Scenario) -> (&'static str, Option<FeatureProblem>) {
     match scenario {
-        Scenario::FanControl => (true, "Example Z790 board, 3 fans"),
-        Scenario::FanReadOnly | Scenario::FanUnknownBoard => {
-            (false, "Speeds are shown; nothing is written")
-        }
-        Scenario::FanNoDriver => (false, "Needs PawnIO"),
-        _ => (false, "Not part of this version"),
+        Scenario::FanControl => ("Curves can run on Example Z790", None),
+        Scenario::FanReadOnly => (
+            "Fans are read-only: the board's entry hasn't been validated",
+            Some(FeatureProblem::FansReadOnly(FanReadOnly::NotValidated)),
+        ),
+        Scenario::FanUnknownBoard => (
+            "Fans are read-only: the board isn't in the catalog",
+            Some(FeatureProblem::FansReadOnly(FanReadOnly::NotInCatalog)),
+        ),
+        Scenario::FanNoDriver => ("Needs PawnIO", Some(FeatureProblem::NeedsDriver)),
+        _ => ("Not part of this version", Some(FeatureProblem::NotInBuild)),
     }
 }
 
@@ -737,14 +741,28 @@ fn tuning(scenario: Scenario, settings: &[TuningSetting], held: bool) -> TuningS
 
 pub(crate) fn status(scenario: Scenario) -> ServiceStatus {
     let with_driver = scenario.driver_ready();
-    let feature = |key: &str, title: &str, available: bool, detail: &str| Feature {
+    let feature = |key: &str, title: &str, detail: &str, problem: Option<FeatureProblem>| Feature {
         key: key.to_owned(),
         title: title.to_owned(),
-        available,
+        available: problem.is_none(),
         detail: detail.to_owned(),
+        problem,
     };
-    let needs_driver = "Needs PawnIO";
-    let (fan_available, fan_detail) = fan_feature_detail(scenario);
+    // What the service says of a feature that needs the driver it lacks.
+    let needs_driver = || ("Needs PawnIO", Some(FeatureProblem::NeedsDriver));
+    let works = |detail| if with_driver { (detail, None) } else { needs_driver() };
+    let (fan_detail, fan_problem) = fan_feature_detail(scenario);
+    let (cpu, cpu_problem) = works("Example Core, 8 cores");
+    let (board, board_problem) = works("Example Super I/O chip");
+    let (memory, memory_problem) = if with_driver {
+        (
+            "i801 SMBus controller: 2 SPD device(s) in slot(s) 0, 2; 0 with a temperature sensor",
+            Some(FeatureProblem::NoModuleSensor),
+        )
+    } else {
+        needs_driver()
+    };
+    let (chipset, chipset_problem) = works("Example PCH, reads 48.0 °C");
     ServiceStatus {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         instance: "SysPilot-Demo".into(),
@@ -757,35 +775,11 @@ pub(crate) fn status(scenario: Scenario) -> ServiceStatus {
         },
         driver_url: "https://pawnio.eu/".into(),
         features: vec![
-            feature(
-                "cpu-sensors",
-                "Processor temperature and power",
-                with_driver,
-                if with_driver { "Example Core, 8 cores" } else { needs_driver },
-            ),
-            feature(
-                "board-sensors",
-                "Motherboard fans and temperatures",
-                with_driver,
-                if with_driver { "Example Super I/O chip" } else { needs_driver },
-            ),
-            feature(
-                "memory-sensors",
-                "Memory module temperatures",
-                false,
-                if with_driver {
-                    "The memory modules have no temperature sensor"
-                } else {
-                    needs_driver
-                },
-            ),
-            feature(
-                "chipset-sensors",
-                "Chipset temperature",
-                with_driver,
-                if with_driver { "Example PCH, PCI thermal BAR0" } else { needs_driver },
-            ),
-            feature("fan-control", "Fan control", fan_available, fan_detail),
+            feature("cpu-sensors", "Processor temperature and power", cpu, cpu_problem),
+            feature("board-sensors", "Motherboard fans and temperatures", board, board_problem),
+            feature("memory-sensors", "Memory module temperatures", memory, memory_problem),
+            feature("chipset-sensors", "Chipset temperature", chipset, chipset_problem),
+            feature("fan-control", "Fan control", fan_detail, fan_problem),
         ],
         subscribers: 1,
         sampling: true,
@@ -2143,7 +2137,7 @@ mod tests {
         let fans = fan_status_of(Scenario::FanReadOnly);
         assert_eq!(
             fans.availability,
-            FanAvailability::ReadOnly { reason: "the board's entry hasn't been validated".into() }
+            FanAvailability::ReadOnly { reason: FanReadOnly::NotValidated }
         );
         assert_eq!(fans.channels.len(), 3);
         assert!(fans.channels.iter().all(|channel| !channel.active

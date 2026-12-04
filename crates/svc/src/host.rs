@@ -972,7 +972,7 @@ mod tests {
     use syspilot_engine::store::MemoryStateStore;
     use syspilot_engine::win::WinRegistry;
     use syspilot_proto::catalog::Catalog;
-    use syspilot_proto::message::{FanChannelStatus, FanPhase, FanRuntime, FanStatus};
+    use syspilot_proto::message::{FanChannelStatus, FanPhase, FanReadOnly, FanRuntime, FanStatus};
     use syspilot_proto::message::{HistoryKind, POWER_HISTORY_ID};
     use syspilot_proto::message::{UpdateState, UpdateStatus};
     use syspilot_proto::power::{BALANCED_PLAN, PowerConfig};
@@ -2222,7 +2222,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     #[test]
     fn curves_on_a_read_only_board_keep_no_worker_and_say_why() {
         let host = RunningHost::start_with(true);
-        let reason = "the board's entry hasn't been validated".to_owned();
+        let reason = FanReadOnly::NotValidated;
         host.hardware
             .set_fan_layout(board_layout(FanAvailability::ReadOnly { reason: reason.clone() }));
         let mut client = host.client();

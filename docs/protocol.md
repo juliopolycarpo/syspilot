@@ -36,7 +36,9 @@ reason; version 11 made `RegionStatus.problems` a list of `RegionProblem`s and
 list of `PowerProblem`s; version 13 answers a refused request with
 `Refused(Refusal)`, its reason as data, and keeps `Error` for the connection;
 version 14 made `UpdateState::Failed` carry an `UpdateFailure`; version 15
-made `ServiceStatus.problems` a list of `StatusProblem`.
+made `ServiceStatus.problems` a list of `StatusProblem`; version 16 gave
+each `Feature` a `FeatureProblem` and `FanAvailability::ReadOnly` a
+`FanReadOnly` reason.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first

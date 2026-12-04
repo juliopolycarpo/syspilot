@@ -6,7 +6,7 @@ use syspilot_hw::chips::Detected;
 use syspilot_hw::driver::FAN_CONTROL;
 #[cfg(feature = "fan-control")]
 use syspilot_hw::driver::SystemPlatform;
-use syspilot_proto::message::{FanAvailability, FanStatus, Feature, SystemInfo};
+use syspilot_proto::message::{FanAvailability, FanStatus, Feature, FeatureProblem, SystemInfo};
 
 use crate::worker::Machine;
 
@@ -55,15 +55,18 @@ fn describe_fan_feature(feature: &mut Feature, fans: &FanStatus) {
         FanAvailability::Controllable => {
             feature.available = true;
             feature.detail = format!("Curves can run on {}", fans.board);
+            feature.problem = None;
         }
         FanAvailability::NotInBuild => {
             feature.available = false;
             feature.detail =
                 format!("{} is validated for fan control; this build leaves it out", fans.board);
+            feature.problem = Some(FeatureProblem::NotInBuild);
         }
         FanAvailability::ReadOnly { reason } => {
             feature.available = false;
             feature.detail = format!("Fans are read-only: {reason}");
+            feature.problem = Some(FeatureProblem::FansReadOnly(reason.clone()));
         }
     }
 }
@@ -168,6 +171,7 @@ mod tests {
     use super::*;
     #[cfg(not(feature = "fan-control"))]
     use syspilot_proto::message::DriverState;
+    use syspilot_proto::message::FanReadOnly;
 
     #[test]
     fn modules_are_looked_for_beside_the_executable() {
@@ -183,6 +187,7 @@ mod tests {
             title: "Fan control".into(),
             available: false,
             detail: String::new(),
+            problem: None,
         }
     }
 
@@ -202,10 +207,13 @@ mod tests {
         assert!(!row.available, "{row:?}");
         assert_eq!(row.detail, "ACME B550 is validated for fan control; this build leaves it out");
 
-        let reason = "the board's entry hasn't been validated".to_owned();
+        assert_eq!(row.problem, Some(FeatureProblem::NotInBuild));
+
+        let reason = FanReadOnly::NotValidated;
         describe_fan_feature(&mut row, &status(FanAvailability::ReadOnly { reason }));
         assert!(!row.available, "{row:?}");
         assert_eq!(row.detail, "Fans are read-only: the board's entry hasn't been validated");
+        assert_eq!(row.problem, Some(FeatureProblem::FansReadOnly(FanReadOnly::NotValidated)));
     }
 
     // Probing opens the real driver. With the feature on, that is a build that

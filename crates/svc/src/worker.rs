@@ -949,6 +949,7 @@ mod tests {
                 title: "Processor temperature and power".into(),
                 available: true,
                 detail: "Fake processor".into(),
+                problem: None,
             }],
             system: SystemInfo {
                 summary: SystemSummary { computer: "FAKE-PC".into(), ..SystemSummary::default() },

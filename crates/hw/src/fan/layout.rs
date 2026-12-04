@@ -11,12 +11,12 @@
 //! first, then the board's name, then the chip, then the catalog.
 
 use syspilot_proto::message::{
-    DriverState, FanAvailability, FanChannelStatus, FanPhase, FanStatus, SystemInfo,
+    DriverState, FanAvailability, FanChannelStatus, FanPhase, FanReadOnly, FanStatus, SystemInfo,
 };
 
 use crate::chips::Detected;
 
-use super::board::{Board, BoardCatalog, CatalogError};
+use super::board::{Board, BoardCatalog};
 
 /// Title of the inventory section that holds the baseboard's strings.
 const BOARD_SECTION: &str = "Motherboard";
@@ -58,15 +58,10 @@ pub struct FanInputs<'a> {
     pub control_compiled: bool,
 }
 
-fn driver_reason(driver: &DriverState) -> Option<String> {
-    match driver {
-        DriverState::Ready { .. } => None,
-        DriverState::Missing => Some("PawnIO isn't installed".to_owned()),
-        DriverState::TooOld { version, required } => {
-            Some(format!("PawnIO {version} is installed and {required} or newer is needed"))
-        }
-        DriverState::Failed { error } => Some(format!("PawnIO couldn't be opened: {error}")),
-    }
+/// Whether the driver keeps the fans read-only. The driver's state says why,
+/// so the reason doesn't repeat it.
+fn driver_reason(driver: &DriverState) -> Option<FanReadOnly> {
+    (!matches!(driver, DriverState::Ready { .. })).then_some(FanReadOnly::NeedsDriver)
 }
 
 fn catalog_channels(board: &Board) -> Vec<FanChannelStatus> {
@@ -94,7 +89,7 @@ pub fn assess(inputs: &FanInputs<'_>) -> FanStatus {
         (None, None) => String::new(),
     };
     let channels = entry.map(catalog_channels).unwrap_or_default();
-    let read_only = |reason: String| FanStatus {
+    let read_only = |reason: FanReadOnly| FanStatus {
         availability: FanAvailability::ReadOnly { reason },
         board: board.clone(),
         channels: channels.clone(),
@@ -104,20 +99,18 @@ pub fn assess(inputs: &FanInputs<'_>) -> FanStatus {
         return read_only(reason);
     }
     let Some((manufacturer, product)) = inputs.board else {
-        return read_only("the board's name couldn't be read".to_owned());
+        return read_only(FanReadOnly::NoBoardName);
     };
     let nuvoton = match inputs.chip {
         Some(Detected::Nuvoton { chip, .. }) => *chip,
         Some(other) => {
-            let found = other.name().unwrap_or_else(|| "an unknown chip".to_owned());
-            return read_only(format!(
-                "the board's sensor chip is {found}, which has no fan control"
-            ));
+            let chip = other.name().unwrap_or_else(|| "an unknown chip".to_owned());
+            return read_only(FanReadOnly::ChipWithoutControl { chip });
         }
-        None => return read_only("no supported sensor chip was found on the board".to_owned()),
+        None => return read_only(FanReadOnly::NoChip),
     };
     match inputs.catalog.offer(manufacturer, product, nuvoton) {
-        Err(reason) => read_only(reason.to_string()),
+        Err(reason) => read_only(reason.into()),
         // A grant exists, so the entry is validated. Without the feature the
         // build still cannot write.
         Ok(_) if inputs.control_compiled => {
@@ -143,15 +136,13 @@ pub fn assess_shipped(
             assess(&FanInputs { catalog: &catalog, board, chip, driver, control_compiled })
         }
         Err(error) => FanStatus {
-            availability: FanAvailability::ReadOnly { reason: catalog_failure(&error) },
+            availability: FanAvailability::ReadOnly {
+                reason: FanReadOnly::CatalogUnread { detail: error.to_string() },
+            },
             board: String::new(),
             channels: Vec::new(),
         },
     }
-}
-
-fn catalog_failure(error: &CatalogError) -> String {
-    format!("the board catalog couldn't be read: {error}")
 }
 
 #[cfg(test)]
@@ -222,9 +213,9 @@ may-stop = false
         assess(&FanInputs { catalog: &catalog(), board, chip, driver, control_compiled: compiled })
     }
 
-    fn reason(status: &FanStatus) -> &str {
+    fn reason(status: &FanStatus) -> String {
         match &status.availability {
-            FanAvailability::ReadOnly { reason } => reason,
+            FanAvailability::ReadOnly { reason } => reason.to_string(),
             other => panic!("(fan status): expected read-only | received: {other:?}"),
         }
     }
@@ -284,17 +275,12 @@ may-stop = false
         let known = Some(("ACME", "B550 EXAMPLE"));
         // PawnIO first, whatever else is wrong.
         let missing = assessed(None, None, &DriverState::Missing, true);
-        assert_eq!(reason(&missing), "PawnIO isn't installed");
+        let needs_driver = FanReadOnly::NeedsDriver.to_string();
+        assert_eq!(reason(&missing), needs_driver);
         let too_old = DriverState::TooOld { version: "1.9.0".into(), required: "2.0.0".into() };
-        assert_eq!(
-            reason(&assessed(known, Some(&chip), &too_old, true)),
-            "PawnIO 1.9.0 is installed and 2.0.0 or newer is needed"
-        );
+        assert_eq!(reason(&assessed(known, Some(&chip), &too_old, true)), needs_driver);
         let failed = DriverState::Failed { error: "access denied".into() };
-        assert_eq!(
-            reason(&assessed(known, Some(&chip), &failed, true)),
-            "PawnIO couldn't be opened: access denied"
-        );
+        assert_eq!(reason(&assessed(known, Some(&chip), &failed, true)), needs_driver);
         // Then the board's name, then the chip.
         assert_eq!(
             reason(&assessed(None, Some(&chip), &READY, true)),
