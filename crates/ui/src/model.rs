@@ -603,7 +603,7 @@ pub fn inapplicable_text(reason: &Inapplicable, language: Language) -> String {
             format!("{service} is a driver Windows starts at boot, so SysPilot leaves it alone.")
         }
         (Inapplicable::BootDriver { service }, Language::PortugueseBrazil) => format!(
-            "{service} é um driver que o Windows inicia na inicialização, então o SysPilot não mexe nele."
+            "{service} é um driver que o Windows carrega durante a inicialização, então o SysPilot não mexe nele."
         ),
         (Inapplicable::BootDriver { service }, Language::Spanish) => format!(
             "{service} es un controlador que Windows inicia al arrancar, así que SysPilot no lo toca."
@@ -760,7 +760,7 @@ pub fn update_mode_detail(mode: UpdateMode, language: Language) -> &'static str 
 /// What the app says while a new version is being put in place.
 fn update_installing(language: Language) -> &'static str {
     language.pick(Text {
-        en: "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards.",
+        en: "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterward.",
         pt_br: "Instalando a nova versão do SysPilot. Esta janela será fechada quando estiver pronta; abra o SysPilot novamente depois.",
         es: "Instalando la nueva versión de SysPilot. Esta ventana se cierra cuando esté lista; después vuelve a abrir SysPilot.",
         fr: "Installation de la nouvelle version de SysPilot. Cette fenêtre se ferme quand elle est prête\u{a0}; rouvrez ensuite SysPilot.",
@@ -953,10 +953,10 @@ pub fn category_blurb(category: Category, language: Language) -> &'static str {
             fr: "Ce que Windows envoie à Microsoft et partage avec les applications.",
         }),
         Category::Security => language.pick(Text {
-            en: "Attack surface, protections and checks of this PC's posture.",
-            pt_br: "Superfície de ataque, proteções e verificações deste PC.",
-            es: "Superficie de ataque, protecciones y comprobaciones del estado de este PC.",
-            fr: "Surface d'attaque, protections et vérifications de l'état de ce PC.",
+            en: "Protections, what this PC exposes to attack, and checks of how it's set up.",
+            pt_br: "Proteções, o que este PC expõe a ataques e verificações de como ele está configurado.",
+            es: "Protecciones, lo que este PC expone a ataques y comprobaciones de cómo está configurado.",
+            fr: "Protections, ce que ce PC expose aux attaques et vérifications de sa configuration.",
         }),
         Category::Reliability => language.pick(Text {
             en: "Updates, recovery and long-term stability.",
@@ -966,7 +966,7 @@ pub fn category_blurb(category: Category, language: Language) -> &'static str {
         }),
         Category::Other => language.pick(Text {
             en: "How Windows looks and what it suggests.",
-            pt_br: "Como o Windows aparece e o que ele sugere.",
+            pt_br: "A aparência do Windows e o que ele sugere.",
             es: "Cómo se ve Windows y lo que sugiere.",
             fr: "L'apparence de Windows et ce qu'il suggère.",
         }),
@@ -1254,7 +1254,7 @@ pub fn category_note(category: Category, language: Language) -> Option<&'static 
         Category::Edge => Some(language.pick(Text {
             en: "These switches set Edge's policies. While one is on, Edge says that it's managed \
              by your organization and you can't change that setting in Edge.",
-            pt_br: "Estas chaves definem políticas do Edge. Enquanto uma estiver ativada, o Edge informa \
+            pt_br: "Estas opções definem políticas do Edge. Enquanto uma estiver ativada, o Edge informa \
              que é gerenciado pela sua organização e você não pode alterar essa configuração no Edge.",
             es: "Estos interruptores establecen las directivas de Edge. Mientras uno está activado, Edge indica que lo administra tu organización y no puedes cambiar esa configuración en Edge.",
             fr: "Ces commutateurs définissent les stratégies d'Edge. Tant que l'un d'eux est activé, Edge indique qu'il est géré par votre organisation et vous ne pouvez pas modifier ce paramètre dans Edge.",
@@ -1841,10 +1841,10 @@ pub fn status_problem_text(problem: &StatusProblem, language: Language) -> Strin
         StatusProblem::ProfileUnread { detail } => (
             language
                 .pick(Text {
-                    en: "The saved profile can't be read right now, so SysPilot changes nothing and saves no change until it can. It tries again soon.",
-                    pt_br: "O perfil salvo não pode ser lido agora, então o SysPilot não altera nada nem salva alterações até conseguir. Ele tentará novamente em breve.",
-                    es: "El perfil guardado no se puede leer ahora, así que SysPilot no cambia nada ni guarda cambios hasta que pueda. Lo volverá a intentar pronto.",
-                    fr: "Le profil enregistré ne peut pas être lu pour le moment, SysPilot ne modifie donc rien et n'enregistre aucune modification tant qu'il ne le peut pas. Il réessaiera bientôt.",
+                    en: "SysPilot's saved settings can't be read right now, so it changes nothing and saves no change until it can. It tries again soon.",
+                    pt_br: "As configurações salvas do SysPilot não podem ser lidas agora, então ele não altera nada nem salva alterações até conseguir. Ele tentará novamente em breve.",
+                    es: "La configuración guardada de SysPilot no se puede leer ahora, así que no cambia nada ni guarda cambios hasta que pueda. Lo volverá a intentar pronto.",
+                    fr: "Les paramètres enregistrés de SysPilot ne peuvent pas être lus pour le moment, il ne modifie donc rien et n'enregistre aucune modification tant qu'il ne le peut pas. Il réessaiera bientôt.",
                 })
                 .to_owned(),
             detail,
@@ -1852,16 +1852,16 @@ pub fn status_problem_text(problem: &StatusProblem, language: Language) -> Strin
         StatusProblem::ProfileSetAside { kept, detail } => (
             match language {
                 Language::English => format!(
-                    "The saved profile couldn't be read and was set aside as {kept}. All tweaks were turned off."
+                    "SysPilot's saved settings couldn't be read and were set aside as {kept}. All tweaks were turned off."
                 ),
                 Language::PortugueseBrazil => format!(
-                    "O perfil salvo não pôde ser lido e foi guardado à parte como {kept}. Todos os ajustes foram desativados."
+                    "As configurações salvas do SysPilot não puderam ser lidas e foram guardadas à parte como {kept}. Todos os ajustes foram desativados."
                 ),
                 Language::Spanish => format!(
-                    "El perfil guardado no se pudo leer y se apartó como {kept}. Se desactivaron todos los ajustes."
+                    "La configuración guardada de SysPilot no se pudo leer y se apartó como {kept}. Se desactivaron todos los ajustes."
                 ),
                 Language::French => format!(
-                    "Le profil enregistré n'a pas pu être lu et a été mis de côté sous le nom {kept}. Tous les réglages ont été désactivés."
+                    "Les paramètres enregistrés de SysPilot n'ont pas pu être lus et ont été mis de côté sous le nom {kept}. Tous les réglages ont été désactivés."
                 ),
             },
             detail,
@@ -1869,10 +1869,10 @@ pub fn status_problem_text(problem: &StatusProblem, language: Language) -> Strin
         StatusProblem::ProfileNotCarriedOver { detail } => (
             language
                 .pick(Text {
-                    en: "The saved profile couldn't be carried over to this version, so changes can't be saved.",
-                    pt_br: "O perfil salvo não pôde ser adaptado a esta versão, então as alterações não podem ser salvas.",
-                    es: "El perfil guardado no se pudo adaptar a esta versión, así que los cambios no se pueden guardar.",
-                    fr: "Le profil enregistré n'a pas pu être adapté à cette version, les modifications ne peuvent donc pas être enregistrées.",
+                    en: "SysPilot's saved settings couldn't be carried over to this version, so changes can't be saved.",
+                    pt_br: "As configurações salvas do SysPilot não puderam ser adaptadas a esta versão, então as alterações não podem ser salvas.",
+                    es: "La configuración guardada de SysPilot no se pudo adaptar a esta versión, así que los cambios no se pueden guardar.",
+                    fr: "Les paramètres enregistrés de SysPilot n'ont pas pu être adaptés à cette version, les modifications ne peuvent donc pas être enregistrées.",
                 })
                 .to_owned(),
             detail,
@@ -1894,7 +1894,7 @@ pub fn status_problem_text(problem: &StatusProblem, language: Language) -> Strin
                     en: "Sensor logging failed.",
                     pt_br: "O log de sensores falhou.",
                     es: "El registro de sensores falló.",
-                    fr: "Le journal des capteurs a échoué.",
+                    fr: "L'écriture du journal des capteurs a échoué.",
                 })
                 .to_owned(),
             detail,
@@ -2546,10 +2546,10 @@ pub fn fan_gate(status: &ServiceStatus, language: Language) -> Option<FanGate> {
             Tone::Caution,
             language
                 .pick(Text {
-                    en: "PawnIO isn't installed. SysPilot reads and sets fan speeds through it.",
-                    pt_br: "O PawnIO não está instalado. O SysPilot lê e ajusta a velocidade das ventoinhas por meio dele.",
-                    es: "PawnIO no está instalado. SysPilot lee y ajusta la velocidad de los ventiladores a través de él.",
-                    fr: "PawnIO n'est pas installé. SysPilot lit et règle la vitesse des ventilateurs par son intermédiaire.",
+                    en: "PawnIO isn't installed. SysPilot reads fan speeds and sets their duty through it.",
+                    pt_br: "O PawnIO não está instalado. O SysPilot lê a velocidade das ventoinhas e define o ciclo delas por meio dele.",
+                    es: "PawnIO no está instalado. SysPilot lee la velocidad de los ventiladores y ajusta su ciclo a través de él.",
+                    fr: "PawnIO n'est pas installé. SysPilot lit la vitesse des ventilateurs et règle leur cycle par son intermédiaire.",
                 })
                 .to_owned(),
         )),
@@ -2702,10 +2702,10 @@ pub fn fan_channels_missing_text(fans: &FanStatus, language: Language) -> String
     } else if board.is_empty() {
         language
             .pick(Text {
-                en: "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
-                pt_br: "A placa-mãe deste PC não está no catálogo de ventoinhas do SysPilot, portanto não há canais de ventoinha para exibir aqui. As velocidades brutas estão na página Sensores.",
-                es: "La placa de este PC no está en el catálogo de ventiladores de SysPilot, así que aquí no hay canales de ventilador que mostrar. Las velocidades sin procesar están en la página Sensores.",
-                fr: "La carte mère de ce PC n'est pas dans le catalogue de ventilateurs de SysPilot, il n'y a donc aucun canal de ventilateur à afficher ici. Les vitesses brutes sont sur la page Capteurs.",
+                en: "This PC's board isn't in the board catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
+                pt_br: "A placa-mãe deste PC não está no catálogo de placas, portanto não há canais de ventoinha para exibir aqui. As velocidades brutas estão na página Sensores.",
+                es: "La placa de este PC no está en el catálogo de placas, así que aquí no hay canales de ventilador que mostrar. Las velocidades sin procesar están en la página Sensores.",
+                fr: "La carte mère de ce PC n'est pas dans le catalogue des cartes, il n'y a donc aucun canal de ventilateur à afficher ici. Les vitesses brutes sont sur la page Capteurs.",
             })
             .to_owned()
     } else {
@@ -2745,7 +2745,7 @@ pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
         match language {
             Language::English => format!(" SysPilot is asking for {duty}."),
             Language::PortugueseBrazil => format!(" O SysPilot está pedindo {duty}."),
-            Language::Spanish => format!(" SysPilot está pidiendo {duty}."),
+            Language::Spanish => format!(" SysPilot pide el {duty}."),
             Language::French => format!(" SysPilot demande {duty}."),
         }
     });
@@ -2753,7 +2753,7 @@ pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
         FanPhase::Manual => (
             Badge { text: language.pick(Text {
                 en: "Following curve",
-                pt_br: "Seguindo curva",
+                pt_br: "Seguindo a curva",
                 es: "Siguiendo la curva",
                 fr: "Suit la courbe",
             }), tone: Tone::Good },
@@ -2923,7 +2923,7 @@ pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Optio
                 en: "The fan stays at full speed until the BIOS settings can be put back.",
                 pt_br: "A ventoinha fica na velocidade máxima até que as configurações da BIOS possam ser restauradas.",
                 es: "El ventilador se mantiene a máxima velocidad hasta que se puedan restaurar los ajustes de la BIOS.",
-                fr: "Le ventilateur reste à pleine vitesse jusqu'à ce que les réglages du BIOS puissent être rétablis.",
+                fr: "Le ventilateur reste à pleine vitesse jusqu'à ce que les paramètres du BIOS puissent être rétablis.",
             });
             let cause = cause
                 .as_ref()
@@ -2962,7 +2962,7 @@ pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Optio
                 "El ventilador estaba fijado a mano al {duty_pct} sin ajustes de la BIOS guardados, así que SysPilot no lo toca."
             ),
             Language::French => format!(
-                "Le ventilateur était réglé à la main à {duty_pct} sans réglages du BIOS enregistrés, SysPilot n'y touche donc pas."
+                "Le ventilateur était réglé à la main à {duty_pct} sans paramètres du BIOS enregistrés, SysPilot n'y touche donc pas."
             ),
             }
         }
@@ -2983,19 +2983,19 @@ fn fan_step_text(step: FanStep, language: Language) -> &'static str {
             en: "The BIOS settings couldn't be read",
             pt_br: "Não foi possível ler as configurações da BIOS",
             es: "No se pudieron leer los ajustes de la BIOS",
-            fr: "Les réglages du BIOS n'ont pas pu être lus",
+            fr: "Les paramètres du BIOS n'ont pas pu être lus",
         },
         FanStep::SavingOriginal => Text {
             en: "The BIOS settings couldn't be saved",
             pt_br: "Não foi possível salvar as configurações da BIOS",
             es: "No se pudieron guardar los ajustes de la BIOS",
-            fr: "Les réglages du BIOS n'ont pas pu être enregistrés",
+            fr: "Les paramètres du BIOS n'ont pas pu être enregistrés",
         },
         FanStep::ReadingStoredOriginal => Text {
             en: "The saved BIOS settings couldn't be read",
             pt_br: "Não foi possível ler as configurações da BIOS salvas",
             es: "No se pudieron leer los ajustes de la BIOS guardados",
-            fr: "Les réglages du BIOS enregistrés n'ont pas pu être lus",
+            fr: "Les paramètres du BIOS enregistrés n'ont pas pu être lus",
         },
         FanStep::FollowingCurve => Text {
             en: "The curve couldn't be followed",
@@ -3010,16 +3010,16 @@ fn fan_step_text(step: FanStep, language: Language) -> &'static str {
             fr: "SysPilot n'a pas pu prendre le contrôle du ventilateur",
         },
         FanStep::SettingDuty => Text {
-            en: "The fan speed couldn't be set",
-            pt_br: "Não foi possível definir a velocidade da ventoinha",
-            es: "No se pudo establecer la velocidad del ventilador",
-            fr: "La vitesse du ventilateur n'a pas pu être définie",
+            en: "The fan's duty couldn't be set",
+            pt_br: "Não foi possível definir o ciclo da ventoinha",
+            es: "No se pudo establecer el ciclo del ventilador",
+            fr: "Le cycle du ventilateur n'a pas pu être défini",
         },
         FanStep::RaisingToMinimum => Text {
-            en: "The fan couldn't be raised to its lowest allowed speed",
-            pt_br: "Não foi possível elevar a ventoinha à velocidade mínima permitida",
-            es: "No se pudo subir el ventilador a su velocidad mínima permitida",
-            fr: "Le ventilateur n'a pas pu être relevé à sa vitesse minimale autorisée",
+            en: "The fan couldn't be raised to its lowest allowed duty",
+            pt_br: "Não foi possível elevar a ventoinha ao ciclo mínimo permitido",
+            es: "No se pudo subir el ventilador a su ciclo mínimo permitido",
+            fr: "Le ventilateur n'a pas pu être relevé à son cycle minimal autorisé",
         },
         FanStep::WritingFullSpeed => Text {
             en: "The fan couldn't be set to full speed",
@@ -3031,13 +3031,13 @@ fn fan_step_text(step: FanStep, language: Language) -> &'static str {
             en: "The BIOS settings couldn't be put back",
             pt_br: "Não foi possível restaurar as configurações da BIOS",
             es: "No se pudieron restaurar los ajustes de la BIOS",
-            fr: "Les réglages du BIOS n'ont pas pu être rétablis",
+            fr: "Les paramètres du BIOS n'ont pas pu être rétablis",
         },
         FanStep::ClearingStoredOriginal => Text {
             en: "The saved BIOS settings couldn't be deleted",
             pt_br: "Não foi possível excluir as configurações da BIOS salvas",
             es: "No se pudieron eliminar los ajustes de la BIOS guardados",
-            fr: "Les réglages du BIOS enregistrés n'ont pas pu être supprimés",
+            fr: "Les paramètres du BIOS enregistrés n'ont pas pu être supprimés",
         },
     })
 }
@@ -3221,7 +3221,12 @@ pub fn tuning_badge(state: &TuningState, language: Language) -> Option<Badge> {
         ),
         TuningState::Contested => badge(keeps_changing(language), Tone::Caution),
         TuningState::Held | TuningState::HeldMoved => badge(
-            language.pick(Text { en: "Held back", pt_br: "Retido", es: "Retenido", fr: "Retenu" }),
+            language.pick(Text {
+                en: "Held back",
+                pt_br: "Retido",
+                es: "Retenido",
+                fr: "Suspendu",
+            }),
             Tone::Caution,
         ),
         TuningState::Failed { .. } => badge(
@@ -3267,7 +3272,7 @@ pub fn tuning_held_text(language: Language) -> &'static str {
 pub fn tuning_held_moved_text(language: Language) -> &'static str {
     language.pick(Text {
         en: HELD_MOVED_TEXT,
-        pt_br: "Placas do mesmo modelo trocaram de slot e o SysPilot não consegue saber a qual delas os valores salvos pertencem.",
+        pt_br: "Placas do mesmo modelo trocaram de slot, então o SysPilot não consegue saber a qual delas esses valores pertencem e não os aplicou.",
         es: "Tarjetas del mismo modelo cambiaron de ranura, así que SysPilot no puede saber a cuál pertenecen estos valores y no los aplicó.",
         fr: "Des cartes du même modèle ont changé d'emplacement, SysPilot ne peut donc pas savoir à laquelle appartiennent ces valeurs et ne les a pas appliquées.",
     })
@@ -3451,19 +3456,22 @@ pub fn tuning_control_name(kind: TuningKind, language: Language) -> &'static str
         }),
         TuningKind::QuietClockFloor => language.pick(Text {
             en: "Lowest clock when quiet",
-            pt_br: "Clock mínimo no modo silencioso",
+            pt_br: "Frequência mínima no modo silencioso",
             es: "Frecuencia mínima en modo silencioso",
             fr: "Fréquence minimale en mode silencieux",
         }),
-        TuningKind::CoreClock => {
-            language.pick(Text { en: "Clock", pt_br: "Clock", es: "Frecuencia", fr: "Fréquence" })
-        }
+        TuningKind::CoreClock => language.pick(Text {
+            en: "Clock",
+            pt_br: "Frequência",
+            es: "Frecuencia",
+            fr: "Fréquence",
+        }),
         TuningKind::CoreVoltage => {
             language.pick(Text { en: "Voltage", pt_br: "Tensão", es: "Voltaje", fr: "Tension" })
         }
         TuningKind::MemoryClock => language.pick(Text {
             en: "Memory clock",
-            pt_br: "Clock de memória",
+            pt_br: "Frequência da memória",
             es: "Frecuencia de la memoria",
             fr: "Fréquence de la mémoire",
         }),
@@ -5896,7 +5904,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(
             installing,
             Some((
-                "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards."
+                "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterward."
                     .to_owned(),
                 false
             )),
@@ -6626,7 +6634,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             missing,
             Some(FanGate {
                 tone: Tone::Caution,
-                text: "Fan control is off. PawnIO isn't installed. SysPilot reads and sets fan speeds through it."
+                text: "Fan control is off. PawnIO isn't installed. SysPilot reads fan speeds and sets their duty through it."
                     .into(),
                 needs_driver: true,
             }),
@@ -6813,7 +6821,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         assert_eq!(
             unknown,
-            "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
+            "This PC's board isn't in the board catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
             "(board unknown): expected the catalog named | received: {unknown:?}"
         );
         let known = fan_channels_missing_text(

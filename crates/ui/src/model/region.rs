@@ -372,16 +372,16 @@ fn job_failure_text(failure: &JobFailure, language: UiLanguage) -> String {
                 .map_or("Correct the clock however far off it is", |text| text.title.as_str());
             match language {
                 UiLanguage::English => format!(
-                    "The clock is further off than Windows corrects on its own. Turn on \"{title}\", restart the PC, then sync again."
+                    "The clock is further off than Windows corrects on its own. Turn on \"{title}\" at the Advanced level, restart the PC, then sync again."
                 ),
                 UiLanguage::PortugueseBrazil => format!(
-                    "O relógio está mais errado do que o Windows corrige sozinho. Ative \"{title}\", reinicie o PC e sincronize novamente."
+                    "O relógio está mais adiantado ou atrasado do que o Windows consegue corrigir sozinho. Ative \"{title}\" no nível Avançado, reinicie o PC e sincronize novamente."
                 ),
                 UiLanguage::Spanish => format!(
-                    "El reloj está más desajustado de lo que Windows corrige por sí solo. Activa \"{title}\", reinicia el PC y vuelve a sincronizar."
+                    "El reloj está más desajustado de lo que Windows corrige por sí solo. Activa \"{title}\" en el nivel Avanzado, reinicia el PC y vuelve a sincronizar."
                 ),
                 UiLanguage::French => format!(
-                    "L'horloge est plus décalée que ce que Windows corrige seul. Activez «\u{a0}{title}\u{a0}», redémarrez le PC, puis synchronisez à nouveau."
+                    "L'horloge est plus décalée que ce que Windows corrige seul. Activez «\u{a0}{title}\u{a0}» au niveau Avancé, redémarrez le PC, puis synchronisez à nouveau."
                 ),
             }
         }
@@ -406,7 +406,7 @@ pub fn keep_detail(config: Option<&RegionConfig>, language: UiLanguage) -> &'sta
         }),
         Some(_) => language.pick(Text {
             en: "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
-            pt_br: "Alterações feitas aqui entram em vigor agora. Marque esta opção para que o SysPilot as restaure se algo mais as alterar, como outro sistema operacional ou um reset da BIOS.",
+            pt_br: "Alterações feitas aqui entram em vigor agora. Marque esta opção para que o SysPilot as restaure se algo mais as alterar, como outro sistema operacional ou uma redefinição da BIOS.",
             es: "Los cambios que hagas aquí se aplican ahora. Marca esta casilla para que SysPilot los restaure cuando algo más los cambie, como otro sistema operativo o un restablecimiento de la BIOS.",
             fr: "Les modifications faites ici s'appliquent tout de suite. Cochez cette case pour que SysPilot les rétablisse quand autre chose les modifie, comme un autre système d'exploitation ou une réinitialisation du BIOS.",
         }),

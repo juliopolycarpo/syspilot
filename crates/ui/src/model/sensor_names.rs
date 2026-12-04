@@ -154,9 +154,9 @@ fn numbered_label(label: &str, language: Language) -> Option<String> {
         number.parse::<u32>().ok()?;
         return (word == "Fan").then(|| match language {
             Language::English => format!("Fan {number} duty"),
-            Language::PortugueseBrazil => format!("Ventoinha {number} (PWM)"),
-            Language::Spanish => format!("Ventilador {number} (PWM)"),
-            Language::French => format!("Ventilateur {number} (PWM)"),
+            Language::PortugueseBrazil => format!("Ciclo da ventoinha {number}"),
+            Language::Spanish => format!("Ciclo del ventilador {number}"),
+            Language::French => format!("Cycle du ventilateur {number}"),
         });
     }
     number.parse::<u32>().ok()?;
@@ -235,7 +235,7 @@ mod tests {
             ("Core 3", Language::PortugueseBrazil, "Núcleo 3"),
             ("Thread 12", Language::Spanish, "Hilo 12"),
             ("Fan 2", Language::French, "Ventilateur 2"),
-            ("Fan 2 duty", Language::PortugueseBrazil, "Ventoinha 2 (PWM)"),
+            ("Fan 2 duty", Language::PortugueseBrazil, "Ciclo da ventoinha 2"),
             ("Temperature 4", Language::Spanish, "Temperatura 4"),
             ("C: used", Language::French, "C\u{a0}: utilisé"),
             // Hardware names: a chip's pin, an AMD die, an ACPI zone.
