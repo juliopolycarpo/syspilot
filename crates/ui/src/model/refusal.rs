@@ -348,9 +348,10 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             }
             text
         }
-        // Technical words, for a request the app wouldn't send: the lead
-        // says what happened, the rest is for whoever reports it.
-        RefusalReason::Invalid(detail) => {
+        // Technical words, for a request the app wouldn't send or a refusal
+        // the service gave before it could send its reason as data: the
+        // lead says what happened, the rest is for whoever reports it.
+        RefusalReason::Invalid(detail) | RefusalReason::Stated(detail) => {
             let lead = language.pick(Text {
                 en: "The service refused the request.",
                 pt_br: "O serviço recusou o pedido.",
@@ -359,7 +360,6 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             });
             format!("{lead} {detail}")
         }
-        RefusalReason::Stated(text) => text.clone(),
         RefusalReason::UpdatesUnavailable => {
             syspilot_text::companion::unavailable_reason(language).to_owned()
         }
@@ -524,6 +524,18 @@ fn action_text(action: WindowsAction, language: Language) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_in_the_services_own_words_gets_a_lead_in_the_apps_language() {
+        let detail = "(connection): expected Hello first";
+        let reason = RefusalReason::Stated(detail.into());
+        let text = refusal_text(&reason, Language::Spanish);
+        assert_eq!(
+            text,
+            format!("El servicio rechazó la solicitud. {detail}"),
+            "(stated refusal): expected the translated lead, then the service's words"
+        );
+    }
     use syspilot_proto::message::{Inapplicable, SystemError, SystemErrorKind};
 
     fn denied() -> SystemError {
