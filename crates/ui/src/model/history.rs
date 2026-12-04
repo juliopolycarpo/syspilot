@@ -14,7 +14,10 @@ use super::region::{
     clock_problem_text, held_back_text as region_held_back_text, problems_text, time_part_name,
     user_part_name,
 };
-use super::{failure_text, sentence, system_error_text};
+use super::{
+    failure_text, sentence, system_error_text, tuning_contested_text, tuning_held_moved_text,
+    tuning_held_text,
+};
 
 /// What the History page says under a line's title and badge.
 pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
@@ -218,6 +221,48 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
             }
         }
         HistoryNote::ClockNotSynced(failure) => clock_problem_text(failure, language),
+        HistoryNote::TuningSetAgain { count, cause } => {
+            let cause = cause_text(*cause, language);
+            let one = *count == 1;
+            match language {
+                Language::English => {
+                    format!("Set {count} {} again {cause}.", if one { "value" } else { "values" })
+                }
+                Language::PortugueseBrazil => format!(
+                    "O SysPilot definiu {count} {} novamente {cause}.",
+                    if one { "valor" } else { "valores" }
+                ),
+                Language::Spanish => format!(
+                    "SysPilot volvió a establecer {count} {} {cause}.",
+                    if one { "valor" } else { "valores" }
+                ),
+                Language::French => format!(
+                    "SysPilot a redéfini {count} {} {cause}.",
+                    if one { "valeur" } else { "valeurs" }
+                ),
+            }
+        }
+        HistoryNote::TuningNotSet => {
+            let lead = language.pick(Text {
+                en: "The values couldn't be set.",
+                pt_br: "Não foi possível definir os valores.",
+                es: "No se pudieron establecer los valores.",
+                fr: "Les valeurs n'ont pas pu être définies.",
+            });
+            with_detail(lead, detail)
+        }
+        HistoryNote::TuningDefaultsNotPutBack => {
+            let lead = language.pick(Text {
+                en: "The defaults couldn't be put back.",
+                pt_br: "Não foi possível restaurar os valores padrão.",
+                es: "No se pudieron restaurar los valores predeterminados.",
+                fr: "Les valeurs par défaut n'ont pas pu être rétablies.",
+            });
+            with_detail(lead, detail)
+        }
+        HistoryNote::TuningContested => tuning_contested_text(language).to_owned(),
+        HistoryNote::TuningHeld => tuning_held_text(language).to_owned(),
+        HistoryNote::TuningHeldMoved => tuning_held_moved_text(language).to_owned(),
     }
 }
 
@@ -471,6 +516,46 @@ mod tests {
                 assert!(!text.is_empty(), "({language:?} {note:?}): expected a sentence");
                 if language != Language::English {
                     for word in ["Put back", "Synced", "couldn't", "kept changing"] {
+                        assert!(
+                            !text.contains(word),
+                            "({language:?} {note:?}): expected no English {word:?} | received: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tuning_lines_are_worded_in_each_language() {
+        let set_again = HistoryNote::TuningSetAgain { count: 1, cause: HistoryCause::Wake };
+        let line = |note: &HistoryNote, detail: &str, language| {
+            history_line_text(&event(detail, Some(note.clone())), language)
+        };
+        assert_eq!(
+            line(&set_again, "", Language::French),
+            "SysPilot a redéfini 1 valeur après la sortie de veille du PC."
+        );
+        let refusal = "(driver): expected ADL_OK (0) | received: -1";
+        let not_set = line(&HistoryNote::TuningNotSet, refusal, Language::PortugueseBrazil);
+        assert!(
+            not_set.starts_with("Não foi possível definir os valores.")
+                && not_set.contains(refusal),
+            "(refused apply): expected the translated lead, then the driver's words | received: {not_set:?}"
+        );
+        for language in Language::ALL {
+            for note in [
+                &set_again,
+                &HistoryNote::TuningNotSet,
+                &HistoryNote::TuningDefaultsNotPutBack,
+                &HistoryNote::TuningContested,
+                &HistoryNote::TuningHeld,
+                &HistoryNote::TuningHeldMoved,
+            ] {
+                let text = line(note, "", language);
+                assert!(!text.is_empty(), "({language:?} {note:?}): expected a sentence");
+                if language != Language::English {
+                    for word in ["values", "couldn't", "SysPilot stopped", "hasn't set"] {
                         assert!(
                             !text.contains(word),
                             "({language:?} {note:?}): expected no English {word:?} | received: {text:?}"

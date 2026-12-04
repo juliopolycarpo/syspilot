@@ -350,7 +350,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let events = self.region.take_events();
         let any = !events.is_empty();
         for event in events {
-            self.enforcer.note_as(REGION_HISTORY_ID, event.kind, event.note);
+            self.enforcer.note_as(REGION_HISTORY_ID, event.kind, "", event.note);
         }
         any
     }
@@ -362,7 +362,7 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let events = self.power.take_events();
         let any = !events.is_empty();
         for event in events {
-            self.enforcer.note_as(POWER_HISTORY_ID, event.kind, event.note);
+            self.enforcer.note_as(POWER_HISTORY_ID, event.kind, "", event.note);
         }
         any
     }

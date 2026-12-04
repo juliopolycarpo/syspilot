@@ -998,9 +998,15 @@ impl Enforcer {
     }
 
     /// [`Enforcer::note`] with what happened as data the app words; the
-    /// line's detail is the technical part, empty when the note says all.
-    pub fn note_as(&mut self, id: &str, kind: HistoryKind, note: HistoryNote) {
-        self.record_note(id, kind, String::new(), note);
+    /// line's `detail` is the technical part, empty when the note says all.
+    pub fn note_as(
+        &mut self,
+        id: &str,
+        kind: HistoryKind,
+        detail: impl Into<String>,
+        note: HistoryNote,
+    ) {
+        self.record_note(id, kind, detail.into(), note);
         self.flush();
     }
 

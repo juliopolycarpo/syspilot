@@ -3078,6 +3078,39 @@ pub fn tuning_badge(state: &TuningState, language: Language) -> Option<Badge> {
     }
 }
 
+/// What the Tuning page and the history say of values something else keeps
+/// changing ([`TuningState::Contested`]).
+pub fn tuning_contested_text(language: Language) -> &'static str {
+    language.pick(Text {
+        en: CONTESTED_TEXT,
+        pt_br: "Algo continua alterando estes valores, muitas vezes o próprio aplicativo do driver de vídeo. O SysPilot parou de defini-los.",
+        es: "Algo más sigue cambiando estos valores, a menudo la propia aplicación del controlador gráfico. SysPilot dejó de aplicarlos.",
+        fr: "Autre chose modifie sans cesse ces valeurs, souvent l'application du pilote graphique elle-même. SysPilot a cessé de les appliquer.",
+    })
+}
+
+/// What the Tuning page and the history say of values held back after
+/// Windows didn't shut down normally ([`TuningState::Held`]).
+pub fn tuning_held_text(language: Language) -> &'static str {
+    language.pick(Text {
+        en: HELD_TEXT,
+        pt_br: "O Windows não desligou normalmente após a última aplicação destes valores, então o SysPilot não os aplicou novamente.",
+        es: "Windows no se apagó correctamente después de la última vez que se aplicaron estos valores, así que SysPilot no los volvió a aplicar.",
+        fr: "Windows ne s'est pas arrêté normalement après la dernière application de ces valeurs, SysPilot ne les a donc pas réappliquées.",
+    })
+}
+
+/// What the Tuning page and the history say of values held back because
+/// cards of their kind changed slots ([`TuningState::HeldMoved`]).
+pub fn tuning_held_moved_text(language: Language) -> &'static str {
+    language.pick(Text {
+        en: HELD_MOVED_TEXT,
+        pt_br: "Placas do mesmo modelo trocaram de slot e o SysPilot não consegue saber a qual delas os valores salvos pertencem.",
+        es: "Tarjetas del mismo modelo cambiaron de ranura, así que SysPilot no puede saber a cuál pertenecen estos valores y no los aplicó.",
+        fr: "Des cartes du même modèle ont changé d'emplacement, SysPilot ne peut donc pas savoir à laquelle appartiennent ces valeurs et ne les a pas appliquées.",
+    })
+}
+
 /// A sentence explaining a tuning state that needs explaining, and whether
 /// "Apply again" is the way out of it.
 pub fn tuning_note(state: &TuningState, language: Language) -> Option<(String, bool)> {
@@ -3095,44 +3128,31 @@ pub fn tuning_note(state: &TuningState, language: Language) -> Option<(String, b
             false,
         )),
         // The service writes the first sentences to the history too.
-        TuningState::Contested => Some((
-            match language {
-                Language::English => CONTESTED_TEXT.to_owned(),
-                Language::PortugueseBrazil => {
-                    "Algo continua alterando estes valores, muitas vezes o próprio aplicativo do driver de vídeo. O SysPilot parou de defini-los."
-                        .to_owned()
-                }
-                Language::Spanish => "Algo más sigue cambiando estos valores, a menudo la propia aplicación del controlador gráfico. SysPilot dejó de aplicarlos.".to_owned(),
-                Language::French => "Autre chose modifie sans cesse ces valeurs, souvent l'application du pilote graphique elle-même. SysPilot a cessé de les appliquer.".to_owned(),
-            },
-            true,
-        )),
+        TuningState::Contested => Some((tuning_contested_text(language).to_owned(), true)),
         TuningState::Held => Some((
-            match language {
-                Language::English => format!(
-                    "{HELD_TEXT} Change them, or apply them again if they weren't the cause."
-                ),
-                Language::PortugueseBrazil => {
-                    "O Windows não desligou normalmente após a última aplicação destes valores, então o SysPilot não os aplicou novamente. Altere-os ou aplique novamente se eles não foram a causa."
-                        .to_owned()
-                }
-                Language::Spanish => "Windows no se apagó correctamente después de la última vez que se aplicaron estos valores, así que SysPilot no los volvió a aplicar. Cámbialos o vuelve a aplicarlos si no fueron la causa.".to_owned(),
-                Language::French => "Windows ne s'est pas arrêté normalement après la dernière application de ces valeurs, SysPilot ne les a donc pas réappliquées. Modifiez-les, ou appliquez-les à nouveau si elles n'étaient pas en cause.".to_owned(),
-            },
+            format!(
+                "{} {}",
+                tuning_held_text(language),
+                language.pick(Text {
+                    en: "Change them, or apply them again if they weren't the cause.",
+                    pt_br: "Altere-os ou aplique novamente se eles não foram a causa.",
+                    es: "Cámbialos o vuelve a aplicarlos si no fueron la causa.",
+                    fr: "Modifiez-les, ou appliquez-les à nouveau si elles n'étaient pas en cause.",
+                })
+            ),
             true,
         )),
         TuningState::HeldMoved => Some((
-            match language {
-                Language::English => format!(
-                    "{HELD_MOVED_TEXT} Check them, then apply them again, or change them if they belong to the other card."
-                ),
-                Language::PortugueseBrazil => {
-                    "Placas do mesmo modelo trocaram de slot e o SysPilot não consegue saber a qual delas os valores salvos pertencem. Verifique-os e aplique novamente, ou altere-os se pertencerem à outra placa."
-                        .to_owned()
-                }
-                Language::Spanish => "Tarjetas del mismo modelo cambiaron de ranura, así que SysPilot no puede saber a cuál pertenecen estos valores y no los aplicó. Compruébalos y vuelve a aplicarlos, o cámbialos si pertenecen a la otra tarjeta.".to_owned(),
-                Language::French => "Des cartes du même modèle ont changé d'emplacement, SysPilot ne peut donc pas savoir à laquelle appartiennent ces valeurs et ne les a pas appliquées. Vérifiez-les puis appliquez-les à nouveau, ou modifiez-les si elles appartiennent à l'autre carte.".to_owned(),
-            },
+            format!(
+                "{} {}",
+                tuning_held_moved_text(language),
+                language.pick(Text {
+                    en: "Check them, then apply them again, or change them if they belong to the other card.",
+                    pt_br: "Verifique-os e aplique novamente, ou altere-os se pertencerem à outra placa.",
+                    es: "Compruébalos y vuelve a aplicarlos, o cámbialos si pertenecen a la otra tarjeta.",
+                    fr: "Vérifiez-les puis appliquez-les à nouveau, ou modifiez-les si elles appartiennent à l'autre carte.",
+                })
+            ),
             true,
         )),
         TuningState::Failed { reason } => Some((

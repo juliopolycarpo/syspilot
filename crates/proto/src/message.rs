@@ -1001,6 +1001,17 @@ impl HistoryEvent {
             HistoryNote::ClockNotSynced(problem) => {
                 format!("The clock couldn't be synced. {problem}")
             }
+            HistoryNote::TuningSetAgain { count, cause } => {
+                let noun = if *count == 1 { "value" } else { "values" };
+                format!("Set {count} {noun} again {cause}")
+            }
+            HistoryNote::TuningNotSet => format!("The values couldn't be set: {detail}"),
+            HistoryNote::TuningDefaultsNotPutBack => {
+                format!("The defaults couldn't be put back: {detail}")
+            }
+            HistoryNote::TuningContested => crate::tuning::CONTESTED_TEXT.to_owned(),
+            HistoryNote::TuningHeld => crate::tuning::HELD_TEXT.to_owned(),
+            HistoryNote::TuningHeldMoved => crate::tuning::HELD_MOVED_TEXT.to_owned(),
         }
     }
 }
@@ -1107,6 +1118,27 @@ pub enum HistoryNote {
     },
     /// The clock couldn't be synced, and SysPilot gave up for now.
     ClockNotSynced(crate::region::JobFailure),
+    /// A device's tuning values were set again.
+    TuningSetAgain {
+        /// How many values differed.
+        count: u32,
+        /// Why they were set again.
+        cause: HistoryCause,
+    },
+    /// A device's tuning values couldn't be set; the detail is why, as the
+    /// driver or the tuner said it.
+    TuningNotSet,
+    /// A device's defaults couldn't be put back; the detail is why.
+    TuningDefaultsNotPutBack,
+    /// Something else keeps changing a device's values, so SysPilot stopped
+    /// setting them ([`crate::tuning::CONTESTED_TEXT`]).
+    TuningContested,
+    /// A device's values weren't set because Windows didn't shut down
+    /// normally after they were last set ([`crate::tuning::HELD_TEXT`]).
+    TuningHeld,
+    /// A device's values weren't set because cards of its kind changed slots
+    /// ([`crate::tuning::HELD_MOVED_TEXT`]).
+    TuningHeldMoved,
 }
 
 /// Why settings were put back or set again on their own, for a history
@@ -1530,6 +1562,9 @@ mod tests {
             HistoryNote::ClockSynced { cause: HistoryCause::Wake },
             HistoryNote::ClockNotSynced(crate::region::JobFailure::NoTimeServer),
             HistoryNote::RegionHeldBack,
+            HistoryNote::TuningSetAgain { count: 2, cause: HistoryCause::SignIn },
+            HistoryNote::TuningNotSet,
+            HistoryNote::TuningHeldMoved,
         ];
         let file = File {
             event: notes
