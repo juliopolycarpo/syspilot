@@ -103,7 +103,7 @@ registry = { scope = "machine", key = 'Software\Policies\Microsoft\Windows\DataC
 
 [[tweak]]
 id = "privacy.customer-experience-improvement-program"
-title = "Opt out of the customer experience improvement program"
+title = "Opt out of the Customer Experience Improvement Program"
 summary = "Every user on this PC is opted out of the Windows Customer Experience Improvement Program (CEIP)."
 detail = '''Policy: Computer Configuration > Administrative Templates > System > Internet Communication Management > Internet Communication settings > Turn off Windows Customer Experience Improvement Program (CEIPEnable). Sets HKLM\Software\Policies\Microsoft\SQMClient\Windows\CEIPEnable (REG_DWORD) to 0, the value the policy writes when enabled. Microsoft states that with the policy enabled all users are opted out of the program. Microsoft also states that Application Telemetry is off, and that the Inventory Collector policy has no effect, while CEIP is turned off.'''
 level = "advanced"

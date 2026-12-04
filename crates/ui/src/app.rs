@@ -2026,7 +2026,7 @@ impl App {
                 .content(self.language.pick(Text {
                     en: "Dismiss",
                     pt_br: "Dispensar",
-                    es: "Descartar",
+                    es: "Cerrar",
                     fr: "Ignorer",
                 }));
             banners.push(KeyedView::new(

@@ -53,6 +53,11 @@ const PROPER_NOUNS: &[&str] = &[
     "Spotlight",
     "PowerShell",
     "Bluetooth",
+    // The Customer Experience Improvement Program, a program's name.
+    "Customer",
+    "Experience",
+    "Improvement",
+    "Program",
     "Xbox",
     "Game",
     "Bar",

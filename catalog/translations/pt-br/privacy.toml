@@ -44,7 +44,7 @@ side-effects = "A Microsoft documenta que aplicativos que usam o Services Config
 
 [[tweak]]
 id = "privacy.customer-experience-improvement-program"
-title = "Sair do programa de aperfeiçoamento da experiência do cliente"
+title = "Sair do Programa de Aperfeiçoamento da Experiência do Cliente"
 summary = "Todos os usuários deste PC são removidos do Programa de Aperfeiçoamento da Experiência do Cliente do Windows (CEIP)."
 
 [[tweak]]

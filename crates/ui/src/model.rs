@@ -2883,8 +2883,8 @@ pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
         FanPhase::Blocked => (
             Badge { text: language.pick(Text {
                 en: "Left alone",
-                pt_br: "Sem alteração",
-                es: "Sin cambios",
+                pt_br: "Deixada como está",
+                es: "Se deja como está",
                 fr: "Laissé tel quel",
             }), tone: Tone::Caution },
             language
