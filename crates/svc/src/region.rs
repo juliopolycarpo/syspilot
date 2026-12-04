@@ -41,29 +41,18 @@ use syspilot_engine::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, TIME_SERVICE_PARAMETERS_KEY, TIME_ZONE_KEY,
     TimeAndLanguage, USER_DESKTOP_KEY, USER_INTERNATIONAL_KEY, UserLanguageSettings,
 };
-use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
+use syspilot_proto::message::{ErrorCode, HistoryKind, Refusal, RefusalReason, WindowsAction};
 use syspilot_proto::region::{
     ClockStatus, HELD_BACK_TEXT, JobFailure, Language, MAX_KEYBOARDS, MAX_LANGUAGES, MAX_USERS,
     RegionChange, RegionConfig, RegionProblem, RegionStatus, TimePart, UserPart, UserRegion,
     UserRegionStatus, same_language_tag, validate_location, validate_tag, validate_tip,
 };
 
-/// Why the languages can't be shown or changed for a client with no
-/// session of their own: an app elevated with another administrator's
-/// account, whose jobs would have nowhere to run.
-fn no_session_text() -> String {
-    RegionProblem::NoSession.to_string()
-}
-
 /// Why a new account's settings can't be kept: the profile keeps at most
 /// [`MAX_USERS`] accounts, and that many are kept.
-fn users_full() -> ServiceError {
-    refused(
-        ErrorCode::Failed,
-        format!(
-            "SysPilot keeps the language settings of up to {MAX_USERS} accounts, and that many are kept already. Turning \"Keep these settings\" off and on again starts over, but it forgets what's kept for every account."
-        ),
-    )
+fn users_full() -> Refusal {
+    let max = u32::try_from(MAX_USERS).unwrap_or(u32::MAX);
+    refused(ErrorCode::Failed, RefusalReason::TooManyUsers { max })
 }
 
 /// Whether `config` can keep settings for the user with `sid`: they have
@@ -225,14 +214,14 @@ pub struct RegionKeeper {
     events: Vec<RegionEvent>,
 }
 
-/// What a failed call tells the user: what did not happen, then Windows'
-/// own reason.
-fn failed(what: &str, error: &OsError) -> ServiceError {
+/// The refusal for Windows not doing `action`: what did not happen, then
+/// Windows' own reason.
+fn failed(action: WindowsAction, error: &OsError) -> Refusal {
     let code = match error.kind {
         OsErrorKind::NotFound => ErrorCode::NotFound,
         _ => ErrorCode::Failed,
     };
-    refused(code, format!("Windows didn't {what}. {error}"))
+    refused(code, RefusalReason::WindowsDidNot { action, error: error.system_error() })
 }
 
 fn same_text(a: Option<&str>, b: Option<&str>) -> bool {
@@ -580,11 +569,12 @@ impl RegionKeeper {
         change: RegionChange,
         config: &RegionConfig,
         sid: Option<&str>,
-    ) -> Result<Option<RegionConfig>, ServiceError> {
-        change.validate().map_err(|error| refused(ErrorCode::Invalid, error.to_string()))?;
+    ) -> Result<Option<RegionConfig>, Refusal> {
+        change.validate().map_err(|error| {
+            refused(ErrorCode::Invalid, RefusalReason::Invalid(error.to_string()))
+        })?;
         let user = if change.is_per_user() {
-            let message = "SysPilot couldn't tell which user asked, so it changed nothing.";
-            Some(sid.ok_or_else(|| refused(ErrorCode::Invalid, message))?)
+            Some(sid.ok_or_else(|| refused(ErrorCode::Invalid, RefusalReason::UnknownUser))?)
         } else {
             None
         };
@@ -621,38 +611,40 @@ impl RegionKeeper {
             RegionChange::TimeZone(id) => {
                 let turned_off = self.system.auto_time_zone().unwrap_or(false);
                 if turned_off {
-                    self.system.set_auto_time_zone(false).map_err(|error| {
-                        failed("turn off setting the time zone automatically", &error)
-                    })?;
+                    self.system
+                        .set_auto_time_zone(false)
+                        .map_err(|error| failed(WindowsAction::SetAutoTimeZone(false), &error))?;
                 }
                 if let Err(error) = self.system.set_time_zone(&id) {
-                    let mut problem = failed("set the time zone", &error);
                     // The pick is all or nothing: what this call turned off
                     // goes back on, or Windows would stop following the
                     // location for a zone that was never set.
-                    if turned_off && let Err(restore) = self.system.set_auto_time_zone(true) {
-                        problem.message.push_str(&format!(
-                            " It also couldn't turn setting the time zone automatically back on, so that is still off. {restore}"
-                        ));
-                    }
-                    return Err(problem);
+                    let still_off = (turned_off)
+                        .then(|| self.system.set_auto_time_zone(true).err())
+                        .flatten()
+                        .map(|restore| restore.system_error());
+                    let code = match error.kind {
+                        OsErrorKind::NotFound => ErrorCode::NotFound,
+                        _ => ErrorCode::Failed,
+                    };
+                    let reason =
+                        RefusalReason::TimeZoneNotSet { error: error.system_error(), still_off };
+                    return Err(refused(code, reason));
                 }
                 next.time_zone = Some(id);
                 next.auto_time_zone = Some(false);
             }
             RegionChange::AutoTimeZone(on) => {
-                let what = if on { "turn on" } else { "turn off" };
-                self.system.set_auto_time_zone(on).map_err(|error| {
-                    failed(&format!("{what} setting the time zone automatically"), &error)
-                })?;
+                self.system
+                    .set_auto_time_zone(on)
+                    .map_err(|error| failed(WindowsAction::SetAutoTimeZone(on), &error))?;
                 next.auto_time_zone = Some(on);
                 next.time_zone = if on { None } else { self.system.time_zone().ok() };
             }
             RegionChange::AutoTime(on) => {
-                let what = if on { "turn on" } else { "turn off" };
-                self.system.set_auto_time(on).map_err(|error| {
-                    failed(&format!("{what} setting the time automatically"), &error)
-                })?;
+                self.system
+                    .set_auto_time(on)
+                    .map_err(|error| failed(WindowsAction::SetAutoTime(on), &error))?;
                 next.auto_time = Some(on);
             }
             RegionChange::Languages { languages, default_keyboard } => {
@@ -662,8 +654,8 @@ impl RegionKeeper {
             RegionChange::DisplayLanguage(tag) => {
                 let installed = self.system.display_languages();
                 if !installed.iter().any(|own| own.eq_ignore_ascii_case(&tag)) {
-                    let message = format!("The display language {tag} isn't installed on this PC.");
-                    return Err(refused(ErrorCode::NotFound, message));
+                    let reason = RefusalReason::DisplayLanguageMissing { tag };
+                    return Err(refused(ErrorCode::NotFound, reason));
                 }
                 let settings = UserRegion { display_language: Some(tag), ..UserRegion::default() };
                 self.change_user(&mut next, user.unwrap_or_default(), settings)?;
@@ -693,13 +685,13 @@ impl RegionKeeper {
         next: &mut RegionConfig,
         sid: &str,
         settings: UserRegion,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<(), Refusal> {
         match self.system.user_settings(sid) {
             Ok(_) => {}
             Err(error) if error.kind == OsErrorKind::NotFound => {
-                return Err(refused(ErrorCode::NotFound, no_session_text()));
+                return Err(refused(ErrorCode::NotFound, RefusalReason::NoSession));
             }
-            Err(error) => return Err(failed("find your language settings", &error)),
+            Err(error) => return Err(failed(WindowsAction::FindLanguageSettings, &error)),
         }
         if next.enforce {
             if !make_room_for(next, sid) {
@@ -1324,14 +1316,14 @@ mod tests {
             keeper.change(RegionChange::TimeZone(BRASILIA.into()), &config, Some(SID)).unwrap_err();
 
         assert!(
-            error.message.starts_with("Windows didn't set the time zone."),
+            error.to_string().starts_with("Windows didn't set the time zone."),
             "(error of a time zone that failed to set): expected it to say what didn't happen | received: {}",
-            error.message
+            error
         );
         assert!(
-            !error.message.contains("back on"),
+            !error.to_string().contains("back on"),
             "(error of a time zone that failed to set): expected nothing about the restore, which worked | received: {}",
-            error.message
+            error
         );
         assert_eq!(
             system.auto_time_zone(),
@@ -1353,12 +1345,12 @@ mod tests {
             .unwrap_err();
 
         assert!(
-            error.message.contains("Windows didn't set the time zone.")
+            error.to_string().contains("Windows didn't set the time zone.")
                 && error
-                    .message
+                    .to_string()
                     .contains("couldn't turn setting the time zone automatically back on"),
             "(error when the pick and the restore both failed): expected both to be named | received: {}",
-            error.message
+            error
         );
         assert_eq!(
             system.auto_time_zone(),
@@ -1410,12 +1402,12 @@ mod tests {
             error.code,
             ErrorCode::NotFound,
             "(unlisted zone): expected NotFound | received: {}",
-            error.message
+            error
         );
         assert!(
-            error.message.contains("Mars Standard Time"),
+            error.to_string().contains("Mars Standard Time"),
             "(unlisted zone): expected the message to name it | received: {}",
-            error.message
+            error
         );
     }
 
@@ -1485,7 +1477,7 @@ mod tests {
             error.code,
             ErrorCode::Invalid,
             "(unknown asker): expected Invalid | received: {}",
-            error.message
+            error
         );
         assert!(runner.started().is_empty(), "(unknown asker): expected no job");
     }
@@ -1499,7 +1491,7 @@ mod tests {
             error.code,
             ErrorCode::NotFound,
             "(display language not installed): expected NotFound | received: {}",
-            error.message
+            error
         );
         assert!(runner.started().is_empty(), "(display language not installed): expected no job");
     }
@@ -2073,8 +2065,8 @@ mod tests {
             .change(RegionChange::Format("en-US".into()), &RegionConfig::default(), Some(SID))
             .unwrap_err();
         assert_eq!(
-            (refusal.code, refusal.message.as_str()),
-            (ErrorCode::NotFound, no_session_text().as_str()),
+            (refusal.code, refusal.reason),
+            (ErrorCode::NotFound, RefusalReason::NoSession),
             "(change for an account with no session): expected it refused"
         );
         assert!(runner.started().is_empty(), "(refused change): expected no job");
@@ -2585,7 +2577,7 @@ mod tests {
             assert_eq!(
                 refusal.map(|refusal| (
                     refusal.code,
-                    refusal.message.contains(&MAX_USERS.to_string())
+                    refusal.to_string().contains(&MAX_USERS.to_string())
                 )),
                 Some((ErrorCode::Failed, true)),
                 "({change:?} from a 65th account): expected it refused, naming the limit | received: {answer:?}"

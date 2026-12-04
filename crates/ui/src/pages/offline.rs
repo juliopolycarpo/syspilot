@@ -5,6 +5,7 @@ use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
 use crate::app::{App, Message};
+use crate::backend::Failure;
 use crate::model::Tone;
 use crate::widgets::{self, GAP_LARGE, GAP_MEDIUM, GAP_SMALL, TEXT_SUBTITLE};
 
@@ -140,8 +141,9 @@ pub fn not_running(app: &App, context: &ViewContext<App>) -> View {
 }
 
 /// Something unexpected stands between the app and the service.
-pub fn failed(app: &App, message: &str) -> View {
+pub fn failed(app: &App, failure: &Failure) -> View {
     let language = app.language;
+    let message = crate::model::refusal::request_failure_text(failure, language);
     let mut children: Vec<View> = vec![
         title(language.pick(Text {
             en: "SysPilot can't talk to its service",

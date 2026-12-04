@@ -165,7 +165,9 @@ pub enum Response {
     Hello(Welcome),
     /// The request succeeded and has no payload.
     Ok,
-    /// The request failed.
+    /// The connection was refused before or at the handshake. Its shape
+    /// never changes, so that an app and a service of different releases
+    /// still read each other's [`ErrorCode::ProtocolMismatch`].
     Error(ServiceError),
     /// Answer to [`Request::Status`]. Boxed: it is several times the size
     /// of any other response, and the encoding is the same either way.
@@ -186,6 +188,8 @@ pub enum Response {
     Subscribed,
     /// Pushed on a subscribed connection.
     Event(Event),
+    /// The request was refused, with why as data.
+    Refused(Refusal),
 }
 
 /// Handshake result.
@@ -233,6 +237,299 @@ impl std::fmt::Display for ServiceError {
 }
 
 impl std::error::Error for ServiceError {}
+
+/// A request the service refused, with why as data, so that the app says it
+/// in its own language. [`Display`](std::fmt::Display) is the English of the
+/// command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    /// Category, for the client to branch on.
+    pub code: ErrorCode,
+    /// Why.
+    pub reason: RefusalReason,
+}
+
+impl Refusal {
+    /// A refusal of category `code` for `reason`.
+    pub fn new(code: ErrorCode, reason: RefusalReason) -> Self {
+        Self { code, reason }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.reason.fmt(f)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Something Windows was asked to do for a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowsAction {
+    /// Say which power plan is in use.
+    ReadActivePlan,
+    /// Say whether hibernation is on.
+    ReadHibernation,
+    /// Say whether fast startup is on.
+    ReadFastStartup,
+    /// List the power plans.
+    ListPlans,
+    /// Switch the power plan.
+    SwitchPlan,
+    /// Change a setting of a power plan.
+    ChangeSetting,
+    /// Turn hibernation on (`true`) or off.
+    SetHibernation(bool),
+    /// Turn fast startup on (`true`) or off.
+    SetFastStartup(bool),
+    /// Add a power plan.
+    AddPlan,
+    /// Rename a power plan.
+    RenamePlan,
+    /// Remove a power plan.
+    RemovePlan,
+    /// Turn setting the time zone automatically on (`true`) or off.
+    SetAutoTimeZone(bool),
+    /// Turn setting the time automatically on (`true`) or off.
+    SetAutoTime(bool),
+    /// Find the asking user's language settings.
+    FindLanguageSettings,
+}
+
+impl WindowsAction {
+    /// What Windows didn't do, in English: "Windows didn't {this}."
+    fn english(self) -> &'static str {
+        let on_off = |on: bool, on_text, off_text| if on { on_text } else { off_text };
+        match self {
+            Self::ReadActivePlan => "say which plan is active",
+            Self::ReadHibernation => "say whether hibernation is on",
+            Self::ReadFastStartup => "say whether fast startup is on",
+            Self::ListPlans => "list the plans",
+            Self::SwitchPlan => "switch the plan",
+            Self::ChangeSetting => "change the setting",
+            Self::SetHibernation(on) => on_off(on, "turn hibernation on", "turn hibernation off"),
+            Self::SetFastStartup(on) => on_off(on, "turn fast startup on", "turn fast startup off"),
+            Self::AddPlan => "add the plan",
+            Self::RenamePlan => "rename the plan",
+            Self::RemovePlan => "remove the plan",
+            Self::SetAutoTimeZone(on) => on_off(
+                on,
+                "turn on setting the time zone automatically",
+                "turn off setting the time zone automatically",
+            ),
+            Self::SetAutoTime(on) => on_off(
+                on,
+                "turn on setting the time automatically",
+                "turn off setting the time automatically",
+            ),
+            Self::FindLanguageSettings => "find your language settings",
+        }
+    }
+}
+
+/// Why the service refused a request. [`Display`](std::fmt::Display) is the
+/// English of the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RefusalReason {
+    /// The request changes something, and only an elevated administrator
+    /// may.
+    NeedsAdmin,
+    /// The saved profile can't be read, so nothing that would replace it is
+    /// done. SysPilot tries again soon.
+    ProfileUnread {
+        /// Why, in technical words.
+        detail: String,
+    },
+    /// The history can't be read, so it can't be cleared.
+    HistoryUnread {
+        /// Why, in technical words.
+        detail: String,
+    },
+    /// There is no entry with this ID.
+    NoEntry {
+        /// The ID asked for.
+        id: String,
+    },
+    /// There is no tweak with this ID.
+    NoTweak {
+        /// The ID asked for.
+        id: String,
+    },
+    /// There is no custom action with this ID.
+    NoCustom {
+        /// The ID asked for.
+        id: String,
+    },
+    /// The tweak is a check, which can't be turned on.
+    IsACheck {
+        /// The tweak's ID.
+        id: String,
+        /// Its English title.
+        title: String,
+    },
+    /// The tweak has nothing to do on this PC.
+    TweakInapplicable {
+        /// The tweak's ID.
+        id: String,
+        /// Its English title.
+        title: String,
+        /// Why.
+        reason: Inapplicable,
+    },
+    /// The entry sets a value another entry that is on sets to something
+    /// else.
+    Clash {
+        /// The entry asked for.
+        id: String,
+        /// Its English title, or the name a custom action has.
+        title: String,
+        /// The entry that is on.
+        other_id: String,
+        /// Its English title, or the name a custom action has.
+        other_title: String,
+    },
+    /// Fan control isn't in this build.
+    FanControlNotInBuild,
+    /// A setting the profile would keep isn't one the next start could
+    /// load, so nothing was saved.
+    ProfileNotLoadable {
+        /// Which, in technical words.
+        detail: String,
+    },
+    /// The profile couldn't be saved.
+    ProfileNotSaved {
+        /// Why, in technical words.
+        detail: String,
+    },
+    /// Only a service run in a console stops on request.
+    ShutdownNotConsole,
+    /// Windows didn't do something the change needed.
+    WindowsDidNot {
+        /// What.
+        action: WindowsAction,
+        /// Windows' refusal.
+        error: SystemError,
+    },
+    /// Windows doesn't list this power plan.
+    NoPowerPlan {
+        /// The plan's GUID.
+        plan: String,
+    },
+    /// Fast startup needs hibernation, which is off.
+    FastStartupNeedsHibernation,
+    /// The plan to remove is the one in use.
+    PlanInUse,
+    /// The plan to remove is one SysPilot chooses for a power source.
+    PlanChosen,
+    /// The service couldn't tell which user asked for a change of their
+    /// own settings.
+    UnknownUser,
+    /// The profile keeps the language settings of as many accounts as it
+    /// may.
+    TooManyUsers {
+        /// How many it keeps.
+        max: u32,
+    },
+    /// The asking account has no session on this PC.
+    NoSession,
+    /// The display language isn't installed.
+    DisplayLanguageMissing {
+        /// Its tag.
+        tag: String,
+    },
+    /// Windows didn't set the time zone.
+    TimeZoneNotSet {
+        /// Windows' refusal.
+        error: SystemError,
+        /// Why setting the time zone automatically, turned off for the
+        /// pick, couldn't be turned back on, if it couldn't: it is still off.
+        still_off: Option<SystemError>,
+    },
+    /// A request or value the service can't take, in technical words. The
+    /// app checks values before it sends them, so only a hand-written
+    /// request or a bug gets one.
+    Invalid(String),
+    /// A refusal in the words of the part that gave it.
+    Stated(String),
+}
+
+impl std::fmt::Display for RefusalReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NeedsAdmin => {
+                f.write_str("This needs administrator rights. Restart the app as administrator.")
+            }
+            Self::ProfileUnread { detail } => write!(
+                f,
+                "The saved profile can't be read right now, so the change wasn't made. SysPilot tries again soon: {detail}"
+            ),
+            Self::HistoryUnread { detail } => write!(
+                f,
+                "The history can't be cleared while it can't be read. Try again in a minute: {detail}"
+            ),
+            Self::NoEntry { id } => write!(f, "There is no entry with the ID {id}."),
+            Self::NoTweak { id } => write!(f, "There is no tweak with the ID {id}."),
+            Self::NoCustom { id } => write!(f, "There is no custom action with the ID {id}."),
+            Self::IsACheck { title, .. } => {
+                write!(f, "{title} is a check and can't be turned on.")
+            }
+            Self::TweakInapplicable { title, reason, .. } => write!(f, "{title}: {reason}."),
+            Self::Clash { title, other_title, .. } => write!(
+                f,
+                "{title} sets the same setting as {other_title}, but to something else. Turn {other_title} off first."
+            ),
+            Self::FanControlNotInBuild => f.write_str("Fan control isn't enabled in this build."),
+            Self::ProfileNotLoadable { detail } => write!(
+                f,
+                "SysPilot didn't save the change, because a setting it would keep isn't one it can load again: {detail}"
+            ),
+            Self::ProfileNotSaved { detail } => {
+                write!(f, "The profile couldn't be saved: {detail}")
+            }
+            Self::ShutdownNotConsole => {
+                f.write_str("A Windows service is stopped through the service control manager.")
+            }
+            Self::WindowsDidNot { action, error } => {
+                write!(f, "Windows didn't {}. {error}", action.english())
+            }
+            Self::NoPowerPlan { plan } => write!(f, "There is no power plan {plan}."),
+            Self::FastStartupNeedsHibernation => {
+                f.write_str("Fast startup needs hibernation. Turn hibernation on first.")
+            }
+            Self::PlanInUse => {
+                f.write_str("This plan is in use. Switch to another plan before removing it.")
+            }
+            Self::PlanChosen => f.write_str(
+                "SysPilot uses this plan. Choose another plan for when the PC is plugged in or on battery first.",
+            ),
+            Self::UnknownUser => {
+                f.write_str("SysPilot couldn't tell which user asked, so it changed nothing.")
+            }
+            Self::TooManyUsers { max } => write!(
+                f,
+                "SysPilot keeps the language settings of up to {max} accounts, and that many are kept already. Turning \"Keep these settings\" off and on again starts over, but it forgets what's kept for every account."
+            ),
+            Self::NoSession => f.write_str(
+                "Languages, keyboards and the regional format can only be changed for an account that's signed in to this PC. If you opened SysPilot as another administrator, sign in with the account whose settings you want to change.",
+            ),
+            Self::DisplayLanguageMissing { tag } => {
+                write!(f, "The display language {tag} isn't installed on this PC.")
+            }
+            Self::TimeZoneNotSet { error, still_off } => {
+                write!(f, "Windows didn't set the time zone. {error}")?;
+                if let Some(restore) = still_off {
+                    write!(
+                        f,
+                        " It also couldn't turn setting the time zone automatically back on, so that is still off. {restore}"
+                    )?;
+                }
+                Ok(())
+            }
+            Self::Invalid(text) | Self::Stated(text) => f.write_str(text),
+        }
+    }
+}
 
 /// Something changed in the service; the client should refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

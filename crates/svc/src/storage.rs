@@ -805,7 +805,7 @@ mod tests {
             "(held profile.toml): expected one problem saying so | received: {problems:?}"
         );
         assert!(
-            matches!(&answer, Response::Error(error) if error.message.contains("profile.toml couldn't be read")),
+            matches!(&answer, Response::Refused(error) if error.to_string().contains("profile.toml couldn't be read")),
             "(change while profile.toml is held): expected a refusal with the reason | received: {answer:?}"
         );
         assert!(

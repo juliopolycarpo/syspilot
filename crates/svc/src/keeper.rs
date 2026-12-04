@@ -6,16 +6,16 @@ use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use syspilot_proto::message::{ErrorCode, ServiceError};
+use syspilot_proto::message::{ErrorCode, Refusal, RefusalReason};
 
 /// Restores within [`CONTEST_WINDOW`] after which the settings are held back.
 pub const CONTEST_THRESHOLD: usize = 3;
 /// Window in which restores are counted.
 const CONTEST_WINDOW: Duration = Duration::from_secs(60);
 
-/// A request the service won't carry out, with the words to tell the user.
-pub fn refused(code: ErrorCode, message: impl Into<String>) -> ServiceError {
-    ServiceError { code, message: message.into() }
+/// A request the service won't carry out, with why.
+pub fn refused(code: ErrorCode, reason: RefusalReason) -> Refusal {
+    Refusal::new(code, reason)
 }
 
 /// The parts as a list in a sentence: "a", "a and b", "a, b and c".
@@ -68,12 +68,12 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_carries_its_code_and_message() {
-        let error = refused(ErrorCode::Invalid, "no");
+    fn a_refusal_carries_its_code_and_reason() {
+        let error = refused(ErrorCode::Invalid, RefusalReason::PlanInUse);
         assert_eq!(
-            (error.code, error.message.as_str()),
-            (ErrorCode::Invalid, "no"),
-            "(refusal): expected the code and message given"
+            (error.code, error.reason),
+            (ErrorCode::Invalid, RefusalReason::PlanInUse),
+            "(refusal): expected the code and reason given"
         );
     }
 

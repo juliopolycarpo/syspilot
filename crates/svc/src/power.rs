@@ -28,7 +28,7 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
     FAST_STARTUP_KEY, HIBERNATION_KEY, Hive, OsError, OsErrorKind, POWER_SCHEMES_KEY, PowerOptions,
 };
-use syspilot_proto::message::{ErrorCode, HistoryKind, ServiceError};
+use syspilot_proto::message::{ErrorCode, HistoryKind, Refusal, RefusalReason, WindowsAction};
 use syspilot_proto::power::{
     HELD_BACK_TEXT, POWER_SETTINGS, PlanRef, PlanValue, PowerChange, PowerConfig, PowerPart,
     PowerPlanStatus, PowerProblem, PowerSettingSpec, PowerSettingValue, PowerStatus, power_setting,
@@ -140,14 +140,14 @@ pub struct CreatedPlan {
     pub copy: String,
 }
 
-/// What a failed call tells the user: what did not happen, then Windows'
-/// own reason.
-fn failed(what: &str, error: &OsError) -> ServiceError {
+/// The refusal for Windows not doing `action`: what did not happen, then
+/// Windows' own reason.
+fn failed(action: WindowsAction, error: &OsError) -> Refusal {
     let code = match error.kind {
         OsErrorKind::NotFound => ErrorCode::NotFound,
         _ => ErrorCode::Failed,
     };
-    refused(code, format!("Windows didn't {what}. {error}"))
+    refused(code, RefusalReason::WindowsDidNot { action, error: error.system_error() })
 }
 
 fn on_or_off(on: bool) -> &'static str {
@@ -382,26 +382,29 @@ impl PowerKeeper {
         &mut self,
         change: PowerChange,
         config: &PowerConfig,
-    ) -> Result<Option<PowerConfig>, ServiceError> {
-        change.validate().map_err(|problem| refused(ErrorCode::Invalid, problem.to_string()))?;
+    ) -> Result<Option<PowerConfig>, Refusal> {
+        change.validate().map_err(|problem| {
+            refused(ErrorCode::Invalid, RefusalReason::Invalid(problem.to_string()))
+        })?;
         let mut next = config.clone();
         match change {
             PowerChange::Enforce(true) => {
                 next.enforce = true;
                 if next.plugged_in_plan.is_none() {
                     let active = self.options.active_plan();
-                    next.plugged_in_plan =
-                        Some(active.map_err(|error| failed("say which plan is active", &error))?);
+                    next.plugged_in_plan = Some(
+                        active.map_err(|error| failed(WindowsAction::ReadActivePlan, &error))?,
+                    );
                 }
                 next.hibernation = Some(
                     self.options
                         .hibernation()
-                        .map_err(|e| failed("say whether hibernation is on", &e))?,
+                        .map_err(|e| failed(WindowsAction::ReadHibernation, &e))?,
                 );
                 next.fast_startup = Some(
                     self.options
                         .fast_startup()
-                        .map_err(|e| failed("say whether fast startup is on", &e))?,
+                        .map_err(|e| failed(WindowsAction::ReadFastStartup, &e))?,
                 );
                 next.values.clear();
                 self.record_plans_in_use(&mut next);
@@ -419,7 +422,8 @@ impl PowerKeeper {
                 next.plugged_in_plan = plugged_in;
                 next.battery_plan = battery;
                 if let Some(plan) = next.plan_for(self.options.on_battery()) {
-                    self.activate(plan).map_err(|error| failed("switch the plan", &error))?;
+                    self.activate(plan)
+                        .map_err(|error| failed(WindowsAction::SwitchPlan, &error))?;
                 }
                 if next.enforce {
                     self.record_plans_in_use(&mut next);
@@ -429,18 +433,19 @@ impl PowerKeeper {
                 self.require_plan(&plan)?;
                 // Checked by `validate`: the setting is known.
                 let Some(spec) = power_setting(&setting) else {
-                    return Err(refused(ErrorCode::Invalid, format!("(setting): {setting:?}")));
+                    let reason = RefusalReason::Invalid(format!("(setting): {setting:?}"));
+                    return Err(refused(ErrorCode::Invalid, reason));
                 };
                 self.options
                     .write_value(&plan, spec.subgroup, spec.setting, plugged_in, battery)
-                    .map_err(|error| failed("change the setting", &error))?;
+                    .map_err(|error| failed(WindowsAction::ChangeSetting, &error))?;
                 if next.enforce {
                     self.record(&mut next, &plan, spec);
                 }
             }
             PowerChange::Hibernation(on) => {
-                let what = if on { "turn hibernation on" } else { "turn hibernation off" };
-                self.options.set_hibernation(on).map_err(|error| failed(what, &error))?;
+                let action = WindowsAction::SetHibernation(on);
+                self.options.set_hibernation(on).map_err(|error| failed(action, &error))?;
                 if next.enforce {
                     next.hibernation = Some(on);
                 }
@@ -452,14 +457,14 @@ impl PowerKeeper {
                     let hibernation = self
                         .options
                         .hibernation()
-                        .map_err(|error| failed("say whether hibernation is on", &error))?;
+                        .map_err(|error| failed(WindowsAction::ReadHibernation, &error))?;
                     if !hibernation {
-                        let message = "Fast startup needs hibernation. Turn hibernation on first.";
-                        return Err(refused(ErrorCode::Invalid, message));
+                        let reason = RefusalReason::FastStartupNeedsHibernation;
+                        return Err(refused(ErrorCode::Invalid, reason));
                     }
                 }
-                let what = if on { "turn fast startup on" } else { "turn fast startup off" };
-                self.options.set_fast_startup(on).map_err(|error| failed(what, &error))?;
+                let action = WindowsAction::SetFastStartup(on);
+                self.options.set_fast_startup(on).map_err(|error| failed(action, &error))?;
                 if next.enforce {
                     next.fast_startup = Some(on);
                 }
@@ -469,20 +474,19 @@ impl PowerKeeper {
                 let copy = self
                     .options
                     .create_plan(&from, name.trim())
-                    .map_err(|error| failed("add the plan", &error))?;
+                    .map_err(|error| failed(WindowsAction::AddPlan, &error))?;
                 self.created = Some(CreatedPlan { source: from, copy });
             }
             PowerChange::RenamePlan { plan, name } => {
                 self.require_plan(&plan)?;
                 self.options
                     .rename_plan(&plan, name.trim())
-                    .map_err(|error| failed("rename the plan", &error))?;
+                    .map_err(|error| failed(WindowsAction::RenamePlan, &error))?;
             }
             PowerChange::DeletePlan { plan } => {
                 self.require_plan(&plan)?;
                 if self.options.active_plan().is_ok_and(|active| active == plan) {
-                    let message = "This plan is in use. Switch to another plan before removing it.";
-                    return Err(refused(ErrorCode::Invalid, message));
+                    return Err(refused(ErrorCode::Invalid, RefusalReason::PlanInUse));
                 }
                 // A PC without a battery never uses a battery plan, one
                 // brought along in a laptop's profile say, and has no list
@@ -492,12 +496,11 @@ impl PowerKeeper {
                 }
                 let used = [&next.plugged_in_plan, &next.battery_plan];
                 if used.into_iter().flatten().any(|chosen| *chosen == plan) {
-                    let message = "SysPilot uses this plan. Choose another plan for when the PC is plugged in or on battery first.";
-                    return Err(refused(ErrorCode::Invalid, message));
+                    return Err(refused(ErrorCode::Invalid, RefusalReason::PlanChosen));
                 }
                 self.options
                     .delete_plan(&plan)
-                    .map_err(|error| failed("remove the plan", &error))?;
+                    .map_err(|error| failed(WindowsAction::RemovePlan, &error))?;
                 next.values.retain(|value| value.plan != plan);
             }
         }
@@ -515,7 +518,8 @@ impl PowerKeeper {
         // What is stored must load again: a profile that fails its checks
         // is set aside at the next start, with every tweak in it.
         next.validate().map_err(|problem| {
-            refused(ErrorCode::Invalid, format!("The power settings can't be kept: {problem}"))
+            let message = format!("The power settings can't be kept: {problem}");
+            refused(ErrorCode::Invalid, RefusalReason::Invalid(message))
         })?;
         Ok(Some(next))
     }
@@ -820,12 +824,13 @@ impl PowerKeeper {
     }
 
     /// Refuses a plan Windows does not list.
-    fn require_plan(&self, plan: &str) -> Result<(), ServiceError> {
-        let plans = self.options.plans().map_err(|error| failed("list the plans", &error))?;
+    fn require_plan(&self, plan: &str) -> Result<(), Refusal> {
+        let plans =
+            self.options.plans().map_err(|error| failed(WindowsAction::ListPlans, &error))?;
         if plans.iter().any(|listed| listed.guid == plan) {
             Ok(())
         } else {
-            Err(refused(ErrorCode::NotFound, format!("There is no power plan {plan}.")))
+            Err(refused(ErrorCode::NotFound, RefusalReason::NoPowerPlan { plan: plan.into() }))
         }
     }
 
@@ -1618,7 +1623,7 @@ mod tests {
         let error = keeper.change(screen(SAVER, Some(1200), None), &full).unwrap_err();
         assert_eq!(error.code, ErrorCode::Invalid, "(one value past the limit): error code");
         assert_eq!(
-            error.message,
+            error.to_string(),
             format!(
                 "The power settings can't be kept: (value): expected at most {MAX_PLAN_VALUES} values | received: \"{}\"",
                 MAX_PLAN_VALUES + 1
@@ -1667,7 +1672,7 @@ mod tests {
         let chosen = "SysPilot uses this plan. Choose another plan for when the PC is plugged in or on battery first.";
         for (plan, expected) in [(BALANCED_PLAN, in_use), (SAVER, chosen)] {
             let error = keeper.change(PowerChange::DeletePlan { plan: plan.into() }, &config);
-            let message = error.expect_err(plan).message;
+            let message = error.expect_err(plan).to_string();
             assert_eq!(message, expected, "(delete {plan}): refusal");
         }
         keeper.change(PowerChange::DeletePlan { plan: created.guid.clone() }, &config).unwrap();
@@ -1716,7 +1721,7 @@ mod tests {
         ] {
             let error = keeper.change(change, &config).expect_err("(refused plan change)");
             assert_eq!(error.code, ErrorCode::Failed, "(refused plan change): expected Failed");
-            assert_eq!(error.message, expected, "(refused plan change): message");
+            assert_eq!(error.to_string(), expected, "(refused plan change): message");
         }
         assert_eq!(options.writes(), 0, "(refused changes): expected nothing written");
     }
@@ -1774,7 +1779,7 @@ mod tests {
             "(fast startup on, hibernation unread): expected a failure, not Invalid | received: {error:?}"
         );
         assert_eq!(
-            error.message,
+            error.to_string(),
             "Windows didn't say whether hibernation is on. read the power capabilities: access denied (error 5)",
             "(fast startup on, hibernation unread): expected the unread hibernation named"
         );

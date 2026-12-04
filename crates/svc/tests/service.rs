@@ -544,7 +544,7 @@ fn console_run_enforces_a_profile_and_refuses_standard_users() {
         client.status().expect("(status as a standard user): expected it open to everyone");
         for request in [Request::SetProfile(Profile::default()), Request::Profile] {
             match client.request(&request) {
-                Err(ClientError::Service(error)) => assert_eq!(
+                Err(ClientError::Refused(error)) => assert_eq!(
                     error.code,
                     ErrorCode::AccessDenied,
                     "(error code for {request:?}): expected AccessDenied"

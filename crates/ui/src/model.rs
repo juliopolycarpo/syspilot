@@ -25,6 +25,7 @@ use syspilot_text::{Language, Text};
 use crate::widgets::{CARD_BORDER, CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
 
 pub mod power;
+pub mod refusal;
 pub mod region;
 
 /// Samples kept per sensor for the small trend lines: one minute.
@@ -136,8 +137,9 @@ pub enum Link {
     Ready,
     /// The service is not installed or not started.
     NotRunning,
-    /// Something else went wrong; the text says what.
-    Failed(String),
+    /// Something else went wrong; the failure says what, in the language
+    /// the page is drawn in.
+    Failed(crate::backend::Failure),
 }
 
 /// What a page says in place of the sensors while the service is still

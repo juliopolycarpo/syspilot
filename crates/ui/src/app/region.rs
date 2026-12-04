@@ -10,6 +10,7 @@ use syspilot_proto::message::Request;
 use syspilot_proto::region::{
     RegionChange, RegionChoices, RegionConfig, RegionStatus, UserRegionStatus,
 };
+use syspilot_text::Text;
 use windows_reactor::ComponentContext;
 
 use super::{Action, App, Background, Message};
@@ -89,7 +90,14 @@ impl App {
         match result {
             Ok(choices) => self.region_choices = Some((*choices).into()),
             Err(failure) => {
-                self.fail(format!("The lists of time zones and languages didn't load. {failure}"));
+                let lead = self.language.pick(Text {
+                    en: "The lists of time zones and languages didn't load.",
+                    pt_br: "As listas de fusos horários e idiomas não foram carregadas.",
+                    es: "No se cargaron las listas de zonas horarias e idiomas.",
+                    fr: "Les listes de fuseaux horaires et de langues n'ont pas été chargées.",
+                });
+                let why = crate::model::refusal::request_failure_text(&failure, self.language);
+                self.fail(format!("{lead} {why}"));
             }
         }
     }
