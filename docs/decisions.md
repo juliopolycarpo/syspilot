@@ -3480,3 +3480,33 @@ is verified on hardware.
 **Cost.** A DDR4 module left on page 1 shows as "not a memory module", as in
 the default build, until the page is back on 0. The EEPROMs power up on page 0
 and other tools restore it, so this is the rare case.
+
+## 87. UI text lives in a compiled `syspilot-text` crate with exhaustive language tables
+
+**Decision.** Localized strings for `syspilot` and `syspilot-companion` live in
+a shared library crate, `crates/text` (`syspilot-text`), with an exhaustive
+`Language` enum (`English`, `PortugueseBrazil`) and functions that match on
+every variant. The resident service (`syspilot-svc`) never links `syspilot-text`
+and stays language-neutral. Automatic language selection reads the signed-in
+user's ordered display languages with Win32 `GetUserPreferredUILanguages`
+(`MUI_LANGUAGE_NAME`), picks the first supported entry, and falls back to
+English; a `LanguageChoice` preference (`system`, `en`, `pt-br`) overrides it
+when set.
+
+**Why.** `windows-reactor` 0.101 exposes no localization API, and the update
+companion cannot load Windows App SDK / MRT Core while Windows Installer
+replaces it (#78). Compiling the tables into a shared crate turns every missing
+translation into a compile error, adds no runtime `.pri`/`.ftl` files to ship
+or validate, adds no new third-party dependencies, and adds zero bytes to
+`syspilot-svc.exe` (which has a 1.5 MB size budget).
+
+**Alternatives.** MRT Core (`ResourceLoader` with `.resw` and `makepri`) would
+require WinRT bindings, a build-time PRI step, and still wouldn't cover the
+companion. Fluent (`fluent-bundle`) handles complex plural/gender rules at
+runtime, at the cost of extra dependencies and runtime key lookups; it remains
+the fallback if future languages outgrow typed match functions.
+
+**Cost.** Adding a language requires rebuilding the app and companion. Grammar
+differences (such as `2 h ago` vs `há 2 h`, or singular/plural counts) are
+expressed as typed Rust helper functions rather than external translator files.
+
