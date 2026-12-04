@@ -6,6 +6,7 @@
 //! until "Save" sends them.
 
 use syspilot_proto::tuning::{TuningControl, TuningDevice, TuningState, TuningStatus};
+use syspilot_text::Language;
 use windows_reactor::*;
 
 use crate::app::{Action, App, Flip, Message, Press};
@@ -125,7 +126,13 @@ fn limit(
         control,
         shown,
         (limit_slider_width(app.narrow()), LIMIT_BOX),
-        (format!("{name} slider, {unit}"), format!("{name}, {unit}")),
+        (
+            match app.language {
+                Language::English => format!("{name} slider, {unit}"),
+                Language::PortugueseBrazil => format!("Controle deslizante de {name}, {unit}"),
+            },
+            format!("{name}, {unit}"),
+        ),
         context,
     );
     limit_row(app.narrow(), text, input, widgets::dim(unit).min_width(UNIT_COLUMN))
@@ -200,33 +207,55 @@ fn state_table(
             .column_spacing(state_table_spacing(app.narrow()))
     };
     let voltage_column = if has_clocks { 2 } else { 1 };
-    let mut header = vec![KeyedView::new("state", widgets::caption("State"))];
+    let mut header =
+        vec![KeyedView::new("state", widgets::caption(app.language.pick("State", "Estado")))];
     if has_clocks {
-        header.push(KeyedView::new("clock", widgets::caption("Clock, MHz").grid_column(1)));
+        header.push(KeyedView::new(
+            "clock",
+            widgets::caption(app.language.pick("Clock, MHz", "Clock, MHz")).grid_column(1),
+        ));
     }
     if has_voltages {
-        let voltage = widgets::caption("Voltage, mV").grid_column(voltage_column);
+        let voltage = widgets::caption(app.language.pick("Voltage, mV", "Tensão, mV"))
+            .grid_column(voltage_column);
         header.push(KeyedView::new("voltage", voltage));
     }
     let header = columns().keyed_children(header);
     let lines = rows.iter().map(|row| {
-        let label = format!("{title} state {}", row.state);
+        let label = match app.language {
+            Language::English => format!("{title} state {}", row.state),
+            Language::PortugueseBrazil => format!("{title} estado {}", row.state),
+        };
         let state = widgets::body(format!("{}", row.state))
             .vertical_alignment(VerticalAlignment::Top)
             // Level with the text inside the boxes.
             .margin(Thickness::new(0.0, BOX_TEXT_INSET, 0.0, 0.0));
         let mut cells = vec![KeyedView::new("state", state)];
         if has_clocks {
-            let slider_name = format!("{label} clock slider, MHz");
-            let box_name = format!("{label} clock, MHz");
+            let (slider_name, box_name) = match app.language {
+                Language::English => {
+                    (format!("{label} clock slider, MHz"), format!("{label} clock, MHz"))
+                }
+                Language::PortugueseBrazil => (
+                    format!("Controle deslizante de clock de {label}, MHz"),
+                    format!("Clock de {label}, MHz"),
+                ),
+            };
             cells.push(KeyedView::new(
                 "clock",
                 cell(app, device, row.clock, (slider_name, box_name), 1, context),
             ));
         }
         if has_voltages {
-            let slider_name = format!("{label} voltage slider, mV");
-            let box_name = format!("{label} voltage, mV");
+            let (slider_name, box_name) = match app.language {
+                Language::English => {
+                    (format!("{label} voltage slider, mV"), format!("{label} voltage, mV"))
+                }
+                Language::PortugueseBrazil => (
+                    format!("Controle deslizante de tensão de {label}, mV"),
+                    format!("Tensão de {label}, mV"),
+                ),
+            };
             let voltage =
                 cell(app, device, row.voltage, (slider_name, box_name), voltage_column, context);
             cells.push(KeyedView::new("voltage", voltage));
@@ -251,9 +280,15 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
     let saved_values = device.controls.iter().any(|control| control.wanted.is_some());
     let off_default = !model::tuning_values(device, draft).is_empty();
     let standing = if entered {
-        "The values you entered aren't saved yet."
+        app.language.pick(
+            "The values you entered aren't saved yet.",
+            "Os valores inseridos ainda não foram salvos.",
+        )
     } else if saved_values && !device.enabled {
-        "Turn tuning on to use the saved values."
+        app.language.pick(
+            "Turn tuning on to use the saved values.",
+            "Ative o ajuste fino para usar os valores salvos.",
+        )
     } else {
         ""
     };
@@ -274,20 +309,21 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
                 .is_enabled(entered && app.can_change())
                 .on_click(context.message(Message::SaveTuning(key())))
                 .automation_name(save_name)
-                .content("Save"),
+                .content(app.language.pick("Save", "Salvar")),
             Button::new()
                 .is_enabled(entered)
                 .on_click(context.message(Message::DiscardTuning(key())))
                 .automation_name(discard_name)
-                .content("Discard"),
+                .content(app.language.pick("Discard", "Descartar")),
             Button::new()
                 .is_enabled(off_default && app.can_change())
                 .on_click(context.message(Message::DefaultTuning(key())))
                 .automation_name(defaults_name)
-                .content("Use defaults")
-                .tooltip(
+                .content(app.language.pick("Use defaults", "Usar padrões"))
+                .tooltip(app.language.pick(
                     "Enters the driver's default for every value. Nothing changes until you save.",
-                ),
+                    "Insere o padrão do driver para cada valor. Nada muda até você salvar.",
+                )),
             standing_view.vertical_alignment(VerticalAlignment::Center),
         ))
         .into()
@@ -302,13 +338,21 @@ fn title(app: &App, device: &TuningDevice) -> View {
     if app.tuning_drafts.contains_key(&device.key) {
         line.push(KeyedView::new(
             "unsaved",
-            widgets::badge(&Badge { text: "Unsaved", tone: Tone::Caution }, app.palette),
+            widgets::badge(
+                &Badge { text: app.language.pick("Unsaved", "Não salvo"), tone: Tone::Caution },
+                app.palette,
+            ),
         ));
     }
     let mut lines = vec![KeyedView::new("name", widgets::title_line(app.narrow(), line))];
     // A device that is not there is named by its key already.
     if !device.interface.is_empty() {
-        let through = format!("Set through the {} · {}", device.interface, device.key);
+        let through = match app.language {
+            Language::English => format!("Set through the {} · {}", device.interface, device.key),
+            Language::PortugueseBrazil => {
+                format!("Definido via {} · {}", device.interface, device.key)
+            }
+        };
         lines.push(KeyedView::new("through", widgets::caption(through)));
     }
     StackPanel::new().spacing(GAP_TIGHT).keyed_children(lines).into()
@@ -327,7 +371,7 @@ fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<Vi
             .is_enabled(app.can_start(&Action::ApplyTuning))
             .on_click(context.message(Message::ApplyTuning))
             .automation_name(model::tuning_apply_again_name(app.language))
-            .content("Apply again")
+            .content(app.language.pick("Apply again", "Aplicar novamente"))
             .into()
     });
     Some(widgets::banner(tone, app.palette, text, action))
@@ -341,11 +385,15 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             .is_enabled(app.can_change())
             .on_click(app.press(Press::RemoveTuning(device.key.clone()), context))
             .automation_name(model::tuning_remove_name(&device.name, app.language))
-            .content("Remove")
+            .content(app.language.pick("Remove", "Remover"))
             .into()
     } else {
+        let switch_name = match app.language {
+            Language::English => format!("Tuning of {}", device.name),
+            Language::PortugueseBrazil => format!("Ajuste fino de {}", device.name),
+        };
         switch(
-            &format!("Tuning of {}", device.name),
+            &switch_name,
             app.tuning_switch_position(device),
             app.can_change(),
             app.language,
@@ -369,17 +417,30 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
     if !layout.core.is_empty() || !layout.memory.is_empty() {
         parts.push(KeyedView::new(
             "states-help",
-            widgets::caption(
+            widgets::caption(app.language.pick(
                 "The device moves to higher states as it gets busier. A clock may not be lower than in the state before it.",
-            ),
+                "O dispositivo passa para estados mais altos conforme a carga aumenta. Um clock não pode ser menor que o do estado anterior.",
+            )),
         ));
     }
     if !layout.core.is_empty() {
-        let table = state_table(app, device, "Graphics processor", &layout.core, context);
+        let table = state_table(
+            app,
+            device,
+            app.language.pick("Graphics processor", "Processador gráfico"),
+            &layout.core,
+            context,
+        );
         parts.push(KeyedView::new("core", table));
     }
     if !layout.memory.is_empty() {
-        let table = state_table(app, device, "Graphics memory", &layout.memory, context);
+        let table = state_table(
+            app,
+            device,
+            app.language.pick("Graphics memory", "Memória gráfica"),
+            &layout.memory,
+            context,
+        );
         parts.push(KeyedView::new("memory", table));
     }
     if !device.controls.is_empty() {
@@ -397,13 +458,14 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
 
 /// What the page says before the devices: what tuning is, and where to read
 /// more.
-fn introduction(context: &ViewContext<App>) -> View {
+fn introduction(language: Language, context: &ViewContext<App>) -> View {
     StackPanel::new().spacing(GAP_TIGHT).children((
-        widgets::dim(
+        widgets::dim(language.pick(
             "SysPilot sets these values through the device's own driver and sets them again after a restart, after sleep and when something else changes them. Turning tuning off puts the driver's defaults back.",
-        ),
+            "O SysPilot define esses valores pelo próprio driver do dispositivo e os reaplica após reiniciar, ao voltar da suspensão e quando algo os altera. Desativar o ajuste fino restaura os padrões do driver.",
+        )),
         widgets::link(
-            "Read the documentation",
+            language.pick("Read the documentation", "Ler a documentação"),
             DOCS_LINK,
             context.message(Message::OpenLink(DOCS_LINK.to_owned())),
         ),
@@ -411,26 +473,42 @@ fn introduction(context: &ViewContext<App>) -> View {
 }
 
 /// What the page says when the service lists no device.
-fn nothing_to_tune(tuning: &TuningStatus) -> &'static str {
+fn nothing_to_tune(tuning: &TuningStatus, language: Language) -> &'static str {
     if tuning.problem.is_some() {
-        "The devices couldn't be looked at."
+        language.pick(
+            "The devices couldn't be looked at.",
+            "Não foi possível consultar os dispositivos.",
+        )
     } else {
-        "No device in this PC has a driver interface SysPilot can tune. Today that is AMD Radeon cards of the RX 400 and RX 500 series, through the Radeon driver."
+        language.pick(
+            "No device in this PC has a driver interface SysPilot can tune. Today that is AMD Radeon cards of the RX 400 and RX 500 series, through the Radeon driver.",
+            "Nenhum dispositivo neste PC tem uma interface de driver que o SysPilot possa ajustar. Hoje isso inclui placas AMD Radeon das séries RX 400 e RX 500, pelo driver Radeon.",
+        )
     }
 }
 
 /// The tuning page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let subtitle = "Power limits, clocks and voltages of devices whose driver lets them be set.";
+    let title = app.language.pick("Tuning", "Ajuste fino");
+    let subtitle = app.language.pick(
+        "Power limits, clocks and voltages of devices whose driver lets them be set.",
+        "Limites de energia, clocks e tensões de dispositivos cujo driver permite ajustá-los.",
+    );
     let Some(status) = &app.snapshot.status else {
         return widgets::page(
-            "Tuning",
+            title,
             subtitle,
-            [KeyedView::new("empty", widgets::dim("The service reports nothing about tuning."))],
+            [KeyedView::new(
+                "empty",
+                widgets::dim(app.language.pick(
+                    "The service reports nothing about tuning.",
+                    "O serviço não relata nada sobre ajuste fino.",
+                )),
+            )],
         );
     };
     let tuning = &status.tuning;
-    let mut content = vec![KeyedView::new("introduction", introduction(context))];
+    let mut content = vec![KeyedView::new("introduction", introduction(app.language, context))];
     if let Some(problem) = &tuning.problem {
         content.push(KeyedView::new(
             "problem",
@@ -438,14 +516,17 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         ));
     }
     if tuning.devices.is_empty() {
-        content.push(KeyedView::new("no-devices", widgets::dim(nothing_to_tune(tuning))));
+        content.push(KeyedView::new(
+            "no-devices",
+            widgets::dim(nothing_to_tune(tuning, app.language)),
+        ));
     }
     let cards = tuning
         .devices
         .iter()
         .map(|device| KeyedView::new(device.key.clone(), device_card(app, device, context)));
     content.extend(cards);
-    widgets::page("Tuning", subtitle, content)
+    widgets::page(title, subtitle, content)
 }
 
 #[cfg(test)]
@@ -455,11 +536,14 @@ mod tests {
     #[test]
     fn an_empty_page_says_whether_there_is_nothing_or_nothing_could_be_read() {
         assert_eq!(
-            nothing_to_tune(&TuningStatus::default()),
+            nothing_to_tune(&TuningStatus::default(), Language::English),
             "No device in this PC has a driver interface SysPilot can tune. Today that is AMD Radeon cards of the RX 400 and RX 500 series, through the Radeon driver."
         );
         let unread = TuningStatus { devices: Vec::new(), problem: Some("no tuner".into()) };
-        assert_eq!(nothing_to_tune(&unread), "The devices couldn't be looked at.");
+        assert_eq!(
+            nothing_to_tune(&unread, Language::English),
+            "The devices couldn't be looked at."
+        );
     }
 
     #[test]

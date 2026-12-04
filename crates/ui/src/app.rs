@@ -1449,7 +1449,7 @@ impl App {
 
     fn add_custom(&mut self, context: &ComponentContext<Self>) {
         let states = &self.snapshot.states;
-        match self.form.build(|id| states.iter().any(|status| status.id == id)) {
+        match self.form.build(|id| states.iter().any(|status| status.id == id), self.language) {
             Ok(custom) => {
                 let fresh = self.form.after_sending();
                 let entered = std::mem::replace(&mut self.form, fresh);

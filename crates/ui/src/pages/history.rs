@@ -14,19 +14,23 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     if !app.snapshot.elevated {
         content.push(KeyedView::new(
             "locked",
-            widgets::dim(
+            widgets::dim(app.language.pick(
                 "The history can name programs and settings of other users, so only administrators can read it.",
-            ),
+                "O histórico pode citar programas e configurações de outros usuários, por isso apenas administradores podem lê-lo.",
+            )),
         ));
     } else if app.snapshot.history.is_empty() {
-        content.push(KeyedView::new("empty", widgets::dim("Nothing has happened yet.")));
+        content.push(KeyedView::new(
+            "empty",
+            widgets::dim(app.language.pick("Nothing has happened yet.", "Nada aconteceu ainda.")),
+        ));
     } else {
         content.push(KeyedView::new(
             "clear",
             Button::new()
                 .on_click(context.message(Message::AskClearHistory))
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .content("Clear history"),
+                .content(app.language.pick("Clear history", "Limpar histórico")),
         ));
     }
 
@@ -60,7 +64,14 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     });
     content.extend(events);
 
-    widgets::page("History", "What SysPilot applied, restored and turned off on this PC.", content)
+    widgets::page(
+        app.language.pick("History", "Histórico"),
+        app.language.pick(
+            "What SysPilot applied, restored and turned off on this PC.",
+            "O que o SysPilot aplicou, restaurou e desativou neste PC.",
+        ),
+        content,
+    )
 }
 
 /// Width of the time column beside a line in a wide window.
