@@ -1816,6 +1816,83 @@ fn windows_words(
     lookup?(error.code, language).map(|message| sentence(&message))
 }
 
+/// Why something couldn't be started or opened, in `language`: Windows' own
+/// words for its error code, or a sentence for a failure SysPilot names.
+pub fn launch_error_text(error: &crate::launch::LaunchError, language: Language) -> String {
+    use crate::launch::{LaunchError, ShellFailure};
+    match error {
+        LaunchError::Windows(code) => {
+            let kind = match code {
+                5 | 1223 => SystemErrorKind::AccessDenied,
+                2 | 3 => SystemErrorKind::NotFound,
+                _ => SystemErrorKind::Other,
+            };
+            system_error_text(&SystemError { context: String::new(), kind, code: *code }, language)
+        }
+        LaunchError::Shell(failure, _) => language
+            .pick(match failure {
+                ShellFailure::OutOfMemory => Text {
+                    en: "Windows ran out of memory.",
+                    pt_br: "O Windows ficou sem memória.",
+                    es: "Windows se quedó sin memoria.",
+                    fr: "Windows n'a plus assez de mémoire.",
+                },
+                ShellFailure::FileInUse => Text {
+                    en: "The file is in use by another program.",
+                    pt_br: "O arquivo está sendo usado por outro programa.",
+                    es: "Otro programa está usando el archivo.",
+                    fr: "Le fichier est utilisé par un autre programme.",
+                },
+                ShellFailure::NoProgram => Text {
+                    en: "No program is set to open this kind of file.",
+                    pt_br: "Nenhum programa está definido para abrir este tipo de arquivo.",
+                    es: "No hay ningún programa configurado para abrir este tipo de archivo.",
+                    fr: "Aucun programme n'est défini pour ouvrir ce type de fichier.",
+                },
+                ShellFailure::ProgramNotSetUp => Text {
+                    en: "The program for this kind of file isn't set up correctly.",
+                    pt_br: "O programa para este tipo de arquivo não está configurado corretamente.",
+                    es: "El programa para este tipo de archivo no está configurado correctamente.",
+                    fr: "Le programme associé à ce type de fichier n'est pas configuré correctement.",
+                },
+                ShellFailure::NoAnswer => Text {
+                    en: "The program for this kind of file didn't answer.",
+                    pt_br: "O programa para este tipo de arquivo não respondeu.",
+                    es: "El programa para este tipo de archivo no respondió.",
+                    fr: "Le programme associé à ce type de fichier n'a pas répondu.",
+                },
+                ShellFailure::LibraryMissing => Text {
+                    en: "A library the program needs wasn't found.",
+                    pt_br: "Uma biblioteca de que o programa precisa não foi encontrada.",
+                    es: "No se encontró una biblioteca que el programa necesita.",
+                    fr: "Une bibliothèque dont le programme a besoin est introuvable.",
+                },
+                ShellFailure::Unknown => Text {
+                    en: "Windows couldn't start it.",
+                    pt_br: "O Windows não conseguiu iniciá-lo.",
+                    es: "Windows no pudo iniciarlo.",
+                    fr: "Windows n'a pas pu le démarrer.",
+                },
+            })
+            .to_owned(),
+        LaunchError::ServiceMissing => language
+            .pick(Text {
+                en: "syspilot-svc.exe isn't next to the app. Install SysPilot again.",
+                pt_br: "O syspilot-svc.exe não está ao lado do aplicativo. Instale o SysPilot novamente.",
+                es: "syspilot-svc.exe no está junto a la aplicación. Vuelve a instalar SysPilot.",
+                fr: "syspilot-svc.exe n'est pas à côté de l'application. Réinstallez SysPilot.",
+            })
+            .to_owned(),
+        LaunchError::FolderMissing(folder) => match language {
+            Language::English => format!("The folder {folder} doesn't exist yet."),
+            Language::PortugueseBrazil => format!("A pasta {folder} ainda não existe."),
+            Language::Spanish => format!("La carpeta {folder} aún no existe."),
+            Language::French => format!("Le dossier {folder} n'existe pas encore."),
+        },
+        LaunchError::Other(error) => sentence(&error.to_string()),
+    }
+}
+
 /// What the Tuning page's banner says when the tuner couldn't look at the
 /// devices: a lead in `language`, then the tuner's or the driver's own
 /// technical words, for whoever reports it.
@@ -6965,6 +7042,41 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 "({language:?} fan state): expected {expected:?} | received: {text:?}"
             );
         }
+    }
+
+    /// A failure to start or open something reads in the app's language,
+    /// not in the English `ShellExecute` results used to be shown in.
+    #[test]
+    fn every_launch_failure_is_worded_in_each_language() {
+        use crate::launch::{LaunchError, ShellFailure};
+        let failures = [
+            LaunchError::Shell(ShellFailure::OutOfMemory, 0),
+            LaunchError::Shell(ShellFailure::FileInUse, 32),
+            LaunchError::Shell(ShellFailure::NoProgram, 31),
+            LaunchError::Shell(ShellFailure::ProgramNotSetUp, 27),
+            LaunchError::Shell(ShellFailure::NoAnswer, 28),
+            LaunchError::Shell(ShellFailure::LibraryMissing, 32),
+            LaunchError::Shell(ShellFailure::Unknown, 17),
+            LaunchError::ServiceMissing,
+            LaunchError::FolderMissing(r"C:\ProgramData\SysPilot\logs".into()),
+        ];
+        for language in Language::ALL {
+            for failure in &failures {
+                let text = launch_error_text(failure, language);
+                assert!(!text.is_empty(), "({language:?} {failure:?}): expected a sentence");
+                if language != Language::English {
+                    assert_ne!(
+                        text,
+                        launch_error_text(failure, Language::English),
+                        "({language:?} {failure:?}): expected it translated"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            launch_error_text(&LaunchError::Shell(ShellFailure::NoProgram, 31), Language::Spanish),
+            "No hay ningún programa configurado para abrir este tipo de archivo."
+        );
     }
 
     #[test]
