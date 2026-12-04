@@ -69,15 +69,28 @@ impl Language {
         Self::from_windows_list(&detect::windows_ui_languages())
     }
 
-    /// Selects the value for this language. Exhaustive over [`Language`], so
-    /// adding a language turns every call site into a compile error until it
-    /// is translated.
-    pub fn pick<T>(self, en: T, pt_br: T) -> T {
+    /// Selects this language's value from `text`.
+    pub fn pick<T>(self, text: Text<T>) -> T {
         match self {
-            Self::English => en,
-            Self::PortugueseBrazil => pt_br,
+            Self::English => text.en,
+            Self::PortugueseBrazil => text.pt_br,
         }
     }
+}
+
+/// One piece of text in every [`Language`], each in a field named after its
+/// language.
+///
+/// A struct literal must name every field, so adding a language turns every
+/// literal into a compile error until it is translated, and a translation
+/// can't slip into another language's place the way it could between
+/// positional arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Text<T> {
+    /// US English, the source text.
+    pub en: T,
+    /// Brazilian Portuguese.
+    pub pt_br: T,
 }
 
 /// The language preference the user chose in Settings or passed on the
@@ -172,6 +185,20 @@ mod tests {
                 Language::parse_tag(other),
                 None,
                 "(language tag): expected {other:?} to be refused | received: a language"
+            );
+        }
+    }
+
+    #[test]
+    fn pick_returns_the_field_named_after_the_language() {
+        let text = Text { en: "Home", pt_br: "Início" };
+        for (language, expected) in
+            [(Language::English, "Home"), (Language::PortugueseBrazil, "Início")]
+        {
+            assert_eq!(
+                language.pick(text),
+                expected,
+                "({language:?} pick): expected {expected:?} | received another language's text"
             );
         }
     }

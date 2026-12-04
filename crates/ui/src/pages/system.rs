@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use windows_reactor::*;
 
+use syspilot_text::Text;
+
 use crate::app::App;
 use crate::model::{self, ViewLevel};
 use crate::widgets::{self, GAP_SMALL, GAP_TIGHT};
@@ -32,11 +34,11 @@ pub fn view(app: &App) -> View {
         model::bytes_text(summary.memory_bytes as f64)
     };
     let overview = [
-        (language.pick("Computer", "Computador"), summary.computer.clone()),
-        (language.pick("Model", "Modelo"), summary.model.clone()),
-        (language.pick("Processor", "Processador"), summary.cpu.clone()),
-        (language.pick("Graphics", "Gráficos"), summary.gpus.join(", ")),
-        (language.pick("Memory", "Memória"), memory),
+        (language.pick(Text { en: "Computer", pt_br: "Computador" }), summary.computer.clone()),
+        (language.pick(Text { en: "Model", pt_br: "Modelo" }), summary.model.clone()),
+        (language.pick(Text { en: "Processor", pt_br: "Processador" }), summary.cpu.clone()),
+        (language.pick(Text { en: "Graphics", pt_br: "Gráficos" }), summary.gpus.join(", ")),
+        (language.pick(Text { en: "Memory", pt_br: "Memória" }), memory),
         ("Windows", summary.os.clone()),
         ("BIOS", summary.bios.clone()),
     ]
@@ -48,10 +50,10 @@ pub fn view(app: &App) -> View {
     } else {
         KeyedView::new(
             "summary",
-            widgets::dim(language.pick(
-                "The service reports no details about this PC.",
-                "O serviço não informa detalhes sobre este PC.",
-            )),
+            widgets::dim(language.pick(Text {
+                en: "The service reports no details about this PC.",
+                pt_br: "O serviço não informa detalhes sobre este PC.",
+            })),
         )
     }];
     if app.level() == ViewLevel::Advanced {
@@ -64,15 +66,15 @@ pub fn view(app: &App) -> View {
     } else if !app.snapshot.system.sections.is_empty() {
         content.push(KeyedView::new(
             "more",
-            widgets::caption(language.pick(
-                "The Advanced level lists every component in detail.",
-                "O nível Avançado lista cada componente em detalhes.",
-            )),
+            widgets::caption(language.pick(Text {
+                en: "The Advanced level lists every component in detail.",
+                pt_br: "O nível Avançado lista cada componente em detalhes.",
+            })),
         ));
     }
     widgets::page(
-        language.pick("System", "Sistema"),
-        language.pick("What this PC is made of.", "Do que este PC é feito."),
+        language.pick(Text { en: "System", pt_br: "Sistema" }),
+        language.pick(Text { en: "What this PC is made of.", pt_br: "Do que este PC é feito." }),
         content,
     )
 }

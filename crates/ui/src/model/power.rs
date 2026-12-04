@@ -9,7 +9,7 @@ use syspilot_proto::power::{
     HIBERNATE_ACTION, POWER_SETTINGS, PowerChange, PowerConfig, PowerPlanStatus, PowerSection,
     PowerSettingKind, PowerSettingSpec, PowerStatus, fast_startup_in_effect, validate_plan_name,
 };
-use syspilot_text::Language;
+use syspilot_text::{Language, Text};
 
 use super::{Badge, Tone, ViewLevel};
 
@@ -116,7 +116,7 @@ fn choice_label(label: &'static str, language: Language) -> &'static str {
 
 /// Localized [`SAME_AS_PLUGGED_IN`] label.
 pub fn same_as_plugged_in(language: Language) -> &'static str {
-    language.pick(SAME_AS_PLUGGED_IN, "Igual ao da tomada")
+    language.pick(Text { en: SAME_AS_PLUGGED_IN, pt_br: "Igual ao da tomada" })
 }
 
 /// A timeout in words: "Never", "1 minute", "10 minutes", "2 hours".
@@ -125,18 +125,22 @@ pub fn timeout_text(seconds: u32, language: Language) -> String {
         if number == 1 { format!("1 {one}") } else { format!("{number} {many}") }
     };
     match seconds {
-        0 => language.pick("Never", "Nunca").to_owned(),
-        _ if seconds.is_multiple_of(3600) => {
-            count(seconds / 3600, language.pick("hour", "hora"), language.pick("hours", "horas"))
-        }
+        0 => language.pick(Text { en: "Never", pt_br: "Nunca" }).to_owned(),
+        _ if seconds.is_multiple_of(3600) => count(
+            seconds / 3600,
+            language.pick(Text { en: "hour", pt_br: "hora" }),
+            language.pick(Text { en: "hours", pt_br: "horas" }),
+        ),
         _ if seconds.is_multiple_of(60) => count(
             seconds / 60,
-            language.pick("minute", "minuto"),
-            language.pick("minutes", "minutos"),
+            language.pick(Text { en: "minute", pt_br: "minuto" }),
+            language.pick(Text { en: "minutes", pt_br: "minutos" }),
         ),
-        _ => {
-            count(seconds, language.pick("second", "segundo"), language.pick("seconds", "segundos"))
-        }
+        _ => count(
+            seconds,
+            language.pick(Text { en: "second", pt_br: "segundo" }),
+            language.pick(Text { en: "seconds", pt_br: "segundos" }),
+        ),
     }
 }
 
@@ -208,7 +212,7 @@ pub fn value_choices(
                 .collect();
             if !listed.iter().any(|(value, _)| *value == current) {
                 // A value Windows has and the list doesn't: shown as it is.
-                let prefix = language.pick("Value", "Valor");
+                let prefix = language.pick(Text { en: "Value", pt_br: "Valor" });
                 listed.push((current, format!("{prefix} {current}")));
             }
             return listed;
@@ -222,8 +226,12 @@ pub fn value_choices(
         });
     }
     let label = |value: u32| match (kind, value) {
-        (PowerSettingKind::SaverThreshold, 0) => language.pick("Never", "Nunca").to_owned(),
-        (PowerSettingKind::SaverThreshold, 100) => language.pick("Always", "Sempre").to_owned(),
+        (PowerSettingKind::SaverThreshold, 0) => {
+            language.pick(Text { en: "Never", pt_br: "Nunca" }).to_owned()
+        }
+        (PowerSettingKind::SaverThreshold, 100) => {
+            language.pick(Text { en: "Always", pt_br: "Sempre" }).to_owned()
+        }
         (PowerSettingKind::Percent | PowerSettingKind::SaverThreshold, _) => format!("{value}%"),
         _ => timeout_text(value, language),
     };
@@ -279,18 +287,18 @@ pub const UNREAD_TEXT: &str =
 
 /// Localized [`UNREAD_TEXT`].
 pub fn unread_text(language: Language) -> &'static str {
-    language.pick(
-        UNREAD_TEXT,
-        "Não foi possível ler, portanto não pode ser alterado aqui. O problema acima explica o motivo.",
-    )
+    language.pick(Text {
+        en: UNREAD_TEXT,
+        pt_br: "Não foi possível ler, portanto não pode ser alterado aqui. O problema acima explica o motivo.",
+    })
 }
 
 /// Localized [`HELD_BACK_TEXT`].
 pub fn held_back_text(language: Language) -> &'static str {
-    language.pick(
-        HELD_BACK_TEXT,
-        "Algo continuou alterando as configurações de energia, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
-    )
+    language.pick(Text {
+        en: HELD_BACK_TEXT,
+        pt_br: "Algo continuou alterando as configurações de energia, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
+    })
 }
 
 /// The banner text for the service's power problem, which holds a failure
@@ -298,10 +306,10 @@ pub fn held_back_text(language: Language) -> &'static str {
 /// so that the lines of the list start together.
 pub fn problem_text(problem: &str, language: Language) -> String {
     if problem.contains('\n') {
-        let label = language.pick("Problems", "Problemas");
+        let label = language.pick(Text { en: "Problems", pt_br: "Problemas" });
         format!("{label}:\n{problem}")
     } else {
-        let label = language.pick("Problem", "Problema");
+        let label = language.pick(Text { en: "Problem", pt_br: "Problema" });
         format!("{label}: {problem}")
     }
 }
@@ -329,10 +337,10 @@ pub fn hibernation_switch(hibernation: Option<bool>, language: Language) -> Swit
         on: hibernation == Some(true),
         known: hibernation.is_some(),
         usable: hibernation.is_some(),
-        detail: language.pick(
-            HIBERNATION_DETAIL,
-            "Salva o que está aberto no disco e desliga o PC, sem consumir energia. A inicialização rápida precisa dela.",
-        ),
+        detail: language.pick(Text {
+            en: HIBERNATION_DETAIL,
+            pt_br: "Salva o que está aberto no disco e desliga o PC, sem consumir energia. A inicialização rápida precisa dela.",
+        }),
         unread: hibernation.is_none(),
     }
 }
@@ -350,18 +358,18 @@ pub fn fast_startup_switch(
         known: in_effect.is_some(),
         usable: hibernation == Some(true) && fast_startup.is_some(),
         detail: match hibernation {
-            Some(true) => language.pick(
-                FAST_STARTUP_DETAIL,
-                "O Windows inicia mais rápido após desligar mantendo parte de si no disco. Desative se algum dispositivo ou outro sistema operacional apresentar problemas após desligar.",
-            ),
-            Some(false) => language.pick(
-                FAST_STARTUP_NEEDS_HIBERNATION,
-                "O Windows precisa da hibernação para a inicialização rápida. Ative a hibernação primeiro.",
-            ),
-            None => language.pick(
-                FAST_STARTUP_HIBERNATION_UNREAD,
-                "O Windows precisa da hibernação para a inicialização rápida, e não foi possível ler o estado da hibernação.",
-            ),
+            Some(true) => language.pick(Text {
+                en: FAST_STARTUP_DETAIL,
+                pt_br: "O Windows inicia mais rápido após desligar mantendo parte de si no disco. Desative se algum dispositivo ou outro sistema operacional apresentar problemas após desligar.",
+            }),
+            Some(false) => language.pick(Text {
+                en: FAST_STARTUP_NEEDS_HIBERNATION,
+                pt_br: "O Windows precisa da hibernação para a inicialização rápida. Ative a hibernação primeiro.",
+            }),
+            None => language.pick(Text {
+                en: FAST_STARTUP_HIBERNATION_UNREAD,
+                pt_br: "O Windows precisa da hibernação para a inicialização rápida, e não foi possível ler o estado da hibernação.",
+            }),
         },
         unread: fast_startup.is_none() && hibernation != Some(false),
     }
@@ -474,19 +482,19 @@ pub fn hibernates_without_hibernation(row: &PowerRow) -> bool {
 
 /// Localized [`HIBERNATE_UNAVAILABLE`].
 pub fn hibernate_unavailable(language: Language) -> &'static str {
-    language.pick(
-        HIBERNATE_UNAVAILABLE,
-        "Definido para hibernar, mas a hibernação está desativada. Ative a hibernação ou escolha outra ação.",
-    )
+    language.pick(Text {
+        en: HIBERNATE_UNAVAILABLE,
+        pt_br: "Definido para hibernar, mas a hibernação está desativada. Ative a hibernação ou escolha outra ação.",
+    })
 }
 
 /// The power source named above one of `row`'s lists, or `None` on a PC
 /// without a battery: with one source, naming it only adds noise.
 pub fn source_label(row: &PowerRow, battery: bool, language: Language) -> Option<&'static str> {
     row.battery.is_some().then_some(if battery {
-        language.pick("On battery", "Na bateria")
+        language.pick(Text { en: "On battery", pt_br: "Na bateria" })
     } else {
-        language.pick("Plugged in", "Na tomada")
+        language.pick(Text { en: "Plugged in", pt_br: "Na tomada" })
     })
 }
 
@@ -532,19 +540,25 @@ pub fn sections(
     language: Language,
 ) -> Vec<(PowerSection, &'static str)> {
     let mut sections = vec![
-        (PowerSection::ScreenAndSleep, language.pick("Screen and sleep", "Tela e suspensão")),
+        (
+            PowerSection::ScreenAndSleep,
+            language.pick(Text { en: "Screen and sleep", pt_br: "Tela e suspensão" }),
+        ),
         (
             PowerSection::ButtonsAndLid,
             if lid {
-                language.pick("Buttons and lid", "Botões e tampa")
+                language.pick(Text { en: "Buttons and lid", pt_br: "Botões e tampa" })
             } else {
-                language.pick("Buttons", "Botões")
+                language.pick(Text { en: "Buttons", pt_br: "Botões" })
             },
         ),
-        (PowerSection::Battery, language.pick("Battery", "Bateria")),
+        (PowerSection::Battery, language.pick(Text { en: "Battery", pt_br: "Bateria" })),
     ];
     if level == ViewLevel::Advanced {
-        sections.push((PowerSection::Advanced, language.pick("Advanced", "Avançado")));
+        sections.push((
+            PowerSection::Advanced,
+            language.pick(Text { en: "Advanced", pt_br: "Avançado" }),
+        ));
     }
     sections
 }
@@ -583,15 +597,15 @@ pub fn removal_refusal(
         [config.plugged_in_plan.as_ref(), battery].into_iter().flatten().any(|plan| plan == guid)
     });
     if guid == power.active_plan {
-        Some(language.pick(
-            "Windows can't remove the plan it uses now.",
-            "O Windows não pode remover o plano em uso no momento.",
-        ))
+        Some(language.pick(Text {
+            en: "Windows can't remove the plan it uses now.",
+            pt_br: "O Windows não pode remover o plano em uso no momento.",
+        }))
     } else if used {
-        Some(language.pick(
-            "SysPilot uses this plan. Choose another plan above first.",
-            "O SysPilot usa este plano. Escolha outro plano acima primeiro.",
-        ))
+        Some(language.pick(Text {
+            en: "SysPilot uses this plan. Choose another plan above first.",
+            pt_br: "O SysPilot usa este plano. Escolha outro plano acima primeiro.",
+        }))
     } else {
         None
     }
@@ -599,8 +613,10 @@ pub fn removal_refusal(
 
 /// The badge of a plan in the plan list: only the active plan has one.
 pub fn plan_badge(power: &PowerStatus, guid: &str, language: Language) -> Option<Badge> {
-    (guid == power.active_plan)
-        .then_some(Badge { text: language.pick("Active", "Ativo"), tone: Tone::Good })
+    (guid == power.active_plan).then_some(Badge {
+        text: language.pick(Text { en: "Active", pt_br: "Ativo" }),
+        tone: Tone::Good,
+    })
 }
 
 /// What SysPilot uses a plan for, as a caption, or `None`.
@@ -615,18 +631,21 @@ pub fn plan_use(
     let plugged_in = config.plugged_in_plan.as_deref() == Some(guid);
     let battery = config.plan_for(true) == Some(guid);
     match (plugged_in, battery && has_battery) {
-        (true, true) => {
-            Some(language.pick("Used plugged in and on battery", "Usado na tomada e na bateria"))
-        }
+        (true, true) => Some(language.pick(Text {
+            en: "Used plugged in and on battery",
+            pt_br: "Usado na tomada e na bateria",
+        })),
         (true, false) if has_battery => {
-            Some(language.pick("Used while plugged in", "Usado na tomada"))
+            Some(language.pick(Text { en: "Used while plugged in", pt_br: "Usado na tomada" }))
         }
         (true, false) if guid == power.active_plan => None,
-        (true, false) => Some(language.pick(
-            "Chosen above, but another plan is in use now",
-            "Escolhido acima, mas outro plano está em uso agora",
-        )),
-        (false, true) => Some(language.pick("Used on battery", "Usado na bateria")),
+        (true, false) => Some(language.pick(Text {
+            en: "Chosen above, but another plan is in use now",
+            pt_br: "Escolhido acima, mas outro plano está em uso agora",
+        })),
+        (false, true) => {
+            Some(language.pick(Text { en: "Used on battery", pt_br: "Usado na bateria" }))
+        }
         (false, false) => None,
     }
 }
@@ -658,22 +677,22 @@ pub fn plan_settings_detail(
     language: Language,
 ) -> &'static str {
     match (tweaks_follow, can_change) {
-        (true, true) => language.pick(
-            "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only.",
-            "As configurações abaixo, até os ajustes, pertencem a este plano. Qualquer alteração vale apenas para este plano.",
-        ),
-        (false, true) => language.pick(
-            "The settings below belong to this plan. A change applies to this plan only.",
-            "As configurações abaixo pertencem a este plano. Qualquer alteração vale apenas para este plano.",
-        ),
-        (true, false) => language.pick(
-            "The settings below, up to the tweaks, belong to this plan.",
-            "As configurações abaixo, até os ajustes, pertencem a este plano.",
-        ),
-        (false, false) => language.pick(
-            "The settings below belong to this plan.",
-            "As configurações abaixo pertencem a este plano.",
-        ),
+        (true, true) => language.pick(Text {
+            en: "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only.",
+            pt_br: "As configurações abaixo, até os ajustes, pertencem a este plano. Qualquer alteração vale apenas para este plano.",
+        }),
+        (false, true) => language.pick(Text {
+            en: "The settings below belong to this plan. A change applies to this plan only.",
+            pt_br: "As configurações abaixo pertencem a este plano. Qualquer alteração vale apenas para este plano.",
+        }),
+        (true, false) => language.pick(Text {
+            en: "The settings below, up to the tweaks, belong to this plan.",
+            pt_br: "As configurações abaixo, até os ajustes, pertencem a este plano.",
+        }),
+        (false, false) => language.pick(Text {
+            en: "The settings below belong to this plan.",
+            pt_br: "As configurações abaixo pertencem a este plano.",
+        }),
     }
 }
 
@@ -685,10 +704,10 @@ pub fn rename_entered(current: &str, typed: &str) -> bool {
 /// The sentence for a plan name Windows would not take, or `None`.
 pub fn name_problem(name: &str, language: Language) -> Option<&'static str> {
     validate_plan_name(name).err().map(|_| {
-        language.pick(
-            "A plan name needs 1 to 64 characters, without line breaks or tabs.",
-            "O nome do plano precisa ter de 1 a 64 caracteres, sem quebras de linha ou tabulações.",
-        )
+        language.pick(Text {
+            en: "A plan name needs 1 to 64 characters, without line breaks or tabs.",
+            pt_br: "O nome do plano precisa ter de 1 a 64 caracteres, sem quebras de linha ou tabulações.",
+        })
     })
 }
 
@@ -717,14 +736,14 @@ pub fn name_taken(
 /// The line under "Keep these settings".
 pub fn keep_detail(config: Option<&PowerConfig>, language: Language) -> &'static str {
     match config {
-        None => language.pick(
-            "Administrators can choose whether SysPilot keeps these settings.",
-            "Administradores podem escolher se o SysPilot mantém estas configurações.",
-        ),
-        Some(_) => language.pick(
-            "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
-            "Marcado, o SysPilot reaplica os planos, suas configurações, a hibernação e a inicialização rápida a cada inicialização e retorno da suspensão, e os restaura quando o Windows ou um aplicativo os altera. Desmarcado, cada alteração é feita uma vez e mantida como ficar.",
-        ),
+        None => language.pick(Text {
+            en: "Administrators can choose whether SysPilot keeps these settings.",
+            pt_br: "Administradores podem escolher se o SysPilot mantém estas configurações.",
+        }),
+        Some(_) => language.pick(Text {
+            en: "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
+            pt_br: "Marcado, o SysPilot reaplica os planos, suas configurações, a hibernação e a inicialização rápida a cada inicialização e retorno da suspensão, e os restaura quando o Windows ou um aplicativo os altera. Desmarcado, cada alteração é feita uma vez e mantida como ficar.",
+        }),
     }
 }
 
@@ -828,10 +847,10 @@ impl PowerForm {
         let from =
             self.copied_index(power)
                 .and_then(|index| power.plans.get(index))
-                .ok_or(language.pick(
-                "There is no plan to copy. Wait for the plans to load and try again.",
-                "Não há nenhum plano para copiar. Aguarde os planos carregarem e tente novamente.",
-            ))?;
+                .ok_or(language.pick(Text {
+                    en: "There is no plan to copy. Wait for the plans to load and try again.",
+                    pt_br: "Não há nenhum plano para copiar. Aguarde os planos carregarem e tente novamente.",
+                }))?;
         Ok(PowerChange::CreatePlan { from: from.guid.clone(), name: self.name.trim().to_owned() })
     }
 
@@ -842,9 +861,10 @@ impl PowerForm {
         power: &PowerStatus,
         language: Language,
     ) -> Result<PowerChange, String> {
-        let (plan, name) = self.renaming.as_ref().ok_or(
-            language.pick("No plan is being renamed.", "Nenhum plano está sendo renomeado."),
-        )?;
+        let (plan, name) = self.renaming.as_ref().ok_or(language.pick(Text {
+            en: "No plan is being renamed.",
+            pt_br: "Nenhum plano está sendo renomeado.",
+        }))?;
         if let Some(problem) = name_problem(name, language) {
             return Err(problem.to_owned());
         }

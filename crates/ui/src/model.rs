@@ -20,7 +20,7 @@ use syspilot_proto::tuning::{
     CONTESTED_TEXT, HELD_MOVED_TEXT, HELD_TEXT, TuningControl, TuningDevice, TuningKind,
     TuningSetting, TuningState, TuningUnit,
 };
-use syspilot_text::Language;
+use syspilot_text::{Language, Text};
 
 use crate::widgets::{CARD_BORDER, CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
 
@@ -147,7 +147,7 @@ pub const SENSORS_LOADING: &str = "Loading the sensors…";
 /// Localized text shown in place of the sensors while the service is still
 /// listing them.
 pub fn sensors_loading(language: Language) -> &'static str {
-    language.pick(SENSORS_LOADING, "Carregando os sensores…")
+    language.pick(Text { en: SENSORS_LOADING, pt_br: "Carregando os sensores…" })
 }
 
 /// What a page that needs the service's hardware answers says in place of its
@@ -156,7 +156,7 @@ pub const HARDWARE_LOADING: &str = "Loading from the service…";
 
 /// Localized text shown while the service's hardware answers are on their way.
 pub fn hardware_loading(language: Language) -> &'static str {
-    language.pick(HARDWARE_LOADING, "Carregando do serviço…")
+    language.pick(Text { en: HARDWARE_LOADING, pt_br: "Carregando do serviço…" })
 }
 
 /// Which answers of the load under way are still out.
@@ -231,7 +231,7 @@ pub const SHOW_ADVANCED: &str = "Show advanced settings";
 
 /// Localized label of the check box that switches to [`ViewLevel::Advanced`].
 pub fn show_advanced(language: Language) -> &'static str {
-    language.pick(SHOW_ADVANCED, "Mostrar configurações avançadas")
+    language.pick(Text { en: SHOW_ADVANCED, pt_br: "Mostrar configurações avançadas" })
 }
 
 /// The badge of an entry, a tuning device, a power setting or a history line
@@ -241,7 +241,7 @@ pub const KEEPS_CHANGING: &str = "Keeps changing";
 
 /// Localized [`KEEPS_CHANGING`] badge.
 pub fn keeps_changing(language: Language) -> &'static str {
-    language.pick(KEEPS_CHANGING, "Muda sozinho")
+    language.pick(Text { en: KEEPS_CHANGING, pt_br: "Muda sozinho" })
 }
 
 /// Client width of the window, in device-independent pixels, under which the
@@ -422,34 +422,41 @@ const fn badge(text: &'static str, tone: Tone) -> Option<Badge> {
 pub fn entry_badge(status: &EntryStatus, audit: bool, language: Language) -> Option<Badge> {
     match (&status.state, status.enabled, audit) {
         (ActionState::NotApplicable { .. }, _, _) => {
-            badge(language.pick("Not available", "Indisponível"), Tone::Neutral)
+            badge(language.pick(Text { en: "Not available", pt_br: "Indisponível" }), Tone::Neutral)
         }
-        (ActionState::Compliant, _, true) => badge(language.pick("Passed", "Aprovado"), Tone::Good),
-        (ActionState::Different, _, true) => {
-            badge(language.pick("Needs attention", "Requer atenção"), Tone::Caution)
+        (ActionState::Compliant, _, true) => {
+            badge(language.pick(Text { en: "Passed", pt_br: "Aprovado" }), Tone::Good)
         }
-        (_, _, true) => {
-            badge(language.pick("Can't check", "Não foi possível verificar"), Tone::Neutral)
-        }
+        (ActionState::Different, _, true) => badge(
+            language.pick(Text { en: "Needs attention", pt_br: "Requer atenção" }),
+            Tone::Caution,
+        ),
+        (_, _, true) => badge(
+            language.pick(Text { en: "Can't check", pt_br: "Não foi possível verificar" }),
+            Tone::Neutral,
+        ),
         (ActionState::Compliant, true, _) => {
-            badge(language.pick("Applied", "Aplicado"), Tone::Good)
+            badge(language.pick(Text { en: "Applied", pt_br: "Aplicado" }), Tone::Good)
         }
         (ActionState::Compliant, false, _) => {
-            badge(language.pick("Already set", "Já definido"), Tone::Neutral)
+            badge(language.pick(Text { en: "Already set", pt_br: "Já definido" }), Tone::Neutral)
         }
         (_, false, _) => None,
-        (ActionState::Different, true, _) => {
-            badge(language.pick("Not applied yet", "Ainda não aplicado"), Tone::Caution)
-        }
+        (ActionState::Different, true, _) => badge(
+            language.pick(Text { en: "Not applied yet", pt_br: "Ainda não aplicado" }),
+            Tone::Caution,
+        ),
         (ActionState::Contested { .. }, true, _) => badge(keeps_changing(language), Tone::Caution),
-        (ActionState::NotEnforceable { .. }, true, _) => {
-            badge(language.pick("Blocked by Windows", "Bloqueado pelo Windows"), Tone::Bad)
-        }
-        (ActionState::Unknown, true, _) => {
-            badge(language.pick("Can't check", "Não foi possível verificar"), Tone::Neutral)
-        }
+        (ActionState::NotEnforceable { .. }, true, _) => badge(
+            language.pick(Text { en: "Blocked by Windows", pt_br: "Bloqueado pelo Windows" }),
+            Tone::Bad,
+        ),
+        (ActionState::Unknown, true, _) => badge(
+            language.pick(Text { en: "Can't check", pt_br: "Não foi possível verificar" }),
+            Tone::Neutral,
+        ),
         (ActionState::Failed { .. }, true, _) => {
-            badge(language.pick("Failed", "Falhou"), Tone::Bad)
+            badge(language.pick(Text { en: "Failed", pt_br: "Falhou" }), Tone::Bad)
         }
     }
 }
@@ -479,10 +486,10 @@ pub fn entry_note(status: &EntryStatus, language: Language) -> Option<String> {
         }),
         ActionState::Unknown if status.enabled => Some(
             language
-                .pick(
-                    "It is turned on, but its current state can't be read right now (for per-user settings, this is normal until that user signs in).",
-                    "Está ativado, mas o estado atual não pode ser lido agora (para configurações por usuário, isso é normal até que o usuário entre).",
-                )
+                .pick(Text {
+                    en: "It is turned on, but its current state can't be read right now (for per-user settings, this is normal until that user signs in).",
+                    pt_br: "Está ativado, mas o estado atual não pode ser lido agora (para configurações por usuário, isso é normal até que o usuário entre).",
+                })
                 .to_owned(),
         ),
         _ => None,
@@ -520,38 +527,41 @@ pub fn duration_text(seconds: u64) -> String {
 /// Name of an update mode in its selector.
 pub fn update_mode_name(mode: UpdateMode, language: Language) -> &'static str {
     match mode {
-        UpdateMode::Off => language.pick("Don't check for updates", "Não verificar atualizações"),
-        UpdateMode::Notify => language.pick("Tell me about updates", "Avisar sobre atualizações"),
-        UpdateMode::Automatic => {
-            language.pick("Install updates automatically", "Instalar atualizações automaticamente")
-        }
+        UpdateMode::Off => language
+            .pick(Text { en: "Don't check for updates", pt_br: "Não verificar atualizações" }),
+        UpdateMode::Notify => language
+            .pick(Text { en: "Tell me about updates", pt_br: "Avisar sobre atualizações" }),
+        UpdateMode::Automatic => language.pick(Text {
+            en: "Install updates automatically",
+            pt_br: "Instalar atualizações automaticamente",
+        }),
     }
 }
 
 /// What an update mode does, in a sentence.
 pub fn update_mode_detail(mode: UpdateMode, language: Language) -> &'static str {
     match mode {
-        UpdateMode::Off => language.pick(
-            "SysPilot never checks for a new version and never mentions one.",
-            "O SysPilot nunca verifica se há uma nova versão e nunca avisa sobre atualizações.",
-        ),
-        UpdateMode::Notify => language.pick(
-            "SysPilot checks once a day and tells you when there is a new version. You decide when to install it.",
-            "O SysPilot verifica uma vez por dia e avisa quando há uma nova versão. Você decide quando instalar.",
-        ),
-        UpdateMode::Automatic => language.pick(
-            "SysPilot checks once a day and installs a new version by itself while this window is closed.",
-            "O SysPilot verifica uma vez por dia e instala uma nova versão sozinho enquanto esta janela estiver fechada.",
-        ),
+        UpdateMode::Off => language.pick(Text {
+            en: "SysPilot never checks for a new version and never mentions one.",
+            pt_br: "O SysPilot nunca verifica se há uma nova versão e nunca avisa sobre atualizações.",
+        }),
+        UpdateMode::Notify => language.pick(Text {
+            en: "SysPilot checks once a day and tells you when there is a new version. You decide when to install it.",
+            pt_br: "O SysPilot verifica uma vez por dia e avisa quando há uma nova versão. Você decide quando instalar.",
+        }),
+        UpdateMode::Automatic => language.pick(Text {
+            en: "SysPilot checks once a day and installs a new version by itself while this window is closed.",
+            pt_br: "O SysPilot verifica uma vez por dia e instala uma nova versão sozinho enquanto esta janela estiver fechada.",
+        }),
     }
 }
 
 /// What the app says while a new version is being put in place.
 fn update_installing(language: Language) -> &'static str {
-    language.pick(
-        "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards.",
-        "Instalando a nova versão do SysPilot. Esta janela será fechada quando estiver pronta; abra o SysPilot novamente depois.",
-    )
+    language.pick(Text {
+        en: "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards.",
+        pt_br: "Instalando a nova versão do SysPilot. Esta janela será fechada quando estiver pronta; abra o SysPilot novamente depois.",
+    })
 }
 
 /// Where updates stand, for the Settings page. `now_unix` is the current
@@ -560,10 +570,10 @@ pub fn update_text(update: &UpdateStatus, now_unix: u64, language: Language) -> 
     match &update.state {
         UpdateState::Unavailable => (
             language
-                .pick(
-                    "This copy of SysPilot doesn't update itself. An installed release does.",
-                    "Esta cópia do SysPilot não se atualiza sozinha. Uma versão instalada se atualiza.",
-                )
+                .pick(Text {
+                    en: "This copy of SysPilot doesn't update itself. An installed release does.",
+                    pt_br: "Esta cópia do SysPilot não se atualiza sozinha. Uma versão instalada se atualiza.",
+                })
                 .to_owned(),
             Tone::Neutral,
         ),
@@ -573,26 +583,29 @@ pub fn update_text(update: &UpdateStatus, now_unix: u64, language: Language) -> 
             }
             None if update.mode == UpdateMode::Off => (
                 language
-                    .pick(
-                        "SysPilot isn't checking for updates.",
-                        "O SysPilot não está verificando atualizações.",
-                    )
+                    .pick(Text {
+                        en: "SysPilot isn't checking for updates.",
+                        pt_br: "O SysPilot não está verificando atualizações.",
+                    })
                     .to_owned(),
                 Tone::Neutral,
             ),
             None => (
                 language
-                    .pick(
-                        "SysPilot hasn't checked for updates yet. It does a few minutes after the PC starts.",
-                        "O SysPilot ainda não verificou se há atualizações. Ele faz isso alguns minutos após o PC iniciar.",
-                    )
+                    .pick(Text {
+                        en: "SysPilot hasn't checked for updates yet. It does a few minutes after the PC starts.",
+                        pt_br: "O SysPilot ainda não verificou se há atualizações. Ele faz isso alguns minutos após o PC iniciar.",
+                    })
                     .to_owned(),
                 Tone::Neutral,
             ),
         },
         UpdateState::Checking => (
             language
-                .pick("Checking for a new version.", "Verificando se há uma nova versão.")
+                .pick(Text {
+                    en: "Checking for a new version.",
+                    pt_br: "Verificando se há uma nova versão.",
+                })
                 .to_owned(),
             Tone::Neutral,
         ),
@@ -646,52 +659,52 @@ pub fn update_banner(update: &UpdateStatus, language: Language) -> Option<(Strin
 /// Display name of a category.
 pub fn category_name(category: Category, language: Language) -> &'static str {
     match category {
-        Category::Performance => language.pick("Performance", "Desempenho"),
-        Category::Power => language.pick("Power", "Energia"),
-        Category::Privacy => language.pick("Privacy", "Privacidade"),
-        Category::Security => language.pick("Security", "Segurança"),
-        Category::Reliability => language.pick("Reliability", "Confiabilidade"),
-        Category::Other => language.pick("Look and feel", "Aparência"),
+        Category::Performance => language.pick(Text { en: "Performance", pt_br: "Desempenho" }),
+        Category::Power => language.pick(Text { en: "Power", pt_br: "Energia" }),
+        Category::Privacy => language.pick(Text { en: "Privacy", pt_br: "Privacidade" }),
+        Category::Security => language.pick(Text { en: "Security", pt_br: "Segurança" }),
+        Category::Reliability => language.pick(Text { en: "Reliability", pt_br: "Confiabilidade" }),
+        Category::Other => language.pick(Text { en: "Look and feel", pt_br: "Aparência" }),
         Category::Edge => "Microsoft Edge",
-        Category::Region => language.pick("Time and language", "Hora e idioma"),
+        Category::Region => language.pick(Text { en: "Time and language", pt_br: "Hora e idioma" }),
     }
 }
 
 /// One line saying what a category is for.
 pub fn category_blurb(category: Category, language: Language) -> &'static str {
     match category {
-        Category::Performance => language.pick(
-            "Responsiveness, latency and background activity.",
-            "Agilidade, latência e atividade em segundo plano.",
-        ),
-        Category::Power => language.pick(
-            "Power plans, sleep, hibernation and what the buttons do.",
-            "Planos de energia, suspensão, hibernação e ação dos botões.",
-        ),
-        Category::Privacy => language.pick(
-            "What Windows sends to Microsoft and shares with apps.",
-            "O que o Windows envia à Microsoft e compartilha com aplicativos.",
-        ),
-        Category::Security => language.pick(
-            "Attack surface, protections and checks of this PC's posture.",
-            "Superfície de ataque, proteções e verificações deste PC.",
-        ),
-        Category::Reliability => language.pick(
-            "Updates, recovery and long-term stability.",
-            "Atualizações, recuperação e estabilidade a longo prazo.",
-        ),
-        Category::Other => language.pick(
-            "How Windows looks and what it suggests.",
-            "Como o Windows aparece e o que ele sugere.",
-        ),
-        Category::Edge => language.pick(
-            "How the Edge browser syncs, tracks, searches and runs.",
-            "Como o navegador Edge sincroniza, rastreia, pesquisa e funciona.",
-        ),
-        Category::Region => language.pick(
-            "The time zone, the clock, your languages, keyboards and formats, and spelling.",
-            "Fuso horário, relógio, idiomas, teclados, formatos e ortografia.",
-        ),
+        Category::Performance => language.pick(Text {
+            en: "Responsiveness, latency and background activity.",
+            pt_br: "Agilidade, latência e atividade em segundo plano.",
+        }),
+        Category::Power => language.pick(Text {
+            en: "Power plans, sleep, hibernation and what the buttons do.",
+            pt_br: "Planos de energia, suspensão, hibernação e ação dos botões.",
+        }),
+        Category::Privacy => language.pick(Text {
+            en: "What Windows sends to Microsoft and shares with apps.",
+            pt_br: "O que o Windows envia à Microsoft e compartilha com aplicativos.",
+        }),
+        Category::Security => language.pick(Text {
+            en: "Attack surface, protections and checks of this PC's posture.",
+            pt_br: "Superfície de ataque, proteções e verificações deste PC.",
+        }),
+        Category::Reliability => language.pick(Text {
+            en: "Updates, recovery and long-term stability.",
+            pt_br: "Atualizações, recuperação e estabilidade a longo prazo.",
+        }),
+        Category::Other => language.pick(Text {
+            en: "How Windows looks and what it suggests.",
+            pt_br: "Como o Windows aparece e o que ele sugere.",
+        }),
+        Category::Edge => language.pick(Text {
+            en: "How the Edge browser syncs, tracks, searches and runs.",
+            pt_br: "Como o navegador Edge sincroniza, rastreia, pesquisa e funciona.",
+        }),
+        Category::Region => language.pick(Text {
+            en: "The time zone, the clock, your languages, keyboards and formats, and spelling.",
+            pt_br: "Fuso horário, relógio, idiomas, teclados, formatos e ortografia.",
+        }),
     }
 }
 
@@ -795,28 +808,34 @@ pub fn tweak_details(snapshot: &Snapshot, id: &str, language: Language) -> Optio
     let status = snapshot.states.iter().find(|status| status.id == id);
     let mut facts = Vec::new();
     if !tweak.detail.is_empty() {
-        facts.push((language.pick("How it works", "Como funciona"), tweak.detail.clone()));
+        facts.push((
+            language.pick(Text { en: "How it works", pt_br: "Como funciona" }),
+            tweak.detail.clone(),
+        ));
     }
     if let Some(risk) = tweak_risk(tweak, language) {
-        facts.push((language.pick("Risk", "Risco"), risk));
+        facts.push((language.pick(Text { en: "Risk", pt_br: "Risco" }), risk));
     }
     if !tweak.side_effects.is_empty() {
         facts.push((
-            language.pick("Side effects", "Efeitos colaterais"),
+            language.pick(Text { en: "Side effects", pt_br: "Efeitos colaterais" }),
             tweak.side_effects.clone(),
         ));
     }
     match tweak.reboot {
         Reboot::None => {}
         Reboot::SignOut => facts.push((
-            language.pick("Takes effect", "Entra em vigor"),
+            language.pick(Text { en: "Takes effect", pt_br: "Entra em vigor" }),
             language
-                .pick("After you sign out and back in", "Depois que você sair e entrar novamente")
+                .pick(Text {
+                    en: "After you sign out and back in",
+                    pt_br: "Depois que você sair e entrar novamente",
+                })
                 .to_owned(),
         )),
         Reboot::Restart => facts.push((
-            language.pick("Takes effect", "Entra em vigor"),
-            language.pick("After a restart", "Após reiniciar").to_owned(),
+            language.pick(Text { en: "Takes effect", pt_br: "Entra em vigor" }),
+            language.pick(Text { en: "After a restart", pt_br: "Após reiniciar" }).to_owned(),
         )),
     }
     let settings = tweak
@@ -869,12 +888,12 @@ pub fn empty_listing_text(
     language: Language,
 ) -> &'static str {
     if level == ViewLevel::Simple && advanced_count > 0 {
-        language.pick(
-            "There is nothing here at the Simple level. The Advanced level lists the settings and checks of this page.",
-            "Não há nada aqui no nível Simples. O nível Avançado lista as configurações e verificações desta página.",
-        )
+        language.pick(Text {
+            en: "There is nothing here at the Simple level. The Advanced level lists the settings and checks of this page.",
+            pt_br: "Não há nada aqui no nível Simples. O nível Avançado lista as configurações e verificações desta página.",
+        })
     } else {
-        language.pick("There is nothing here.", "Não há nada aqui.")
+        language.pick(Text { en: "There is nothing here.", pt_br: "Não há nada aqui." })
     }
 }
 
@@ -924,12 +943,12 @@ pub fn category_note(category: Category, language: Language) -> Option<&'static 
         // Edge says so on its settings pages as soon as one of its policies
         // is set. Most policies apply at once; the others say so in their
         // side effects.
-        Category::Edge => Some(language.pick(
-            "These switches set Edge's policies. While one is on, Edge says that it's managed \
+        Category::Edge => Some(language.pick(Text {
+            en: "These switches set Edge's policies. While one is on, Edge says that it's managed \
              by your organization and you can't change that setting in Edge.",
-            "Estas chaves definem políticas do Edge. Enquanto uma estiver ativada, o Edge informa \
+            pt_br: "Estas chaves definem políticas do Edge. Enquanto uma estiver ativada, o Edge informa \
              que é gerenciado pela sua organização e você não pode alterar essa configuração no Edge.",
-        )),
+        })),
         _ => None,
     }
 }
@@ -1083,7 +1102,9 @@ fn power_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionItem
         return Vec::new();
     };
     let item = |text, tone, note| AttentionItem {
-        title: language.pick("Power settings", "Configurações de energia").to_owned(),
+        title: language
+            .pick(Text { en: "Power settings", pt_br: "Configurações de energia" })
+            .to_owned(),
         badge: Badge { text, tone },
         note,
         place: AttentionPlace::Category(Category::Power),
@@ -1102,7 +1123,11 @@ fn power_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionItem
         items.push(item(keeps_changing(language), Tone::Caution, note));
     }
     if let Some(problem) = &power.problem {
-        items.push(item(language.pick("Failed", "Falhou"), Tone::Bad, sentence(problem)));
+        items.push(item(
+            language.pick(Text { en: "Failed", pt_br: "Falhou" }),
+            Tone::Bad,
+            sentence(problem),
+        ));
     }
     items
 }
@@ -1131,7 +1156,7 @@ pub const UNKNOWN: &str = "Unknown";
 
 /// Localized [`UNKNOWN`] label.
 pub fn unknown(language: Language) -> &'static str {
-    language.pick(UNKNOWN, "Desconhecido")
+    language.pick(Text { en: UNKNOWN, pt_br: "Desconhecido" })
 }
 
 /// Where a switch stands: the user's choice while a request for it is under
@@ -1169,10 +1194,10 @@ pub fn driver_text(driver: &DriverState, language: Language) -> (String, Tone) {
     match driver {
         DriverState::Missing => (
             language
-                .pick(
-                    "PawnIO isn't installed. Sensors that need hardware access are unavailable.",
-                    "O PawnIO não está instalado. Sensores que precisam de acesso ao hardware ficam indisponíveis.",
-                )
+                .pick(Text {
+                    en: "PawnIO isn't installed. Sensors that need hardware access are unavailable.",
+                    pt_br: "O PawnIO não está instalado. Sensores que precisam de acesso ao hardware ficam indisponíveis.",
+                })
                 .to_owned(),
             Tone::Caution,
         ),
@@ -1372,30 +1397,41 @@ pub fn vitals(sensors: &SensorList, language: Language) -> Vec<Vital> {
         })
     };
     let wanted = [
-        (language.pick("Processor load", "Uso do processador"), DeviceClass::Cpu, SensorKind::Load),
         (
-            language.pick("Processor temperature", "Temperatura do processador"),
+            language.pick(Text { en: "Processor load", pt_br: "Uso do processador" }),
+            DeviceClass::Cpu,
+            SensorKind::Load,
+        ),
+        (
+            language
+                .pick(Text { en: "Processor temperature", pt_br: "Temperatura do processador" }),
             DeviceClass::Cpu,
             SensorKind::Temperature,
         ),
         (
-            language.pick("Graphics load", "Uso da placa de vídeo"),
+            language.pick(Text { en: "Graphics load", pt_br: "Uso da placa de vídeo" }),
             DeviceClass::Gpu,
             SensorKind::Load,
         ),
         (
-            language.pick("Graphics temperature", "Temperatura da placa de vídeo"),
+            language
+                .pick(Text { en: "Graphics temperature", pt_br: "Temperatura da placa de vídeo" }),
             DeviceClass::Gpu,
             SensorKind::Temperature,
         ),
-        (language.pick("Memory in use", "Memória em uso"), DeviceClass::Memory, SensorKind::Load),
         (
-            language.pick("Storage temperature", "Temperatura do armazenamento"),
+            language.pick(Text { en: "Memory in use", pt_br: "Memória em uso" }),
+            DeviceClass::Memory,
+            SensorKind::Load,
+        ),
+        (
+            language
+                .pick(Text { en: "Storage temperature", pt_br: "Temperatura do armazenamento" }),
             DeviceClass::Storage,
             SensorKind::Temperature,
         ),
         (
-            language.pick("Fan speed", "Velocidade da ventoinha"),
+            language.pick(Text { en: "Fan speed", pt_br: "Velocidade da ventoinha" }),
             DeviceClass::Board,
             SensorKind::Fan,
         ),
@@ -1433,14 +1469,21 @@ pub fn ago_text(now_unix: u64, then_unix: u64, language: Language) -> String {
 /// The badge for a line of history.
 pub fn history_badge(kind: HistoryKind, language: Language) -> Badge {
     let (text, tone) = match kind {
-        HistoryKind::Applied => (language.pick("Applied", "Aplicado"), Tone::Good),
-        HistoryKind::Restored => (language.pick("Restored", "Restaurado"), Tone::Good),
-        HistoryKind::Reverted => (language.pick("Turned off", "Desativado"), Tone::Neutral),
-        HistoryKind::Contested => (keeps_changing(language), Tone::Caution),
-        HistoryKind::Refused => {
-            (language.pick("Blocked by Windows", "Bloqueado pelo Windows"), Tone::Bad)
+        HistoryKind::Applied => {
+            (language.pick(Text { en: "Applied", pt_br: "Aplicado" }), Tone::Good)
         }
-        HistoryKind::Failed => (language.pick("Failed", "Falhou"), Tone::Bad),
+        HistoryKind::Restored => {
+            (language.pick(Text { en: "Restored", pt_br: "Restaurado" }), Tone::Good)
+        }
+        HistoryKind::Reverted => {
+            (language.pick(Text { en: "Turned off", pt_br: "Desativado" }), Tone::Neutral)
+        }
+        HistoryKind::Contested => (keeps_changing(language), Tone::Caution),
+        HistoryKind::Refused => (
+            language.pick(Text { en: "Blocked by Windows", pt_br: "Bloqueado pelo Windows" }),
+            Tone::Bad,
+        ),
+        HistoryKind::Failed => (language.pick(Text { en: "Failed", pt_br: "Falhou" }), Tone::Bad),
     };
     Badge { text, tone }
 }
@@ -1478,7 +1521,7 @@ pub fn history_keys(events: &[HistoryEvent]) -> Vec<String> {
 fn tuning_history_title(snapshot: &Snapshot, key: &str, language: Language) -> String {
     let mut devices = snapshot.status.iter().flat_map(|status| &status.tuning.devices);
     devices.find(|device| device.key == key).map_or_else(
-        || language.pick("Tuning", "Ajuste fino").to_owned(),
+        || language.pick(Text { en: "Tuning", pt_br: "Ajuste fino" }).to_owned(),
         |device| match language {
             Language::English => format!("Tuning of {}", device.name),
             Language::PortugueseBrazil => format!("Ajuste fino de {}", device.name),
@@ -1493,7 +1536,9 @@ pub fn entry_title(snapshot: &Snapshot, id: &str, language: Language) -> String 
         return "SysPilot".to_owned();
     }
     if id == POWER_HISTORY_ID {
-        return language.pick(power::HISTORY_TITLE, "Configurações de energia").to_owned();
+        return language
+            .pick(Text { en: power::HISTORY_TITLE, pt_br: "Configurações de energia" })
+            .to_owned();
     }
     if let Some(key) = tuning_history_device(id) {
         return tuning_history_title(snapshot, key, language);
@@ -1692,10 +1737,10 @@ pub fn fan_gate(status: &ServiceStatus, language: Language) -> Option<FanGate> {
         return Some(FanGate {
             tone: Tone::Neutral,
             text: language
-                .pick(
-                    "This build of SysPilot can't control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan.",
-                    "Esta compilação do SysPilot não pode controlar ventoinhas. O controle de ventoinhas fica fora das versões oficiais até ser verificado em hardware real, então a BIOS continua no comando de todas as ventoinhas.",
-                )
+                .pick(Text {
+                    en: "This build of SysPilot can't control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan.",
+                    pt_br: "Esta compilação do SysPilot não pode controlar ventoinhas. O controle de ventoinhas fica fora das versões oficiais até ser verificado em hardware real, então a BIOS continua no comando de todas as ventoinhas.",
+                })
                 .to_owned(),
             needs_driver: false,
         });
@@ -1705,10 +1750,10 @@ pub fn fan_gate(status: &ServiceStatus, language: Language) -> Option<FanGate> {
         DriverState::Missing => Some((
             Tone::Caution,
             language
-                .pick(
-                    "PawnIO isn't installed. SysPilot reads and sets fan speeds through it.",
-                    "O PawnIO não está instalado. O SysPilot lê e ajusta a velocidade das ventoinhas por meio dele.",
-                )
+                .pick(Text {
+                    en: "PawnIO isn't installed. SysPilot reads and sets fan speeds through it.",
+                    pt_br: "O PawnIO não está instalado. O SysPilot lê e ajusta a velocidade das ventoinhas por meio dele.",
+                })
                 .to_owned(),
         )),
         DriverState::TooOld { version, required } => {
@@ -1717,8 +1762,10 @@ pub fn fan_gate(status: &ServiceStatus, language: Language) -> Option<FanGate> {
         DriverState::Failed { error } => Some((Tone::Bad, driver_failed_text(error, language))),
     };
     if let Some((tone, why)) = driver {
-        let prefix =
-            language.pick("Fan control is off.", "O controle de ventoinhas está desativado.");
+        let prefix = language.pick(Text {
+            en: "Fan control is off.",
+            pt_br: "O controle de ventoinhas está desativado.",
+        });
         return Some(FanGate { tone, text: format!("{prefix} {why}"), needs_driver: true });
     }
     match &status.fans.availability {
@@ -1726,10 +1773,10 @@ pub fn fan_gate(status: &ServiceStatus, language: Language) -> Option<FanGate> {
             tone: Tone::Neutral,
             text: if reason.trim().is_empty() {
                 language
-                    .pick(
-                        "Fan control is off for this board.",
-                        "O controle de ventoinhas está desativado para esta placa.",
-                    )
+                    .pick(Text {
+                        en: "Fan control is off for this board.",
+                        pt_br: "O controle de ventoinhas está desativado para esta placa.",
+                    })
                     .to_owned()
             } else {
                 match language {
@@ -1750,10 +1797,10 @@ pub fn fan_gate(status: &ServiceStatus, language: Language) -> Option<FanGate> {
 
 /// The line under the page title: what the page shows, and for which board.
 pub fn fan_page_subtitle(board: &str, language: Language) -> String {
-    let about = language.pick(
-        "Each fan's speed, the curve that drives it and whether SysPilot follows it.",
-        "A velocidade de cada ventoinha, a curva que a controla e se o SysPilot a segue.",
-    );
+    let about = language.pick(Text {
+        en: "Each fan's speed, the curve that drives it and whether SysPilot follows it.",
+        pt_br: "A velocidade de cada ventoinha, a curva que a controla e se o SysPilot a segue.",
+    });
     match board.trim() {
         "" => about.to_owned(),
         board => format!("{board}. {about}"),
@@ -1766,17 +1813,17 @@ pub fn fan_channels_missing_text(fans: &FanStatus, language: Language) -> String
     let board = fans.board.trim();
     if fans.availability == FanAvailability::NotInBuild {
         language
-            .pick(
-                "Fan speeds are on the Sensors page.",
-                "As velocidades das ventoinhas estão na página Sensores.",
-            )
+            .pick(Text {
+                en: "Fan speeds are on the Sensors page.",
+                pt_br: "As velocidades das ventoinhas estão na página Sensores.",
+            })
             .to_owned()
     } else if board.is_empty() {
         language
-            .pick(
-                "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
-                "A placa-mãe deste PC não está no catálogo de ventoinhas do SysPilot, portanto não há canais de ventoinha para exibir aqui. As velocidades brutas estão na página Sensores.",
-            )
+            .pick(Text {
+                en: "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
+                pt_br: "A placa-mãe deste PC não está no catálogo de ventoinhas do SysPilot, portanto não há canais de ventoinha para exibir aqui. As velocidades brutas estão na página Sensores.",
+            })
             .to_owned()
     } else {
         match language {
@@ -1811,64 +1858,91 @@ pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
     });
     let (badge, text) = match channel.phase {
         FanPhase::Manual => (
-            Badge { text: language.pick("Following curve", "Seguindo curva"), tone: Tone::Good },
+            Badge { text: language.pick(Text {
+                en: "Following curve",
+                pt_br: "Seguindo curva",
+            }), tone: Tone::Good },
             format!(
                 "{}{target}",
-                language.pick("Following its curve.", "Seguindo a curva.")
+                language.pick(Text {
+                    en: "Following its curve.",
+                    pt_br: "Seguindo a curva.",
+                })
             ),
         ),
         FanPhase::FailSafe => (
-            Badge { text: language.pick("Full speed", "Velocidade máxima"), tone: Tone::Caution },
+            Badge { text: language.pick(Text {
+                en: "Full speed",
+                pt_br: "Velocidade máxima",
+            }), tone: Tone::Caution },
             format!(
                 "{}{target}",
-                language.pick(
-                    "Held at full speed because a temperature that drives its curve can't be read.",
-                    "Mantida em velocidade máxima porque não foi possível ler uma temperatura da curva.",
-                )
+                language.pick(Text {
+                    en: "Held at full speed because a temperature that drives its curve can't be read.",
+                    pt_br: "Mantida em velocidade máxima porque não foi possível ler uma temperatura da curva.",
+                })
             ),
         ),
         FanPhase::ReleasePending => (
             Badge {
-                text: language.pick("Release pending", "Devolução pendente"),
+                text: language.pick(Text {
+                    en: "Release pending",
+                    pt_br: "Devolução pendente",
+                }),
                 tone: Tone::Caution,
             },
             language
-                .pick(
-                    "Handing this fan back to the BIOS didn't work. SysPilot tries again.",
-                    "Não foi possível devolver esta ventoinha para a BIOS. O SysPilot tentará novamente.",
-                )
+                .pick(Text {
+                    en: "Handing this fan back to the BIOS didn't work. SysPilot tries again.",
+                    pt_br: "Não foi possível devolver esta ventoinha para a BIOS. O SysPilot tentará novamente.",
+                })
                 .to_owned(),
         ),
         FanPhase::Blocked => (
-            Badge { text: language.pick("Left alone", "Sem alteração"), tone: Tone::Caution },
+            Badge { text: language.pick(Text {
+                en: "Left alone",
+                pt_br: "Sem alteração",
+            }), tone: Tone::Caution },
             language
-                .pick(
-                    "This fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot doesn't touch it.",
-                    "Esta ventoinha já estava em modo manual quando o SysPilot a encontrou, sem configuração salva para restaurar, então o SysPilot não a altera.",
-                )
+                .pick(Text {
+                    en: "This fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot doesn't touch it.",
+                    pt_br: "Esta ventoinha já estava em modo manual quando o SysPilot a encontrou, sem configuração salva para restaurar, então o SysPilot não a altera.",
+                })
                 .to_owned(),
         ),
         FanPhase::Bios if channel.curve.is_empty() => (
-            Badge { text: language.pick("BIOS control", "Controle da BIOS"), tone: Tone::Neutral },
+            Badge { text: language.pick(Text {
+                en: "BIOS control",
+                pt_br: "Controle da BIOS",
+            }), tone: Tone::Neutral },
             language
-                .pick(
-                    "The BIOS controls this fan. The profile has no curve for it.",
-                    "A BIOS controla esta ventoinha. O perfil não tem curva para ela.",
-                )
+                .pick(Text {
+                    en: "The BIOS controls this fan. The profile has no curve for it.",
+                    pt_br: "A BIOS controla esta ventoinha. O perfil não tem curva para ela.",
+                })
                 .to_owned(),
         ),
         FanPhase::Bios if !channel.active => (
-            Badge { text: language.pick("BIOS control", "Controle da BIOS"), tone: Tone::Neutral },
+            Badge { text: language.pick(Text {
+                en: "BIOS control",
+                pt_br: "Controle da BIOS",
+            }), tone: Tone::Neutral },
             language
-                .pick(
-                    "The BIOS controls this fan. Its curve is shown but not followed.",
-                    "A BIOS controla esta ventoinha. A curva é exibida, mas não seguida.",
-                )
+                .pick(Text {
+                    en: "The BIOS controls this fan. Its curve is shown but not followed.",
+                    pt_br: "A BIOS controla esta ventoinha. A curva é exibida, mas não seguida.",
+                })
                 .to_owned(),
         ),
         FanPhase::Bios => (
-            Badge { text: language.pick("BIOS control", "Controle da BIOS"), tone: Tone::Neutral },
-            language.pick("Handed back to the BIOS.", "Devolvida à BIOS.").to_owned(),
+            Badge { text: language.pick(Text {
+                en: "BIOS control",
+                pt_br: "Controle da BIOS",
+            }), tone: Tone::Neutral },
+            language.pick(Text {
+                en: "Handed back to the BIOS.",
+                pt_br: "Devolvida à BIOS.",
+            }).to_owned(),
         ),
     };
     FanState { badge, text }
@@ -1877,7 +1951,7 @@ pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
 /// The problem of a channel as a sentence for the page, if it has one.
 pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Option<String> {
     let problem = channel.problem.as_deref().map(str::trim).filter(|text| !text.is_empty())?;
-    let label = language.pick("Problem", "Problema");
+    let label = language.pick(Text { en: "Problem", pt_br: "Problema" });
     Some(format!("{label}: {}", with_full_stop(problem)))
 }
 
@@ -2003,16 +2077,16 @@ pub fn curve_shape(
 /// A curve as text, for screen readers and tooltips: the chart's data.
 pub fn curve_description(curve: &[CurvePoint], language: Language) -> String {
     if curve.is_empty() {
-        return language.pick("No curve.", "Sem curva.").to_owned();
+        return language.pick(Text { en: "No curve.", pt_br: "Sem curva." }).to_owned();
     }
     let points: Vec<String> = curve
         .iter()
         .map(|point| format!("{} °C: {} %", point.temp_c(), point.duty_pct()))
         .collect();
-    let prefix = language.pick(
-        "Fan curve, temperature to duty.",
-        "Curva de ventoinha, temperatura para ciclo de trabalho.",
-    );
+    let prefix = language.pick(Text {
+        en: "Fan curve, temperature to duty.",
+        pt_br: "Curva de ventoinha, temperatura para ciclo de trabalho.",
+    });
     format!("{prefix} {}.", points.join("; "))
 }
 
@@ -2025,16 +2099,23 @@ pub type TuningDrafts = HashMap<String, BTreeMap<String, i32>>;
 pub fn tuning_badge(state: &TuningState, language: Language) -> Option<Badge> {
     match state {
         TuningState::Unmanaged => None,
-        TuningState::Applied => badge(language.pick("Applied", "Aplicado"), Tone::Good),
-        TuningState::Different => {
-            badge(language.pick("Not applied yet", "Ainda não aplicado"), Tone::Caution)
+        TuningState::Applied => {
+            badge(language.pick(Text { en: "Applied", pt_br: "Aplicado" }), Tone::Good)
         }
+        TuningState::Different => badge(
+            language.pick(Text { en: "Not applied yet", pt_br: "Ainda não aplicado" }),
+            Tone::Caution,
+        ),
         TuningState::Contested => badge(keeps_changing(language), Tone::Caution),
         TuningState::Held | TuningState::HeldMoved => {
-            badge(language.pick("Held back", "Retido"), Tone::Caution)
+            badge(language.pick(Text { en: "Held back", pt_br: "Retido" }), Tone::Caution)
         }
-        TuningState::Failed { .. } => badge(language.pick("Failed", "Falhou"), Tone::Bad),
-        TuningState::Missing => badge(language.pick("Not found", "Não encontrado"), Tone::Neutral),
+        TuningState::Failed { .. } => {
+            badge(language.pick(Text { en: "Failed", pt_br: "Falhou" }), Tone::Bad)
+        }
+        TuningState::Missing => {
+            badge(language.pick(Text { en: "Not found", pt_br: "Não encontrado" }), Tone::Neutral)
+        }
     }
 }
 
@@ -2045,10 +2126,10 @@ pub fn tuning_note(state: &TuningState, language: Language) -> Option<(String, b
         TuningState::Unmanaged | TuningState::Applied => None,
         TuningState::Different => Some((
             language
-                .pick(
-                    "The device has other values right now. SysPilot is setting yours.",
-                    "O dispositivo tem outros valores agora. O SysPilot está aplicando os seus.",
-                )
+                .pick(Text {
+                    en: "The device has other values right now. SysPilot is setting yours.",
+                    pt_br: "O dispositivo tem outros valores agora. O SysPilot está aplicando os seus.",
+                })
                 .to_owned(),
             false,
         )),
@@ -2098,10 +2179,10 @@ pub fn tuning_note(state: &TuningState, language: Language) -> Option<(String, b
         )),
         TuningState::Missing => Some((
             language
-                .pick(
-                    "This device isn't in this PC right now. Its values are kept until you remove them.",
-                    "Este dispositivo não está neste PC agora. Os valores dele são mantidos até você removê-los.",
-                )
+                .pick(Text {
+                    en: "This device isn't in this PC right now. Its values are kept until you remove them.",
+                    pt_br: "Este dispositivo não está neste PC agora. Os valores dele são mantidos até você removê-los.",
+                })
                 .to_owned(),
             false,
         )),
@@ -2140,8 +2221,10 @@ pub const TUNING_APPLY_AGAIN_NAME: &str = "Apply the tuning of every device agai
 
 /// Localized [`TUNING_APPLY_AGAIN_NAME`].
 pub fn tuning_apply_again_name(language: Language) -> &'static str {
-    language
-        .pick(TUNING_APPLY_AGAIN_NAME, "Aplicar o ajuste fino de todos os dispositivos novamente")
+    language.pick(Text {
+        en: TUNING_APPLY_AGAIN_NAME,
+        pt_br: "Aplicar o ajuste fino de todos os dispositivos novamente",
+    })
 }
 
 /// What a screen reader calls the Remove button of the custom action titled
@@ -2165,50 +2248,57 @@ pub fn tweak_apply_again_name(title: &str, language: Language) -> String {
 /// The name of a control. State tables name their columns instead.
 pub fn tuning_control_name(kind: TuningKind, language: Language) -> &'static str {
     match kind {
-        TuningKind::PowerLimit => language.pick("Power limit", "Limite de energia"),
-        TuningKind::TemperatureLimit => language.pick("Temperature limit", "Limite de temperatura"),
-        TuningKind::FanTargetTemperature => {
-            language.pick("Fan target temperature", "Temperatura alvo da ventoinha")
+        TuningKind::PowerLimit => {
+            language.pick(Text { en: "Power limit", pt_br: "Limite de energia" })
         }
-        TuningKind::FanMaxSpeed => {
-            language.pick("Highest fan speed", "Velocidade máxima da ventoinha")
+        TuningKind::TemperatureLimit => {
+            language.pick(Text { en: "Temperature limit", pt_br: "Limite de temperatura" })
         }
+        TuningKind::FanTargetTemperature => language
+            .pick(Text { en: "Fan target temperature", pt_br: "Temperatura alvo da ventoinha" }),
+        TuningKind::FanMaxSpeed => language
+            .pick(Text { en: "Highest fan speed", pt_br: "Velocidade máxima da ventoinha" }),
         TuningKind::FanMinSpeed => {
-            language.pick("Lowest fan speed", "Velocidade mínima da ventoinha")
+            language.pick(Text { en: "Lowest fan speed", pt_br: "Velocidade mínima da ventoinha" })
         }
-        TuningKind::QuietClockFloor => {
-            language.pick("Lowest clock when quiet", "Clock mínimo no modo silencioso")
-        }
+        TuningKind::QuietClockFloor => language
+            .pick(Text {
+                en: "Lowest clock when quiet", pt_br: "Clock mínimo no modo silencioso"
+            }),
         TuningKind::CoreClock => "Clock",
-        TuningKind::CoreVoltage => language.pick("Voltage", "Tensão"),
-        TuningKind::MemoryClock => language.pick("Memory clock", "Clock de memória"),
-        TuningKind::MemoryVoltage => language.pick("Memory voltage", "Tensão de memória"),
+        TuningKind::CoreVoltage => language.pick(Text { en: "Voltage", pt_br: "Tensão" }),
+        TuningKind::MemoryClock => {
+            language.pick(Text { en: "Memory clock", pt_br: "Clock de memória" })
+        }
+        TuningKind::MemoryVoltage => {
+            language.pick(Text { en: "Memory voltage", pt_br: "Tensão de memória" })
+        }
     }
 }
 
 /// What a control does, for the controls whose name does not say it.
 pub fn tuning_control_detail(kind: TuningKind, language: Language) -> &'static str {
     match kind {
-        TuningKind::PowerLimit => language.pick(
-            "How much more or less power than its default the device may draw.",
-            "Quanto mais ou menos energia do que o padrão o dispositivo pode consumir.",
-        ),
-        TuningKind::TemperatureLimit => language.pick(
-            "Above this the device slows itself down.",
-            "Acima disso o dispositivo reduz seu desempenho.",
-        ),
-        TuningKind::FanTargetTemperature => language.pick(
-            "The temperature its fan works to hold.",
-            "A temperatura que a ventoinha tenta manter.",
-        ),
-        TuningKind::FanMaxSpeed | TuningKind::FanMinSpeed => language.pick(
-            "A bound of the driver's fan curve.",
-            "Um limite da curva de ventoinha do driver.",
-        ),
-        TuningKind::QuietClockFloor => language.pick(
-            "How far the device may slow down to keep its fan at the target.",
-            "O quanto o dispositivo pode reduzir a velocidade para manter a ventoinha no alvo.",
-        ),
+        TuningKind::PowerLimit => language.pick(Text {
+            en: "How much more or less power than its default the device may draw.",
+            pt_br: "Quanto mais ou menos energia do que o padrão o dispositivo pode consumir.",
+        }),
+        TuningKind::TemperatureLimit => language.pick(Text {
+            en: "Above this the device slows itself down.",
+            pt_br: "Acima disso o dispositivo reduz seu desempenho.",
+        }),
+        TuningKind::FanTargetTemperature => language.pick(Text {
+            en: "The temperature its fan works to hold.",
+            pt_br: "A temperatura que a ventoinha tenta manter.",
+        }),
+        TuningKind::FanMaxSpeed | TuningKind::FanMinSpeed => language.pick(Text {
+            en: "A bound of the driver's fan curve.",
+            pt_br: "Um limite da curva de ventoinha do driver.",
+        }),
+        TuningKind::QuietClockFloor => language.pick(Text {
+            en: "How far the device may slow down to keep its fan at the target.",
+            pt_br: "O quanto o dispositivo pode reduzir a velocidade para manter a ventoinha no alvo.",
+        }),
         TuningKind::CoreClock
         | TuningKind::CoreVoltage
         | TuningKind::MemoryClock
@@ -2261,7 +2351,7 @@ pub fn tuning_control_hint(control: &TuningControl, shown: i32, language: Langua
         ),
     };
     if control.current != shown {
-        let now = language.pick("now", "agora");
+        let now = language.pick(Text { en: "now", pt_br: "agora" });
         let _ = write!(hint, " · {now} {}", text(control.current));
     }
     hint
@@ -2274,11 +2364,11 @@ pub fn tuning_cell_note(control: &TuningControl, shown: i32, language: Language)
     let text = |value| tuning_value_text(value, control.unit);
     let mut parts = Vec::new();
     if shown != control.default {
-        let default = language.pick("default", "padrão");
+        let default = language.pick(Text { en: "default", pt_br: "padrão" });
         parts.push(format!("{default} {}", text(control.default)));
     }
     if control.current != shown {
-        let now = language.pick("now", "agora");
+        let now = language.pick(Text { en: "now", pt_br: "agora" });
         parts.push(format!("{now} {}", text(control.current)));
     }
     parts.join(" · ")

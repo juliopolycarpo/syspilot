@@ -3,7 +3,7 @@
 
 use syspilot_proto::catalog::Category;
 use syspilot_proto::power::{PowerConfig, PowerPlanStatus, PowerSettingSpec, PowerStatus};
-use syspilot_text::Language;
+use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
 use crate::app::{Action, App, Message, PowerInput, Press};
@@ -30,15 +30,20 @@ fn keep(app: &App, config: Option<&PowerConfig>, context: &ViewContext<App>) -> 
     let Some(config) = config else { return widgets::card().content(detail).into() };
     let checked = app.standing(power_model::KEEP_SWITCH, config.enforce);
     widgets::card()
-        .content(StackPanel::new().spacing(GAP_TIGHT).children((
-            widgets::check_box(
-                language.pick("Keep these settings", "Manter estas configurações"),
-                checked,
-                app.can_change(),
-                widgets::on_checked(context, |on| input(PowerInput::Keep(on))),
+        .content(StackPanel::new().spacing(GAP_TIGHT).children(
+            (
+                widgets::check_box(
+                    language.pick(Text {
+                        en: "Keep these settings",
+                        pt_br: "Manter estas configurações",
+                    }),
+                    checked,
+                    app.can_change(),
+                    widgets::on_checked(context, |on| input(PowerInput::Keep(on))),
+                ),
+                detail,
             ),
-            detail,
-        )))
+        ))
         .into()
 }
 
@@ -79,11 +84,11 @@ fn plan_choice(
             "plan",
             setting_with_wide_control(
                 app.narrow(),
-                language.pick("Power plan", "Plano de energia"),
-                language.pick(
-                    "In use now. Administrators can choose which plan Windows uses.",
-                    "Em uso agora. Administradores podem escolher qual plano o Windows usa.",
-                ),
+                language.pick(Text { en: "Power plan", pt_br: "Plano de energia" }),
+                language.pick(Text {
+                    en: "In use now. Administrators can choose which plan Windows uses.",
+                    pt_br: "Em uso agora. Administradores podem escolher qual plano o Windows usa.",
+                }),
                 widgets::strong(active),
             ),
         )];
@@ -93,9 +98,9 @@ fn plan_choice(
         power_model::plan_names(power),
         power_model::plugged_in_index(power, Some(config)),
         if power.hardware.battery {
-            language.pick("Plan while plugged in", "Plano na tomada")
+            language.pick(Text { en: "Plan while plugged in", pt_br: "Plano na tomada" })
         } else {
-            language.pick("Power plan", "Plano de energia")
+            language.pick(Text { en: "Power plan", pt_br: "Plano de energia" })
         },
         enabled,
         Some(PLAN_WIDTH),
@@ -106,8 +111,11 @@ fn plan_choice(
             "plan",
             setting_with_wide_control(
                 app.narrow(),
-                language.pick("Power plan", "Plano de energia"),
-                language.pick("The plan Windows uses.", "O plano que o Windows usa."),
+                language.pick(Text { en: "Power plan", pt_br: "Plano de energia" }),
+                language.pick(Text {
+                    en: "The plan Windows uses.",
+                    pt_br: "O plano que o Windows usa.",
+                }),
                 plugged_in,
             ),
         )];
@@ -115,7 +123,7 @@ fn plan_choice(
     let battery = plan_list(
         power_model::battery_items(power, language),
         power_model::battery_index(power, Some(config)),
-        language.pick("Plan on battery", "Plano na bateria"),
+        language.pick(Text { en: "Plan on battery", pt_br: "Plano na bateria" }),
         enabled,
         Some(PLAN_WIDTH),
         context.callback(|index| input(PowerInput::BatteryPlan(index))),
@@ -125,11 +133,14 @@ fn plan_choice(
             "plan-plugged-in",
             setting_with_wide_control(
                 app.narrow(),
-                language.pick("Plugged in", "Na tomada"),
-                language.pick(
-                    "The plan Windows uses while the PC is plugged in.",
-                    "O plano que o Windows usa enquanto o PC está na tomada.",
-                ),
+                language.pick(Text {
+                    en: "Plugged in",
+                    pt_br: "Na tomada",
+                }),
+                language.pick(Text {
+                    en: "The plan Windows uses while the PC is plugged in.",
+                    pt_br: "O plano que o Windows usa enquanto o PC está na tomada.",
+                }),
                 plugged_in,
             ),
         ),
@@ -137,11 +148,14 @@ fn plan_choice(
             "plan-battery",
             setting_with_wide_control(
                 app.narrow(),
-                language.pick("On battery", "Na bateria"),
-                language.pick(
-                    "The plan Windows uses on battery. SysPilot switches plans when the PC is plugged in or unplugged.",
-                    "O plano que o Windows usa na bateria. O SysPilot alterna os planos quando o PC é conectado ou desconectado da tomada.",
-                ),
+                language.pick(Text {
+                    en: "On battery",
+                    pt_br: "Na bateria",
+                }),
+                language.pick(Text {
+                    en: "The plan Windows uses on battery. SysPilot switches plans when the PC is plugged in or unplugged.",
+                    pt_br: "O plano que o Windows usa na bateria. O SysPilot alterna os planos quando o PC é conectado ou desconectado da tomada.",
+                }),
                 battery,
             ),
         ),
@@ -207,11 +221,11 @@ fn plan_card(
                     .is_enabled(enabled && savable)
                     .on_click(context.message(input(PowerInput::SaveRename)))
                     .automation_name(save_a11y)
-                    .content(language.pick("Save", "Salvar")),
+                    .content(language.pick(Text { en: "Save", pt_br: "Salvar" })),
                 Button::new()
                     .on_click(context.message(input(PowerInput::CancelRename)))
                     .automation_name(cancel_a11y)
-                    .content(language.pick("Cancel", "Cancelar")),
+                    .content(language.pick(Text { en: "Cancel", pt_br: "Cancelar" })),
             ));
         (field.into(), buttons.into())
     } else {
@@ -248,7 +262,7 @@ fn plan_card(
                     .on_click(
                         app.press(Press::Power(PowerInput::Rename(plan.guid.clone())), context),
                     )
-                    .content(language.pick("Rename", "Renomear")),
+                    .content(language.pick(Text { en: "Rename", pt_br: "Renomear" })),
             ));
             actions.push(KeyedView::new(
                 "remove",
@@ -258,7 +272,7 @@ fn plan_card(
                     .on_click(
                         app.press(Press::Power(PowerInput::AskRemove(plan.guid.clone())), context),
                     )
-                    .content(language.pick("Remove", "Remover")),
+                    .content(language.pick(Text { en: "Remove", pt_br: "Remover" })),
             ));
         }
         let buttons = StackPanel::new()
@@ -283,13 +297,15 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
     let problem = power_model::typed_name_problem(power, &app.power_form.name, None, language);
     let addable = enabled && !app.plan_request_out(power_model::ADD_PLAN_REQUEST);
     let name = StackPanel::new().spacing(GAP_TIGHT).children((
-        widgets::caption(language.pick("Name", "Nome")),
+        widgets::caption(language.pick(Text { en: "Name", pt_br: "Nome" })),
         widgets::with_keys(
             TextBox::new()
                 .text(app.power_form.name.clone())
-                .placeholder_text(language.pick("Quiet", "Silencioso"))
+                .placeholder_text(language.pick(Text { en: "Quiet", pt_br: "Silencioso" }))
                 .is_enabled(enabled)
-                .automation_name(language.pick("Name of the new plan", "Nome do novo plano"))
+                .automation_name(
+                    language.pick(Text { en: "Name of the new plan", pt_br: "Nome do novo plano" }),
+                )
                 .on_text_changed(widgets::on_text(context, |text| {
                     input(PowerInput::NewName(text))
                 })),
@@ -302,11 +318,11 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
         ),
     ));
     let from = StackPanel::new().spacing(GAP_TIGHT).grid_column(1).children((
-        widgets::caption(language.pick("Copy of", "Cópia de")),
+        widgets::caption(language.pick(Text { en: "Copy of", pt_br: "Cópia de" })),
         plan_list(
             power_model::plan_names(power),
             app.power_form.copied_index(power),
-            language.pick("Plan to copy", "Plano para copiar"),
+            language.pick(Text { en: "Plan to copy", pt_br: "Plano para copiar" }),
             enabled,
             None,
             context.callback(|index| input(PowerInput::NewFrom(index))),
@@ -319,8 +335,8 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
         .vertical_alignment(VerticalAlignment::Bottom)
         .grid_column(2)
         .on_click(context.message(input(PowerInput::Add)))
-        .automation_name(language.pick("Add plan", "Adicionar plano"))
-        .content(language.pick("Add", "Adicionar"));
+        .automation_name(language.pick(Text { en: "Add plan", pt_br: "Adicionar plano" }))
+        .content(language.pick(Text { en: "Add", pt_br: "Adicionar" }));
     let form = Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Star(1.0), GridLength::Auto])
         .column_spacing(GAP_MEDIUM)
@@ -328,7 +344,7 @@ fn add_plan(app: &App, power: &PowerStatus, context: &ViewContext<App>) -> View 
     let mut lines = vec![
         KeyedView::new(
             "heading",
-            widgets::strong(language.pick("Add a plan", "Adicionar um plano")),
+            widgets::strong(language.pick(Text { en: "Add a plan", pt_br: "Adicionar um plano" })),
         ),
         KeyedView::new("form", form),
     ];
@@ -431,7 +447,10 @@ fn plan_settings(
     let picker = plan_list(
         power_model::plan_names(power),
         power.plans.iter().position(|listed| listed.guid == plan.guid),
-        language.pick("Plan of the settings below", "Plano das configurações abaixo"),
+        language.pick(Text {
+            en: "Plan of the settings below",
+            pt_br: "Plano das configurações abaixo",
+        }),
         true,
         Some(PLAN_WIDTH),
         context.callback(|index| input(PowerInput::SettingsPlan(index))),
@@ -439,13 +458,15 @@ fn plan_settings(
     let mut content = vec![
         KeyedView::new(
             "settings-heading",
-            widgets::heading(language.pick("Plan settings", "Configurações do plano")),
+            widgets::heading(
+                language.pick(Text { en: "Plan settings", pt_br: "Configurações do plano" }),
+            ),
         ),
         KeyedView::new(
             "settings-of",
             setting_with_wide_control(
                 app.narrow(),
-                language.pick("Plan", "Plano"),
+                language.pick(Text { en: "Plan", pt_br: "Plano" }),
                 power_model::plan_settings_detail(tweaks_follow, app.snapshot.elevated, language),
                 picker,
             ),
@@ -500,12 +521,16 @@ fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<A
     let (hibernation, fast_startup) = app.sleep_standing(power);
     let hibernation_shown = power_model::hibernation_switch(hibernation, language);
     let fast_startup_shown = power_model::fast_startup_switch(fast_startup, hibernation, language);
-    let hibernation_label = language.pick("Hibernation", "Hibernação");
-    let fast_startup_label = language.pick("Fast startup", "Inicialização rápida");
+    let hibernation_label = language.pick(Text { en: "Hibernation", pt_br: "Hibernação" });
+    let fast_startup_label =
+        language.pick(Text { en: "Fast startup", pt_br: "Inicialização rápida" });
     StackPanel::new()
         .spacing(GAP_SMALL)
         .children((
-            widgets::heading(language.pick("Sleep and hibernation", "Suspensão e hibernação")),
+            widgets::heading(
+                language
+                    .pick(Text { en: "Sleep and hibernation", pt_br: "Suspensão e hibernação" }),
+            ),
             switch_setting(
                 hibernation_label,
                 &hibernation_shown,
@@ -546,11 +571,14 @@ fn power_tweaks(app: &App, context: &ViewContext<App>) -> Option<View> {
         StackPanel::new()
             .spacing(GAP_SMALL)
             .children((
-                widgets::heading(language.pick("Tweaks", "Ajustes")),
-                widgets::dim(language.pick(
-                    "Each of these applies whatever plan is in use, and is kept on its own switch, whether or not \"Keep these settings\" is ticked.",
-                    "Cada um destes ajustes vale para qualquer plano em uso e tem sua própria chave, esteja \"Manter estas configurações\" marcado ou não.",
-                )),
+                widgets::heading(language.pick(Text {
+                    en: "Tweaks",
+                    pt_br: "Ajustes",
+                })),
+                widgets::dim(language.pick(Text {
+                    en: "Each of these applies whatever plan is in use, and is kept on its own switch, whether or not \"Keep these settings\" is ticked.",
+                    pt_br: "Cada um destes ajustes vale para qualquer plano em uso e tem sua própria chave, esteja \"Manter estas configurações\" marcado ou não.",
+                })),
                 StackPanel::new()
                     .spacing(GAP_SMALL)
                     .keyed_children(tweaks::listing(app, Category::Power, context)),
@@ -570,10 +598,10 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             subtitle,
             [KeyedView::new(
                 "empty",
-                widgets::dim(language.pick(
-                    "The service reports nothing about power.",
-                    "O serviço não informa nada sobre energia.",
-                )),
+                widgets::dim(language.pick(Text {
+                    en: "The service reports nothing about power.",
+                    pt_br: "O serviço não informa nada sobre energia.",
+                })),
             )],
         );
     };
@@ -584,7 +612,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             Button::new()
                 .is_enabled(app.can_start(&Action::ApplyPower))
                 .on_click(context.message(input(PowerInput::ApplyAgain)))
-                .content(language.pick("Apply again", "Aplicar novamente"))
+                .content(language.pick(Text { en: "Apply again", pt_br: "Aplicar novamente" }))
                 .into()
         });
         content.push(KeyedView::new(
@@ -612,7 +640,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     if !power.plans.is_empty() {
         content.push(KeyedView::new(
             "plans-heading",
-            widgets::heading(language.pick("Power plans", "Planos de energia")),
+            widgets::heading(language.pick(Text { en: "Power plans", pt_br: "Planos de energia" })),
         ));
         content.extend(plan_choice(app, power, config, context));
         content.extend(power.plans.iter().map(|plan| plan_card(app, power, config, plan, context)));

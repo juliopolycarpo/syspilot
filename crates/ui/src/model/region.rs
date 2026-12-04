@@ -12,7 +12,7 @@ use syspilot_proto::region::{
     ClockStatus, Language, MAX_KEYBOARDS, MAX_LANGUAGES, RegionChange, RegionChoices, RegionConfig,
     RegionStatus, UserRegionStatus, input_tip, same_language_tag,
 };
-use syspilot_text::Language as UiLanguage;
+use syspilot_text::{Language as UiLanguage, Text};
 
 pub use syspilot_proto::region::HELD_BACK_TEXT;
 
@@ -88,43 +88,44 @@ impl std::ops::Deref for LoadedChoices {
 
 /// Localized [`FIRST_KEYBOARD`].
 pub fn first_keyboard_label(language: UiLanguage) -> &'static str {
-    language.pick(FIRST_KEYBOARD, "O primeiro teclado do primeiro idioma")
+    language.pick(Text { en: FIRST_KEYBOARD, pt_br: "O primeiro teclado do primeiro idioma" })
 }
 
 /// Localized [`APPLYING_LANGUAGES`].
 pub fn applying_languages(language: UiLanguage) -> &'static str {
-    language.pick(APPLYING_LANGUAGES, "Aplicando suas configurações de idioma…")
+    language
+        .pick(Text { en: APPLYING_LANGUAGES, pt_br: "Aplicando suas configurações de idioma…" })
 }
 
 /// Localized [`LANGUAGES_LOADING`].
 pub fn languages_loading(language: UiLanguage) -> &'static str {
-    language.pick(LANGUAGES_LOADING, "Carregando os idiomas do Windows…")
+    language.pick(Text { en: LANGUAGES_LOADING, pt_br: "Carregando os idiomas do Windows…" })
 }
 
 /// Localized [`HELD_BACK_TEXT`].
 pub fn held_back_text(language: UiLanguage) -> &'static str {
-    language.pick(
-        HELD_BACK_TEXT,
-        "Algo continuou alterando as configurações de hora e idioma, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
-    )
+    language.pick(Text {
+        en: HELD_BACK_TEXT,
+        pt_br: "Algo continuou alterando as configurações de hora e idioma, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
+    })
 }
 
 /// The line under "Keep these settings", or for someone who can't read the
 /// profile, who can choose.
 pub fn keep_detail(config: Option<&RegionConfig>, language: UiLanguage) -> &'static str {
     match config {
-        None => language.pick(
-            "Administrators can have SysPilot keep these settings.",
-            "Administradores podem fazer o SysPilot manter estas configurações.",
-        ),
-        Some(config) if config.enforce => language.pick(
-            "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them.",
-            "O SysPilot restaura estas configurações quando o Windows inicia, o PC desperta, você entra ou algo mais as altera.",
-        ),
-        Some(_) => language.pick(
-            "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
-            "Alterações feitas aqui entram em vigor agora. Marque esta opção para que o SysPilot as restaure se algo mais as alterar, como outro sistema operacional ou um reset da BIOS.",
-        ),
+        None => language.pick(Text {
+            en: "Administrators can have SysPilot keep these settings.",
+            pt_br: "Administradores podem fazer o SysPilot manter estas configurações.",
+        }),
+        Some(config) if config.enforce => language.pick(Text {
+            en: "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them.",
+            pt_br: "O SysPilot restaura estas configurações quando o Windows inicia, o PC desperta, você entra ou algo mais as altera.",
+        }),
+        Some(_) => language.pick(Text {
+            en: "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
+            pt_br: "Alterações feitas aqui entram em vigor agora. Marque esta opção para que o SysPilot as restaure se algo mais as alterar, como outro sistema operacional ou um reset da BIOS.",
+        }),
     }
 }
 
@@ -352,10 +353,10 @@ pub fn edit_languages(
             let Some(at) = position(&languages, &tag) else { return Ok(None) };
             if languages.len() == 1 {
                 return Err(ui_language
-                    .pick(
-                        "Windows needs at least one language.",
-                        "O Windows precisa de pelo menos um idioma.",
-                    )
+                    .pick(Text {
+                        en: "Windows needs at least one language.",
+                        pt_br: "O Windows precisa de pelo menos um idioma.",
+                    })
                     .to_owned());
             }
             languages.remove(at);
@@ -406,10 +407,10 @@ pub fn edit_languages(
             };
             if keyboards.len() == 1 {
                 return Err(ui_language
-                    .pick(
-                        "A language needs at least one keyboard. Remove the language instead.",
-                        "Um idioma precisa de pelo menos um teclado. Remova o idioma em vez disso.",
-                    )
+                    .pick(Text {
+                        en: "A language needs at least one keyboard. Remove the language instead.",
+                        pt_br: "Um idioma precisa de pelo menos um teclado. Remova o idioma em vez disso.",
+                    })
                     .to_owned());
             }
             keyboards.remove(index);
@@ -445,7 +446,9 @@ pub fn edit_languages(
 /// What the clock line says: syncing, when it last synced, or nothing yet.
 pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> String {
     if clock.syncing {
-        return language.pick(CLOCK_SYNCING, "Sincronizando o relógio com a internet…").to_owned();
+        return language
+            .pick(Text { en: CLOCK_SYNCING, pt_br: "Sincronizando o relógio com a internet…" })
+            .to_owned();
     }
     match clock.synced_unix {
         Some(synced) => {
@@ -470,10 +473,10 @@ pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> S
             }
         }
         None => language
-            .pick(
-                "SysPilot hasn't synced the clock since the service started.",
-                "O SysPilot não sincronizou o relógio desde que o serviço iniciou.",
-            )
+            .pick(Text {
+                en: "SysPilot hasn't synced the clock since the service started.",
+                pt_br: "O SysPilot não sincronizou o relógio desde que o serviço iniciou.",
+            })
             .to_owned(),
     }
 }

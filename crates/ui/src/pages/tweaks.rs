@@ -1,7 +1,7 @@
 //! The tweaks of one category.
 
 use syspilot_proto::catalog::Category;
-use syspilot_text::Language;
+use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
 use crate::app::{Action, App, Flip, Message, Press};
@@ -29,8 +29,8 @@ pub fn switch_control(name: &str, on: bool, usable: bool, language: Language) ->
         .automation_name(name)
         .min_width(0.0)
         .vertical_alignment(VerticalAlignment::Center)
-        .on_content(language.pick("On", "Ativado"))
-        .off_content(language.pick("Off", "Desativado"))
+        .on_content(language.pick(Text { en: "On", pt_br: "Ativado" }))
+        .off_content(language.pick(Text { en: "Off", pt_br: "Desativado" }))
 }
 
 /// Title, state and summary on the left; the switch on the right.
@@ -82,11 +82,12 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
         .collect();
     let language = app.language;
     for (index, (setting, current)) in details.settings.iter().enumerate() {
-        let label = if index == 0 { language.pick("Sets", "Define") } else { "" };
+        let label =
+            if index == 0 { language.pick(Text { en: "Sets", pt_br: "Define" }) } else { "" };
         let value = if current.is_empty() {
             setting.clone()
         } else {
-            let now = language.pick("Now", "Agora");
+            let now = language.pick(Text { en: "Now", pt_br: "Agora" });
             format!("{setting}\n{now}: {current}")
         };
         lines.push(KeyedView::new(format!("setting-{index}"), widgets::fact(label, value)));
@@ -96,7 +97,10 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
     let mut actions: Vec<KeyedView> = vec![KeyedView::new(
         "source",
         widgets::link(
-            language.pick("Microsoft's documentation", "Documentação da Microsoft"),
+            language
+                .pick(Text {
+                    en: "Microsoft's documentation", pt_br: "Documentação da Microsoft"
+                }),
             details.source.clone(),
             app.press(Press::OpenLink(details.source.clone()), context),
         ),
@@ -109,7 +113,7 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
                 .is_enabled(app.can_start(&Action::Reapply(row.id.clone())))
                 .on_click(app.press(Press::Reapply(row.id.clone()), context))
                 .automation_name(model::tweak_apply_again_name(&row.title, language))
-                .content(language.pick("Apply again", "Aplicar novamente")),
+                .content(language.pick(Text { en: "Apply again", pt_br: "Aplicar novamente" })),
         ));
     }
     lines.push(KeyedView::new(
@@ -182,12 +186,12 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
             widgets::with_keys(
                 TextBox::new()
                     .text(app.filter.clone())
-                    .placeholder_text(language.pick(
-                        "Filter by name, description or ID",
-                        "Filtrar por nome, descrição ou ID",
-                    ))
+                    .placeholder_text(language.pick(Text {
+                        en: "Filter by name, description or ID",
+                        pt_br: "Filtrar por nome, descrição ou ID",
+                    }))
                     .on_text_changed(widgets::on_text(context, Message::Filter))
-                    .automation_name(language.pick("Filter", "Filtrar"))
+                    .automation_name(language.pick(Text { en: "Filter", pt_br: "Filtrar" }))
                     .width(FILTER_WIDTH),
                 widgets::on_enter_escape(
                     context,
@@ -202,7 +206,7 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
                 "clear",
                 Button::new()
                     .on_click(context.message(Message::Filter(String::new())))
-                    .content(language.pick("Clear", "Limpar")),
+                    .content(language.pick(Text { en: "Clear", pt_br: "Limpar" })),
             ));
             let shown = match language {
                 Language::English => format!("{} of {unfiltered} shown", rows.len()),
@@ -244,14 +248,14 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     if !checks.is_empty() {
         content.push(KeyedView::new(
             "checks-heading",
-            widgets::heading(language.pick("Checks", "Verificações")),
+            widgets::heading(language.pick(Text { en: "Checks", pt_br: "Verificações" })),
         ));
         content.push(KeyedView::new(
             "checks-note",
-            widgets::dim(language.pick(
-                "SysPilot only reports these. Windows or the BIOS decides them, so there is nothing to switch.",
-                "O SysPilot apenas informa estes itens. O Windows ou a BIOS os controlam, então não há nada para alternar.",
-            )),
+            widgets::dim(language.pick(Text {
+                en: "SysPilot only reports these. Windows or the BIOS decides them, so there is nothing to switch.",
+                pt_br: "O SysPilot apenas informa estes itens. O Windows ou a BIOS os controlam, então não há nada para alternar.",
+            })),
         ));
         content.extend(checks.into_iter().map(|check| row(app, check, context)));
     }
