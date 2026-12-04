@@ -849,6 +849,7 @@ mod tests {
     use syspilot_proto::power::{BALANCED_PLAN, PowerPart, PowerPlanStatus, PowerProblem};
     use syspilot_proto::region::RegionStatus;
     use syspilot_proto::sensor::{DeviceClass, DeviceInfo, SensorInfo, SensorKind};
+    use syspilot_proto::update::{NetworkProblem, UpdateFailure};
 
     fn parse_words(line: &str) -> Result<Invocation, String> {
         parse(line.split_whitespace().map(str::to_owned))
@@ -1259,7 +1260,9 @@ mod tests {
         let line =
             |mode, state, checked_unix| update_line(&UpdateStatus { mode, state, checked_unix });
         let found = UpdateState::Available { version: "0.2.1".into() };
-        let failed = UpdateState::Failed { reason: "github.com couldn't be reached".into() };
+        let failed = UpdateState::Failed {
+            reason: UpdateFailure::Unreachable(NetworkProblem::NameNotFound),
+        };
         assert_eq!(line(UpdateMode::Notify, UpdateState::Idle, Some(1)), "notify, up to date");
         assert_eq!(line(UpdateMode::Off, UpdateState::Idle, None), "off, not checking");
         assert_eq!(line(UpdateMode::Notify, UpdateState::Idle, None), "notify, hasn't checked yet");
@@ -1275,7 +1278,7 @@ mod tests {
         );
         assert_eq!(
             line(UpdateMode::Notify, failed, None),
-            "notify, failed: github.com couldn't be reached"
+            "notify, failed: github.com couldn't be reached: the server's name couldn't be found; is this PC online?"
         );
         assert_eq!(
             line(UpdateMode::Automatic, UpdateState::Unavailable, None),
@@ -1310,10 +1313,12 @@ mod tests {
     fn a_failed_update_check_is_an_error_and_any_other_outcome_is_not() {
         let status =
             |state| UpdateStatus { mode: UpdateMode::Notify, state, checked_unix: Some(1) };
-        let failed = UpdateState::Failed { reason: "github.com couldn't be reached".into() };
+        let failed = UpdateState::Failed {
+            reason: UpdateFailure::Unreachable(NetworkProblem::NameNotFound),
+        };
         assert_eq!(
             check_outcome(&status(failed)),
-            Err("notify, failed: github.com couldn't be reached".to_owned())
+            Err("notify, failed: github.com couldn't be reached: the server's name couldn't be found; is this PC online?".to_owned())
         );
         assert_eq!(check_outcome(&status(UpdateState::Idle)), Ok("notify, up to date\n".into()));
         let found = UpdateState::Available { version: "0.2.1".into() };

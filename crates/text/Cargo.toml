@@ -18,8 +18,7 @@ catalog = ["dep:toml"]
 
 [dependencies]
 serde.workspace = true
+syspilot-proto.workspace = true
 toml = { workspace = true, optional = true }
 windows-sys = { workspace = true, features = ["Win32_Globalization"] }
 
-[dev-dependencies]
-syspilot-proto.workspace = true

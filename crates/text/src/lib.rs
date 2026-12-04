@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod companion;
 pub mod detect;
 pub mod format;
+pub mod update;
 
 use serde::{Deserialize, Serialize};
 

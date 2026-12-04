@@ -11,11 +11,17 @@
 //! | `check`               | `current`, or `available <version>`     |
 //! | `install <directory>` | `installing <version>`                  |
 //!
-//! A failure is a non-zero exit code and a sentence on standard error.
+//! A failure is a non-zero exit code and, on standard error, a line that
+//! [`UpdateFailure::parse_line`] reads (`unreachable <problem>`,
+//! `no-release`), or a sentence in the updater's own words for anything
+//! else. A line is followed by its English sentence, for whoever runs the
+//! updater by hand.
 
 use std::fs;
 use std::io;
 use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 /// File name of the updater executable, next to the service's.
 pub const UPDATER_EXECUTABLE: &str = "syspilot-update.exe";
@@ -148,9 +154,196 @@ impl UpdaterReport {
     }
 }
 
+/// What went wrong reaching the release server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetworkProblem {
+    /// The server took too long to answer.
+    TimedOut,
+    /// The server's name couldn't be found, as when the PC is offline.
+    NameNotFound,
+    /// The connection couldn't be made, or was cut.
+    ConnectionFailed,
+    /// The server's certificate couldn't be trusted.
+    CertificateUntrusted,
+    /// Another WinHTTP error, by number.
+    Other(u32),
+}
+
+impl NetworkProblem {
+    /// The problem for a WinHTTP error number.
+    pub fn from_code(code: u32) -> Self {
+        match code {
+            12002 => Self::TimedOut,
+            12007 => Self::NameNotFound,
+            12029 | 12030 => Self::ConnectionFailed,
+            12175 => Self::CertificateUntrusted,
+            other => Self::Other(other),
+        }
+    }
+
+    /// The word of the updater's line, and back.
+    fn word(self) -> String {
+        match self {
+            Self::TimedOut => "timed-out".to_owned(),
+            Self::NameNotFound => "name-not-found".to_owned(),
+            Self::ConnectionFailed => "connection-failed".to_owned(),
+            Self::CertificateUntrusted => "certificate".to_owned(),
+            Self::Other(code) => code.to_string(),
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Self> {
+        Some(match word {
+            "timed-out" => Self::TimedOut,
+            "name-not-found" => Self::NameNotFound,
+            "connection-failed" => Self::ConnectionFailed,
+            "certificate" => Self::CertificateUntrusted,
+            other => Self::Other(other.parse().ok()?),
+        })
+    }
+}
+
+impl std::fmt::Display for NetworkProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimedOut => f.write_str("the server took too long to answer"),
+            Self::NameNotFound => {
+                f.write_str("the server's name couldn't be found; is this PC online?")
+            }
+            Self::ConnectionFailed => f.write_str("the connection couldn't be made or was cut"),
+            Self::CertificateUntrusted => {
+                f.write_str("the server's certificate couldn't be trusted")
+            }
+            Self::Other(code) => write!(f, "network error {code}"),
+        }
+    }
+}
+
+/// Why the last check or installation didn't work, as data, so that the
+/// app and the companion say it in their language.
+/// [`Display`](std::fmt::Display) is the English of the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateFailure {
+    /// The release server couldn't be reached.
+    Unreachable(NetworkProblem),
+    /// No release is published yet.
+    NoRelease,
+    /// The updater stopped, in its own technical words: a server answer
+    /// it didn't expect, a package that failed a check.
+    Updater(String),
+    /// The updater didn't finish in time and was ended.
+    TimedOut {
+        /// How long it had, in milliseconds.
+        limit_ms: u64,
+    },
+    /// The updater ended without saying why.
+    Silent,
+    /// The updater couldn't be started.
+    NotStarted(String),
+    /// Windows Installer was started, but the new version didn't install.
+    NotInstalled {
+        /// Windows Installer's log.
+        log: String,
+    },
+}
+
+/// The server updates come from.
+pub const RELEASE_HOST: &str = "github.com";
+
+impl UpdateFailure {
+    /// The updater's first line on standard error for this failure, when it
+    /// is one the line says; `None` for one only the service sees or one in
+    /// the updater's own words.
+    pub fn to_line(&self) -> Option<String> {
+        match self {
+            Self::Unreachable(problem) => Some(format!("unreachable {}", problem.word())),
+            Self::NoRelease => Some("no-release".to_owned()),
+            _ => None,
+        }
+    }
+
+    /// What the updater said on standard error: the failure its first line
+    /// names, or that line as its own words.
+    pub fn parse_stderr(stderr: &str) -> Self {
+        let first = stderr.trim().lines().next().unwrap_or("").trim();
+        if first.is_empty() {
+            return Self::Silent;
+        }
+        Self::parse_line(first).unwrap_or_else(|| Self::Updater(first.to_owned()))
+    }
+
+    /// Reads a line written by [`Self::to_line`]. `None` for anything else.
+    pub fn parse_line(line: &str) -> Option<Self> {
+        let mut words = line.trim().split(' ');
+        let failure = match (words.next()?, words.next()) {
+            ("unreachable", Some(word)) => Self::Unreachable(NetworkProblem::from_word(word)?),
+            ("no-release", None) => Self::NoRelease,
+            _ => return None,
+        };
+        words.next().is_none().then_some(failure)
+    }
+}
+
+impl std::fmt::Display for UpdateFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreachable(problem) => {
+                write!(f, "{RELEASE_HOST} couldn't be reached: {problem}")
+            }
+            Self::NoRelease => f.write_str("SysPilot has no published release yet."),
+            Self::Updater(text) => f.write_str(text),
+            Self::TimedOut { limit_ms } => write!(
+                f,
+                "The updater didn't finish within {} seconds, so SysPilot ended it.",
+                *limit_ms as f64 / 1000.0
+            ),
+            Self::Silent => f.write_str("The updater ended without saying why."),
+            Self::NotStarted(error) => write!(f, "The updater couldn't be started: {error}"),
+            Self::NotInstalled { log } => write!(
+                f,
+                "The update was started but didn't install. Windows Installer's log is {log}."
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_the_updater_names_survives_its_line() {
+        let failures = [
+            UpdateFailure::NoRelease,
+            UpdateFailure::Unreachable(NetworkProblem::TimedOut),
+            UpdateFailure::Unreachable(NetworkProblem::NameNotFound),
+            UpdateFailure::Unreachable(NetworkProblem::ConnectionFailed),
+            UpdateFailure::Unreachable(NetworkProblem::CertificateUntrusted),
+            UpdateFailure::Unreachable(NetworkProblem::Other(12152)),
+        ];
+        for failure in failures {
+            let line = failure.to_line().unwrap_or_default();
+            // The English sentence follows, for a person running it by hand.
+            let stderr = format!("{line}\r\n{failure}\r\n");
+            assert_eq!(UpdateFailure::parse_stderr(&stderr), failure, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_updater_s_own_words_and_silence_are_kept_apart() {
+        assert_eq!(UpdateFailure::parse_stderr("  \r\n"), UpdateFailure::Silent);
+        assert_eq!(
+            UpdateFailure::parse_stderr("(signature): expected a match | received: none\nmore"),
+            UpdateFailure::Updater("(signature): expected a match | received: none".into())
+        );
+        for line in ["unreachable", "unreachable later", "no-release now", "unreachable 1 2"] {
+            assert_eq!(UpdateFailure::parse_line(line), None, "(line {line:?}): expected none");
+        }
+        assert_eq!(
+            UpdateFailure::TimedOut { limit_ms: 100 }.to_string(),
+            "The updater didn't finish within 0.1 seconds, so SysPilot ended it."
+        );
+    }
 
     #[test]
     fn every_report_survives_its_line() {

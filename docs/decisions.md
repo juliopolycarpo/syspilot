@@ -3542,3 +3542,37 @@ it stays English.
 (`MuiCache`), so a changed description can show its old text on a machine
 that already read it. Each string is kept in two places, the `.rc` file and
 the test that reads it back.
+
+## 89. The service sends why as data, and the app words it
+
+**Decision.** What the service says went wrong is data, not English text:
+an entry that doesn't apply (`Inapplicable`), an action Windows refused or
+that failed (`SystemError`, `Failure`), the time and language and power
+problems (`RegionProblem`, `JobFailure`, `PowerProblem`), a refused request
+(`Refusal`), an update that didn't work (`UpdateFailure`). Each type's
+`Display` is the English the command line and the history write; the app
+words the data in its own language, and adds Windows' own message for a
+Win32 code from `FormatMessageW` in that language. The updater, a separate
+process, tells the service its failure as a line on standard error, as it
+tells its result on standard output. The update failure is worded in
+`syspilot-text`, which depends on `syspilot-proto` for it, because the app
+and the update companion both say it.
+
+`Response::Error(ServiceError)` keeps its shape and refuses only the
+connection itself: an app and a service of different releases still read
+each other's protocol mismatch.
+
+**Why.** The service never links `syspilot-text` (decision 87), so it can't
+know the app's language, and English text sent from it showed as English
+in every language, often with a registry path in the middle.
+
+**Alternatives.** Sending the app's language with each request and
+translating in the service would put every language in the service's size
+budget. Translating English text in the app would break on any change of
+wording.
+
+**Cost.** Every reason is written twice, as the English `Display` and in the
+app's tables, and each new reason bumps `PROTOCOL_VERSION`. A reason in
+technical words (`RefusalReason::Invalid`, `UpdateFailure::Updater`) is
+shown after a translated lead, as it is: it is for whoever reports the
+problem.
