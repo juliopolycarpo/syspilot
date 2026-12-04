@@ -213,7 +213,7 @@ fn problem_text(problem: &RegionProblem, language: UiLanguage) -> String {
 }
 
 /// A time setting's name in the middle of a sentence.
-fn time_part_name(part: TimePart, language: UiLanguage) -> &'static str {
+pub(crate) fn time_part_name(part: TimePart, language: UiLanguage) -> &'static str {
     match part {
         TimePart::TimeZone => language.pick(Text {
             en: "the time zone",
@@ -237,7 +237,7 @@ fn time_part_name(part: TimePart, language: UiLanguage) -> &'static str {
 }
 
 /// A language setting's name in the middle of a sentence.
-fn user_part_name(part: UserPart, language: UiLanguage) -> &'static str {
+pub(crate) fn user_part_name(part: UserPart, language: UiLanguage) -> &'static str {
     match part {
         UserPart::Languages => language.pick(Text {
             en: "the languages and keyboards",

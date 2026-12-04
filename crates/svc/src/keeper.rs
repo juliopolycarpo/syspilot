@@ -1,8 +1,7 @@
 //! What the power keeper and the time and language keeper have in common:
-//! how they refuse a request, how they list parts in a sentence and when
-//! they decide that something keeps changing their settings back.
+//! how they refuse a request, and when they decide that something keeps
+//! changing their settings back.
 
-use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -16,15 +15,6 @@ const CONTEST_WINDOW: Duration = Duration::from_secs(60);
 /// A request the service won't carry out, with why.
 pub fn refused(code: ErrorCode, reason: RefusalReason) -> Refusal {
     Refusal::new(code, reason)
-}
-
-/// The parts as a list in a sentence: "a", "a and b", "a, b and c".
-pub fn join_words<S: Borrow<str>>(parts: &[S]) -> String {
-    match parts {
-        [] => String::new(),
-        [only] => only.borrow().to_owned(),
-        [first @ .., last] => format!("{} and {}", first.join(", "), last.borrow()),
-    }
 }
 
 /// When the settings were put back after something else changed them,
@@ -54,18 +44,6 @@ impl Restores {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn words_are_joined_as_a_list_in_a_sentence() {
-        let none: [&str; 0] = [];
-        assert_eq!(join_words(&none), "");
-        assert_eq!(join_words(&["a"]), "a");
-        assert_eq!(join_words(&["a", "b"]), "a and b");
-        assert_eq!(join_words(&["a", "b", "c"]), "a, b and c");
-        // Owned parts, as the power keeper builds them.
-        let owned = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
-        assert_eq!(join_words(&owned), "a, b and c");
-    }
 
     #[test]
     fn a_refusal_carries_its_code_and_reason() {
