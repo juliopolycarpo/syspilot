@@ -2740,12 +2740,14 @@ pub struct FanState {
 /// The phase says who holds the channel; `active` and the curve say why the
 /// BIOS holds it when it does.
 pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
-    let target = channel.target_duty_pct.map_or(String::new(), |duty| match language {
-        // A no-break space keeps the number and "%" on one line.
-        Language::English => format!(" SysPilot is asking for {duty}\u{a0}%."),
-        Language::PortugueseBrazil => format!(" O SysPilot está pedindo {duty}\u{a0}%."),
-        Language::Spanish => format!(" SysPilot está pidiendo {duty}\u{a0}%."),
-        Language::French => format!(" SysPilot demande {duty}\u{a0}%."),
+    let target = channel.target_duty_pct.map_or(String::new(), |duty| {
+        let duty = syspilot_text::format::percent(language, duty.into());
+        match language {
+            Language::English => format!(" SysPilot is asking for {duty}."),
+            Language::PortugueseBrazil => format!(" O SysPilot está pedindo {duty}."),
+            Language::Spanish => format!(" SysPilot está pidiendo {duty}."),
+            Language::French => format!(" SysPilot demande {duty}."),
+        }
     });
     let (badge, text) = match channel.phase {
         FanPhase::Manual => (
@@ -2947,20 +2949,23 @@ pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Optio
                 fr: "Le contrôle des ventilateurs s'est arrêté après une erreur interne et reste désactivé jusqu'au redémarrage du service.",
             })
             .to_owned(),
-        FanProblem::ManualWithoutOriginal { duty_pct } => match language {
+        FanProblem::ManualWithoutOriginal { duty_pct } => {
+            let duty_pct = syspilot_text::format::percent(language, (*duty_pct).into());
+            match language {
             Language::English => format!(
-                "The fan was found set by hand to {duty_pct}\u{a0}% with no saved BIOS settings, so SysPilot leaves it alone."
+                "The fan was found set by hand to {duty_pct} with no saved BIOS settings, so SysPilot leaves it alone."
             ),
             Language::PortugueseBrazil => format!(
-                "A ventoinha estava fixada manualmente em {duty_pct}\u{a0}% sem configurações da BIOS salvas, então o SysPilot não mexe nela."
+                "A ventoinha estava fixada manualmente em {duty_pct} sem configurações da BIOS salvas, então o SysPilot não mexe nela."
             ),
             Language::Spanish => format!(
-                "El ventilador estaba fijado a mano al {duty_pct}\u{a0}% sin ajustes de la BIOS guardados, así que SysPilot no lo toca."
+                "El ventilador estaba fijado a mano al {duty_pct} sin ajustes de la BIOS guardados, así que SysPilot no lo toca."
             ),
             Language::French => format!(
-                "Le ventilateur était réglé à la main à {duty_pct}\u{a0}% sans réglages du BIOS enregistrés, SysPilot n'y touche donc pas."
+                "Le ventilateur était réglé à la main à {duty_pct} sans réglages du BIOS enregistrés, SysPilot n'y touche donc pas."
             ),
-        },
+            }
+        }
     };
     Some(text)
 }
@@ -3054,16 +3059,12 @@ pub fn fan_limits_text(channel: &FanChannelStatus, language: Language) -> Option
     Some(if channel.min_duty_pct == 0 {
         sources
     } else {
-        // A no-break space keeps "30" and "%" on one line.
+        let lowest = syspilot_text::format::percent(language, channel.min_duty_pct.into());
         match language {
-            Language::English => format!("{sources} Never below {}\u{a0}%.", channel.min_duty_pct),
-            Language::PortugueseBrazil => {
-                format!("{sources} Nunca abaixo de {}\u{a0}%.", channel.min_duty_pct)
-            }
-            Language::Spanish => {
-                format!("{sources} Nunca por debajo del {}\u{a0}%.", channel.min_duty_pct)
-            }
-            Language::French => format!("{sources} Jamais sous {}\u{a0}%.", channel.min_duty_pct),
+            Language::English => format!("{sources} Never below {lowest}."),
+            Language::PortugueseBrazil => format!("{sources} Nunca abaixo de {lowest}."),
+            Language::Spanish => format!("{sources} Nunca por debajo del {lowest}."),
+            Language::French => format!("{sources} Jamais sous {lowest}."),
         }
     })
 }
@@ -6850,12 +6851,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let state = |phase| fan_state(&channel(phase), Language::English);
         let manual = state(FanPhase::Manual);
         assert_eq!(manual.badge, Badge { text: "Following curve", tone: Tone::Good });
-        assert_eq!(manual.text, "Following its curve. SysPilot is asking for 42\u{a0}%.");
+        assert_eq!(manual.text, "Following its curve. SysPilot is asking for 42%.");
         let failsafe = state(FanPhase::FailSafe);
         assert_eq!(failsafe.badge.tone, Tone::Caution);
         assert_eq!(
             failsafe.text,
-            "Held at full speed because a temperature that drives its curve can't be read. SysPilot is asking for 42\u{a0}%."
+            "Held at full speed because a temperature that drives its curve can't be read. SysPilot is asking for 42%."
         );
         let release = state(FanPhase::ReleasePending);
         assert_eq!(release.badge.text, "Release pending");
@@ -6942,6 +6943,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
     }
 
+    /// The Fans page writes a percentage as the Power page does: "42%",
+    /// and "42 %" with a no-break space in French.
+    #[test]
+    fn fan_percentages_follow_the_languages_typography() {
+        for language in Language::ALL {
+            let expected = syspilot_text::format::percent(language, 42);
+            let mut manual = channel(FanPhase::Manual);
+            manual.target_duty_pct = Some(42);
+            let text = fan_state(&manual, language).text;
+            assert!(
+                text.contains(&expected),
+                "({language:?} fan state): expected {expected:?} | received: {text:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_problem_is_shown_only_when_there_is_one() {
         let mut with_problem = channel(FanPhase::FailSafe);
@@ -6963,7 +6980,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn limits_name_the_sources_and_the_lowest_duty() {
         assert_eq!(
             fan_limits_text(&channel(FanPhase::Manual), Language::English).as_deref(),
-            Some("Driven by the hottest of cpu.package.temp, board.temp1. Never below 30\u{a0}%.")
+            Some("Driven by the hottest of cpu.package.temp, board.temp1. Never below 30%.")
         );
         let mut no_floor = channel(FanPhase::Manual);
         no_floor.min_duty_pct = 0;
