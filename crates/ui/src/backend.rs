@@ -11,7 +11,7 @@ use syspilot_proto::action::{Action, CommandAction};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::frame::FrameError;
 use syspilot_proto::message::{
-    Event, RefusalReason, Request, SystemError, SystemErrorKind, SystemInfo,
+    ErrorCode, Event, RefusalReason, Request, SystemError, SystemErrorKind, SystemInfo,
 };
 use syspilot_proto::profile::Profile;
 use syspilot_proto::region::RegionChoices;
@@ -55,6 +55,8 @@ pub enum ConnectionProblem {
     TimedOut,
     /// Windows refused the connection.
     CantConnect(SystemError),
+    /// The service has as many connections from this account as it takes.
+    TooMany,
 }
 
 /// `ClientError` is written for logs and tests ("(frame): expected …",
@@ -64,8 +66,12 @@ impl From<ClientError> for Failure {
         let problem = match error {
             ClientError::NotRunning => return Self::NotRunning,
             ClientError::Refused(refusal) => return Self::Refused(refusal.reason),
-            // The connection was refused before it was set up, as when it
-            // has too many from this account: the service's own words.
+            // Refused before the handshake, which sends no reason as data.
+            // The one refusal there that isn't a bug is a connection too
+            // many from this account (`Failed`, the service's `pipe.rs`).
+            ClientError::Service(error) if error.code == ErrorCode::Failed => {
+                ConnectionProblem::TooMany
+            }
             ClientError::Service(error) => {
                 return Self::Refused(RefusalReason::Stated(error.message));
             }
@@ -478,7 +484,7 @@ mod tests {
     };
     use syspilot_proto::client::Limit;
     use syspilot_proto::frame::{read_frame, write_frame};
-    use syspilot_proto::message::{ErrorCode, Refusal, Response, ServiceError, Welcome};
+    use syspilot_proto::message::{Refusal, Response, ServiceError, Welcome};
     use syspilot_proto::profile::CustomAction;
 
     use crate::demo::{DemoBackend, Scenario};
@@ -891,12 +897,19 @@ mod tests {
             Failure::Refused(RefusalReason::NeedsAdmin),
             "(refusal): expected its reason kept"
         );
-        // A connection refused before the handshake has only words.
+        // A connection refused before the handshake: one too many, worded
+        // by the app, or a bug, in the service's words.
         let busy = ServiceError { code: ErrorCode::Failed, message: "Too many.".into() };
         assert_eq!(
             Failure::from(ClientError::Service(busy)),
-            Failure::Refused(RefusalReason::Stated("Too many.".into())),
-            "(connection refused): expected the service's words"
+            Failure::Connection(ConnectionProblem::TooMany),
+            "(connection refused for too many): expected the problem, not the service's English"
+        );
+        let early = ServiceError { code: ErrorCode::Invalid, message: "(connection): x".into() };
+        assert_eq!(
+            Failure::from(ClientError::Service(early)),
+            Failure::Refused(RefusalReason::Stated("(connection): x".into())),
+            "(connection refused for a bug): expected the service's words"
         );
     }
 
