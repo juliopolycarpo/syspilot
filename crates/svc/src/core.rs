@@ -16,7 +16,7 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    ErrorCode, POWER_HISTORY_ID, REGION_HISTORY_ID, Request, Response, ServiceError,
+    ErrorCode, Inapplicable, POWER_HISTORY_ID, REGION_HISTORY_ID, Request, Response, ServiceError,
 };
 use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
@@ -857,10 +857,11 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     }
 
     /// Why `tweak` cannot be used on this Windows build, if so.
-    fn inapplicable(&self, tweak: &Tweak) -> Option<String> {
-        tweak.min_build.filter(|min| self.os_build < *min).map(|min| {
-            format!("needs Windows build {min} or later (this is build {})", self.os_build)
-        })
+    fn inapplicable(&self, tweak: &Tweak) -> Option<Inapplicable> {
+        tweak
+            .min_build
+            .filter(|min| self.os_build < *min)
+            .map(|min| Inapplicable::NeedsBuild { min, current: self.os_build })
     }
 
     /// Hands the enforcer the current definitions and what is enabled.

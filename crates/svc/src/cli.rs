@@ -841,7 +841,8 @@ pub fn version() -> String {
 mod tests {
     use super::*;
     use syspilot_proto::message::{
-        ActionStatus, FanChannelStatus, Feature, HistoryKind, InfoSection, SystemSummary,
+        ActionStatus, FanChannelStatus, Feature, HistoryKind, Inapplicable, InfoSection,
+        SystemSummary,
     };
     use syspilot_proto::power::{BALANCED_PLAN, PowerPlanStatus};
     use syspilot_proto::region::RegionStatus;
@@ -1538,7 +1539,10 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
         );
         assert_eq!(label(true, ActionState::Failed { error: "x".into() }), "failed");
         assert_eq!(label(true, ActionState::Unknown), "on (not verifiable)");
-        assert_eq!(label(false, ActionState::NotApplicable { reason: "x".into() }), "n/a");
+        assert_eq!(
+            label(false, ActionState::NotApplicable { reason: Inapplicable::NoPlanHasSetting }),
+            "n/a"
+        );
         assert_eq!(state_label(&entry("x.y", false, ActionState::Compliant), true), "ok");
     }
 

@@ -12,8 +12,8 @@ use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
-    FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, InfoSection, POWER_HISTORY_ID,
-    Request, ServiceStatus, SystemInfo, SystemSummary, UpdateState, UpdateStatus,
+    FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, Inapplicable, InfoSection,
+    POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo, SystemSummary, UpdateState, UpdateStatus,
     tuning_history_id,
 };
 use syspilot_proto::power::{
@@ -333,7 +333,9 @@ fn scripted_states() -> Vec<EntryStatus> {
         entry(
             "privacy.recall-snapshots",
             false,
-            ActionState::NotApplicable { reason: "needs Windows build 26100 or later".into() },
+            ActionState::NotApplicable {
+                reason: Inapplicable::NeedsBuild { min: 26100, current: 22631 },
+            },
             "(absent)",
             0,
         ),

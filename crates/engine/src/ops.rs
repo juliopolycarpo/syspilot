@@ -10,6 +10,7 @@ use syspilot_proto::action::{
     Action, CommandAction, PowerAction, RegData, RegistryAction, RunAs, Scope, ServiceAction,
     StartType,
 };
+use syspilot_proto::message::Inapplicable;
 
 use crate::os::{
     Hive, Os, OsError, OsErrorKind, POWER_SCHEMES_KEY, PowerValues, RegValue, ServiceStart,
@@ -49,7 +50,7 @@ pub enum Detection {
     /// The target does not exist on this system.
     NotApplicable {
         /// What is missing.
-        reason: String,
+        reason: Inapplicable,
     },
 }
 
@@ -143,10 +144,10 @@ pub fn detect(os: &Os, action: &Action, target: &Target) -> Result<Detection, Os
         }
         Action::Service(action) => match os.services.start_type(&action.service)? {
             None => Ok(Detection::NotApplicable {
-                reason: format!("service {} isn't installed", action.service),
+                reason: Inapplicable::ServiceMissing { service: action.service.clone() },
             }),
             Some(ServiceStart::Boot | ServiceStart::System) => Ok(Detection::NotApplicable {
-                reason: format!("{} is a boot-start driver and isn't managed", action.service),
+                reason: Inapplicable::BootDriver { service: action.service.clone() },
             }),
             Some(start) => Ok(judge(start == service_start(action.start), start.to_string())),
         },
@@ -155,9 +156,7 @@ pub fn detect(os: &Os, action: &Action, target: &Target) -> Result<Detection, Os
             match os.power.read_value(&plan, &action.subgroup, &action.setting)? {
                 // An entry's state is the worst of its plans', so this
                 // reason is shown only when no plan has the setting.
-                None => {
-                    Ok(Detection::NotApplicable { reason: "no power plan has this setting".into() })
-                }
+                None => Ok(Detection::NotApplicable { reason: Inapplicable::NoPlanHasSetting }),
                 Some(values) => {
                     let compliant = action.ac.is_none_or(|ac| ac == values.ac)
                         && action.dc.is_none_or(|dc| dc == values.dc);
@@ -798,7 +797,9 @@ mod tests {
         let detection = detect(&os, &action("Ghost"), &Target::Machine).unwrap();
         assert_eq!(
             detection,
-            Detection::NotApplicable { reason: "service Ghost isn't installed".into() }
+            Detection::NotApplicable {
+                reason: Inapplicable::ServiceMissing { service: "Ghost".into() }
+            }
         );
         assert_eq!(
             capture(&os, &action("Ghost"), &Target::Machine).unwrap_err().kind,
@@ -810,7 +811,7 @@ mod tests {
         assert_eq!(
             detection,
             Detection::NotApplicable {
-                reason: "disk is a boot-start driver and isn't managed".into()
+                reason: Inapplicable::BootDriver { service: "disk".into() }
             },
             "(boot-start driver): expected it left alone"
         );
@@ -917,7 +918,7 @@ mod tests {
         let detection = detect(&fake.os(), &action, &target).unwrap();
         assert_eq!(
             detection,
-            Detection::NotApplicable { reason: "no power plan has this setting".into() },
+            Detection::NotApplicable { reason: Inapplicable::NoPlanHasSetting },
             "(setting missing from the plan): expected it not applicable"
         );
         let error = capture(&fake.os(), &action, &target).unwrap_err();
