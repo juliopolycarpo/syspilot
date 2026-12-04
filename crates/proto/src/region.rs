@@ -309,7 +309,7 @@ pub struct NamedChoice {
 pub struct LanguageChoice {
     /// Its tag, e.g. `pt-BR`.
     pub tag: String,
-    /// Its name in English, e.g. `Portuguese (Brazil)`.
+    /// Its name in Windows' display language, e.g. `Portuguese (Brazil)`.
     pub name: String,
     /// Windows' language ID, the first half of its keyboards' tips.
     pub id: u16,
