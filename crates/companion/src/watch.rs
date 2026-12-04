@@ -18,6 +18,7 @@
 use std::time::Duration;
 
 use syspilot_proto::message::UpdateState;
+use syspilot_text::{Language, companion as text};
 
 /// Longest an update may take before it counts as failed. The service gives
 /// Windows Installer as long.
@@ -110,15 +111,14 @@ pub struct Watch {
     finishing_since: Option<Duration>,
     /// The furthest step shown so far.
     step: Step,
+    /// Language for user-facing failure reasons.
+    language: Language,
 }
 
 /// An update that ran past [`UPDATE_TIMEOUT`], with Windows Installer's
 /// `log` named.
-pub fn timed_out(log: &str) -> Phase {
-    Phase::Failed(format!(
-        "The update didn't finish within {} minutes. Windows Installer's log is {log}.",
-        UPDATE_TIMEOUT.as_secs() / 60
-    ))
+pub fn timed_out(log: &str, language: Language) -> Phase {
+    Phase::Failed(text::timed_out_reason(language, UPDATE_TIMEOUT.as_secs() / 60, log))
 }
 
 /// How long ago `since` was, starting the count now if it had not begun.
@@ -128,7 +128,7 @@ fn waited(since: &mut Option<Duration>, elapsed: Duration) -> Duration {
 
 impl Watch {
     /// A watch over an update away from version `from`.
-    pub fn new(from: &str, log: &str) -> Self {
+    pub fn new(from: &str, log: &str, language: Language) -> Self {
         Self {
             from: from.to_owned(),
             log: log.to_owned(),
@@ -136,6 +136,7 @@ impl Watch {
             absent_since: None,
             finishing_since: None,
             step: Step::Preparing,
+            language,
         }
     }
 
@@ -143,7 +144,7 @@ impl Watch {
     /// the update stands.
     pub fn see(&mut self, observation: &Observation, elapsed: Duration) -> Phase {
         if elapsed >= UPDATE_TIMEOUT {
-            return timed_out(&self.log);
+            return timed_out(&self.log, self.language);
         }
         let busy = observation.installer_busy;
         let phase = match &observation.service {
@@ -188,11 +189,7 @@ impl Watch {
                 // Back for a moment, or a rollback under way.
                 Phase::Working(Step::Installing)
             } else {
-                Phase::Failed(format!(
-                    "The update didn't install, and the version that was there runs again. \
-                     Windows Installer's log is {}.",
-                    self.log
-                ))
+                Phase::Failed(text::rolled_back_reason(self.language, &self.log))
             };
         }
         match update {
@@ -203,12 +200,11 @@ impl Watch {
             UpdateState::Failed { reason } => Phase::Failed(reason.clone()),
             UpdateState::Idle => Phase::AlreadyCurrent,
             UpdateState::Available { .. } => {
-                Phase::Failed("The update wasn't started. Try Update now again.".to_owned())
+                Phase::Failed(text::not_started_reason(self.language).to_owned())
             }
-            UpdateState::Unavailable => Phase::Failed(
-                "This copy of SysPilot doesn't update itself. Install a release to get updates."
-                    .to_owned(),
-            ),
+            UpdateState::Unavailable => {
+                Phase::Failed(text::unavailable_reason(self.language).to_owned())
+            }
         }
     }
 
@@ -222,11 +218,7 @@ impl Watch {
         if waited(&mut self.absent_since, elapsed) < RESTART_TIMEOUT {
             Phase::Working(Step::Restarting)
         } else {
-            Phase::Failed(format!(
-                "Windows Installer is done, but the SysPilot service didn't start again. \
-                 Windows Installer's log is {}.",
-                self.log
-            ))
+            Phase::Failed(text::service_didnt_start_reason(self.language, &self.log))
         }
     }
 }
@@ -252,7 +244,7 @@ mod tests {
 
     /// Plays `looks` one second apart and returns every phase.
     fn play(looks: &[Observation]) -> Vec<Phase> {
-        let mut watch = Watch::new(FROM, LOG);
+        let mut watch = Watch::new(FROM, LOG, Language::English);
         looks.iter().zip(0..).map(|(look, second)| watch.see(look, seconds(second))).collect()
     }
 
@@ -323,7 +315,7 @@ mod tests {
 
     #[test]
     fn a_service_that_never_comes_back_fails_after_the_restart_timeout() {
-        let mut watch = Watch::new(FROM, LOG);
+        let mut watch = Watch::new(FROM, LOG, Language::English);
         let gone = look(Service::Absent, false);
         assert_eq!(watch.see(&gone, seconds(10)), Phase::Working(Step::Restarting));
         let almost = seconds(10) + RESTART_TIMEOUT - seconds(1);
@@ -341,7 +333,7 @@ mod tests {
 
     #[test]
     fn the_installer_working_again_restarts_the_count() {
-        let mut watch = Watch::new(FROM, LOG);
+        let mut watch = Watch::new(FROM, LOG, Language::English);
         let (gone, busy) = (look(Service::Absent, false), look(Service::Absent, true));
         watch.see(&gone, seconds(0));
         watch.see(&busy, RESTART_TIMEOUT - seconds(1));
@@ -351,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_new_version_does_not_wait_forever_for_someone_elses_installation() {
-        let mut watch = Watch::new(FROM, LOG);
+        let mut watch = Watch::new(FROM, LOG, Language::English);
         let up_but_busy = look(answering("0.3.1", UpdateState::Idle), true);
         assert_eq!(watch.see(&up_but_busy, seconds(5)), Phase::Working(Step::Restarting));
         assert_eq!(watch.see(&up_but_busy, seconds(5) + FINISH_TIMEOUT), Phase::Ready);
@@ -370,7 +362,7 @@ mod tests {
 
     #[test]
     fn a_failed_look_does_not_count_toward_the_restart_timeout() {
-        let mut watch = Watch::new(FROM, LOG);
+        let mut watch = Watch::new(FROM, LOG, Language::English);
         let gone = look(Service::Absent, false);
         watch.see(&gone, seconds(0));
         let unknown = watch.see(&look(Service::Unknown, false), RESTART_TIMEOUT - seconds(1));
@@ -382,7 +374,7 @@ mod tests {
 
     #[test]
     fn waiting_for_the_service_does_not_use_up_the_wait_for_the_installer() {
-        let mut watch = Watch::new(FROM, LOG);
+        let mut watch = Watch::new(FROM, LOG, Language::English);
         watch.see(&look(Service::Absent, false), seconds(0));
         let up_but_busy = look(answering("0.3.1", UpdateState::Idle), true);
         let later = RESTART_TIMEOUT - seconds(1);
@@ -406,7 +398,7 @@ mod tests {
 
     #[test]
     fn an_update_that_takes_too_long_fails_naming_the_log() {
-        let mut watch = Watch::new(FROM, LOG);
+        let mut watch = Watch::new(FROM, LOG, Language::English);
         let phase = watch.see(&look(Service::Absent, true), UPDATE_TIMEOUT);
         assert_eq!(
             phase,

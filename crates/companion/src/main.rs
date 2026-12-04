@@ -13,7 +13,7 @@
 //! reserve (see [`dialog`]).
 //!
 //! `syspilot-companion --instance <name> --from <version> --app <path>
-//! [--to <version>] [--theme system|light|dark]`
+//! [--to <version>] [--theme system|light|dark] [--language system|en|pt-br]`
 #![windows_subsystem = "windows"]
 
 mod access;
@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 
 use syspilot_proto::Instance;
 use syspilot_proto::update::{CompanionTheme, INSTALL_LOG};
+use syspilot_text::{Language, LanguageChoice, companion as text};
 
 use crate::dialog::TaskDialogs;
 use crate::follow::{Follower, GiveUp};
@@ -70,11 +71,14 @@ struct Options {
     app: PathBuf,
     /// The app's theme, which the window takes.
     theme: CompanionTheme,
+    /// The app's language preference, resolved against Windows when `System`.
+    language: LanguageChoice,
 }
 
 fn parse(arguments: &[String]) -> Result<Options, String> {
     let (mut instance, mut from, mut to, mut app) = (None, None, None, None);
     let mut theme = CompanionTheme::System;
+    let mut language = LanguageChoice::System;
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         let value = rest
@@ -93,9 +97,14 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                     format!("(--theme): expected system | light | dark | received: {value}")
                 })?;
             }
+            "--language" => {
+                language = LanguageChoice::parse(&value).ok_or_else(|| {
+                    format!("(--language): expected system | en | pt-br | received: {value}")
+                })?;
+            }
             other => {
                 return Err(format!(
-                    "(argument): expected --instance, --from, --to, --app or --theme | received: {other}"
+                    "(argument): expected --instance, --from, --to, --app, --theme or --language | received: {other}"
                 ));
             }
         }
@@ -107,6 +116,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         to,
         app: app.ok_or_else(|| missing("--app"))?,
         theme,
+        language,
     })
 }
 
@@ -180,12 +190,12 @@ impl Watcher {
     /// never answers, and then the watch never ends by itself: at the
     /// deadline the update ends as `stuck`, and the thread is left behind
     /// for the process to take with it when it exits.
-    fn ended_by(&self, deadline: Instant, stuck: Phase) -> Phase {
+    fn ended_by(&self, deadline: Instant, stuck: Phase, language: Language) -> Phase {
         match self.ended.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(last) => last,
             Err(RecvTimeoutError::Timeout) => stuck,
             Err(RecvTimeoutError::Disconnected) => {
-                Phase::Failed("The update couldn't be followed.".to_owned())
+                Phase::Failed(text::disconnected_reason(language).to_owned())
             }
         }
     }
@@ -204,30 +214,38 @@ fn app_arguments(instance: &Instance) -> Vec<String> {
 
 /// Opens the app. It inherits this process's rights, which are the old
 /// app's, so it does not ask for elevation again.
-fn open_app(options: &Options) -> Result<(), String> {
+fn open_app(options: &Options, language: Language) -> Result<(), String> {
     let mut command = Command::new(&options.app);
     command.args(app_arguments(&options.instance));
     if let Some(folder) = options.app.parent() {
         command.current_dir(folder);
     }
-    command
-        .spawn()
-        .map(drop)
-        .map_err(|error| format!("{} couldn't be started: {error}", options.app.display()))
+    command.spawn().map(drop).map_err(|error| {
+        text::app_spawn_failed_reason(
+            language,
+            &options.app.display().to_string(),
+            &error.to_string(),
+        )
+    })
 }
 
 /// The drawn window, or the task dialog when it cannot be made.
-fn open_surface(theme: CompanionTheme) -> Box<dyn Surface> {
-    match window::Window::open(theme) {
+fn open_surface(theme: CompanionTheme, language: Language) -> Box<dyn Surface> {
+    match window::Window::open(theme, language) {
         Ok(window) => Box::new(window),
-        Err(_) => Box::new(TaskDialogs),
+        Err(_) => Box::new(TaskDialogs::new(language)),
     }
 }
 
 /// Whether the app is to be opened once following ended as `end`, after
 /// telling of a failure on `surface`. `unseen` gives the phase the watch
 /// ended with, waiting for it, when no window could show it.
-fn conclude(end: ProgressEnd, unseen: impl FnOnce() -> Phase, surface: &mut dyn Surface) -> bool {
+fn conclude(
+    end: ProgressEnd,
+    unseen: impl FnOnce() -> Phase,
+    surface: &mut dyn Surface,
+    language: Language,
+) -> bool {
     let (last, shown) = match end {
         ProgressEnd::Ended(phase) => (phase, true),
         // Closed by the user: the update goes on, and nobody waits for it.
@@ -242,7 +260,7 @@ fn conclude(end: ProgressEnd, unseen: impl FnOnce() -> Phase, surface: &mut dyn 
         // shows the update's state.
         Phase::Failed(_) if !shown => true,
         Phase::Failed(reason) => {
-            surface.fail("The update didn't finish", &reason, true) == Choice::OpenApp
+            surface.fail(text::failed_headline(language), &reason, true) == Choice::OpenApp
         }
         Phase::Working(_) => false,
     }
@@ -258,32 +276,34 @@ fn follow_on(
     follower: Follower,
     deadline: Instant,
     stuck: Phase,
+    language: Language,
 ) -> bool {
     let end = surface.follow(&watcher.shared, follower);
-    conclude(end, || watcher.ended_by(deadline, stuck), surface)
+    conclude(end, || watcher.ended_by(deadline, stuck, language), surface, language)
 }
 
 fn run(options: &Options) {
+    let language = options.language.resolve_for_system();
     let log = install_log(&options.instance);
-    let stuck = watch::timed_out(&log);
+    let stuck = watch::timed_out(&log, language);
     let give_up = GiveUp::new(GIVE_UP_AFTER, stuck.clone());
     // The same moment for a window that gives up and for a wait with none.
     let deadline = give_up.deadline();
     let watcher = Watcher::start(
         MachineProbe::new(options.instance.clone(), &options.from),
-        Watch::new(&options.from, &log),
+        Watch::new(&options.from, &log, language),
         LOOK_INTERVAL,
     );
-    let follower = Follower::new(options.to.as_deref(), give_up);
+    let follower = Follower::new(options.to.as_deref(), give_up, language);
 
-    let mut surface = open_surface(options.theme);
-    if !follow_on(surface.as_mut(), &watcher, follower, deadline, stuck) {
+    let mut surface = open_surface(options.theme, language);
+    if !follow_on(surface.as_mut(), &watcher, follower, deadline, stuck, language) {
         return;
     }
     // The app takes over; the window comes back only if it does not open.
     surface.hide();
-    if let Err(problem) = open_app(options) {
-        surface.fail("SysPilot didn't open", &problem, false);
+    if let Err(problem) = open_app(options, language) {
+        surface.fail(text::app_didnt_open_headline(language), &problem, false);
     }
 }
 
@@ -293,8 +313,9 @@ fn main() {
         Ok(options) => run(&options),
         // Only the app starts this; a bad command line is a bug in it.
         Err(problem) => {
-            _ = open_surface(CompanionTheme::System).fail(
-                "The update can't be followed",
+            let language = Language::from_windows();
+            _ = open_surface(CompanionTheme::System, language).fail(
+                text::cannot_follow_headline(language),
                 &problem,
                 false,
             );
@@ -352,7 +373,12 @@ mod tests {
         let mut surface = RecordingSurface::answering(Choice::Close);
         for phase in [Phase::Ready, Phase::AlreadyCurrent] {
             assert!(
-                conclude(ProgressEnd::Ended(phase.clone()), unreachable_watch, &mut surface),
+                conclude(
+                    ProgressEnd::Ended(phase.clone()),
+                    unreachable_watch,
+                    &mut surface,
+                    Language::English,
+                ),
                 "{phase:?}"
             );
         }
@@ -362,7 +388,7 @@ mod tests {
     #[test]
     fn a_closed_window_opens_nothing() {
         let mut surface = RecordingSurface::answering(Choice::OpenApp);
-        assert!(!conclude(ProgressEnd::Closed, unreachable_watch, &mut surface));
+        assert!(!conclude(ProgressEnd::Closed, unreachable_watch, &mut surface, Language::English));
         assert!(surface.failures.is_empty());
     }
 
@@ -370,20 +396,23 @@ mod tests {
     fn a_failure_is_told_and_the_app_opens_only_if_asked() {
         let failed = || ProgressEnd::Ended(Phase::Failed("Because.".into()));
         let mut opening = RecordingSurface::answering(Choice::OpenApp);
-        assert!(conclude(failed(), unreachable_watch, &mut opening));
+        assert!(conclude(failed(), unreachable_watch, &mut opening, Language::English));
         assert_eq!(
             opening.failures,
             [("The update didn't finish".to_owned(), "Because.".to_owned(), true)]
         );
         let mut closing = RecordingSurface::answering(Choice::Close);
-        assert!(!conclude(failed(), unreachable_watch, &mut closing), "(Close): expected no app");
+        assert!(
+            !conclude(failed(), unreachable_watch, &mut closing, Language::English),
+            "(Close): expected no app"
+        );
     }
 
     #[test]
     fn without_a_window_the_watch_is_waited_for_and_the_app_opens_even_on_failure() {
         let mut surface = RecordingSurface::answering(Choice::Close);
         let failed = || Phase::Failed("Because.".into());
-        assert!(conclude(ProgressEnd::NotShown, failed, &mut surface));
+        assert!(conclude(ProgressEnd::NotShown, failed, &mut surface, Language::English));
         assert!(
             surface.failures.is_empty(),
             "(no window): expected no failure shown | received: {:?}",
@@ -418,12 +447,12 @@ mod tests {
     }
 
     fn watcher_over(probe: impl Probe + Send + 'static) -> Watcher {
-        Watcher::start(probe, Watch::new("0.3.0", LOG), Duration::from_millis(1))
+        Watcher::start(probe, Watch::new("0.3.0", LOG, Language::English), Duration::from_millis(1))
     }
 
     fn follower_that_gives_up_late() -> Follower {
         let give_up = GiveUp::new(Duration::from_secs(60), Phase::Failed("gave up".to_owned()));
-        Follower::new(None, give_up)
+        Follower::new(None, give_up, Language::English)
     }
 
     #[test]
@@ -433,7 +462,11 @@ mod tests {
             installer_busy: false,
         }]);
         let watcher = watcher_over(probe);
-        let last = watcher.ended_by(Instant::now() + HANG_LIMIT, watch::timed_out(LOG));
+        let last = watcher.ended_by(
+            Instant::now() + HANG_LIMIT,
+            watch::timed_out(LOG, Language::English),
+            Language::English,
+        );
         assert_eq!(last, Phase::Ready, "(watch over a new version and an idle installer)");
         assert_eq!(
             *watcher.shared.lock().unwrap(),
@@ -447,10 +480,10 @@ mod tests {
         let (probe, _release) = StuckProbe::new();
         let watcher = watcher_over(probe);
         let deadline = Instant::now() + SHORT_BOUND;
-        let stuck = watch::timed_out(LOG);
+        let stuck = watch::timed_out(LOG, Language::English);
         let last = finishing_within_the_hang_limit("a watch stuck in a look", {
             let stuck = stuck.clone();
-            move || watcher.ended_by(deadline, stuck)
+            move || watcher.ended_by(deadline, stuck, Language::English)
         });
         assert_eq!(last, stuck, "(stuck watch): expected it to end as timed out");
         assert!(
@@ -462,7 +495,11 @@ mod tests {
     #[test]
     fn a_watch_thread_that_died_ends_the_update_as_not_followed() {
         let watcher = watcher_over(PanickingProbe);
-        let last = watcher.ended_by(Instant::now() + HANG_LIMIT, watch::timed_out(LOG));
+        let last = watcher.ended_by(
+            Instant::now() + HANG_LIMIT,
+            watch::timed_out(LOG, Language::English),
+            Language::English,
+        );
         assert_eq!(last, Phase::Failed("The update couldn't be followed.".to_owned()));
     }
 
@@ -484,7 +521,8 @@ mod tests {
                     &watcher,
                     follower_that_gives_up_late(),
                     deadline,
-                    watch::timed_out(LOG),
+                    watch::timed_out(LOG, Language::English),
+                    Language::English,
                 );
                 (opens_app, surface.failures)
             },
@@ -515,17 +553,28 @@ mod tests {
         let without_target = without_target.unwrap();
         assert_eq!(without_target.to, None);
         assert_eq!(without_target.theme, CompanionTheme::System, "(no --theme)");
-        let dark = parse(&arguments("--instance SysPilot --from 0.3.0 --app a.exe --theme dark"));
-        assert_eq!(dark.unwrap().theme, CompanionTheme::Dark);
+        assert_eq!(without_target.language, LanguageChoice::System, "(no --language)");
+        let dark = parse(&arguments(
+            "--instance SysPilot --from 0.3.0 --app a.exe --theme dark --language pt-br",
+        ))
+        .unwrap();
+        assert_eq!(dark.theme, CompanionTheme::Dark);
+        assert_eq!(dark.language, LanguageChoice::PortugueseBrazil);
     }
 
     #[test]
-    fn an_unknown_theme_is_named() {
+    fn an_unknown_theme_or_language_is_named() {
         let refused =
             parse(&arguments("--instance SysPilot --from 0.3.0 --app a.exe --theme Dark"));
         assert_eq!(
             refused.unwrap_err(),
             "(--theme): expected system | light | dark | received: Dark"
+        );
+        let bad_lang =
+            parse(&arguments("--instance SysPilot --from 0.3.0 --app a.exe --language fr"));
+        assert_eq!(
+            bad_lang.unwrap_err(),
+            "(--language): expected system | en | pt-br | received: fr"
         );
     }
 
@@ -541,7 +590,7 @@ mod tests {
         );
         assert_eq!(
             parse(&arguments("--colour red")).unwrap_err(),
-            "(argument): expected --instance, --from, --to, --app or --theme | received: --colour"
+            "(argument): expected --instance, --from, --to, --app, --theme or --language | received: --colour"
         );
         assert_eq!(
             parse(&arguments("--instance a/b --from 1 --app a.exe")).unwrap_err(),
@@ -582,7 +631,7 @@ mod tests {
             Observation { service: Service::Absent, installer_busy: true },
             Observation { service: Service::OtherProtocol, installer_busy: false },
         ]);
-        let mut watch = Watch::new("0.3.0", "install.log");
+        let mut watch = Watch::new("0.3.0", "install.log", Language::English);
         let (mut seconds, mut pauses, mut published) = (0, 0, Vec::new());
         let last = follow(
             &mut probe,

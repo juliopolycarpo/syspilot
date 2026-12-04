@@ -12,6 +12,7 @@ repository = "https://github.com/juliopolycarpo/syspilot"
 
 [workspace.dependencies]
 syspilot-proto = { path = "crates/proto" }
+syspilot-text = { path = "crates/text" }
 syspilot-engine = { path = "crates/engine" }
 syspilot-hw = { path = "crates/hw" }
 syspilot-pawnio = { path = "crates/pawnio" }

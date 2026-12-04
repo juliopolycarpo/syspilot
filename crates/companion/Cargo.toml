@@ -19,6 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 syspilot-proto.workspace = true
+syspilot-text.workspace = true
 # No toolkit: the companion runs while Windows Installer replaces the app's
 # toolkit runtime, so it must not load any of it. Its window is plain Win32
 # drawn with Direct2D and DirectWrite, which are part of Windows, with the
