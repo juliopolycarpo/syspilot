@@ -207,7 +207,7 @@ const DEVICES: [(&str, DeviceClass); 6] = [
 ];
 
 const WAVES: [Wave; 25] = [
-    wave(0, "cpu0.load", "Total load", SensorKind::Load, false, (18.0, 14.0, 23.0)),
+    wave(0, "cpu0.load", "Total", SensorKind::Load, false, (18.0, 14.0, 23.0)),
     wave(0, "cpu0.package.temp", "Package", SensorKind::Temperature, true, (52.0, 9.0, 31.0)),
     wave(0, "cpu0.package.power", "Package power", SensorKind::Power, true, (38.0, 22.0, 23.0)),
     wave(0, "cpu0.frequency", "Clock", SensorKind::Frequency, false, (4300.0, 600.0, 17.0)),
@@ -218,12 +218,12 @@ const WAVES: [Wave; 25] = [
     wave(
         1,
         "gpu0.memory.used",
-        "Memory in use",
+        "Dedicated memory used",
         SensorKind::Data,
         false,
         (2.1 * GIB, 0.3 * GIB, 37.0),
     ),
-    wave(2, "memory.load", "In use", SensorKind::Load, false, (41.0, 3.0, 53.0)),
+    wave(2, "memory.load", "Load", SensorKind::Load, false, (41.0, 3.0, 53.0)),
     wave(2, "memory.used", "Used", SensorKind::Data, false, (13.1 * GIB, 0.9 * GIB, 53.0)),
     wave(3, "disk0.temp", "Temperature", SensorKind::Temperature, false, (39.0, 2.0, 61.0)),
     wave(3, "disk0.read", "Read", SensorKind::Throughput, false, (9.0 * MIB, 9.0 * MIB, 11.0)),
