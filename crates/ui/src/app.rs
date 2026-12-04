@@ -1297,6 +1297,14 @@ impl App {
         self.notice = Some((Tone::Bad, error.to_string()));
     }
 
+    /// Shows that something wasn't started or opened: `lead` in the app's
+    /// language, then why, in the same language where SysPilot or Windows
+    /// can word it.
+    fn fail_launch(&mut self, error: &launch::LaunchError, lead: Text<&str>) {
+        let why = model::launch_error_text(error, self.language);
+        self.fail(format!("{} {why}", self.language.pick(lead)));
+    }
+
     fn logging(&self) -> LoggingConfig {
         self.snapshot.profile.as_ref().map(|profile| profile.logging.clone()).unwrap_or_default()
     }
@@ -1691,36 +1699,54 @@ impl Component for App {
             }
             Message::Elevate => match launch::relaunch_elevated(&self.arguments) {
                 Ok(()) => _ = context.close_window(),
-                Err(error) => self.fail(match self.language {
-                    Language::English => format!("SysPilot wasn't restarted. {error}"),
-                    Language::PortugueseBrazil => {
-                        format!("O SysPilot não foi reiniciado. {error}")
-                    }
-                    Language::Spanish => format!("SysPilot no se reinició. {error}"),
-                    Language::French => format!("SysPilot n'a pas redémarré. {error}"),
-                }),
+                Err(error) => self.fail_launch(
+                    &error,
+                    Text {
+                        en: "SysPilot wasn't restarted.",
+                        pt_br: "O SysPilot não foi reiniciado.",
+                        es: "SysPilot no se reinició.",
+                        fr: "SysPilot n'a pas redémarré.",
+                    },
+                ),
             },
             Message::StartService => {
                 if let Err(error) = launch::run_service_command_elevated(&self.install_arguments) {
-                    self.fail(match self.language {
-                        Language::English => format!("The service wasn't started. {error}"),
-                        Language::PortugueseBrazil => {
-                            format!("O serviço não foi iniciado. {error}")
-                        }
-                        Language::Spanish => format!("El servicio no se inició. {error}"),
-                        Language::French => format!("Le service n'a pas démarré. {error}"),
-                    });
+                    self.fail_launch(
+                        &error,
+                        Text {
+                            en: "The service wasn't started.",
+                            pt_br: "O serviço não foi iniciado.",
+                            es: "El servicio no se inició.",
+                            fr: "Le service n'a pas démarré.",
+                        },
+                    );
                 }
             }
             Message::OpenLink(link) => {
                 if let Err(error) = launch::open_web_link(&link) {
-                    self.fail(error);
+                    self.fail_launch(
+                        &error,
+                        Text {
+                            en: "The page couldn't be opened.",
+                            pt_br: "Não foi possível abrir a página.",
+                            es: "No se pudo abrir la página.",
+                            fr: "La page n'a pas pu être ouverte.",
+                        },
+                    );
                 }
             }
             Message::OpenLogs => {
                 let folder = self.snapshot.status.as_ref().map(|status| status.log_dir.clone());
                 if let Err(error) = launch::open_folder(&folder.unwrap_or_default()) {
-                    self.fail(error);
+                    self.fail_launch(
+                        &error,
+                        Text {
+                            en: "The folder couldn't be opened.",
+                            pt_br: "Não foi possível abrir a pasta.",
+                            es: "No se pudo abrir la carpeta.",
+                            fr: "Le dossier n'a pas pu être ouvert.",
+                        },
+                    );
                 }
             }
             Message::FormText(field, text) => self.form.set_text(field, text),

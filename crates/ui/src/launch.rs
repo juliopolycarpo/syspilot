@@ -45,6 +45,88 @@ const COMPANION_FOLDER: &str = "companion";
 /// File name of the window icon, expected next to the app.
 const ICON_FILE: &str = "syspilot.ico";
 
+/// Why something couldn't be started or opened, as data the app words in its
+/// language ([`crate::model::launch_error_text`]). [`std::fmt::Display`] is
+/// the English of the tests and the log.
+#[derive(Debug)]
+pub enum LaunchError {
+    /// Windows refused with this Win32 error code; Windows words it.
+    Windows(u32),
+    /// `ShellExecuteW` failed with this result and no Windows error behind it.
+    Shell(ShellFailure, usize),
+    /// The service executable isn't next to the app.
+    ServiceMissing,
+    /// The folder to open isn't there yet.
+    FolderMissing(String),
+    /// Anything else, in technical words: a link that isn't an https://
+    /// address, or the app's own path that couldn't be read.
+    Other(io::Error),
+}
+
+/// A failure `ShellExecuteW` reports by its result alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellFailure {
+    /// Windows ran out of memory.
+    OutOfMemory,
+    /// The file is in use by another program.
+    FileInUse,
+    /// No program is set to open this kind of file.
+    NoProgram,
+    /// The program for this kind of file isn't set up correctly.
+    ProgramNotSetUp,
+    /// The program for this kind of file didn't answer.
+    NoAnswer,
+    /// A library the program needs wasn't found.
+    LibraryMissing,
+    /// Any other result.
+    Unknown,
+}
+
+impl ShellFailure {
+    /// The failure in English, as a sentence.
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::OutOfMemory => "Windows ran out of memory.",
+            Self::FileInUse => "The file is in use by another program.",
+            Self::NoProgram => "No program is set to open this kind of file.",
+            Self::ProgramNotSetUp => "The program for this kind of file isn't set up correctly.",
+            Self::NoAnswer => "The program for this kind of file didn't answer.",
+            Self::LibraryMissing => "A library the program needs wasn't found.",
+            Self::Unknown => "Windows couldn't start it.",
+        }
+    }
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Windows(code) => {
+                #[expect(
+                    clippy::cast_possible_wrap,
+                    reason = "a Win32 error code, as std reads one"
+                )]
+                let code = *code as i32;
+                write!(f, "{}", io::Error::from_raw_os_error(code))
+            }
+            Self::Shell(failure, code) => {
+                write!(f, "{} (ShellExecute result {code})", failure.english())
+            }
+            Self::ServiceMissing => write!(f, "{SERVICE_EXECUTABLE} isn't next to the app"),
+            Self::FolderMissing(folder) => write!(f, "The folder {folder} doesn't exist yet."),
+            Self::Other(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl From<io::Error> for LaunchError {
+    fn from(error: io::Error) -> Self {
+        match error.raw_os_error().and_then(|code| u32::try_from(code).ok()) {
+            Some(code) => Self::Windows(code),
+            None => Self::Other(error),
+        }
+    }
+}
+
 /// Where the icon file is if it sits beside `executable`.
 fn icon_beside(executable: &Path) -> Option<String> {
     let icon = executable.with_file_name(ICON_FILE);
@@ -96,7 +178,7 @@ fn is_web_link(link: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && !rest.contains(char::is_whitespace))
 }
 
-fn shell_execute(verb: &str, file: &str, parameters: &str) -> io::Result<()> {
+fn shell_execute(verb: &str, file: &str, parameters: &str) -> Result<(), LaunchError> {
     let (verb, file, parameters) = (wide(verb), wide(file), wide(parameters));
     // SAFETY: trivially safe; it only sets this thread's last error. Cleared so
     // that what is read after the call is the call's own and not an older one.
@@ -126,29 +208,27 @@ fn shell_execute(verb: &str, file: &str, parameters: &str) -> io::Result<()> {
 /// more. A refused consent prompt is the case that does set one: the code is
 /// `SE_ERR_ACCESSDENIED` and the last error `ERROR_CANCELLED`, which says
 /// "canceled by the user" where the code says "access denied".
-fn shell_execute_outcome(code: usize, last_error: u32) -> io::Result<()> {
+fn shell_execute_outcome(code: usize, last_error: u32) -> Result<(), LaunchError> {
     if code > 32 {
         return Ok(());
     }
     if last_error != 0 {
-        return Err(io::Error::from_raw_os_error(last_error as i32));
+        return Err(LaunchError::Windows(last_error));
     }
-    let reason = match code as u32 {
+    // At most 32 here, so it fits.
+    let result = u32::try_from(code).unwrap_or(u32::MAX);
+    let failure = match result {
         // These three are Win32 error numbers as well: Windows words them.
-        SE_ERR_FNF | SE_ERR_PNF | SE_ERR_ACCESSDENIED => {
-            return Err(io::Error::from_raw_os_error(code as i32));
-        }
-        0 | SE_ERR_OOM => "Windows ran out of memory.",
-        SE_ERR_SHARE => "The file is in use by another program.",
-        SE_ERR_NOASSOC => "No program is set to open this kind of file.",
-        SE_ERR_ASSOCINCOMPLETE => "The program for this kind of file isn't set up correctly.",
-        SE_ERR_DDEBUSY | SE_ERR_DDEFAIL | SE_ERR_DDETIMEOUT => {
-            "The program for this kind of file didn't answer."
-        }
-        SE_ERR_DLLNOTFOUND => "A library the program needs wasn't found.",
-        _ => "Windows couldn't start it.",
+        SE_ERR_FNF | SE_ERR_PNF | SE_ERR_ACCESSDENIED => return Err(LaunchError::Windows(result)),
+        0 | SE_ERR_OOM => ShellFailure::OutOfMemory,
+        SE_ERR_SHARE => ShellFailure::FileInUse,
+        SE_ERR_NOASSOC => ShellFailure::NoProgram,
+        SE_ERR_ASSOCINCOMPLETE => ShellFailure::ProgramNotSetUp,
+        SE_ERR_DDEBUSY | SE_ERR_DDEFAIL | SE_ERR_DDETIMEOUT => ShellFailure::NoAnswer,
+        SE_ERR_DLLNOTFOUND => ShellFailure::LibraryMissing,
+        _ => ShellFailure::Unknown,
     };
-    Err(io::Error::other(format!("{reason} (ShellExecute result {code})")))
+    Err(LaunchError::Shell(failure, code))
 }
 
 /// Whether this process runs with an elevated (full administrator) token.
@@ -169,7 +249,7 @@ fn elevated_arguments(arguments: &[String]) -> Vec<String> {
 
 /// Starts this executable again with administrator rights and the given
 /// arguments. Windows asks for consent; a refusal is an error.
-pub fn relaunch_elevated(arguments: &[String]) -> io::Result<()> {
+pub fn relaunch_elevated(arguments: &[String]) -> Result<(), LaunchError> {
     let executable = std::env::current_exe()?;
     let carried = elevated_arguments(arguments);
     shell_execute("runas", &executable.to_string_lossy(), &join_arguments(&carried))
@@ -177,13 +257,10 @@ pub fn relaunch_elevated(arguments: &[String]) -> io::Result<()> {
 
 /// Runs the service executable that sits next to the app with
 /// administrator rights, e.g. to install and start the service.
-pub fn run_service_command_elevated(arguments: &[String]) -> io::Result<()> {
+pub fn run_service_command_elevated(arguments: &[String]) -> Result<(), LaunchError> {
     let executable = std::env::current_exe()?.with_file_name(SERVICE_EXECUTABLE);
     if !executable.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{SERVICE_EXECUTABLE} isn't next to the app"),
-        ));
+        return Err(LaunchError::ServiceMissing);
     }
     shell_execute("runas", &executable.to_string_lossy(), &join_arguments(arguments))
 }
@@ -547,23 +624,20 @@ pub fn start_update_companion(handover: &Handover) -> io::Result<()> {
 }
 
 /// Opens an HTTPS link in the default browser.
-pub fn open_web_link(link: &str) -> io::Result<()> {
+pub fn open_web_link(link: &str) -> Result<(), LaunchError> {
     if !is_web_link(link) {
-        return Err(io::Error::new(
+        return Err(LaunchError::Other(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("(link): expected an https:// address | received: {link:?}"),
-        ));
+        )));
     }
     shell_execute("open", link, "")
 }
 
 /// Opens a folder in File Explorer.
-pub fn open_folder(folder: &str) -> io::Result<()> {
+pub fn open_folder(folder: &str) -> Result<(), LaunchError> {
     if !Path::new(folder).is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("The folder {folder} doesn't exist yet."),
-        ));
+        return Err(LaunchError::FolderMissing(folder.to_owned()));
     }
     shell_execute("explore", folder, "")
 }
@@ -646,18 +720,19 @@ mod tests {
             "No program is set to open this kind of file. (ShellExecute result 31)",
             "(SE_ERR_NOASSOC, last error 0)"
         );
-        assert_ne!(no_program.raw_os_error(), Some(0), "(SE_ERR_NOASSOC): expected no os error 0");
+        assert!(
+            matches!(no_program, LaunchError::Shell(ShellFailure::NoProgram, 31)),
+            "(SE_ERR_NOASSOC): expected the failure as data, not os error 0 | received: {no_program:?}"
+        );
 
         let missing = shell_execute_outcome(2, 0).unwrap_err();
-        assert_eq!(
-            missing.raw_os_error(),
-            Some(2),
+        assert!(
+            matches!(missing, LaunchError::Windows(2)),
             "(SE_ERR_FNF, last error 0): expected os error 2 | received: {missing}"
         );
         let denied = shell_execute_outcome(5, 0).unwrap_err();
-        assert_eq!(
-            denied.raw_os_error(),
-            Some(5),
+        assert!(
+            matches!(denied, LaunchError::Windows(5)),
             "(SE_ERR_ACCESSDENIED, last error 0): expected os error 5 | received: {denied}"
         );
 
@@ -680,15 +755,13 @@ mod tests {
     #[test]
     fn a_last_error_wins_over_the_code() {
         let refused = shell_execute_outcome(0, 1223).unwrap_err();
-        assert_eq!(
-            refused.raw_os_error(),
-            Some(1223),
+        assert!(
+            matches!(refused, LaunchError::Windows(1223)),
             "(result 0, ERROR_CANCELLED): expected os error 1223 | received: {refused}"
         );
         let canceled = shell_execute_outcome(5, 1223).unwrap_err();
-        assert_eq!(
-            canceled.raw_os_error(),
-            Some(1223),
+        assert!(
+            matches!(canceled, LaunchError::Windows(1223)),
             "(SE_ERR_ACCESSDENIED, ERROR_CANCELLED): expected os error 1223 | received: {canceled}"
         );
     }
@@ -711,7 +784,10 @@ mod tests {
         assert!(!is_web_link("file:///C:/Windows"));
 
         let refused = open_web_link("calc.exe").unwrap_err();
-        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            matches!(refused, LaunchError::Other(_)),
+            "(link): expected a refusal | received: {refused:?}"
+        );
         assert_eq!(
             refused.to_string(),
             "(link): expected an https:// address | received: \"calc.exe\""
@@ -1394,7 +1470,10 @@ mod tests {
     #[test]
     fn missing_folder_is_reported_instead_of_opened() {
         let missing = open_folder(r"C:\SysPilot-Test.no-such-folder").unwrap_err();
-        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert!(
+            matches!(&missing, LaunchError::FolderMissing(folder) if folder == r"C:\SysPilot-Test.no-such-folder"),
+            "(missing folder): expected FolderMissing | received: {missing:?}"
+        );
     }
 
     /// Regression test: a descriptor whose access list is present but null
