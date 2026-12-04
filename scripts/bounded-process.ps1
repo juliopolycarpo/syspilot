@@ -20,6 +20,27 @@ function Split-CapturedText([string] $Text) {
     }
 }
 
+# The private static field behind [Console]::InputEncoding in .NET Framework,
+# which Windows PowerShell 5.1 runs on. It has no
+# ProcessStartInfo.StandardInputEncoding: Process.Start wraps the pipe in a
+# StreamWriter in [Console]::InputEncoding and flushes its preamble at once,
+# so with a UTF-8 console every input began with a byte order mark and
+# sign-release.ps1 checked a signature over the wrong bytes (#441).
+#
+# The bytes go to the writer's BaseStream, so only that preamble reaches the
+# program. Invoke-BoundedProcess puts an encoding without one in this field
+# for the start and then the saved value back. It doesn't use the setter:
+# that also calls SetConsoleCP, which fails with no console and, since the
+# getter caches the code page it first read, would set the console back to
+# that one after a `chcp`. PowerShell 7 drops the preamble itself.
+function Get-ConsoleInputEncodingField {
+    $field = [Console].GetField('_inputEncoding', [Reflection.BindingFlags] 'NonPublic, Static')
+    if (-not $field -or $field.FieldType -ne [Text.Encoding]) {
+        throw "(standard input): expected a private static Encoding field _inputEncoding on [Console] in .NET Framework | received: $(if ($field) { $field.FieldType } else { 'no such field' }) in $([Environment]::Version)"
+    }
+    $field
+}
+
 # The text a stream task read, waiting a little for it: a child that
 # outlived its parent can hold the pipe open past the parent's end.
 function Get-StreamText($Task) {
@@ -40,9 +61,10 @@ function Get-StreamText($Task) {
 # of the failure, since the caller never gets to read `$Output`. Without it
 # the program shares this console's output.
 #
-# With `$InputFile`, the bytes of that file are the program's standard input.
-# The limit covers feeding it too, so a program that never reads it is
-# stopped, not waited on.
+# With `$InputFile`, the bytes of that file, and only those, are the
+# program's standard input (see Get-ConsoleInputEncodingField). The limit
+# covers feeding it too, so a program that never reads it is stopped, not
+# waited on.
 function Invoke-BoundedProcess {
     param(
         [Parameter(Mandatory)] [string] $What,
@@ -73,7 +95,22 @@ function Invoke-BoundedProcess {
         if ($InputFile) {
             $source = [IO.File]::OpenRead($InputFile)
         }
-        $process = [Diagnostics.Process]::Start($info)
+        # The cached input encoding, swapped for the start only. Swapped inside
+        # the try, so the finally restores it whatever stops the start; the
+        # saved value is $null when nothing had read the encoding yet.
+        $field = $null
+        $saved = $null
+        try {
+            if ($source -and $PSVersionTable.PSEdition -eq 'Desktop') {
+                $field = Get-ConsoleInputEncodingField
+                $saved = $field.GetValue($null)
+                $field.SetValue($null, (New-Object Text.UTF8Encoding $false))
+            }
+            $process = [Diagnostics.Process]::Start($info)
+        } finally {
+            # Only the start reads it: the writer keeps the encoding it got.
+            if ($field) { $field.SetValue($null, $saved) }
+        }
         $deadline = (Get-Date).AddSeconds($Seconds)
         # Both streams are read from the start, so a program that fills one
         # pipe can't block on it while this waits on the other.
