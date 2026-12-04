@@ -16,7 +16,8 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
-    ErrorCode, Inapplicable, POWER_HISTORY_ID, REGION_HISTORY_ID, Request, Response, ServiceError,
+    ErrorCode, Failure, Inapplicable, POWER_HISTORY_ID, REGION_HISTORY_ID, Request, Response,
+    ServiceError,
 };
 use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
@@ -906,7 +907,8 @@ impl<S: StateStore + Clone + 'static> Core<S> {
         let refused = refused_by_an_earlier(&claimants)
             .into_iter()
             .map(|clash| {
-                let reason = clash_message(&clash.second_title, &clash.first_title);
+                let reason =
+                    Failure::Clash { first_id: clash.first_id, first_title: clash.first_title };
                 (clash.second_id, Refusal { reason, target: clash.target })
             })
             .collect();
@@ -1417,6 +1419,11 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
     }
 
     /// What the user is told when `subject` can't be on beside `other`.
+    /// How the status names the clash of `other.clash` with `other.first`.
+    fn clash_with_first() -> Failure {
+        Failure::Clash { first_id: "other.first".into(), first_title: "First scratch value".into() }
+    }
+
     const CLASH_WITH_FIRST: &str = "Other first value sets the same setting as First scratch value, \
                                     but to something else. Turn First scratch value off first.";
 
@@ -1556,7 +1563,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         assert!(refused.enabled, "(other.clash): expected it still turned on in the profile");
         assert_eq!(
             refused.state,
-            ActionState::Failed { error: CLASH_WITH_FIRST.into() },
+            ActionState::Failed { error: clash_with_first() },
             "(other.clash): expected Failed with the reason"
         );
 
@@ -1578,7 +1585,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
         let told = fixture.history()[1].detail.clone();
         assert_eq!(
             told,
-            format!(r"HKLM\{KEY}\First: {CLASH_WITH_FIRST}"),
+            format!(r"HKLM\{KEY}\First: {}", clash_with_first()),
             "(history detail): expected the value named there"
         );
         assert!(fixture.core.problems().is_empty(), "(problems): the pair is not a store problem");

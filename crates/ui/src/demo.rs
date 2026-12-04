@@ -13,8 +13,8 @@ use syspilot_proto::catalog::Catalog;
 use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
     FanPhase, FanStatus, Feature, HistoryEvent, HistoryKind, Inapplicable, InfoSection,
-    POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo, SystemSummary, UpdateState, UpdateStatus,
-    tuning_history_id,
+    POWER_HISTORY_ID, Request, ServiceStatus, SystemError, SystemErrorKind, SystemInfo,
+    SystemSummary, UpdateState, UpdateStatus, tuning_history_id,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PowerChange, PowerConfig, PowerHardware, PowerPlanStatus,
@@ -325,7 +325,11 @@ fn scripted_states() -> Vec<EntryStatus> {
             "security.memory-integrity",
             true,
             ActionState::NotEnforceable {
-                reason: "The setting is locked by your organization's policy.".into(),
+                reason: SystemError {
+                    context: r"write HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity\Enabled".into(),
+                    kind: SystemErrorKind::AccessDenied,
+                    code: 5,
+                },
             },
             "dword:0",
             0,

@@ -21,7 +21,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use syspilot_proto::action::{Action, PowerAction, Trigger};
 use syspilot_proto::message::{
-    ActionState, ActionStatus, EntryStatus, HistoryEvent, HistoryKind, Inapplicable,
+    ActionState, ActionStatus, EntryStatus, Failure, HistoryEvent, HistoryKind, Inapplicable,
+    SystemError,
 };
 
 use crate::ops::{self, Detection, Snapshot, Target, WatchSpec};
@@ -104,8 +105,8 @@ pub struct Entry {
 /// entry sets to other data. See [`Enforcer::set_refused`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
-    /// What the status says, in the words of a user.
-    pub reason: String,
+    /// What the status says: the entry it clashes with.
+    pub reason: Failure,
     /// The value both set, for the history line.
     pub target: String,
 }
@@ -294,15 +295,15 @@ type PlanTargets = OnceCell<Result<Vec<Target>, OsError>>;
 /// Why a unit is currently not in its desired state through no drift.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Problem {
-    NotEnforceable(String),
-    Failed(String),
+    NotEnforceable(SystemError),
+    Failed(Failure),
 }
 
 impl Problem {
     fn from_error(error: &OsError) -> Self {
         match error.kind {
-            OsErrorKind::AccessDenied => Self::NotEnforceable(error.to_string()),
-            _ => Self::Failed(error.to_string()),
+            OsErrorKind::AccessDenied => Self::NotEnforceable(error.system_error()),
+            _ => Self::Failed(error.failure()),
         }
     }
 
@@ -1692,8 +1693,7 @@ impl Enforcer {
             self.applied_dirty = owed;
             self.snapshot_unsaved = true;
             let error = self.store_error.clone().unwrap_or_default();
-            let problem =
-                format!("the original value couldn't be saved, so nothing was changed: {error}");
+            let problem = Failure::OriginalNotSaved { error };
             return self.set_problem(&key, &action, Some(Problem::Failed(problem)));
         }
 
@@ -1882,7 +1882,8 @@ impl Enforcer {
         runtime.problem = problem.clone();
         if let Some(problem) = problem {
             let reason = match &problem {
-                Problem::NotEnforceable(reason) | Problem::Failed(reason) => reason,
+                Problem::NotEnforceable(reason) => reason.to_string(),
+                Problem::Failed(failure) => failure.to_string(),
             };
             let detail = format!("{}: {reason}", self.describe_unit(action, &key.2));
             self.record(&key.0, problem.history_kind(), detail);
@@ -2175,6 +2176,17 @@ fn combine<'a>(states: impl Iterator<Item = &'a ActionState>) -> ActionState {
 mod tests {
     use super::*;
     use crate::fake::FakeOs;
+    use syspilot_proto::message::SystemErrorKind;
+
+    /// What an access denied by Windows on `context` is sent as.
+    fn denied(context: &str) -> SystemError {
+        SystemError { context: context.into(), kind: SystemErrorKind::AccessDenied, code: 5 }
+    }
+
+    /// A refusal for clashing with the entry `first`, as the service sends it.
+    fn clash_with(first: &str) -> Failure {
+        Failure::Clash { first_id: first.into(), first_title: first.into() }
+    }
     use crate::os::{
         Clock, Hive, POWER_SCHEMES_KEY, PowerOptions, PowerValues, RegValue, Sessions,
     };
@@ -2853,9 +2865,7 @@ mod tests {
         assert_eq!(
             fixture.state(),
             ActionState::NotEnforceable {
-                reason:
-                    r"write HKLM\SOFTWARE\SysPilot-Test\Enforcer\Value: access denied (error 5)"
-                        .into()
+                reason: denied(r"write HKLM\SOFTWARE\SysPilot-Test\Enforcer\Value")
             },
             "(protected key): expected the refusal as the state"
         );
@@ -3824,9 +3834,7 @@ dc = 5
 
         assert_eq!(
             fixture.enforcer.status()[0].state,
-            ActionState::NotEnforceable {
-                reason: "list the power plans: access denied (error 5)".into()
-            },
+            ActionState::NotEnforceable { reason: denied("list the power plans") },
             "(plans unlisted): expected the action refused, naming the listing"
         );
         let history: Vec<(HistoryKind, String)> = fixture
@@ -4139,9 +4147,7 @@ dc = 5
         let state = enforcer.status()[0].state.clone();
         assert_eq!(
             state,
-            ActionState::NotEnforceable {
-                reason: "configure service SysPilotTestSvc: access denied (error 5)".into()
-            },
+            ActionState::NotEnforceable { reason: denied("configure service SysPilotTestSvc") },
             "(protected service): expected the refusal as the state"
         );
         assert_eq!(fake.services.start_type("SysPilotTestSvc"), Ok(Some(ServiceStart::Automatic)));
@@ -4219,9 +4225,7 @@ dc = 5
         // it stored the type that was asked for.
         assert_eq!(
             enforcer.status()[0].state,
-            ActionState::NotEnforceable {
-                reason: "configure service SysPilotTestSvc: access denied (error 5)".into()
-            },
+            ActionState::NotEnforceable { reason: denied("configure service SysPilotTestSvc") },
             "(delayed flag refused): expected the entry not in place, with the refusal"
         );
         assert_eq!(enforcer.applied.len(), 1, "(units): expected the unit kept");
@@ -4389,7 +4393,7 @@ dc = 5
         let state = enforcer.status()[0].state.clone();
 
         assert!(
-            matches!(&state, ActionState::Failed { error } if error.contains("received: 5")),
+            matches!(&state, ActionState::Failed { error } if error.to_string().contains("received: 5")),
             "(command that exited 5): expected Failed naming the exit code | received: {state:?}"
         );
         assert_eq!(
@@ -4806,7 +4810,9 @@ dc = 5
         assert_eq!(
             enforcer.status()[0].state,
             ActionState::Failed {
-                error: r"run C:\apply.exe: expected exit code 0 | received: 1".into()
+                error: Failure::Stated(
+                    r"run C:\apply.exe: expected exit code 0 | received: 1".into()
+                )
             },
             "(command exiting 1): expected the failure as the state"
         );
@@ -4978,9 +4984,7 @@ dc = 5
         assert_eq!(
             fixture.state(),
             ActionState::Failed {
-                error: "the original value couldn't be saved, so nothing was changed: \
-                        the fake store refuses to save"
-                    .into()
+                error: Failure::OriginalNotSaved { error: "the fake store refuses to save".into() }
             },
             "(entry state after a failed save): expected Failed with the store's reason"
         );
@@ -5086,7 +5090,7 @@ dc = 5
         );
         let state = restarted.status()[0].state.clone();
         assert!(
-            matches!(&state, ActionState::Failed { error } if error.contains("applied.toml couldn't be read")),
+            matches!(&state, ActionState::Failed { error } if error.to_string().contains("applied.toml couldn't be read")),
             "(entry state while the originals can't be read): expected Failed with the reason | received: {state:?}"
         );
         let said = details_of_kind(&restarted, HistoryKind::Failed);
@@ -6177,7 +6181,7 @@ dc = 5
 
     #[test]
     fn combined_state_is_the_most_severe_part() {
-        let failed = ActionState::Failed { error: "x".into() };
+        let failed = ActionState::Failed { error: Failure::Stated("x".into()) };
         let not_applicable = ActionState::NotApplicable { reason: Inapplicable::NoPlanHasSetting };
         assert_eq!(combine([].iter()), ActionState::Unknown);
         assert_eq!(
@@ -6210,10 +6214,7 @@ dc = 5
 
     /// `second` refused for clashing with `first`, as the service says it.
     fn second_is_refused() -> HashMap<String, Refusal> {
-        let refusal = Refusal {
-            reason: "second sets the same setting as first, but to something else.".into(),
-            target: format!(r"HKLM\{KEY}\Value"),
-        };
+        let refusal = Refusal { reason: clash_with("first"), target: format!(r"HKLM\{KEY}\Value") };
         HashMap::from([("second".to_owned(), refusal)])
     }
 
@@ -6238,10 +6239,10 @@ dc = 5
         );
         let states: Vec<ActionState> =
             fixture.enforcer.status().into_iter().map(|status| status.state).collect();
-        let reason = "second sets the same setting as first, but to something else.";
+        let reason = clash_with("first");
         assert_eq!(
             states,
-            [ActionState::Compliant, ActionState::Failed { error: reason.into() }],
+            [ActionState::Compliant, ActionState::Failed { error: reason }],
             "(entry states): expected the first Compliant and the second Failed with the reason"
         );
         assert!(fixture.enforcer.status()[1].enabled, "(second): expected it still turned on");
@@ -6255,9 +6256,7 @@ dc = 5
         let lines = details_of_kind(&fixture.enforcer, HistoryKind::Failed);
         assert_eq!(
             lines,
-            [format!(
-                r"HKLM\{KEY}\Value: second sets the same setting as first, but to something else."
-            )],
+            [format!(r"HKLM\{KEY}\Value: {}", clash_with("first"))],
             "(Failed lines after the same refusal twice): expected one, naming the value"
         );
     }
@@ -6280,7 +6279,7 @@ dc = 5
 
         let mut other_reason = second_is_refused();
         if let Some(refusal) = other_reason.get_mut("second") {
-            refusal.reason = "second sets the same setting as third, but to something else.".into();
+            refusal.reason = clash_with("third");
         }
         restarted.set_refused(other_reason);
         assert_eq!(
@@ -6357,7 +6356,7 @@ dc = 5
     /// `id` refused for clashing with another entry, as the service says it.
     fn refusing(id: &str) -> HashMap<String, Refusal> {
         let refusal = Refusal {
-            reason: format!("{id} sets the same setting as another entry, but to something else."),
+            reason: clash_with(&format!("{id}-other")),
             target: format!(r"HKLM\{KEY}\Value"),
         };
         HashMap::from([(id.to_owned(), refusal)])
@@ -6456,7 +6455,7 @@ dc = 5
 
         let refused = HashMap::from([(
             "b".to_owned(),
-            Refusal { reason: "b clashes with a.".into(), target: format!(r"HKLM\{KEY}\Y") },
+            Refusal { reason: clash_with("a"), target: format!(r"HKLM\{KEY}\Y") },
         )]);
         enforcer.set_refused(refused);
         enforcer.reconcile();
@@ -6510,7 +6509,7 @@ dc = 5
 
         let refused = HashMap::from([(
             "b".to_owned(),
-            Refusal { reason: "b clashes with a.".into(), target: format!(r"HKCU\{KEY}\Value") },
+            Refusal { reason: clash_with("a"), target: format!(r"HKCU\{KEY}\Value") },
         )]);
         enforcer.set_refused(refused);
         enforcer.reconcile();

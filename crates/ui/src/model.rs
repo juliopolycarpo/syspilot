@@ -10,9 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
-    ActionState, DriverState, EntryStatus, FanAvailability, FanChannelStatus, FanPhase, FanStatus,
-    HistoryEvent, HistoryKind, Inapplicable, POWER_HISTORY_ID, Request, ServiceStatus, SystemInfo,
-    UpdateState, UpdateStatus, tuning_history_device,
+    ActionState, DriverState, EntryStatus, Failure, FanAvailability, FanChannelStatus, FanPhase,
+    FanStatus, HistoryEvent, HistoryKind, Inapplicable, POWER_HISTORY_ID, Request, ServiceStatus,
+    SystemError, SystemErrorKind, SystemInfo, UpdateState, UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -542,19 +542,28 @@ pub fn entry_note(status: &EntryStatus, language: Language) -> Option<String> {
                 Language::French => format!("Autre chose modifie sans cesse ce paramètre. SysPilot a cessé de le rétablir et réessaiera dans {wait}."),
             })
         }
-        ActionState::NotEnforceable { reason } => Some(match language {
-            Language::English => format!("Windows doesn't allow this change. {reason}"),
-            Language::PortugueseBrazil => format!("O Windows não permite esta alteração. {reason}"),
-            Language::Spanish => format!("Windows no permite este cambio. {reason}"),
-            Language::French => format!("Windows n'autorise pas cette modification. {reason}"),
-        }),
+        ActionState::NotEnforceable { reason } => {
+            let lead = language.pick(Text {
+                en: "Windows doesn't allow this change.",
+                pt_br: "O Windows não permite esta alteração.",
+                es: "Windows no permite este cambio.",
+                fr: "Windows n'autorise pas cette modification.",
+            });
+            Some(match windows_words(reason, language) {
+                Some(words) => format!("{lead} {words}"),
+                None => lead.to_owned(),
+            })
+        }
         ActionState::NotApplicable { reason } => Some(inapplicable_text(reason, language)),
-        ActionState::Failed { error } => Some(match language {
-            Language::English => format!("This couldn't be applied. {error}"),
-            Language::PortugueseBrazil => format!("Não foi possível aplicar. {error}"),
-            Language::Spanish => format!("No se pudo aplicar. {error}"),
-            Language::French => format!("Cela n'a pas pu être appliqué. {error}"),
-        }),
+        ActionState::Failed { error } => {
+            let lead = language.pick(Text {
+                en: "This couldn't be applied.",
+                pt_br: "Não foi possível aplicar.",
+                es: "No se pudo aplicar.",
+                fr: "Cela n'a pas pu être appliqué.",
+            });
+            Some(format!("{lead} {}", failure_text(error, language)))
+        }
         ActionState::Unknown if status.enabled => Some(
             language
                 .pick(Text {
@@ -1559,6 +1568,101 @@ static DECIMAL_SEPARATOR: OnceLock<char> = OnceLock::new();
 pub fn use_decimal_separator(separator: char) {
     // A second call changes nothing: the format is read once, at start.
     let _ = DECIMAL_SEPARATOR.set(separator);
+}
+
+/// Windows' own text for a Win32 error code in a language, set once at start
+/// by [`use_system_messages`]. Unset, as in the tests, a refusal is worded
+/// without it.
+static SYSTEM_MESSAGES: OnceLock<fn(u32, Language) -> Option<String>> = OnceLock::new();
+
+/// Words Windows errors with `lookup` from now on: Windows' message for a
+/// code, in the app's language where Windows has it. The first call wins.
+pub fn use_system_messages(lookup: fn(u32, Language) -> Option<String>) {
+    // A second call changes nothing: the lookup is chosen once, at start.
+    let _ = SYSTEM_MESSAGES.set(lookup);
+}
+
+/// A sentence for `error`: what was refused in `language`, then Windows' own
+/// words for its code when there are some. The operation and its registry
+/// path are left out: they are technical detail, in the history.
+pub fn system_error_text(error: &SystemError, language: Language) -> String {
+    let lead = match error.kind {
+        SystemErrorKind::AccessDenied => language.pick(Text {
+            en: "Windows refused access.",
+            pt_br: "O Windows negou o acesso.",
+            es: "Windows denegó el acceso.",
+            fr: "Windows a refusé l'accès.",
+        }),
+        SystemErrorKind::NotFound => language.pick(Text {
+            en: "Windows couldn't find what this changes.",
+            pt_br: "O Windows não encontrou o que isto altera.",
+            es: "Windows no encontró lo que esto cambia.",
+            fr: "Windows n'a pas trouvé ce que ceci modifie.",
+        }),
+        SystemErrorKind::TimedOut => language.pick(Text {
+            en: "It took too long and was stopped.",
+            pt_br: "Demorou demais e foi interrompido.",
+            es: "Tardó demasiado y se detuvo.",
+            fr: "Cela a pris trop de temps et a été arrêté.",
+        }),
+        SystemErrorKind::Other => language.pick(Text {
+            en: "Windows reported an error.",
+            pt_br: "O Windows informou um erro.",
+            es: "Windows informó de un error.",
+            fr: "Windows a signalé une erreur.",
+        }),
+    };
+    match windows_words(error, language) {
+        Some(words) => format!("{lead} {words}"),
+        None => lead.to_owned(),
+    }
+}
+
+/// Windows' own words for `error`'s code in `language`, as a sentence, if it
+/// has a code and Windows has a message for it.
+fn windows_words(error: &SystemError, language: Language) -> Option<String> {
+    if error.code == 0 {
+        return None;
+    }
+    let lookup = SYSTEM_MESSAGES.get()?;
+    lookup(error.code, language).map(|message| sentence(&message))
+}
+
+/// Why an action couldn't be applied, as sentences in `language`.
+pub fn failure_text(failure: &Failure, language: Language) -> String {
+    match failure {
+        Failure::System(error) => system_error_text(error, language),
+        Failure::Stated(text) => sentence(text),
+        Failure::OriginalNotSaved { error } => {
+            let lead = language.pick(Text {
+                en: "The value that was there couldn't be saved, so nothing was changed.",
+                pt_br: "Não foi possível salvar o valor que havia antes, então nada foi alterado.",
+                es: "No se pudo guardar el valor que había, así que no se cambió nada.",
+                fr: "La valeur d'origine n'a pas pu être enregistrée, rien n'a donc été modifié.",
+            });
+            format!("{lead} {}", sentence(error))
+        }
+        Failure::Clash { first_id, first_title } => {
+            // A catalog entry has its title in every language; a custom
+            // action has only the one its author wrote.
+            let title = syspilot_text::catalog::tweak(language, first_id)
+                .map_or(first_title.as_str(), |text| text.title.as_str());
+            match language {
+                Language::English => format!(
+                    "\"{title}\" sets the same setting to something else. Turn \"{title}\" off first."
+                ),
+                Language::PortugueseBrazil => format!(
+                    "\"{title}\" define a mesma configuração com outro valor. Desative \"{title}\" primeiro."
+                ),
+                Language::Spanish => format!(
+                    "\"{title}\" establece la misma configuración con otro valor. Desactiva primero \"{title}\"."
+                ),
+                Language::French => format!(
+                    "«\u{a0}{title}\u{a0}» définit le même paramètre avec une autre valeur. Désactivez d'abord «\u{a0}{title}\u{a0}»."
+                ),
+            }
+        }
+    }
 }
 
 /// `value` with `places` decimals and the regional decimal separator.
@@ -3661,12 +3765,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 "on, contested",
             ),
             (
-                text(true, ActionState::NotEnforceable { reason: "x".into() }, false),
+                text(
+                    true,
+                    ActionState::NotEnforceable {
+                        reason: SystemError {
+                            context: "x".into(),
+                            kind: SystemErrorKind::AccessDenied,
+                            code: 5,
+                        },
+                    },
+                    false,
+                ),
                 Some("Blocked by Windows"),
                 "on, not enforceable",
             ),
             (
-                text(true, ActionState::Failed { error: "x".into() }, false),
+                text(true, ActionState::Failed { error: Failure::Stated("x".into()) }, false),
                 Some("Failed"),
                 "on, failed",
             ),
@@ -3828,6 +3942,35 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let (other, _) =
             weakens_question("Allow forcing a crash from the keyboard", "x", Language::English);
         assert_eq!(other, question);
+    }
+
+    #[test]
+    fn a_refusal_is_worded_in_the_language_without_its_registry_path() {
+        // The tests set no system message lookup, so only SysPilot's words show.
+        let denied = SystemError {
+            context: r"write HKLM\SOFTWARE\X\Value".into(),
+            kind: SystemErrorKind::AccessDenied,
+            code: 5,
+        };
+        for language in Language::ALL {
+            let text = system_error_text(&denied, language);
+            assert!(
+                !text.contains("HKLM") && !text.contains("access denied"),
+                "({language:?} refusal): expected no path and no English | received: {text:?}"
+            );
+        }
+        assert_eq!(system_error_text(&denied, Language::French), "Windows a refusé l'accès.");
+        let failure = Failure::Clash { first_id: "other.x".into(), first_title: "My value".into() };
+        assert_eq!(
+            failure_text(&failure, Language::Spanish),
+            "\"My value\" establece la misma configuración con otro valor. Desactiva primero \"My value\"."
+        );
+        let stated = Failure::Stated(r"run C:\x.exe: expected exit code 0 | received: 1".into());
+        assert_eq!(
+            failure_text(&stated, Language::French),
+            r"Run C:\x.exe: expected exit code 0 | received: 1.",
+            "(a command's own words): expected them kept"
+        );
     }
 
     #[test]
