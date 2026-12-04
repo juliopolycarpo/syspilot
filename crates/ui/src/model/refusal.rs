@@ -64,6 +64,12 @@ fn connection_text(problem: &ConnectionProblem, language: Language) -> String {
             es: "El servicio no respondió a tiempo.",
             fr: "Le service n'a pas répondu à temps.",
         }),
+        ConnectionProblem::TooMany => language.pick(Text {
+            en: "SysPilot has too many connections open from this account. Close other SysPilot windows and try again.",
+            pt_br: "O SysPilot tem conexões demais abertas nesta conta. Feche outras janelas do SysPilot e tente novamente.",
+            es: "SysPilot tiene demasiadas conexiones abiertas desde esta cuenta. Cierra otras ventanas de SysPilot y vuelve a intentarlo.",
+            fr: "SysPilot a trop de connexions ouvertes depuis ce compte. Fermez les autres fenêtres de SysPilot et réessayez.",
+        }),
         ConnectionProblem::CantConnect(error) => {
             let lead = language.pick(Text {
                 en: "SysPilot can't connect to its service.",
@@ -666,6 +672,7 @@ mod tests {
             Failure::Connection(ConnectionProblem::Closed),
             Failure::Connection(ConnectionProblem::Broken),
             Failure::Connection(ConnectionProblem::TimedOut),
+            Failure::Connection(ConnectionProblem::TooMany),
             Failure::Connection(ConnectionProblem::CantConnect(denied())),
         ];
         for language in Language::ALL {
