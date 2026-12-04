@@ -18,7 +18,7 @@ fn action_row(
     (remove, toggle): (Callback<()>, Callback<bool>),
 ) -> KeyedView {
     let status = app.snapshot.states.iter().find(|status| status.id == custom.id);
-    let badge = status.and_then(|status| model::entry_badge(status, false));
+    let badge = status.and_then(|status| model::entry_badge(status, false, app.language));
     let mut title_line = vec![KeyedView::new("title", widgets::strong(&custom.title))];
     if let Some(badge) = &badge {
         title_line.push(KeyedView::new("badge", widgets::badge(badge, app.palette)));
@@ -29,7 +29,7 @@ fn action_row(
         "what",
         widgets::dim(custom.action.describe()).is_text_selection_enabled(true),
     ));
-    if let Some(note) = status.and_then(model::entry_note) {
+    if let Some(note) = status.and_then(|status| model::entry_note(status, app.language)) {
         let tone = badge.as_ref().map_or(Tone::Neutral, |badge| badge.tone);
         text.push(KeyedView::new("note", widgets::toned(widgets::body(note), tone, app.palette)));
     }
@@ -40,9 +40,15 @@ fn action_row(
             Button::new()
                 .is_enabled(app.can_change())
                 .on_click(remove)
-                .automation_name(model::custom_remove_name(&custom.title))
+                .automation_name(model::custom_remove_name(&custom.title, app.language))
                 .content("Remove"),
-            switch(&custom.title, app.switch_position(&custom.id), app.can_change(), toggle),
+            switch(
+                &custom.title,
+                app.switch_position(&custom.id),
+                app.can_change(),
+                app.language,
+                toggle,
+            ),
         ));
     let row = widgets::beside(StackPanel::new().spacing(GAP_TIGHT).keyed_children(text), controls);
     KeyedView::new(custom.id.clone(), widgets::card().content(row))
@@ -302,9 +308,12 @@ mod tests {
                 Button::new()
                     .is_enabled(true)
                     .on_click(remove)
-                    .automation_name(model::custom_remove_name("Keep Num Lock on"))
+                    .automation_name(model::custom_remove_name(
+                        "Keep Num Lock on",
+                        syspilot_text::Language::English,
+                    ))
                     .content("Remove"),
-                switch("Keep Num Lock on", on, true, toggle),
+                switch("Keep Num Lock on", on, true, syspilot_text::Language::English, toggle),
             ));
         let row =
             widgets::beside(StackPanel::new().spacing(GAP_TIGHT).keyed_children(text), controls);
@@ -371,7 +380,7 @@ mod tests {
             drift_count: 3,
             last_drift_unix: None,
         };
-        let note = model::entry_note(&status)
+        let note = model::entry_note(&status, syspilot_text::Language::English)
             .unwrap_or_else(|| panic!("(contested status): expected a note"));
         let app = App::showing(Snapshot { states: vec![status], ..Snapshot::default() });
         let pair = callbacks();

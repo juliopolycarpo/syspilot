@@ -42,6 +42,7 @@ param(
     [string[]] $Levels = @('simple', 'advanced'),
     [string[]] $Themes = @('dark', 'light'),
     [string] $Scenario = 'healthy',
+    [string] $Language = '',
     [string] $Profile = 'debug',
     # Seconds to let the page settle before the capture.
     [int] $SettleSeconds = 5
@@ -62,8 +63,11 @@ foreach ($theme in $Themes) {
             if ($level -eq 'simple' -and $page -in 'fans', 'tuning', 'custom-actions', 'history') {
                 continue
             }
-            $process = Start-Process $app -PassThru -ArgumentList '--demo', $Scenario,
-                '--page', $page, '--level', $level, '--theme', $theme
+            $argsList = @('--demo', $Scenario, '--page', $page, '--level', $level, '--theme', $theme)
+            if ($Language -ne '') {
+                $argsList += @('--language', $Language)
+            }
+            $process = Start-Process $app -PassThru -ArgumentList $argsList
             try {
                 # The settling time counts from the window, not from the
                 # start of the process: a slow start would eat it.

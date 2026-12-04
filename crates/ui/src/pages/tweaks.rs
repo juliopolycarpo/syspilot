@@ -1,6 +1,7 @@
 //! The tweaks of one category.
 
 use syspilot_proto::catalog::Category;
+use syspilot_text::Language;
 use windows_reactor::*;
 
 use crate::app::{Action, App, Flip, Message, Press};
@@ -8,22 +9,28 @@ use crate::keys;
 use crate::model::{self, Tone, TweakDetails, TweakRow, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
-/// A switch with fixed English labels (the control's own follow the
+/// A switch with fixed labels in `language` (the control's own follow the
 /// Windows display language, which would mix languages).
-pub fn switch(name: &str, on: bool, usable: bool, on_toggled: Callback<bool>) -> View {
-    switch_control(name, on, usable).on_toggled(on_toggled).into()
+pub fn switch(
+    name: &str,
+    on: bool,
+    usable: bool,
+    language: Language,
+    on_toggled: Callback<bool>,
+) -> View {
+    switch_control(name, on, usable, language).on_toggled(on_toggled).into()
 }
 
 /// [`switch`] with no handler, for one that only shows a state.
-pub fn switch_control(name: &str, on: bool, usable: bool) -> ToggleSwitch {
+pub fn switch_control(name: &str, on: bool, usable: bool, language: Language) -> ToggleSwitch {
     ToggleSwitch::new()
         .is_on(on)
         .is_enabled(usable)
         .automation_name(name)
         .min_width(0.0)
         .vertical_alignment(VerticalAlignment::Center)
-        .on_content("On")
-        .off_content("Off")
+        .on_content(language.pick("On", "Ativado"))
+        .off_content(language.pick("Off", "Desativado"))
 }
 
 /// Title, state and summary on the left; the switch on the right.
@@ -41,11 +48,9 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
         text.push(KeyedView::new("note", widgets::toned(widgets::body(note), tone, app.palette)));
     }
     if row.restored > 0 && row.enabled {
-        let times =
-            if row.restored == 1 { "once".to_owned() } else { format!("{} times", row.restored) };
         text.push(KeyedView::new(
             "restored",
-            widgets::caption(format!("Something changed it and SysPilot put it back {times}.")),
+            widgets::caption(syspilot_text::format::restored_times(app.language, row.restored)),
         ));
     }
 
@@ -54,6 +59,7 @@ fn summary(app: &App, row: &TweakRow, context: &ViewContext<App>) -> View {
             &row.title,
             app.switch_position(&row.id),
             row.available && app.can_change(),
+            app.language,
             app.flip(Flip::Toggle(row.id.clone()), context),
         )
     });
@@ -74,10 +80,15 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
         .iter()
         .map(|(label, value)| KeyedView::new(*label, widgets::fact(*label, value)))
         .collect();
+    let language = app.language;
     for (index, (setting, current)) in details.settings.iter().enumerate() {
-        let label = if index == 0 { "Sets" } else { "" };
-        let value =
-            if current.is_empty() { setting.clone() } else { format!("{setting}\nNow: {current}") };
+        let label = if index == 0 { language.pick("Sets", "Define") } else { "" };
+        let value = if current.is_empty() {
+            setting.clone()
+        } else {
+            let now = language.pick("Now", "Agora");
+            format!("{setting}\n{now}: {current}")
+        };
         lines.push(KeyedView::new(format!("setting-{index}"), widgets::fact(label, value)));
     }
     lines.push(KeyedView::new("id", widgets::fact("ID", &row.id)));
@@ -85,7 +96,7 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
     let mut actions: Vec<KeyedView> = vec![KeyedView::new(
         "source",
         widgets::link(
-            "Microsoft's documentation",
+            language.pick("Microsoft's documentation", "Documentação da Microsoft"),
             details.source.clone(),
             app.press(Press::OpenLink(details.source.clone()), context),
         ),
@@ -97,8 +108,8 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
             Button::new()
                 .is_enabled(app.can_start(&Action::Reapply(row.id.clone())))
                 .on_click(app.press(Press::Reapply(row.id.clone()), context))
-                .automation_name(model::tweak_apply_again_name(&row.title))
-                .content("Apply again"),
+                .automation_name(model::tweak_apply_again_name(&row.title, language))
+                .content(language.pick("Apply again", "Aplicar novamente")),
         ));
     }
     lines.push(KeyedView::new(
@@ -119,16 +130,20 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
         // the page again with that row open and its details in place.
         let open = app.details_open.contains(&row.id);
         let content = open
-            .then(|| model::tweak_details(&app.snapshot, &row.id))
+            .then(|| model::tweak_details(&app.snapshot, &row.id, app.language))
             .flatten()
             .map(|found| details(app, row, &found, context));
+        let details_name = match app.language {
+            Language::English => format!("Details of {}", row.title),
+            Language::PortugueseBrazil => format!("Detalhes de {}", row.title),
+        };
         let expander = Expander::new()
             .is_expanded(open)
             .on_is_expanded_changed(app.flip(Flip::ShowDetails(row.id.clone()), context))
             .horizontal_alignment(HorizontalAlignment::Stretch)
             // Named, so that a screen reader says which tweak the details are
             // of; the switch inside carries the tweak's own title.
-            .automation_name(format!("Details of {}", row.title))
+            .automation_name(details_name)
             .header(Border::new().padding(Thickness::xy(0.0, GAP_MEDIUM)).content(summary));
         match content {
             Some(content) => expander.content(content).into(),
@@ -147,8 +162,9 @@ const FILTER_WIDTH: f64 = 320.0;
 /// filter on a long list, then the tweaks, then the checks under their own
 /// heading. The Power page lists its category's tweaks with this too.
 pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec<KeyedView> {
+    let language = app.language;
     let level = app.level();
-    let rows = model::tweak_rows(&app.snapshot, category, level, &app.filter);
+    let rows = model::tweak_rows(&app.snapshot, category, level, &app.filter, language);
     let mut content: Vec<KeyedView> = Vec::new();
     // With no filter the rows are every visible tweak: count them without
     // walking the catalog a second time.
@@ -166,9 +182,12 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
             widgets::with_keys(
                 TextBox::new()
                     .text(app.filter.clone())
-                    .placeholder_text("Filter by name, description or ID")
+                    .placeholder_text(language.pick(
+                        "Filter by name, description or ID",
+                        "Filtrar por nome, descrição ou ID",
+                    ))
                     .on_text_changed(widgets::on_text(context, Message::Filter))
-                    .automation_name("Filter")
+                    .automation_name(language.pick("Filter", "Filtrar"))
                     .width(FILTER_WIDTH),
                 widgets::on_enter_escape(
                     context,
@@ -183,12 +202,15 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
                 "clear",
                 Button::new()
                     .on_click(context.message(Message::Filter(String::new())))
-                    .content("Clear"),
+                    .content(language.pick("Clear", "Limpar")),
             ));
+            let shown = match language {
+                Language::English => format!("{} of {unfiltered} shown", rows.len()),
+                Language::PortugueseBrazil => format!("{} de {unfiltered} exibidos", rows.len()),
+            };
             filter_bar.push(KeyedView::new(
                 "count",
-                widgets::caption(format!("{} of {unfiltered} shown", rows.len()))
-                    .vertical_alignment(VerticalAlignment::Center),
+                widgets::caption(shown).vertical_alignment(VerticalAlignment::Center),
             ));
         }
         content.push(KeyedView::new(
@@ -202,9 +224,13 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     if rows.is_empty() {
         let nothing = if app.filter.trim().is_empty() {
             let advanced = model::tweak_count(&app.snapshot, category, ViewLevel::Advanced);
-            model::empty_listing_text(level, advanced).to_owned()
+            model::empty_listing_text(level, advanced, language).to_owned()
         } else {
-            format!("Nothing here matches \"{}\".", app.filter.trim())
+            let query = app.filter.trim();
+            match language {
+                Language::English => format!("Nothing here matches \"{query}\"."),
+                Language::PortugueseBrazil => format!("Nada aqui corresponde a \"{query}\"."),
+            }
         };
         content.push(KeyedView::new("empty", widgets::dim(nothing)));
     }
@@ -216,12 +242,16 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
         content.extend(members.into_iter().map(|tweak| row(app, tweak, context)));
     }
     if !checks.is_empty() {
-        content.push(KeyedView::new("checks-heading", widgets::heading("Checks")));
+        content.push(KeyedView::new(
+            "checks-heading",
+            widgets::heading(language.pick("Checks", "Verificações")),
+        ));
         content.push(KeyedView::new(
             "checks-note",
-            widgets::dim(
+            widgets::dim(language.pick(
                 "SysPilot only reports these. Windows or the BIOS decides them, so there is nothing to switch.",
-            ),
+                "O SysPilot apenas informa estes itens. O Windows ou a BIOS os controlam, então não há nada para alternar.",
+            )),
         ));
         content.extend(checks.into_iter().map(|check| row(app, check, context)));
     }
@@ -230,15 +260,23 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
 
 /// The page of one category.
 pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
+    let language = app.language;
     let (on, all) = model::category_count(&app.snapshot, category, app.level());
     let mut content = Vec::new();
-    if let Some(note) = model::category_note(category) {
+    if let Some(note) = model::category_note(category, language) {
         content.push(KeyedView::new("note", widgets::body(note)));
     }
     content.extend(listing(app, category, context));
-    let count = if all == 0 { String::new() } else { format!(" {on} of {all} on.") };
-    let subtitle = format!("{}{count}", model::category_blurb(category));
-    widgets::page(model::category_name(category), &subtitle, content)
+    let count = if all == 0 {
+        String::new()
+    } else {
+        match language {
+            Language::English => format!(" {on} of {all} on."),
+            Language::PortugueseBrazil => format!(" {on} de {all} ativados."),
+        }
+    };
+    let subtitle = format!("{}{count}", model::category_blurb(category, language));
+    widgets::page(model::category_name(category, language), &subtitle, content)
 }
 
 #[cfg(test)]
@@ -248,10 +286,11 @@ mod tests {
     #[test]
     fn a_switch_is_the_shown_switch_with_a_handler() {
         let handler = Callback::new(|_on: bool| {});
-        let expected: View =
-            switch_control("Telemetry", true, true).on_toggled(handler.clone()).into();
+        let expected: View = switch_control("Telemetry", true, true, Language::English)
+            .on_toggled(handler.clone())
+            .into();
         assert_eq!(
-            switch("Telemetry", true, true, handler),
+            switch("Telemetry", true, true, Language::English, handler),
             expected,
             "(switch): expected the shown switch plus the handler"
         );
@@ -269,7 +308,7 @@ mod tests {
             .off_content("Off")
             .into();
         assert_eq!(
-            View::from(switch_control("Follow curves", false, false)),
+            View::from(switch_control("Follow curves", false, false, Language::English)),
             expected,
             "(shown switch): expected On and Off labels, its name, and no handler"
         );

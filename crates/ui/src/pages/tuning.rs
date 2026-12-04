@@ -112,12 +112,12 @@ fn limit(
     context: &ViewContext<App>,
 ) -> View {
     let shown = model::tuning_shown_value(control, app.tuning_drafts.get(&device.key));
-    let name = model::tuning_control_name(control.kind);
+    let name = model::tuning_control_name(control.kind, app.language);
     let unit = control.unit.suffix();
     let text = StackPanel::new().spacing(GAP_TIGHT).children((
         widgets::body(name),
-        widgets::caption(model::tuning_control_detail(control.kind)),
-        widgets::caption(model::tuning_control_hint(control, shown)),
+        widgets::caption(model::tuning_control_detail(control.kind, app.language)),
+        widgets::caption(model::tuning_control_hint(control, shown, app.language)),
     ));
     let input = value_input(
         app,
@@ -150,7 +150,7 @@ fn cell(
     let mut parts = vec![KeyedView::new("input", entry)];
     // No line at all when there is nothing to say, so that a table at its
     // defaults stays compact.
-    let note = model::tuning_cell_note(control, shown);
+    let note = model::tuning_cell_note(control, shown, app.language);
     if !note.is_empty() {
         parts.push(KeyedView::new("note", widgets::caption(note)));
     }
@@ -263,7 +263,8 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
         widgets::caption(standing)
     };
     let key = || device.key.clone();
-    let [save_name, discard_name, defaults_name] = model::tuning_action_names(&device.name);
+    let [save_name, discard_name, defaults_name] =
+        model::tuning_action_names(&device.name, app.language);
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(GAP_SMALL)
@@ -295,7 +296,7 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
 /// The name of a device with its state, and what its values are set through.
 fn title(app: &App, device: &TuningDevice) -> View {
     let mut line: Vec<KeyedView> = vec![KeyedView::new("name", widgets::strong(&device.name))];
-    if let Some(badge) = model::tuning_badge(&device.state) {
+    if let Some(badge) = model::tuning_badge(&device.state, app.language) {
         line.push(KeyedView::new("badge", widgets::badge(&badge, app.palette)));
     }
     if app.tuning_drafts.contains_key(&device.key) {
@@ -315,7 +316,7 @@ fn title(app: &App, device: &TuningDevice) -> View {
 
 /// What the state of a device means, with "Apply again" where that helps.
 fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<View> {
-    let (text, again) = model::tuning_note(state)?;
+    let (text, again) = model::tuning_note(state, app.language)?;
     let tone = match state {
         TuningState::Failed { .. } => Tone::Bad,
         TuningState::Missing | TuningState::Different => Tone::Neutral,
@@ -325,7 +326,7 @@ fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<Vi
         Button::new()
             .is_enabled(app.can_start(&Action::ApplyTuning))
             .on_click(context.message(Message::ApplyTuning))
-            .automation_name(model::TUNING_APPLY_AGAIN_NAME)
+            .automation_name(model::tuning_apply_again_name(app.language))
             .content("Apply again")
             .into()
     });
@@ -339,7 +340,7 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
         Button::new()
             .is_enabled(app.can_change())
             .on_click(app.press(Press::RemoveTuning(device.key.clone()), context))
-            .automation_name(model::tuning_remove_name(&device.name))
+            .automation_name(model::tuning_remove_name(&device.name, app.language))
             .content("Remove")
             .into()
     } else {
@@ -347,6 +348,7 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             &format!("Tuning of {}", device.name),
             app.tuning_switch_position(device),
             app.can_change(),
+            app.language,
             app.flip(Flip::TuningEnabled(device.key.clone()), context),
         )
     };

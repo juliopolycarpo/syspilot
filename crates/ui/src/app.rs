@@ -15,6 +15,7 @@ use syspilot_proto::profile::{CustomAction, LoggingConfig, UpdateMode};
 use syspilot_proto::region::RegionChoices;
 use syspilot_proto::tuning::{TuningDevice, TuningSetting};
 use syspilot_proto::win::high_contrast;
+use syspilot_text::{Language, LanguageChoice};
 use windows_reactor::*;
 
 use crate::backend::{Backend, BackendHandle, Change, Failure, Listener};
@@ -57,6 +58,8 @@ pub struct Launch {
     pub level: Option<ViewLevel>,
     /// Colours to use for this run instead of the stored ones.
     pub theme: Option<Theme>,
+    /// Display language to use for this run instead of the stored preference.
+    pub language: Option<Language>,
     /// Arguments to start the app again with, e.g. elevated.
     pub arguments: Vec<String>,
     /// Arguments for the service executable to install and start the
@@ -157,19 +160,19 @@ impl Page {
     }
 
     /// Name in the pane.
-    pub fn label(self) -> &'static str {
+    pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Home => "Home",
-            Self::Power => model::category_name(Category::Power),
-            Self::Region => model::category_name(Category::Region),
-            Self::Tweaks(category) => model::category_name(category),
-            Self::Sensors => "Sensors",
-            Self::Fans => "Fans",
-            Self::Tuning => "Tuning",
-            Self::System => "System",
-            Self::Custom => "Custom actions",
-            Self::History => "History",
-            Self::Settings => "Settings",
+            Self::Home => language.pick("Home", "Início"),
+            Self::Power => model::category_name(Category::Power, language),
+            Self::Region => model::category_name(Category::Region, language),
+            Self::Tweaks(category) => model::category_name(category, language),
+            Self::Sensors => language.pick("Sensors", "Sensores"),
+            Self::Fans => language.pick("Fans", "Ventoinhas"),
+            Self::Tuning => language.pick("Tuning", "Ajuste fino"),
+            Self::System => language.pick("System", "Sistema"),
+            Self::Custom => language.pick("Custom actions", "Ações personalizadas"),
+            Self::History => language.pick("History", "Histórico"),
+            Self::Settings => language.pick("Settings", "Configurações"),
         }
     }
 
@@ -394,6 +397,8 @@ pub enum Message {
     ShowAdvanced(bool),
     /// A theme was picked by index.
     PickTheme(Option<usize>),
+    /// A language choice was picked by index.
+    PickLanguage(Option<usize>),
     /// "Restart as administrator".
     Elevate,
     /// "Start the service", which installs it first if needed.
@@ -513,6 +518,8 @@ pub struct App {
     pub page: Page,
     /// The user's choices about the app.
     pub preferences: Preferences,
+    /// Active display language, resolved from CLI override, preference or Windows.
+    pub language: Language,
     /// Text in the tweak filter box.
     pub filter: String,
     /// Switch positions the user chose that the service has not confirmed.
@@ -1094,10 +1101,16 @@ impl App {
                 }
                 // The update goes on; only the window that follows it is
                 // missing, and the user should know why the app stays.
-                Err(error) => self.fail(format!(
-                    "The update is installing, but its progress window didn't open: {error}. \
-                     SysPilot closes when the installation starts."
-                )),
+                Err(error) => self.fail(match self.language {
+                    Language::English => format!(
+                        "The update is installing, but its progress window didn't open: {error}. \
+                         SysPilot closes when the installation starts."
+                    ),
+                    Language::PortugueseBrazil => format!(
+                        "A atualização está sendo instalada, mas a janela de progresso não abriu: {error}. \
+                         O SysPilot fechará quando a instalação começar."
+                    ),
+                }),
             }
         }
         self.request_done(None, result, context);
@@ -1129,6 +1142,7 @@ impl App {
             page: Page::Home,
             level: None,
             theme: None,
+            language: Some(Language::English),
             arguments: Vec::new(),
             install_arguments: Vec::new(),
             companion_instance: None,
@@ -1150,6 +1164,7 @@ impl App {
         if let Some(theme) = launch.theme {
             preferences.theme = theme;
         }
+        let language = launch.language.unwrap_or_else(|| preferences.language.resolve_for_system());
         Self {
             backend: Arc::clone(&launch.backend.0),
             preferences_store: launch.preferences_store.clone(),
@@ -1173,6 +1188,7 @@ impl App {
             palette: Palette::new(ColorScheme::Dark, high_contrast()),
             page: Page::Home,
             preferences,
+            language,
             filter: String::new(),
             pending: HashMap::new(),
             dialog: None,
@@ -1222,13 +1238,19 @@ impl App {
     /// Works out [`Self::home`] again. Called wherever the snapshot or the
     /// level changes, and nowhere else.
     fn refresh_home(&mut self) {
-        self.home = HomeSummary::new(&self.snapshot, self.level());
+        self.home = HomeSummary::new(&self.snapshot, self.level(), self.language);
     }
 
     fn save_preferences(&mut self) {
         let Some(store) = &self.preferences_store else { return };
         if let Err(error) = store.save(&self.preferences) {
-            self.notice = Some((Tone::Caution, format!("Your choice couldn't be saved. {error}")));
+            let text = match self.language {
+                Language::English => format!("Your choice couldn't be saved. {error}"),
+                Language::PortugueseBrazil => {
+                    format!("Não foi possível salvar sua escolha. {error}")
+                }
+            };
+            self.notice = Some((Tone::Caution, text));
         }
     }
 
@@ -1277,8 +1299,8 @@ impl App {
         if let Some(tweak) = weakening {
             self.dialog = Some(Dialog::Weakens {
                 id,
-                title: tweak.title.clone(),
-                risk: tweak.risk.clone().unwrap_or_default(),
+                title: model::tweak_title(tweak, self.language),
+                risk: model::tweak_risk(tweak, self.language).unwrap_or_default(),
             });
         } else {
             self.send(Some(id.clone()), Request::SetTweak { id, enabled: on }, context);
@@ -1618,13 +1640,33 @@ impl Component for App {
                     self.save_preferences();
                 }
             }
+            Message::PickLanguage(index) => {
+                if let Some(choice) = index.and_then(|index| LanguageChoice::ALL.get(index))
+                    && *choice != self.preferences.language
+                {
+                    self.preferences.language = *choice;
+                    self.language = choice.resolve_for_system();
+                    self.refresh_home();
+                    self.save_preferences();
+                }
+            }
             Message::Elevate => match launch::relaunch_elevated(&self.arguments) {
                 Ok(()) => _ = context.close_window(),
-                Err(error) => self.fail(format!("SysPilot wasn't restarted. {error}")),
+                Err(error) => self.fail(match self.language {
+                    Language::English => format!("SysPilot wasn't restarted. {error}"),
+                    Language::PortugueseBrazil => {
+                        format!("O SysPilot não foi reiniciado. {error}")
+                    }
+                }),
             },
             Message::StartService => {
                 if let Err(error) = launch::run_service_command_elevated(&self.install_arguments) {
-                    self.fail(format!("The service wasn't started. {error}"));
+                    self.fail(match self.language {
+                        Language::English => format!("The service wasn't started. {error}"),
+                        Language::PortugueseBrazil => {
+                            format!("O serviço não foi iniciado. {error}")
+                        }
+                    });
                 }
             }
             Message::OpenLink(link) => {
@@ -1723,8 +1765,9 @@ impl Component for App {
                 // the status changes once the service has the request.
                 let handover = self.companion_instance.as_ref().zip(self.snapshot.status.as_ref());
                 let theme = self.preferences.theme.for_companion();
+                let language = LanguageChoice::from(self.language);
                 let handover = handover.and_then(|(instance, status)| {
-                    launch::Handover::for_update(instance, status, theme)
+                    launch::Handover::for_update(instance, status, theme, language)
                 });
                 let backend = Arc::clone(&self.backend);
                 _ = context.spawn_background(move |_| {
@@ -1765,7 +1808,7 @@ impl Component for App {
     }
 
     fn view(&self, _launch: &Launch, context: &mut ViewContext<Self>) -> View {
-        context.window_title(format!("SysPilot - {}", self.page.label()));
+        context.window_title(format!("SysPilot - {}", self.page.label(self.language)));
         let mut visuals = window_visuals(self.preferences.theme);
         if let Some(icon) = launch::window_icon() {
             visuals = visuals.icon(icon);
@@ -1786,7 +1829,7 @@ impl Component for App {
         });
 
         let content = match &self.link {
-            Link::Connecting => pages::offline::connecting(),
+            Link::Connecting => pages::offline::connecting(self.language),
             Link::NotRunning => pages::offline::not_running(self, context),
             Link::Failed(message) => pages::offline::failed(self, message),
             Link::Ready => self.page_with_banners(context),
@@ -1798,7 +1841,7 @@ impl Component for App {
                 .tag(page.tag())
                 .is_selected(page == self.page)
                 .selects_on_invoked(true)
-                .content(page.label())
+                .content(page.label(self.language))
                 .icon(Icon::font(page.glyph()));
             KeyedView::new(page.tag(), item)
         });
@@ -1815,16 +1858,20 @@ impl Component for App {
                 .keyed_menu_items(menu)
                 .content(content);
 
+        let show_advanced = model::show_advanced(self.language);
         let title_bar = TitleBar::new().title("SysPilot").grid_row(0).right_header(
             CheckBox::new()
                 .is_checked(level == ViewLevel::Advanced)
                 .on_is_checked_changed(widgets::on_checked(context, Message::ShowAdvanced))
-                .automation_name(model::SHOW_ADVANCED)
+                .automation_name(show_advanced)
                 .min_width(0.0)
                 .vertical_alignment(VerticalAlignment::Center)
                 .margin(Thickness::new(0.0, 0.0, widgets::GAP_MEDIUM, 0.0))
-                .content(model::SHOW_ADVANCED)
-                .tooltip("Show technical details, fans, tuning, custom actions and history"),
+                .content(show_advanced)
+                .tooltip(self.language.pick(
+                    "Show technical details, fans, tuning, custom actions and history",
+                    "Mostrar detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico",
+                )),
         );
 
         Grid::new()
@@ -1843,19 +1890,27 @@ impl App {
                 // A mapper that captures nothing: the toolkit finds a callback made
                 // by one unchanged from draw to draw, and so the button too.
                 .on_click(context.callback(|()| Message::Elevate))
-                .content("Restart as administrator");
+                .content(
+                    self.language.pick("Restart as administrator", "Reiniciar como administrador"),
+                );
             banners.push(KeyedView::new(
                 "read-only",
                 widgets::banner(
                     Tone::Neutral,
                     self.palette,
-                    "You can look around, but changing settings needs administrator rights.",
+                    self.language.pick(
+                        "You can look around, but changing settings needs administrator rights.",
+                        "Você pode explorar o aplicativo, mas alterar configurações exige direitos de administrador.",
+                    ),
                     Some(restart.into()),
                 ),
             ));
         }
-        let update =
-            self.snapshot.status.as_ref().and_then(|status| model::update_banner(&status.update));
+        let update = self
+            .snapshot
+            .status
+            .as_ref()
+            .and_then(|status| model::update_banner(&status.update, self.language));
         if let Some((text, offer)) = update {
             // Installing needs an administrator, like every other change.
             let install = (offer && self.can_change()).then(|| {
@@ -1863,7 +1918,7 @@ impl App {
                     .is_enabled(self.can_start(&Action::Update))
                     .style(ButtonStyle::Accent)
                     .on_click(context.callback(|()| Message::InstallUpdate))
-                    .content("Update now")
+                    .content(self.language.pick("Update now", "Atualizar agora"))
                     .into()
             });
             banners.push(KeyedView::new(
@@ -1882,7 +1937,7 @@ impl App {
             let dismiss = Button::new()
                 .style(ButtonStyle::Subtle)
                 .on_click(context.callback(|()| Message::DismissNotice))
-                .content("Dismiss");
+                .content(self.language.pick("Dismiss", "Dispensar"));
             banners.push(KeyedView::new(
                 "notice",
                 widgets::banner(*tone, self.palette, text.clone(), Some(dismiss.into())),
@@ -1890,7 +1945,9 @@ impl App {
         }
 
         let page = match self.page {
-            _ if self.page_is_waiting_for_hardware() => pages::offline::loading_hardware(),
+            _ if self.page_is_waiting_for_hardware() => {
+                pages::offline::loading_hardware(self.language)
+            }
             Page::Home => pages::home::view(self, context),
             Page::Tweaks(category) => pages::tweaks::view(self, category, context),
             Page::Power => pages::power::view(self, context),
@@ -1931,42 +1988,82 @@ impl App {
 
     /// The one dialog of the app; what it asks depends on [`Dialog`].
     fn dialog_view(&self, context: &ViewContext<Self>) -> ContentDialog {
+        let language = self.language;
         let (title, text, agree) = match &self.dialog {
             Some(Dialog::Weakens { title, risk, .. }) => {
-                let (question, text) = model::weakens_question(title, risk);
-                (question, text, "Turn on anyway")
+                let (question, text) = model::weakens_question(title, risk, language);
+                (question, text, language.pick("Turn on anyway", "Ativar mesmo assim"))
             }
-            Some(Dialog::AdvancedLevel) => (
-                format!("{}?", model::SHOW_ADVANCED),
-                "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.".to_owned(),
-                model::SHOW_ADVANCED,
-            ),
+            Some(Dialog::AdvancedLevel) => {
+                let show_advanced = model::show_advanced(language);
+                (
+                    format!("{show_advanced}?"),
+                    language
+                        .pick(
+                            "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.",
+                            "O nível Avançado adiciona configurações que exigem mais cuidado: algumas trocam segurança ou estabilidade por outro benefício, e algumas não podem ser desfeitas exatamente. Cada uma mostra o que altera, qual é o risco e onde a Microsoft documenta.\n\nEle também adiciona ações personalizadas e o histórico do que o SysPilot fez.",
+                        )
+                        .to_owned(),
+                    show_advanced,
+                )
+            }
             Some(Dialog::RemoveCustom { title, .. }) => (
-                format!("Remove \"{title}\"?"),
-                "SysPilot stops enforcing it and puts back what was there before, where that is possible.".to_owned(),
-                "Remove",
+                match language {
+                    Language::English => format!("Remove \"{title}\"?"),
+                    Language::PortugueseBrazil => format!("Remover \"{title}\"?"),
+                },
+                language
+                    .pick(
+                        "SysPilot stops enforcing it and puts back what was there before, where that is possible.",
+                        "O SysPilot para de mantê-la e restaura o valor anterior sempre que possível.",
+                    )
+                    .to_owned(),
+                language.pick("Remove", "Remover"),
             ),
             Some(Dialog::ClearHistory) => (
-                "Clear the history?".to_owned(),
-                "The record of what SysPilot applied, restored and turned off is cleared. Your settings stay as they are.".to_owned(),
-                "Clear",
+                language.pick("Clear the history?", "Limpar o histórico?").to_owned(),
+                language
+                    .pick(
+                        "The record of what SysPilot applied, restored and turned off is cleared. Your settings stay as they are.",
+                        "O registro do que o SysPilot aplicou, restaurou e desativou será apagado. Suas configurações permanecem como estão.",
+                    )
+                    .to_owned(),
+                language.pick("Clear", "Limpar"),
             ),
             Some(Dialog::Tuning { name, .. }) => (
-                format!("Set your own clocks and voltages on {name}?"),
-                "Values the device can't hold make it unstable: the picture can freeze or go black, and Windows can stop. A voltage that is too high makes it hotter and can shorten its life.\n\nIf Windows stops, SysPilot doesn't set these values again by itself after the restart. Turning tuning off puts the driver's defaults back.".to_owned(),
-                "Set these values",
+                match language {
+                    Language::English => format!("Set your own clocks and voltages on {name}?"),
+                    Language::PortugueseBrazil => {
+                        format!("Definir seus próprios clocks e tensões em {name}?")
+                    }
+                },
+                language
+                    .pick(
+                        "Values the device can't hold make it unstable: the picture can freeze or go black, and Windows can stop. A voltage that is too high makes it hotter and can shorten its life.\n\nIf Windows stops, SysPilot doesn't set these values again by itself after the restart. Turning tuning off puts the driver's defaults back.",
+                        "Valores que o dispositivo não suporta causam instabilidade: a imagem pode congelar ou apagar e o Windows pode travar. Uma tensão muito alta aumenta o calor e pode reduzir a vida útil.\n\nSe o Windows travar, o SysPilot não aplica esses valores novamente sozinho após reiniciar. Desativar o ajuste fino restaura os padrões do driver.",
+                    )
+                    .to_owned(),
+                language.pick("Set these values", "Definir estes valores"),
             ),
             Some(Dialog::RemovePlan { name, .. }) => (
-                format!("Remove the plan \"{name}\"?"),
-                "Windows deletes the plan and its settings. This can't be undone.".to_owned(),
-                "Remove",
+                match language {
+                    Language::English => format!("Remove the plan \"{name}\"?"),
+                    Language::PortugueseBrazil => format!("Remover o plano \"{name}\"?"),
+                },
+                language
+                    .pick(
+                        "Windows deletes the plan and its settings. This can't be undone.",
+                        "O Windows exclui o plano e suas configurações. Isso não pode ser desfeito.",
+                    )
+                    .to_owned(),
+                language.pick("Remove", "Remover"),
             ),
             None => (String::new(), String::new(), ""),
         };
         ContentDialog::new()
             .title(title)
             .primary_button_text(agree)
-            .close_button_text("Cancel")
+            .close_button_text(language.pick("Cancel", "Cancelar"))
             .default_button(
                 self.dialog.as_ref().map_or(ContentDialogButton::None, Dialog::default_button),
             )
@@ -2267,6 +2364,7 @@ mod tests {
             page: Page::Sensors,
             level: None,
             theme: None,
+            language: Some(Language::English),
             arguments: Vec::new(),
             install_arguments: Vec::new(),
             companion_instance: None,
@@ -2635,6 +2733,7 @@ mod tests {
             page,
             level,
             theme: None,
+            language: Some(Language::English),
             arguments: Vec::new(),
             install_arguments: Vec::new(),
             companion_instance: None,

@@ -12,6 +12,7 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 use syspilot_proto::update::CompanionTheme;
 use syspilot_proto::win::{current_process_token, token_user_sid};
+use syspilot_text::{Language, LanguageChoice};
 
 use crate::folder_checks::windows_volume_serial;
 use crate::model::ViewLevel;
@@ -39,12 +40,12 @@ impl Theme {
     /// Every theme, in display order.
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
-    /// Display name.
-    pub fn name(self) -> &'static str {
+    /// Display name in `language`.
+    pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::System => "Use Windows setting",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::System => language.pick("Use Windows setting", "Usar configuração do Windows"),
+            Self::Light => language.pick("Light", "Claro"),
+            Self::Dark => language.pick("Dark", "Escuro"),
         }
     }
 
@@ -69,6 +70,8 @@ pub struct Preferences {
     pub advanced_acknowledged: bool,
     /// Colours.
     pub theme: Theme,
+    /// Display language choice (`system` follows Windows).
+    pub language: LanguageChoice,
     /// Keys of the sensors the user hid from the Sensors page, e.g. a
     /// motherboard input nothing is connected to.
     pub hidden_sensors: BTreeSet<String>,
@@ -80,6 +83,7 @@ impl Default for Preferences {
             level: ViewLevel::Simple,
             advanced_acknowledged: false,
             theme: Theme::System,
+            language: LanguageChoice::System,
             hidden_sensors: BTreeSet::new(),
         }
     }
@@ -246,6 +250,7 @@ fn parse(text: &str) -> Preferences {
         advanced_acknowledged: field(&table, "advanced-acknowledged")
             .unwrap_or(defaults.advanced_acknowledged),
         theme: field(&table, "theme").unwrap_or(defaults.theme),
+        language: field(&table, "language").unwrap_or(defaults.language),
         hidden_sensors: field(&table, "hidden-sensors").unwrap_or(defaults.hidden_sensors),
     }
 }
@@ -657,7 +662,7 @@ mod tests {
         assert_eq!(
             text,
             "level = \"advanced\"\nadvanced-acknowledged = true\ntheme = \"dark\"\n\
-             hidden-sensors = [\"board.temp.auxtin1\"]\n",
+             language = \"pt-br\"\nhidden-sensors = [\"board.temp.auxtin1\"]\n",
             "(saved file): expected every key, in kebab-case"
         );
     }
@@ -734,6 +739,7 @@ mod tests {
             level: ViewLevel::Advanced,
             advanced_acknowledged: true,
             theme: Theme::Dark,
+            language: LanguageChoice::PortugueseBrazil,
             hidden_sensors: BTreeSet::from(["board.temp.auxtin1".to_owned()]),
         }
     }
@@ -744,6 +750,7 @@ mod tests {
             ("level", "\"advanced\""),
             ("advanced-acknowledged", "true"),
             ("theme", "\"dark\""),
+            ("language", "\"pt-br\""),
             ("hidden-sensors", "[\"board.temp.auxtin1\"]"),
         ];
         let defaults = Preferences::default();
@@ -755,6 +762,8 @@ mod tests {
             ("advanced-acknowledged", "\"yes\""),
             ("theme", "\"sepia\""),
             ("theme", "[1]"),
+            ("language", "\"fr\""),
+            ("language", "7"),
             ("hidden-sensors", "\"board.temp.auxtin1\""),
             ("hidden-sensors", "[1, 2]"),
         ];
@@ -773,6 +782,7 @@ mod tests {
                     expected.advanced_acknowledged = defaults.advanced_acknowledged;
                 }
                 "theme" => expected.theme = defaults.theme,
+                "language" => expected.language = defaults.language,
                 _ => expected.hidden_sensors = defaults.hidden_sensors.clone(),
             }
             assert_eq!(
@@ -791,7 +801,7 @@ mod tests {
         fs::write(
             &file,
             "level = \"Advanced\"\nadvanced-acknowledged = true\n\
-             theme = \"dark\"\nhidden-sensors = [\"board.temp.auxtin1\"]\n",
+             theme = \"dark\"\nlanguage = \"pt-br\"\nhidden-sensors = [\"board.temp.auxtin1\"]\n",
         )
         .unwrap();
 

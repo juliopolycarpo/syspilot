@@ -24,6 +24,7 @@ fn facts(rows: impl IntoIterator<Item = (String, String)>) -> View {
 
 /// The system page.
 pub fn view(app: &App) -> View {
+    let language = app.language;
     let summary = &app.snapshot.system.summary;
     let memory = if summary.memory_bytes == 0 {
         String::new()
@@ -31,11 +32,11 @@ pub fn view(app: &App) -> View {
         model::bytes_text(summary.memory_bytes as f64)
     };
     let overview = [
-        ("Computer", summary.computer.clone()),
-        ("Model", summary.model.clone()),
-        ("Processor", summary.cpu.clone()),
-        ("Graphics", summary.gpus.join(", ")),
-        ("Memory", memory),
+        (language.pick("Computer", "Computador"), summary.computer.clone()),
+        (language.pick("Model", "Modelo"), summary.model.clone()),
+        (language.pick("Processor", "Processador"), summary.cpu.clone()),
+        (language.pick("Graphics", "Gráficos"), summary.gpus.join(", ")),
+        (language.pick("Memory", "Memória"), memory),
         ("Windows", summary.os.clone()),
         ("BIOS", summary.bios.clone()),
     ]
@@ -45,7 +46,13 @@ pub fn view(app: &App) -> View {
     let mut content = vec![if known {
         KeyedView::new("summary", facts(overview))
     } else {
-        KeyedView::new("summary", widgets::dim("The service reports no details about this PC."))
+        KeyedView::new(
+            "summary",
+            widgets::dim(language.pick(
+                "The service reports no details about this PC.",
+                "O serviço não informa detalhes sobre este PC.",
+            )),
+        )
     }];
     if app.level() == ViewLevel::Advanced {
         for (index, section) in app.snapshot.system.sections.iter().enumerate() {
@@ -57,10 +64,17 @@ pub fn view(app: &App) -> View {
     } else if !app.snapshot.system.sections.is_empty() {
         content.push(KeyedView::new(
             "more",
-            widgets::caption("The Advanced level lists every component in detail."),
+            widgets::caption(language.pick(
+                "The Advanced level lists every component in detail.",
+                "O nível Avançado lista cada componente em detalhes.",
+            )),
         ));
     }
-    widgets::page("System", "What this PC is made of.", content)
+    widgets::page(
+        language.pick("System", "Sistema"),
+        language.pick("What this PC is made of.", "Do que este PC é feito."),
+        content,
+    )
 }
 
 #[cfg(test)]

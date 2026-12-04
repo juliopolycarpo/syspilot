@@ -2,6 +2,7 @@
 
 use syspilot_proto::message::{ServiceStatus, UpdateState};
 use syspilot_proto::profile::UpdateMode;
+use syspilot_text::{Language, LanguageChoice};
 use windows_reactor::*;
 
 use crate::app::{Action, App, Message};
@@ -30,6 +31,8 @@ const UNIT_LABEL_WIDTH: f64 = 16.0;
 const UPDATE_MODE_MIN_WIDTH: f64 = 260.0;
 /// The least width of the list of colour themes.
 const THEME_MIN_WIDTH: f64 = 200.0;
+/// The least width of the language selector, so "Usar configuração do Windows" fits.
+const LANGUAGE_MIN_WIDTH: f64 = 240.0;
 
 /// What a setting is: its title and a line about it.
 fn setting_text(title: &str, detail: impl AsRef<str>) -> View {
@@ -61,40 +64,59 @@ pub(crate) fn setting_with_wide_control(
 /// What the logging switch does. The service's status names the folder, and
 /// the status arrives after the page is shown, so the line leaves the folder
 /// out until then.
-fn logging_detail(folder: Option<&str>) -> String {
-    match folder {
-        Some(folder) => format!(
+fn logging_detail(folder: Option<&str>, language: Language) -> String {
+    match (language, folder) {
+        (Language::English, Some(folder)) => format!(
             "Writes the readings to CSV files in {folder}, also while this window is closed."
         ),
-        None => "Writes the readings to CSV files, also while this window is closed.".to_owned(),
+        (Language::English, None) => {
+            "Writes the readings to CSV files, also while this window is closed.".to_owned()
+        }
+        (Language::PortugueseBrazil, Some(folder)) => format!(
+            "Grava as leituras em arquivos CSV em {folder}, mesmo enquanto esta janela estiver fechada."
+        ),
+        (Language::PortugueseBrazil, None) => {
+            "Grava as leituras em arquivos CSV, mesmo enquanto esta janela estiver fechada."
+                .to_owned()
+        }
     }
 }
 
 fn logging(app: &App, context: &ViewContext<App>) -> View {
+    let language = app.language;
     let Some(profile) = &app.snapshot.profile else {
         return widgets::card()
-            .content(widgets::dim("Sensor logging can be set up by administrators."))
+            .content(widgets::dim(language.pick(
+                "Sensor logging can be set up by administrators.",
+                "O registro de sensores pode ser configurado por administradores.",
+            )))
             .into();
     };
     let folder = app.snapshot.status.as_ref().map(|status| status.log_dir.as_str());
     let on = app.standing(LOGGING_SWITCH, profile.logging.enabled);
+    let record_title = language.pick("Record sensor readings", "Gravar leituras dos sensores");
+    let interval_title = language.pick("Seconds between rows", "Segundos entre registros");
     StackPanel::new()
         .spacing(GAP_SMALL)
         .children((
             setting(
-                "Record sensor readings",
-                logging_detail(folder),
+                record_title,
+                logging_detail(folder, language),
                 switch(
-                    "Record sensor readings",
+                    record_title,
                     on,
                     app.can_change(),
+                    language,
                     context.callback(Message::LoggingEnabled),
                 ),
             ),
             setting_with_wide_control(
                 app.narrow(),
-                "Seconds between rows",
-                "How often a row is written (1 to 3600 s). Old files are removed automatically.",
+                interval_title,
+                language.pick(
+                    "How often a row is written (1 to 3600 s). Old files are removed automatically.",
+                    "Frequência com que uma linha é gravada (1 a 3600 s). Arquivos antigos são removidos automaticamente.",
+                ),
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::Auto])
                     .column_spacing(GAP_SMALL)
@@ -111,8 +133,13 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                             Some(INTERVAL_SLIDER_WIDTH),
                             INTERVAL_BOX_WIDTH,
                             (
-                                "Seconds between rows slider".to_owned(),
-                                "Seconds between rows".to_owned(),
+                                language
+                                    .pick(
+                                        "Seconds between rows slider",
+                                        "Controle deslizante de segundos entre registros",
+                                    )
+                                    .to_owned(),
+                                interval_title.to_owned(),
                             ),
                             (
                                 context.callback(|value| Message::LoggingInterval(Some(value))),
@@ -128,15 +155,19 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
             Button::new()
                 .on_click(context.message(Message::OpenLogs))
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .content("Open the sensor log folder"),
+                .content(language.pick(
+                    "Open the sensor log folder",
+                    "Abrir a pasta do log de sensores",
+                )),
         ))
         .into()
 }
 
 /// How SysPilot updates itself and where that stands.
 fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
+    let language = app.language;
     let update = &status.update;
-    let (text, tone) = model::update_text(update, model::unix_now());
+    let (text, tone) = model::update_text(update, model::unix_now(), language);
     let standing = widgets::toned(widgets::body(text), tone, app.palette);
     // A copy that does not update itself has nothing to choose or to start.
     if update.state == UpdateState::Unavailable {
@@ -151,23 +182,26 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
         button
             .style(ButtonStyle::Accent)
             .on_click(context.message(Message::InstallUpdate))
-            .content("Update now")
+            .content(language.pick("Update now", "Atualizar agora"))
     } else {
-        button.on_click(context.message(Message::CheckForUpdate)).content("Check now")
+        button
+            .on_click(context.message(Message::CheckForUpdate))
+            .content(language.pick("Check now", "Verificar agora"))
     };
     let mode = UpdateMode::ALL.iter().position(|mode| *mode == update.mode);
+    let new_versions = language.pick("New versions", "Novas versões");
     StackPanel::new()
         .spacing(GAP_SMALL)
         .children((
             setting_with_wide_control(
                 app.narrow(),
-                "New versions",
-                model::update_mode_detail(update.mode),
+                new_versions,
+                model::update_mode_detail(update.mode, language),
                 ComboBox::new()
-                    .items_source(UpdateMode::ALL.map(model::update_mode_name))
+                    .items_source(UpdateMode::ALL.map(|m| model::update_mode_name(m, language)))
                     .selected_index(mode)
                     .is_enabled(app.can_change())
-                    .automation_name("New versions")
+                    .automation_name(new_versions)
                     .min_width(UPDATE_MODE_MIN_WIDTH)
                     .on_selection_changed(context.callback(Message::PickUpdateMode)),
             ),
@@ -180,24 +214,49 @@ fn updates(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Vie
 }
 
 fn about(app: &App, context: &ViewContext<App>) -> View {
-    let mut rows = vec![("App", env!("CARGO_PKG_VERSION").to_owned())];
+    let language = app.language;
+    let mut rows = vec![(language.pick("App", "Aplicativo"), env!("CARGO_PKG_VERSION").to_owned())];
     if let Some(status) = &app.snapshot.status {
-        rows.push(("Service", status.version.clone()));
-        rows.push(("Running for", model::duration_text(status.uptime_secs)));
-        rows.push(("Windows build", status.os_build.to_string()));
+        rows.push((language.pick("Service", "Serviço"), status.version.clone()));
+        rows.push((
+            language.pick("Running for", "Em execução há"),
+            model::duration_text(status.uptime_secs),
+        ));
+        rows.push((
+            language.pick("Windows build", "Compilação do Windows"),
+            status.os_build.to_string(),
+        ));
         if status.console || status.instance != syspilot_proto::PRODUCT_NAME {
-            let mode = if status.console { "console run" } else { "service" };
-            rows.push(("Instance", format!("{} ({mode})", status.instance)));
+            let mode = if status.console {
+                language.pick("console run", "execução no console")
+            } else {
+                language.pick("service", "serviço")
+            };
+            rows.push((
+                language.pick("Instance", "Instância"),
+                format!("{} ({mode})", status.instance),
+            ));
         }
     }
-    rows.push(("License", "GPL-3.0-or-later. SysPilot comes with no warranty.".to_owned()));
+    rows.push((
+        language.pick("License", "Licença"),
+        language
+            .pick(
+                "GPL-3.0-or-later. SysPilot comes with no warranty.",
+                "GPL-3.0-or-later. O SysPilot não oferece garantias.",
+            )
+            .to_owned(),
+    ));
     let facts =
         rows.into_iter().map(|(label, value)| KeyedView::new(label, widgets::fact(label, value)));
     widgets::card()
         .content(StackPanel::new().spacing(GAP_SMALL).children((
             StackPanel::new().spacing(GAP_SMALL).keyed_children(facts),
             widgets::link(
-                "Source code, documentation and issues",
+                language.pick(
+                    "Source code, documentation and issues",
+                    "Código-fonte, documentação e problemas",
+                ),
                 PROJECT_LINK,
                 context.message(Message::OpenLink(PROJECT_LINK.to_owned())),
             ),
@@ -207,16 +266,24 @@ fn about(app: &App, context: &ViewContext<App>) -> View {
 
 /// The settings page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
+    let language = app.language;
     let theme = Theme::ALL.iter().position(|theme| *theme == app.preferences.theme);
+    let chosen_language =
+        LanguageChoice::ALL.iter().position(|choice| *choice == app.preferences.language);
+    let colors_label = language.pick("Colors", "Cores");
+    let language_label = language.pick("Language", "Idioma");
     let mut content = vec![
         KeyedView::new(
             "level",
             setting_with_wide_control(
                 app.narrow(),
-                "Advanced settings",
-                "Off by default; remembers your choice. Adds technical detail, fans, tuning, custom actions and history. You can also toggle this in the title bar.",
+                language.pick("Advanced settings", "Configurações avançadas"),
+                language.pick(
+                    "Off by default; remembers your choice. Adds technical detail, fans, tuning, custom actions and history. You can also toggle this in the title bar.",
+                    "Desativado por padrão; lembra sua escolha. Adiciona detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico. Você também pode alternar na barra de título.",
+                ),
                 widgets::check_box(
-                    model::SHOW_ADVANCED,
+                    model::show_advanced(language),
                     app.level() == ViewLevel::Advanced,
                     true,
                     widgets::on_checked(context, Message::ShowAdvanced),
@@ -227,30 +294,63 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             "theme",
             setting_with_wide_control(
                 app.narrow(),
-                "Colors",
-                "Light, dark, or the same as Windows.",
+                colors_label,
+                language.pick(
+                    "Light, dark, or the same as Windows.",
+                    "Claro, escuro ou igual ao Windows.",
+                ),
                 ComboBox::new()
-                    .items_source(Theme::ALL.map(Theme::name))
+                    .items_source(Theme::ALL.map(|theme| theme.label(language)))
                     .selected_index(theme)
-                    .automation_name("Colors")
+                    .automation_name(colors_label)
                     .min_width(THEME_MIN_WIDTH)
                     .on_selection_changed(context.callback(Message::PickTheme)),
             ),
         ),
-        KeyedView::new("logging-heading", widgets::heading("Sensor log")),
+        KeyedView::new(
+            "language",
+            setting_with_wide_control(
+                app.narrow(),
+                language_label,
+                language.pick(
+                    "Follows Windows by default, or pick a language for SysPilot.",
+                    "Segue o Windows por padrão, ou escolha um idioma para o SysPilot.",
+                ),
+                ComboBox::new()
+                    .items_source(LanguageChoice::ALL.map(|choice| choice.label(language)))
+                    .selected_index(chosen_language)
+                    .automation_name(language_label)
+                    .min_width(LANGUAGE_MIN_WIDTH)
+                    .on_selection_changed(context.callback(Message::PickLanguage)),
+            ),
+        ),
+        KeyedView::new(
+            "logging-heading",
+            widgets::heading(language.pick("Sensor log", "Log de sensores")),
+        ),
         KeyedView::new("logging", logging(app, context)),
     ];
     if let Some(status) = &app.snapshot.status {
-        content.push(KeyedView::new("updates-heading", widgets::heading("Updates")));
+        content.push(KeyedView::new(
+            "updates-heading",
+            widgets::heading(language.pick("Updates", "Atualizações")),
+        ));
         content.push(KeyedView::new("updates", updates(app, status, context)));
-        content.push(KeyedView::new("access-heading", widgets::heading("Hardware access")));
+        content.push(KeyedView::new(
+            "access-heading",
+            widgets::heading(language.pick("Hardware access", "Acesso ao hardware")),
+        ));
         content.push(KeyedView::new("access", hardware_access(app, status, context)));
     }
-    content.push(KeyedView::new("about-heading", widgets::heading("About")));
+    content
+        .push(KeyedView::new("about-heading", widgets::heading(language.pick("About", "Sobre"))));
     content.push(KeyedView::new("about", about(app, context)));
     widgets::page(
-        "Settings",
-        "How SysPilot looks, what it records and how it stays current.",
+        language.pick("Settings", "Configurações"),
+        language.pick(
+            "How SysPilot looks, what it records and how it stays current.",
+            "Aparência do SysPilot, o que ele registra e como se mantém atualizado.",
+        ),
         content,
     )
 }
@@ -284,11 +384,11 @@ mod tests {
     #[test]
     fn the_logging_line_names_the_folder_only_when_the_status_is_in() {
         assert_eq!(
-            logging_detail(Some(r"C:\ProgramData\SysPilot\logs")),
+            logging_detail(Some(r"C:\ProgramData\SysPilot\logs"), Language::English),
             r"Writes the readings to CSV files in C:\ProgramData\SysPilot\logs, also while this window is closed.",
             "(status in): expected the folder named"
         );
-        let received = logging_detail(None);
+        let received = logging_detail(None, Language::English);
         assert_eq!(
             received, "Writes the readings to CSV files, also while this window is closed.",
             "(status not in): expected no folder, not an empty one | received: {received:?}"

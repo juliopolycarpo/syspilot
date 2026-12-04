@@ -55,7 +55,7 @@ fn curve(app: &App, channel: &FanChannelStatus, temperature: Option<f64>) -> Vie
     let plot = Border::new()
         .border_thickness(widgets::CARD_BORDER)
         .border_brush(ThemeBrush::CardStroke)
-        .automation_name(model::curve_description(&channel.curve))
+        .automation_name(model::curve_description(&channel.curve, app.language))
         .grid_column(1)
         .content(widgets::curve_chart(&shape, CHART, app.palette.chart(), channel.active));
     // Each duty label is centred on its grid line, which the model placed.
@@ -108,7 +108,7 @@ fn curve(app: &App, channel: &FanChannelStatus, temperature: Option<f64>) -> Vie
 /// One fan channel as a card: name and state, live numbers, then its curve.
 fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View {
     let readings = model::fan_readings(channel, &app.snapshot.sensors, trends);
-    let state = model::fan_state(channel);
+    let state = model::fan_state(channel, app.language);
     let dash = || "—".to_owned();
     let target = channel.target_duty_pct.map_or_else(dash, |duty| format!("{duty} %"));
     let inputs = match &channel.tach_sensor {
@@ -138,13 +138,13 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
         ),
         KeyedView::new("state", widgets::body(state.text)),
     ];
-    if let Some(problem) = model::fan_problem_text(channel) {
+    if let Some(problem) = model::fan_problem_text(channel, app.language) {
         text.push(KeyedView::new(
             "problem",
             widgets::toned(widgets::body(problem), Tone::Bad, app.palette),
         ));
     }
-    if let Some(limits) = model::fan_limits_text(channel) {
+    if let Some(limits) = model::fan_limits_text(channel, app.language) {
         text.push(KeyedView::new("limits", widgets::caption(limits)));
     }
 
@@ -164,7 +164,7 @@ fn channel_card(app: &App, channel: &FanChannelStatus, trends: &Trends) -> View 
 /// The explanation of why nothing is controlled, with the way out where
 /// there is one.
 fn gate(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> Option<View> {
-    let gate = model::fan_gate(status)?;
+    let gate = model::fan_gate(status, app.language)?;
     let action: Option<View> = gate.needs_driver.then(|| {
         Button::new()
             .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
@@ -192,7 +192,7 @@ fn follow_curves(app: &App, status: &ServiceStatus, context: &ViewContext<App>) 
     ));
     // Disabled on purpose, with no handler; the position shows what the
     // service does.
-    let shown = tweaks::switch_control("Follow curves", following, false);
+    let shown = tweaks::switch_control("Follow curves", following, false, app.language);
     widgets::card().content(widgets::beside_spaced(GAP_MEDIUM, text, Some(shown.into()))).into()
 }
 
@@ -201,11 +201,11 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     let Some(status) = &app.snapshot.status else {
         return widgets::page(
             "Fans",
-            &model::fan_page_subtitle(""),
+            &model::fan_page_subtitle("", app.language),
             [KeyedView::new("empty", widgets::dim("The service reports nothing about fans."))],
         );
     };
-    let subtitle = model::fan_page_subtitle(&status.fans.board);
+    let subtitle = model::fan_page_subtitle(&status.fans.board, app.language);
     let mut content = Vec::new();
     if let Some(gate) = gate(app, status, context) {
         content.push(KeyedView::new("gate", gate));
@@ -215,7 +215,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         content.push(KeyedView::new(
             "no-channels",
             StackPanel::new().spacing(GAP_SMALL).children((
-                widgets::dim(model::fan_channels_missing_text(&status.fans)),
+                widgets::dim(model::fan_channels_missing_text(&status.fans, app.language)),
                 Button::new()
                     .on_click(app.press(Press::Go(Page::Sensors), context))
                     .content("Open Sensors"),
@@ -315,7 +315,7 @@ mod tests {
                         Border::new()
                             .border_thickness(widgets::CARD_BORDER)
                             .border_brush(ThemeBrush::CardStroke)
-                            .automation_name(model::curve_description(&channel.curve))
+                            .automation_name(model::curve_description(&channel.curve, app.language))
                             .grid_column(1)
                             .content(widgets::curve_chart(
                                 &shape,
@@ -376,8 +376,8 @@ mod tests {
             .unwrap_or_else(|| panic!("(demo channels): expected one in fail-safe"));
         let trends = Trends::default();
         let readings = model::fan_readings(held, &app.snapshot.sensors, &trends);
-        let state = model::fan_state(held);
-        let problem = model::fan_problem_text(held)
+        let state = model::fan_state(held, app.language);
+        let problem = model::fan_problem_text(held, app.language)
             .unwrap_or_else(|| panic!("(fail-safe channel): expected a problem text"));
         let mut text = vec![
             KeyedView::new(
@@ -414,7 +414,7 @@ mod tests {
                 widgets::toned(widgets::body(problem), Tone::Bad, app.palette),
             ),
         ];
-        if let Some(limits) = model::fan_limits_text(held) {
+        if let Some(limits) = model::fan_limits_text(held, app.language) {
             text.push(KeyedView::new("limits", widgets::caption(limits)));
         }
         let expected: View = widgets::card()

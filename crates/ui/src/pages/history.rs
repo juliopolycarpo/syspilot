@@ -38,11 +38,14 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 vec![
                     KeyedView::new(
                         "title",
-                        widgets::strong(model::entry_title(&app.snapshot, &event.id)),
+                        widgets::strong(model::entry_title(&app.snapshot, &event.id, app.language)),
                     ),
                     KeyedView::new(
                         "badge",
-                        widgets::badge(&model::history_badge(event.kind), app.palette),
+                        widgets::badge(
+                            &model::history_badge(event.kind, app.language),
+                            app.palette,
+                        ),
                     ),
                 ],
             ),
@@ -50,7 +53,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         ));
         let row = history_row(
             app.narrow(),
-            widgets::caption(model::ago_text(now, event.unix_secs)),
+            widgets::caption(model::ago_text(now, event.unix_secs, app.language)),
             what,
         );
         KeyedView::new(key, widgets::card().content(row))

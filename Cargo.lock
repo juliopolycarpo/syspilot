@@ -333,6 +333,7 @@ dependencies = [
  "syspilot-engine",
  "syspilot-proto",
  "syspilot-resource",
+ "syspilot-text",
  "toml",
  "windows-reactor",
  "windows-reactor-setup",

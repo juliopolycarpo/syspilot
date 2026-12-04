@@ -1,6 +1,7 @@
 //! What the window shows while there is no data: connecting, service not
 //! running, or an unexpected failure.
 
+use syspilot_text::Language;
 use windows_reactor::*;
 
 use crate::app::{App, Message};
@@ -37,31 +38,35 @@ fn title(text: &str) -> TextBlock {
 }
 
 /// The first load is under way.
-pub fn connecting() -> View {
+pub fn connecting(language: Language) -> View {
     centred(vec![
         ProgressRing::new()
             .is_active(true)
             .width(LOADING_RING)
             .height(LOADING_RING)
             .horizontal_alignment(HorizontalAlignment::Left)
-            .automation_name("Connecting")
+            .automation_name(language.pick("Connecting", "Conectando"))
             .into(),
-        widgets::dim("Connecting to the SysPilot service…").into(),
+        widgets::dim(
+            language
+                .pick("Connecting to the SysPilot service…", "Conectando ao serviço do SysPilot…"),
+        )
+        .into(),
     ])
 }
 
 /// A page that has nothing to show before the service's sensor worker has
 /// looked at the machine (decision 69). The rest of the app is shown already.
-pub fn loading_hardware() -> View {
+pub fn loading_hardware(language: Language) -> View {
     centred(vec![
         ProgressRing::new()
             .is_active(true)
             .width(LOADING_RING)
             .height(LOADING_RING)
             .horizontal_alignment(HorizontalAlignment::Left)
-            .automation_name("Loading")
+            .automation_name(language.pick("Loading", "Carregando"))
             .into(),
-        widgets::dim(crate::model::HARDWARE_LOADING).into(),
+        widgets::dim(crate::model::hardware_loading(language)).into(),
     ])
 }
 
@@ -72,27 +77,34 @@ fn notice(app: &App) -> Option<View> {
 
 /// The service is not installed or not started.
 pub fn not_running(app: &App, context: &ViewContext<App>) -> View {
+    let language = app.language;
     let mut children: Vec<View> = vec![
-        title("The SysPilot service isn't running").into(),
-        widgets::body(
+        title(language.pick(
+            "The SysPilot service isn't running",
+            "O serviço do SysPilot não está em execução",
+        ))
+        .into(),
+        widgets::body(language.pick(
             "The service is the part of SysPilot that applies your settings and reads the sensors. This window only shows what it reports.",
-        )
+            "O serviço é a parte do SysPilot que aplica suas configurações e lê os sensores. Esta janela apenas mostra o que ele informa.",
+        ))
         .into(),
         StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
             Button::new()
                 .style(ButtonStyle::Accent)
                 .on_click(context.message(Message::StartService))
-                .content("Start the service"),
+                .content(language.pick("Start the service", "Iniciar o serviço")),
             ProgressRing::new()
                 .is_active(true)
                 .width(WAITING_RING)
                 .height(WAITING_RING)
-                .automation_name("Looking for the service"),
+                .automation_name(language.pick("Looking for the service", "Procurando o serviço")),
         ))
         .into(),
-        widgets::caption(
+        widgets::caption(language.pick(
             "Windows asks for administrator rights. If the service isn't installed yet, it is installed first. SysPilot keeps looking for the service and continues by itself once it answers. You can also run \"syspilot-svc install\" in an administrator terminal.",
-        )
+            "O Windows pedirá direitos de administrador. Se o serviço ainda não estiver instalado, ele será instalado primeiro. O SysPilot continua procurando o serviço e avança sozinho assim que ele responder. Você também pode executar \"syspilot-svc install\" em um terminal de administrador.",
+        ))
         .into(),
     ];
     children.extend(notice(app));
@@ -101,10 +113,19 @@ pub fn not_running(app: &App, context: &ViewContext<App>) -> View {
 
 /// Something unexpected stands between the app and the service.
 pub fn failed(app: &App, message: &str) -> View {
+    let language = app.language;
     let mut children: Vec<View> = vec![
-        title("SysPilot can't talk to its service").into(),
+        title(language.pick(
+            "SysPilot can't talk to its service",
+            "O SysPilot não consegue se comunicar com o serviço",
+        ))
+        .into(),
         widgets::banner(Tone::Bad, app.palette, message, None),
-        widgets::caption("SysPilot tries again every few seconds.").into(),
+        widgets::caption(language.pick(
+            "SysPilot tries again every few seconds.",
+            "O SysPilot tenta novamente a cada poucos segundos.",
+        ))
+        .into(),
     ];
     children.extend(notice(app));
     centred(children)

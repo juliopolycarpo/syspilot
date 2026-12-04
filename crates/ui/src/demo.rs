@@ -1689,7 +1689,15 @@ mod tests {
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
         let overview = model::overview(&snapshot, &model::tweak_index(&snapshot));
         assert_eq!((overview.checks_passed, overview.checks_total), (4, 5));
-        assert_eq!(model::attention(&snapshot, &model::tweak_index(&snapshot)).len(), 3);
+        assert_eq!(
+            model::attention(
+                &snapshot,
+                &model::tweak_index(&snapshot),
+                syspilot_text::Language::English,
+            )
+            .len(),
+            3
+        );
         assert_eq!(model::categories(&snapshot, ViewLevel::Advanced).len(), 8);
     }
 
@@ -1957,7 +1965,11 @@ mod tests {
 
         // The card is titled with the name the Tuning page shows.
         let snapshot = DemoBackend::new(Scenario::Healthy).load().unwrap();
-        let title = model::entry_title(&snapshot, &tuning_history_id(DEMO_CARD));
+        let title = model::entry_title(
+            &snapshot,
+            &tuning_history_id(DEMO_CARD),
+            syspilot_text::Language::English,
+        );
         assert_eq!(
             title, "Tuning of Example Graphics 4070",
             "(title of the card's lines): expected \"Tuning of\" and the card's name | received: {title:?}"
