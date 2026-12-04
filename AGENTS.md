@@ -83,9 +83,11 @@ and workers) share only `crates/proto`.
 
 Libraries: `proto` (contract, pipe client and the Win32 helpers both sides share), `engine`
 (enforcement state machine and Win32 backends, depends on `proto`), `pawnio` (driver interface),
-`hw` (sensor providers, sampling hub, tuning backends; depends on `proto`, `pawnio`), `resource`
-(the version resource: every executable's `build.rs` calls `syspilot_resource::embed`, its
-`tests/version_resource.rs` reads it back; a build and dev dependency, never linked).
+`hw` (sensor providers, sampling hub, tuning backends; depends on `proto`, `pawnio`), `text`
+(what the app and the companion say in each language, and which language; the service never
+links it), `resource` (the version resource: every executable's `build.rs` calls
+`syspilot_resource::embed`, its `tests/version_resource.rs` reads it back; a build and dev
+dependency, never linked).
 
 - Clients talk to the service over a named pipe. The service decides rights from the caller's
   token: anyone signed in reads status, catalog, states, sensors and system info (and refreshes
@@ -234,4 +236,4 @@ cargo run -p syspilot-ui -- --instance SysPilot-Test.dev --page power --level ad
   the changelog with git-cliff, a signed `vX.Y.Z` tag, then `./scripts/sign-release.ps1 -Tag
   vX.Y.Z -Publish`.
 - Licences differ per crate: GPL-3.0-or-later for the executables and `hw`; MIT or Apache-2.0
-  for `proto`, `engine`, `pawnio`, `resource` and `xtask`.
+  for `proto`, `engine`, `pawnio`, `resource`, `text` and `xtask`.
