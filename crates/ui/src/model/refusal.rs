@@ -96,10 +96,10 @@ fn entry_title(id: &str, title: &str, language: Language) -> String {
 fn tuning_value_error_text(error: &TuningValueError, language: Language) -> String {
     match error {
         TuningValueError::UnknownControl { key } => match language {
-            Language::English => format!("It has no control {key}."),
-            Language::PortugueseBrazil => format!("Ele não tem o controle {key}."),
-            Language::Spanish => format!("No tiene el control {key}."),
-            Language::French => format!("Il n'a pas de réglage {key}."),
+            Language::English => format!("It has no value {key}."),
+            Language::PortugueseBrazil => format!("Ele não tem o valor {key}."),
+            Language::Spanish => format!("No tiene el valor {key}."),
+            Language::French => format!("Cet appareil n'a pas de valeur {key}."),
         },
         TuningValueError::OutOfRange { key, value, min, max } => match language {
             Language::English => format!("{key} takes {min} to {max}, not {value}."),
@@ -125,10 +125,10 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
         RefusalReason::ProfileUnread { .. } => fixed(
             language,
             Text {
-                en: "The saved profile can't be read right now, so the change wasn't made. SysPilot tries again soon.",
-                pt_br: "O perfil salvo não pode ser lido agora, então a alteração não foi feita. O SysPilot tentará novamente em breve.",
-                es: "El perfil guardado no se puede leer ahora, así que el cambio no se hizo. SysPilot lo volverá a intentar pronto.",
-                fr: "Le profil enregistré ne peut pas être lu pour le moment, la modification n'a donc pas été faite. SysPilot réessaiera bientôt.",
+                en: "Your saved settings can't be read right now, so the change wasn't made. SysPilot tries again soon.",
+                pt_br: "Suas configurações salvas não podem ser lidas agora, então a alteração não foi feita. O SysPilot tentará novamente em breve.",
+                es: "Tu configuración guardada no se puede leer ahora, así que el cambio no se hizo. SysPilot lo volverá a intentar pronto.",
+                fr: "Vos paramètres enregistrés ne peuvent pas être lus pour le moment, la modification n'a donc pas été faite. SysPilot réessaiera bientôt.",
             },
         ),
         RefusalReason::HistoryUnread { .. } => fixed(
@@ -222,10 +222,10 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
         RefusalReason::ProfileNotSaved { .. } => fixed(
             language,
             Text {
-                en: "The profile couldn't be saved.",
-                pt_br: "Não foi possível salvar o perfil.",
-                es: "No se pudo guardar el perfil.",
-                fr: "Le profil n'a pas pu être enregistré.",
+                en: "Your settings couldn't be saved.",
+                pt_br: "Não foi possível salvar suas configurações.",
+                es: "No se pudo guardar tu configuración.",
+                fr: "Vos paramètres n'ont pas pu être enregistrés.",
             },
         ),
         RefusalReason::ShutdownNotConsole => fixed(
@@ -632,7 +632,7 @@ mod tests {
         let unknown = TuningValueError::UnknownControl { key: "fan-max-speed".into() };
         assert_eq!(
             refusal_text(&refused(unknown), Language::English),
-            "Radeon RX 550 doesn't accept these values anymore. Check them and save again. It has no control fan-max-speed."
+            "Radeon RX 550 doesn't accept these values anymore. Check them and save again. It has no value fan-max-speed."
         );
     }
 

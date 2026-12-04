@@ -174,7 +174,7 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
         },
         "usb-selective-suspend" => Text {
             en: "Windows turns off idle USB devices to save power. Turn it off if a USB device drops out.",
-            pt_br: "O Windows desliga dispositivos USB ociosos para economizar energia. Desative se algum dispositivo USB desconectar.",
+            pt_br: "O Windows desliga dispositivos USB ociosos para economizar energia. Desative se algum dispositivo USB se desconectar.",
             es: "Windows apaga los dispositivos USB inactivos para ahorrar energía. Desactívala si un dispositivo USB se desconecta.",
             fr: "Windows éteint les périphériques USB inactifs pour économiser l'énergie. Désactivez-la si un périphérique USB se déconnecte.",
         },
@@ -615,7 +615,7 @@ fn power_problem_text(problem: &PowerProblem, language: Language) -> String {
                 "E mais {count} configurações de energia mantidas não puderam ser restauradas."
             ),
             Language::Spanish => format!(
-                "Y {count} configuraciones de energía mantenidas más no se pudieron restaurar."
+                "Y no se pudieron restaurar otras {count} configuraciones de energía mantenidas."
             ),
             Language::French => format!(
                 "Et {count}\u{a0}autres paramètres d'alimentation conservés n'ont pas pu être rétablis."

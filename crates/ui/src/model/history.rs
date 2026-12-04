@@ -53,16 +53,16 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
         HistoryNote::OriginalsSetAside { kept } => {
             let lead = match language {
                 Language::English => format!(
-                    "The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {kept}."
+                    "The saved original settings couldn't be read, so earlier changes can't be put back automatically. The file was kept as {kept}."
                 ),
                 Language::PortugueseBrazil => format!(
-                    "Não foi possível ler as configurações originais salvas, então as alterações anteriores não podem ser revertidas automaticamente. O arquivo foi guardado como {kept}."
+                    "Não foi possível ler as configurações originais salvas, então as alterações anteriores não podem ser restauradas automaticamente. O arquivo foi guardado como {kept}."
                 ),
                 Language::Spanish => format!(
-                    "No se pudo leer la configuración original guardada, así que los cambios anteriores no se pueden revertir automáticamente. El archivo se guardó como {kept}."
+                    "No se pudo leer la configuración original guardada, así que los cambios anteriores no se pueden restaurar automáticamente. El archivo se guardó como {kept}."
                 ),
                 Language::French => format!(
-                    "Les paramètres d'origine enregistrés n'ont pas pu être lus, les modifications précédentes ne peuvent donc pas être annulées automatiquement. Le fichier a été conservé sous le nom {kept}."
+                    "Les paramètres d'origine enregistrés n'ont pas pu être lus, les modifications précédentes ne peuvent donc pas être rétablies automatiquement. Le fichier a été conservé sous le nom {kept}."
                 ),
             };
             with_detail(lead, detail)
@@ -100,10 +100,10 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
                     "Mantido como está por enquanto: outro item ativado também define a mesma configuração. O valor original volta quando esse item for desativado."
                 }
                 (Language::Spanish, true) => {
-                    "Se deja como está por ahora: otra entrada activada establece la misma configuración de otra forma. El valor original vuelve cuando esa entrada se desactive."
+                    "Se deja como está por ahora: otra entrada activada establece la misma configuración de otra forma. El valor original se restaura cuando esa entrada se desactive."
                 }
                 (Language::Spanish, false) => {
-                    "Se deja como está por ahora: otra entrada activada también establece la misma configuración. El valor original vuelve cuando esa entrada se desactive."
+                    "Se deja como está por ahora: otra entrada activada también establece la misma configuración. El valor original se restaura cuando esa entrada se desactive."
                 }
                 (Language::French, true) => {
                     "Laissé tel quel pour l'instant\u{a0}: une autre entrée activée définit le même paramètre autrement. La valeur d'origine sera rétablie quand cette entrée sera désactivée."
@@ -116,19 +116,19 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
         }
         HistoryNote::OriginalUnknown => with_detail(
             language.pick(Text {
-                en: "Couldn't revert this: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now.",
-                pt_br: "Não foi possível reverter isto: o plano já tinha este valor quando o SysPilot o viu pela primeira vez, então o valor original dele é desconhecido. Ele mantém o que tem agora.",
-                es: "No se pudo revertir: el plan ya tenía este valor cuando SysPilot lo vio por primera vez, así que se desconoce su valor propio. Conserva el que tiene ahora.",
-                fr: "Impossible d'annuler ce paramètre\u{a0}: le mode avait déjà cette valeur quand SysPilot l'a vu pour la première fois, sa propre valeur est donc inconnue. Il garde celle qu'il a maintenant.",
+                en: "Couldn't put this back: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now.",
+                pt_br: "Não foi possível restaurar isto: o plano já tinha este valor quando o SysPilot o viu pela primeira vez, então o valor original dele é desconhecido. Ele mantém o que tem agora.",
+                es: "No se pudo restaurar: el plan ya tenía este valor cuando SysPilot lo vio por primera vez, así que se desconoce su valor propio. Conserva el que tiene ahora.",
+                fr: "Impossible de rétablir ce paramètre\u{a0}: le mode avait déjà cette valeur quand SysPilot l'a vu pour la première fois, sa propre valeur est donc inconnue. Il garde celle qu'il a maintenant.",
             }),
             detail,
         ),
         HistoryNote::NotReverted { error } => {
             let lead = language.pick(Text {
-                en: "Couldn't revert this, and it's tried again:",
-                pt_br: "Não foi possível reverter isto, e uma nova tentativa será feita:",
-                es: "No se pudo revertir, y se volverá a intentar:",
-                fr: "Impossible d'annuler ce paramètre, une nouvelle tentative aura lieu\u{a0}:",
+                en: "Couldn't put this back. SysPilot tries again:",
+                pt_br: "Não foi possível restaurar isto. O SysPilot tentará novamente:",
+                es: "No se pudo restaurar. SysPilot lo volverá a intentar:",
+                fr: "Impossible de rétablir ce paramètre. SysPilot réessaiera\u{a0}:",
             });
             format!("{lead} {detail}. {}", sentence(error))
         }
@@ -185,7 +185,7 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
                     format!("Se cambió a {plan} porque el PC funciona con batería.")
                 }
                 (Language::Spanish, false) => {
-                    format!("Se cambió a {plan} porque el PC está enchufado.")
+                    format!("Se cambió a {plan} porque el PC está conectado.")
                 }
                 (Language::French, true) => {
                     format!("Passage à {plan}, car le PC est sur batterie.")
