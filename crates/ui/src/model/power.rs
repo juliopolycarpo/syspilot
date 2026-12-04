@@ -123,7 +123,7 @@ fn setting_title_text(key: &str) -> Option<Text<&'static str>> {
         "pcie-link-state" => Text {
             en: "PCI Express link state power saving",
             pt_br: "Gerenciamento de energia do estado de link PCI Express",
-            es: "Ahorro de energía del estado de vínculo de PCI Express",
+            es: "Administración de energía del estado de vínculos de PCI Express",
             fr: "Économie d'énergie de l'état de liaison PCI Express",
         },
         _ => return None,
@@ -161,7 +161,7 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
         "hybrid-sleep" => Text {
             en: "Sleep also saves what is open to the disk, so a power cut loses nothing.",
             pt_br: "A suspensão também salva o que está aberto no disco, evitando perdas se faltar energia.",
-            es: "La suspensión también guarda en el disco lo que está abierto, así que un corte de luz no pierde nada.",
+            es: "La suspensión también guarda en el disco lo que está abierto, así que no se pierde nada si se corta la luz.",
             fr: "La veille enregistre aussi sur le disque ce qui est ouvert\u{a0}: une coupure de courant ne fait rien perdre.",
         },
         "wake-timers" => Text {
@@ -173,13 +173,13 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
         "usb-selective-suspend" => Text {
             en: "Windows turns off idle USB devices to save power. Turn it off if a USB device drops out.",
             pt_br: "O Windows desliga dispositivos USB ociosos para economizar energia. Desative se algum dispositivo USB desconectar.",
-            es: "Windows apaga los dispositivos USB inactivos para ahorrar energía. Desactívalo si un dispositivo USB se desconecta.",
+            es: "Windows apaga los dispositivos USB inactivos para ahorrar energía. Desactívala si un dispositivo USB se desconecta.",
             fr: "Windows éteint les périphériques USB inactifs pour économiser l'énergie. Désactivez-la si un périphérique USB se déconnecte.",
         },
         "pcie-link-state" => Text {
             en: "Idle links to devices such as the graphics card use less power. Turn it off if a device misbehaves after waking.",
             pt_br: "Links ociosos para dispositivos como a placa de vídeo consomem menos energia. Desative se algum dispositivo falhar após despertar.",
-            es: "Los vínculos inactivos con dispositivos como la tarjeta gráfica consumen menos energía. Desactívalo si un dispositivo falla al reactivarse.",
+            es: "Los vínculos inactivos con dispositivos como la tarjeta gráfica consumen menos energía. Desactívala si un dispositivo falla al reactivarse.",
             fr: "Les liaisons inactives vers des appareils comme la carte graphique consomment moins. Désactivez-la si un appareil fonctionne mal à la sortie de veille.",
         },
         _ => return None,
@@ -197,9 +197,7 @@ fn choice_text(label: &str) -> Option<Text<&'static str>> {
             es: "No hacer nada",
             fr: "Ne rien faire",
         },
-        "Sleep" => {
-            Text { en: "Sleep", pt_br: "Suspender", es: "Suspender", fr: "Mettre en veille" }
-        }
+        "Sleep" => Text { en: "Sleep", pt_br: "Suspender", es: "Suspender", fr: "Veille" },
         "Hibernate" => {
             Text { en: "Hibernate", pt_br: "Hibernar", es: "Hibernar", fr: "Veille prolongée" }
         }
@@ -256,7 +254,7 @@ pub fn same_as_plugged_in(language: Language) -> &'static str {
         en: SAME_AS_PLUGGED_IN,
         pt_br: "Igual ao da tomada",
         es: "Igual que conectado",
-        fr: "Identique à sur secteur",
+        fr: "Comme sur secteur",
     })
 }
 
@@ -381,7 +379,9 @@ pub fn value_choices(
         (PowerSettingKind::SaverThreshold, 100) => language
             .pick(Text { en: "Always", pt_br: "Sempre", es: "Siempre", fr: "Toujours" })
             .to_owned(),
-        (PowerSettingKind::Percent | PowerSettingKind::SaverThreshold, _) => format!("{value}%"),
+        (PowerSettingKind::Percent | PowerSettingKind::SaverThreshold, _) => {
+            syspilot_text::format::percent(language, value)
+        }
         _ => timeout_text(value, language),
     };
     values.into_iter().map(|value| (value, label(value))).collect()
@@ -465,7 +465,7 @@ pub fn problem_text(problem: &str, language: Language) -> String {
             es: "Problemas",
             fr: "Problèmes",
         });
-        format!("{label}:\n{problem}")
+        format!("{label}{}\n{problem}", syspilot_text::format::colon(language))
     } else {
         let label = language.pick(Text {
             en: "Problem",
@@ -473,7 +473,7 @@ pub fn problem_text(problem: &str, language: Language) -> String {
             es: "Problema",
             fr: "Problème",
         });
-        format!("{label}: {problem}")
+        format!("{label}{} {problem}", syspilot_text::format::colon(language))
     }
 }
 
@@ -2114,6 +2114,27 @@ mod tests {
             problem_text("Erro 1\nErro 2", pt),
             "Problemas:\nErro 1\nErro 2",
             "(pt-BR multiple problems): expected Problemas:"
+        );
+    }
+
+    #[test]
+    fn french_text_keeps_its_no_break_spaces_in_shared_formats() {
+        let fr = Language::French;
+        assert_eq!(
+            problem_text("Erreur", fr),
+            "Problème\u{a0}: Erreur",
+            "(fr single problem): expected a no-break space before the colon"
+        );
+        assert_eq!(
+            problem_text("Erreur 1\nErreur 2", fr),
+            "Problèmes\u{a0}:\nErreur 1\nErreur 2",
+            "(fr multiple problems): expected a no-break space before the colon"
+        );
+        let low = power_setting("low-battery-level").unwrap();
+        let choices = value_choices(low.kind, 10, &ChoiceLimits::open(true), fr);
+        assert!(
+            choices.iter().any(|(_, label)| label == "10\u{a0}%"),
+            "(fr battery level): expected 10\u{a0}% among {choices:?}"
         );
     }
 }

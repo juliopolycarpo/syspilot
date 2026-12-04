@@ -145,7 +145,7 @@ pub fn keep_detail(config: Option<&RegionConfig>, language: UiLanguage) -> &'sta
         Some(_) => language.pick(Text {
             en: "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
             pt_br: "Alterações feitas aqui entram em vigor agora. Marque esta opção para que o SysPilot as restaure se algo mais as alterar, como outro sistema operacional ou um reset da BIOS.",
-            es: "Los cambios que hagas aquí se aplican ahora. Márcalo para que SysPilot los restaure cuando algo más los cambie, como otro sistema operativo o un restablecimiento de la BIOS.",
+            es: "Los cambios que hagas aquí se aplican ahora. Marca esta casilla para que SysPilot los restaure cuando algo más los cambie, como otro sistema operativo o un restablecimiento de la BIOS.",
             fr: "Les modifications faites ici s'appliquent tout de suite. Cochez cette case pour que SysPilot les rétablisse quand autre chose les modifie, comme un autre système d'exploitation ou une réinitialisation du BIOS.",
         }),
     }
@@ -520,7 +520,7 @@ pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> S
                     )
                 }
                 UiLanguage::Spanish if ago < 60 => {
-                    "Sincronizado con internet justo ahora.".to_owned()
+                    "Sincronizado con internet ahora mismo.".to_owned()
                 }
                 UiLanguage::Spanish => format!(
                     "Sincronizado con internet hace {}.",

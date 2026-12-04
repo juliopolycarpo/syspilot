@@ -80,10 +80,10 @@ fn logging_detail(folder: Option<&str>, language: Language) -> String {
                 .to_owned()
         }
         (Language::Spanish, Some(folder)) => format!(
-            "Escribe las lecturas en archivos CSV en {folder}, también mientras esta ventana está cerrada."
+            "Escribe las lecturas en archivos CSV en {folder}, incluso mientras esta ventana está cerrada."
         ),
         (Language::Spanish, None) => {
-            "Escribe las lecturas en archivos CSV, también mientras esta ventana está cerrada."
+            "Escribe las lecturas en archivos CSV, incluso mientras esta ventana está cerrada."
                 .to_owned()
         }
         (Language::French, Some(folder)) => format!(

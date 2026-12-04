@@ -560,7 +560,7 @@ pub fn entry_note(status: &EntryStatus, language: Language) -> Option<String> {
                 .pick(Text {
                     en: "It is turned on, but its current state can't be read right now (for per-user settings, this is normal until that user signs in).",
                     pt_br: "Está ativado, mas o estado atual não pode ser lido agora (para configurações por usuário, isso é normal até que o usuário entre).",
-                    es: "Está activado, pero su estado actual no se puede leer ahora (en la configuración por usuario, esto es normal hasta que ese usuario inicia sesión).",
+                    es: "Está activado, pero su estado actual no se puede leer ahora (en la configuración por usuario, esto es normal hasta que ese usuario inicie sesión).",
                     fr: "Il est activé, mais son état actuel ne peut pas être lu pour l'instant (pour les paramètres propres à un utilisateur, c'est normal tant que cet utilisateur ne s'est pas connecté).",
                 })
                 .to_owned(),
@@ -2375,7 +2375,8 @@ pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Optio
     let problem = channel.problem.as_deref().map(str::trim).filter(|text| !text.is_empty())?;
     let label =
         language.pick(Text { en: "Problem", pt_br: "Problema", es: "Problema", fr: "Problème" });
-    Some(format!("{label}: {}", with_full_stop(problem)))
+    let colon = syspilot_text::format::colon(language);
+    Some(format!("{label}{colon} {}", with_full_stop(problem)))
 }
 
 /// What a channel's curve is driven by and how low it may go. `None` for a
@@ -2517,7 +2518,10 @@ pub fn curve_description(curve: &[CurvePoint], language: Language) -> String {
     }
     let points: Vec<String> = curve
         .iter()
-        .map(|point| format!("{} °C: {} %", point.temp_c(), point.duty_pct()))
+        .map(|point| {
+            let colon = syspilot_text::format::colon(language);
+            format!("{} °C{colon} {} %", point.temp_c(), point.duty_pct())
+        })
         .collect();
     let prefix = language.pick(Text {
         en: "Fan curve, temperature to duty.",
@@ -2525,7 +2529,8 @@ pub fn curve_description(curve: &[CurvePoint], language: Language) -> String {
         es: "Curva del ventilador, de temperatura a ciclo.",
         fr: "Courbe du ventilateur, de la température au cycle.",
     });
-    format!("{prefix} {}.", points.join("; "))
+    let separator = format!("{} ", syspilot_text::format::semicolon(language));
+    format!("{prefix} {}.", points.join(&separator))
 }
 
 /// Values the user entered on the Tuning page and has not saved: by device
@@ -2768,10 +2773,12 @@ pub fn tuning_control_name(kind: TuningKind, language: Language) -> &'static str
         TuningKind::QuietClockFloor => language.pick(Text {
             en: "Lowest clock when quiet",
             pt_br: "Clock mínimo no modo silencioso",
-            es: "Frecuencia mínima en silencio",
+            es: "Frecuencia mínima en modo silencioso",
             fr: "Fréquence minimale en mode silencieux",
         }),
-        TuningKind::CoreClock => "Clock",
+        TuningKind::CoreClock => {
+            language.pick(Text { en: "Clock", pt_br: "Clock", es: "Frecuencia", fr: "Fréquence" })
+        }
         TuningKind::CoreVoltage => {
             language.pick(Text { en: "Voltage", pt_br: "Tensão", es: "Voltaje", fr: "Tension" })
         }

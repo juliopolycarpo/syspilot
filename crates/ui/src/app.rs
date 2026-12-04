@@ -2062,7 +2062,7 @@ impl App {
             Some(Dialog::AdvancedLevel) => {
                 let show_advanced = model::show_advanced(language);
                 (
-                    format!("{show_advanced}?"),
+                    syspilot_text::format::question(language, show_advanced),
                     language
                         .pick(Text {
                             en: "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.",

@@ -102,7 +102,7 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
         } else {
             let now =
                 language.pick(Text { en: "Now", pt_br: "Agora", es: "Ahora", fr: "Actuellement" });
-            format!("{setting}\n{now}: {current}")
+            format!("{setting}\n{now}{} {current}", syspilot_text::format::colon(language))
         };
         lines.push(KeyedView::new(format!("setting-{index}"), widgets::fact(label, value)));
     }

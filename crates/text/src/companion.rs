@@ -210,7 +210,7 @@ pub fn not_started_reason(language: Language) -> &'static str {
         en: "The update wasn't started. Try \"Update now\" again.",
         pt_br: "A atualização não foi iniciada. Tente \"Atualizar agora\" novamente.",
         es: "La actualización no se inició. Vuelve a probar \"Actualizar ahora\".",
-        fr: "La mise à jour n'a pas démarré. Réessayez « Mettre à jour maintenant ».",
+        fr: "La mise à jour n'a pas démarré. Réessayez « Mettre à jour maintenant ».",
     })
 }
 

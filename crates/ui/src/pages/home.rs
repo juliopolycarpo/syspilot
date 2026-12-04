@@ -304,7 +304,7 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
                 Language::English => format!("Open {}", destination.label(language)),
                 Language::PortugueseBrazil => format!("Abrir {}", destination.label(language)),
                 Language::Spanish => format!("Abrir {}", destination.label(language)),
-                Language::French => format!("Ouvrir {}", destination.label(language)),
+                Language::French => format!("Ouvrir la page {}", destination.label(language)),
             };
             Button::new().on_click(app.press(Press::Go(destination), context)).content(open).into()
         });

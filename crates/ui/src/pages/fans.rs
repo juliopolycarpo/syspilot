@@ -308,7 +308,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                         en: "Open Sensors",
                         pt_br: "Abrir Sensores",
                         es: "Abrir Sensores",
-                        fr: "Ouvrir Capteurs",
+                        fr: "Ouvrir la page Capteurs",
                     }),
                 ),
             )),

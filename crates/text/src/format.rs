@@ -1,7 +1,40 @@
 //! Shared formatting helpers whose grammar differs between languages:
-//! durations, relative times and counts.
+//! durations, relative times, counts and punctuation.
 
 use crate::{Language, Text};
+
+/// A colon as `language` writes it after a word: French puts a no-break
+/// space before it. Text shared by every language, such as `{label}: {text}`,
+/// goes through this so that French keeps its typography.
+pub fn colon(language: Language) -> &'static str {
+    language.pick(Text { en: ":", pt_br: ":", es: ":", fr: "\u{a0}:" })
+}
+
+/// A semicolon as `language` writes it after a word, like [`colon`].
+pub fn semicolon(language: Language) -> &'static str {
+    language.pick(Text { en: ";", pt_br: ";", es: ";", fr: "\u{a0};" })
+}
+
+/// `value` as a plain percentage, `10%`, as Windows' Settings writes one;
+/// French puts a no-break space before the sign.
+pub fn percent(language: Language, value: u32) -> String {
+    match language {
+        Language::French => format!("{value}\u{a0}%"),
+        Language::English | Language::PortugueseBrazil | Language::Spanish => {
+            format!("{value}%")
+        }
+    }
+}
+
+/// `text` as a question: Spanish opens it with `¿`, French puts a no-break
+/// space before the `?`.
+pub fn question(language: Language, text: &str) -> String {
+    match language {
+        Language::English | Language::PortugueseBrazil => format!("{text}?"),
+        Language::Spanish => format!("¿{text}?"),
+        Language::French => format!("{text}\u{a0}?"),
+    }
+}
 
 /// Whether `count` takes the singular in `language`, by the CLDR cardinal
 /// rules: only 1 in English and Spanish, 0 and 1 in French and Brazilian
@@ -203,6 +236,26 @@ mod tests {
         ] {
             assert_eq!(restored_times(language, 1), once, "({language:?} once)");
             assert_eq!(restored_times(language, 4), four, "({language:?} 4)");
+        }
+    }
+
+    #[test]
+    fn french_punctuation_takes_a_no_break_space_and_spanish_questions_open() {
+        for (language, colon_mark, semicolon_mark, asked) in [
+            (Language::English, ":", ";", "Show advanced settings?"),
+            (Language::PortugueseBrazil, ":", ";", "Show advanced settings?"),
+            (Language::Spanish, ":", ";", "¿Show advanced settings?"),
+            (Language::French, "\u{a0}:", "\u{a0};", "Show advanced settings\u{a0}?"),
+        ] {
+            assert_eq!(colon(language), colon_mark, "({language:?} colon)");
+            let expected_percent = if language == Language::French { "10\u{a0}%" } else { "10%" };
+            assert_eq!(percent(language, 10), expected_percent, "({language:?} percent)");
+            assert_eq!(semicolon(language), semicolon_mark, "({language:?} semicolon)");
+            assert_eq!(
+                question(language, "Show advanced settings"),
+                asked,
+                "({language:?} question)"
+            );
         }
     }
 }
