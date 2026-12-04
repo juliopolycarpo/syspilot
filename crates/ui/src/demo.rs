@@ -424,6 +424,7 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
         id: id.to_owned(),
         kind,
         detail: detail.to_owned(),
+        note: None,
     };
     let mut events = vec![
         event(
@@ -1365,6 +1366,7 @@ fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Resu
             id: id.to_owned(),
             kind,
             detail: "Demo: nothing was changed on this PC".into(),
+            note: None,
         };
         snapshot.history.insert(0, event);
     };

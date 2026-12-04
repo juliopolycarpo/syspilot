@@ -658,6 +658,7 @@ pub enum ActionState {
 
 /// What kind of refusal a [`SystemError`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SystemErrorKind {
     /// Windows refused access.
     AccessDenied,
@@ -703,6 +704,7 @@ impl std::fmt::Display for SystemError {
 /// [`fmt::Display`](std::fmt::Display) is the English of the command line
 /// and the history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Failure {
     /// Windows refused an operation.
     System(SystemError),
@@ -744,6 +746,7 @@ impl std::fmt::Display for Failure {
 /// ([`ActionState::NotApplicable`]). Sent as data, so that the app says it in
 /// its own language; [`Display`](std::fmt::Display) is the English of the command line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Inapplicable {
     /// The service the action sets isn't installed.
     ServiceMissing {
@@ -870,8 +873,119 @@ pub struct HistoryEvent {
     pub id: String,
     /// What happened.
     pub kind: HistoryKind,
-    /// Details, e.g. `HKLM\…\AllowTelemetry: dword:3 → dword:0`.
+    /// Details, e.g. `HKLM\…\AllowTelemetry: dword:3 → dword:0`. Technical
+    /// words only when there is a `note`, which says the rest.
     pub detail: String,
+    /// What happened beyond the kind, as data the app words; `None` for a
+    /// line the kind and the detail say all of, and for lines saved before
+    /// notes existed, whose detail is a whole English sentence.
+    #[serde(default)]
+    pub note: Option<HistoryNote>,
+}
+
+impl HistoryEvent {
+    /// The line in English, as the command line writes it: the note's
+    /// sentence around the detail, or the detail alone.
+    pub fn text(&self) -> String {
+        let detail = &self.detail;
+        let Some(note) = &self.note else { return detail.clone() };
+        match note {
+            HistoryNote::HistorySetAside { kept } => format!(
+                "The saved history couldn't be read, so it starts empty. The file was kept as {kept}: {detail}"
+            ),
+            HistoryNote::HistoryHeld => format!(
+                "The saved history couldn't be read, so new lines are kept in memory until it can be. The file is left as it is: {detail}"
+            ),
+            HistoryNote::OriginalsSetAside { kept } => format!(
+                "The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {kept}: {detail}"
+            ),
+            HistoryNote::OriginalsHeld => format!(
+                "The saved original settings couldn't be read, so nothing is changed until they can be. The file is left as it is: {detail}"
+            ),
+            HistoryNote::NotSetAgain { error } => format!("Couldn't set {detail} again: {error}"),
+            HistoryNote::LeftForOther { another_way } => {
+                let how = if *another_way {
+                    "sets the same setting another way"
+                } else {
+                    "sets the same setting too"
+                };
+                format!(
+                    "Left {detail} as it is for now: another entry that is on {how}. The original is put back when that entry is off."
+                )
+            }
+            HistoryNote::OriginalUnknown => format!(
+                "Couldn't revert {detail}: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now."
+            ),
+            HistoryNote::NotReverted { error } => format!("Couldn't revert {detail}: {error}"),
+            HistoryNote::Contested { value, retry_secs } => format!(
+                "{detail} keeps being changed to {value} by another program. Next attempt in {retry_secs} s."
+            ),
+            HistoryNote::Replaced { was } => format!("{detail} (was {was})"),
+            HistoryNote::NotEnforceable(error) => format!("{detail}: {error}"),
+            HistoryNote::Failed(failure) => format!("{detail}: {failure}"),
+        }
+    }
+}
+
+/// What a [`HistoryEvent`] says beyond its kind, as data, so that the app
+/// says it in its language. The event's `detail` holds the technical part:
+/// the setting it is about, as `describe` words it, or an error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HistoryNote {
+    /// The saved history couldn't be read and was set aside under `kept`;
+    /// it starts empty. The detail is the parse error.
+    HistorySetAside {
+        /// The name the file was kept under.
+        kept: String,
+    },
+    /// The saved history can't be read; new lines are kept in memory until
+    /// it can be. The detail is why.
+    HistoryHeld,
+    /// The saved original settings couldn't be read and were set aside under
+    /// `kept`, so earlier changes can't be reverted automatically.
+    OriginalsSetAside {
+        /// The name the file was kept under.
+        kept: String,
+    },
+    /// The saved original settings can't be read; nothing is changed until
+    /// they can be. The detail is why.
+    OriginalsHeld,
+    /// The setting couldn't be set again.
+    NotSetAgain {
+        /// Why, in technical words.
+        error: String,
+    },
+    /// The setting was left as it is for now: another entry that is on sets
+    /// it too. The original is put back when that entry is off.
+    LeftForOther {
+        /// Whether the other entry sets it to another value.
+        another_way: bool,
+    },
+    /// The setting couldn't be reverted: the plan already had this value
+    /// when SysPilot first saw it, so it keeps what it holds now.
+    OriginalUnknown,
+    /// The setting couldn't be reverted; it is tried again.
+    NotReverted {
+        /// Why, in technical words.
+        error: String,
+    },
+    /// Another program keeps changing the setting.
+    Contested {
+        /// The value it keeps setting.
+        value: String,
+        /// When SysPilot tries again, in seconds.
+        retry_secs: u64,
+    },
+    /// The setting was set over another value.
+    Replaced {
+        /// The value it had.
+        was: String,
+    },
+    /// Windows doesn't allow the change.
+    NotEnforceable(SystemError),
+    /// The setting couldn't be applied, or clashes with another entry.
+    Failed(Failure),
 }
 
 /// Installation state of the PawnIO driver.
@@ -1483,7 +1597,8 @@ mod tests {
                 unix_secs: 1,
                 id: "privacy.x".into(),
                 kind: HistoryKind::Restored,
-                detail: "dword:3 → dword:0".into(),
+                detail: r"HKLM\X\Y".into(),
+                note: Some(HistoryNote::Contested { value: "dword:3".into(), retry_secs: 60 }),
             }]),
             Response::SystemInfo(SystemInfo {
                 summary: SystemSummary { memory_bytes: 64 << 30, ..SystemSummary::default() },

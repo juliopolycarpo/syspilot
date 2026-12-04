@@ -1591,7 +1591,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             ],
             "(history): expected the refusal and the one apply, no restore or contest"
         );
-        let told = fixture.history()[1].detail.clone();
+        let told = fixture.history()[1].text();
         assert_eq!(
             told,
             format!(r"HKLM\{KEY}\First: {}", clash_with_first()),

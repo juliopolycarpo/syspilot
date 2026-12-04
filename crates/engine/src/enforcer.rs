@@ -21,8 +21,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use syspilot_proto::action::{Action, PowerAction, Trigger};
 use syspilot_proto::message::{
-    ActionState, ActionStatus, EntryStatus, Failure, HistoryEvent, HistoryKind, Inapplicable,
-    SystemError,
+    ActionState, ActionStatus, EntryStatus, Failure, HistoryEvent, HistoryKind, HistoryNote,
+    Inapplicable, SystemError,
 };
 
 use crate::ops::{self, Detection, Snapshot, Target, WatchSpec};
@@ -456,11 +456,12 @@ impl Enforcer {
                 Err(error) => {
                     match self.store.keep_damaged(HISTORY_STATE_NAME, REJECTED_HISTORY_STATE_NAME) {
                         Ok(kept) => {
-                            self.record(
-                            "",
-                            HistoryKind::Failed,
-                            format!("The saved history couldn't be read, so it starts empty. The file was kept as {kept}: {error}"),
-                        );
+                            self.record_note(
+                                "",
+                                HistoryKind::Failed,
+                                error.to_string(),
+                                HistoryNote::HistorySetAside { kept },
+                            );
                             None
                         }
                         Err(saved) => Some(format!(
@@ -477,11 +478,7 @@ impl Enforcer {
             return false;
         }
         if let Some(reason) = &unread {
-            self.record(
-                "",
-                HistoryKind::Failed,
-                format!("The saved history couldn't be read, so new lines are kept in memory until it can be. The file is left as it is: {reason}"),
-            );
+            self.record_note("", HistoryKind::Failed, reason.clone(), HistoryNote::HistoryHeld);
         }
         self.history_unread = unread;
         true
@@ -520,11 +517,12 @@ impl Enforcer {
                         Ok(kept) => {
                             // The snapshots are gone: say so rather than pretend
                             // nothing was ever applied.
-                            self.record(
-                            "",
-                            HistoryKind::Failed,
-                            format!("The saved original settings couldn't be read, so earlier changes can't be reverted automatically. The file was kept as {kept}: {error}"),
-                        );
+                            self.record_note(
+                                "",
+                                HistoryKind::Failed,
+                                error.to_string(),
+                                HistoryNote::OriginalsSetAside { kept },
+                            );
                             None
                         }
                         Err(saved) => Some(format!(
@@ -544,11 +542,7 @@ impl Enforcer {
             return false;
         }
         if let Some(reason) = &unread {
-            self.record(
-                "",
-                HistoryKind::Failed,
-                format!("The saved original settings couldn't be read, so nothing is changed until they can be. The file is left as it is: {reason}"),
-            );
+            self.record_note("", HistoryKind::Failed, reason.clone(), HistoryNote::OriginalsHeld);
         }
         self.applied_unread = unread;
         true
@@ -577,18 +571,23 @@ impl Enforcer {
             .filter(|(id, refusal)| self.refused.get(*id) != Some(*refusal))
             .collect();
         newly.sort_by_key(|(id, _)| *id);
-        let lines: Vec<(String, String)> = newly
+        let lines: Vec<(String, String, HistoryNote)> = newly
             .into_iter()
-            .map(|(id, refusal)| (id.clone(), format!("{}: {}", refusal.target, refusal.reason)))
-            .filter(|(id, detail)| {
+            .map(|(id, refusal)| {
+                (id.clone(), refusal.target.clone(), HistoryNote::Failed(refusal.reason.clone()))
+            })
+            .filter(|(id, detail, note)| {
                 !self.history.iter().any(|event| {
-                    event.kind == HistoryKind::Failed && event.id == *id && event.detail == *detail
+                    event.kind == HistoryKind::Failed
+                        && event.id == *id
+                        && event.detail == *detail
+                        && event.note.as_ref() == Some(note)
                 })
             })
             .collect();
         self.refused = refused;
-        for (id, detail) in lines {
-            self.record(&id, HistoryKind::Failed, detail);
+        for (id, detail, note) in lines {
+            self.record_note(&id, HistoryKind::Failed, detail, note);
         }
     }
 
@@ -1425,10 +1424,11 @@ impl Enforcer {
         };
         if let Err(error) = outcome {
             let described = self.describe_unit(&unit.action, &unit.target());
-            self.record(
+            self.record_note(
                 &unit.entry,
                 HistoryKind::Failed,
-                format!("Couldn't set {described} again: {error}"),
+                described,
+                HistoryNote::NotSetAgain { error: error.to_string() },
             );
         }
     }
@@ -1484,17 +1484,11 @@ impl Enforcer {
                         let described = self.describe_unit(&unit.action, &unit.target());
                         self.applied[position].revert_pending = true;
                         self.applied[position].held = true;
-                        let how = if differs {
-                            "sets the same setting another way"
-                        } else {
-                            "sets the same setting too"
-                        };
-                        self.record(
+                        self.record_note(
                             &unit.entry,
                             HistoryKind::Reverted,
-                            format!(
-                                "Left {described} as it is for now: another entry that is on {how}. The original is put back when that entry is off."
-                            ),
+                            described,
+                            HistoryNote::LeftForOther { another_way: differs },
                         );
                         self.applied_dirty = true;
                         changed = true;
@@ -1518,12 +1512,11 @@ impl Enforcer {
                 // and the history says what was left.
                 self.applied.remove(position);
                 self.runtime.remove(&unit.key());
-                self.record(
+                self.record_note(
                     &unit.entry,
                     HistoryKind::Failed,
-                    format!(
-                        "Couldn't revert {described}: the plan already had this value when SysPilot first saw it, so its own value is unknown. It keeps whatever it holds now."
-                    ),
+                    described,
+                    HistoryNote::OriginalUnknown,
                 );
                 self.applied_dirty = true;
                 changed = true;
@@ -1558,10 +1551,11 @@ impl Enforcer {
                         continue;
                     }
                     self.applied[position].revert_pending = true;
-                    self.record(
+                    self.record_note(
                         &unit.entry,
                         HistoryKind::Failed,
-                        format!("Couldn't revert {described}: {error}"),
+                        described,
+                        HistoryNote::NotReverted { error: error.to_string() },
                     );
                 }
             }
@@ -1730,9 +1724,16 @@ impl Enforcer {
                 return self.set_problem(&key, &action, problem);
             }
             let described = self.describe_unit(&action, &target);
-            let detail =
-                if was.is_empty() { described } else { format!("{described} (was {was})") };
-            self.record(&entry, HistoryKind::Applied, detail);
+            if was.is_empty() {
+                self.record(&entry, HistoryKind::Applied, described);
+            } else {
+                self.record_note(
+                    &entry,
+                    HistoryKind::Applied,
+                    described,
+                    HistoryNote::Replaced { was },
+                );
+            }
         }
         self.set_problem(&key, &action, None);
         self.schedule_interval(&key);
@@ -1830,8 +1831,9 @@ impl Enforcer {
             unit.drift_count += 1;
             unit.last_drift_unix = Some(unix);
             self.applied_dirty = true;
-            let detail = format!("{} (was {current})", self.describe_unit(&action, &target));
-            self.record(&key.0, HistoryKind::Restored, detail);
+            let described = self.describe_unit(&action, &target);
+            let note = HistoryNote::Replaced { was: current.to_owned() };
+            self.record_note(&key.0, HistoryKind::Restored, described, note);
         }
         true
     }
@@ -1863,12 +1865,10 @@ impl Enforcer {
         runtime.contested_until = Some(now + backoff);
         runtime.probation_until = None;
         runtime.recent_restores.clear();
-        let detail = format!(
-            "{} keeps being changed to {current} by another program. Next attempt in {} s.",
-            self.describe_unit(action, &key.2),
-            backoff.as_secs()
-        );
-        self.record(&key.0, HistoryKind::Contested, detail);
+        let described = self.describe_unit(action, &key.2);
+        let note =
+            HistoryNote::Contested { value: current.to_owned(), retry_secs: backoff.as_secs() };
+        self.record_note(&key.0, HistoryKind::Contested, described, note);
         true
     }
 
@@ -1881,12 +1881,12 @@ impl Enforcer {
         }
         runtime.problem = problem.clone();
         if let Some(problem) = problem {
-            let reason = match &problem {
-                Problem::NotEnforceable(reason) => reason.to_string(),
-                Problem::Failed(failure) => failure.to_string(),
+            let note = match &problem {
+                Problem::NotEnforceable(reason) => HistoryNote::NotEnforceable(reason.clone()),
+                Problem::Failed(failure) => HistoryNote::Failed(failure.clone()),
             };
-            let detail = format!("{}: {reason}", self.describe_unit(action, &key.2));
-            self.record(&key.0, problem.history_kind(), detail);
+            let described = self.describe_unit(action, &key.2);
+            self.record_note(&key.0, problem.history_kind(), described, note);
         }
         true
     }
@@ -1990,8 +1990,25 @@ impl Enforcer {
     }
 
     fn record(&mut self, entry: &str, kind: HistoryKind, detail: String) {
+        self.push_history(entry, kind, detail, None);
+    }
+
+    /// [`Enforcer::record`] with what happened beyond the kind as data;
+    /// `detail` is then the technical part.
+    fn record_note(&mut self, entry: &str, kind: HistoryKind, detail: String, note: HistoryNote) {
+        self.push_history(entry, kind, detail, Some(note));
+    }
+
+    fn push_history(
+        &mut self,
+        entry: &str,
+        kind: HistoryKind,
+        detail: String,
+        note: Option<HistoryNote>,
+    ) {
         let unix_secs = self.os.clock.unix_secs();
-        self.history.push_back(HistoryEvent { unix_secs, id: entry.to_owned(), kind, detail });
+        let event = HistoryEvent { unix_secs, id: entry.to_owned(), kind, detail, note };
+        self.history.push_back(event);
         while self.history.len() > self.config.history_cap {
             self.history.pop_front();
         }
@@ -2411,7 +2428,7 @@ mod tests {
 
         assert_eq!(fixture.kinds(), [HistoryKind::Applied]);
         assert_eq!(
-            fixture.enforcer.history(10)[0].detail,
+            fixture.enforcer.history(10)[0].text(),
             r"HKLM\SOFTWARE\SysPilot-Test\Enforcer\Value = dword:1 (was dword:7)"
         );
         assert!(!fixture.enforcer.reconcile(), "(second reconcile): expected nothing to do");
@@ -2608,7 +2625,7 @@ mod tests {
         assert_eq!(status.last_drift_unix, Some(FakeClockEpoch::at(10)));
         assert_eq!(fixture.kinds(), [HistoryKind::Applied, HistoryKind::Restored]);
         assert_eq!(
-            fixture.enforcer.history(1)[0].detail,
+            fixture.enforcer.history(1)[0].text(),
             r"HKLM\SOFTWARE\SysPilot-Test\Enforcer\Value = dword:1 (was dword:3)"
         );
     }
@@ -2720,7 +2737,7 @@ mod tests {
         );
         let last = &enforcer.history(1)[0];
         assert_eq!(
-            (last.kind, last.detail.as_str()),
+            (last.kind, last.text().as_str()),
             (
                 HistoryKind::Failed,
                 r"Run as SYSTEM: C:\apply.exe: run the check: failed (error 1460)"
@@ -3010,7 +3027,7 @@ mod tests {
         // dependency update may reword.
         let prefix = "The saved original settings couldn't be read, so earlier changes can't be \
                       reverted automatically. The file was kept as applied.rejected.toml: ";
-        let detail = &enforcer.history(1)[0].detail;
+        let detail = &enforcer.history(1)[0].text();
         assert!(
             detail.starts_with(prefix),
             "(unreadable saved state): expected the detail to start with {prefix:?} | received: {detail}"
@@ -3359,7 +3376,7 @@ mod tests {
         let restored = fixture.enforcer.history(1);
         assert_eq!(restored[0].kind, HistoryKind::Restored);
         assert_eq!(
-            restored[0].detail,
+            restored[0].text(),
             format!(
                 "Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged in plan Power saver \
                  (was AC 50, DC 20)"
@@ -3380,7 +3397,7 @@ mod tests {
             .history(10)
             .into_iter()
             .rev()
-            .map(|event| (event.kind, event.detail))
+            .map(|event| (event.kind, event.text()))
             .collect();
         let setting = format!("Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged");
         let expected = [
@@ -3796,7 +3813,7 @@ dc = 5
         );
         let history = fixture.enforcer.history(10);
         assert_eq!(
-            history[2].detail,
+            history[2].text(),
             format!("Power setting {SUBGROUP}/{SETTING} AC = 100, DC unchanged"),
             "(history): expected the old unit's line to name no plan"
         );
@@ -3841,7 +3858,7 @@ dc = 5
             .enforcer
             .history(10)
             .into_iter()
-            .map(|event| (event.kind, event.detail))
+            .map(|event| (event.kind, event.text()))
             .collect();
         assert_eq!(
             history,
@@ -4502,7 +4519,7 @@ dc = 5
             .history(100)
             .into_iter()
             .filter(|event| event.kind == HistoryKind::Failed)
-            .map(|event| event.detail)
+            .map(|event| event.text())
             .collect()
     }
 
@@ -4870,6 +4887,33 @@ dc = 5
     }
 
     #[test]
+    fn a_line_with_a_note_is_saved_in_kebab_case_and_one_saved_before_notes_still_loads() {
+        let mut fixture = Fixture::new();
+        fixture.enforcer.reconcile();
+        let stored = fixture.store.load(HISTORY_STATE_NAME).unwrap_or_default();
+        assert!(
+            stored.contains("[event.note.replaced]") && stored.contains(r#"was = "dword:7""#),
+            "(stored history): expected the applied line's note in kebab-case | received: {stored}"
+        );
+
+        // A line from before notes: the whole sentence is its detail.
+        let earlier = "[[event]]
+unix_secs = 5
+id = \"test.value\"
+kind = \"Applied\"
+                       detail = \"Value = dword:1 (was dword:7)\"
+";
+        fixture.store.save(HISTORY_STATE_NAME, earlier).unwrap();
+        let restarted = fixture.restarted();
+        let history = restarted.history(10);
+        assert_eq!(
+            history.iter().map(|event| (event.text(), event.note.clone())).collect::<Vec<_>>(),
+            [("Value = dword:1 (was dword:7)".to_owned(), None)],
+            "(history saved before notes): expected its line as it was, with no note"
+        );
+    }
+
+    #[test]
     fn a_noted_line_is_kept_in_order_and_saved_at_once() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
@@ -4877,9 +4921,11 @@ dc = 5
         fixture.enforcer.note("power", HistoryKind::Restored, "Put back 2 settings");
 
         let history = fixture.enforcer.history(10);
+        let texts: Vec<String> = history.iter().map(HistoryEvent::text).collect();
         let lines: Vec<(&str, HistoryKind, &str)> = history
             .iter()
-            .map(|event| (event.id.as_str(), event.kind, event.detail.as_str()))
+            .zip(&texts)
+            .map(|(event, text)| (event.id.as_str(), event.kind, text.as_str()))
             .collect();
         assert_eq!(
             lines,
@@ -4917,7 +4963,7 @@ dc = 5
             fixture.enforcer.note("power", HistoryKind::Applied, format!("line {count}"));
         }
         let details: Vec<String> =
-            fixture.enforcer.history(10).into_iter().map(|event| event.detail).collect();
+            fixture.enforcer.history(10).into_iter().map(|event| event.text()).collect();
         assert_eq!(
             details,
             ["line 4", "line 3", "line 2"],
@@ -4950,7 +4996,7 @@ dc = 5
         );
         let restarted = fixture.restarted();
         let details: Vec<String> =
-            restarted.history(10).into_iter().map(|event| event.detail).collect();
+            restarted.history(10).into_iter().map(|event| event.text()).collect();
         assert_eq!(
             details,
             ["second", "first"],
@@ -5063,7 +5109,7 @@ dc = 5
     /// The history lines of `enforcer` that are kind `kind`, newest first.
     fn details_of_kind(enforcer: &Enforcer, kind: HistoryKind) -> Vec<String> {
         let events = enforcer.history(100);
-        events.into_iter().filter(|event| event.kind == kind).map(|event| event.detail).collect()
+        events.into_iter().filter(|event| event.kind == kind).map(|event| event.text()).collect()
     }
 
     /// A start while another program held `applied.toml` open found nothing
@@ -5859,12 +5905,12 @@ dc = 5
         let file: HistoryFile = toml::from_str(&text).unwrap_or_else(|error| {
             panic!("(history.toml): expected a stored history | received: {error}: {text}")
         });
-        file.events.into_iter().map(|event| event.detail).collect()
+        file.events.into_iter().map(|event| event.text()).collect()
     }
 
     /// The detail of each line `enforcer` shows, oldest first.
     fn shown_history_details(enforcer: &Enforcer) -> Vec<String> {
-        enforcer.history(100).into_iter().rev().map(|event| event.detail).collect()
+        enforcer.history(100).into_iter().rev().map(|event| event.text()).collect()
     }
 
     /// A start while another program held `history.toml` open read it as

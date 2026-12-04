@@ -626,7 +626,8 @@ pub fn render_history(events: &[HistoryEvent]) -> String {
         let head = format!("{}  {kind:9}  {id}  ", iso_timestamp(event.unix_secs));
         // A detail of several lines, as a power failure is, keeps its later
         // lines under the first, so none reads as an event of its own.
-        let mut lines = event.detail.lines();
+        let text = event.text();
+        let mut lines = text.lines();
         let _ = writeln!(out, "{head}{}", lines.next().unwrap_or_default());
         for line in lines {
             let _ = writeln!(out, "{:width$}{line}", "", width = head.len());
@@ -1622,6 +1623,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             id: "privacy.ads".into(),
             kind: HistoryKind::Restored,
             detail: "was 1".into(),
+            note: None,
         }];
         assert_eq!(
             render_history(&events),
@@ -1636,6 +1638,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             id: "power".into(),
             kind: HistoryKind::Failed,
             detail: "Hibernation couldn't be put back: denied\nFast startup couldn't be put back: denied".into(),
+            note: None,
         }];
         let received = render_history(&events);
         let head = "2026-11-23T14:39:05Z  failed     power  ";
@@ -1656,6 +1659,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             id: String::new(),
             kind: HistoryKind::Failed,
             detail: "The saved original settings couldn't be read".into(),
+            note: None,
         }];
         let received = render_history(&events);
         assert_eq!(
