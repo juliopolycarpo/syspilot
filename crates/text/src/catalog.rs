@@ -61,17 +61,56 @@ pub struct Overlay {
     pub sections: HashMap<String, String>,
 }
 
-/// Every embedded PT-BR catalog overlay file.
-const PT_BR_FILES: [(&str, &str); 8] = [
-    ("edge.toml", include_str!("../../../catalog/translations/pt-br/edge.toml")),
-    ("other.toml", include_str!("../../../catalog/translations/pt-br/other.toml")),
-    ("performance.toml", include_str!("../../../catalog/translations/pt-br/performance.toml")),
-    ("power.toml", include_str!("../../../catalog/translations/pt-br/power.toml")),
-    ("privacy.toml", include_str!("../../../catalog/translations/pt-br/privacy.toml")),
-    ("region.toml", include_str!("../../../catalog/translations/pt-br/region.toml")),
-    ("reliability.toml", include_str!("../../../catalog/translations/pt-br/reliability.toml")),
-    ("security.toml", include_str!("../../../catalog/translations/pt-br/security.toml")),
-];
+/// The overlay files of the language whose folder under
+/// `catalog/translations/` is `$tag`, one per catalog file.
+macro_rules! overlay_files {
+    ($tag:literal) => {
+        [
+            (
+                "edge.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/edge.toml")),
+            ),
+            (
+                "other.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/other.toml")),
+            ),
+            (
+                "performance.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/performance.toml")),
+            ),
+            (
+                "power.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/power.toml")),
+            ),
+            (
+                "privacy.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/privacy.toml")),
+            ),
+            (
+                "region.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/region.toml")),
+            ),
+            (
+                "reliability.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/reliability.toml")),
+            ),
+            (
+                "security.toml",
+                include_str!(concat!("../../../catalog/translations/", $tag, "/security.toml")),
+            ),
+        ]
+    };
+}
+
+/// The embedded overlay files of `language`, or `None` for English.
+fn files(language: Language) -> Option<[(&'static str, &'static str); 8]> {
+    match language {
+        Language::English => None,
+        Language::PortugueseBrazil => Some(overlay_files!("pt-br")),
+        Language::Spanish => Some(overlay_files!("es")),
+        Language::French => Some(overlay_files!("fr")),
+    }
+}
 
 /// Parses a set of `(file_name, toml_text)` overlay files. Returns an error
 /// naming the file and the offending ID or heading if a file fails to parse
@@ -112,13 +151,11 @@ pub fn parse_overlay(files: &[(&str, &str)]) -> Result<Overlay, String> {
 /// parse leaves the overlay empty, so the English text shows; the
 /// `catalog_translations` test fails on it first.
 fn cached_overlay(language: Language) -> Option<&'static Overlay> {
-    static PT_BR: OnceLock<Overlay> = OnceLock::new();
-    match language {
-        Language::English => None,
-        Language::PortugueseBrazil => {
-            Some(PT_BR.get_or_init(|| parse_overlay(&PT_BR_FILES).unwrap_or_default()))
-        }
-    }
+    static OVERLAYS: [OnceLock<Overlay>; Language::ALL.len()] =
+        [const { OnceLock::new() }; Language::ALL.len()];
+    let slot = Language::ALL.iter().position(|&each| each == language)?;
+    let files = files(language)?;
+    Some(OVERLAYS[slot].get_or_init(|| parse_overlay(&files).unwrap_or_default()))
 }
 
 /// Looks up the translated text for built-in tweak `id` in `language`.
@@ -138,10 +175,7 @@ pub fn section(language: Language, english: &str) -> Option<&'static str> {
 /// Used by integration tests to verify complete coverage against the built-in
 /// catalog.
 pub fn overlay_for(language: Language) -> Result<Option<Overlay>, String> {
-    match language {
-        Language::English => Ok(None),
-        Language::PortugueseBrazil => parse_overlay(&PT_BR_FILES).map(Some),
-    }
+    files(language).map(|files| parse_overlay(&files)).transpose()
 }
 
 #[cfg(test)]

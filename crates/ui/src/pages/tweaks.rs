@@ -29,8 +29,18 @@ pub fn switch_control(name: &str, on: bool, usable: bool, language: Language) ->
         .automation_name(name)
         .min_width(0.0)
         .vertical_alignment(VerticalAlignment::Center)
-        .on_content(language.pick(Text { en: "On", pt_br: "Ativado" }))
-        .off_content(language.pick(Text { en: "Off", pt_br: "Desativado" }))
+        .on_content(language.pick(Text {
+            en: "On",
+            pt_br: "Ativado",
+            es: "Activado",
+            fr: "Activé",
+        }))
+        .off_content(language.pick(Text {
+            en: "Off",
+            pt_br: "Desativado",
+            es: "Desactivado",
+            fr: "Désactivé",
+        }))
 }
 
 /// Title, state and summary on the left; the switch on the right.
@@ -82,12 +92,16 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
         .collect();
     let language = app.language;
     for (index, (setting, current)) in details.settings.iter().enumerate() {
-        let label =
-            if index == 0 { language.pick(Text { en: "Sets", pt_br: "Define" }) } else { "" };
+        let label = if index == 0 {
+            language.pick(Text { en: "Sets", pt_br: "Define", es: "Establece", fr: "Définit" })
+        } else {
+            ""
+        };
         let value = if current.is_empty() {
             setting.clone()
         } else {
-            let now = language.pick(Text { en: "Now", pt_br: "Agora" });
+            let now =
+                language.pick(Text { en: "Now", pt_br: "Agora", es: "Ahora", fr: "Actuellement" });
             format!("{setting}\n{now}: {current}")
         };
         lines.push(KeyedView::new(format!("setting-{index}"), widgets::fact(label, value)));
@@ -97,10 +111,12 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
     let mut actions: Vec<KeyedView> = vec![KeyedView::new(
         "source",
         widgets::link(
-            language
-                .pick(Text {
-                    en: "Microsoft's documentation", pt_br: "Documentação da Microsoft"
-                }),
+            language.pick(Text {
+                en: "Microsoft's documentation",
+                pt_br: "Documentação da Microsoft",
+                es: "Documentación de Microsoft",
+                fr: "Documentation de Microsoft",
+            }),
             details.source.clone(),
             app.press(Press::OpenLink(details.source.clone()), context),
         ),
@@ -113,7 +129,12 @@ fn details(app: &App, row: &TweakRow, details: &TweakDetails, context: &ViewCont
                 .is_enabled(app.can_start(&Action::Reapply(row.id.clone())))
                 .on_click(app.press(Press::Reapply(row.id.clone()), context))
                 .automation_name(model::tweak_apply_again_name(&row.title, language))
-                .content(language.pick(Text { en: "Apply again", pt_br: "Aplicar novamente" })),
+                .content(language.pick(Text {
+                    en: "Apply again",
+                    pt_br: "Aplicar novamente",
+                    es: "Volver a aplicar",
+                    fr: "Appliquer à nouveau",
+                })),
         ));
     }
     lines.push(KeyedView::new(
@@ -140,6 +161,8 @@ fn row(app: &App, row: &TweakRow, context: &ViewContext<App>) -> KeyedView {
         let details_name = match app.language {
             Language::English => format!("Details of {}", row.title),
             Language::PortugueseBrazil => format!("Detalhes de {}", row.title),
+            Language::Spanish => format!("Detalles de {}", row.title),
+            Language::French => format!("Détails de {}", row.title),
         };
         let expander = Expander::new()
             .is_expanded(open)
@@ -189,9 +212,16 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
                     .placeholder_text(language.pick(Text {
                         en: "Filter by name, description or ID",
                         pt_br: "Filtrar por nome, descrição ou ID",
+                        es: "Filtrar por nombre, descripción o identificador",
+                        fr: "Filtrer par nom, description ou identifiant",
                     }))
                     .on_text_changed(widgets::on_text(context, Message::Filter))
-                    .automation_name(language.pick(Text { en: "Filter", pt_br: "Filtrar" }))
+                    .automation_name(language.pick(Text {
+                        en: "Filter",
+                        pt_br: "Filtrar",
+                        es: "Filtrar",
+                        fr: "Filtrer",
+                    }))
                     .width(FILTER_WIDTH),
                 widgets::on_enter_escape(
                     context,
@@ -204,13 +234,20 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
         if !app.filter.is_empty() {
             filter_bar.push(KeyedView::new(
                 "clear",
-                Button::new()
-                    .on_click(context.message(Message::Filter(String::new())))
-                    .content(language.pick(Text { en: "Clear", pt_br: "Limpar" })),
+                Button::new().on_click(context.message(Message::Filter(String::new()))).content(
+                    language.pick(Text {
+                        en: "Clear",
+                        pt_br: "Limpar",
+                        es: "Borrar",
+                        fr: "Effacer",
+                    }),
+                ),
             ));
             let shown = match language {
                 Language::English => format!("{} of {unfiltered} shown", rows.len()),
                 Language::PortugueseBrazil => format!("{} de {unfiltered} exibidos", rows.len()),
+                Language::Spanish => format!("{} de {unfiltered} mostrados", rows.len()),
+                Language::French => format!("{} sur {unfiltered} affichés", rows.len()),
             };
             filter_bar.push(KeyedView::new(
                 "count",
@@ -234,6 +271,8 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
             match language {
                 Language::English => format!("Nothing here matches \"{query}\"."),
                 Language::PortugueseBrazil => format!("Nada aqui corresponde a \"{query}\"."),
+                Language::Spanish => format!("Nada aquí coincide con \"{query}\"."),
+                Language::French => format!("Rien ici ne correspond à «\u{a0}{query}\u{a0}»."),
             }
         };
         content.push(KeyedView::new("empty", widgets::dim(nothing)));
@@ -248,13 +287,20 @@ pub fn listing(app: &App, category: Category, context: &ViewContext<App>) -> Vec
     if !checks.is_empty() {
         content.push(KeyedView::new(
             "checks-heading",
-            widgets::heading(language.pick(Text { en: "Checks", pt_br: "Verificações" })),
+            widgets::heading(language.pick(Text {
+                en: "Checks",
+                pt_br: "Verificações",
+                es: "Comprobaciones",
+                fr: "Vérifications",
+            })),
         ));
         content.push(KeyedView::new(
             "checks-note",
             widgets::dim(language.pick(Text {
                 en: "SysPilot only reports these. Windows or the BIOS decides them, so there is nothing to switch.",
                 pt_br: "O SysPilot apenas informa estes itens. O Windows ou a BIOS os controlam, então não há nada para alternar.",
+                es: "SysPilot solo informa de estos elementos. Los decide Windows o la BIOS, así que no hay nada que cambiar.",
+                fr: "SysPilot se contente de les signaler. Windows ou le BIOS en décide, il n'y a donc rien à basculer.",
             })),
         ));
         content.extend(checks.into_iter().map(|check| row(app, check, context)));
@@ -277,6 +323,8 @@ pub fn view(app: &App, category: Category, context: &ViewContext<App>) -> View {
         match language {
             Language::English => format!(" {on} of {all} on."),
             Language::PortugueseBrazil => format!(" {on} de {all} ativados."),
+            Language::Spanish => format!(" {on} de {all} activados."),
+            Language::French => format!(" {on} sur {all} activés."),
         }
     };
     let subtitle = format!("{}{count}", model::category_blurb(category, language));

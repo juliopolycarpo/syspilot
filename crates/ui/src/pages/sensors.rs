@@ -17,6 +17,8 @@ fn hide_button(app: &App, sensor: &SensorInfo, context: &ViewContext<App>) -> Vi
     let name = match app.language {
         Language::English => format!("Hide {}", sensor.label),
         Language::PortugueseBrazil => format!("Ocultar {}", sensor.label),
+        Language::Spanish => format!("Ocultar {}", sensor.label),
+        Language::French => format!("Masquer {}", sensor.label),
     };
     Button::new()
         .style(ButtonStyle::Subtle)
@@ -48,7 +50,7 @@ fn reading(
         Some((low, high)) if advanced => format!(
             "{} {} {}",
             model::reading_text(Some(low), sensor.kind),
-            app.language.pick(Text { en: "to", pt_br: "a" }),
+            app.language.pick(Text { en: "to", pt_br: "a", es: "a", fr: "à" }),
             model::reading_text(Some(high), sensor.kind)
         ),
         _ => String::new(),
@@ -169,11 +171,18 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
         let name = match app.language {
             Language::English => format!("Show {}", sensor.label),
             Language::PortugueseBrazil => format!("Mostrar {}", sensor.label),
+            Language::Spanish => format!("Mostrar {}", sensor.label),
+            Language::French => format!("Afficher {}", sensor.label),
         };
         let show = Button::new()
             .automation_name(name)
             .on_click(app.press(Press::HideSensor(sensor.key.clone(), false), context))
-            .content(app.language.pick(Text { en: "Show", pt_br: "Mostrar" }));
+            .content(app.language.pick(Text {
+                en: "Show",
+                pt_br: "Mostrar",
+                es: "Mostrar",
+                fr: "Afficher",
+            }));
         let row = widgets::beside_spaced(
             GAP_MEDIUM,
             StackPanel::new().children((
@@ -203,10 +212,14 @@ fn folded_group(
     let name = match language {
         Language::English => format!("More readings of {device}"),
         Language::PortugueseBrazil => format!("Mais leituras de {device}"),
+        Language::Spanish => format!("Más lecturas de {device}"),
+        Language::French => format!("Autres mesures de {device}"),
     };
     let header = match language {
         Language::English => format!("More readings ({count})"),
         Language::PortugueseBrazil => format!("Mais leituras ({count})"),
+        Language::Spanish => format!("Más lecturas ({count})"),
+        Language::French => format!("Autres mesures ({count})"),
     };
     Expander::new()
         .is_expanded(unfolded)
@@ -249,7 +262,12 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
     let action: Option<View> = (!matches!(status.driver, DriverState::Ready { .. })).then(|| {
         Button::new()
             .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-            .content(app.language.pick(Text { en: "Get PawnIO", pt_br: "Obter o PawnIO" }))
+            .content(app.language.pick(Text {
+                en: "Get PawnIO",
+                pt_br: "Obter o PawnIO",
+                es: "Obtener PawnIO",
+                fr: "Obtenir PawnIO",
+            }))
             .tooltip(status.driver_url.clone())
     });
     let features = status.features.iter().map(|feature| {
@@ -273,6 +291,8 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
                             Language::PortugueseBrazil => {
                                 format!("Indisponível. {}", feature.detail)
                             }
+                            Language::Spanish => format!("No disponible. {}", feature.detail),
+                            Language::French => format!("Non disponible. {}", feature.detail),
                         }
                     }),
                 )),
@@ -303,6 +323,8 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
             widgets::dim(app.language.pick(Text {
                 en: "The service reports no sensors on this PC.",
                 pt_br: "O serviço não relata sensores neste PC.",
+                es: "El servicio no informa de ningún sensor en este PC.",
+                fr: "Le service ne signale aucun capteur sur ce PC.",
             })),
         ));
     }
@@ -341,6 +363,8 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
         let heading = match app.language {
             Language::English => format!("Hidden readings ({})", hidden.len()),
             Language::PortugueseBrazil => format!("Leituras ocultas ({})", hidden.len()),
+            Language::Spanish => format!("Lecturas ocultas ({})", hidden.len()),
+            Language::French => format!("Mesures masquées ({})", hidden.len()),
         };
         content.push(KeyedView::new("hidden-heading", widgets::heading(heading)));
         content.push(KeyedView::new("hidden", hidden_readings(app, &hidden, context)));
@@ -348,17 +372,27 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
     if let Some(status) = &app.snapshot.status {
         content.push(KeyedView::new(
             "access-heading",
-            widgets::heading(
-                app.language.pick(Text { en: "Hardware access", pt_br: "Acesso ao hardware" }),
-            ),
+            widgets::heading(app.language.pick(Text {
+                en: "Hardware access",
+                pt_br: "Acesso ao hardware",
+                es: "Acceso al hardware",
+                fr: "Accès au matériel",
+            })),
         ));
         content.push(KeyedView::new("access", hardware_access(app, status, context)));
     }
     widgets::page(
-        app.language.pick(Text { en: "Sensors", pt_br: "Sensores" }),
+        app.language.pick(Text {
+            en: "Sensors",
+            pt_br: "Sensores",
+            es: "Sensores",
+            fr: "Capteurs",
+        }),
         app.language.pick(Text {
             en: "What this PC's hardware reports, once a second, with the last minute as a line.",
             pt_br: "O que o hardware deste PC relata a cada segundo, com o último minuto em linha.",
+            es: "Lo que informa el hardware de este PC, una vez por segundo, con el último minuto como una línea.",
+            fr: "Ce que signale le matériel de ce PC, une fois par seconde, avec la dernière minute sous forme de courbe.",
         }),
         content,
     )

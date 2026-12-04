@@ -50,15 +50,19 @@ pub fn windows_ui_languages() -> Vec<String> {
 
 /// Maps one Windows BCP-47 UI language tag to a supported [`Language`], or
 /// `None` when the tag names a language SysPilot isn't translated into.
+/// Every regional variant of a language matches it: `pt-PT` takes Brazilian
+/// Portuguese and `es-MX` neutral Spanish, which read better to their users
+/// than English.
 pub fn match_tag(tag: &str) -> Option<Language> {
     let lower = tag.trim().to_ascii_lowercase();
-    if lower == "en" || lower.starts_with("en-") {
-        return Some(Language::English);
+    let primary = lower.split('-').next().unwrap_or_default();
+    match primary {
+        "en" => Some(Language::English),
+        "pt" => Some(Language::PortugueseBrazil),
+        "es" => Some(Language::Spanish),
+        "fr" => Some(Language::French),
+        _ => None,
     }
-    if lower == "pt" || lower.starts_with("pt-") {
-        return Some(Language::PortugueseBrazil);
-    }
-    None
 }
 
 /// Picks the first supported language in `tags`, falling back to
@@ -93,14 +97,22 @@ mod tests {
     }
 
     #[test]
-    fn matching_tags_recognise_english_and_portuguese_case_insensitively() {
-        for tag in ["en", "en-US", "en-GB", "EN-AU", " en-us "] {
-            assert_eq!(match_tag(tag), Some(Language::English), "({tag:?})");
+    fn matching_tags_recognise_every_language_case_insensitively() {
+        for (language, tags) in [
+            (Language::English, ["en", "en-US", "en-GB", "EN-AU", " en-us "]),
+            (Language::PortugueseBrazil, ["pt", "pt-BR", "pt-PT", "PT-BR", " pt-br "]),
+            (Language::Spanish, ["es", "es-ES", "es-MX", "ES-419", " es-ar "]),
+            (Language::French, ["fr", "fr-FR", "fr-CA", "FR-BE", " fr-ch "]),
+        ] {
+            for tag in tags {
+                assert_eq!(
+                    match_tag(tag),
+                    Some(language),
+                    "({tag:?}): expected {language:?} | received another"
+                );
+            }
         }
-        for tag in ["pt", "pt-BR", "pt-PT", "PT-BR", " pt-br "] {
-            assert_eq!(match_tag(tag), Some(Language::PortugueseBrazil), "({tag:?})");
-        }
-        for tag in ["", "fr", "fr-FR", "es-ES", "de-DE", "english", "portuguese"] {
+        for tag in ["", "de-DE", "it", "english", "portuguese", "esperanto", "fra"] {
             assert_eq!(match_tag(tag), None, "({tag:?}): expected unsupported");
         }
     }
@@ -110,7 +122,9 @@ mod tests {
         let list = |tags: &[&str]| tags.iter().map(|&tag| tag.to_owned()).collect::<Vec<_>>();
         assert_eq!(choose(&list(&["pt-BR", "en-US"])), Language::PortugueseBrazil);
         assert_eq!(choose(&list(&["en-US", "pt-BR"])), Language::English);
-        assert_eq!(choose(&list(&["fr-FR", "pt-BR", "en-US"])), Language::PortugueseBrazil);
+        assert_eq!(choose(&list(&["de-DE", "pt-BR", "en-US"])), Language::PortugueseBrazil);
+        assert_eq!(choose(&list(&["fr-FR", "pt-BR", "en-US"])), Language::French);
+        assert_eq!(choose(&list(&["es-MX", "en-US"])), Language::Spanish);
         assert_eq!(choose(&list(&["ja-JP", "de-DE"])), Language::English);
         assert_eq!(choose(&[]), Language::English);
     }

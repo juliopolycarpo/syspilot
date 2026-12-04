@@ -42,34 +42,89 @@ pub const SAME_AS_PLUGGED_IN: &str = "Same as plugged in";
 /// own title and asks for every setting.
 fn setting_title_text(key: &str) -> Option<Text<&'static str>> {
     Some(match key {
-        "display-off" => Text { en: "Turn off the screen after", pt_br: "Desligar a tela após" },
-        "sleep-after" => Text { en: "Put the PC to sleep after", pt_br: "Suspender o PC após" },
-        "hibernate-after" => Text { en: "Hibernate after", pt_br: "Hibernar após" },
-        "power-button" => {
-            Text { en: "Pressing the power button", pt_br: "Ao pressionar o botão de energia" }
-        }
-        "sleep-button" => {
-            Text { en: "Pressing the sleep button", pt_br: "Ao pressionar o botão de suspensão" }
-        }
-        "lid-close" => Text { en: "Closing the lid", pt_br: "Ao fechar a tampa" },
-        "energy-saver-at" => {
-            Text { en: "Turn energy saver on at", pt_br: "Ativar economia de energia em" }
-        }
-        "low-battery-level" => Text { en: "Low battery level", pt_br: "Nível de bateria fraca" },
-        "critical-battery-level" => {
-            Text { en: "Critical battery level", pt_br: "Nível crítico de bateria" }
-        }
-        "critical-battery-action" => {
-            Text { en: "At the critical battery level", pt_br: "No nível crítico de bateria" }
-        }
-        "hybrid-sleep" => Text { en: "Hybrid sleep", pt_br: "Suspensão híbrida" },
-        "wake-timers" => Text { en: "Wake timers", pt_br: "Temporizadores de despertar" },
-        "usb-selective-suspend" => {
-            Text { en: "USB selective suspend", pt_br: "Suspensão seletiva USB" }
-        }
+        "display-off" => Text {
+            en: "Turn off the screen after",
+            pt_br: "Desligar a tela após",
+            es: "Apagar la pantalla después de",
+            fr: "Éteindre l'écran après",
+        },
+        "sleep-after" => Text {
+            en: "Put the PC to sleep after",
+            pt_br: "Suspender o PC após",
+            es: "Suspender el PC después de",
+            fr: "Mettre le PC en veille après",
+        },
+        "hibernate-after" => Text {
+            en: "Hibernate after",
+            pt_br: "Hibernar após",
+            es: "Hibernar después de",
+            fr: "Mettre en veille prolongée après",
+        },
+        "power-button" => Text {
+            en: "Pressing the power button",
+            pt_br: "Ao pressionar o botão de energia",
+            es: "Al presionar el botón de encendido",
+            fr: "Appui sur le bouton d'alimentation",
+        },
+        "sleep-button" => Text {
+            en: "Pressing the sleep button",
+            pt_br: "Ao pressionar o botão de suspensão",
+            es: "Al presionar el botón de suspensión",
+            fr: "Appui sur le bouton de mise en veille",
+        },
+        "lid-close" => Text {
+            en: "Closing the lid",
+            pt_br: "Ao fechar a tampa",
+            es: "Al cerrar la tapa",
+            fr: "Fermeture du capot",
+        },
+        "energy-saver-at" => Text {
+            en: "Turn energy saver on at",
+            pt_br: "Ativar economia de energia em",
+            es: "Activar el ahorro de energía al",
+            fr: "Activer l'économiseur d'énergie à",
+        },
+        "low-battery-level" => Text {
+            en: "Low battery level",
+            pt_br: "Nível de bateria fraca",
+            es: "Nivel de batería baja",
+            fr: "Niveau de batterie faible",
+        },
+        "critical-battery-level" => Text {
+            en: "Critical battery level",
+            pt_br: "Nível crítico de bateria",
+            es: "Nivel de batería crítica",
+            fr: "Niveau de batterie critique",
+        },
+        "critical-battery-action" => Text {
+            en: "At the critical battery level",
+            pt_br: "No nível crítico de bateria",
+            es: "Con el nivel de batería crítica",
+            fr: "Au niveau de batterie critique",
+        },
+        "hybrid-sleep" => Text {
+            en: "Hybrid sleep",
+            pt_br: "Suspensão híbrida",
+            es: "Suspensión híbrida",
+            fr: "Veille hybride",
+        },
+        "wake-timers" => Text {
+            en: "Wake timers",
+            pt_br: "Temporizadores de despertar",
+            es: "Temporizadores de reactivación",
+            fr: "Minuteurs de sortie de veille",
+        },
+        "usb-selective-suspend" => Text {
+            en: "USB selective suspend",
+            pt_br: "Suspensão seletiva USB",
+            es: "Suspensión selectiva de USB",
+            fr: "Suspension sélective de l'USB",
+        },
         "pcie-link-state" => Text {
             en: "PCI Express link state power saving",
             pt_br: "Gerenciamento de energia do estado de link PCI Express",
+            es: "Ahorro de energía del estado de vínculo de PCI Express",
+            fr: "Économie d'énergie de l'état de liaison PCI Express",
         },
         _ => return None,
     })
@@ -82,34 +137,50 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
         "energy-saver-at" => Text {
             en: "From this charge down, Windows dims the screen and limits background activity.",
             pt_br: "A partir desta carga para baixo, o Windows reduz o brilho da tela e limita atividades em segundo plano.",
+            es: "A partir de esta carga, Windows atenúa la pantalla y limita la actividad en segundo plano.",
+            fr: "À partir de cette charge, Windows réduit la luminosité de l'écran et limite l'activité en arrière-plan.",
         },
         "low-battery-level" => Text {
             en: "Windows warns that the battery is running low at this charge.",
             pt_br: "O Windows avisa que a bateria está fraca nesta carga.",
+            es: "Windows avisa de que queda poca batería con esta carga.",
+            fr: "Windows signale que la batterie est faible à cette charge.",
         },
         "critical-battery-level" => Text {
             en: "At this charge, Windows does what \"At the critical battery level\" says.",
             pt_br: "Nesta carga, o Windows executa o que está em \"No nível crítico de bateria\".",
+            es: "Con esta carga, Windows hace lo que indica \"Con el nivel de batería crítica\".",
+            fr: "À cette charge, Windows fait ce qu'indique «\u{a0}Au niveau de batterie critique\u{a0}».",
         },
         "critical-battery-action" => Text {
             en: "Hibernate keeps what is open even if the battery then runs out. Sleep doesn't.",
             pt_br: "Hibernar mantém tudo aberto mesmo que a bateria acabe depois. Suspender não.",
+            es: "Hibernar conserva lo que está abierto aunque la batería se agote después. Suspender no.",
+            fr: "La veille prolongée conserve ce qui est ouvert même si la batterie s'épuise ensuite. La veille non.",
         },
         "hybrid-sleep" => Text {
             en: "Sleep also saves what is open to the disk, so a power cut loses nothing.",
             pt_br: "A suspensão também salva o que está aberto no disco, evitando perdas se faltar energia.",
+            es: "La suspensión también guarda en el disco lo que está abierto, así que un corte de luz no pierde nada.",
+            fr: "La veille enregistre aussi sur le disque ce qui est ouvert\u{a0}: une coupure de courant ne fait rien perdre.",
         },
         "wake-timers" => Text {
             en: "Lets scheduled tasks, such as Windows updates, wake the PC from sleep.",
             pt_br: "Permite que tarefas agendadas, como atualizações do Windows, despertem o PC da suspensão.",
+            es: "Permite que las tareas programadas, como las actualizaciones de Windows, reactiven el PC.",
+            fr: "Permet aux tâches planifiées, comme les mises à jour de Windows, de sortir le PC de veille.",
         },
         "usb-selective-suspend" => Text {
             en: "Windows turns off idle USB devices to save power. Turn it off if a USB device drops out.",
             pt_br: "O Windows desliga dispositivos USB ociosos para economizar energia. Desative se algum dispositivo USB desconectar.",
+            es: "Windows apaga los dispositivos USB inactivos para ahorrar energía. Desactívalo si un dispositivo USB se desconecta.",
+            fr: "Windows éteint les périphériques USB inactifs pour économiser l'énergie. Désactivez-la si un périphérique USB se déconnecte.",
         },
         "pcie-link-state" => Text {
             en: "Idle links to devices such as the graphics card use less power. Turn it off if a device misbehaves after waking.",
             pt_br: "Links ociosos para dispositivos como a placa de vídeo consomem menos energia. Desative se algum dispositivo falhar após despertar.",
+            es: "Los vínculos inactivos con dispositivos como la tarjeta gráfica consumen menos energía. Desactívalo si un dispositivo falla al reactivarse.",
+            fr: "Les liaisons inactives vers des appareils comme la carte graphique consomment moins. Désactivez-la si un appareil fonctionne mal à la sortie de veille.",
         },
         _ => return None,
     })
@@ -120,18 +191,35 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
 /// [`setting_title_text`].
 fn choice_text(label: &str) -> Option<Text<&'static str>> {
     Some(match label {
-        "Do nothing" => Text { en: "Do nothing", pt_br: "Nada a fazer" },
-        "Sleep" => Text { en: "Sleep", pt_br: "Suspender" },
-        "Hibernate" => Text { en: "Hibernate", pt_br: "Hibernar" },
-        "Shut down" => Text { en: "Shut down", pt_br: "Desligar" },
-        "Turn off the screen" => Text { en: "Turn off the screen", pt_br: "Desligar a tela" },
-        "Off" => Text { en: "Off", pt_br: "Desativado" },
-        "On" => Text { en: "On", pt_br: "Ativado" },
-        "Important ones only" => {
-            Text { en: "Important ones only", pt_br: "Somente os importantes" }
+        "Do nothing" => Text {
+            en: "Do nothing",
+            pt_br: "Nada a fazer",
+            es: "No hacer nada",
+            fr: "Ne rien faire",
+        },
+        "Sleep" => {
+            Text { en: "Sleep", pt_br: "Suspender", es: "Suspender", fr: "Mettre en veille" }
         }
-        "Moderate" => Text { en: "Moderate", pt_br: "Moderada" },
-        "Maximum" => Text { en: "Maximum", pt_br: "Máxima" },
+        "Hibernate" => {
+            Text { en: "Hibernate", pt_br: "Hibernar", es: "Hibernar", fr: "Veille prolongée" }
+        }
+        "Shut down" => Text { en: "Shut down", pt_br: "Desligar", es: "Apagar", fr: "Arrêter" },
+        "Turn off the screen" => Text {
+            en: "Turn off the screen",
+            pt_br: "Desligar a tela",
+            es: "Apagar la pantalla",
+            fr: "Éteindre l'écran",
+        },
+        "Off" => Text { en: "Off", pt_br: "Desativado", es: "Desactivado", fr: "Désactivé" },
+        "On" => Text { en: "On", pt_br: "Ativado", es: "Activado", fr: "Activé" },
+        "Important ones only" => Text {
+            en: "Important ones only",
+            pt_br: "Somente os importantes",
+            es: "Solo los importantes",
+            fr: "Importants uniquement",
+        },
+        "Moderate" => Text { en: "Moderate", pt_br: "Moderada", es: "Moderado", fr: "Modérée" },
+        "Maximum" => Text { en: "Maximum", pt_br: "Máxima", es: "Máximo", fr: "Maximale" },
         _ => return None,
     })
 }
@@ -157,12 +245,19 @@ pub fn plans_not_loaded(language: Language) -> &'static str {
     language.pick(Text {
         en: "Wait for the plans to load and try again.",
         pt_br: "Aguarde os planos carregarem e tente novamente.",
+        es: "Espera a que se carguen los planes e inténtalo de nuevo.",
+        fr: "Attendez le chargement des modes, puis réessayez.",
     })
 }
 
 /// Localized [`SAME_AS_PLUGGED_IN`] label.
 pub fn same_as_plugged_in(language: Language) -> &'static str {
-    language.pick(Text { en: SAME_AS_PLUGGED_IN, pt_br: "Igual ao da tomada" })
+    language.pick(Text {
+        en: SAME_AS_PLUGGED_IN,
+        pt_br: "Igual ao da tomada",
+        es: "Igual que conectado",
+        fr: "Identique à sur secteur",
+    })
 }
 
 /// A timeout in words: "Never", "1 minute", "10 minutes", "2 hours".
@@ -171,21 +266,28 @@ pub fn timeout_text(seconds: u32, language: Language) -> String {
         if number == 1 { format!("1 {one}") } else { format!("{number} {many}") }
     };
     match seconds {
-        0 => language.pick(Text { en: "Never", pt_br: "Nunca" }).to_owned(),
+        0 => language
+            .pick(Text { en: "Never", pt_br: "Nunca", es: "Nunca", fr: "Jamais" })
+            .to_owned(),
         _ if seconds.is_multiple_of(3600) => count(
             seconds / 3600,
-            language.pick(Text { en: "hour", pt_br: "hora" }),
-            language.pick(Text { en: "hours", pt_br: "horas" }),
+            language.pick(Text { en: "hour", pt_br: "hora", es: "hora", fr: "heure" }),
+            language.pick(Text { en: "hours", pt_br: "horas", es: "horas", fr: "heures" }),
         ),
         _ if seconds.is_multiple_of(60) => count(
             seconds / 60,
-            language.pick(Text { en: "minute", pt_br: "minuto" }),
-            language.pick(Text { en: "minutes", pt_br: "minutos" }),
+            language.pick(Text { en: "minute", pt_br: "minuto", es: "minuto", fr: "minute" }),
+            language.pick(Text { en: "minutes", pt_br: "minutos", es: "minutos", fr: "minutes" }),
         ),
         _ => count(
             seconds,
-            language.pick(Text { en: "second", pt_br: "segundo" }),
-            language.pick(Text { en: "seconds", pt_br: "segundos" }),
+            language.pick(Text { en: "second", pt_br: "segundo", es: "segundo", fr: "seconde" }),
+            language.pick(Text {
+                en: "seconds",
+                pt_br: "segundos",
+                es: "segundos",
+                fr: "secondes",
+            }),
         ),
     }
 }
@@ -258,7 +360,8 @@ pub fn value_choices(
                 .collect();
             if !listed.iter().any(|(value, _)| *value == current) {
                 // A value Windows has and the list doesn't: shown as it is.
-                let prefix = language.pick(Text { en: "Value", pt_br: "Valor" });
+                let prefix =
+                    language.pick(Text { en: "Value", pt_br: "Valor", es: "Valor", fr: "Valeur" });
                 listed.push((current, format!("{prefix} {current}")));
             }
             return listed;
@@ -272,12 +375,12 @@ pub fn value_choices(
         });
     }
     let label = |value: u32| match (kind, value) {
-        (PowerSettingKind::SaverThreshold, 0) => {
-            language.pick(Text { en: "Never", pt_br: "Nunca" }).to_owned()
-        }
-        (PowerSettingKind::SaverThreshold, 100) => {
-            language.pick(Text { en: "Always", pt_br: "Sempre" }).to_owned()
-        }
+        (PowerSettingKind::SaverThreshold, 0) => language
+            .pick(Text { en: "Never", pt_br: "Nunca", es: "Nunca", fr: "Jamais" })
+            .to_owned(),
+        (PowerSettingKind::SaverThreshold, 100) => language
+            .pick(Text { en: "Always", pt_br: "Sempre", es: "Siempre", fr: "Toujours" })
+            .to_owned(),
         (PowerSettingKind::Percent | PowerSettingKind::SaverThreshold, _) => format!("{value}%"),
         _ => timeout_text(value, language),
     };
@@ -336,6 +439,8 @@ pub fn unread_text(language: Language) -> &'static str {
     language.pick(Text {
         en: UNREAD_TEXT,
         pt_br: "Não foi possível ler, portanto não pode ser alterado aqui. O problema acima explica o motivo.",
+        es: "No se pudo leer, así que no se puede cambiar aquí. El problema de arriba explica por qué.",
+        fr: "Impossible à lire, donc impossible à modifier ici. Le problème ci-dessus explique pourquoi.",
     })
 }
 
@@ -344,6 +449,8 @@ pub fn held_back_text(language: Language) -> &'static str {
     language.pick(Text {
         en: HELD_BACK_TEXT,
         pt_br: "Algo continuou alterando as configurações de energia, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
+        es: "Algo siguió cambiando la configuración de energía, así que SysPilot dejó de restaurarla. Vuelve a aplicarla cuando el otro programa no se esté ejecutando.",
+        fr: "Quelque chose modifiait sans cesse les paramètres d'alimentation, SysPilot a donc cessé de les rétablir. Appliquez-les à nouveau quand l'autre programme ne s'exécute plus.",
     })
 }
 
@@ -352,10 +459,20 @@ pub fn held_back_text(language: Language) -> &'static str {
 /// so that the lines of the list start together.
 pub fn problem_text(problem: &str, language: Language) -> String {
     if problem.contains('\n') {
-        let label = language.pick(Text { en: "Problems", pt_br: "Problemas" });
+        let label = language.pick(Text {
+            en: "Problems",
+            pt_br: "Problemas",
+            es: "Problemas",
+            fr: "Problèmes",
+        });
         format!("{label}:\n{problem}")
     } else {
-        let label = language.pick(Text { en: "Problem", pt_br: "Problema" });
+        let label = language.pick(Text {
+            en: "Problem",
+            pt_br: "Problema",
+            es: "Problema",
+            fr: "Problème",
+        });
         format!("{label}: {problem}")
     }
 }
@@ -386,6 +503,8 @@ pub fn hibernation_switch(hibernation: Option<bool>, language: Language) -> Swit
         detail: language.pick(Text {
             en: HIBERNATION_DETAIL,
             pt_br: "Salva o que está aberto no disco e desliga o PC, sem consumir energia. A inicialização rápida precisa dela.",
+            es: "Guarda en el disco lo que está abierto y apaga el PC, para que no consuma energía. El inicio rápido la necesita.",
+            fr: "Enregistre sur le disque ce qui est ouvert et éteint le PC, qui ne consomme alors plus d'énergie. Le démarrage rapide en a besoin.",
         }),
         unread: hibernation.is_none(),
     }
@@ -407,14 +526,20 @@ pub fn fast_startup_switch(
             Some(true) => language.pick(Text {
                 en: FAST_STARTUP_DETAIL,
                 pt_br: "O Windows inicia mais rápido após desligar mantendo parte de si no disco. Desative se algum dispositivo ou outro sistema operacional apresentar problemas após desligar.",
+                es: "Windows se inicia más rápido después de apagarse al conservar parte de sí mismo en el disco. Desactívalo si un dispositivo o un segundo sistema operativo falla después de apagar.",
+                fr: "Windows démarre plus vite après un arrêt en gardant une partie de lui-même sur le disque. Désactivez-le si un appareil ou un second système d'exploitation fonctionne mal après un arrêt.",
             }),
             Some(false) => language.pick(Text {
                 en: FAST_STARTUP_NEEDS_HIBERNATION,
                 pt_br: "O Windows precisa da hibernação para a inicialização rápida. Ative a hibernação primeiro.",
+                es: "Windows necesita la hibernación para el inicio rápido. Activa primero la hibernación.",
+                fr: "Windows a besoin de la veille prolongée pour le démarrage rapide. Activez d'abord la veille prolongée.",
             }),
             None => language.pick(Text {
                 en: FAST_STARTUP_HIBERNATION_UNREAD,
                 pt_br: "O Windows precisa da hibernação para a inicialização rápida, e não foi possível ler o estado da hibernação.",
+                es: "Windows necesita la hibernación para el inicio rápido, y no se pudo leer el estado de la hibernación.",
+                fr: "Windows a besoin de la veille prolongée pour le démarrage rapide, et l'état de la veille prolongée n'a pas pu être lu.",
             }),
         },
         unread: fast_startup.is_none() && hibernation != Some(false),
@@ -531,6 +656,8 @@ pub fn hibernate_unavailable(language: Language) -> &'static str {
     language.pick(Text {
         en: HIBERNATE_UNAVAILABLE,
         pt_br: "Definido para hibernar, mas a hibernação está desativada. Ative a hibernação ou escolha outra ação.",
+        es: "Configurado para hibernar, pero la hibernación está desactivada. Activa la hibernación o elige otra acción.",
+        fr: "Réglé sur la veille prolongée, mais celle-ci est désactivée. Activez la veille prolongée ou choisissez une autre action.",
     })
 }
 
@@ -538,9 +665,19 @@ pub fn hibernate_unavailable(language: Language) -> &'static str {
 /// without a battery: with one source, naming it only adds noise.
 pub fn source_label(row: &PowerRow, battery: bool, language: Language) -> Option<&'static str> {
     row.battery.is_some().then_some(if battery {
-        language.pick(Text { en: "On battery", pt_br: "Na bateria" })
+        language.pick(Text {
+            en: "On battery",
+            pt_br: "Na bateria",
+            es: "Con batería",
+            fr: "Sur batterie",
+        })
     } else {
-        language.pick(Text { en: "Plugged in", pt_br: "Na tomada" })
+        language.pick(Text {
+            en: "Plugged in",
+            pt_br: "Na tomada",
+            es: "Conectado",
+            fr: "Sur secteur",
+        })
     })
 }
 
@@ -588,22 +725,37 @@ pub fn sections(
     let mut sections = vec![
         (
             PowerSection::ScreenAndSleep,
-            language.pick(Text { en: "Screen and sleep", pt_br: "Tela e suspensão" }),
+            language.pick(Text {
+                en: "Screen and sleep",
+                pt_br: "Tela e suspensão",
+                es: "Pantalla y suspensión",
+                fr: "Écran et veille",
+            }),
         ),
         (
             PowerSection::ButtonsAndLid,
             if lid {
-                language.pick(Text { en: "Buttons and lid", pt_br: "Botões e tampa" })
+                language.pick(Text {
+                    en: "Buttons and lid",
+                    pt_br: "Botões e tampa",
+                    es: "Botones y tapa",
+                    fr: "Boutons et capot",
+                })
             } else {
-                language.pick(Text { en: "Buttons", pt_br: "Botões" })
+                language
+                    .pick(Text { en: "Buttons", pt_br: "Botões", es: "Botones", fr: "Boutons" })
             },
         ),
-        (PowerSection::Battery, language.pick(Text { en: "Battery", pt_br: "Bateria" })),
+        (
+            PowerSection::Battery,
+            language.pick(Text { en: "Battery", pt_br: "Bateria", es: "Batería", fr: "Batterie" }),
+        ),
     ];
     if level == ViewLevel::Advanced {
         sections.push((
             PowerSection::Advanced,
-            language.pick(Text { en: "Advanced", pt_br: "Avançado" }),
+            language
+                .pick(Text { en: "Advanced", pt_br: "Avançado", es: "Avanzado", fr: "Avancé" }),
         ));
     }
     sections
@@ -646,11 +798,15 @@ pub fn removal_refusal(
         Some(language.pick(Text {
             en: "Windows can't remove the plan it uses now.",
             pt_br: "O Windows não pode remover o plano em uso no momento.",
+            es: "Windows no puede quitar el plan que usa ahora.",
+            fr: "Windows ne peut pas supprimer le mode qu'il utilise en ce moment.",
         }))
     } else if used {
         Some(language.pick(Text {
             en: "SysPilot uses this plan. Choose another plan above first.",
             pt_br: "O SysPilot usa este plano. Escolha outro plano acima primeiro.",
+            es: "SysPilot usa este plan. Elige antes otro plan arriba.",
+            fr: "SysPilot utilise ce mode. Choisissez d'abord un autre mode ci-dessus.",
         }))
     } else {
         None
@@ -660,7 +816,7 @@ pub fn removal_refusal(
 /// The badge of a plan in the plan list: only the active plan has one.
 pub fn plan_badge(power: &PowerStatus, guid: &str, language: Language) -> Option<Badge> {
     (guid == power.active_plan).then_some(Badge {
-        text: language.pick(Text { en: "Active", pt_br: "Ativo" }),
+        text: language.pick(Text { en: "Active", pt_br: "Ativo", es: "Activo", fr: "Actif" }),
         tone: Tone::Good,
     })
 }
@@ -680,18 +836,28 @@ pub fn plan_use(
         (true, true) => Some(language.pick(Text {
             en: "Used plugged in and on battery",
             pt_br: "Usado na tomada e na bateria",
+            es: "Se usa conectado y con batería",
+            fr: "Utilisé sur secteur et sur batterie",
         })),
-        (true, false) if has_battery => {
-            Some(language.pick(Text { en: "Used while plugged in", pt_br: "Usado na tomada" }))
-        }
+        (true, false) if has_battery => Some(language.pick(Text {
+            en: "Used while plugged in",
+            pt_br: "Usado na tomada",
+            es: "Se usa mientras está conectado",
+            fr: "Utilisé sur secteur",
+        })),
         (true, false) if guid == power.active_plan => None,
         (true, false) => Some(language.pick(Text {
             en: "Chosen above, but another plan is in use now",
             pt_br: "Escolhido acima, mas outro plano está em uso agora",
+            es: "Elegido arriba, pero ahora se usa otro plan",
+            fr: "Choisi ci-dessus, mais un autre mode est utilisé en ce moment",
         })),
-        (false, true) => {
-            Some(language.pick(Text { en: "Used on battery", pt_br: "Usado na bateria" }))
-        }
+        (false, true) => Some(language.pick(Text {
+            en: "Used on battery",
+            pt_br: "Usado na bateria",
+            es: "Se usa con batería",
+            fr: "Utilisé sur batterie",
+        })),
         (false, false) => None,
     }
 }
@@ -726,18 +892,26 @@ pub fn plan_settings_detail(
         (true, true) => language.pick(Text {
             en: "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only.",
             pt_br: "As configurações abaixo, até os ajustes, pertencem a este plano. Qualquer alteração vale apenas para este plano.",
+            es: "La configuración de abajo, hasta los ajustes, pertenece a este plan. Un cambio se aplica solo a este plan.",
+            fr: "Les paramètres ci-dessous, jusqu'aux réglages, appartiennent à ce mode. Une modification ne s'applique qu'à ce mode.",
         }),
         (false, true) => language.pick(Text {
             en: "The settings below belong to this plan. A change applies to this plan only.",
             pt_br: "As configurações abaixo pertencem a este plano. Qualquer alteração vale apenas para este plano.",
+            es: "La configuración de abajo pertenece a este plan. Un cambio se aplica solo a este plan.",
+            fr: "Les paramètres ci-dessous appartiennent à ce mode. Une modification ne s'applique qu'à ce mode.",
         }),
         (true, false) => language.pick(Text {
             en: "The settings below, up to the tweaks, belong to this plan.",
             pt_br: "As configurações abaixo, até os ajustes, pertencem a este plano.",
+            es: "La configuración de abajo, hasta los ajustes, pertenece a este plan.",
+            fr: "Les paramètres ci-dessous, jusqu'aux réglages, appartiennent à ce mode.",
         }),
         (false, false) => language.pick(Text {
             en: "The settings below belong to this plan.",
             pt_br: "As configurações abaixo pertencem a este plano.",
+            es: "La configuración de abajo pertenece a este plan.",
+            fr: "Les paramètres ci-dessous appartiennent à ce mode.",
         }),
     }
 }
@@ -753,6 +927,8 @@ pub fn name_problem(name: &str, language: Language) -> Option<&'static str> {
         language.pick(Text {
             en: "A plan name needs 1 to 64 characters, without line breaks or tabs.",
             pt_br: "O nome do plano precisa ter de 1 a 64 caracteres, sem quebras de linha ou tabulações.",
+            es: "El nombre de un plan necesita de 1 a 64 caracteres, sin saltos de línea ni tabulaciones.",
+            fr: "Le nom d'un mode doit comporter de 1 à 64 caractères, sans saut de ligne ni tabulation.",
         })
     })
 }
@@ -776,6 +952,10 @@ pub fn name_taken(
         Language::PortugueseBrazil => {
             format!("Já existe um plano chamado \"{wanted}\". Escolha outro nome.")
         }
+        Language::Spanish => format!("Ya hay un plan llamado \"{wanted}\". Elige otro nombre."),
+        Language::French => {
+            format!("Un mode nommé «\u{a0}{wanted}\u{a0}» existe déjà. Choisissez un autre nom.")
+        }
     })
 }
 
@@ -785,10 +965,14 @@ pub fn keep_detail(config: Option<&PowerConfig>, language: Language) -> &'static
         None => language.pick(Text {
             en: "Administrators can choose whether SysPilot keeps these settings.",
             pt_br: "Administradores podem escolher se o SysPilot mantém estas configurações.",
+            es: "Los administradores pueden elegir si SysPilot mantiene esta configuración.",
+            fr: "Les administrateurs peuvent choisir si SysPilot conserve ces paramètres.",
         }),
         Some(_) => language.pick(Text {
             en: "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
             pt_br: "Marcado, o SysPilot reaplica os planos, suas configurações, a hibernação e a inicialização rápida a cada inicialização e retorno da suspensão, e os restaura quando o Windows ou um aplicativo os altera. Desmarcado, cada alteração é feita uma vez e não é mais acompanhada.",
+            es: "Si está marcada, SysPilot vuelve a aplicar los planes, su configuración, la hibernación y el inicio rápido en cada inicio y reactivación, y los restaura cuando Windows o una aplicación los cambia. Si no está marcada, cada cambio se hace una vez y no se vigila.",
+            fr: "Cochée, SysPilot réapplique les modes, leurs paramètres, la veille prolongée et le démarrage rapide à chaque démarrage et sortie de veille, et les rétablit quand Windows ou une application les modifie. Décochée, chaque modification est faite une fois puis laissée telle quelle.",
         }),
     }
 }
@@ -896,6 +1080,8 @@ impl PowerForm {
                 .ok_or(language.pick(Text {
                     en: "There is no plan to copy. Wait for the plans to load and try again.",
                     pt_br: "Não há nenhum plano para copiar. Aguarde os planos carregarem e tente novamente.",
+                    es: "No hay ningún plan que copiar. Espera a que se carguen los planes e inténtalo de nuevo.",
+                    fr: "Il n'y a aucun mode à copier. Attendez le chargement des modes, puis réessayez.",
                 }))?;
         Ok(PowerChange::CreatePlan { from: from.guid.clone(), name: self.name.trim().to_owned() })
     }
@@ -910,6 +1096,8 @@ impl PowerForm {
         let (plan, name) = self.renaming.as_ref().ok_or(language.pick(Text {
             en: "No plan is being renamed.",
             pt_br: "Nenhum plano está sendo renomeado.",
+            es: "No se está cambiando el nombre de ningún plan.",
+            fr: "Aucun mode n'est en cours de renommage.",
         }))?;
         if let Some(problem) = name_problem(name, language) {
             return Err(problem.to_owned());

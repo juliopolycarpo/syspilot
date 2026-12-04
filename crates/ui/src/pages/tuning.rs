@@ -130,6 +130,8 @@ fn limit(
             match app.language {
                 Language::English => format!("{name} slider, {unit}"),
                 Language::PortugueseBrazil => format!("Controle deslizante de {name}, {unit}"),
+                Language::Spanish => format!("Control deslizante de {name}, {unit}"),
+                Language::French => format!("Curseur de {name}, {unit}"),
             },
             format!("{name}, {unit}"),
         ),
@@ -209,19 +211,33 @@ fn state_table(
     let voltage_column = if has_clocks { 2 } else { 1 };
     let mut header = vec![KeyedView::new(
         "state",
-        widgets::caption(app.language.pick(Text { en: "State", pt_br: "Estado" })),
+        widgets::caption(app.language.pick(Text {
+            en: "State",
+            pt_br: "Estado",
+            es: "Estado",
+            fr: "État",
+        })),
     )];
     if has_clocks {
         header.push(KeyedView::new(
             "clock",
-            widgets::caption(app.language.pick(Text { en: "Clock, MHz", pt_br: "Clock, MHz" }))
-                .grid_column(1),
+            widgets::caption(app.language.pick(Text {
+                en: "Clock, MHz",
+                pt_br: "Clock, MHz",
+                es: "Frecuencia, MHz",
+                fr: "Fréquence, MHz",
+            }))
+            .grid_column(1),
         ));
     }
     if has_voltages {
-        let voltage =
-            widgets::caption(app.language.pick(Text { en: "Voltage, mV", pt_br: "Tensão, mV" }))
-                .grid_column(voltage_column);
+        let voltage = widgets::caption(app.language.pick(Text {
+            en: "Voltage, mV",
+            pt_br: "Tensão, mV",
+            es: "Voltaje, mV",
+            fr: "Tension, mV",
+        }))
+        .grid_column(voltage_column);
         header.push(KeyedView::new("voltage", voltage));
     }
     let header = columns().keyed_children(header);
@@ -229,6 +245,8 @@ fn state_table(
         let label = match app.language {
             Language::English => format!("{title} state {}", row.state),
             Language::PortugueseBrazil => format!("{title} estado {}", row.state),
+            Language::Spanish => format!("{title} estado {}", row.state),
+            Language::French => format!("{title} état {}", row.state),
         };
         let state = widgets::body(format!("{}", row.state))
             .vertical_alignment(VerticalAlignment::Top)
@@ -244,6 +262,14 @@ fn state_table(
                     format!("Controle deslizante de clock de {label}, MHz"),
                     format!("Clock de {label}, MHz"),
                 ),
+                Language::Spanish => (
+                    format!("Control deslizante de frecuencia de {label}, MHz"),
+                    format!("Frecuencia de {label}, MHz"),
+                ),
+                Language::French => (
+                    format!("Curseur de fréquence de {label}, MHz"),
+                    format!("Fréquence de {label}, MHz"),
+                ),
             };
             cells.push(KeyedView::new(
                 "clock",
@@ -258,6 +284,14 @@ fn state_table(
                 Language::PortugueseBrazil => (
                     format!("Controle deslizante de tensão de {label}, mV"),
                     format!("Tensão de {label}, mV"),
+                ),
+                Language::Spanish => (
+                    format!("Control deslizante de voltaje de {label}, mV"),
+                    format!("Voltaje de {label}, mV"),
+                ),
+                Language::French => (
+                    format!("Curseur de tension de {label}, mV"),
+                    format!("Tension de {label}, mV"),
                 ),
             };
             let voltage =
@@ -287,11 +321,15 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
         app.language.pick(Text {
             en: "The values you entered aren't saved yet.",
             pt_br: "Os valores inseridos ainda não foram salvos.",
+            es: "Los valores que introdujiste aún no se han guardado.",
+            fr: "Les valeurs saisies ne sont pas encore enregistrées.",
         })
     } else if saved_values && !device.enabled {
         app.language.pick(Text {
             en: "Turn tuning on to use the saved values.",
             pt_br: "Ative o ajuste fino para usar os valores salvos.",
+            es: "Activa el ajuste fino para usar los valores guardados.",
+            fr: "Activez le réglage fin pour utiliser les valeurs enregistrées.",
         })
     } else {
         ""
@@ -316,6 +354,8 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
                 .content(app.language.pick(Text {
                     en: "Save",
                     pt_br: "Salvar",
+                    es: "Guardar",
+                    fr: "Enregistrer",
                 })),
             Button::new()
                 .is_enabled(entered)
@@ -324,6 +364,8 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
                 .content(app.language.pick(Text {
                     en: "Discard",
                     pt_br: "Descartar",
+                    es: "Descartar",
+                    fr: "Abandonner",
                 })),
             Button::new()
                 .is_enabled(off_default && app.can_change())
@@ -332,10 +374,14 @@ fn actions(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> View
                 .content(app.language.pick(Text {
                     en: "Use defaults",
                     pt_br: "Usar padrões",
+                    es: "Usar valores predeterminados",
+                    fr: "Utiliser les valeurs par défaut",
                 }))
                 .tooltip(app.language.pick(Text {
                     en: "Enters the driver's default for every value. Nothing changes until you save.",
                     pt_br: "Insere o padrão do driver para cada valor. Nada muda até você salvar.",
+                    es: "Introduce el valor predeterminado del controlador para cada valor. Nada cambia hasta que guardes.",
+                    fr: "Saisit la valeur par défaut du pilote pour chaque valeur. Rien ne change tant que vous n'enregistrez pas.",
                 })),
             standing_view.vertical_alignment(VerticalAlignment::Center),
         ))
@@ -353,7 +399,12 @@ fn title(app: &App, device: &TuningDevice) -> View {
             "unsaved",
             widgets::badge(
                 &Badge {
-                    text: app.language.pick(Text { en: "Unsaved", pt_br: "Não salvo" }),
+                    text: app.language.pick(Text {
+                        en: "Unsaved",
+                        pt_br: "Não salvo",
+                        es: "Sin guardar",
+                        fr: "Non enregistré",
+                    }),
                     tone: Tone::Caution,
                 },
                 app.palette,
@@ -368,6 +419,10 @@ fn title(app: &App, device: &TuningDevice) -> View {
             Language::PortugueseBrazil => {
                 format!("Definido via {} · {}", device.interface, device.key)
             }
+            Language::Spanish => {
+                format!("Se establece a través de {} · {}", device.interface, device.key)
+            }
+            Language::French => format!("Défini par {} · {}", device.interface, device.key),
         };
         lines.push(KeyedView::new("through", widgets::caption(through)));
     }
@@ -387,7 +442,12 @@ fn note(app: &App, state: &TuningState, context: &ViewContext<App>) -> Option<Vi
             .is_enabled(app.can_start(&Action::ApplyTuning))
             .on_click(context.message(Message::ApplyTuning))
             .automation_name(model::tuning_apply_again_name(app.language))
-            .content(app.language.pick(Text { en: "Apply again", pt_br: "Aplicar novamente" }))
+            .content(app.language.pick(Text {
+                en: "Apply again",
+                pt_br: "Aplicar novamente",
+                es: "Volver a aplicar",
+                fr: "Appliquer à nouveau",
+            }))
             .into()
     });
     Some(widgets::banner(tone, app.palette, text, action))
@@ -401,12 +461,19 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             .is_enabled(app.can_change())
             .on_click(app.press(Press::RemoveTuning(device.key.clone()), context))
             .automation_name(model::tuning_remove_name(&device.name, app.language))
-            .content(app.language.pick(Text { en: "Remove", pt_br: "Remover" }))
+            .content(app.language.pick(Text {
+                en: "Remove",
+                pt_br: "Remover",
+                es: "Quitar",
+                fr: "Supprimer",
+            }))
             .into()
     } else {
         let switch_name = match app.language {
             Language::English => format!("Tuning of {}", device.name),
             Language::PortugueseBrazil => format!("Ajuste fino de {}", device.name),
+            Language::Spanish => format!("Ajuste fino de {}", device.name),
+            Language::French => format!("Réglage fin de {}", device.name),
         };
         switch(
             &switch_name,
@@ -436,6 +503,8 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
             widgets::caption(app.language.pick(Text {
                 en: "The device moves to higher states as it gets busier. A clock may not be lower than in the state before it.",
                 pt_br: "O dispositivo passa para estados mais altos conforme a carga aumenta. Um clock não pode ser menor que o do estado anterior.",
+                es: "El dispositivo pasa a estados más altos a medida que tiene más carga. Una frecuencia no puede ser menor que la del estado anterior.",
+                fr: "L'appareil passe à des états plus élevés à mesure que sa charge augmente. Une fréquence ne peut pas être inférieure à celle de l'état précédent.",
             })),
         ));
     }
@@ -443,7 +512,12 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
         let table = state_table(
             app,
             device,
-            app.language.pick(Text { en: "Graphics processor", pt_br: "Processador gráfico" }),
+            app.language.pick(Text {
+                en: "Graphics processor",
+                pt_br: "Processador gráfico",
+                es: "Procesador gráfico",
+                fr: "Processeur graphique",
+            }),
             &layout.core,
             context,
         );
@@ -453,7 +527,12 @@ fn device_card(app: &App, device: &TuningDevice, context: &ViewContext<App>) -> 
         let table = state_table(
             app,
             device,
-            app.language.pick(Text { en: "Graphics memory", pt_br: "Memória gráfica" }),
+            app.language.pick(Text {
+                en: "Graphics memory",
+                pt_br: "Memória gráfica",
+                es: "Memoria gráfica",
+                fr: "Mémoire graphique",
+            }),
             &layout.memory,
             context,
         );
@@ -479,11 +558,15 @@ fn introduction(language: Language, context: &ViewContext<App>) -> View {
         widgets::dim(language.pick(Text {
             en: "SysPilot sets these values through the device's own driver and sets them again after a restart, after sleep and when something else changes them. Turning tuning off puts the driver's defaults back.",
             pt_br: "O SysPilot define esses valores pelo próprio driver do dispositivo e os reaplica após reiniciar, ao voltar da suspensão e quando algo os altera. Desativar o ajuste fino restaura os padrões do driver.",
+            es: "SysPilot aplica estos valores a través del propio controlador del dispositivo y los vuelve a aplicar después de un reinicio, después de la suspensión y cuando algo más los cambia. Desactivar el ajuste fino restaura los valores predeterminados del controlador.",
+            fr: "SysPilot applique ces valeurs par le pilote de l'appareil lui-même et les réapplique après un redémarrage, après la veille et quand autre chose les modifie. Désactiver le réglage fin rétablit les valeurs par défaut du pilote.",
         })),
         widgets::link(
             language.pick(Text {
                 en: "Read the documentation",
                 pt_br: "Ler a documentação",
+                es: "Leer la documentación",
+                fr: "Lire la documentation",
             }),
             DOCS_LINK,
             context.message(Message::OpenLink(DOCS_LINK.to_owned())),
@@ -497,21 +580,32 @@ fn nothing_to_tune(tuning: &TuningStatus, language: Language) -> &'static str {
         language.pick(Text {
             en: "The devices couldn't be looked at.",
             pt_br: "Não foi possível consultar os dispositivos.",
+            es: "No se pudieron consultar los dispositivos.",
+            fr: "Les appareils n'ont pas pu être consultés.",
         })
     } else {
         language.pick(Text {
             en: "No device in this PC has a driver interface SysPilot can tune. Today that is AMD Radeon cards of the RX 400 and RX 500 series, through the Radeon driver.",
             pt_br: "Nenhum dispositivo neste PC tem uma interface de driver que o SysPilot possa ajustar. Hoje isso inclui placas AMD Radeon das séries RX 400 e RX 500, pelo driver Radeon.",
+            es: "Ningún dispositivo de este PC tiene una interfaz de controlador que SysPilot pueda ajustar. Hoy son las tarjetas AMD Radeon de las series RX 400 y RX 500, a través del controlador Radeon.",
+            fr: "Aucun appareil de ce PC n'a d'interface de pilote que SysPilot puisse régler. Aujourd'hui, ce sont les cartes AMD Radeon des séries RX 400 et RX 500, par le pilote Radeon.",
         })
     }
 }
 
 /// The tuning page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let title = app.language.pick(Text { en: "Tuning", pt_br: "Ajuste fino" });
+    let title = app.language.pick(Text {
+        en: "Tuning",
+        pt_br: "Ajuste fino",
+        es: "Ajuste fino",
+        fr: "Réglage fin",
+    });
     let subtitle = app.language.pick(Text {
         en: "Power limits, clocks and voltages of devices whose driver lets them be set.",
         pt_br: "Limites de energia, clocks e tensões de dispositivos cujo driver permite ajustá-los.",
+        es: "Límites de potencia, frecuencias y voltajes de los dispositivos cuyo controlador permite cambiarlos.",
+        fr: "Limites de puissance, fréquences et tensions des appareils dont le pilote permet de les régler.",
     });
     let Some(status) = &app.snapshot.status else {
         return widgets::page(
@@ -522,6 +616,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 widgets::dim(app.language.pick(Text {
                     en: "The service reports nothing about tuning.",
                     pt_br: "O serviço não relata nada sobre ajuste fino.",
+                    es: "El servicio no informa de nada sobre el ajuste fino.",
+                    fr: "Le service ne signale rien sur le réglage fin.",
                 })),
             )],
         );

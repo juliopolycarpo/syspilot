@@ -34,11 +34,41 @@ pub fn view(app: &App) -> View {
         model::bytes_text(summary.memory_bytes as f64)
     };
     let overview = [
-        (language.pick(Text { en: "Computer", pt_br: "Computador" }), summary.computer.clone()),
-        (language.pick(Text { en: "Model", pt_br: "Modelo" }), summary.model.clone()),
-        (language.pick(Text { en: "Processor", pt_br: "Processador" }), summary.cpu.clone()),
-        (language.pick(Text { en: "Graphics", pt_br: "Placa de vídeo" }), summary.gpus.join(", ")),
-        (language.pick(Text { en: "Memory", pt_br: "Memória" }), memory),
+        (
+            language.pick(Text {
+                en: "Computer",
+                pt_br: "Computador",
+                es: "Equipo",
+                fr: "Ordinateur",
+            }),
+            summary.computer.clone(),
+        ),
+        (
+            language.pick(Text { en: "Model", pt_br: "Modelo", es: "Modelo", fr: "Modèle" }),
+            summary.model.clone(),
+        ),
+        (
+            language.pick(Text {
+                en: "Processor",
+                pt_br: "Processador",
+                es: "Procesador",
+                fr: "Processeur",
+            }),
+            summary.cpu.clone(),
+        ),
+        (
+            language.pick(Text {
+                en: "Graphics",
+                pt_br: "Placa de vídeo",
+                es: "Tarjeta gráfica",
+                fr: "Carte graphique",
+            }),
+            summary.gpus.join(", "),
+        ),
+        (
+            language.pick(Text { en: "Memory", pt_br: "Memória", es: "Memoria", fr: "Mémoire" }),
+            memory,
+        ),
         ("Windows", summary.os.clone()),
         ("BIOS", summary.bios.clone()),
     ]
@@ -53,6 +83,8 @@ pub fn view(app: &App) -> View {
             widgets::dim(language.pick(Text {
                 en: "The service reports no details about this PC.",
                 pt_br: "O serviço não informa detalhes sobre este PC.",
+                es: "El servicio no informa de ningún detalle sobre este PC.",
+                fr: "Le service ne signale aucun détail sur ce PC.",
             })),
         )
     }];
@@ -69,12 +101,19 @@ pub fn view(app: &App) -> View {
             widgets::caption(language.pick(Text {
                 en: "The Advanced level lists every component in detail.",
                 pt_br: "O nível Avançado lista cada componente em detalhes.",
+                es: "El nivel Avanzado muestra cada componente en detalle.",
+                fr: "Le niveau Avancé détaille chaque composant.",
             })),
         ));
     }
     widgets::page(
-        language.pick(Text { en: "System", pt_br: "Sistema" }),
-        language.pick(Text { en: "What this PC is made of.", pt_br: "Do que este PC é feito." }),
+        language.pick(Text { en: "System", pt_br: "Sistema", es: "Sistema", fr: "Système" }),
+        language.pick(Text {
+            en: "What this PC is made of.",
+            pt_br: "Do que este PC é feito.",
+            es: "De qué está hecho este PC.",
+            fr: "Ce qui compose ce PC.",
+        }),
         content,
     )
 }

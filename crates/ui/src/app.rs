@@ -162,19 +162,52 @@ impl Page {
     /// Name in the pane.
     pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Home => language.pick(Text { en: "Home", pt_br: "Início" }),
+            Self::Home => {
+                language.pick(Text { en: "Home", pt_br: "Início", es: "Inicio", fr: "Accueil" })
+            }
             Self::Power => model::category_name(Category::Power, language),
             Self::Region => model::category_name(Category::Region, language),
             Self::Tweaks(category) => model::category_name(category, language),
-            Self::Sensors => language.pick(Text { en: "Sensors", pt_br: "Sensores" }),
-            Self::Fans => language.pick(Text { en: "Fans", pt_br: "Ventoinhas" }),
-            Self::Tuning => language.pick(Text { en: "Tuning", pt_br: "Ajuste fino" }),
-            Self::System => language.pick(Text { en: "System", pt_br: "Sistema" }),
-            Self::Custom => {
-                language.pick(Text { en: "Custom actions", pt_br: "Ações personalizadas" })
+            Self::Sensors => language.pick(Text {
+                en: "Sensors",
+                pt_br: "Sensores",
+                es: "Sensores",
+                fr: "Capteurs",
+            }),
+            Self::Fans => language.pick(Text {
+                en: "Fans",
+                pt_br: "Ventoinhas",
+                es: "Ventiladores",
+                fr: "Ventilateurs",
+            }),
+            Self::Tuning => language.pick(Text {
+                en: "Tuning",
+                pt_br: "Ajuste fino",
+                es: "Ajuste fino",
+                fr: "Réglage fin",
+            }),
+            Self::System => {
+                language
+                    .pick(Text { en: "System", pt_br: "Sistema", es: "Sistema", fr: "Système" })
             }
-            Self::History => language.pick(Text { en: "History", pt_br: "Histórico" }),
-            Self::Settings => language.pick(Text { en: "Settings", pt_br: "Configurações" }),
+            Self::Custom => language.pick(Text {
+                en: "Custom actions",
+                pt_br: "Ações personalizadas",
+                es: "Acciones personalizadas",
+                fr: "Actions personnalisées",
+            }),
+            Self::History => language.pick(Text {
+                en: "History",
+                pt_br: "Histórico",
+                es: "Historial",
+                fr: "Historique",
+            }),
+            Self::Settings => language.pick(Text {
+                en: "Settings",
+                pt_br: "Configurações",
+                es: "Configuración",
+                fr: "Paramètres",
+            }),
         }
     }
 
@@ -1112,6 +1145,8 @@ impl App {
                         "A atualização está sendo instalada, mas a janela de progresso não abriu: {error}. \
                          O SysPilot fechará quando a instalação começar."
                     ),
+                    Language::Spanish => format!("La actualización se está instalando, pero su ventana de progreso no se abrió: {error}. SysPilot se cierra cuando empieza la instalación."),
+                    Language::French => format!("La mise à jour s'installe, mais sa fenêtre de progression ne s'est pas ouverte\u{a0}: {error}. SysPilot se ferme au début de l'installation."),
                 }),
             }
         }
@@ -1251,6 +1286,8 @@ impl App {
                 Language::PortugueseBrazil => {
                     format!("Não foi possível salvar sua escolha. {error}")
                 }
+                Language::Spanish => format!("No se pudo guardar tu elección. {error}"),
+                Language::French => format!("Votre choix n'a pas pu être enregistré. {error}"),
             };
             self.notice = Some((Tone::Caution, text));
         }
@@ -1659,6 +1696,8 @@ impl Component for App {
                     Language::PortugueseBrazil => {
                         format!("O SysPilot não foi reiniciado. {error}")
                     }
+                    Language::Spanish => format!("SysPilot no se reinició. {error}"),
+                    Language::French => format!("SysPilot n'a pas redémarré. {error}"),
                 }),
             },
             Message::StartService => {
@@ -1668,6 +1707,8 @@ impl Component for App {
                         Language::PortugueseBrazil => {
                             format!("O serviço não foi iniciado. {error}")
                         }
+                        Language::Spanish => format!("El servicio no se inició. {error}"),
+                        Language::French => format!("Le service n'a pas démarré. {error}"),
                     });
                 }
             }
@@ -1873,6 +1914,8 @@ impl Component for App {
                 .tooltip(self.language.pick(Text {
                     en: "Show technical details, fans, tuning, custom actions and history",
                     pt_br: "Mostrar detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico",
+                    es: "Mostrar detalles técnicos, ventiladores, ajuste fino, acciones personalizadas e historial",
+                    fr: "Afficher les détails techniques, les ventilateurs, le réglage fin, les actions personnalisées et l'historique",
                 })),
         );
 
@@ -1895,6 +1938,8 @@ impl App {
                 .content(self.language.pick(Text {
                     en: "Restart as administrator",
                     pt_br: "Reiniciar como administrador",
+                    es: "Reiniciar como administrador",
+                    fr: "Redémarrer en tant qu'administrateur",
                 }));
             banners.push(KeyedView::new(
                 "read-only",
@@ -1904,6 +1949,8 @@ impl App {
                     self.language.pick(Text {
                         en: "You can look around, but changing settings needs administrator rights.",
                         pt_br: "Você pode explorar o aplicativo, mas alterar configurações exige direitos de administrador.",
+                        es: "Puedes echar un vistazo, pero para cambiar la configuración necesitas derechos de administrador.",
+                        fr: "Vous pouvez tout consulter, mais modifier les paramètres demande des droits d'administrateur.",
                     }),
                     Some(restart.into()),
                 ),
@@ -1921,9 +1968,12 @@ impl App {
                     .is_enabled(self.can_start(&Action::Update))
                     .style(ButtonStyle::Accent)
                     .on_click(context.callback(|()| Message::InstallUpdate))
-                    .content(
-                        self.language.pick(Text { en: "Update now", pt_br: "Atualizar agora" }),
-                    )
+                    .content(self.language.pick(Text {
+                        en: "Update now",
+                        pt_br: "Atualizar agora",
+                        es: "Actualizar ahora",
+                        fr: "Mettre à jour maintenant",
+                    }))
                     .into()
             });
             banners.push(KeyedView::new(
@@ -1942,7 +1992,12 @@ impl App {
             let dismiss = Button::new()
                 .style(ButtonStyle::Subtle)
                 .on_click(context.callback(|()| Message::DismissNotice))
-                .content(self.language.pick(Text { en: "Dismiss", pt_br: "Dispensar" }));
+                .content(self.language.pick(Text {
+                    en: "Dismiss",
+                    pt_br: "Dispensar",
+                    es: "Descartar",
+                    fr: "Ignorer",
+                }));
             banners.push(KeyedView::new(
                 "notice",
                 widgets::banner(*tone, self.palette, text.clone(), Some(dismiss.into())),
@@ -2000,6 +2055,8 @@ impl App {
                 (question, text, language.pick(Text {
                     en: "Turn on anyway",
                     pt_br: "Ativar mesmo assim",
+                    es: "Activar de todos modos",
+                    fr: "Activer quand même",
                 }))
             }
             Some(Dialog::AdvancedLevel) => {
@@ -2010,6 +2067,8 @@ impl App {
                         .pick(Text {
                             en: "The Advanced level adds settings that need more care: some trade security or stability for something else, and some can't be undone exactly. Each one says what it changes, what the risk is and where Microsoft documents it.\n\nIt also adds custom actions and the history of what SysPilot did.",
                             pt_br: "O nível Avançado adiciona configurações que exigem mais cuidado: algumas trocam segurança ou estabilidade por outro benefício, e algumas não podem ser desfeitas exatamente. Cada uma mostra o que altera, qual é o risco e onde a Microsoft documenta.\n\nEle também adiciona ações personalizadas e o histórico do que o SysPilot fez.",
+                            es: "El nivel Avanzado agrega configuraciones que requieren más cuidado: algunas sacrifican seguridad o estabilidad a cambio de otra cosa, y algunas no se pueden deshacer con exactitud. Cada una indica qué cambia, cuál es el riesgo y dónde lo documenta Microsoft.\n\nTambién agrega las acciones personalizadas y el historial de lo que hizo SysPilot.",
+                            fr: "Le niveau Avancé ajoute des paramètres qui demandent plus de prudence\u{a0}: certains échangent de la sécurité ou de la stabilité contre autre chose, et certains ne peuvent pas être annulés exactement. Chacun indique ce qu'il change, quel est le risque et où Microsoft le documente.\n\nIl ajoute aussi les actions personnalisées et l'historique de ce que SysPilot a fait.",
                         })
                         .to_owned(),
                     show_advanced,
@@ -2019,32 +2078,44 @@ impl App {
                 match language {
                     Language::English => format!("Remove \"{title}\"?"),
                     Language::PortugueseBrazil => format!("Remover \"{title}\"?"),
+                    Language::Spanish => format!("¿Quitar \"{title}\"?"),
+                    Language::French => format!("Supprimer «\u{a0}{title}\u{a0}»\u{a0}?"),
                 },
                 language
                     .pick(Text {
                         en: "SysPilot stops enforcing it and puts back what was there before, where that is possible.",
                         pt_br: "O SysPilot para de mantê-la e restaura o valor anterior sempre que possível.",
+                        es: "SysPilot deja de mantenerla y restaura lo que había antes, cuando es posible.",
+                        fr: "SysPilot cesse de la maintenir et rétablit ce qu'il y avait avant, quand c'est possible.",
                     })
                     .to_owned(),
                 language.pick(Text {
                     en: "Remove",
                     pt_br: "Remover",
+                    es: "Quitar",
+                    fr: "Supprimer",
                 }),
             ),
             Some(Dialog::ClearHistory) => (
                 language.pick(Text {
                     en: "Clear the history?",
                     pt_br: "Limpar o histórico?",
+                    es: "¿Borrar el historial?",
+                    fr: "Effacer l'historique\u{a0}?",
                 }).to_owned(),
                 language
                     .pick(Text {
                         en: "The record of what SysPilot applied, restored and turned off is cleared. Your settings stay as they are.",
                         pt_br: "O registro do que o SysPilot aplicou, restaurou e desativou será apagado. Suas configurações permanecem como estão.",
+                        es: "Se borra el registro de lo que SysPilot aplicó, restauró y desactivó. Tu configuración se queda como está.",
+                        fr: "L'enregistrement de ce que SysPilot a appliqué, rétabli et désactivé est effacé. Vos paramètres restent tels quels.",
                     })
                     .to_owned(),
                 language.pick(Text {
                     en: "Clear",
                     pt_br: "Limpar",
+                    es: "Borrar",
+                    fr: "Effacer",
                 }),
             ),
             Some(Dialog::Tuning { name, .. }) => (
@@ -2053,32 +2124,44 @@ impl App {
                     Language::PortugueseBrazil => {
                         format!("Definir seus próprios clocks e tensões em {name}?")
                     }
+                    Language::Spanish => format!("¿Establecer tus propias frecuencias y voltajes en {name}?"),
+                    Language::French => format!("Définir vos propres fréquences et tensions sur {name}\u{a0}?"),
                 },
                 language
                     .pick(Text {
                         en: "Values the device can't hold make it unstable: the picture can freeze or go black, and Windows can stop. A voltage that is too high makes it hotter and can shorten its life.\n\nIf Windows stops, SysPilot doesn't set these values again by itself after the restart. Turning tuning off puts the driver's defaults back.",
                         pt_br: "Valores que o dispositivo não suporta causam instabilidade: a imagem pode congelar ou apagar e o Windows pode travar. Uma tensão muito alta aumenta o calor e pode reduzir a vida útil.\n\nSe o Windows travar, o SysPilot não aplica esses valores novamente sozinho após reiniciar. Desativar o ajuste fino restaura os padrões do driver.",
+                        es: "Los valores que el dispositivo no soporta lo vuelven inestable: la imagen puede congelarse o quedarse en negro, y Windows puede detenerse. Un voltaje demasiado alto lo calienta más y puede acortar su vida útil.\n\nSi Windows se detiene, SysPilot no vuelve a aplicar estos valores por sí solo después del reinicio. Desactivar el ajuste fino restaura los valores predeterminados del controlador.",
+                        fr: "Des valeurs que l'appareil ne supporte pas le rendent instable\u{a0}: l'image peut se figer ou devenir noire, et Windows peut s'arrêter. Une tension trop élevée le fait chauffer davantage et peut réduire sa durée de vie.\n\nSi Windows s'arrête, SysPilot ne réapplique pas ces valeurs de lui-même après le redémarrage. Désactiver le réglage fin rétablit les valeurs par défaut du pilote.",
                     })
                     .to_owned(),
                 language.pick(Text {
                     en: "Set these values",
                     pt_br: "Definir estes valores",
+                    es: "Aplicar estos valores",
+                    fr: "Appliquer ces valeurs",
                 }),
             ),
             Some(Dialog::RemovePlan { name, .. }) => (
                 match language {
                     Language::English => format!("Remove the plan \"{name}\"?"),
                     Language::PortugueseBrazil => format!("Remover o plano \"{name}\"?"),
+                    Language::Spanish => format!("¿Quitar el plan \"{name}\"?"),
+                    Language::French => format!("Supprimer le mode «\u{a0}{name}\u{a0}»\u{a0}?"),
                 },
                 language
                     .pick(Text {
                         en: "Windows deletes the plan and its settings. This can't be undone.",
                         pt_br: "O Windows exclui o plano e suas configurações. Isso não pode ser desfeito.",
+                        es: "Windows elimina el plan y su configuración. Esto no se puede deshacer.",
+                        fr: "Windows supprime le mode et ses paramètres. Cette action est irréversible.",
                     })
                     .to_owned(),
                 language.pick(Text {
                     en: "Remove",
                     pt_br: "Remover",
+                    es: "Quitar",
+                    fr: "Supprimer",
                 }),
             ),
             None => (String::new(), String::new(), ""),
@@ -2086,7 +2169,12 @@ impl App {
         ContentDialog::new()
             .title(title)
             .primary_button_text(agree)
-            .close_button_text(language.pick(Text { en: "Cancel", pt_br: "Cancelar" }))
+            .close_button_text(language.pick(Text {
+                en: "Cancel",
+                pt_br: "Cancelar",
+                es: "Cancelar",
+                fr: "Annuler",
+            }))
             .default_button(
                 self.dialog.as_ref().map_or(ContentDialogButton::None, Dialog::default_button),
             )

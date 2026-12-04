@@ -88,18 +88,32 @@ impl std::ops::Deref for LoadedChoices {
 
 /// Localized [`FIRST_KEYBOARD`].
 pub fn first_keyboard_label(language: UiLanguage) -> &'static str {
-    language.pick(Text { en: FIRST_KEYBOARD, pt_br: "O primeiro teclado do primeiro idioma" })
+    language.pick(Text {
+        en: FIRST_KEYBOARD,
+        pt_br: "O primeiro teclado do primeiro idioma",
+        es: "El primer teclado del primer idioma",
+        fr: "Le premier clavier de la première langue",
+    })
 }
 
 /// Localized [`APPLYING_LANGUAGES`].
 pub fn applying_languages(language: UiLanguage) -> &'static str {
-    language
-        .pick(Text { en: APPLYING_LANGUAGES, pt_br: "Aplicando suas configurações de idioma…" })
+    language.pick(Text {
+        en: APPLYING_LANGUAGES,
+        pt_br: "Aplicando suas configurações de idioma…",
+        es: "Aplicando tu configuración de idioma…",
+        fr: "Application de vos paramètres de langue…",
+    })
 }
 
 /// Localized [`LANGUAGES_LOADING`].
 pub fn languages_loading(language: UiLanguage) -> &'static str {
-    language.pick(Text { en: LANGUAGES_LOADING, pt_br: "Carregando os idiomas do Windows…" })
+    language.pick(Text {
+        en: LANGUAGES_LOADING,
+        pt_br: "Carregando os idiomas do Windows…",
+        es: "Cargando los idiomas de Windows…",
+        fr: "Chargement des langues de Windows…",
+    })
 }
 
 /// Localized [`HELD_BACK_TEXT`].
@@ -107,6 +121,8 @@ pub fn held_back_text(language: UiLanguage) -> &'static str {
     language.pick(Text {
         en: HELD_BACK_TEXT,
         pt_br: "Algo continuou alterando as configurações de hora e idioma, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução.",
+        es: "Algo siguió cambiando la configuración de hora e idioma, así que SysPilot dejó de restaurarla. Vuelve a aplicarla cuando el otro programa no se esté ejecutando.",
+        fr: "Quelque chose modifiait sans cesse les paramètres d'heure et de langue, SysPilot a donc cessé de les rétablir. Appliquez-les à nouveau quand l'autre programme ne s'exécute plus.",
     })
 }
 
@@ -117,14 +133,20 @@ pub fn keep_detail(config: Option<&RegionConfig>, language: UiLanguage) -> &'sta
         None => language.pick(Text {
             en: "Administrators can have SysPilot keep these settings.",
             pt_br: "Administradores podem fazer o SysPilot manter estas configurações.",
+            es: "Los administradores pueden hacer que SysPilot mantenga esta configuración.",
+            fr: "Les administrateurs peuvent demander à SysPilot de conserver ces paramètres.",
         }),
         Some(config) if config.enforce => language.pick(Text {
             en: "SysPilot puts these back when Windows starts, the PC wakes up, you sign in, or something else changes them.",
             pt_br: "O SysPilot restaura estas configurações quando o Windows inicia, o PC desperta, você entra ou algo mais as altera.",
+            es: "SysPilot la restaura cuando se inicia Windows, el PC se reactiva, inicias sesión o algo más la cambia.",
+            fr: "SysPilot les rétablit au démarrage de Windows, à la sortie de veille du PC, à votre connexion ou quand autre chose les modifie.",
         }),
         Some(_) => language.pick(Text {
             en: "Changes made here apply now. Tick this to have SysPilot put them back when something else changes them, such as another operating system or a BIOS reset.",
             pt_br: "Alterações feitas aqui entram em vigor agora. Marque esta opção para que o SysPilot as restaure se algo mais as alterar, como outro sistema operacional ou um reset da BIOS.",
+            es: "Los cambios que hagas aquí se aplican ahora. Márcalo para que SysPilot los restaure cuando algo más los cambie, como otro sistema operativo o un restablecimiento de la BIOS.",
+            fr: "Les modifications faites ici s'appliquent tout de suite. Cochez cette case pour que SysPilot les rétablisse quand autre chose les modifie, comme un autre système d'exploitation ou une réinitialisation du BIOS.",
         }),
     }
 }
@@ -334,6 +356,8 @@ pub fn edit_languages(
                     UiLanguage::PortugueseBrazil => {
                         format!("{} já está na sua lista de idiomas.", choice.name)
                     }
+                    UiLanguage::Spanish => format!("{} ya está en tus idiomas.", choice.name),
+                    UiLanguage::French => format!("{} figure déjà dans vos langues.", choice.name),
                 });
             }
             if languages.len() >= MAX_LANGUAGES {
@@ -343,6 +367,10 @@ pub fn edit_languages(
                     }
                     UiLanguage::PortugueseBrazil => {
                         format!("O Windows aceita até {MAX_LANGUAGES} idiomas.")
+                    }
+                    UiLanguage::Spanish => format!("Windows admite hasta {MAX_LANGUAGES} idiomas."),
+                    UiLanguage::French => {
+                        format!("Windows accepte jusqu'à {MAX_LANGUAGES} langues.")
                     }
                 });
             }
@@ -356,6 +384,8 @@ pub fn edit_languages(
                     .pick(Text {
                         en: "Windows needs at least one language.",
                         pt_br: "O Windows precisa de pelo menos um idioma.",
+                        es: "Windows necesita al menos un idioma.",
+                        fr: "Windows a besoin d'au moins une langue.",
                     })
                     .to_owned());
             }
@@ -384,6 +414,12 @@ pub fn edit_languages(
                     UiLanguage::PortugueseBrazil => {
                         format!("{} já é um teclado deste idioma.", layout.name)
                     }
+                    UiLanguage::Spanish => {
+                        format!("{} ya es un teclado de este idioma.", layout.name)
+                    }
+                    UiLanguage::French => {
+                        format!("{} est déjà un clavier de cette langue.", layout.name)
+                    }
                 });
             }
             if keyboards.len() >= MAX_KEYBOARDS {
@@ -393,6 +429,12 @@ pub fn edit_languages(
                     }
                     UiLanguage::PortugueseBrazil => {
                         format!("O Windows aceita até {MAX_KEYBOARDS} teclados por idioma.")
+                    }
+                    UiLanguage::Spanish => {
+                        format!("Windows admite hasta {MAX_KEYBOARDS} teclados por idioma.")
+                    }
+                    UiLanguage::French => {
+                        format!("Windows accepte jusqu'à {MAX_KEYBOARDS} claviers par langue.")
                     }
                 });
             }
@@ -410,6 +452,8 @@ pub fn edit_languages(
                     .pick(Text {
                         en: "A language needs at least one keyboard. Remove the language instead.",
                         pt_br: "Um idioma precisa de pelo menos um teclado. Remova o idioma em vez disso.",
+                        es: "Un idioma necesita al menos un teclado. Quita el idioma en su lugar.",
+                        fr: "Une langue a besoin d'au moins un clavier. Supprimez plutôt la langue.",
                     })
                     .to_owned());
             }
@@ -447,7 +491,12 @@ pub fn edit_languages(
 pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> String {
     if clock.syncing {
         return language
-            .pick(Text { en: CLOCK_SYNCING, pt_br: "Sincronizando o relógio com a internet…" })
+            .pick(Text {
+                en: CLOCK_SYNCING,
+                pt_br: "Sincronizando o relógio com a internet…",
+                es: "Sincronizando el reloj con internet…",
+                fr: "Synchronisation de l'horloge avec Internet…",
+            })
             .to_owned();
     }
     match clock.synced_unix {
@@ -458,7 +507,7 @@ pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> S
                 UiLanguage::English => {
                     format!(
                         "Synced with the internet {} ago.",
-                        syspilot_text::format::duration(ago)
+                        syspilot_text::format::duration(language, ago)
                     )
                 }
                 UiLanguage::PortugueseBrazil if ago < 60 => {
@@ -467,15 +516,31 @@ pub fn clock_text(clock: &ClockStatus, now_unix: u64, language: UiLanguage) -> S
                 UiLanguage::PortugueseBrazil => {
                     format!(
                         "Sincronizado com a internet há {}.",
-                        syspilot_text::format::duration(ago)
+                        syspilot_text::format::duration(language, ago)
                     )
                 }
+                UiLanguage::Spanish if ago < 60 => {
+                    "Sincronizado con internet justo ahora.".to_owned()
+                }
+                UiLanguage::Spanish => format!(
+                    "Sincronizado con internet hace {}.",
+                    syspilot_text::format::duration(language, ago)
+                ),
+                UiLanguage::French if ago < 60 => {
+                    "Synchronisé avec Internet à l'instant.".to_owned()
+                }
+                UiLanguage::French => format!(
+                    "Synchronisé avec Internet il y a {}.",
+                    syspilot_text::format::duration(language, ago)
+                ),
             }
         }
         None => language
             .pick(Text {
                 en: "SysPilot hasn't synced the clock since the service started.",
                 pt_br: "O SysPilot não sincronizou o relógio desde que o serviço iniciou.",
+                es: "SysPilot no ha sincronizado el reloj desde que se inició el servicio.",
+                fr: "SysPilot n'a pas synchronisé l'horloge depuis le démarrage du service.",
             })
             .to_owned(),
     }
