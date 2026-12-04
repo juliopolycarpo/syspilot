@@ -208,9 +208,9 @@ pub fn rolled_back_reason(language: Language, log: &str) -> String {
 pub fn not_started_reason(language: Language) -> &'static str {
     language.pick(Text {
         en: "The update wasn't started. Try \"Update now\" again.",
-        pt_br: "A atualização não foi iniciada. Tente \"Atualizar agora\" novamente.",
-        es: "La actualización no se inició. Vuelve a probar \"Actualizar ahora\".",
-        fr: "La mise à jour n'a pas démarré. Réessayez « Mettre à jour maintenant ».",
+        pt_br: "A atualização não foi iniciada. Clique em \"Atualizar agora\" novamente.",
+        es: "La actualización no se inició. Vuelve a seleccionar \"Actualizar ahora\".",
+        fr: "La mise à jour n'a pas démarré. Cliquez de nouveau sur « Mettre à jour maintenant ».",
     })
 }
 
