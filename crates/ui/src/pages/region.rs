@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use syspilot_proto::catalog::Category;
 use syspilot_proto::region::{Language, RegionConfig, RegionStatus, UserRegionStatus};
+use syspilot_text::Language as UiLanguage;
 use windows_reactor::*;
 
 use crate::app::{Action, App, Message, RegionInput};
@@ -34,28 +35,33 @@ fn list(items: &Names, selected: Option<usize>, name: &str, enabled: bool) -> Co
 /// "Keep these settings" and "Sync the clock after applying", or for
 /// someone who can't read the profile, who can choose.
 fn keep(app: &App, config: Option<&RegionConfig>, context: &ViewContext<App>) -> View {
-    let detail = widgets::dim(region_model::keep_detail(config));
+    let language = app.language;
+    let detail = widgets::dim(region_model::keep_detail(config, language));
     let Some(config) = config else { return widgets::card().content(detail).into() };
     let kept = app.standing(region_model::KEEP_SWITCH, config.enforce);
     let sync = app.standing(region_model::SYNC_SWITCH, config.sync_clock);
     widgets::card().content(
         StackPanel::new().spacing(GAP_TIGHT).children((
             widgets::check_box(
-                "Keep these settings",
+                language.pick("Keep these settings", "Manter estas configurações"),
                 kept,
                 app.can_change(),
                 widgets::on_checked(context, |on| input(RegionInput::Keep(on))),
             ),
             detail,
             widgets::check_box(
-                "Sync the clock after applying",
+                language.pick(
+                    "Sync the clock after applying",
+                    "Sincronizar o relógio após aplicar",
+                ),
                 sync,
                 app.can_change(),
                 widgets::on_checked(context, |on| input(RegionInput::SyncAfterApplying(on))),
             ),
-            widgets::dim(
+            widgets::dim(language.pick(
                 "Syncs the clock with the internet after each change here, when Windows starts, when the PC wakes up, and when settings are put back. This fixes a clock that another operating system or a BIOS reset left wrong.",
-            ),
+                "Sincroniza o relógio com a internet após cada alteração aqui, quando o Windows inicia, quando o PC desperta e quando as configurações são restauradas. Isso corrige um relógio desajustado por outro sistema operacional ou por um reset da BIOS.",
+            )),
         )),
     ).into()
 }
@@ -81,32 +87,46 @@ fn region_switch(
 
 /// The time zone, whether Windows sets it and the time, and the clock.
 fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -> Vec<KeyedView> {
+    let language = app.language;
     let auto_zone = app
         .pending
         .get(region_model::AUTO_TIME_ZONE_SWITCH)
         .copied()
         .or(region.auto_time_zone)
         .unwrap_or(false);
+    let time_zone_label = language.pick("Time zone", "Fuso horário");
     let zone: View = match &app.region_choices {
         Some(choices) => list(
             &choices.time_zone_list,
             region_model::time_zone_index(choices, region),
-            "Time zone",
+            time_zone_label,
             app.can_change() && !auto_zone,
         )
         .on_selection_changed(context.callback(|index| input(RegionInput::TimeZone(index))))
         .into(),
-        None => widgets::strong(region.time_zone.as_deref().unwrap_or(model::UNKNOWN)).into(),
+        None => {
+            widgets::strong(region.time_zone.as_deref().unwrap_or(model::unknown(language))).into()
+        }
     };
     let zone_detail = if auto_zone {
-        "Windows sets it from where the PC is. Turn that off to pick one."
+        language.pick(
+            "Windows sets it from where the PC is. Turn that off to pick one.",
+            "O Windows define o fuso pela localização do PC. Desative isso para escolher um.",
+        )
     } else {
-        "The zone the clock shows the time of."
+        language
+            .pick("The zone the clock shows the time of.", "O fuso horário exibido pelo relógio.")
     };
     let now = model::unix_now();
     let mut clock_text = vec![
-        KeyedView::new("title", widgets::strong("Sync the clock")),
-        KeyedView::new("detail", widgets::dim(region_model::clock_text(&region.clock, now))),
+        KeyedView::new(
+            "title",
+            widgets::strong(language.pick("Sync the clock", "Sincronizar o relógio")),
+        ),
+        KeyedView::new(
+            "detail",
+            widgets::dim(region_model::clock_text(&region.clock, now, language)),
+        ),
     ];
     if let Some(problem) = &region.clock.problem {
         let caution = widgets::toned(widgets::body(problem), Tone::Caution, app.palette);
@@ -116,17 +136,26 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
         Button::new()
             .is_enabled(app.can_change() && !region.clock.syncing)
             .on_click(context.message(input(RegionInput::SyncNow)))
-            .content("Sync now")
+            .content(language.pick("Sync now", "Sincronizar agora"))
             .into()
     });
     vec![
-        KeyedView::new("time-heading", widgets::heading("Date and time")),
+        KeyedView::new(
+            "time-heading",
+            widgets::heading(language.pick("Date and time", "Data e hora")),
+        ),
         KeyedView::new(
             "auto-time-zone",
             region_switch(
                 app,
-                "Set the time zone automatically",
-                "Windows picks the zone from where the PC is.",
+                language.pick(
+                    "Set the time zone automatically",
+                    "Definir o fuso horário automaticamente",
+                ),
+                language.pick(
+                    "Windows picks the zone from where the PC is.",
+                    "O Windows escolhe o fuso horário pela localização do PC.",
+                ),
                 region_model::AUTO_TIME_ZONE_SWITCH,
                 region.auto_time_zone,
                 context.callback(|on| input(RegionInput::AutoTimeZone(on))),
@@ -134,14 +163,17 @@ fn date_and_time(app: &App, region: &RegionStatus, context: &ViewContext<App>) -
         ),
         KeyedView::new(
             "time-zone",
-            setting_with_wide_control(app.narrow(), "Time zone", zone_detail, zone),
+            setting_with_wide_control(app.narrow(), time_zone_label, zone_detail, zone),
         ),
         KeyedView::new(
             "auto-time",
             region_switch(
                 app,
-                "Set the time automatically",
-                "Windows keeps the clock in step with a time server on the internet.",
+                language.pick("Set the time automatically", "Definir o horário automaticamente"),
+                language.pick(
+                    "Windows keeps the clock in step with a time server on the internet.",
+                    "O Windows mantém o relógio sincronizado com um servidor de horário na internet.",
+                ),
                 region_model::AUTO_TIME_SWITCH,
                 region.auto_time,
                 context.callback(|on| input(RegionInput::AutoTime(on))),
@@ -167,39 +199,55 @@ fn language_card(
     usable: bool,
     context: &ViewContext<App>,
 ) -> KeyedView {
+    let ui_lang = app.language;
     let name = region_model::language_name(Some(&**choices), &language.tag);
     let mut lines = vec![KeyedView::new("name", widgets::strong(&name))];
     for tip in &language.keyboards {
         let keyboard = choices.keyboard_name(tip);
         let remove = LanguageEdit::RemoveKeyboard(language.tag.clone(), tip.clone());
+        let remove_a11y = match ui_lang {
+            UiLanguage::English => format!("Remove the {keyboard} keyboard from {name}"),
+            UiLanguage::PortugueseBrazil => format!("Remover o teclado {keyboard} de {name}"),
+        };
         let row = widgets::beside(
             widgets::body(&keyboard).vertical_alignment(VerticalAlignment::Center),
             Button::new()
                 .is_enabled(usable && language.keyboards.len() > 1)
-                .automation_name(format!("Remove the {keyboard} keyboard from {name}"))
+                .automation_name(remove_a11y)
                 .on_click(context.message(input(RegionInput::Languages(remove))))
-                .content("Remove"),
+                .content(ui_lang.pick("Remove", "Remover")),
         );
         lines.push(KeyedView::new(format!("keyboard-{tip}"), row));
     }
-    let add_keyboard =
-        list(&choices.keyboard_list, None, &format!("Add a keyboard to {name}"), usable)
-            .placeholder_text("Add a keyboard")
-            .on_selection_changed(app.add_keyboard(&language.tag, context));
+    let add_kb_a11y = match ui_lang {
+        UiLanguage::English => format!("Add a keyboard to {name}"),
+        UiLanguage::PortugueseBrazil => format!("Adicionar um teclado a {name}"),
+    };
+    let add_keyboard = list(&choices.keyboard_list, None, &add_kb_a11y, usable)
+        .placeholder_text(ui_lang.pick("Add a keyboard", "Adicionar um teclado"))
+        .on_selection_changed(app.add_keyboard(&language.tag, context));
     let (up, remove) =
         (LanguageEdit::MoveUp(language.tag.clone()), LanguageEdit::Remove(language.tag.clone()));
+    let move_up_a11y = match ui_lang {
+        UiLanguage::English => format!("Move {name} up"),
+        UiLanguage::PortugueseBrazil => format!("Mover {name} para cima"),
+    };
+    let remove_lang_a11y = match ui_lang {
+        UiLanguage::English => format!("Remove {name}"),
+        UiLanguage::PortugueseBrazil => format!("Remover {name}"),
+    };
     let buttons =
         StackPanel::new().orientation(Orientation::Horizontal).spacing(GAP_SMALL).children((
             Button::new()
                 .is_enabled(usable && !first)
-                .automation_name(format!("Move {name} up"))
+                .automation_name(move_up_a11y)
                 .on_click(context.message(input(RegionInput::Languages(up))))
-                .content("Move up"),
+                .content(ui_lang.pick("Move up", "Mover para cima")),
             Button::new()
                 .is_enabled(usable)
-                .automation_name(format!("Remove {name}"))
+                .automation_name(remove_lang_a11y)
                 .on_click(context.message(input(RegionInput::Languages(remove))))
-                .content("Remove"),
+                .content(ui_lang.pick("Remove", "Remover")),
         ));
     lines.push(KeyedView::new("add-keyboard", add_keyboard));
     lines.push(KeyedView::new("buttons", buttons));
@@ -215,26 +263,35 @@ fn language_and_keyboard(
     choices: &LoadedChoices,
     context: &ViewContext<App>,
 ) -> Vec<KeyedView> {
-    // Off while the last edit of the languages is applied or not shown yet:
-    // the next one is built from the list as reported.
+    let ui_lang = app.language;
     let usable = app.can_edit_languages();
     let mut content = Vec::new();
     if user.applying {
         content.push(KeyedView::new(
             "applying",
-            widgets::banner(Tone::Neutral, app.palette, region_model::APPLYING_LANGUAGES, None),
+            widgets::banner(
+                Tone::Neutral,
+                app.palette,
+                region_model::applying_languages(ui_lang),
+                None,
+            ),
         ));
     }
+    let display_lang_label =
+        ui_lang.pick("Windows display language", "Idioma de exibição do Windows");
     content.push(KeyedView::new(
         "display-language",
         setting_with_wide_control(
             app.narrow(),
-            "Windows display language",
-            "The language of Windows' menus and messages. It changes the next time you sign in.",
+            display_lang_label,
+            ui_lang.pick(
+                "The language of Windows' menus and messages. It changes the next time you sign in.",
+                "O idioma dos menus e mensagens do Windows. Entra em vigor na próxima vez que você entrar.",
+            ),
             list(
                 &choices.display_language_list,
                 region_model::display_language_index(choices, user),
-                "Windows display language",
+                display_lang_label,
                 usable,
             )
             .on_selection_changed(
@@ -242,37 +299,54 @@ fn language_and_keyboard(
             ),
         ),
     ));
-    content.push(KeyedView::new("languages-heading", widgets::strong("Languages and keyboards")));
+    content.push(KeyedView::new(
+        "languages-heading",
+        widgets::strong(ui_lang.pick("Languages and keyboards", "Idiomas e teclados")),
+    ));
     content.push(KeyedView::new(
         "languages-detail",
-        widgets::dim("Apps that use your language take the first one they know. Keyboards switch with Windows key+Space."),
+        widgets::dim(ui_lang.pick(
+            "Apps that use your language take the first one they know. Keyboards switch with Windows key+Space.",
+            "Aplicativos que seguem seu idioma usam o primeiro que conhecem. Alterne teclados com tecla Windows+Espaço.",
+        )),
     ));
     for (index, language) in user.languages.iter().enumerate() {
         content.push(language_card(app, choices, language, index == 0, usable, context));
     }
+    let add_lang_label = ui_lang.pick("Add a language", "Adicionar um idioma");
     content.push(KeyedView::new(
         "add-language",
         setting_with_wide_control(
             app.narrow(),
-            "Add a language",
-            "It gets the keyboard Windows has for it, which you can change above.",
-            list(&choices.language_list, None, "Add a language", usable)
-                .placeholder_text("Pick a language")
+            add_lang_label,
+            ui_lang.pick(
+                "It gets the keyboard Windows has for it, which you can change above.",
+                "Ele recebe o teclado padrão do Windows para esse idioma, que você pode alterar acima.",
+            ),
+            list(&choices.language_list, None, add_lang_label, usable)
+                .placeholder_text(ui_lang.pick("Pick a language", "Escolher um idioma"))
                 .on_selection_changed(
                     context.callback(|index| input(RegionInput::AddLanguage(index))),
                 ),
         ),
     ));
+    let default_kb_label = ui_lang.pick("Default keyboard", "Teclado padrão");
     content.push(KeyedView::new(
         "default-keyboard",
         setting_with_wide_control(
             app.narrow(),
-            "Default keyboard",
-            "The keyboard every app starts with. If something else changes it while these settings are kept, SysPilot puts it back.",
+            default_kb_label,
+            ui_lang.pick(
+                "The keyboard every app starts with. If something else changes it while these settings are kept, SysPilot puts it back.",
+                "O teclado com o qual cada aplicativo inicia. Se algo mais o alterar enquanto estas configurações forem mantidas, o SysPilot o restaura.",
+            ),
             list(
-                &region_model::default_keyboard_items(choices, user).into_iter().map(Rc::from).collect(),
+                &region_model::default_keyboard_items(choices, user, ui_lang)
+                    .into_iter()
+                    .map(Rc::from)
+                    .collect(),
                 Some(region_model::default_keyboard_index(user)),
-                "Default keyboard",
+                default_kb_label,
                 usable,
             )
             .on_selection_changed(
@@ -280,31 +354,39 @@ fn language_and_keyboard(
             ),
         ),
     ));
+    let format_label = ui_lang.pick("Regional format", "Formato regional");
     content.push(KeyedView::new(
         "format",
         setting_with_wide_control(
             app.narrow(),
-            "Regional format",
-            "How dates, times, numbers and money are written.",
+            format_label,
+            ui_lang.pick(
+                "How dates, times, numbers and money are written.",
+                "Como datas, horas, números e valores monetários são exibidos.",
+            ),
             list(
                 &choices.language_list,
                 region_model::format_index(choices, user),
-                "Regional format",
+                format_label,
                 usable,
             )
             .on_selection_changed(context.callback(|index| input(RegionInput::Format(index)))),
         ),
     ));
+    let location_label = ui_lang.pick("Country or region", "País ou região");
     content.push(KeyedView::new(
         "location",
         setting_with_wide_control(
             app.narrow(),
-            "Country or region",
-            "Apps and the Microsoft Store use it to show what's local.",
+            location_label,
+            ui_lang.pick(
+                "Apps and the Microsoft Store use it to show what's local.",
+                "Aplicativos e a Microsoft Store usam isso para exibir conteúdo local.",
+            ),
             list(
                 &choices.location_list,
                 region_model::location_index(choices, user),
-                "Country or region",
+                location_label,
                 usable,
             )
             .on_selection_changed(context.callback(|index| input(RegionInput::Location(index)))),
@@ -315,31 +397,39 @@ fn language_and_keyboard(
 
 /// The Time and language page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let title = model::category_name(Category::Region, app.language);
-    let subtitle = model::category_blurb(Category::Region, app.language);
+    let language = app.language;
+    let title = model::category_name(Category::Region, language);
+    let subtitle = model::category_blurb(Category::Region, language);
     let Some(region) = app.region_status() else {
         return widgets::page(
             title,
             subtitle,
             [KeyedView::new(
                 "empty",
-                widgets::dim("The service reports nothing about the time and language."),
+                widgets::dim(language.pick(
+                    "The service reports nothing about the time and language.",
+                    "O serviço não informa nada sobre hora e idioma.",
+                )),
             )],
         );
     };
     let mut content = vec![KeyedView::new("keep", keep(app, app.region_config(), context))];
     if region.held_back {
-        // Left out for a standard user, as on the Power page.
         let again = app.can_change().then(|| {
             Button::new()
                 .is_enabled(app.can_start(&Action::ApplyRegion))
                 .on_click(context.message(input(RegionInput::ApplyAgain)))
-                .content("Apply again")
+                .content(language.pick("Apply again", "Aplicar novamente"))
                 .into()
         });
         content.push(KeyedView::new(
             "held-back",
-            widgets::banner(Tone::Caution, app.palette, region_model::HELD_BACK_TEXT, again),
+            widgets::banner(
+                Tone::Caution,
+                app.palette,
+                region_model::held_back_text(language),
+                again,
+            ),
         ));
     }
     if let Some(problem) = &region.problem {
@@ -349,15 +439,24 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
         ));
     }
     content.extend(date_and_time(app, region, context));
-    content.push(KeyedView::new("language-heading", widgets::heading("Language and keyboard")));
+    content.push(KeyedView::new(
+        "language-heading",
+        widgets::heading(language.pick("Language and keyboard", "Idioma e teclado")),
+    ));
     match (&app.region_choices, &region.user) {
-        (Some(choices), Some(user)) => content.extend(language_and_keyboard(app, user, choices, context)),
-        (None, Some(_)) => content.push(KeyedView::new("loading", widgets::dim(region_model::LANGUAGES_LOADING))),
+        (Some(choices), Some(user)) => {
+            content.extend(language_and_keyboard(app, user, choices, context))
+        }
+        (None, Some(_)) => content.push(KeyedView::new(
+            "loading",
+            widgets::dim(region_model::languages_loading(language)),
+        )),
         (_, None) => content.push(KeyedView::new(
             "no-user",
-            widgets::dim(
+            widgets::dim(language.pick(
                 "SysPilot couldn't read your language settings. It reads them for the account that runs this app, while it's signed in.",
-            ),
+                "O SysPilot não conseguiu ler suas configurações de idioma. Ele as lê para a conta que executa este aplicativo, enquanto ela estiver conectada.",
+            )),
         )),
     }
     content.extend(tweaks::listing(app, Category::Region, context));

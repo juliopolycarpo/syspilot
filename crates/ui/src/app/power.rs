@@ -213,7 +213,9 @@ impl App {
                 if !self.can_change() || self.plan_request_out(ADD_PLAN_REQUEST) {
                     return;
                 }
-                let made = self.power_status().map(|power| self.power_form.add_change(power));
+                let made = self
+                    .power_status()
+                    .map(|power| self.power_form.add_change(power, self.language));
                 match made {
                     Some(Ok(change)) => {
                         let name = self.power_form.name.trim().to_owned();
@@ -245,7 +247,9 @@ impl App {
                 if !self.can_change() || self.plan_request_out(RENAME_PLAN_REQUEST) {
                     return;
                 }
-                let made = self.power_status().map(|power| self.power_form.rename_change(power));
+                let made = self
+                    .power_status()
+                    .map(|power| self.power_form.rename_change(power, self.language));
                 match made
                     .unwrap_or_else(|| Err("Wait for the plans to load and try again.".into()))
                 {
@@ -285,7 +289,8 @@ impl App {
     /// Asks before removing a plan, or says why it can't be removed.
     fn ask_remove_plan(&mut self, guid: String) {
         let Some(power) = self.power_status() else { return };
-        let refusal = power_model::removal_refusal(power, self.power_config(), &guid);
+        let refusal =
+            power_model::removal_refusal(power, self.power_config(), &guid, self.language);
         let name = power.plan(&guid).map(|plan| plan.name.clone());
         match (refusal, name) {
             (Some(refusal), _) => self.fail(refusal),
