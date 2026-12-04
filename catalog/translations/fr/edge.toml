@@ -133,7 +133,7 @@ summary = "Les sites ne peuvent plus savoir si vous avez des moyens de paiement 
 
 [[tweak]]
 id = "edge.startup-boost"
-title = "Désactiver le boost de démarrage dans Edge"
+title = "Désactiver l'optimisation du démarrage dans Edge"
 summary = "Edge ne démarre plus quand vous vous connectez à Windows, et ne redémarre plus en arrière-plan après la fermeture de sa dernière fenêtre."
 
 [[tweak]]

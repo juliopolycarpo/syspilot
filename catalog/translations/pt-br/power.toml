@@ -4,7 +4,7 @@
 id = "power.disk-idle-timeout-ac"
 title = "Manter o disco rígido ligado na tomada"
 summary = "Os discos rígidos permanecem ligados enquanto o PC está na tomada, evitando atrasos ao abrir arquivos em um disco em suspensão."
-side-effects = "Os discos consomem energia ociosos enquanto o PC está na tomada."
+side-effects = "Os discos consomem energia mesmo ociosos enquanto o PC está na tomada."
 
 [[tweak]]
 id = "power.core-parking-ac"

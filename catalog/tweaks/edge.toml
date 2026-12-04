@@ -40,7 +40,7 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 
 [[tweak]]
 id = "edge.implicit-sign-in"
-title = "Stop Edge signing in with your Windows account"
+title = "Stop Edge from signing in with your Windows account"
 summary = "Edge no longer signs your profile in by itself with the account you use for Windows."
 detail = '''Sets the ImplicitSignInEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\ImplicitSignInEnabled (REG_DWORD), to 0. Enabled or not configured, Edge tries to sign the user in based on how they sign in to Windows. Has no effect when BrowserSignin is 0. Edge 93 and later; needs Edge to be opened again.'''
 level = "simple"
@@ -242,7 +242,7 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 
 [[tweak]]
 id = "edge.personalization"
-title = "Stop Microsoft using your Edge browsing to personalize"
+title = "Stop Microsoft from personalizing with your Edge browsing"
 summary = "Microsoft no longer uses what you browse in Edge to personalize ads, search, news and its other services."
 detail = '''Sets the PersonalizationReportingEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\PersonalizationReportingEnabled (REG_DWORD), to 0: Microsoft can't use browsing history from Edge for personalization, and users can't override it. Not available for child accounts or enterprise accounts. Edge 80 and later, applied without a restart.'''
 level = "simple"
@@ -310,7 +310,7 @@ registry = { scope = "machine", key = 'SOFTWARE\Policies\Microsoft\Edge', name =
 
 [[tweak]]
 id = "edge.payment-method-query"
-title = "Stop sites asking Edge about your saved payment methods"
+title = "Stop sites from asking Edge about your saved payment methods"
 summary = "Sites can no longer find out whether you have payment methods saved in Edge."
 detail = '''Sets the PaymentMethodQueryEnabled policy, HKLM\SOFTWARE\Policies\Microsoft\Edge\PaymentMethodQueryEnabled (REG_DWORD), to 0: websites are told that no payment methods are available. Edge 80 and later, applied without a restart.'''
 level = "simple"

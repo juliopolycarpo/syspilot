@@ -16,7 +16,7 @@ side-effects = "O Explorador de Arquivos pode não abrir ou mostrar arquivos cuj
 id = "reliability.update-no-auto-restart"
 title = "Desativar reinicialização automática enquanto alguém estiver conectado"
 summary = "O Windows Update não reinicia o PC sozinho enquanto houver um usuário conectado."
-risk = "Atualizações de segurança podem aguardar uma reinicialização indefinidamente, deixando falhas conhecidas abertas em um PC do qual raramente se faz logoff."
+risk = "Atualizações de segurança podem aguardar uma reinicialização indefinidamente, deixando falhas conhecidas abertas em um PC em que raramente alguém sai da conta."
 side-effects = "As atualizações ficam incompletas até alguém reiniciar o PC, o que atrasa as correções que elas trazem. A Microsoft não lista a política para o Windows 11, onde ela pode não ter efeito."
 
 [[tweak]]
@@ -36,7 +36,7 @@ side-effects = "As atualizações, incluindo correções de segurança, esperam 
 id = "reliability.update-exclude-drivers"
 title = "Excluir drivers do Windows Update"
 summary = "O Windows Update para de instalar atualizações de driver junto com atualizações de qualidade, evitando que um driver problemático chegue sem aviso."
-side-effects = "Você precisa instalar as atualizações de drivers por conta própria, incluindo correções de segurança em drivers, pelo fabricante do PC ou do dispositivo."
+side-effects = "Você precisa instalar as atualizações de drivers por conta própria, incluindo correções de segurança em drivers, obtendo-as no site do fabricante do PC ou do dispositivo."
 
 [[tweak]]
 id = "reliability.storage-sense"
