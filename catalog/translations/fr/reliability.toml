@@ -1,0 +1,69 @@
+# French (fr) translations for catalog/tweaks/reliability.toml.
+
+[[tweak]]
+id = "reliability.crash-dump-automatic"
+title = "Écrire une image mémoire automatique en cas de plantage"
+summary = "Après un plantage du système, Windows enregistre une image mémoire automatique qui vous permet d'en trouver la cause."
+side-effects = "Un fichier d'image mémoire est écrit sur le disque après chaque plantage."
+
+[[tweak]]
+id = "reliability.long-paths"
+title = "Autoriser les chemins de fichiers de plus de 260 caractères"
+summary = "Les applications qui le prennent en charge peuvent ouvrir des fichiers dont le chemin complet dépasse 260 caractères."
+side-effects = "L'Explorateur de fichiers peut ne pas ouvrir ni afficher les fichiers dont une application a allongé le chemin au-delà de 260 caractères."
+
+[[tweak]]
+id = "reliability.update-no-auto-restart"
+title = "Désactiver le redémarrage automatique quand un utilisateur est connecté"
+summary = "Windows Update ne redémarre pas le PC de lui-même tant qu'un utilisateur est connecté."
+risk = "Les mises à jour de sécurité peuvent attendre un redémarrage indéfiniment, donc les failles connues restent ouvertes sur un PC dont on se déconnecte rarement."
+side-effects = "Les mises à jour restent inachevées jusqu'à ce que quelqu'un redémarre le PC, ce qui retarde les correctifs qu'elles contiennent. Microsoft ne mentionne pas cette stratégie pour Windows 11, où elle peut n'avoir aucun effet."
+
+[[tweak]]
+id = "reliability.update-active-hours"
+title = "Limiter les redémarrages de mise à jour entre minuit et 6 h"
+summary = "Windows Update ne redémarre pas le PC de lui-même entre 6 h et minuit, donc les redémarrages pour les mises à jour ont lieu la nuit."
+side-effects = "Les heures d'activité définies dans Paramètres ne s'appliquent plus. Un PC éteint la nuit met plus de temps à terminer les mises à jour qui demandent un redémarrage."
+
+[[tweak]]
+id = "reliability.update-ask-before-download"
+title = "Demander avant de télécharger les mises à jour Windows"
+summary = "Windows Update vous signale quand des mises à jour sont prêtes et attend que vous les téléchargiez et les installiez dans Paramètres."
+risk = "Les mises à jour de sécurité ne sont pas installées tant que vous ne les téléchargez pas, donc un PC que vous ne surveillez pas reste exposé à des failles déjà corrigées."
+side-effects = "Les mises à jour, y compris les correctifs de sécurité, attendent que vous les lanciez dans Paramètres."
+
+[[tweak]]
+id = "reliability.update-exclude-drivers"
+title = "Exclure les pilotes de Windows Update"
+summary = "Windows Update n'installe plus les mises à jour de pilotes avec les mises à jour qualité, donc une mauvaise mise à jour de pilote ne peut pas arriver sans prévenir."
+side-effects = "Vous devez installer vous-même les mises à jour de pilotes, y compris leurs correctifs de sécurité, depuis le fabricant du PC ou celui du périphérique."
+
+[[tweak]]
+id = "reliability.storage-sense"
+title = "Activer l'Assistant Stockage"
+summary = "Windows libère de l'espace disque de lui-même quand le disque manque d'espace libre."
+side-effects = "L'Assistant Stockage peut supprimer certains fichiers de l'utilisateur pour libérer de l'espace disque, et les utilisateurs ne peuvent pas le désactiver tant que la stratégie est définie."
+
+[[tweak]]
+id = "reliability.crash-no-auto-restart"
+title = "Désactiver le redémarrage automatique après un plantage du système"
+summary = "Après un plantage du système, Windows reste sur l'écran d'erreur pour que vous puissiez lire le code d'arrêt, au lieu de redémarrer immédiatement."
+side-effects = "Un PC que personne ne surveille reste arrêté après un plantage jusqu'à ce que quelqu'un le redémarre à la main."
+
+[[tweak]]
+id = "reliability.keyboard-crash"
+title = "Autoriser le déclenchement d'un plantage depuis le clavier"
+summary = "Maintenir la touche Ctrl de droite et appuyer deux fois sur Arrêt défil fait planter le PC volontairement, pour que vous puissiez capturer une image mémoire d'un système figé."
+risk = "N'importe qui devant le clavier peut faire planter ce PC volontairement, et une pression accidentelle l'arrête immédiatement et fait perdre le travail non enregistré."
+side-effects = "Un fichier d'image mémoire n'est écrit que si les fichiers d'image mémoire sont activés."
+
+[[tweak]]
+id = "reliability.user-mode-crash-dumps"
+title = "Enregistrer une image mémoire complète quand une application plante"
+summary = "Quand un programme plante, Windows enregistre une image mémoire complète de celui-ci, qu'un développeur peut ouvrir dans un débogueur."
+side-effects = "Chaque plantage écrit un fichier aussi gros que la mémoire de l'application, qui peut contenir des mots de passe et d'autres données privées que l'application avait ouvertes."
+
+[[tweak]]
+id = "reliability.disk-failure-prediction"
+title = "Maintenir à jour la prédiction des pannes de disque"
+summary = "Windows continue de télécharger les mises à jour du modèle qu'il utilise pour prédire qu'un disque de stockage va tomber en panne."

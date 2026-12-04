@@ -1,0 +1,36 @@
+# French (fr) translations for catalog/tweaks/region.toml.
+
+[section]
+"Clock" = "Horloge"
+"Spelling and typing" = "Orthographe et saisie"
+
+[[tweak]]
+id = "region.secure-time-seeding"
+title = "Corriger une horloge très décalée à partir des connexions sécurisées"
+summary = "Quand l'horloge est très décalée, par exemple après une réinitialisation du BIOS ou avec une pile d'horloge vide, Windows la corrige à partir de l'heure indiquée par les sites web sécurisés."
+
+[[tweak]]
+id = "region.correct-any-offset"
+title = "Corriger l'horloge quel que soit son décalage"
+summary = "Windows règle l'horloge depuis Internet même quand elle est décalée de plus de 15 heures, comme après une réinitialisation du BIOS."
+risk = "Un serveur de temps qui envoie une heure erronée peut décaler l'horloge de n'importe quelle durée, pas seulement de 15 heures au maximum."
+
+[[tweak]]
+id = "region.autocorrect"
+title = "Désactiver la correction automatique des mots mal orthographiés"
+summary = "Windows ne corrige plus les mots mal orthographiés pendant la saisie, et le paramètre est grisé dans Paramètres."
+
+[[tweak]]
+id = "region.highlight-misspelled"
+title = "Désactiver la mise en surbrillance des mots mal orthographiés"
+summary = "Windows ne souligne plus les mots mal orthographiés pendant la saisie, et le paramètre est grisé dans Paramètres."
+
+[[tweak]]
+id = "region.text-suggestions"
+title = "Désactiver les suggestions de texte"
+summary = "Windows ne suggère plus de mots pendant la saisie, et le paramètre est grisé dans Paramètres."
+
+[[tweak]]
+id = "region.space-after-suggestion"
+title = "Désactiver l'espace après une suggestion choisie"
+summary = "Choisir un mot suggéré n'ajoute plus d'espace après lui, et le paramètre est grisé dans Paramètres."

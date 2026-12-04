@@ -1,0 +1,154 @@
+# Spanish (es) translations for catalog/tweaks/edge.toml.
+
+[section]
+"Sync and sign-in" = "Sincronización e inicio de sesión"
+"Tracking prevention" = "Prevención de seguimiento"
+"Copilot and sidebar" = "Copilot y barra lateral"
+"Bars and new tab page" = "Barras y página de nueva pestaña"
+"Search" = "Búsqueda"
+"Privacy" = "Privacidad"
+"System" = "Sistema"
+"Performance" = "Rendimiento"
+
+[[tweak]]
+id = "edge.sync"
+title = "Desactivar la sincronización en Edge"
+summary = "Edge deja de sincronizar tus favoritos, contraseñas, historial y otros datos entre dispositivos, y deja de pedirte que actives la sincronización."
+side-effects = "Lo que ya se sincronizó sigue en tu cuenta, pero ya no llega a este PC."
+
+[[tweak]]
+id = "edge.sign-in"
+title = "Desactivar el inicio de sesión en Edge"
+summary = "Los perfiles de Edge no pueden iniciar sesión en una cuenta, así que nada del navegador queda vinculado a tu cuenta Microsoft."
+side-effects = "La sincronización, y todo lo demás que necesita un perfil con sesión iniciada, deja de funcionar. Se aplica cuando Edge se vuelve a abrir."
+
+[[tweak]]
+id = "edge.implicit-sign-in"
+title = "Impedir que Edge inicie sesión con tu cuenta de Windows"
+summary = "Edge ya no inicia sesión en tu perfil por su cuenta con la cuenta que usas en Windows."
+side-effects = "Se aplica cuando Edge se vuelve a abrir. Un perfil que ya tiene la sesión iniciada la mantiene."
+
+[[tweak]]
+id = "edge.tracking-prevention-strict"
+title = "Usar la prevención de seguimiento estricta en Edge"
+summary = "Edge bloquea la mayoría de los rastreadores entre sitios, más que con su nivel Equilibrado predeterminado."
+side-effects = "Algunas partes de los sitios podrían no funcionar. El nivel no se puede cambiar en Edge mientras esto esté activado."
+
+[[tweak]]
+id = "edge.do-not-track"
+title = "Pedir a los sitios que no te rastreen en Edge"
+summary = "Edge envía una solicitud de no seguimiento (Do Not Track) con cada página que carga. Cada sitio decide si la respeta."
+
+[[tweak]]
+id = "edge.sidebar"
+title = "Desactivar la barra lateral en Edge"
+summary = "La barra de aplicaciones del lado derecho de la ventana de Edge no se muestra nunca."
+side-effects = "El botón de Copilot de la barra de herramientas se mantiene."
+
+[[tweak]]
+id = "edge.copilot-address-bar"
+title = "Desactivar las sugerencias de Copilot en la barra de direcciones de Edge"
+summary = "Lo que escribes en la barra de direcciones ya no muestra sugerencias para preguntarle a Copilot."
+
+[[tweak]]
+id = "edge.copilot-browser-actions"
+title = "Impedir que Copilot navegue por ti en Edge"
+summary = "Copilot no puede realizar acciones de navegación en Edge en tu nombre."
+
+[[tweak]]
+id = "edge.favorites-bar"
+title = "Ocultar la barra de favoritos en Edge"
+summary = "La barra de favoritos que está debajo de la barra de direcciones no se muestra nunca."
+side-effects = "Tus favoritos siguen en el menú de favoritos."
+
+[[tweak]]
+id = "edge.shopping"
+title = "Desactivar las funciones de compras en Edge"
+summary = "Edge deja de ofrecer comparaciones de precios, cupones, reembolsos y pago rápido en los sitios de compras."
+
+[[tweak]]
+id = "edge.rewards"
+title = "Desactivar Microsoft Rewards en Edge"
+summary = "Edge ya no muestra ofertas ni notificaciones de Microsoft Rewards, y su opción de Rewards queda desactivada."
+side-effects = "Se aplica cuando Edge se vuelve a abrir."
+
+[[tweak]]
+id = "edge.new-tab-content"
+title = "Desactivar el contenido de Microsoft en la página de nueva pestaña de Edge"
+summary = "Una nueva pestaña ya no muestra contenido de Microsoft."
+
+[[tweak]]
+id = "edge.new-tab-quick-links"
+title = "Ocultar los vínculos rápidos en la página de nueva pestaña de Edge"
+summary = "Una nueva pestaña ya no muestra mosaicos de sitios para abrir, y su cuadro de búsqueda ya no sugiere los sitios principales."
+
+[[tweak]]
+id = "edge.search-suggestions"
+title = "Desactivar las sugerencias de búsqueda en Edge"
+summary = "Lo que escribes en la barra de direcciones ya no se envía al motor de búsqueda para obtener sugerencias. Tu historial y tus favoritos se siguen sugiriendo."
+
+[[tweak]]
+id = "edge.error-page-suggestions"
+title = "Desactivar las sugerencias para páginas que Edge no encuentra"
+summary = "Cuando una dirección no funciona, Edge muestra su página de error simple en lugar de pedir páginas parecidas a un servicio de Microsoft."
+
+[[tweak]]
+id = "edge.diagnostic-data"
+title = "Enviar solo los datos de diagnóstico obligatorios desde Edge"
+summary = "Edge envía a Microsoft solo los datos necesarios para mantenerlo seguro y actualizado, y ninguno de los datos opcionales sobre cómo lo usas."
+side-effects = "Se aplica cuando Edge se vuelve a abrir."
+
+[[tweak]]
+id = "edge.personalization"
+title = "Impedir que Microsoft use tu navegación en Edge para personalizar"
+summary = "Microsoft ya no usa lo que navegas en Edge para personalizar anuncios, búsquedas, noticias y sus demás servicios."
+
+[[tweak]]
+id = "edge.feedback"
+title = "Desactivar el envío de comentarios desde Edge"
+summary = "La herramienta de comentarios de Edge, que sirve para enviar sugerencias e informar de problemas a Microsoft, no se puede abrir."
+side-effects = "Se aplica cuando Edge se vuelve a abrir."
+
+[[tweak]]
+id = "edge.recommendations"
+title = "Desactivar las recomendaciones de funciones en Edge"
+summary = "Edge deja de sugerir sus funciones en ventanas emergentes y banners, como las pestañas verticales cuando hay muchas pestañas abiertas."
+
+[[tweak]]
+id = "edge.spotlight"
+title = "Desactivar las sugerencias y consejos sobre servicios de Microsoft en Edge"
+summary = "Edge deja de mostrar fondos personalizados, sugerencias, notificaciones y consejos sobre servicios de Microsoft."
+side-effects = "Se aplica cuando Edge se vuelve a abrir."
+
+[[tweak]]
+id = "edge.preload"
+title = "Desactivar la carga anticipada de páginas en Edge"
+summary = "Edge ya no busca ni se conecta a los sitios de los vínculos antes de que los abras."
+side-effects = "Las páginas pueden tardar un poco más en abrirse."
+
+[[tweak]]
+id = "edge.payment-method-query"
+title = "Impedir que los sitios consulten a Edge por tus métodos de pago guardados"
+summary = "Los sitios ya no pueden saber si tienes métodos de pago guardados en Edge."
+
+[[tweak]]
+id = "edge.startup-boost"
+title = "Desactivar el aumento de inicio en Edge"
+summary = "Edge ya no se inicia cuando inicias sesión en Windows, ni vuelve a iniciarse en segundo plano después de cerrar su última ventana."
+
+[[tweak]]
+id = "edge.background-mode"
+title = "Cerrar Edge por completo al cerrar su última ventana"
+summary = "Edge deja de ejecutarse en segundo plano, con sus extensiones y aplicaciones, después de cerrarlo."
+side-effects = "Las extensiones y aplicaciones que funcionan en segundo plano se detienen al cerrar Edge."
+
+[[tweak]]
+id = "edge.sleeping-tabs"
+title = "Suspender en Edge las pestañas que no usas"
+summary = "Las pestañas que no has usado durante un tiempo se suspenden, lo que ahorra tiempo de procesador, batería y memoria."
+
+[[tweak]]
+id = "edge.efficiency-mode"
+title = "Desactivar el modo de eficiencia en Edge"
+summary = "Edge ya no limita el uso de los recursos del equipo para que la batería dure más."
+side-effects = "Edge consume más energía, así que la batería de un portátil se agota antes."

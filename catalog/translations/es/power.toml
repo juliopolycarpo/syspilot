@@ -1,0 +1,25 @@
+# Spanish (es) translations for catalog/tweaks/power.toml.
+
+[[tweak]]
+id = "power.disk-idle-timeout-ac"
+title = "Mantener el disco duro encendido mientras está conectado"
+summary = "Los discos duros siguen recibiendo energía mientras el PC está conectado, así que un disco en reposo ya no retrasa la apertura de archivos."
+side-effects = "Las unidades consumen energía en reposo mientras el PC está conectado."
+
+[[tweak]]
+id = "power.core-parking-ac"
+title = "Mantener todos los núcleos del procesador activos mientras está conectado"
+summary = "Todos los núcleos de la CPU siguen disponibles mientras el PC está conectado, en lugar de suspenderse cuando están inactivos, a costa de un mayor consumo en reposo."
+side-effects = "Mayor consumo en reposo y más calor mientras está conectado."
+
+[[tweak]]
+id = "power.power-throttling"
+title = "Desactivar la limitación de energía"
+summary = "Windows deja de ralentizar las aplicaciones para ahorrar energía, así que el trabajo en segundo plano puede ir más rápido, pero consume más energía."
+side-effects = "Mayor consumo de energía y menos duración de la batería en los portátiles."
+
+[[tweak]]
+id = "power.processor-minimum-state-ac"
+title = "Mantener el procesador a máxima velocidad mientras está conectado"
+summary = "El procesador no se ralentiza cuando está inactivo mientras el PC está conectado, a costa de un mayor consumo en reposo y más calor."
+side-effects = "Mayor consumo en reposo y más calor mientras está conectado."

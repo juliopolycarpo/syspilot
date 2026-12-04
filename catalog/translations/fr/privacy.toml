@@ -1,0 +1,150 @@
+# French (fr) translations for catalog/tweaks/privacy.toml.
+
+[[tweak]]
+id = "privacy.advertising-id"
+title = "Désactiver l'identifiant de publicité"
+summary = "Les applications ne peuvent plus utiliser votre identifiant de publicité pour afficher des publicités basées sur votre activité dans les applications."
+
+[[tweak]]
+id = "privacy.tailored-experiences"
+title = "Désactiver les expériences personnalisées"
+summary = "Windows n'utilise plus vos données de diagnostic pour vous proposer des conseils et des recommandations personnalisés."
+
+[[tweak]]
+id = "privacy.feedback-requests"
+title = "Désactiver les demandes de commentaires"
+summary = "Windows ne vous demande plus votre avis."
+
+[[tweak]]
+id = "privacy.recent-items"
+title = "Masquer les fichiers récents dans Démarrer et l'Explorateur de fichiers"
+summary = "Démarrer, l'Explorateur de fichiers et les Listes de raccourcis ne listent plus les fichiers et éléments que vous avez ouverts récemment."
+
+[[tweak]]
+id = "privacy.diagnostic-data-required"
+title = "Envoyer uniquement les données de diagnostic obligatoires"
+summary = "Windows envoie uniquement les données de diagnostic dont il a besoin pour rester sécurisé et à jour, et le bouton bascule des données de diagnostic facultatives est grisé dans Paramètres."
+side-effects = "Les données de diagnostic obligatoires sont toujours envoyées. Windows grise le contrôle Données de diagnostic facultatives dans Paramètres tant que la stratégie est définie."
+
+[[tweak]]
+id = "privacy.diagnostic-log-collection"
+title = "Limiter la collecte des journaux de diagnostic"
+summary = "Windows ne collecte pas de journaux de diagnostic supplémentaires pour résoudre les problèmes, même quand les données de diagnostic facultatives sont activées."
+
+[[tweak]]
+id = "privacy.crash-dump-collection"
+title = "Limiter la collecte des fichiers d'image mémoire"
+summary = "Le Rapport d'erreurs Windows envoie uniquement de petits fichiers d'image mémoire, jamais d'images complètes ni de tas, même quand les données de diagnostic facultatives sont activées."
+
+[[tweak]]
+id = "privacy.service-configuration-downloads"
+title = "Désactiver les téléchargements de configuration des services"
+summary = "Les composants de Windows ne téléchargent plus de mises à jour de configuration depuis le service Services Configuration (OneSettings) de Microsoft."
+side-effects = "Microsoft indique que les applications qui utilisent Services Configuration peuvent cesser de fonctionner."
+
+[[tweak]]
+id = "privacy.customer-experience-improvement-program"
+title = "Ne pas participer au programme d'amélioration de l'expérience utilisateur"
+summary = "Aucun utilisateur de ce PC ne participe au programme d'amélioration de l'expérience utilisateur Windows (CEIP)."
+
+[[tweak]]
+id = "privacy.application-telemetry"
+title = "Désactiver la télémétrie des applications"
+summary = "Windows ne collecte plus de données sur la façon dont les applications utilisent ses fonctionnalités."
+
+[[tweak]]
+id = "privacy.inventory-collector"
+title = "Désactiver le collecteur d'inventaire"
+summary = "Windows ne fait plus l'inventaire des applications, fichiers, périphériques et pilotes de ce PC et ne l'envoie plus à Microsoft."
+side-effects = "L'Assistant Compatibilité des programmes ne collecte plus de données d'installation."
+
+[[tweak]]
+id = "privacy.activity-history"
+title = "Désactiver l'historique des activités"
+summary = "Windows n'enregistre plus l'historique de vos activités sur ce PC et ne l'envoie plus à Microsoft."
+side-effects = "Les fonctionnalités qui s'appuient sur l'historique de vos activités n'ont rien à afficher."
+
+[[tweak]]
+id = "privacy.clipboard-sync"
+title = "Désactiver la synchronisation du Presse-papiers entre appareils"
+summary = "Le contenu du Presse-papiers n'est plus partagé avec vos autres appareils."
+
+[[tweak]]
+id = "privacy.online-speech-recognition"
+title = "Désactiver la reconnaissance vocale en ligne"
+summary = "Ce que vous dictez n'est plus envoyé aux services vocaux de Microsoft."
+side-effects = "La dictée et les fonctionnalités vocales qui ont besoin du service vocal en ligne de Microsoft ne fonctionnent plus."
+
+[[tweak]]
+id = "privacy.inking-typing-collection"
+title = "Arrêter la collecte des données d'écriture manuscrite et de saisie"
+summary = "Windows ne collecte plus ce que vous tapez et écrivez à la main pour améliorer les suggestions et la reconnaissance de l'écriture."
+
+[[tweak]]
+id = "privacy.find-my-device"
+title = "Désactiver Localiser mon appareil"
+summary = "Windows ne prend plus en charge Localiser mon appareil, donc vous ne pouvez pas retrouver ce PC si vous le perdez."
+side-effects = "Vous ne pouvez pas retrouver un PC perdu ou volé avec Localiser mon appareil."
+
+[[tweak]]
+id = "privacy.location"
+title = "Désactiver la localisation pour cet appareil"
+summary = "La localisation est désactivée pour tout le PC, donc les applications et les fonctionnalités de Windows ne peuvent pas obtenir votre position."
+side-effects = "Les applications et les fonctionnalités de Windows qui dépendent de la localisation ne fonctionnent plus."
+
+[[tweak]]
+id = "privacy.web-search"
+title = "Désactiver les résultats web dans la recherche"
+summary = "La recherche n'envoie plus ce que vous tapez sur le web et n'affiche plus de résultats web."
+side-effects = "La recherche affiche uniquement des résultats de ce PC."
+
+[[tweak]]
+id = "privacy.cortana"
+title = "Désactiver Cortana"
+summary = "Cortana est désactivé. La recherche trouve toujours les fichiers, applications et paramètres de ce PC."
+
+[[tweak]]
+id = "privacy.app-launch-tracking"
+title = "Ne plus suivre le lancement des applications"
+summary = "Windows ne suit plus les applications que vous ouvrez pour améliorer Démarrer et les résultats de recherche."
+side-effects = "Démarrer et les résultats de recherche ne sont plus classés selon ce que vous ouvrez."
+
+[[tweak]]
+id = "privacy.language-list"
+title = "Masquer votre liste de langues aux sites web"
+summary = "Les sites web ne peuvent plus lire votre liste de langues pour vous montrer du contenu adapté à votre région."
+
+[[tweak]]
+id = "privacy.settings-sync"
+title = "Désactiver la synchronisation des paramètres"
+summary = "Windows ne synchronise plus vos paramètres entre vos appareils, et vous ne pouvez pas réactiver la synchronisation dans Paramètres."
+side-effects = "Les paramètres que vous synchronisez aujourd'hui ne vous suivent plus sur vos autres appareils."
+
+[[tweak]]
+id = "privacy.malicious-software-removal-reports"
+title = "Désactiver les rapports d'infection du MSRT"
+summary = "L'Outil de suppression de logiciels malveillants Windows (MSRT) n'envoie plus d'informations sur les infections à Microsoft."
+
+[[tweak]]
+id = "privacy.windows-error-reporting"
+title = "Désactiver le Rapport d'erreurs Windows"
+summary = "Windows ne collecte et n'envoie plus de rapports de problèmes quand une application plante."
+side-effects = "Les rapports de problèmes, et les recherches de solutions qui en dépendent, s'arrêtent."
+
+[[tweak]]
+id = "privacy.recall-snapshots"
+title = "Désactiver l'enregistrement de captures pour Recall"
+summary = "Windows n'enregistre plus de captures d'écran pour Recall et supprime celles déjà enregistrées."
+side-effects = "Les captures déjà enregistrées pour Recall sont supprimées, et désactiver ce réglage ne les fait pas revenir."
+
+[[tweak]]
+id = "privacy.recall"
+title = "Désactiver et supprimer Recall"
+summary = "Recall est désactivé et supprimé de Windows, et les captures qu'il a enregistrées sont supprimées."
+side-effects = "Les captures déjà enregistrées pour Recall sont supprimées, et désactiver ce réglage ne les fait pas revenir."
+
+[[tweak]]
+id = "privacy.delivery-optimization-peering"
+title = "Désactiver les téléchargements de pair à pair"
+summary = "Windows télécharge les mises à jour et les applications uniquement depuis les serveurs Microsoft ou un serveur de cache, et ne les partage pas avec d'autres PC."
+side-effects = "Les téléchargements ne peuvent pas utiliser d'autres PC de votre réseau comme source, donc une connexion Internet lente se fait davantage sentir."
