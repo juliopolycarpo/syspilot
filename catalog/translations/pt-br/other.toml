@@ -1,0 +1,86 @@
+# Brazilian Portuguese (pt-BR) translations for catalog/tweaks/other.toml.
+
+[[tweak]]
+id = "other.transparency"
+title = "Desativar efeitos de transparência"
+summary = "O Windows e superfícies como o Iniciar e a barra de tarefas usam cores sólidas em vez de translúcidas."
+
+[[tweak]]
+id = "other.start-recommendations"
+title = "Ocultar recomendações no Iniciar"
+summary = "O menu Iniciar para de exibir dicas recomendadas, atalhos e aplicativos novos."
+
+[[tweak]]
+id = "other.widgets"
+title = "Desativar Widgets"
+summary = "O recurso Widgets fica desativado, incluindo seu conteúdo na barra de tarefas."
+
+[[tweak]]
+id = "other.windows-copilot"
+title = "Desativar o Copilot no Windows"
+summary = "O Copilot no Windows e o botão na barra de tarefas ficam desativados. O novo aplicativo Microsoft Copilot não é afetado."
+
+[[tweak]]
+id = "other.clipboard-history"
+title = "Desativar histórico da área de transferência"
+summary = "O Windows para de guardar a lista do que você copiou, então Win+V não tem nada a mostrar."
+
+[[tweak]]
+id = "other.consumer-experiences"
+title = "Desativar experiências do consumidor da Microsoft"
+summary = "O Windows para de mostrar sugestões no Iniciar e notificações de assinatura, e deixa de instalar aplicativos promovidos após a configuração."
+
+[[tweak]]
+id = "other.windows-spotlight"
+title = "Desativar todos os recursos do Destaque do Windows"
+summary = "O Destaque do Windows na tela de bloqueio, dicas do Windows e sugestões relacionadas ficam desativados para o usuário."
+
+[[tweak]]
+id = "other.apps-for-websites"
+title = "Desativar aplicativos para sites"
+summary = "Links em sites registrados em um aplicativo deixam de abrir esse aplicativo diretamente."
+
+[[tweak]]
+id = "other.search-highlights"
+title = "Desativar destaques da pesquisa"
+summary = "A Pesquisa para de exibir destaques na caixa de pesquisa e na página inicial da Pesquisa."
+
+[[tweak]]
+id = "other.task-view"
+title = "Ocultar o botão Visão de Tarefas"
+summary = "O botão Visão de Tarefas deixa de aparecer na barra de tarefas."
+
+[[tweak]]
+id = "other.start-recommended-section"
+title = "Remover a seção Recomendados do Iniciar"
+summary = "O menu Iniciar deixa de exibir a seção Recomendados por completo. \"Ocultar recomendações no Iniciar\" desativa apenas as dicas e atalhos."
+
+[[tweak]]
+id = "other.start-recently-added-apps"
+title = "Ocultar aplicativos adicionados recentemente no Iniciar"
+summary = "O Iniciar deixa de listar os aplicativos instalados recentemente."
+
+[[tweak]]
+id = "other.start-most-used-apps"
+title = "Ocultar aplicativos mais usados no Iniciar"
+summary = "O Iniciar deixa de listar os aplicativos que você mais usa."
+
+[[tweak]]
+id = "other.start-more-pins"
+title = "Mostrar mais itens fixados no Iniciar"
+summary = "O Iniciar dá mais espaço aos aplicativos fixados e menos aos itens recomendados."
+
+[[tweak]]
+id = "other.autoplay"
+title = "Desativar Reprodução Automática"
+summary = "O Windows deixa de perguntar o que fazer ou abrir um aplicativo quando você insere uma unidade, cartão de memória ou disco, ou conecta um dispositivo."
+
+[[tweak]]
+id = "other.lock-screen"
+title = "Pular a tela de bloqueio"
+summary = "Bloquear o PC leva direto à tela de entrada, sem a imagem da tela de bloqueio."
+
+[[tweak]]
+id = "other.game-bar-controller-button"
+title = "Impedir que o botão do controle abra a Barra de Jogos"
+summary = "Pressionar o botão Xbox em um controle de jogo deixa de abrir a Barra de Jogos."

@@ -1,0 +1,59 @@
+# Brazilian Portuguese (pt-BR) translations for catalog/tweaks/reliability.toml.
+
+[[tweak]]
+id = "reliability.crash-dump-automatic"
+title = "Gravar despejo automático de memória em falhas"
+summary = "Após uma falha do sistema, o Windows salva um despejo automático de memória que você pode usar para identificar a causa."
+
+[[tweak]]
+id = "reliability.long-paths"
+title = "Permitir caminhos de arquivo com mais de 260 caracteres"
+summary = "Aplicativos compatíveis podem abrir arquivos cujo caminho completo tenha mais de 260 caracteres."
+
+[[tweak]]
+id = "reliability.update-no-auto-restart"
+title = "Desativar reinicialização automática enquanto alguém estiver conectado"
+summary = "O Windows Update não reinicia o PC sozinho enquanto houver um usuário conectado."
+risk = "Atualizações de segurança podem aguardar uma reinicialização indefinidamente, deixando falhas conhecidas abertas em um PC do qual raramente se faz logoff."
+
+[[tweak]]
+id = "reliability.update-active-hours"
+title = "Limitar reinicializações de atualização entre meia-noite e 6h"
+summary = "O Windows Update não reinicia o PC sozinho entre 6h e meia-noite, então as reinicializações por atualizações acontecem de madrugada."
+
+[[tweak]]
+id = "reliability.update-ask-before-download"
+title = "Perguntar antes de baixar atualizações do Windows"
+summary = "O Windows Update avisa quando há atualizações prontas e aguarda você baixá-las e instalá-las nas Configurações."
+risk = "Atualizações de segurança não são instaladas até que você as baixe, deixando um PC sem acompanhamento exposto a falhas que já têm correção."
+
+[[tweak]]
+id = "reliability.update-exclude-drivers"
+title = "Excluir drivers do Windows Update"
+summary = "O Windows Update para de instalar atualizações de driver junto com atualizações de qualidade, evitando que um driver problemático chegue sem aviso."
+
+[[tweak]]
+id = "reliability.storage-sense"
+title = "Ativar o Sensor de Armazenamento"
+summary = "O Windows libera espaço em disco automaticamente quando o armazenamento fica baixo."
+
+[[tweak]]
+id = "reliability.crash-no-auto-restart"
+title = "Desativar reinicialização automática após falha do sistema"
+summary = "Após uma falha do sistema, o Windows permanece na tela de erro para que você possa ler o código de parada em vez de reiniciar imediatamente."
+
+[[tweak]]
+id = "reliability.keyboard-crash"
+title = "Permitir forçar uma falha pelo teclado"
+summary = "Segurar a tecla Ctrl direita e pressionar Scroll Lock duas vezes provoca uma falha proposital no PC, permitindo capturar um despejo de um sistema travado."
+risk = "Qualquer pessoa no teclado pode provocar uma falha neste PC de propósito, e um acionamento por engano o interrompe imediatamente e faz perder trabalho não salvo."
+
+[[tweak]]
+id = "reliability.user-mode-crash-dumps"
+title = "Salvar despejo completo de memória quando um aplicativo trava"
+summary = "Quando um programa trava, o Windows salva um despejo completo de memória dele que um desenvolvedor pode abrir em um depurador."
+
+[[tweak]]
+id = "reliability.disk-failure-prediction"
+title = "Manter a previsão de falha de disco atualizada"
+summary = "O Windows continua baixando atualizações para o modelo usado para prever quando um disco de armazenamento está prestes a falhar."

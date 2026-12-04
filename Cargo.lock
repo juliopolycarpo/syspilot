@@ -313,6 +313,8 @@ name = "syspilot-text"
 version = "0.5.0"
 dependencies = [
  "serde",
+ "syspilot-proto",
+ "toml",
  "windows-sys 0.101.0",
 ]
 
