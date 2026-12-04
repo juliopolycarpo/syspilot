@@ -1,0 +1,26 @@
+# Brazilian Portuguese (pt-BR) translations for catalog/tweaks/performance.toml.
+
+[[tweak]]
+id = "performance.window-animations"
+title = "Desativar animações de janelas e controles"
+summary = "Janelas, menus e controles abrem, fecham e se movem sem animação."
+
+[[tweak]]
+id = "performance.background-apps"
+title = "Bloquear aplicativos em segundo plano"
+summary = "Aplicativos da Microsoft Store deixam de rodar em segundo plano e só funcionam enquanto você os usa."
+
+[[tweak]]
+id = "performance.game-recording"
+title = "Desativar gravação e transmissão de jogos"
+summary = "O Windows deixa de gravar ou transmitir partidas, e as ferramentas de captura da Barra de Jogos ficam indisponíveis."
+
+[[tweak]]
+id = "performance.last-access-time"
+title = "Desativar atualização da data de último acesso"
+summary = "O Windows para de atualizar a data de último acesso dos arquivos, reduzindo gravações no disco. Programas que dependem dessa data podem ver valores desatualizados."
+
+[[tweak]]
+id = "performance.background-task-cpu-share"
+title = "Reservar menos tempo de CPU para tarefas em segundo plano"
+summary = "Enquanto áudio, vídeo ou jogos usam a CPU, tarefas em segundo plano têm garantia de apenas 10% dela, deixando o restante para esses aplicativos."

@@ -1,0 +1,136 @@
+# Brazilian Portuguese (pt-BR) translations for catalog/tweaks/privacy.toml.
+
+[[tweak]]
+id = "privacy.advertising-id"
+title = "Desativar o ID de anúncio"
+summary = "Os aplicativos deixam de usar seu ID de anúncio para mostrar propagandas com base na sua atividade nos aplicativos."
+
+[[tweak]]
+id = "privacy.tailored-experiences"
+title = "Desativar experiências personalizadas"
+summary = "O Windows para de usar seus dados de diagnóstico para sugerir dicas e recomendações personalizadas."
+
+[[tweak]]
+id = "privacy.feedback-requests"
+title = "Desativar pedidos de comentários"
+summary = "O Windows para de pedir que você envie comentários."
+
+[[tweak]]
+id = "privacy.recent-items"
+title = "Ocultar arquivos recentes no Iniciar e no Explorador de Arquivos"
+summary = "O Iniciar, o Explorador de Arquivos e as Listas de Atalhos deixam de listar os arquivos e itens abertos recentemente."
+
+[[tweak]]
+id = "privacy.diagnostic-data-required"
+title = "Enviar apenas dados de diagnóstico obrigatórios"
+summary = "O Windows envia apenas os dados de diagnóstico necessários para se manter seguro e atualizado, e a opção de dados de diagnóstico opcionais nas Configurações fica esmaecida."
+
+[[tweak]]
+id = "privacy.diagnostic-log-collection"
+title = "Limitar coleta de logs de diagnóstico"
+summary = "O Windows não coleta logs de diagnóstico extras para solucionar problemas, mesmo quando os dados de diagnóstico opcionais estão ativados."
+
+[[tweak]]
+id = "privacy.crash-dump-collection"
+title = "Limitar coleta de despejos de falha"
+summary = "O Relatório de Erros do Windows envia apenas despejos pequenos, nunca despejos completos ou de heap, mesmo quando os dados de diagnóstico opcionais estão ativados."
+
+[[tweak]]
+id = "privacy.service-configuration-downloads"
+title = "Desativar downloads de configuração de serviço"
+summary = "Os componentes do Windows param de baixar atualizações de configuração do serviço Services Configuration (OneSettings) da Microsoft."
+
+[[tweak]]
+id = "privacy.customer-experience-improvement-program"
+title = "Sair do programa de aperfeiçoamento da experiência do cliente"
+summary = "Todos os usuários deste PC são removidos do Programa de Aperfeiçoamento da Experiência do Cliente do Windows (CEIP)."
+
+[[tweak]]
+id = "privacy.application-telemetry"
+title = "Desativar telemetria de aplicativos"
+summary = "O Windows para de coletar dados sobre como os aplicativos usam seus recursos."
+
+[[tweak]]
+id = "privacy.inventory-collector"
+title = "Desativar o coletor de inventário"
+summary = "O Windows para de fazer um inventário dos aplicativos, arquivos, dispositivos e drivers deste PC e enviá-lo à Microsoft."
+
+[[tweak]]
+id = "privacy.activity-history"
+title = "Desativar histórico de atividades"
+summary = "O Windows para de registrar seu histórico de atividades neste PC e de enviá-lo à Microsoft."
+
+[[tweak]]
+id = "privacy.clipboard-sync"
+title = "Desativar sincronização da área de transferência entre dispositivos"
+summary = "O conteúdo da área de transferência deixa de ser compartilhado com seus outros dispositivos."
+
+[[tweak]]
+id = "privacy.online-speech-recognition"
+title = "Desativar reconhecimento de fala online"
+summary = "Sua entrada de voz deixa de ser enviada aos serviços de fala da Microsoft."
+
+[[tweak]]
+id = "privacy.inking-typing-collection"
+title = "Parar de coletar dados de escrita à tinta e digitação"
+summary = "O Windows para de coletar o que você digita e escreve para melhorar sugestões e o reconhecimento de manuscrito."
+
+[[tweak]]
+id = "privacy.find-my-device"
+title = "Desativar Localizar Meu Dispositivo"
+summary = "O Windows para de dar suporte ao Localizar Meu Dispositivo, então você não poderá localizar este PC se ele for perdido."
+
+[[tweak]]
+id = "privacy.location"
+title = "Desativar localização para este dispositivo"
+summary = "A localização fica desativada para todo o PC, impedindo que aplicativos e recursos do Windows acessem sua posição."
+
+[[tweak]]
+id = "privacy.web-search"
+title = "Desativar resultados da web na Pesquisa"
+summary = "A Pesquisa para de enviar o que você digita para a web e deixa de exibir resultados da internet."
+
+[[tweak]]
+id = "privacy.cortana"
+title = "Desativar a Cortana"
+summary = "A Cortana fica desativada. A Pesquisa continua encontrando arquivos, aplicativos e configurações neste PC."
+
+[[tweak]]
+id = "privacy.app-launch-tracking"
+title = "Parar de rastrear a abertura de aplicativos"
+summary = "O Windows deixa de rastrear quais aplicativos você abre para melhorar o Iniciar e os resultados da pesquisa."
+
+[[tweak]]
+id = "privacy.language-list"
+title = "Ocultar sua lista de idiomas dos sites"
+summary = "Os sites deixam de ler sua lista de idiomas para exibir conteúdo relevante para a sua região."
+
+[[tweak]]
+id = "privacy.settings-sync"
+title = "Desativar sincronização de configurações"
+summary = "O Windows para de sincronizar suas configurações entre dispositivos, e não é possível reativar a sincronização nas Configurações."
+
+[[tweak]]
+id = "privacy.malicious-software-removal-reports"
+title = "Desativar relatórios de infecção da MSRT"
+summary = "A Ferramenta de Remoção de Software Mal-Intencionado do Windows (MSRT) para de enviar informações de infecção à Microsoft."
+
+[[tweak]]
+id = "privacy.windows-error-reporting"
+title = "Desativar o Relatório de Erros do Windows"
+summary = "O Windows para de coletar e enviar relatórios de problemas quando aplicativos travam."
+
+[[tweak]]
+id = "privacy.recall-snapshots"
+title = "Desativar salvamento de capturas do Recall"
+summary = "O Windows para de salvar capturas de tela para o Recall e exclui as que já foram salvas."
+
+[[tweak]]
+id = "privacy.recall"
+title = "Desativar e remover o Recall"
+summary = "O Recall é desativado e removido do Windows, e as capturas salvas por ele são excluídas."
+
+[[tweak]]
+id = "privacy.delivery-optimization-peering"
+title = "Desativar downloads ponto a ponto"
+summary = "O Windows baixa atualizações e aplicativos apenas dos servidores da Microsoft ou de um servidor de cache, sem compartilhá-los com outros PCs."

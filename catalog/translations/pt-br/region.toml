@@ -1,0 +1,32 @@
+# Brazilian Portuguese (pt-BR) translations for catalog/tweaks/region.toml.
+
+[[tweak]]
+id = "region.secure-time-seeding"
+title = "Corrigir um relógio muito adiantado ou atrasado via conexões seguras"
+summary = "Quando o relógio está muito fora de hora, por exemplo após um reset da BIOS ou com a bateria do relógio descarregada, o Windows o corrige usando a hora informada por sites seguros."
+
+[[tweak]]
+id = "region.correct-any-offset"
+title = "Corrigir o relógio independentemente da diferença"
+summary = "O Windows ajusta o relógio pela internet mesmo quando a diferença passa de 15 horas, como acontece após um reset da BIOS."
+risk = "Um servidor de horário que envie uma hora errada pode alterar o relógio em qualquer valor, não apenas em até 15 horas."
+
+[[tweak]]
+id = "region.autocorrect"
+title = "Desativar correção automática de palavras com erros"
+summary = "O Windows para de corrigir palavras escritas incorretamente enquanto você digita, e a opção fica esmaecida nas Configurações."
+
+[[tweak]]
+id = "region.highlight-misspelled"
+title = "Desativar destaque de palavras com erros"
+summary = "O Windows para de sublinhar palavras escritas incorretamente enquanto você digita, e a opção fica esmaecida nas Configurações."
+
+[[tweak]]
+id = "region.text-suggestions"
+title = "Desativar sugestões de texto"
+summary = "O Windows para de sugerir palavras enquanto você digita, e a opção fica esmaecida nas Configurações."
+
+[[tweak]]
+id = "region.space-after-suggestion"
+title = "Desativar espaço após escolher uma sugestão"
+summary = "Escolher uma palavra sugerida deixa de adicionar um espaço após ela, e a opção fica esmaecida nas Configurações."

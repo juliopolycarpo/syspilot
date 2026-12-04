@@ -6,6 +6,8 @@
 //! Every string table matches exhaustively on [`Language`], so adding a
 //! language turns every missing translation into a compile error.
 
+#[cfg(feature = "catalog")]
+pub mod catalog;
 pub mod companion;
 pub mod detect;
 pub mod format;
