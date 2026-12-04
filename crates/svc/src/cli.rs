@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use syspilot_proto::catalog::{Catalog, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Event, FanAvailability, FanPhase, FanStatus,
-    HistoryEvent, Request, ServiceStatus, SystemInfo, UpdateState, UpdateStatus,
+    HistoryEvent, HistoryKind, Request, ServiceStatus, SystemInfo, UpdateState, UpdateStatus,
 };
 use syspilot_proto::power::{PowerStatus, fast_startup_in_effect};
 use syspilot_proto::profile::{Profile, UpdateMode};
@@ -79,7 +79,7 @@ Look:
   status                     Service, driver and feature status
   list [--enabled]           Tweaks and custom actions with their state
   show <id>                  Everything about one tweak
-  history [count]            Recent enforcement events (default 20)
+  history [count]            What SysPilot did, newest first (default 20)
   sensors                    Current sensor readings
   info                       Hardware and system inventory
 
@@ -612,18 +612,31 @@ pub fn render_tweak(tweak: &Tweak, status: Option<&EntryStatus>) -> String {
     out
 }
 
-/// Renders enforcement events, newest first.
+/// The word `history` prints for `kind`, as the app's history labels it and
+/// in the glossary's words: "turned off", not "reverted".
+fn history_kind_word(kind: HistoryKind) -> &'static str {
+    match kind {
+        HistoryKind::Applied => "applied",
+        HistoryKind::Restored => "restored",
+        HistoryKind::Reverted => "turned off",
+        HistoryKind::Contested => "contested",
+        HistoryKind::Refused => "blocked",
+        HistoryKind::Failed => "failed",
+    }
+}
+
+/// Renders what SysPilot did, newest first.
 pub fn render_history(events: &[HistoryEvent]) -> String {
     if events.is_empty() {
         return "No events yet.\n".into();
     }
     let mut out = String::new();
     for event in events {
-        let kind = format!("{:?}", event.kind).to_lowercase();
+        let kind = history_kind_word(event.kind);
         // A line with no ID is about SysPilot itself; a blank column would
         // read as a missing field.
         let id = if event.id.is_empty() { "syspilot" } else { event.id.as_str() };
-        let head = format!("{}  {kind:9}  {id}  ", iso_timestamp(event.unix_secs));
+        let head = format!("{}  {kind:10}  {id}  ", iso_timestamp(event.unix_secs));
         // A detail of several lines, as a power failure is, keeps its later
         // lines under the first, so none reads as an event of its own.
         let text = event.text();
@@ -844,7 +857,7 @@ pub fn version() -> String {
 mod tests {
     use super::*;
     use syspilot_proto::message::{
-        ActionStatus, Failure, FanChannelStatus, FanReadOnly, Feature, FeatureProblem, HistoryKind,
+        ActionStatus, Failure, FanChannelStatus, FanReadOnly, Feature, FeatureProblem,
         Inapplicable, InfoSection, StatusProblem, SystemError, SystemErrorKind, SystemSummary,
     };
     use syspilot_proto::power::{BALANCED_PLAN, PowerPart, PowerPlanStatus, PowerProblem};
@@ -1629,7 +1642,29 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
         }];
         assert_eq!(
             render_history(&events),
-            "2026-11-23T14:39:05Z  restored   privacy.ads  was 1\n"
+            "2026-11-23T14:39:05Z  restored    privacy.ads  was 1\n"
+        );
+    }
+
+    /// Regression test: the command line printed "reverted" and "refused",
+    /// words the glossary replaces with the app's "turned off" and "blocked".
+    #[test]
+    fn history_kinds_use_the_apps_words() {
+        let words: Vec<&str> = [
+            HistoryKind::Applied,
+            HistoryKind::Restored,
+            HistoryKind::Reverted,
+            HistoryKind::Contested,
+            HistoryKind::Refused,
+            HistoryKind::Failed,
+        ]
+        .into_iter()
+        .map(history_kind_word)
+        .collect();
+        assert_eq!(
+            words,
+            ["applied", "restored", "turned off", "contested", "blocked", "failed"],
+            "(history kinds): expected the glossary's words"
         );
     }
 
@@ -1643,7 +1678,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
             note: None,
         }];
         let received = render_history(&events);
-        let head = "2026-11-23T14:39:05Z  failed     power  ";
+        let head = "2026-11-23T14:39:05Z  failed      power  ";
         let under = " ".repeat(head.len());
         assert_eq!(
             received,
@@ -1666,7 +1701,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "Enabled", data =
         let received = render_history(&events);
         assert_eq!(
             received,
-            "2026-11-23T14:39:05Z  failed     syspilot  The saved original settings couldn't be read\n",
+            "2026-11-23T14:39:05Z  failed      syspilot  The saved original settings couldn't be read\n",
             "(empty ID): expected syspilot in the ID column | received: {received:?}"
         );
     }
