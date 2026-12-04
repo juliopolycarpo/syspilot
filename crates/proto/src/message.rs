@@ -979,6 +979,28 @@ impl HistoryEvent {
                 let source = if *on_battery { "on battery" } else { "plugged in" };
                 format!("Switched to {plan} because the PC is {source}")
             }
+            HistoryNote::RegionProblems(problems) => {
+                problems.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+            }
+            HistoryNote::RegionHeldBack => crate::region::HELD_BACK_TEXT.to_owned(),
+            HistoryNote::RegionPutBack { time, user, cause } => {
+                let parts: Vec<String> = time
+                    .iter()
+                    .map(|part| part.english().to_owned())
+                    .chain(user.iter().map(|part| part.english().to_owned()))
+                    .collect();
+                let line = format!("Put back {}", english_list(&parts));
+                match cause {
+                    Some(cause) => format!("{line} {cause}"),
+                    None => line,
+                }
+            }
+            HistoryNote::ClockSynced { cause } => {
+                format!("Synced the clock with the internet {cause}")
+            }
+            HistoryNote::ClockNotSynced(problem) => {
+                format!("The clock couldn't be synced. {problem}")
+            }
         }
     }
 }
@@ -1064,6 +1086,27 @@ pub enum HistoryNote {
         /// Whether the PC went on battery, or else was plugged in.
         on_battery: bool,
     },
+    /// What went wrong keeping the time and language settings.
+    RegionProblems(Vec<crate::region::RegionProblem>),
+    /// Something kept changing the time and language settings, so SysPilot
+    /// stopped putting them back until the PC restarts or wakes up.
+    RegionHeldBack,
+    /// Time and language settings were put back.
+    RegionPutBack {
+        /// The time settings.
+        time: Vec<crate::region::TimePart>,
+        /// The settings of the user's account.
+        user: Vec<crate::region::UserPart>,
+        /// Why, when it wasn't the user who asked.
+        cause: Option<HistoryCause>,
+    },
+    /// The clock was synced with the internet.
+    ClockSynced {
+        /// Why: SysPilot syncs it on its own only after something happened.
+        cause: HistoryCause,
+    },
+    /// The clock couldn't be synced, and SysPilot gave up for now.
+    ClockNotSynced(crate::region::JobFailure),
 }
 
 /// Why settings were put back or set again on their own, for a history
@@ -1479,6 +1522,14 @@ mod tests {
                 cause: Some(HistoryCause::ChangedElsewhere),
             },
             HistoryNote::PowerSwitched { plan, on_battery: true },
+            HistoryNote::RegionPutBack {
+                time: vec![crate::region::TimePart::AutoTime],
+                user: vec![crate::region::UserPart::Languages],
+                cause: None,
+            },
+            HistoryNote::ClockSynced { cause: HistoryCause::Wake },
+            HistoryNote::ClockNotSynced(crate::region::JobFailure::NoTimeServer),
+            HistoryNote::RegionHeldBack,
         ];
         let file = File {
             event: notes

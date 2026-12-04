@@ -10,6 +10,10 @@ use syspilot_text::format::list;
 use syspilot_text::{Language, Text};
 
 use super::power::{held_back_text, plan_name, problem_lines};
+use super::region::{
+    clock_problem_text, held_back_text as region_held_back_text, problems_text, time_part_name,
+    user_part_name,
+};
 use super::{failure_text, sentence, system_error_text};
 
 /// What the History page says under a line's title and badge.
@@ -188,6 +192,32 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
                 }
             }
         }
+        HistoryNote::RegionProblems(problems) => {
+            problems_text(problems, language).unwrap_or_default()
+        }
+        HistoryNote::RegionHeldBack => region_held_back_text(language).to_owned(),
+        HistoryNote::RegionPutBack { time, user, cause } => {
+            let parts: Vec<&str> = time
+                .iter()
+                .map(|part| time_part_name(*part, language))
+                .chain(user.iter().map(|part| user_part_name(*part, language)))
+                .collect();
+            restored_text(&list(language, &parts), *cause, language)
+        }
+        HistoryNote::ClockSynced { cause } => {
+            let cause = cause_text(*cause, language);
+            match language {
+                Language::English => format!("Synced the clock with the internet {cause}."),
+                Language::PortugueseBrazil => {
+                    format!("O SysPilot sincronizou o relógio com a internet {cause}.")
+                }
+                Language::Spanish => format!("SysPilot sincronizó el reloj con internet {cause}."),
+                Language::French => {
+                    format!("SysPilot a synchronisé l'horloge avec Internet {cause}.")
+                }
+            }
+        }
+        HistoryNote::ClockNotSynced(failure) => clock_problem_text(failure, language),
     }
 }
 
@@ -262,7 +292,11 @@ fn put_back_text(
     }
     parts.extend(switches.iter().map(|switch| switch_text(*switch, language).to_owned()));
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-    let what = list(language, &parts);
+    restored_text(&list(language, &parts), cause, language)
+}
+
+/// "Put back {what}", then why when it wasn't the user who asked.
+fn restored_text(what: &str, cause: Option<HistoryCause>, language: Language) -> String {
     let cause = cause.map(|cause| format!(" {}", cause_text(cause, language))).unwrap_or_default();
     match language {
         Language::English => format!("Put back {what}{cause}."),
@@ -400,6 +434,43 @@ mod tests {
                 let text = line(note, language);
                 if language != Language::English {
                     for word in ["Put back", "Switched", "kept changing", "after a"] {
+                        assert!(
+                            !text.contains(word),
+                            "({language:?} {note:?}): expected no English {word:?} | received: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn time_and_language_lines_are_worded_in_each_language() {
+        use syspilot_proto::region::{JobFailure, TimePart, UserPart};
+        let put_back = HistoryNote::RegionPutBack {
+            time: vec![TimePart::TimeZone],
+            user: vec![UserPart::Format],
+            cause: Some(HistoryCause::SignIn),
+        };
+        let line = |note: &HistoryNote, language| {
+            history_line_text(&event("", Some(note.clone())), language)
+        };
+        assert_eq!(
+            line(&put_back, Language::Spanish),
+            "SysPilot restauró la zona horaria y el formato regional tras iniciar sesión alguien."
+        );
+        let synced = HistoryNote::ClockSynced { cause: HistoryCause::Restart };
+        assert_eq!(
+            line(&synced, Language::PortugueseBrazil),
+            "O SysPilot sincronizou o relógio com a internet depois de uma reinicialização."
+        );
+        let failed = HistoryNote::ClockNotSynced(JobFailure::NoTimeServer);
+        for language in Language::ALL {
+            for note in [&put_back, &synced, &failed, &HistoryNote::RegionHeldBack] {
+                let text = line(note, language);
+                assert!(!text.is_empty(), "({language:?} {note:?}): expected a sentence");
+                if language != Language::English {
+                    for word in ["Put back", "Synced", "couldn't", "kept changing"] {
                         assert!(
                             !text.contains(word),
                             "({language:?} {note:?}): expected no English {word:?} | received: {text:?}"

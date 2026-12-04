@@ -35,17 +35,19 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::keeper::{Restores, join_words, refused};
+use crate::keeper::{Restores, refused};
 use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
     AUTO_TIME_ZONE_SERVICE, Hive, OsError, OsErrorKind, TIME_SERVICE_PARAMETERS_KEY, TIME_ZONE_KEY,
     TimeAndLanguage, USER_DESKTOP_KEY, USER_INTERNATIONAL_KEY, UserLanguageSettings,
 };
-use syspilot_proto::message::{ErrorCode, HistoryKind, Refusal, RefusalReason, WindowsAction};
+use syspilot_proto::message::{
+    ErrorCode, HistoryCause, HistoryKind, HistoryNote, Refusal, RefusalReason, WindowsAction,
+};
 use syspilot_proto::region::{
-    ClockStatus, HELD_BACK_TEXT, JobFailure, Language, MAX_KEYBOARDS, MAX_LANGUAGES, MAX_USERS,
-    RegionChange, RegionConfig, RegionProblem, RegionStatus, TimePart, UserPart, UserRegion,
-    UserRegionStatus, same_language_tag, validate_location, validate_tag, validate_tip,
+    ClockStatus, JobFailure, Language, MAX_KEYBOARDS, MAX_LANGUAGES, MAX_USERS, RegionChange,
+    RegionConfig, RegionProblem, RegionStatus, TimePart, UserPart, UserRegion, UserRegionStatus,
+    same_language_tag, validate_location, validate_tag, validate_tip,
 };
 
 /// Why a new account's settings can't be kept: the profile keeps at most
@@ -71,8 +73,6 @@ fn make_room_for(config: &mut RegionConfig, sid: &str) -> bool {
 const SYNC_RETRY: Duration = Duration::from_secs(60);
 /// How many times a sync SysPilot started on its own is tried again.
 const SYNC_RETRIES: u32 = 3;
-/// What sentences of a problem are joined with.
-const PROBLEM_SEPARATOR: &str = " ";
 
 /// Something that happened that may call for the time and language
 /// settings.
@@ -94,12 +94,12 @@ pub enum RegionTrigger {
 impl RegionTrigger {
     /// Why settings were put back, as the end of the history line, in the
     /// words of the power settings' lines. `None` when the user asked.
-    fn cause(&self) -> Option<&'static str> {
+    fn cause(&self) -> Option<HistoryCause> {
         match self {
-            Self::Boot => Some("after a restart"),
-            Self::Resume => Some("after the PC woke up"),
-            Self::Logon(_) => Some("when the user signed in"),
-            Self::Changed(_) => Some("after something else changed them"),
+            Self::Boot => Some(HistoryCause::Restart),
+            Self::Resume => Some(HistoryCause::Wake),
+            Self::Logon(_) => Some(HistoryCause::SignIn),
+            Self::Changed(_) => Some(HistoryCause::ChangedElsewhere),
             Self::ApplyAgain => None,
         }
     }
@@ -167,8 +167,23 @@ impl RegionRunner for NoRegionRunner {
 pub struct RegionEvent {
     /// What kind of line it is.
     pub kind: HistoryKind,
-    /// What happened, in plain words.
-    pub detail: String,
+    /// What happened.
+    pub note: HistoryNote,
+}
+
+impl RegionEvent {
+    /// The line in English, as the history writes it.
+    #[cfg(test)]
+    fn text(&self) -> String {
+        syspilot_proto::message::HistoryEvent {
+            unix_secs: 0,
+            id: String::new(),
+            kind: self.kind,
+            detail: String::new(),
+            note: Some(self.note.clone()),
+        }
+        .text()
+    }
 }
 
 /// A job, with the end of its history line: `None` when the user asked
@@ -176,7 +191,7 @@ pub struct RegionEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Queued {
     job: RegionJob,
-    cause: Option<&'static str>,
+    cause: Option<HistoryCause>,
 }
 
 /// Syncing the clock.
@@ -189,7 +204,7 @@ struct Clock {
     /// Tries since the last sync that SysPilot started on its own.
     retries: u32,
     /// The cause of the sync being retried.
-    retry_cause: Option<&'static str>,
+    retry_cause: Option<HistoryCause>,
 }
 
 /// The time and language settings and what is kept of them.
@@ -286,30 +301,6 @@ fn parts_of(settings: &UserRegion) -> Vec<UserPart> {
         parts.push(UserPart::Location);
     }
     parts
-}
-
-/// `problems` in English, one sentence after another, for a history line.
-fn joined(problems: &[RegionProblem]) -> String {
-    problems.iter().map(ToString::to_string).collect::<Vec<_>>().join(PROBLEM_SEPARATOR)
-}
-
-/// The parts of `settings` in words, for a history line or a problem: "the
-/// languages and keyboards and the regional format".
-fn what_it_sets(settings: &UserRegion) -> String {
-    let mut parts = Vec::new();
-    if !settings.languages.is_empty() {
-        parts.push("the languages and keyboards");
-    }
-    if settings.display_language.is_some() {
-        parts.push("the display language");
-    }
-    if settings.format.is_some() {
-        parts.push("the regional format");
-    }
-    if settings.location.is_some() {
-        parts.push("the country or region");
-    }
-    join_words(&parts)
 }
 
 /// Puts the parts `newer` sets into `into`, over the same parts.
@@ -829,21 +820,23 @@ impl RegionKeeper {
     fn count_restore(&mut self, now: Instant) {
         if self.restores.count(now) {
             self.held_back = true;
-            self.events
-                .push(RegionEvent { kind: HistoryKind::Contested, detail: HELD_BACK_TEXT.into() });
+            self.events.push(RegionEvent {
+                kind: HistoryKind::Contested,
+                note: HistoryNote::RegionHeldBack,
+            });
         }
     }
 
     /// Makes the time settings match what `config` keeps. Returns whether
     /// it changed anything; what failed is left in `problem`.
-    fn restore_time(&mut self, config: &RegionConfig, cause: Option<&str>) -> bool {
+    fn restore_time(&mut self, config: &RegionConfig, cause: Option<HistoryCause>) -> bool {
         let mut put_back = Vec::new();
         let mut failures = Vec::new();
         if let Some(on) = config.auto_time_zone {
             match self.system.auto_time_zone() {
                 Ok(now) if now == on => {}
                 _ => match self.system.set_auto_time_zone(on) {
-                    Ok(()) => put_back.push(TimePart::AutoTimeZone.english()),
+                    Ok(()) => put_back.push(TimePart::AutoTimeZone),
                     Err(error) => failures.push(RegionProblem::TimeNotPutBack {
                         part: TimePart::AutoTimeZone,
                         error: error.system_error(),
@@ -855,7 +848,7 @@ impl RegionKeeper {
             match self.system.time_zone() {
                 Ok(now) if now == *id => {}
                 _ => match self.system.set_time_zone(id) {
-                    Ok(()) => put_back.push(TimePart::TimeZone.english()),
+                    Ok(()) => put_back.push(TimePart::TimeZone),
                     Err(error) => failures.push(RegionProblem::TimeNotPutBack {
                         part: TimePart::TimeZone,
                         error: error.system_error(),
@@ -867,7 +860,7 @@ impl RegionKeeper {
             match self.system.auto_time() {
                 Ok(now) if now == on => {}
                 _ => match self.system.set_auto_time(on) {
-                    Ok(()) => put_back.push(TimePart::AutoTime.english()),
+                    Ok(()) => put_back.push(TimePart::AutoTime),
                     Err(error) => failures.push(RegionProblem::TimeNotPutBack {
                         part: TimePart::AutoTime,
                         error: error.system_error(),
@@ -875,15 +868,13 @@ impl RegionKeeper {
                 },
             }
         }
-        if !put_back.is_empty() {
-            let mut detail = format!("Put back {}", join_words(&put_back));
-            if let Some(cause) = cause {
-                detail = format!("{detail} {cause}");
-            }
-            self.events.push(RegionEvent { kind: HistoryKind::Restored, detail });
+        let any = !put_back.is_empty();
+        if any {
+            let note = HistoryNote::RegionPutBack { time: put_back, user: Vec::new(), cause };
+            self.events.push(RegionEvent { kind: HistoryKind::Restored, note });
         }
         self.set_problems(failures);
-        !put_back.is_empty()
+        any
     }
 
     /// Starts a job that sets what the user with `sid` no longer has of
@@ -892,7 +883,7 @@ impl RegionKeeper {
         &mut self,
         config: &RegionConfig,
         sid: &str,
-        cause: Option<&'static str>,
+        cause: Option<HistoryCause>,
     ) -> bool {
         let Some(kept) = config.user(sid) else { return false };
         let now = match self.system.user_settings(sid) {
@@ -916,8 +907,8 @@ impl RegionKeeper {
     /// Makes `problems` the ones the status shows, told once as a line.
     fn set_problems(&mut self, problems: Vec<RegionProblem>) {
         if !problems.is_empty() && self.told != problems {
-            let detail = joined(&problems);
-            self.events.push(RegionEvent { kind: HistoryKind::Failed, detail });
+            let note = HistoryNote::RegionProblems(problems.clone());
+            self.events.push(RegionEvent { kind: HistoryKind::Failed, note });
         }
         self.told.clone_from(&problems);
         self.problems = problems;
@@ -927,7 +918,7 @@ impl RegionKeeper {
     /// is that sync; a job for a user who has one waiting joins it, its
     /// parts replacing the same parts of the one waiting. A job joined with
     /// one the user asked for writes no line.
-    fn queue(&mut self, job: RegionJob, cause: Option<&'static str>) {
+    fn queue(&mut self, job: RegionJob, cause: Option<HistoryCause>) {
         let same = self.waiting.iter_mut().find(|queued| match (&queued.job, &job) {
             (RegionJob::SyncClock, RegionJob::SyncClock) => true,
             (RegionJob::User { sid: a, .. }, RegionJob::User { sid: b, .. }) => {
@@ -990,8 +981,10 @@ impl RegionKeeper {
             (RegionJob::User { sid, settings }, Ok(())) => {
                 self.user_problems.remove(&sid.to_ascii_uppercase());
                 if let Some(cause) = running.cause {
-                    let detail = format!("Put back {} {cause}", what_it_sets(settings));
-                    self.events.push(RegionEvent { kind: HistoryKind::Restored, detail });
+                    let user = parts_of(settings);
+                    let note =
+                        HistoryNote::RegionPutBack { time: Vec::new(), user, cause: Some(cause) };
+                    self.events.push(RegionEvent { kind: HistoryKind::Restored, note });
                 }
                 look_at = Some(RegionTrigger::Changed(Some(sid.clone())));
             }
@@ -999,20 +992,19 @@ impl RegionKeeper {
                 let problem = RegionProblem::UserNotSet { parts: parts_of(settings), failure };
                 let key = sid.to_ascii_uppercase();
                 if running.cause.is_some() && self.user_problems.get(&key) != Some(&problem) {
-                    let detail = problem.to_string();
-                    self.events.push(RegionEvent { kind: HistoryKind::Failed, detail });
+                    let note = HistoryNote::RegionProblems(vec![problem.clone()]);
+                    self.events.push(RegionEvent { kind: HistoryKind::Failed, note });
                 }
                 self.user_problems.insert(key, problem);
             }
             (RegionJob::SyncClock, Ok(())) => {
                 self.clock = Clock { synced_unix: Some(unix_secs), ..Clock::default() };
                 if let Some(cause) = running.cause {
-                    let detail = format!("Synced the clock with the internet {cause}");
-                    self.events.push(RegionEvent { kind: HistoryKind::Applied, detail });
+                    let note = HistoryNote::ClockSynced { cause };
+                    self.events.push(RegionEvent { kind: HistoryKind::Applied, note });
                 }
             }
             (RegionJob::SyncClock, Err(problem)) => {
-                let text = format!("The clock couldn't be synced. {problem}");
                 let too_far = problem == JobFailure::ClockTooFar;
                 // A retry carries its cause; a sync the user asked for has
                 // none, even with a retry pending, and leaves that retry be.
@@ -1029,8 +1021,8 @@ impl RegionKeeper {
                         self.clock.retries = 0;
                         self.clock.retry_at = None;
                         self.clock.retry_cause = None;
-                        self.events
-                            .push(RegionEvent { kind: HistoryKind::Failed, detail: text.clone() });
+                        let note = HistoryNote::ClockNotSynced(problem.clone());
+                        self.events.push(RegionEvent { kind: HistoryKind::Failed, note });
                     }
                     None => {}
                 }
@@ -1226,7 +1218,7 @@ mod tests {
     }
 
     fn told(keeper: &mut RegionKeeper) -> Vec<(HistoryKind, String)> {
-        keeper.take_events().into_iter().map(|event| (event.kind, event.detail)).collect()
+        keeper.take_events().into_iter().map(|event| (event.kind, event.text())).collect()
     }
 
     #[test]
@@ -1802,7 +1794,7 @@ mod tests {
                 restored("the regional format"),
                 restored("the country or region"),
                 // Said when the third job is queued, before it ends.
-                (HistoryKind::Contested, HELD_BACK_TEXT.to_owned()),
+                (HistoryKind::Contested, syspilot_proto::region::HELD_BACK_TEXT.to_owned()),
                 restored("the country or region"),
             ],
             "(history): expected the hold said once, when the restore that reaches the limit starts"
@@ -1947,7 +1939,7 @@ mod tests {
         let lines = told(&mut keeper);
         assert_eq!(
             lines.last(),
-            Some(&(HistoryKind::Contested, HELD_BACK_TEXT.to_owned())),
+            Some(&(HistoryKind::Contested, syspilot_proto::region::HELD_BACK_TEXT.to_owned())),
             "(history): expected the last line to say the settings are held back"
         );
         system.set_time_externally("UTC", false, true);
@@ -2777,9 +2769,17 @@ mod tests {
             location: Some(32),
             ..UserRegion::default()
         };
+        let event = RegionEvent {
+            kind: HistoryKind::Restored,
+            note: HistoryNote::RegionPutBack {
+                time: Vec::new(),
+                user: parts_of(&all),
+                cause: Some(HistoryCause::SignIn),
+            },
+        };
         assert_eq!(
-            what_it_sets(&all),
-            "the languages and keyboards, the display language, the regional format and the country or region",
+            event.text(),
+            "Put back the languages and keyboards, the display language, the regional format and the country or region after someone signed in",
             "(what a job sets): expected every part named, the last after an and"
         );
     }
