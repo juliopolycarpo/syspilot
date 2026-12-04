@@ -1375,7 +1375,7 @@ pub struct FanChannelStatus {
     /// Where the channel stands.
     pub phase: FanPhase,
     /// The last thing that went wrong with this channel, if it is still so.
-    pub problem: Option<String>,
+    pub problem: Option<FanProblem>,
 }
 
 /// Fan control as the service sees it. Part of [`ServiceStatus`].
@@ -1402,7 +1402,139 @@ pub struct FanRuntime {
     /// The duty last asked for, percent.
     pub target_duty_pct: Option<u8>,
     /// The last problem, if it is still so.
-    pub problem: Option<String>,
+    pub problem: Option<FanProblem>,
+}
+
+/// A step of fan control that can fail, as a [`FanProblem`] names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FanStep {
+    /// Reading whether the channel is in manual mode, and at what duty.
+    ReadingState,
+    /// Reading the BIOS registers before taking control.
+    ReadingOriginal,
+    /// Saving the BIOS registers before taking control.
+    SavingOriginal,
+    /// Reading the BIOS registers saved by an earlier run.
+    ReadingStoredOriginal,
+    /// Working out the duty from the curve.
+    FollowingCurve,
+    /// Taking manual control.
+    TakingControl,
+    /// Setting the duty.
+    SettingDuty,
+    /// Raising the duty to the channel's minimum.
+    RaisingToMinimum,
+    /// Setting full speed for the fail-safe.
+    WritingFullSpeed,
+    /// Writing the BIOS registers back.
+    RestoringBios,
+    /// Deleting the saved BIOS registers once they were written back.
+    ClearingStoredOriginal,
+}
+
+impl FanStep {
+    /// The step in English, as the middle of a sentence names it.
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::ReadingState => "reading the channel state",
+            Self::ReadingOriginal => "reading the original registers",
+            Self::SavingOriginal => "saving the original registers",
+            Self::ReadingStoredOriginal => "reading the stored original",
+            Self::FollowingCurve => "following the curve",
+            Self::TakingControl => "taking manual control",
+            Self::SettingDuty => "setting the duty",
+            Self::RaisingToMinimum => "raising to the minimum duty",
+            Self::WritingFullSpeed => "writing 100 % for the fail-safe",
+            Self::RestoringBios => "restoring the BIOS registers",
+            Self::ClearingStoredOriginal => "clearing the stored original",
+        }
+    }
+}
+
+/// What went wrong with a fan channel, as data the app words.
+/// [`Display`](std::fmt::Display) is the English of the command line and the
+/// sensor log. Errors inside are technical words, shown as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FanProblem {
+    /// A curve or a saved record the board's entry doesn't explain, or a
+    /// session that couldn't start, in technical words.
+    Technical(String),
+    /// A step failed; the controller carried on safely.
+    StepFailed {
+        /// The step.
+        step: FanStep,
+        /// Why, in technical words.
+        error: String,
+    },
+    /// The fan runs at full speed because something failed.
+    FullSpeed {
+        /// What failed, in technical words.
+        reason: String,
+        /// Another program held the hardware bus, so the write didn't wait
+        /// for it.
+        without_bus: bool,
+    },
+    /// The fan is held at full speed until the BIOS registers can be written
+    /// back.
+    HeldAtFullSpeed {
+        /// Why they couldn't be yet: the step and its error.
+        cause: Option<(FanStep, String)>,
+        /// Another program held the hardware bus, so the write didn't wait
+        /// for it.
+        without_bus: bool,
+    },
+    /// Another program held the hardware bus, so SysPilot handed the fan
+    /// back to the BIOS without waiting for it.
+    HandedBackWithoutBus,
+    /// Fan control stopped after an internal error and stays off until the
+    /// service restarts.
+    Halted,
+    /// The channel was found in manual mode with no saved BIOS registers, so
+    /// it is left alone.
+    ManualWithoutOriginal {
+        /// The duty it was at, percent.
+        duty_pct: u8,
+    },
+}
+
+/// What the status adds when a write didn't wait for the hardware bus.
+const FULL_SPEED_WITHOUT_BUS: &str = "another program is holding the hardware bus, so SysPilot set the fan to full speed without waiting for it";
+
+impl std::fmt::Display for FanProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Technical(text) => f.write_str(text),
+            Self::StepFailed { step, error } => write!(f, "{}: {error}", step.english()),
+            Self::FullSpeed { reason, without_bus } => {
+                f.write_str(reason)?;
+                if *without_bus {
+                    write!(f, "; {FULL_SPEED_WITHOUT_BUS}")?;
+                }
+                Ok(())
+            }
+            Self::HeldAtFullSpeed { cause, without_bus } => {
+                f.write_str("held at 100 % until the BIOS registers are written back: ")?;
+                match cause {
+                    Some((step, error)) => write!(f, "{}: {error}", step.english())?,
+                    None => f.write_str("unknown")?,
+                }
+                if *without_bus {
+                    write!(f, "; {FULL_SPEED_WITHOUT_BUS}")?;
+                }
+                Ok(())
+            }
+            Self::HandedBackWithoutBus => f.write_str(
+                "another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it",
+            ),
+            Self::Halted => f.write_str(
+                "fan control stopped after an internal error and stays off until the service restarts",
+            ),
+            Self::ManualWithoutOriginal { duty_pct } => write!(
+                f,
+                "manual mode at {duty_pct} % with no stored original; not recorded as the BIOS mode"
+            ),
+        }
+    }
 }
 
 /// Where the service stands with updating itself.
@@ -1724,7 +1856,10 @@ mod tests {
             active: true,
             target_duty_pct: Some(45),
             phase: FanPhase::FailSafe,
-            problem: Some("(pwm2): expected a reading | received: none".into()),
+            problem: Some(FanProblem::FullSpeed {
+                reason: "(pwm2): expected a reading | received: none".into(),
+                without_bus: false,
+            }),
         };
         let board = "MACHINIST E5-MR9A PRO".to_owned();
         [
@@ -1740,6 +1875,46 @@ mod tests {
             },
             FanStatus::default(),
         ]
+    }
+
+    /// Every fan problem survives the wire, and its English is what the
+    /// command line and the sensor log wrote before the problems were data.
+    #[test]
+    fn every_fan_problem_survives_the_wire_and_keeps_its_english() {
+        let cases = [
+            (FanProblem::Technical("(fan curve): x".into()), "(fan curve): x"),
+            (
+                FanProblem::StepFailed { step: FanStep::SettingDuty, error: "(bus): x".into() },
+                "setting the duty: (bus): x",
+            ),
+            (
+                FanProblem::FullSpeed { reason: "(tick gap): x".into(), without_bus: true },
+                "(tick gap): x; another program is holding the hardware bus, so SysPilot set the fan to full speed without waiting for it",
+            ),
+            (
+                FanProblem::HeldAtFullSpeed {
+                    cause: Some((FanStep::RestoringBios, "(bus): x".into())),
+                    without_bus: false,
+                },
+                "held at 100 % until the BIOS registers are written back: restoring the BIOS registers: (bus): x",
+            ),
+            (
+                FanProblem::HandedBackWithoutBus,
+                "another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it",
+            ),
+            (
+                FanProblem::Halted,
+                "fan control stopped after an internal error and stays off until the service restarts",
+            ),
+            (
+                FanProblem::ManualWithoutOriginal { duty_pct: 30 },
+                "manual mode at 30 % with no stored original; not recorded as the BIOS mode",
+            ),
+        ];
+        for (problem, english) in cases {
+            assert_eq!(round_trip(&problem), problem, "(fan problem on the wire)");
+            assert_eq!(problem.to_string(), english, "(fan problem in English)");
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use syspilot_proto::message::{FanPhase, FanRuntime};
+use syspilot_proto::message::{FanPhase, FanProblem, FanRuntime};
 use syspilot_proto::profile::FanCurve;
 
 use crate::bus::{BusLocks, SuperIo};
@@ -164,7 +164,7 @@ impl FanSession {
                     channel: key.clone(),
                     phase: FanPhase::Bios,
                     target_duty_pct: None,
-                    problem: Some(problem),
+                    problem: Some(FanProblem::Technical(problem)),
                 },
                 controller_id: None,
             };
@@ -213,9 +213,9 @@ impl FanSession {
                         channel: id.clone(),
                         phase: FanPhase::Blocked,
                         target_duty_pct: None,
-                        problem: Some(format!(
+                        problem: Some(FanProblem::Technical(format!(
                             "(fan recovery): expected a stored original of a channel of the board's entry | received: {id}; the record is kept"
-                        )),
+                        ))),
                     },
                     controller_id: None,
                 });
@@ -246,7 +246,7 @@ impl FanSession {
                 },
                 tracked
                     .iter()
-                    .filter_map(|entry| entry.runtime.problem.clone())
+                    .filter_map(|entry| entry.runtime.problem.as_ref().map(ToString::to_string))
                     .collect::<Vec<_>>()
                     .join("; "),
             ));
@@ -386,19 +386,20 @@ impl FanSession {
                         runtime.problem = None;
                     }
                 }
-                ChannelEvent::FailSafe { reason } => {
+                ChannelEvent::FailSafe { problem } => {
                     runtime.target_duty_pct = Some(100);
-                    runtime.problem = Some(reason.clone());
+                    runtime.problem = Some(problem.clone());
                 }
                 ChannelEvent::Released { .. } => {
                     runtime.target_duty_pct = None;
                     runtime.problem = None;
                 }
-                ChannelEvent::Blocked { reason } => runtime.problem = Some(reason.clone()),
-                ChannelEvent::Problem { detail } => runtime.problem = Some(detail.clone()),
+                ChannelEvent::Blocked { problem } | ChannelEvent::Problem { problem } => {
+                    runtime.problem = Some(problem.clone());
+                }
                 // Only that problem: another may have replaced it since.
-                ChannelEvent::ProblemCleared { detail } => {
-                    if runtime.problem.as_ref() == Some(detail) {
+                ChannelEvent::ProblemCleared { problem } => {
+                    if runtime.problem.as_ref() == Some(problem) {
                         runtime.problem = None;
                     }
                 }
@@ -735,7 +736,7 @@ may-stop = false
         let runtime = steps(&mut session, None, 1);
         assert_eq!(runtime[0].phase, FanPhase::FailSafe);
         assert_eq!(runtime[0].target_duty_pct, Some(100));
-        let reason = runtime[0].problem.clone().unwrap();
+        let reason = runtime[0].problem.clone().unwrap().to_string();
         assert!(
             reason.contains(CPU),
             "(fail-safe reason): expected the sensor's key | received: {reason}"
@@ -782,9 +783,9 @@ may-stop = false
              received: {runtime:?}"
         );
         assert_eq!(
-            runtime[0].problem.as_deref(),
+            runtime[0].problem.as_ref().map(ToString::to_string).as_deref(),
             Some(
-                "pwm1: restoring the BIOS registers: (isa bus): expected the shared bus mutex \
+                "restoring the BIOS registers: (isa bus): expected the shared bus mutex \
                  within the wait limit | received: held by another program"
             ),
             "(problem of the pending release): expected the reason reported"
@@ -926,18 +927,20 @@ may-stop = false
         let channel = session.tracked[0].controller_id.clone().expect("a channel with a curve");
         let problem = |detail: &str| Event {
             channel: channel.clone(),
-            event: ChannelEvent::Problem { detail: detail.to_owned() },
+            event: ChannelEvent::Problem { problem: FanProblem::Technical(detail.to_owned()) },
         };
         let withdrawn = |detail: &str| Event {
             channel: channel.clone(),
-            event: ChannelEvent::ProblemCleared { detail: detail.to_owned() },
+            event: ChannelEvent::ProblemCleared {
+                problem: FanProblem::Technical(detail.to_owned()),
+            },
         };
 
         session.apply(&[problem("pwm1: handed back without waiting")]);
         session.apply(&[problem("pwm1: something newer")]);
         session.apply(&[withdrawn("pwm1: handed back without waiting")]);
         assert_eq!(
-            session.runtime()[0].problem.as_deref(),
+            session.runtime()[0].problem.as_ref().map(ToString::to_string).as_deref(),
             Some("pwm1: something newer"),
             "(a newer problem on show): expected it kept"
         );
@@ -987,7 +990,7 @@ may-stop = false
         assert_eq!(runtime[1].channel, "board.pwm4");
         assert_eq!(runtime[1].phase, FanPhase::Bios);
         assert_eq!(
-            runtime[1].problem.as_deref(),
+            runtime[1].problem.as_ref().map(ToString::to_string).as_deref(),
             Some("(fan curve): expected a channel of the board's entry | received: board.pwm4")
         );
         assert!(
@@ -1092,7 +1095,16 @@ may-stop = false
         let runtime = session.runtime();
         assert_eq!(runtime[1].channel, "pwm9");
         assert_eq!(runtime[1].phase, FanPhase::Blocked);
-        assert!(runtime[1].problem.as_deref().unwrap().contains("received: pwm9"), "{runtime:?}");
+        assert!(
+            runtime[1]
+                .problem
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref()
+                .unwrap()
+                .contains("received: pwm9"),
+            "{runtime:?}"
+        );
         assert_eq!(rig.store.0.lock().unwrap().len(), 1, "the record is kept");
         assert!(rig.fan_writes().is_empty(), "nothing is written for a channel nobody knows");
 

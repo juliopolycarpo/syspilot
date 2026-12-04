@@ -1416,7 +1416,9 @@ mod tests {
     fn status_view_lists_each_fan_with_what_it_is_doing() {
         let mut view = status();
         let failing = FanChannelStatus {
-            problem: Some("cpu.temp has no reading".into()),
+            problem: Some(syspilot_proto::message::FanProblem::Technical(
+                "cpu.temp has no reading".into(),
+            )),
             ..fan_channel(3, "Case fan", FanPhase::FailSafe, Some(100))
         };
         view.fans = FanStatus {

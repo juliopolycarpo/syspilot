@@ -92,6 +92,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+use syspilot_proto::message::{FanProblem, FanStep};
+
 use crate::bus::BusError;
 
 use super::board::BoardChannel;
@@ -429,7 +431,7 @@ pub enum ChannelEvent {
     /// The fan went to 100 % because of this.
     FailSafe {
         /// What failed.
-        reason: String,
+        problem: FanProblem,
     },
     /// Control returned to the BIOS.
     Released {
@@ -445,19 +447,19 @@ pub enum ChannelEvent {
     /// alone and never controlled.
     Blocked {
         /// What was found.
-        reason: String,
+        problem: FanProblem,
     },
     /// Something failed and is reported; the controller carried on safely.
     Problem {
         /// What.
-        detail: String,
+        problem: FanProblem,
     },
     /// A [`ChannelEvent::Problem`] that no longer holds: the bus mutex is
-    /// being obtained again. Whoever shows problems drops the one with this
-    /// text, and only that one.
+    /// being obtained again. Whoever shows problems drops this one, and only
+    /// this one.
     ProblemCleared {
-        /// The text of the problem, as it was reported.
-        detail: String,
+        /// The problem, as it was reported.
+        problem: FanProblem,
     },
 }
 
@@ -566,24 +568,6 @@ impl OriginalStore for SharedStore {
 // Safety writes past a bus another program won't release
 // ---------------------------------------------------------------------------
 
-/// What the status says when a restore went through without the bus mutex.
-/// Starts in lower case: it follows the channel id or a reason.
-const RESTORED_WITHOUT_BUS_NOTE: &str = "another program is holding the hardware bus, so SysPilot handed the fan back to the BIOS without waiting for it";
-
-/// What the status says of a channel the panic path handed back: control of
-/// it is over until the service restarts. True of every session, not only the
-/// one that was running: the hook marks the process (`panic_path_has_run`) and
-/// a bus opened after it starts halted. Follows the channel id.
-const FAN_CONTROL_HALTED: &str =
-    "fan control stopped after an internal error and stays off until the service restarts";
-
-/// What the status says when full speed was written without the bus mutex.
-const FULL_DUTY_WITHOUT_BUS_NOTE: &str = "another program is holding the hardware bus, so SysPilot set the fan to full speed without waiting for it";
-
-/// The step of a release that writes the BIOS registers back, as the problem
-/// text names it.
-const RESTORE_STEP: &str = "restoring the BIOS registers";
-
 /// Hands `original` back. A restore that finds the bus held by another
 /// program is repeated without the mutex when the channel says the holder has
 /// kept it long enough (rule 6 and decision 36). `Ok(true)` when that
@@ -633,7 +617,7 @@ struct ManagedChannel {
     faults: u32,
     good_readings: u32,
     /// Why the last release failed, while it is pending.
-    release_error: Option<String>,
+    release_error: Option<(FanStep, String)>,
     /// Whether the channel is known to be in manual mode: SysPilot took it
     /// and the write succeeded, or a read found it so. Only then may full
     /// duty be written without the bus mutex, because that write doesn't read
@@ -672,10 +656,22 @@ struct ManagedChannel {
 
 /// What [`ManagedChannel::bus_note`] remembers.
 struct BusNote {
-    /// The problem text as it was reported.
-    detail: String,
+    /// The problem as it was reported.
+    problem: FanProblem,
     /// [`FanChannel::bus_mutex_acquisitions`] when it was reported.
     acquisitions: u64,
+}
+
+/// `percent` rounded to a whole percent from 0 to 100.
+fn whole_percent(percent: f64) -> u8 {
+    // In range after the clamp, so the cast drops only the fraction.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=100"
+    )]
+    let whole = percent.round().clamp(0.0, 100.0) as u8;
+    whole
 }
 
 impl ManagedChannel {
@@ -683,11 +679,9 @@ impl ManagedChannel {
         out.push(Event { channel: self.plan.id.clone(), event });
     }
 
-    fn problem(&self, out: &mut Vec<Event>, what: &str, error: impl fmt::Display) {
-        self.say(
-            out,
-            ChannelEvent::Problem { detail: format!("{}: {what}: {error}", self.plan.id) },
-        );
+    fn problem(&self, out: &mut Vec<Event>, step: FanStep, error: impl fmt::Display) {
+        let problem = FanProblem::StepFailed { step, error: error.to_string() };
+        self.say(out, ChannelEvent::Problem { problem });
     }
 
     fn forget_progress(&mut self) {
@@ -737,14 +731,14 @@ impl ManagedChannel {
             self.maybe_manual = false;
             self.registers_restored = Some(without_bus_mutex);
         }
-        let restored = restore.map_err(|error| (RESTORE_STEP, error.to_string())).and_then(
-            |without_bus_mutex| {
+        let restored = restore
+            .map_err(|error| (FanStep::RestoringBios, error.to_string()))
+            .and_then(|without_bus_mutex| {
                 store
                     .clear(&self.plan.id)
                     .map(|()| without_bus_mutex)
-                    .map_err(|error| ("clearing the stored original", error.to_string()))
-            },
-        );
+                    .map_err(|error| (FanStep::ClearingStoredOriginal, error.to_string()))
+            });
         match restored {
             Ok(without_bus_mutex) => {
                 self.original.set(None);
@@ -755,18 +749,18 @@ impl ManagedChannel {
                 self.bus_note = None;
                 if without_bus_mutex {
                     // After `Released`, which clears a channel's problem.
-                    let detail = format!("{}: {RESTORED_WITHOUT_BUS_NOTE}", self.plan.id);
+                    let problem = FanProblem::HandedBackWithoutBus;
                     self.bus_note = Some(BusNote {
-                        detail: detail.clone(),
+                        problem: problem.clone(),
                         acquisitions: self.io.bus_mutex_acquisitions(),
                     });
-                    self.say(out, ChannelEvent::Problem { detail });
+                    self.say(out, ChannelEvent::Problem { problem });
                 }
             }
             Err((what, error)) => {
                 self.phase = Phase::ReleasePending;
-                self.release_error = Some(format!("{what}: {error}"));
-                self.problem(out, what, error);
+                self.problem(out, what, &error);
+                self.release_error = Some((what, error));
             }
         }
         self.forget_progress();
@@ -795,16 +789,12 @@ impl ManagedChannel {
             Ok(without_bus_mutex) => {
                 self.phase = Phase::FailSafe;
                 self.good_readings = 0;
-                let reason = if without_bus_mutex {
-                    format!("{reason}; {FULL_DUTY_WITHOUT_BUS_NOTE}")
-                } else {
-                    reason
-                };
-                self.say(out, ChannelEvent::FailSafe { reason });
+                let problem = FanProblem::FullSpeed { reason, without_bus: without_bus_mutex };
+                self.say(out, ChannelEvent::FailSafe { problem });
             }
             Err(error) if is_halted_bus_error(&error) => self.stop_after_halt(store, out),
             Err(error) => {
-                self.problem(out, "writing 100 % for the fail-safe", error);
+                self.problem(out, FanStep::WritingFullSpeed, error);
                 self.release_and_hold(store, ReleaseReason::WriteFailed, out);
             }
         }
@@ -822,15 +812,11 @@ impl ManagedChannel {
         if let Ok(without_bus_mutex) =
             full_duty_even_if_bus_held(self.io.as_mut(), self.known_manual)
         {
-            let cause = self.release_error.as_deref().unwrap_or("unknown");
-            let mut reason = format!(
-                "{}: held at 100 % until the BIOS registers are written back: {cause}",
-                self.plan.id
-            );
-            if without_bus_mutex {
-                reason = format!("{reason}; {FULL_DUTY_WITHOUT_BUS_NOTE}");
-            }
-            self.say(out, ChannelEvent::FailSafe { reason });
+            let problem = FanProblem::HeldAtFullSpeed {
+                cause: self.release_error.clone(),
+                without_bus: without_bus_mutex,
+            };
+            self.say(out, ChannelEvent::FailSafe { problem });
         }
     }
 
@@ -917,10 +903,11 @@ impl ManagedChannel {
 
     /// Tells that the channel stays with the BIOS until the service restarts.
     fn say_halted(&self, out: &mut Vec<Event>) {
-        self.say(
-            out,
-            ChannelEvent::Problem { detail: format!("{}: {FAN_CONTROL_HALTED}", self.plan.id) },
-        );
+        // Control of it is over until the service restarts. True of every
+        // session, not only the one that was running: the hook marks the
+        // process (`panic_path_has_run`) and a bus opened after it starts
+        // halted.
+        self.say(out, ChannelEvent::Problem { problem: FanProblem::Halted });
     }
 
     /// Saves the original, then takes manual control at the curve's duty.
@@ -948,24 +935,24 @@ impl ManagedChannel {
                         return self.block(state, out);
                     }
                     Ok(_) => {}
-                    Err(error) => return self.problem(out, "reading the channel state", error),
+                    Err(error) => return self.problem(out, FanStep::ReadingState, error),
                 }
                 let read = match self.io.read_original() {
                     Ok(read) => read,
                     Err(error) => {
-                        return self.problem(out, "reading the original registers", error);
+                        return self.problem(out, FanStep::ReadingOriginal, error);
                     }
                 };
                 if let Err(error) = store.save(&self.plan.id, &read) {
-                    return self.problem(out, "saving the original registers", error);
+                    return self.problem(out, FanStep::SavingOriginal, error);
                 }
                 read
             }
-            Err(error) => return self.problem(out, "reading the stored original", error),
+            Err(error) => return self.problem(out, FanStep::ReadingStoredOriginal, error),
         };
         let duty = match self.plan.follower.step(temperature, 0.0) {
             Ok(duty) => duty,
-            Err(error) => return self.problem(out, "following the curve", error),
+            Err(error) => return self.problem(out, FanStep::FollowingCurve, error),
         };
         // Kept before the write, so any path that fails or panics from here
         // can restore it.
@@ -1005,7 +992,7 @@ impl ManagedChannel {
                 if !error.is_contended() {
                     self.known_manual = true;
                 }
-                self.problem(out, "taking manual control", error);
+                self.problem(out, FanStep::TakingControl, error);
                 self.release_and_hold(store, ReleaseReason::WriteFailed, out);
             }
         }
@@ -1023,7 +1010,7 @@ impl ManagedChannel {
                 Ok(()) => self.say(out, ChannelEvent::DutySet { duty }),
                 Err(error) if is_halted_bus_error(&error) => self.stop_after_halt(store, out),
                 Err(error) => {
-                    self.problem(out, "setting the duty", error);
+                    self.problem(out, FanStep::SettingDuty, error);
                     self.release_and_hold(store, ReleaseReason::WriteFailed, out);
                 }
             },
@@ -1044,8 +1031,8 @@ impl ManagedChannel {
         if self.io.bus_mutex_acquisitions() <= note.acquisitions {
             return;
         }
-        if let Some(BusNote { detail, .. }) = self.bus_note.take() {
-            self.say(out, ChannelEvent::ProblemCleared { detail });
+        if let Some(BusNote { problem, .. }) = self.bus_note.take() {
+            self.say(out, ChannelEvent::ProblemCleared { problem });
         }
     }
 
@@ -1118,14 +1105,14 @@ impl ManagedChannel {
         let stored = match store.load(&self.plan.id) {
             Ok(stored) => stored,
             Err(error) => {
-                self.problem(out, "reading the stored original", error);
+                self.problem(out, FanStep::ReadingStoredOriginal, error);
                 None
             }
         };
         let state = match self.io.read_state() {
             Ok(state) => Some(state),
             Err(error) => {
-                self.problem(out, "reading the channel state", error);
+                self.problem(out, FanStep::ReadingState, error);
                 None
             }
         };
@@ -1159,7 +1146,7 @@ impl ManagedChannel {
                     self.known_manual = true;
                     self.say(out, ChannelEvent::RaisedToMinimum { duty: minimum });
                 }
-                Err(error) => self.problem(out, "raising to the minimum duty", error),
+                Err(error) => self.problem(out, FanStep::RaisingToMinimum, error),
             }
         }
     }
@@ -1171,10 +1158,9 @@ impl ManagedChannel {
         self.say(
             out,
             ChannelEvent::Blocked {
-                reason: format!(
-                    "manual mode at {:.0} % with no stored original; not recorded as the BIOS mode",
-                    state.duty_percent
-                ),
+                problem: FanProblem::ManualWithoutOriginal {
+                    duty_pct: whole_percent(state.duty_percent),
+                },
             },
         );
     }
@@ -2535,11 +2521,13 @@ may-stop = true
         Event { channel: channel.to_owned(), event }
     }
 
-    fn problems(events: &[Event]) -> Vec<&str> {
+    /// The problems of the events in English, each after its channel, as
+    /// the sensor log writes them.
+    fn problems(events: &[Event]) -> Vec<String> {
         events
             .iter()
             .filter_map(|event| match &event.event {
-                ChannelEvent::Problem { detail } => Some(detail.as_str()),
+                ChannelEvent::Problem { problem } => Some(format!("{}: {problem}", event.channel)),
                 _ => None,
             })
             .collect()
@@ -2554,40 +2542,49 @@ may-stop = true
 
     /// The event that says it.
     fn halted_problem(channel: &str) -> Event {
-        event(channel, ChannelEvent::Problem { detail: halted_problem_text(channel) })
+        event(channel, ChannelEvent::Problem { problem: FanProblem::Halted })
     }
 
-    /// Why a release of `channel` is pending when the fake failed its restore.
-    fn restore_failure_cause(channel: &str) -> String {
+    /// What the fake says when it fails the restore of `channel`.
+    fn restore_failure_error(channel: &str) -> String {
         format!(
-            "restoring the BIOS registers: (fake channel {channel}): expected the operation to work | received: an injected Restore failure"
+            "(fake channel {channel}): expected the operation to work | received: an injected Restore failure"
         )
+    }
+
+    /// The problem of a restore that the fake failed on `channel`.
+    fn restore_failure_problem(channel: &str) -> FanProblem {
+        FanProblem::StepFailed {
+            step: FanStep::RestoringBios,
+            error: restore_failure_error(channel),
+        }
     }
 
     /// The problem text of a restore that the fake failed on `channel`.
     fn restore_failure(channel: &str) -> String {
-        format!("{channel}: {}", restore_failure_cause(channel))
+        format!("{channel}: {}", restore_failure_problem(channel))
     }
 
     /// The report that `channel`, whose restore the fake failed, was held at
     /// full duty meanwhile.
     fn held_at_full_duty(channel: &str) -> Event {
-        let cause = restore_failure_cause(channel);
+        let cause = Some((FanStep::RestoringBios, restore_failure_error(channel)));
         event(
             channel,
             ChannelEvent::FailSafe {
-                reason: format!(
-                    "{channel}: held at 100 % until the BIOS registers are written back: {cause}"
-                ),
+                problem: FanProblem::HeldAtFullSpeed { cause, without_bus: false },
             },
         )
     }
 
     /// What a channel found in manual mode at `percent` with no stored
     /// original is reported as: the percent as the chip reads it back.
-    fn blocked_reason(percent: u32) -> String {
-        format!("manual mode at {percent} % with no stored original; not recorded as the BIOS mode")
+    fn blocked_reason(percent: u8) -> FanProblem {
+        FanProblem::ManualWithoutOriginal { duty_pct: percent }
     }
+
+    /// What the status adds when full speed was written without the mutex.
+    const FULL_DUTY_WITHOUT_BUS_NOTE: &str = "another program is holding the hardware bus, so SysPilot set the fan to full speed without waiting for it";
 
     /// The duty register value the chip holds for `percent`.
     fn raw_duty(percent: f64) -> u8 {
@@ -2874,10 +2871,7 @@ may-stop = true
             events,
             [
                 event("pwm1", ChannelEvent::Released { reason: ReleaseReason::Retry }),
-                event(
-                    "pwm1",
-                    ChannelEvent::Problem { detail: format!("pwm1: {RESTORED_WITHOUT_BUS_NOTE}") }
-                ),
+                event("pwm1", ChannelEvent::Problem { problem: FanProblem::HandedBackWithoutBus }),
             ],
             "(pwm1 retry that clears the record): expected the release and the bus note"
         );
@@ -2915,7 +2909,10 @@ may-stop = true
             assert_eq!(
                 events,
                 [
-                    event("pwm1", ChannelEvent::Problem { detail: restore_failure("pwm1") }),
+                    event(
+                        "pwm1",
+                        ChannelEvent::Problem { problem: restore_failure_problem("pwm1") }
+                    ),
                     released("pwm2", reason),
                     released("pwm3", reason),
                     released("pwm1", ReleaseReason::Retry),
@@ -3442,8 +3439,10 @@ may-stop = true
     fn reports_a_hold(events: &[Event], channel: &str) -> bool {
         events.iter().any(|event| {
             event.channel == channel
-                && matches!(&event.event, ChannelEvent::FailSafe { reason }
-                    if reason.starts_with(&format!("{channel}: held at 100 %")))
+                && matches!(
+                    &event.event,
+                    ChannelEvent::FailSafe { problem: FanProblem::HeldAtFullSpeed { .. } }
+                )
         })
     }
 
@@ -3702,8 +3701,15 @@ may-stop = true
             assert_eq!(rig.channels[0].registers().1, 255, "{name}: pwm1 at 100 %");
             assert_eq!(rig.controller.phase("pwm1"), Some(Phase::FailSafe), "{name}");
             assert!(
-                events
-                    .contains(&event("pwm1", ChannelEvent::FailSafe { reason: fault.to_string() })),
+                events.contains(&event(
+                    "pwm1",
+                    ChannelEvent::FailSafe {
+                        problem: FanProblem::FullSpeed {
+                            reason: fault.to_string(),
+                            without_bus: false
+                        },
+                    }
+                )),
                 "({name} reading): expected pwm1's fail-safe to name the fault `{fault}` | received: {events:?}"
             );
         }
@@ -3783,7 +3789,15 @@ may-stop = true
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::FailSafe));
         let reason = "(tick gap): expected at most 15 s since the previous tick | received: 30 s";
         assert!(
-            events.contains(&event("pwm1", ChannelEvent::FailSafe { reason: reason.to_owned() })),
+            events.contains(&event(
+                "pwm1",
+                ChannelEvent::FailSafe {
+                    problem: FanProblem::FullSpeed {
+                        reason: reason.to_owned(),
+                        without_bus: false
+                    },
+                }
+            )),
             "(tick after 30 s): expected pwm1's fail-safe to name the gap | received: {events:?}"
         );
     }
@@ -3795,7 +3809,15 @@ may-stop = true
         assert_eq!(rig.controller.phase("pwm1"), Some(Phase::FailSafe));
         let reason = "(tick gap): expected at most 15 s since the previous tick | received: NaN s";
         assert!(
-            events.contains(&event("pwm1", ChannelEvent::FailSafe { reason: reason.to_owned() })),
+            events.contains(&event(
+                "pwm1",
+                ChannelEvent::FailSafe {
+                    problem: FanProblem::FullSpeed {
+                        reason: reason.to_owned(),
+                        without_bus: false
+                    },
+                }
+            )),
             "(tick after NaN s): expected pwm1's fail-safe to name the gap | received: {events:?}"
         );
     }
@@ -4119,7 +4141,7 @@ may-stop = true
             events,
             [
                 event("pwm1", ChannelEvent::RaisedToMinimum { duty: 20.0 }),
-                event("pwm1", ChannelEvent::Blocked { reason: blocked_reason(10) }),
+                event("pwm1", ChannelEvent::Blocked { problem: blocked_reason(10) }),
             ],
             "(recovery of a manual channel with no record): expected it raised, then blocked"
         );
@@ -4159,7 +4181,7 @@ may-stop = true
             rig.controller.phase("pwm1")
         );
         assert!(
-            events.contains(&event("pwm1", ChannelEvent::Blocked { reason: blocked_reason(30) })),
+            events.contains(&event("pwm1", ChannelEvent::Blocked { problem: blocked_reason(30) })),
             "(takeover of a manual channel): expected pwm1 reported blocked at 30 % | received: {events:?}"
         );
         assert_eq!(
@@ -4392,7 +4414,7 @@ may-stop = true
             events,
             [event(
                 "pwm2",
-                ChannelEvent::ProblemCleared { detail: HANDED_BACK_WITHOUT_WAITING.to_owned() }
+                ChannelEvent::ProblemCleared { problem: FanProblem::HandedBackWithoutBus }
             )],
             "(an attempt got the mutex): expected the note withdrawn"
         );
@@ -4614,8 +4636,9 @@ may-stop = true
             .iter()
             .filter(|event| event.channel == channel)
             .filter_map(|event| match &event.event {
-                ChannelEvent::Problem { detail } => Some(detail.clone()),
-                ChannelEvent::FailSafe { reason } => Some(reason.clone()),
+                ChannelEvent::Problem { problem } | ChannelEvent::FailSafe { problem } => {
+                    Some(format!("{channel}: {problem}"))
+                }
                 _ => None,
             })
             .collect()
@@ -4733,7 +4756,7 @@ may-stop = true
         let fault = SourceFault::NoReading { sensor: "cpu".to_owned() };
         assert_eq!(
             texts,
-            [format!("{fault}; {FULL_DUTY_WITHOUT_BUS_NOTE}")],
+            [format!("pwm1: {fault}; {FULL_DUTY_WITHOUT_BUS_NOTE}")],
             "(status text): expected the fail-safe to say it went without the mutex"
         );
     }
@@ -5337,7 +5360,7 @@ may-stop = true
         assert_eq!(
             pwm1,
             [
-                event("pwm1", ChannelEvent::Problem { detail: restore_failure("pwm1") }),
+                event("pwm1", ChannelEvent::Problem { problem: restore_failure_problem("pwm1") }),
                 held_at_full_duty("pwm1"),
                 halted_problem("pwm1"),
             ],
@@ -5353,7 +5376,7 @@ may-stop = true
         assert_eq!(
             pwm1,
             [
-                event("pwm1", ChannelEvent::Problem { detail: restore_failure("pwm1") }),
+                event("pwm1", ChannelEvent::Problem { problem: restore_failure_problem("pwm1") }),
                 held_at_full_duty("pwm1"),
             ],
             "(second tick, restore still failing): expected the failure again and the hold at full duty"

@@ -2288,7 +2288,9 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             channel: "board.pwm1".into(),
             phase: FanPhase::FailSafe,
             target_duty_pct: Some(100),
-            problem: Some("cpu.temp has no reading".into()),
+            problem: Some(syspilot_proto::message::FanProblem::Technical(
+                "cpu.temp has no reading".into(),
+            )),
         };
         host.hardware.set_fan_runtime(vec![failing]);
         wait_for(&mut events, ClientEvent::StatusChanged);
@@ -2299,7 +2301,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
             "(reported fan phase on a failing source): expected FailSafe | received: {channel:?}"
         );
         assert_eq!(
-            channel.problem.as_deref(),
+            channel.problem.as_ref().map(ToString::to_string).as_deref(),
             Some("cpu.temp has no reading"),
             "(reported fan problem): expected the source's reason | received: {:?}",
             channel.problem

@@ -88,7 +88,7 @@ mod active {
 
     use syspilot_hw::fan::curve::Readings;
     use syspilot_hw::fan::session::FanSession;
-    use syspilot_proto::message::FanPhase;
+    use syspilot_proto::message::{FanPhase, FanProblem};
     use syspilot_proto::profile::FanCurve;
 
     use super::{FanPlan, FanRuntime, Instant, Sample};
@@ -250,7 +250,7 @@ mod active {
                             channel: curve.channel.clone(),
                             phase: FanPhase::Bios,
                             target_duty_pct: None,
-                            problem: Some(problem.clone()),
+                            problem: Some(FanProblem::Technical(problem.clone())),
                         })
                         .collect();
                     self.report(runtime);
@@ -712,7 +712,7 @@ mod active {
             fans.set_plan(plan(vec![curve(true)]));
             let runtime = fans.take_changes().unwrap();
             assert_eq!(
-                (runtime[0].phase, runtime[0].problem.as_deref()),
+                (runtime[0].phase, runtime[0].problem.as_ref().map(ToString::to_string).as_deref()),
                 (FanPhase::Bios, Some(REFUSAL)),
                 "(refused session): expected the BIOS phase with the refusal | received: \
                  {runtime:?}"
@@ -763,11 +763,11 @@ mod active {
             assert!(fans.needs_steps(), "the old session stays and is stepped");
             let runtime = fans.take_changes().unwrap();
             assert_eq!(
-                (runtime[0].phase, runtime[0].problem.as_deref()),
+                (runtime[0].phase, runtime[0].problem.as_ref().map(ToString::to_string).as_deref()),
                 (
                     FanPhase::ReleasePending,
                     Some(
-                        "pwm1: restoring the BIOS registers: (isa bus): expected the shared bus \
+                        "restoring the BIOS registers: (isa bus): expected the shared bus \
                          mutex within the wait limit | received: held by another program"
                     )
                 ),
