@@ -4,18 +4,22 @@
 id = "power.disk-idle-timeout-ac"
 title = "Manter o disco rígido ligado na tomada"
 summary = "Os discos rígidos permanecem ligados enquanto o PC está na tomada, evitando atrasos ao abrir arquivos em um disco em suspensão."
+side-effects = "Os discos consomem energia ociosos enquanto o PC está na tomada."
 
 [[tweak]]
 id = "power.core-parking-ac"
 title = "Manter todos os núcleos do processador ativos na tomada"
 summary = "Todos os núcleos da CPU ficam disponíveis enquanto o PC está na tomada em vez de serem suspensos quando ociosos, ao custo de maior consumo em repouso."
+side-effects = "Maior consumo de energia em repouso e mais calor na tomada."
 
 [[tweak]]
 id = "power.power-throttling"
 title = "Desativar a limitação de energia"
 summary = "O Windows deixa de reduzir a velocidade de aplicativos para economizar energia, permitindo que tarefas em segundo plano rodem mais rápido, mas consumindo mais energia."
+side-effects = "Maior consumo de energia e menor duração da bateria em notebooks."
 
 [[tweak]]
 id = "power.processor-minimum-state-ac"
 title = "Manter o processador em velocidade máxima na tomada"
 summary = "O processador não reduz a frequência quando ocioso enquanto o PC está na tomada, ao custo de maior consumo de energia e calor em repouso."
+side-effects = "Maior consumo de energia em repouso e mais calor na tomada."

@@ -1,12 +1,13 @@
 //! Verifies that every built-in catalog translation overlay matches
 //! `catalog/tweaks/*.toml` one-for-one: no missing tweaks, no stale IDs, no
-//! empty strings, and `risk` translated whenever the English tweak has one.
+//! empty strings, and `risk` and `side-effects` translated exactly where the
+//! English tweak has them.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use syspilot_proto::catalog::Catalog;
+use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_text::Language;
 use syspilot_text::catalog::{TweakText, overlay_for};
 
@@ -30,79 +31,97 @@ fn load_builtin_catalog() -> Catalog {
     Catalog::parse_all(&texts).expect("(built-in catalog): expected valid catalog")
 }
 
+/// Checks one optional field: translated exactly when the English tweak has
+/// it, and never left in English.
+fn check_optional(
+    problems: &mut Vec<String>,
+    tag: &str,
+    id: &str,
+    field: &str,
+    english: Option<&str>,
+    translated: Option<&str>,
+) {
+    match (english, translated) {
+        (Some(_), None) => {
+            problems.push(format!("({tag} {id}): expected a translated {field} | received: none"));
+        }
+        (Some(english), Some(translated))
+            if translated.trim().is_empty() || translated == english =>
+        {
+            problems.push(format!(
+                "({tag} {id}): expected a translated {field} | received: {translated:?}"
+            ));
+        }
+        (None, Some(_)) => problems.push(format!(
+            "({tag} {id}): expected no {field}, as the English tweak has none | received: one"
+        )),
+        _ => {}
+    }
+}
+
+/// Every problem of one tweak's translation.
+fn check_tweak(problems: &mut Vec<String>, tag: &str, tweak: &Tweak, text: &TweakText) {
+    let id = tweak.id.as_str();
+    for (field, english, translated) in
+        [("title", &tweak.title, &text.title), ("summary", &tweak.summary, &text.summary)]
+    {
+        if translated.trim().is_empty() || translated == english {
+            problems.push(format!(
+                "({tag} {id}): expected a translated {field} | received: {translated:?}"
+            ));
+        }
+    }
+    check_optional(problems, tag, id, "risk", tweak.risk.as_deref(), text.risk.as_deref());
+    let side_effects = Some(tweak.side_effects.as_str()).filter(|text| !text.is_empty());
+    check_optional(problems, tag, id, "side-effects", side_effects, text.side_effects.as_deref());
+}
+
 #[test]
-fn pt_br_overlay_covers_every_builtin_tweak_and_nothing_else() {
+fn every_overlay_covers_every_builtin_tweak_and_nothing_else() {
     let catalog = load_builtin_catalog();
     assert!(!catalog.tweaks.is_empty(), "(built-in catalog): expected at least one tweak");
-
-    let overlay = overlay_for(Language::PortugueseBrazil)
-        .expect("(pt-BR overlay): expected valid TOML with unique IDs")
-        .expect("(pt-BR overlay): expected an overlay map");
-
     let catalog_ids: BTreeSet<&str> = catalog.tweaks.iter().map(|t| t.id.as_str()).collect();
-    let overlay_ids: BTreeSet<&str> = overlay.keys().map(String::as_str).collect();
-
-    let missing: Vec<&str> = catalog_ids.difference(&overlay_ids).copied().collect();
-    assert!(
-        missing.is_empty(),
-        "(pt-BR catalog overlay): expected every tweak translated | missing: {missing:?}"
-    );
-
-    let extra: Vec<&str> = overlay_ids.difference(&catalog_ids).copied().collect();
-    assert!(
-        extra.is_empty(),
-        "(pt-BR catalog overlay): expected no unknown tweak IDs | extra: {extra:?}"
-    );
 
     let mut problems = Vec::new();
-    for tweak in &catalog.tweaks {
-        let Some(TweakText { title, summary, risk }) = overlay.get(tweak.id.as_str()) else {
-            continue;
+    for language in Language::ALL.into_iter().filter(|&language| language != Language::English) {
+        let tag = language.tag();
+        let overlay = match overlay_for(language) {
+            Ok(Some(overlay)) => overlay,
+            Ok(None) => {
+                problems.push(format!("({tag} overlay): expected an overlay | received: none"));
+                continue;
+            }
+            Err(error) => {
+                problems.push(error);
+                continue;
+            }
         };
-        if title.trim().is_empty() {
-            problems.push(format!("({}): expected non-empty PT-BR title", tweak.id));
+        let overlay_ids: BTreeSet<&str> = overlay.keys().map(String::as_str).collect();
+        for missing in catalog_ids.difference(&overlay_ids) {
+            problems.push(format!("({tag} {missing}): expected a translation | received: none"));
         }
-        if summary.trim().is_empty() {
-            problems.push(format!("({}): expected non-empty PT-BR summary", tweak.id));
-        }
-        if title == &tweak.title {
+        for extra in overlay_ids.difference(&catalog_ids) {
             problems.push(format!(
-                "({}): expected translated PT-BR title | received English: {title:?}",
-                tweak.id
+                "({tag} {extra}): expected an ID of the built-in catalog | received: an unknown ID"
             ));
         }
-        if summary == &tweak.summary {
-            problems.push(format!(
-                "({}): expected translated PT-BR summary | received English: {summary:?}",
-                tweak.id
-            ));
-        }
-        match (&tweak.risk, risk) {
-            (Some(en_risk), None) => {
-                problems.push(format!(
-                    "({}): expected PT-BR risk for weakening tweak | received: None",
-                    tweak.id
-                ));
-                let _ = en_risk;
+        for tweak in &catalog.tweaks {
+            if let Some(text) = overlay.get(tweak.id.as_str()) {
+                check_tweak(&mut problems, tag, tweak, text);
             }
-            (Some(en_risk), Some(pt_risk)) if pt_risk.trim().is_empty() || pt_risk == en_risk => {
-                problems.push(format!(
-                    "({}): expected translated PT-BR risk | received: {pt_risk:?}",
-                    tweak.id
-                ));
-            }
-            (None, Some(_)) => {
-                problems.push(format!(
-                    "({}): expected no PT-BR risk (English tweak has none) | received: Some",
-                    tweak.id
-                ));
-            }
-            _ => {}
         }
     }
     assert!(
         problems.is_empty(),
-        "(pt-BR catalog overlay): expected every field translated:\n{}",
+        "(catalog overlays): expected every tweak translated in every language:\n{}",
         problems.join("\n")
+    );
+}
+
+#[test]
+fn english_has_no_overlay() {
+    assert!(
+        matches!(overlay_for(Language::English), Ok(None)),
+        "(en overlay): expected none, as the catalog is written in English"
     );
 }
