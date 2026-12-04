@@ -1,8 +1,9 @@
 # Architecture overview
 
-SysPilot is two programs. A service does everything that needs rights; an app
-shows state and asks for changes. This page describes the service side, which
-exists today, and the seams the app plugs into.
+SysPilot is split by privilege. A service does everything that needs rights,
+with workers it starts for sensors, updates and tuning; an app shows state and
+asks for changes, and a companion follows an update the app started. This page
+describes the service side and the seams the app plugs into.
 
 ```
             signed-in user                      LocalSystem
@@ -34,8 +35,9 @@ exists today, and the seams the app plugs into.
 | `svc`    | `proto`, `engine`, `hw`, `pawnio` | Event loop, pipe server, installer, command line. Uses `hw` only for the hub, `pawnio` only to see whether the driver is installed. |
 | `update` | `proto`            | The updater: finds a new release, verifies its signature and hands it to Windows Installer, on the service's behalf. |
 | `tune`   | `proto`, `hw`      | The tuner: reads and sets tuning values through a vendor's driver (`hw::tuning`), on the service's behalf. |
-| `ui`     | `proto`            | The desktop app. It links none of the privileged code.            |
-| `companion` | `proto`         | The update companion: follows an update the app started and opens the app again. |
+| `text`   | —                  | The text the app and the companion show, in every language they speak, and the choice of language ([decision 87](../decisions.md#87-ui-text-lives-in-a-compiled-syspilot-text-crate-with-exhaustive-language-tables)). The service never links it. |
+| `ui`     | `proto`, `text`    | The desktop app. It links none of the privileged code.            |
+| `companion` | `proto`, `text` | The update companion: follows an update the app started and opens the app again. |
 | `resource` | —                | The version resource: each executable's build script writes it, its test reads it back ([decision 37](../decisions.md#37-every-executable-gets-its-version-resource-from-one-crate)). A build and development dependency only. |
 
 `proto` is the only crate both sides link. If a change does not touch `proto`,

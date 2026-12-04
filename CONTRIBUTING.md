@@ -155,4 +155,4 @@ To revert a PR, title the revert `revert: …` rather than keeping GitHub's
 
 Contributions are accepted under the licence of the crate they touch: GPL-3.0-
 or-later for the executables and `hw`; MIT or Apache-2.0 for `proto`,
-`engine`, `pawnio`, `resource` and `xtask`.
+`engine`, `pawnio`, `resource`, `text` and `xtask`.
