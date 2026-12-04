@@ -115,12 +115,25 @@ pub fn quoted(language: Language, text: &str) -> String {
 /// `items` joined as `language` writes a list: "a", "a and b", "a, b and
 /// c", with no comma before the last.
 pub fn list(language: Language, items: &[&str]) -> String {
-    let and = language.pick(Text { en: "and", pt_br: "e", es: "y", fr: "et" });
     match items {
         [] => String::new(),
         [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} {and} {last}", rest.join(", ")),
+        [rest @ .., last] => format!("{} {} {last}", rest.join(", "), and_before(language, last)),
     }
+}
+
+/// The word for "and" before `next`. Spanish writes "e" before a word that
+/// starts with an "i" sound ("Francia e Italia"), but not before "hie" or
+/// "hia", where the sound is a "y" ("agua y hielo").
+fn and_before(language: Language, next: &str) -> &'static str {
+    if language != Language::Spanish {
+        return language.pick(Text { en: "and", pt_br: "e", es: "y", fr: "et" });
+    }
+    let lower = next.trim_start().to_lowercase();
+    let sound = lower.strip_prefix('h').unwrap_or(&lower);
+    let i_sound = sound.starts_with(['i', 'í'])
+        && !(lower.starts_with('h') && sound.chars().nth(1).is_some_and(|c| "aeoué".contains(c)));
+    if i_sound { "e" } else { "y" }
 }
 
 /// Sentence for a tweak that drifted and was put back `count` times.
@@ -166,6 +179,12 @@ mod tests {
         assert_eq!(list(Language::French, &["a"]), "a");
         assert_eq!(list(Language::PortugueseBrazil, &["a", "b"]), "a e b");
         assert_eq!(list(Language::Spanish, &["a", "b", "c"]), "a, b y c");
+        // Spanish says "e" before an "i" sound, but not before "hie".
+        assert_eq!(list(Language::Spanish, &["Francia", "Italia"]), "Francia e Italia");
+        assert_eq!(list(Language::Spanish, &["el tiempo", "idiomas"]), "el tiempo e idiomas");
+        assert_eq!(list(Language::Spanish, &["agua", "hijos"]), "agua e hijos");
+        assert_eq!(list(Language::Spanish, &["agua", "hielo"]), "agua y hielo");
+        assert_eq!(list(Language::PortugueseBrazil, &["França", "Itália"]), "França e Itália");
         assert_eq!(list(Language::French, &["a", "b", "c"]), "a, b et c");
         assert_eq!(list(Language::English, &["a", "b", "c"]), "a, b and c");
     }
