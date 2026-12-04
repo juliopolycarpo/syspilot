@@ -124,6 +124,7 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syspilot_proto::message::FanReadOnly;
     use syspilot_proto::profile::CurvePoint;
 
     fn channel(pwm: u8, label: &str) -> FanChannelStatus {
@@ -213,8 +214,7 @@ mod tests {
 
     #[test]
     fn a_read_only_board_keeps_its_reason_and_ignores_any_controller_report() {
-        let reason = "the board's entry hasn't been validated".to_owned();
-        let read_only = FanAvailability::ReadOnly { reason };
+        let read_only = FanAvailability::ReadOnly { reason: FanReadOnly::NotValidated };
         let status = merge(
             &layout(read_only.clone()),
             &[curve(1, true)],
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_board_that_is_not_controllable_shows_no_row_for_a_report() {
-        let reason = FanAvailability::ReadOnly { reason: "not validated".into() };
+        let reason = FanAvailability::ReadOnly { reason: FanReadOnly::NotValidated };
         let status = merge(&layout(reason), &[], &[kept_record("pwm7")], true);
         assert_eq!(status.channels.len(), 2, "only the entry's channels: {:?}", status.channels);
     }

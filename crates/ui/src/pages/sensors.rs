@@ -282,19 +282,13 @@ pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<
                     widgets::DOT_SMALL,
                 ),
                 StackPanel::new().grid_column(1).children((
-                    widgets::body(&feature.title),
-                    widgets::caption(if feature.available {
-                        feature.detail.clone()
-                    } else {
-                        match app.language {
-                            Language::English => format!("Not available. {}", feature.detail),
-                            Language::PortugueseBrazil => {
-                                format!("Indisponível. {}", feature.detail)
-                            }
-                            Language::Spanish => format!("No disponible. {}", feature.detail),
-                            Language::French => format!("Non disponible. {}", feature.detail),
-                        }
-                    }),
+                    widgets::body(model::feature_title(feature, app.language)),
+                    widgets::caption(model::feature_text(
+                        feature,
+                        &status.driver,
+                        app.level() == ViewLevel::Advanced,
+                        app.language,
+                    )),
                 )),
             ));
         KeyedView::new(feature.key.clone(), row)

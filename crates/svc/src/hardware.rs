@@ -328,6 +328,7 @@ mod fake {
                 title: "Fan speeds".into(),
                 available,
                 detail: String::new(),
+                problem: None,
             }];
             DriverReport { state, features }
         }

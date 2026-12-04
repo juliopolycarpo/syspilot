@@ -843,8 +843,8 @@ pub fn version() -> String {
 mod tests {
     use super::*;
     use syspilot_proto::message::{
-        ActionStatus, Failure, FanChannelStatus, Feature, HistoryKind, Inapplicable, InfoSection,
-        StatusProblem, SystemError, SystemErrorKind, SystemSummary,
+        ActionStatus, Failure, FanChannelStatus, FanReadOnly, Feature, FeatureProblem, HistoryKind,
+        Inapplicable, InfoSection, StatusProblem, SystemError, SystemErrorKind, SystemSummary,
     };
     use syspilot_proto::power::{BALANCED_PLAN, PowerPart, PowerPlanStatus, PowerProblem};
     use syspilot_proto::region::RegionStatus;
@@ -1041,6 +1041,7 @@ mod tests {
                 title: "Fan speeds".into(),
                 available: false,
                 detail: "needs PawnIO".into(),
+                problem: Some(FeatureProblem::NeedsDriver),
             }],
             subscribers: 1,
             sampling: true,
@@ -1444,9 +1445,7 @@ mod tests {
     fn status_view_gives_the_reason_a_board_is_read_only() {
         let mut view = status();
         view.fans = FanStatus {
-            availability: FanAvailability::ReadOnly {
-                reason: "the board's entry hasn't been validated".into(),
-            },
+            availability: FanAvailability::ReadOnly { reason: FanReadOnly::NotValidated },
             board: "ACME A320".into(),
             channels: vec![FanChannelStatus {
                 curve: Vec::new(),

@@ -11,9 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Failure, FanAvailability, FanChannelStatus, FanPhase,
-    FanStatus, HistoryEvent, HistoryKind, Inapplicable, POWER_HISTORY_ID, Request, ServiceStatus,
-    StatusProblem, SystemError, SystemErrorKind, SystemInfo, UpdateState, UpdateStatus,
-    tuning_history_device,
+    FanReadOnly, FanStatus, Feature, FeatureProblem, HistoryEvent, HistoryKind, Inapplicable,
+    POWER_HISTORY_ID, Request, ServiceStatus, StatusProblem, SystemError, SystemErrorKind,
+    SystemInfo, UpdateState, UpdateStatus, tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -1520,6 +1520,169 @@ fn driver_failed_text(error: &str, language: Language) -> String {
     }
 }
 
+/// A hardware feature's name in `language`, by its key; the service's
+/// English name for a key this app doesn't know.
+pub fn feature_title(feature: &Feature, language: Language) -> String {
+    let text = match feature.key.as_str() {
+        "cpu-sensors" => Text {
+            en: "Processor temperature and power",
+            pt_br: "Temperatura e consumo do processador",
+            es: "Temperatura y consumo del procesador",
+            fr: "Température et consommation du processeur",
+        },
+        "board-sensors" => Text {
+            en: "Motherboard fans and temperatures",
+            pt_br: "Ventoinhas e temperaturas da placa-mãe",
+            es: "Ventiladores y temperaturas de la placa base",
+            fr: "Ventilateurs et températures de la carte mère",
+        },
+        "memory-sensors" => Text {
+            en: "Memory module temperatures",
+            pt_br: "Temperatura dos módulos de memória",
+            es: "Temperatura de los módulos de memoria",
+            fr: "Température des barrettes de mémoire",
+        },
+        "chipset-sensors" => Text {
+            en: "Chipset temperature",
+            pt_br: "Temperatura do chipset",
+            es: "Temperatura del chipset",
+            fr: "Température du chipset",
+        },
+        "fan-control" => Text {
+            en: "Fan control",
+            pt_br: "Controle de ventoinhas",
+            es: "Control de ventiladores",
+            fr: "Contrôle des ventilateurs",
+        },
+        _ => return feature.title.clone(),
+    };
+    language.pick(text).to_owned()
+}
+
+/// What a hardware feature's row says under its name: whether it works and,
+/// when not, why, in `language`. The service's detail (chip names, counts,
+/// a module's file name) is technical, so it follows only when `advanced`.
+pub fn feature_text(
+    feature: &Feature,
+    driver: &DriverState,
+    advanced: bool,
+    language: Language,
+) -> String {
+    let lead = match &feature.problem {
+        None if feature.available => language
+            .pick(Text {
+                en: "Available.",
+                pt_br: "Disponível.",
+                es: "Disponible.",
+                fr: "Disponible.",
+            })
+            .to_owned(),
+        None => language
+            .pick(Text {
+                en: "Not available.",
+                pt_br: "Indisponível.",
+                es: "No disponible.",
+                fr: "Non disponible.",
+            })
+            .to_owned(),
+        Some(problem) => {
+            let why = feature_problem_text(problem, driver, language);
+            let not = language.pick(Text {
+                en: "Not available.",
+                pt_br: "Indisponível.",
+                es: "No disponible.",
+                fr: "Non disponible.",
+            });
+            format!("{not} {why}")
+        }
+    };
+    // The driver's sentence already says it all; its detail repeats it.
+    let repeats = feature.problem == Some(FeatureProblem::NeedsDriver);
+    if advanced && !repeats && !feature.detail.trim().is_empty() {
+        format!("{lead} {}", sentence(&feature.detail))
+    } else {
+        lead
+    }
+}
+
+fn feature_problem_text(
+    problem: &FeatureProblem,
+    driver: &DriverState,
+    language: Language,
+) -> String {
+    let text = match problem {
+        FeatureProblem::NeedsDriver => {
+            return match driver {
+                DriverState::Missing => language
+                    .pick(Text {
+                        en: "PawnIO isn't installed.",
+                        pt_br: "O PawnIO não está instalado.",
+                        es: "PawnIO no está instalado.",
+                        fr: "PawnIO n'est pas installé.",
+                    })
+                    .to_owned(),
+                DriverState::TooOld { version, required } => {
+                    driver_too_old_text(version, required, language)
+                }
+                DriverState::Failed { .. } | DriverState::Ready { .. } => language
+                    .pick(Text {
+                        en: "PawnIO can't be used.",
+                        pt_br: "O PawnIO não pode ser usado.",
+                        es: "PawnIO no se puede usar.",
+                        fr: "PawnIO ne peut pas être utilisé.",
+                    })
+                    .to_owned(),
+            };
+        }
+        FeatureProblem::NotInBuild => Text {
+            en: "This version leaves it out.",
+            pt_br: "Esta versão não inclui esse recurso.",
+            es: "Esta versión no lo incluye.",
+            fr: "Cette version ne l'inclut pas.",
+        },
+        FeatureProblem::ProcessorUnsupported => Text {
+            en: "Only Intel and AMD processors are supported.",
+            pt_br: "Só processadores Intel e AMD são compatíveis.",
+            es: "Solo se admiten procesadores Intel y AMD.",
+            fr: "Seuls les processeurs Intel et AMD sont pris en charge.",
+        },
+        FeatureProblem::NoSensorChip => Text {
+            en: "No supported sensor chip was found on the motherboard.",
+            pt_br: "Nenhum chip de sensores compatível foi encontrado na placa-mãe.",
+            es: "No se encontró ningún chip de sensores compatible en la placa base.",
+            fr: "Aucune puce de capteurs prise en charge n'a été trouvée sur la carte mère.",
+        },
+        FeatureProblem::MachineUnsupported => Text {
+            en: "PawnIO doesn't support this part of the PC.",
+            pt_br: "O PawnIO não é compatível com esta parte do PC.",
+            es: "PawnIO no es compatible con esta parte del PC.",
+            fr: "PawnIO ne prend pas en charge cette partie du PC.",
+        },
+        FeatureProblem::NoModuleSensor => Text {
+            en: "No memory module with a temperature sensor was found.",
+            pt_br: "Nenhum módulo de memória com sensor de temperatura foi encontrado.",
+            es: "No se encontró ningún módulo de memoria con sensor de temperatura.",
+            fr: "Aucune barrette de mémoire avec capteur de température n'a été trouvée.",
+        },
+        FeatureProblem::Unreadable => Text {
+            en: "The hardware couldn't be read.",
+            pt_br: "Não foi possível ler o hardware.",
+            es: "No se pudo leer el hardware.",
+            fr: "Le matériel n'a pas pu être lu.",
+        },
+        FeatureProblem::FansReadOnly(reason) => {
+            let lead = language.pick(Text {
+                en: "Fan speeds are shown, and nothing is changed.",
+                pt_br: "A velocidade das ventoinhas é mostrada, e nada é alterado.",
+                es: "Se muestra la velocidad de los ventiladores, y no se cambia nada.",
+                fr: "La vitesse des ventilateurs est affichée, et rien n'est modifié.",
+            });
+            return format!("{lead} {}", fan_read_only_text(reason, language));
+        }
+    };
+    language.pick(text).to_owned()
+}
+
 /// One sentence about the driver, and whether it is something to act on.
 pub fn driver_text(driver: &DriverState, language: Language) -> (String, Tone) {
     match driver {
@@ -2388,37 +2551,105 @@ pub fn fan_gate(status: &ServiceStatus, language: Language) -> Option<FanGate> {
     match &status.fans.availability {
         FanAvailability::ReadOnly { reason } => Some(FanGate {
             tone: Tone::Neutral,
-            text: if reason.trim().is_empty() {
-                language
-                    .pick(Text {
-                        en: "Fan control is off for this board.",
-                        pt_br: "O controle de ventoinhas está desativado para esta placa.",
-                        es: "El control de ventiladores está desactivado para esta placa.",
-                        fr: "Le contrôle des ventilateurs est désactivé pour cette carte mère.",
-                    })
-                    .to_owned()
-            } else {
-                match language {
-                    Language::English => {
-                        format!("Fan control is off for this board: {}", with_full_stop(reason))
-                    }
-                    Language::PortugueseBrazil => format!(
-                        "O controle de ventoinhas está desativado para esta placa: {}",
-                        with_full_stop(reason)
-                    ),
-                    Language::Spanish => format!(
-                        "El control de ventiladores está desactivado para esta placa: {}",
-                        with_full_stop(reason)
-                    ),
-                    Language::French => format!(
-                        "Le contrôle des ventilateurs est désactivé pour cette carte mère\u{a0}: {}",
-                        with_full_stop(reason)
-                    ),
-                }
+            text: {
+                let lead = language.pick(Text {
+                    en: "Fan control is off for this board.",
+                    pt_br: "O controle de ventoinhas está desativado para esta placa.",
+                    es: "El control de ventiladores está desactivado para esta placa.",
+                    fr: "Le contrôle des ventilateurs est désactivé pour cette carte mère.",
+                });
+                format!("{lead} {}", fan_read_only_text(reason, language))
             },
             needs_driver: false,
         }),
         FanAvailability::NotInBuild | FanAvailability::Controllable => None,
+    }
+}
+
+/// Why the fans are read-only, as a sentence in `language`.
+pub fn fan_read_only_text(reason: &FanReadOnly, language: Language) -> String {
+    match reason {
+        FanReadOnly::NeedsDriver => language
+            .pick(Text {
+                en: "PawnIO can't be used.",
+                pt_br: "O PawnIO não pode ser usado.",
+                es: "PawnIO no se puede usar.",
+                fr: "PawnIO ne peut pas être utilisé.",
+            })
+            .to_owned(),
+        FanReadOnly::NoBoardName => language
+            .pick(Text {
+                en: "The board's name couldn't be read.",
+                pt_br: "Não foi possível ler o nome da placa.",
+                es: "No se pudo leer el nombre de la placa.",
+                fr: "Le nom de la carte mère n'a pas pu être lu.",
+            })
+            .to_owned(),
+        FanReadOnly::ChipWithoutControl { chip } => match language {
+            Language::English => {
+                format!("The board's sensor chip is {chip}, which has no fan control.")
+            }
+            Language::PortugueseBrazil => format!(
+                "O chip de sensores da placa é o {chip}, que não tem controle de ventoinhas."
+            ),
+            Language::Spanish => format!(
+                "El chip de sensores de la placa es {chip}, que no tiene control de ventiladores."
+            ),
+            Language::French => format!(
+                "La puce de capteurs de la carte mère est {chip}, qui ne permet pas de contrôler les ventilateurs."
+            ),
+        },
+        FanReadOnly::NoChip => language
+            .pick(Text {
+                en: "No supported sensor chip was found on the board.",
+                pt_br: "Nenhum chip de sensores compatível foi encontrado na placa.",
+                es: "No se encontró ningún chip de sensores compatible en la placa.",
+                fr: "Aucune puce de capteurs prise en charge n'a été trouvée sur la carte mère.",
+            })
+            .to_owned(),
+        FanReadOnly::NotInCatalog => language
+            .pick(Text {
+                en: "The board isn't in the board catalog.",
+                pt_br: "A placa não está no catálogo de placas.",
+                es: "La placa no está en el catálogo de placas.",
+                fr: "La carte mère ne figure pas dans le catalogue des cartes.",
+            })
+            .to_owned(),
+        FanReadOnly::NotValidated => language
+            .pick(Text {
+                en: "The board's entry hasn't been validated.",
+                pt_br: "A entrada da placa ainda não foi validada.",
+                es: "La entrada de la placa aún no se ha validado.",
+                fr: "L'entrée de la carte mère n'a pas encore été validée.",
+            })
+            .to_owned(),
+        FanReadOnly::ChipMismatch { catalog, detected } => match language {
+            Language::English => {
+                format!("The board's entry is for {catalog}, but the board has {detected}.")
+            }
+            Language::PortugueseBrazil => {
+                format!("A entrada da placa é para o {catalog}, mas a placa tem o {detected}.")
+            }
+            Language::Spanish => {
+                format!("La entrada de la placa es para {catalog}, pero la placa tiene {detected}.")
+            }
+            Language::French => format!(
+                "L'entrée de la carte mère vise la puce {catalog}, mais la carte a la puce {detected}."
+            ),
+        },
+        FanReadOnly::CatalogUnread { detail } => {
+            let lead = language.pick(Text {
+                en: "The board catalog couldn't be read.",
+                pt_br: "Não foi possível ler o catálogo de placas.",
+                es: "No se pudo leer el catálogo de placas.",
+                fr: "Le catalogue des cartes n'a pas pu être lu.",
+            });
+            if detail.trim().is_empty() {
+                lead.to_owned()
+            } else {
+                format!("{lead} {}", sentence(detail))
+            }
+        }
     }
 }
 
@@ -5323,7 +5554,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn the_fan_page_says_of_a_driver_that_fails_what_every_other_page_says() {
-        let status = |driver| status_with_fans(driver, read_only("any"));
+        let status = |driver| status_with_fans(driver, read_only(FanReadOnly::NeedsDriver));
         for driver in [
             DriverState::TooOld { version: "1.0".into(), required: "2.0".into() },
             DriverState::Failed { error: "access denied".into() },
@@ -6147,8 +6378,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         DriverState::Ready { version: "2.2.0".into() }
     }
 
-    fn read_only(reason: &str) -> FanAvailability {
-        FanAvailability::ReadOnly { reason: reason.into() }
+    fn read_only(reason: FanReadOnly) -> FanAvailability {
+        FanAvailability::ReadOnly { reason }
     }
 
     #[test]
@@ -6170,7 +6401,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn a_missing_or_broken_driver_outranks_the_boards_own_reason() {
-        let reason = read_only("PawnIO isn't installed");
+        let reason = read_only(FanReadOnly::NeedsDriver);
         let missing =
             fan_gate(&status_with_fans(DriverState::Missing, reason.clone()), Language::English);
         assert_eq!(
@@ -6211,29 +6442,122 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn a_read_only_board_gives_the_services_reason_as_a_sentence() {
-        let status =
-            status_with_fans(ready(), read_only("the board's entry hasn't been validated"));
+        let status = status_with_fans(ready(), read_only(FanReadOnly::NotValidated));
         let gate = fan_gate(&status, Language::English);
         assert_eq!(
             gate,
             Some(FanGate {
                 tone: Tone::Neutral,
-                text: "Fan control is off for this board: the board's entry hasn't been validated."
+                text: "Fan control is off for this board. The board's entry hasn't been validated."
                     .into(),
                 needs_driver: false,
             }),
             "(read-only board): expected the reason as a sentence | received: {gate:?}"
         );
-        let already = status_with_fans(ready(), read_only("board not in the catalog."));
-        let received = fan_gate(&already, Language::English).map(|gate| gate.text);
+        let french = fan_gate(&status, Language::French).map(|gate| gate.text);
         assert_eq!(
-            received.as_deref(),
-            Some("Fan control is off for this board: board not in the catalog."),
-            "(reason with a full stop): expected no doubled full stop | received: {received:?}"
+            french.as_deref(),
+            Some(
+                "Le contrôle des ventilateurs est désactivé pour cette carte mère. L'entrée de la carte mère n'a pas encore été validée."
+            ),
+            "(read-only board, French): expected both sentences translated | received: {french:?}"
         );
-        let silent =
-            fan_gate(&status_with_fans(ready(), read_only("  ")), Language::English).unwrap();
-        assert_eq!(silent.text, "Fan control is off for this board.");
+    }
+
+    #[test]
+    fn a_feature_row_gives_its_reason_and_the_detail_only_at_the_advanced_level() {
+        let feature = |problem: Option<FeatureProblem>| Feature {
+            key: "memory-sensors".into(),
+            title: "Memory module temperatures".into(),
+            available: problem.is_none(),
+            detail: "i801: 0 with a temperature sensor".into(),
+            problem,
+        };
+        let none = feature(Some(FeatureProblem::NoModuleSensor));
+        assert_eq!(
+            feature_text(&none, &ready(), false, Language::PortugueseBrazil),
+            "Indisponível. Nenhum módulo de memória com sensor de temperatura foi encontrado.",
+            "(simple level): expected the reason without the technical detail"
+        );
+        assert_eq!(
+            feature_text(&none, &ready(), true, Language::English),
+            "Not available. No memory module with a temperature sensor was found. I801: 0 with a temperature sensor.",
+            "(advanced level): expected the detail after the reason"
+        );
+        let found = feature(None);
+        assert_eq!(feature_text(&found, &ready(), false, Language::Spanish), "Disponible.");
+        // The driver's own sentence says why; its detail would repeat it.
+        let needs =
+            Feature { detail: "Needs PawnIO".into(), ..feature(Some(FeatureProblem::NeedsDriver)) };
+        assert_eq!(
+            feature_text(&needs, &DriverState::Missing, true, Language::French),
+            "Non disponible. PawnIO n'est pas installé."
+        );
+        assert_eq!(feature_title(&found, Language::French), "Température des barrettes de mémoire");
+        let unknown = Feature { key: "gpu-sensors".into(), title: "Graphics".into(), ..found };
+        assert_eq!(
+            feature_title(&unknown, Language::French),
+            "Graphics",
+            "(unknown key): expected the service's name"
+        );
+    }
+
+    #[test]
+    fn every_feature_problem_is_worded_in_each_language() {
+        let problems = [
+            FeatureProblem::NeedsDriver,
+            FeatureProblem::NotInBuild,
+            FeatureProblem::ProcessorUnsupported,
+            FeatureProblem::NoSensorChip,
+            FeatureProblem::MachineUnsupported,
+            FeatureProblem::NoModuleSensor,
+            FeatureProblem::Unreadable,
+            FeatureProblem::FansReadOnly(FanReadOnly::NotValidated),
+        ];
+        let english = Language::English;
+        for language in Language::ALL {
+            for problem in &problems {
+                let text = feature_problem_text(problem, &DriverState::Missing, language);
+                assert!(
+                    text.ends_with('.'),
+                    "({language:?} {problem:?}): expected a sentence | received: {text:?}"
+                );
+                if language != english {
+                    let source = feature_problem_text(problem, &DriverState::Missing, english);
+                    assert_ne!(text, source, "({language:?} {problem:?}): expected a translation");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_read_only_reason_is_worded_in_each_language() {
+        let reasons = [
+            FanReadOnly::NeedsDriver,
+            FanReadOnly::NoBoardName,
+            FanReadOnly::ChipWithoutControl { chip: "IT8688E".into() },
+            FanReadOnly::NoChip,
+            FanReadOnly::NotInCatalog,
+            FanReadOnly::NotValidated,
+            FanReadOnly::ChipMismatch { catalog: "NCT6779D".into(), detected: "NCT6776F".into() },
+            FanReadOnly::CatalogUnread { detail: "(boards.toml): line 3".into() },
+        ];
+        for language in Language::ALL {
+            for reason in &reasons {
+                let text = fan_read_only_text(reason, language);
+                assert!(
+                    text.ends_with('.'),
+                    "({language:?} {reason:?}): expected a sentence | received: {text:?}"
+                );
+                if language != Language::English {
+                    let english = reason.to_string();
+                    assert!(
+                        !text.to_lowercase().contains(&english.to_lowercase()),
+                        "({language:?} {reason:?}): expected no English | received: {text:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -6265,14 +6589,19 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             board: board.into(),
             channels: Vec::new(),
         };
-        let unknown = fan_channels_missing_text(&fans(read_only("x"), ""), Language::English);
+        let unknown = fan_channels_missing_text(
+            &fans(read_only(FanReadOnly::NotInCatalog), ""),
+            Language::English,
+        );
         assert_eq!(
             unknown,
             "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
             "(board unknown): expected the catalog named | received: {unknown:?}"
         );
-        let known =
-            fan_channels_missing_text(&fans(read_only("x"), " Fake board "), Language::English);
+        let known = fan_channels_missing_text(
+            &fans(read_only(FanReadOnly::NotInCatalog), " Fake board "),
+            Language::English,
+        );
         assert_eq!(
             known,
             "The catalog lists no fan channels for Fake board. Raw fan speeds are on the Sensors page.",

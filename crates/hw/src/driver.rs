@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use syspilot_pawnio::{Error, Executor, INSTALL_URL, PawnIo, Version, status};
-use syspilot_proto::message::{DriverState, Feature, InfoSection};
+use syspilot_proto::message::{DriverState, Feature, FeatureProblem, InfoSection};
 
 use crate::bus::pawn::{PawnMsr, PawnPchThermal, PawnSmbus, PawnSmn, PawnSuperIo};
 use crate::bus::{BusKind, BusLocks, Msr, PchThermal, Smbus, Smn, SuperIo, SystemBusLocks};
@@ -224,11 +224,12 @@ pub fn probe_with(platform: &dyn Platform) -> DriverProbe {
         ]
     } else {
         let detail = needs_driver(&state);
+        let needs = || Outcome::unavailable(FeatureProblem::NeedsDriver, &detail);
         [
-            (CPU_SENSORS, "Processor temperature and power", Outcome::unavailable(&detail)),
-            (BOARD_SENSORS, "Motherboard fans and temperatures", Outcome::unavailable(&detail)),
-            (MEMORY_SENSORS, "Memory module temperatures", Outcome::unavailable(&detail)),
-            (CHIPSET_SENSORS, "Chipset temperature", Outcome::unavailable(&detail)),
+            (CPU_SENSORS, "Processor temperature and power", needs()),
+            (BOARD_SENSORS, "Motherboard fans and temperatures", needs()),
+            (MEMORY_SENSORS, "Memory module temperatures", needs()),
+            (CHIPSET_SENSORS, "Chipset temperature", needs()),
         ]
     };
 
@@ -242,6 +243,7 @@ pub fn probe_with(platform: &dyn Platform) -> DriverProbe {
             title: title.to_owned(),
             available: outcome.available,
             detail: outcome.detail,
+            problem: outcome.problem,
         });
         providers.extend(outcome.providers);
         info.extend(outcome.info);
@@ -252,6 +254,7 @@ pub fn probe_with(platform: &dyn Platform) -> DriverProbe {
         title: "Fan control".to_owned(),
         available: false,
         detail: "Not part of this version".to_owned(),
+        problem: Some(FeatureProblem::NotInBuild),
     });
     DriverProbe { state, features, providers, info, super_io_chip }
 }
@@ -285,10 +288,20 @@ fn needs_driver(state: &DriverState) -> String {
     }
 }
 
+/// A feature whose driver module couldn't be used.
+fn module_failed(error: &ModuleError) -> Outcome {
+    let problem = match error {
+        ModuleError::Refused { .. } => FeatureProblem::MachineUnsupported,
+        _ => FeatureProblem::Unreadable,
+    };
+    Outcome::unavailable(problem, &error.plain())
+}
+
 /// What one feature found.
 struct Outcome {
     available: bool,
     detail: String,
+    problem: Option<FeatureProblem>,
     providers: Vec<Box<dyn Provider>>,
     info: Vec<InfoSection>,
     /// The Super I/O chip, for the board feature.
@@ -296,10 +309,11 @@ struct Outcome {
 }
 
 impl Outcome {
-    fn unavailable(detail: &str) -> Self {
+    fn unavailable(problem: FeatureProblem, detail: &str) -> Self {
         Self {
             available: false,
             detail: detail.to_owned(),
+            problem: Some(problem),
             providers: Vec::new(),
             info: Vec::new(),
             chip: None,
@@ -310,6 +324,7 @@ impl Outcome {
         Self {
             available: true,
             detail: detail.to_owned(),
+            problem: None,
             providers: vec![Box::new(provider)],
             info: Vec::new(),
             chip: None,
@@ -327,31 +342,33 @@ fn probe_cpu(platform: &dyn Platform) -> Outcome {
     let topology = match platform.cpu_topology() {
         Ok(topology) => topology,
         Err(reason) => {
-            return Outcome::unavailable(&format!(
-                "The processor layout couldn't be read: {reason}"
-            ));
+            return Outcome::unavailable(
+                FeatureProblem::Unreadable,
+                &format!("The processor layout couldn't be read: {reason}"),
+            );
         }
     };
     match identity.vendor {
         Vendor::Intel => {
             let msr = match platform.msr() {
                 Ok(msr) => msr,
-                Err(error) => return Outcome::unavailable(&error.plain()),
+                Err(error) => return module_failed(&error),
             };
             match IntelCpuProvider::probe(&identity, &topology, msr, platform.clock()) {
                 Ok(provider) => {
                     let detail = provider.summary().to_owned();
                     Outcome::found(provider, &detail)
                 }
-                Err(error) => Outcome::unavailable(&format!(
-                    "The processor's sensors couldn't be read: {error}"
-                )),
+                Err(error) => Outcome::unavailable(
+                    FeatureProblem::Unreadable,
+                    &format!("The processor's sensors couldn't be read: {error}"),
+                ),
             }
         }
         Vendor::Amd => {
             let AmdBuses { msr, smn } = match platform.amd_buses() {
                 Ok(buses) => buses,
-                Err(error) => return Outcome::unavailable(&error.plain()),
+                Err(error) => return module_failed(&error),
             };
             match AmdCpuProvider::probe(
                 &identity,
@@ -365,15 +382,19 @@ fn probe_cpu(platform: &dyn Platform) -> Outcome {
                     let detail = provider.summary().to_owned();
                     Outcome::found(provider, &detail)
                 }
-                Err(error) => Outcome::unavailable(&format!(
-                    "The processor's sensors couldn't be read: {error}"
-                )),
+                Err(error) => Outcome::unavailable(
+                    FeatureProblem::Unreadable,
+                    &format!("The processor's sensors couldn't be read: {error}"),
+                ),
             }
         }
-        Vendor::Other => Outcome::unavailable(&format!(
-            "Only Intel and AMD processors are supported, and this one is {}",
-            identity.brand
-        )),
+        Vendor::Other => Outcome::unavailable(
+            FeatureProblem::ProcessorUnsupported,
+            &format!(
+                "Only Intel and AMD processors are supported, and this one is {}",
+                identity.brand
+            ),
+        ),
     }
 }
 
@@ -381,15 +402,16 @@ fn probe_board(platform: &dyn Platform) -> Outcome {
     let locks = platform.locks();
     let mut scanner = match platform.super_io() {
         Ok(io) => io,
-        Err(error) => return Outcome::unavailable(&error.plain()),
+        Err(error) => return module_failed(&error),
     };
     let detection = {
         let _isa = match locks.acquire(BusKind::Isa) {
             Ok(guard) => guard,
             Err(error) => {
-                return Outcome::unavailable(&format!(
-                    "The motherboard's chip couldn't be scanned: {error}"
-                ));
+                return Outcome::unavailable(
+                    FeatureProblem::Unreadable,
+                    &format!("The motherboard's chip couldn't be scanned: {error}"),
+                );
             }
         };
         detect(scanner.as_mut())
@@ -405,22 +427,23 @@ fn probe_board(platform: &dyn Platform) -> Outcome {
         } else {
             "No sensor chip answered on the standard ports".to_owned()
         };
-        return Outcome::unavailable(&detail);
+        return Outcome::unavailable(FeatureProblem::NoSensorChip, &detail);
     };
     // The module remembers the slot and the I/O ranges it learned, so the
     // provider gets a handle of its own.
     let io = match platform.super_io() {
         Ok(io) => io,
-        Err(error) => return Outcome::unavailable(&error.plain()).with_chip(chip),
+        Err(error) => return module_failed(&error).with_chip(chip),
     };
     match SuperIoProvider::open(chip, io, locks) {
         Ok(provider) => {
             let detail = provider.summary().to_owned();
             Outcome::found(provider, &detail).with_chip(chip)
         }
-        Err(error) => Outcome::unavailable(&format!(
-            "The motherboard's sensor chip couldn't be read: {error}"
-        ))
+        Err(error) => Outcome::unavailable(
+            FeatureProblem::Unreadable,
+            &format!("The motherboard's sensor chip couldn't be read: {error}"),
+        )
         .with_chip(chip),
     }
 }
@@ -428,19 +451,22 @@ fn probe_board(platform: &dyn Platform) -> Outcome {
 fn probe_memory(platform: &dyn Platform) -> Outcome {
     let SmbusAccess { bus, controller } = match platform.smbus() {
         Ok(access) => access,
-        Err(error) => return Outcome::unavailable(&error.plain()),
+        Err(error) => return module_failed(&error),
     };
     match DimmProvider::probe(bus, platform.locks(), &controller) {
         Ok(probed) => {
             let mut outcome = match probed.provider {
                 Some(provider) => Outcome::found(provider, &probed.summary),
                 // The summary says what was scanned and why nothing was found.
-                None => Outcome::unavailable(&probed.summary),
+                None => Outcome::unavailable(FeatureProblem::NoModuleSensor, &probed.summary),
             };
             outcome.info = probed.info;
             outcome
         }
-        Err(error) => Outcome::unavailable(&format!("The memory bus couldn't be scanned: {error}")),
+        Err(error) => Outcome::unavailable(
+            FeatureProblem::Unreadable,
+            &format!("The memory bus couldn't be scanned: {error}"),
+        ),
     }
 }
 
@@ -452,14 +478,15 @@ fn probe_chipset(platform: &dyn Platform) -> Outcome {
         let _pci = match locks.acquire(BusKind::Pci) {
             Ok(guard) => guard,
             Err(error) => {
-                return Outcome::unavailable(&format!(
-                    "The chipset's thermal sensor couldn't be looked up: {error}"
-                ));
+                return Outcome::unavailable(
+                    FeatureProblem::Unreadable,
+                    &format!("The chipset's thermal sensor couldn't be looked up: {error}"),
+                );
             }
         };
         match platform.pch_thermal() {
             Ok(access) => access,
-            Err(error) => return Outcome::unavailable(&error.plain()),
+            Err(error) => return module_failed(&error),
         }
     };
     match PchThermalProvider::probe(access.sensor, &access.description) {
@@ -467,9 +494,10 @@ fn probe_chipset(platform: &dyn Platform) -> Outcome {
             let detail = provider.summary().to_owned();
             Outcome::found(provider, &detail)
         }
-        Err(error) => {
-            Outcome::unavailable(&format!("The chipset temperature couldn't be read: {error}"))
-        }
+        Err(error) => Outcome::unavailable(
+            FeatureProblem::Unreadable,
+            &format!("The chipset temperature couldn't be read: {error}"),
+        ),
     }
 }
 

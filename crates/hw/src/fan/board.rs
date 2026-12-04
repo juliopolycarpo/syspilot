@@ -40,6 +40,7 @@ use std::fmt;
 use std::path::Path;
 
 use serde::Deserialize;
+use syspilot_proto::message::FanReadOnly;
 
 use crate::chips::nct67xx::Chip;
 
@@ -383,6 +384,19 @@ impl fmt::Display for ReadOnlyReason {
                 catalog.name(),
                 detected.name()
             ),
+        }
+    }
+}
+
+impl From<ReadOnlyReason> for FanReadOnly {
+    fn from(reason: ReadOnlyReason) -> Self {
+        match reason {
+            ReadOnlyReason::UnknownBoard => Self::NotInCatalog,
+            ReadOnlyReason::NotValidated => Self::NotValidated,
+            ReadOnlyReason::ChipMismatch { catalog, detected } => Self::ChipMismatch {
+                catalog: catalog.name().to_owned(),
+                detected: detected.name().to_owned(),
+            },
         }
     }
 }
