@@ -18,8 +18,8 @@ use syspilot_proto::message::{
     UpdateStatus, WindowsAction, tuning_history_id,
 };
 use syspilot_proto::power::{
-    BALANCED_PLAN, POWER_SETTINGS, PlanRef, PowerChange, PowerConfig, PowerHardware, PowerPart,
-    PowerPlanStatus, PowerProblem, PowerSettingValue, PowerStatus,
+    BALANCED_PLAN, POWER_SETTINGS, PlanCount, PlanRef, PowerChange, PowerConfig, PowerHardware,
+    PowerPart, PowerPlanStatus, PowerProblem, PowerSettingValue, PowerStatus,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::region::{
@@ -33,7 +33,6 @@ use syspilot_proto::tuning::{
 };
 
 use crate::backend::{Backend, Change, Failure, Listener};
-use crate::model::power::HELD_BACK_TEXT;
 use crate::model::{Hardware, Snapshot, unix_now};
 
 /// The built-in catalog, so the demo shows the real texts.
@@ -409,9 +408,13 @@ fn profile_for(states: &[EntryStatus]) -> Profile {
     }
 }
 
-/// The demo's plan-switch line, in the service's words.
-const SWITCHED_TO_BATTERY_PLAN: &str =
-    r#"Switched to "Quiet on battery" because the PC is on battery"#;
+/// The demo's plan-switch line, as the service sends it.
+fn switched_to_battery_plan() -> HistoryNote {
+    HistoryNote::PowerSwitched {
+        plan: PlanRef { guid: DEMO_QUIET_PLAN.into(), name: Some("Quiet on battery".into()) },
+        on_battery: true,
+    }
+}
 
 /// The demo card's line about values set again, as the service sends it. The
 /// card's setting lists two values (see [`tuning_settings`]).
@@ -427,19 +430,20 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
         detail: detail.to_owned(),
         note: None,
     };
-    let noted = |ago: u64, id: &str, kind, note: HistoryNote| HistoryEvent {
+    let noted = |ago: u64, id: &str, kind, detail: &str, note: HistoryNote| HistoryEvent {
         unix_secs: now - ago,
         id: id.to_owned(),
         kind,
-        detail: String::new(),
+        detail: detail.to_owned(),
         note: Some(note),
     };
     let mut events = vec![
-        event(
+        noted(
             95,
             "privacy.web-search",
             HistoryKind::Contested,
-            "Changed 20 times in one minute; paused for 15 minutes",
+            r"HKCU\Software\Policies\Microsoft\Windows\Explorer\DisableSearchBoxSuggestions = dword:1",
+            HistoryNote::Contested { value: "dword:0".into(), retry_secs: 900 },
         ),
         event(
             160,
@@ -447,25 +451,39 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
             HistoryKind::Restored,
             r"HKCU\Software\Policies\Microsoft\Windows\Explorer\DisableSearchBoxSuggestions: dword:0 → dword:1",
         ),
-        event(
+        noted(
             1500,
             POWER_HISTORY_ID,
             HistoryKind::Restored,
-            r#"Put back 2 settings of "Balanced" after the PC woke up"#,
+            "",
+            HistoryNote::PowerPutBack {
+                plan_in_use: None,
+                settings: vec![PlanCount {
+                    plan: PlanRef { guid: BALANCED_PLAN.into(), name: Some("Balanced".into()) },
+                    count: 2,
+                }],
+                switches: Vec::new(),
+                cause: Some(HistoryCause::Wake),
+            },
         ),
         // The line a laptop sees most: a plan switch when it's unplugged.
-        event(3000, POWER_HISTORY_ID, HistoryKind::Applied, SWITCHED_TO_BATTERY_PLAN),
+        noted(3000, POWER_HISTORY_ID, HistoryKind::Applied, "", switched_to_battery_plan()),
         event(
             5400,
             "privacy.diagnostic-data-required",
             HistoryKind::Restored,
             r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection\AllowTelemetry: dword:3 → dword:1",
         ),
-        event(
+        noted(
             9100,
             "security.memory-integrity",
             HistoryKind::Refused,
-            "Access denied: the value is managed by policy",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity\Enabled = dword:1",
+            HistoryNote::NotEnforceable(SystemError {
+                context: r"write HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity\Enabled".into(),
+                kind: SystemErrorKind::AccessDenied,
+                code: 5,
+            }),
         ),
         event(
             86_400 + 300,
@@ -489,18 +507,19 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
     if scenario == Scenario::PowerHeld {
         // The newest line, so that the history says what the Power page's
         // banner does.
-        let held = event(20, POWER_HISTORY_ID, HistoryKind::Contested, HELD_BACK_TEXT);
+        let held =
+            noted(20, POWER_HISTORY_ID, HistoryKind::Contested, "", HistoryNote::PowerHeldBack);
         events.insert(0, held);
     }
     // A PC with no card to tune has no lines about one.
     if scenario != Scenario::TuningNone {
         let card = tuning_history_id(DEMO_CARD);
         // The driver forgot the card's two saved values over a restart.
-        events.push(noted(4200, &card, HistoryKind::Restored, SET_AFTER_RESTART));
+        events.push(noted(4200, &card, HistoryKind::Restored, "", SET_AFTER_RESTART));
         if scenario == Scenario::TuningHeld {
             // The newest line, so that the history says what the card's
             // badge does.
-            events.push(noted(10, &card, HistoryKind::Contested, HistoryNote::TuningHeld));
+            events.push(noted(10, &card, HistoryKind::Contested, "", HistoryNote::TuningHeld));
         }
         // The lines of the tuning go among the others by their time.
         events.sort_by_key(|event| std::cmp::Reverse(event.unix_secs));
@@ -1366,14 +1385,33 @@ fn status_and_profile(
     }
 }
 
+/// What the actions of the entry `id` set, one after another, as the
+/// service's history line describes them; empty for an unknown entry.
+fn described(snapshot: &Snapshot, id: &str) -> String {
+    let tweak = snapshot.catalog.tweaks.iter().find(|tweak| tweak.id == id);
+    let actions: Vec<&Action> = match tweak {
+        Some(tweak) => tweak.actions.iter().collect(),
+        None => snapshot
+            .profile
+            .iter()
+            .flat_map(|profile| &profile.custom)
+            .filter(|custom| custom.id == id)
+            .map(|custom| &custom.action)
+            .collect(),
+    };
+    actions.iter().map(|action| action.describe()).collect::<Vec<_>>().join("; ")
+}
+
 /// Applies a request to the demo snapshot the way the service would.
 fn apply(scenario: Scenario, snapshot: &mut Snapshot, request: &Request) -> Result<(), Failure> {
+    // What the entry sets, as the service's line describes it. Nothing on
+    // the PC changes: the demo only writes the line.
     let record = |snapshot: &mut Snapshot, id: &str, kind| {
         let event = HistoryEvent {
             unix_secs: unix_now(),
             id: id.to_owned(),
             kind,
-            detail: "Demo: nothing was changed on this PC".into(),
+            detail: described(snapshot, id),
             note: None,
         };
         snapshot.history.insert(0, event);
@@ -1924,6 +1962,33 @@ mod tests {
         assert!(!power_of(&demo).0.held_back, "(apply again): expected nothing held back");
     }
 
+    /// The service sends what a line says as a note, and the demo does too,
+    /// so no line of it reaches the app in English.
+    #[test]
+    fn the_demo_history_is_worded_in_the_apps_language() {
+        use crate::model::history::history_line_text;
+        use syspilot_text::Language;
+        let demo = DemoBackend::new(Scenario::PowerHeld);
+        demo.send(&Request::SetTweak { id: "other.widgets".into(), enabled: true }).unwrap();
+        let snapshot = demo.load().unwrap();
+        for event in &snapshot.history {
+            let text = history_line_text(event, Language::PortugueseBrazil);
+            for english in ["Put back", "Switched", "Changed", "Access denied", "Demo:", "kept"] {
+                assert!(
+                    !text.contains(english),
+                    "({}): expected no English {english:?} | received: {text:?}",
+                    event.id
+                );
+            }
+        }
+        let widgets = snapshot.history.first().unwrap();
+        assert!(
+            widgets.detail.contains("AllowNewsAndInterests"),
+            "(line of a request): expected what the entry sets, as the service describes it | received: {:?}",
+            widgets.detail
+        );
+    }
+
     #[test]
     fn turning_a_tweak_on_changes_state_profile_and_history() {
         let demo = DemoBackend::new(Scenario::Healthy);
@@ -1946,7 +2011,7 @@ mod tests {
         let power_lines = |scenario| -> Vec<(HistoryKind, String)> {
             let snapshot = DemoBackend::new(scenario).load().unwrap();
             let lines = snapshot.history.into_iter().filter(|event| event.id == POWER_HISTORY_ID);
-            lines.map(|event| (event.kind, event.detail)).collect()
+            lines.map(|event| (event.kind, event.text())).collect()
         };
         let healthy = power_lines(Scenario::Healthy);
         assert_eq!(
@@ -1956,14 +2021,17 @@ mod tests {
                     HistoryKind::Restored,
                     r#"Put back 2 settings of "Balanced" after the PC woke up"#.to_owned(),
                 ),
-                (HistoryKind::Applied, SWITCHED_TO_BATTERY_PLAN.to_owned()),
+                (
+                    HistoryKind::Applied,
+                    r#"Switched to "Quiet on battery" because the PC is on battery"#.to_owned(),
+                ),
             ],
             "(healthy demo): expected a put-back line, then an older plan switch"
         );
         let held = power_lines(Scenario::PowerHeld);
         assert_eq!(
             held.first(),
-            Some(&(HistoryKind::Contested, HELD_BACK_TEXT.to_owned())),
+            Some(&(HistoryKind::Contested, syspilot_proto::power::HELD_BACK_TEXT.to_owned())),
             "(held demo): expected the hold-back as the newest power line | received: {held:?}"
         );
         assert_eq!(
