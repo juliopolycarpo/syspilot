@@ -324,7 +324,7 @@ fn language_and_keyboard(
         "languages-detail",
         widgets::dim(ui_lang.pick(Text {
             en: "Apps that use your language take the first one they know. Keyboards switch with Windows key+Space.",
-            pt_br: "Aplicativos que seguem seu idioma usam o primeiro que conhecem. Alterne teclados com tecla Windows+Espaço.",
+            pt_br: "Aplicativos que seguem seu idioma usam o primeiro que conhecem. Alterne os teclados com a tecla Windows+Espaço.",
         })),
     ));
     for (index, language) in user.languages.iter().enumerate() {

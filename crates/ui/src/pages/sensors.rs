@@ -156,19 +156,7 @@ fn sensor_row(stacked: bool, advanced: bool, label: &str, parts: RowParts) -> Vi
 /// Simple level only their number, since showing one is an Advanced action.
 fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>) -> View {
     if app.level() == ViewLevel::Simple {
-        let line = match app.language {
-            Language::English => format!(
-                "{} hidden readings can be shown again at the Advanced level.",
-                hidden.len()
-            ),
-            Language::PortugueseBrazil if hidden.len() == 1 => {
-                "1 leitura oculta pode ser exibida novamente no nível Avançado.".to_owned()
-            }
-            Language::PortugueseBrazil => format!(
-                "{} leituras ocultas podem ser exibidas novamente no nível Avançado.",
-                hidden.len()
-            ),
-        };
+        let line = model::hidden_readings_note(hidden.len(), app.language);
         return widgets::caption(line).into();
     }
     let rows = hidden.iter().map(|sensor| {
@@ -240,17 +228,7 @@ fn per_unit_readings(
     context: &ViewContext<App>,
 ) -> View {
     if app.level() == ViewLevel::Simple {
-        let line = match app.language {
-            Language::English => {
-                format!("{} more readings are listed at the Advanced level.", sensors.len())
-            }
-            Language::PortugueseBrazil if sensors.len() == 1 => {
-                "Mais 1 leitura aparece no nível Avançado.".to_owned()
-            }
-            Language::PortugueseBrazil => {
-                format!("Mais {} leituras aparecem no nível Avançado.", sensors.len())
-            }
-        };
+        let line = model::more_readings_note(sensors.len(), app.language);
         return widgets::caption(line).into();
     }
     let unfolded = app.unfolded.contains(&device.name);

@@ -152,6 +152,14 @@ fn choice_label(label: &'static str, language: Language) -> &'static str {
     choice_text(label).map_or(label, |text| language.pick(text))
 }
 
+/// Why a plan can't be renamed before the plans have loaded.
+pub fn plans_not_loaded(language: Language) -> &'static str {
+    language.pick(Text {
+        en: "Wait for the plans to load and try again.",
+        pt_br: "Aguarde os planos carregarem e tente novamente.",
+    })
+}
+
 /// Localized [`SAME_AS_PLUGGED_IN`] label.
 pub fn same_as_plugged_in(language: Language) -> &'static str {
     language.pick(Text { en: SAME_AS_PLUGGED_IN, pt_br: "Igual ao da tomada" })
@@ -780,7 +788,7 @@ pub fn keep_detail(config: Option<&PowerConfig>, language: Language) -> &'static
         }),
         Some(_) => language.pick(Text {
             en: "Ticked, SysPilot applies the plans, their settings, hibernation and fast startup again at every start and wake, and puts them back when Windows or an app changes them. Unticked, each change is made once and left alone.",
-            pt_br: "Marcado, o SysPilot reaplica os planos, suas configurações, a hibernação e a inicialização rápida a cada inicialização e retorno da suspensão, e os restaura quando o Windows ou um aplicativo os altera. Desmarcado, cada alteração é feita uma vez e mantida como ficar.",
+            pt_br: "Marcado, o SysPilot reaplica os planos, suas configurações, a hibernação e a inicialização rápida a cada inicialização e retorno da suspensão, e os restaura quando o Windows ou um aplicativo os altera. Desmarcado, cada alteração é feita uma vez e não é mais acompanhada.",
         }),
     }
 }
@@ -1900,6 +1908,7 @@ mod tests {
         assert_eq!(timeout_text(7200, pt), "2 horas");
         assert_eq!(timeout_text(1, pt), "1 segundo");
         assert_eq!(timeout_text(90, pt), "90 segundos");
+        assert_eq!(plans_not_loaded(pt), "Aguarde os planos carregarem e tente novamente.");
 
         let power = laptop();
         assert_eq!(plan_badge(&power, BALANCED_PLAN, pt).map(|badge| badge.text), Some("Ativo"));

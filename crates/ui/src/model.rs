@@ -519,6 +519,40 @@ fn ends_a_sentence(text: &str) -> bool {
         && text.rfind('(').is_some_and(|open| text[..open].trim_end().ends_with(MARKS))
 }
 
+/// What the Simple level says of the `count` readings the user hid.
+pub fn hidden_readings_note(count: usize, language: Language) -> String {
+    match language {
+        Language::English if count == 1 => {
+            "1 hidden reading can be shown again at the Advanced level.".to_owned()
+        }
+        Language::English => {
+            format!("{count} hidden readings can be shown again at the Advanced level.")
+        }
+        Language::PortugueseBrazil if count == 1 => {
+            "1 leitura oculta pode ser exibida novamente no nível Avançado.".to_owned()
+        }
+        Language::PortugueseBrazil => {
+            format!("{count} leituras ocultas podem ser exibidas novamente no nível Avançado.")
+        }
+    }
+}
+
+/// What the Simple level says of a device's `count` readings it leaves out.
+pub fn more_readings_note(count: usize, language: Language) -> String {
+    match language {
+        Language::English if count == 1 => {
+            "1 more reading is listed at the Advanced level.".to_owned()
+        }
+        Language::English => format!("{count} more readings are listed at the Advanced level."),
+        Language::PortugueseBrazil if count == 1 => {
+            "Mais 1 leitura aparece no nível Avançado.".to_owned()
+        }
+        Language::PortugueseBrazil => {
+            format!("Mais {count} leituras aparecem no nível Avançado.")
+        }
+    }
+}
+
 /// `2 d 4 h`, `2 h 5 min`, `41 s`: the two most significant units.
 pub fn duration_text(seconds: u64) -> String {
     syspilot_text::format::duration(seconds)
@@ -3423,6 +3457,40 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "As páginas podem demorar um pouco mais para abrir.",
             "(PT-BR side effects): expected the overlay's text"
         );
+    }
+
+    #[test]
+    fn reading_counts_agree_with_their_number() {
+        for (count, english, portuguese) in [
+            (
+                1,
+                "1 hidden reading can be shown again at the Advanced level.",
+                "1 leitura oculta pode ser exibida novamente no nível Avançado.",
+            ),
+            (
+                3,
+                "3 hidden readings can be shown again at the Advanced level.",
+                "3 leituras ocultas podem ser exibidas novamente no nível Avançado.",
+            ),
+        ] {
+            assert_eq!(hidden_readings_note(count, Language::English), english);
+            assert_eq!(hidden_readings_note(count, Language::PortugueseBrazil), portuguese);
+        }
+        for (count, english, portuguese) in [
+            (
+                1,
+                "1 more reading is listed at the Advanced level.",
+                "Mais 1 leitura aparece no nível Avançado.",
+            ),
+            (
+                2,
+                "2 more readings are listed at the Advanced level.",
+                "Mais 2 leituras aparecem no nível Avançado.",
+            ),
+        ] {
+            assert_eq!(more_readings_note(count, Language::English), english);
+            assert_eq!(more_readings_note(count, Language::PortugueseBrazil), portuguese);
+        }
     }
 
     #[test]

@@ -251,7 +251,7 @@ impl App {
                     .power_status()
                     .map(|power| self.power_form.rename_change(power, self.language));
                 match made
-                    .unwrap_or_else(|| Err("Wait for the plans to load and try again.".into()))
+                    .unwrap_or_else(|| Err(power_model::plans_not_loaded(self.language).into()))
                 {
                     Ok(change) => {
                         self.notice = None;

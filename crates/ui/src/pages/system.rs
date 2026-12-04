@@ -37,7 +37,7 @@ pub fn view(app: &App) -> View {
         (language.pick(Text { en: "Computer", pt_br: "Computador" }), summary.computer.clone()),
         (language.pick(Text { en: "Model", pt_br: "Modelo" }), summary.model.clone()),
         (language.pick(Text { en: "Processor", pt_br: "Processador" }), summary.cpu.clone()),
-        (language.pick(Text { en: "Graphics", pt_br: "Gráficos" }), summary.gpus.join(", ")),
+        (language.pick(Text { en: "Graphics", pt_br: "Placa de vídeo" }), summary.gpus.join(", ")),
         (language.pick(Text { en: "Memory", pt_br: "Memória" }), memory),
         ("Windows", summary.os.clone()),
         ("BIOS", summary.bios.clone()),

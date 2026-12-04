@@ -144,7 +144,7 @@ fn figures(overview: &Overview, language: Language) -> View {
             figure(
                 1,
                 overview.restored.to_string(),
-                language.pick(Text { en: "Times restored", pt_br: "Vezes restaurado" }),
+                language.pick(Text { en: "Times restored", pt_br: "Restaurações" }),
                 language
                     .pick(Text {
                         en: "Something changed a setting and SysPilot put it back",
