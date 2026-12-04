@@ -391,7 +391,7 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
         app.language.pick(Text {
             en: "What this PC's hardware reports, once a second, with the last minute as a line.",
             pt_br: "O que o hardware deste PC relata a cada segundo, com o último minuto em um gráfico de linha.",
-            es: "Lo que informa el hardware de este PC, una vez por segundo, con el último minuto como una línea.",
+            es: "Lo que informa el hardware de este PC, una vez por segundo, con el último minuto como gráfico de líneas.",
             fr: "Ce que signale le matériel de ce PC, une fois par seconde, avec la dernière minute sous forme de courbe.",
         }),
         content,

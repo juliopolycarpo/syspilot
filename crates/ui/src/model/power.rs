@@ -112,7 +112,7 @@ fn setting_title_text(key: &str) -> Option<Text<&'static str>> {
         },
         "wake-timers" => Text {
             en: "Wake timers",
-            pt_br: "Temporizadores de despertar",
+            pt_br: "Temporizadores de ativação",
             es: "Temporizadores de reactivación",
             fr: "Minuteurs de sortie de veille",
         },
@@ -138,7 +138,7 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
     Some(match key {
         "energy-saver-at" => Text {
             en: "From this charge down, Windows dims the screen and limits background activity.",
-            pt_br: "A partir desta carga para baixo, o Windows reduz o brilho da tela e limita atividades em segundo plano.",
+            pt_br: "A partir desta carga, o Windows reduz o brilho da tela e limita atividades em segundo plano.",
             es: "A partir de esta carga, Windows atenúa la pantalla y limita la actividad en segundo plano.",
             fr: "À partir de cette charge, Windows réduit la luminosité de l'écran et limite l'activité en arrière-plan.",
         },
@@ -162,13 +162,13 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
         },
         "hybrid-sleep" => Text {
             en: "Sleep also saves what is open to the disk, so a power cut loses nothing.",
-            pt_br: "A suspensão também salva o que está aberto no disco, evitando perdas se faltar energia.",
+            pt_br: "A suspensão também salva no disco o que está aberto, evitando perdas se faltar energia.",
             es: "La suspensión también guarda en el disco lo que está abierto, así que no se pierde nada si se corta la luz.",
             fr: "La veille enregistre aussi sur le disque ce qui est ouvert\u{a0}: une coupure de courant ne fait rien perdre.",
         },
         "wake-timers" => Text {
             en: "Lets scheduled tasks, such as Windows updates, wake the PC from sleep.",
-            pt_br: "Permite que tarefas agendadas, como atualizações do Windows, despertem o PC da suspensão.",
+            pt_br: "Permite que tarefas agendadas, como atualizações do Windows, tirem o PC da suspensão.",
             es: "Permite que las tareas programadas, como las actualizaciones de Windows, reactiven el PC.",
             fr: "Permet aux tâches planifiées, comme les mises à jour de Windows, de sortir le PC de veille.",
         },
@@ -180,7 +180,7 @@ fn setting_detail_text(key: &str) -> Option<Text<&'static str>> {
         },
         "pcie-link-state" => Text {
             en: "Idle links to devices such as the graphics card use less power. Turn it off if a device misbehaves after waking.",
-            pt_br: "Links ociosos para dispositivos como a placa de vídeo consomem menos energia. Desative se algum dispositivo falhar após despertar.",
+            pt_br: "Links ociosos para dispositivos como a placa de vídeo consomem menos energia. Desative se algum dispositivo falhar após sair da suspensão.",
             es: "Los vínculos inactivos con dispositivos como la tarjeta gráfica consumen menos energía. Desactívala si un dispositivo falla al reactivarse.",
             fr: "Les liaisons inactives vers des appareils comme la carte graphique consomment moins. Désactivez-la si un appareil fonctionne mal à la sortie de veille.",
         },
@@ -684,7 +684,7 @@ pub fn hibernation_switch(hibernation: Option<bool>, language: Language) -> Swit
         usable: hibernation.is_some(),
         detail: language.pick(Text {
             en: HIBERNATION_DETAIL,
-            pt_br: "Salva o que está aberto no disco e desliga o PC, sem consumir energia. A inicialização rápida precisa dela.",
+            pt_br: "Salva no disco o que está aberto e desliga o PC, sem consumir energia. A inicialização rápida precisa dela.",
             es: "Guarda en el disco lo que está abierto y apaga el PC, para que no consuma energía. El inicio rápido la necesita.",
             fr: "Enregistre sur le disque ce qui est ouvert et éteint le PC, qui ne consomme alors plus d'énergie. Le démarrage rapide en a besoin.",
         }),
@@ -1073,7 +1073,7 @@ pub fn plan_settings_detail(
     match (tweaks_follow, can_change) {
         (true, true) => language.pick(Text {
             en: "The settings below, up to the tweaks, belong to this plan. A change applies to this plan only.",
-            pt_br: "As configurações abaixo, até os ajustes, pertencem a este plano. Qualquer alteração vale apenas para este plano.",
+            pt_br: "As configurações abaixo, antes da seção Ajustes, pertencem a este plano. Qualquer alteração vale apenas para este plano.",
             es: "La configuración de abajo, hasta los ajustes, pertenece a este plan. Un cambio se aplica solo a este plan.",
             fr: "Les paramètres ci-dessous, jusqu'aux réglages, appartiennent à ce mode. Une modification ne s'applique qu'à ce mode.",
         }),
@@ -1085,7 +1085,7 @@ pub fn plan_settings_detail(
         }),
         (true, false) => language.pick(Text {
             en: "The settings below, up to the tweaks, belong to this plan.",
-            pt_br: "As configurações abaixo, até os ajustes, pertencem a este plano.",
+            pt_br: "As configurações abaixo, antes da seção Ajustes, pertencem a este plano.",
             es: "La configuración de abajo, hasta los ajustes, pertenece a este plan.",
             fr: "Les paramètres ci-dessous, jusqu'aux réglages, appartiennent à ce mode.",
         }),

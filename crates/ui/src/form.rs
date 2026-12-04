@@ -68,7 +68,7 @@ pub fn start_types(language: Language) -> [&'static str; 4] {
     match language {
         Language::English => ["Automatic", "Automatic (delayed start)", "Manual", "Disabled"],
         Language::PortugueseBrazil => {
-            ["Automático", "Automático (início atrasado)", "Manual", "Desativado"]
+            ["Automático", "Automático (atraso na inicialização)", "Manual", "Desativado"]
         }
         Language::Spanish => {
             ["Automático", "Automático (inicio retrasado)", "Manual", "Deshabilitado"]
@@ -374,7 +374,7 @@ impl CustomForm {
                     self.data.trim()
                 ),
                 Language::PortugueseBrazil => format!(
-                    "Os dados precisam de um número inteiro como 1 ou 0x10, não \"{}\".",
+                    "Os dados precisam ser um número inteiro, como 1 ou 0x10, não \"{}\".",
                     self.data.trim()
                 ),
                 Language::Spanish => format!("Los datos necesitan un número entero como 1 o 0x10, no \"{}\".", self.data.trim()),
@@ -388,7 +388,7 @@ impl CustomForm {
                     self.data.trim()
                 ),
                 Language::PortugueseBrazil => format!(
-                    "Os dados precisam de um número de 0 a 4294967295, não {}. Um número grande (QWORD) aceita valores maiores.",
+                    "Os dados precisam ser um número de 0 a 4294967295, não {}. Um número grande (QWORD) aceita valores maiores.",
                     self.data.trim()
                 ),
                 Language::Spanish => format!("Los datos necesitan un número de 0 a 4294967295, no {}. Un número grande (QWORD) admite más.", self.data.trim()),

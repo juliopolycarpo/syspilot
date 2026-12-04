@@ -267,7 +267,7 @@ fn add_form(app: &App, context: &ViewContext<App>) -> View {
                 "command-note",
                 widgets::caption(language.pick(Text {
                     en: "A command runs at every start or sign-in. SysPilot can't tell whether it's still in effect and can't put back what it changed. The documentation shows how to add a command that tells and one that puts it back.",
-                    pt_br: "Um comando é executado a cada inicialização ou entrada. O SysPilot não consegue saber se ele continua em vigor nem restaurar o que ele alterou. A documentação mostra como adicionar um comando que verifica isso e outro que restaura.",
+                    pt_br: "Um comando é executado a cada inicialização ou entrada na conta. O SysPilot não consegue saber se ele continua em vigor nem restaurar o que ele alterou. A documentação mostra como adicionar um comando que verifica isso e outro que restaura.",
                     es: "Un comando se ejecuta en cada inicio o inicio de sesión. SysPilot no puede saber si sigue en vigor ni restaurar lo que cambió. La documentación muestra cómo agregar un comando que lo comprueba y otro que lo restaura.",
                     fr: "Une commande s'exécute à chaque démarrage ou connexion. SysPilot ne peut pas savoir si elle est toujours en vigueur ni rétablir ce qu'elle a changé. La documentation montre comment ajouter une commande qui le vérifie et une autre qui le rétablit.",
                 })),

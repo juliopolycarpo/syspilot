@@ -118,7 +118,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
     });
     let interval_title = language.pick(Text {
         en: "Seconds between rows",
-        pt_br: "Segundos entre registros",
+        pt_br: "Segundos entre linhas",
         es: "Segundos entre filas",
         fr: "Secondes entre les lignes",
     });
@@ -143,7 +143,7 @@ fn logging(app: &App, context: &ViewContext<App>) -> View {
                     en: "How often a row is written (1 to 3600 s). Old files are removed automatically.",
                     pt_br: "Frequência com que uma linha é gravada (1 a 3600 s). Arquivos antigos são removidos automaticamente.",
                     es: "Cada cuánto se escribe una fila (de 1 a 3600 s). Los archivos antiguos se eliminan automáticamente.",
-                    fr: "La fréquence d'écriture d'une ligne (de 1 à 3600 s). Les anciens fichiers sont supprimés automatiquement.",
+                    fr: "La fréquence d'écriture d'une ligne (de 1 à 3\u{a0}600\u{a0}s). Les anciens fichiers sont supprimés automatiquement.",
                 }),
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::Auto])
@@ -368,7 +368,7 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 language.pick(Text {
                     en: "Off by default; SysPilot remembers your choice. Adds more settings, technical details, fans, tuning, custom actions and history. You can also change this in the title bar.",
                     pt_br: "Desativadas por padrão; o SysPilot lembra sua escolha. Adiciona mais configurações, detalhes técnicos, ventoinhas, ajuste fino, ações personalizadas e histórico. Você também pode alterar isso na barra de título.",
-                    es: "Desactivada de forma predeterminada; SysPilot recuerda tu elección. Agrega más configuraciones, detalles técnicos, ventiladores, ajuste fino, acciones personalizadas e historial. También puedes cambiarla en la barra de título.",
+                    es: "Desactivada de forma predeterminada; SysPilot recuerda tu elección. Al activarla aparecen más configuraciones, detalles técnicos, ventiladores, ajuste fino, acciones personalizadas e historial. También puedes cambiarla en la barra de título.",
                     fr: "Désactivés par défaut\u{a0}; SysPilot mémorise votre choix. Ajoute plus de paramètres, les détails techniques, les ventilateurs, le réglage fin, les actions personnalisées et l'historique. Vous pouvez aussi le changer dans la barre de titre.",
                 }),
                 widgets::check_box(
@@ -405,8 +405,8 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
                 language_label,
                 language.pick(Text {
                     en: "Follows Windows by default, or pick a language for SysPilot.",
-                    pt_br: "Segue o Windows por padrão, ou escolha um idioma para o SysPilot.",
-                    es: "Sigue a Windows de forma predeterminada, o elige un idioma para SysPilot.",
+                    pt_br: "Por padrão, usa o idioma do Windows; você também pode escolher um idioma para o SysPilot.",
+                    es: "De forma predeterminada usa el idioma de Windows; también puedes elegir un idioma para SysPilot.",
                     fr: "Suit Windows par défaut, ou choisissez une langue pour SysPilot.",
                 }),
                 ComboBox::new()
