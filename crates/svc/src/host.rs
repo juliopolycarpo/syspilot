@@ -17,7 +17,7 @@ use syspilot_hw::Hub;
 use syspilot_proto::Instance;
 use syspilot_proto::message::{
     DriverState, ErrorCode, Event as ClientEvent, FanAvailability, Refusal, RefusalReason, Request,
-    Response, ServiceStatus, tuning_history_id,
+    Response, ServiceStatus, StatusProblem, tuning_history_id,
 };
 use syspilot_proto::profile::{FanCurve, UpdateMode};
 use syspilot_proto::sensor::{SectionWriter, SensorList};
@@ -139,7 +139,7 @@ pub struct Host<S> {
     reader_period: Duration,
     /// The driver state the open providers were probed under.
     probed_driver: Option<DriverState>,
-    logger_problem: Option<String>,
+    logger_problem: Option<StatusProblem>,
     /// Requests that need a look at the machine that is still under way.
     /// They are answered when it ends; the loop does not wait for it.
     waiting: Vec<Parked>,
@@ -873,7 +873,9 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         let scheduled = self.next_sample.unwrap_or(now);
         let recorded =
             self.parts.logger.record(scheduled, unix_ms / 1000, hub.list(), hub.values());
-        let problem = recorded.err().map(|error| format!("Sensor logging failed: {error}"));
+        let problem = recorded
+            .err()
+            .map(|error| StatusProblem::SensorLogFailed { detail: error.to_string() });
         if problem.is_some() != self.logger_problem.is_some() {
             self.logger_problem = problem;
             self.broadcast(ClientEvent::StatusChanged, false);
@@ -1334,7 +1336,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
         );
         assert_eq!(
             status.problems,
-            Vec::<String>::new(),
+            Vec::<StatusProblem>::new(),
             "(status problems): expected none | received: {:?}",
             status.problems
         );

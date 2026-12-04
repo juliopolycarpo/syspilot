@@ -17,7 +17,7 @@ use syspilot_engine::os::{Hive, Os, PowerOptions};
 use syspilot_proto::catalog::{Catalog, Tweak};
 use syspilot_proto::message::{
     ErrorCode, Failure, Inapplicable, POWER_HISTORY_ID, REGION_HISTORY_ID, RefusalReason, Request,
-    Response,
+    Response, StatusProblem,
 };
 use syspilot_proto::power::PowerStatus;
 use syspilot_proto::profile::{CustomAction, Profile};
@@ -67,7 +67,7 @@ pub struct Core<S> {
     os_build: u32,
     console: bool,
     fan_control: bool,
-    profile_problem: Option<String>,
+    profile_problem: Option<StatusProblem>,
     /// Why the stored profile's content is unknown: the file exists but can't
     /// be read, or is damaged and can't be kept aside. `profile` is the
     /// default then, and nothing is written over the file: a change is
@@ -80,7 +80,7 @@ pub struct Core<S> {
 struct StoredProfile {
     profile: Profile,
     /// What the status says about the file, when it was set aside.
-    problem: Option<String>,
+    problem: Option<StatusProblem>,
     /// Why the content of the file is unknown. `profile` is the default then.
     unread: Option<String>,
 }
@@ -94,9 +94,7 @@ struct StoredProfile {
 fn read_stored_profile(store: &impl StateStore) -> StoredProfile {
     let unread = |reason: String| StoredProfile {
         profile: Profile::default(),
-        problem: Some(format!(
-            "The saved profile can't be read right now, so SysPilot changes nothing and saves no change until it can. It tries again soon: {reason}"
-        )),
+        problem: Some(StatusProblem::ProfileUnread { detail: reason.clone() }),
         unread: Some(reason),
     };
     let known = |profile, problem| StoredProfile { profile, problem, unread: None };
@@ -109,10 +107,8 @@ fn read_stored_profile(store: &impl StateStore) -> StoredProfile {
         Ok(profile) => known(profile, None),
         Err(problem) => match store.keep_damaged(PROFILE_NAME, REJECTED_PROFILE_NAME) {
             Ok(kept) => {
-                let message = format!(
-                    "The saved profile couldn't be read and was set aside as {kept}; all tweaks were turned off. {problem}"
-                );
-                known(Profile::default(), Some(message))
+                let problem = StatusProblem::ProfileSetAside { kept, detail: problem.to_string() };
+                known(Profile::default(), Some(problem))
             }
             Err(saved) => unread(format!(
                 "profile.toml is damaged ({problem}) and a copy couldn't be kept: {saved}"
@@ -125,7 +121,7 @@ fn read_stored_profile(store: &impl StateStore) -> StoredProfile {
 /// the carried-over one, unless that start would refuse it, as `commit` does.
 /// If it isn't saved, the next start carries it over again. Returns what the
 /// status says when it can't be carried over.
-fn save_carried_over(store: &impl StateStore, profile: &Profile) -> Option<String> {
+fn save_carried_over(store: &impl StateStore, profile: &Profile) -> Option<StatusProblem> {
     match profile.validate() {
         Ok(()) => {
             let _ = store.save(PROFILE_NAME, &profile.to_toml());
@@ -133,9 +129,7 @@ fn save_carried_over(store: &impl StateStore, profile: &Profile) -> Option<Strin
         }
         // No migration makes one today; said so if one ever does, as each
         // later change would be refused for it.
-        Err(problem) => Some(format!(
-            "The saved profile couldn't be carried over to this version, so changes can't be saved. {problem}"
-        )),
+        Err(problem) => Some(StatusProblem::ProfileNotCarriedOver { detail: problem.to_string() }),
     }
 }
 
@@ -489,11 +483,11 @@ impl<S: StateStore + Clone + 'static> Core<S> {
     }
 
     /// Problems the user should see in the status view.
-    pub fn problems(&self) -> Vec<String> {
+    pub fn problems(&self) -> Vec<StatusProblem> {
         let store_problem = self
             .enforcer
             .store_error()
-            .map(|problem| format!("Settings couldn't be saved to disk: {problem}"));
+            .map(|problem| StatusProblem::NotSaved { detail: problem.to_owned() });
         self.profile_problem.iter().cloned().chain(store_problem).collect()
     }
 
@@ -1316,7 +1310,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             stored,
             "(history.toml after a change while it can't be read): expected it untouched"
         );
-        let problems = held.core.problems();
+        let problems: Vec<String> = held.core.problems().iter().map(ToString::to_string).collect();
         assert!(
             problems.iter().any(|problem| problem.contains("the saved history isn't replaced")),
             "(problems while the history can't be read): expected one saying so | received: {problems:?}"
@@ -1931,7 +1925,8 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
 
         let restarted = fixture.restarted();
         assert_eq!(restarted.value("First"), None, "nothing is enabled, so it is reverted");
-        let problems = restarted.core.problems();
+        let problems: Vec<String> =
+            restarted.core.problems().iter().map(ToString::to_string).collect();
         assert_eq!(
             problems,
             ["The saved profile couldn't be read and was set aside as profile.rejected.toml; \
@@ -2009,7 +2004,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             "(profile.toml while it can't be read): expected it untouched"
         );
         assert_eq!(first.store.bytes(REJECTED_PROFILE_NAME), None, "(copy of an unread profile)");
-        let problems = held.core.problems();
+        let problems: Vec<String> = held.core.problems().iter().map(ToString::to_string).collect();
         assert!(
             problems.len() == 1
                 && problems[0].contains("The saved profile can't be read right now"),
@@ -2165,7 +2160,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Core', name = "Che
             Some(b"schema = 1\nenabled = 7".to_vec()),
             "(damaged profile.toml, store working): expected the copy kept"
         );
-        let problems = held.core.problems();
+        let problems: Vec<String> = held.core.problems().iter().map(ToString::to_string).collect();
         assert!(
             problems.len() == 1
                 && problems[0].starts_with("The saved profile couldn't be read and was set aside"),
