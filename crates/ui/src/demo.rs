@@ -17,8 +17,8 @@ use syspilot_proto::message::{
     SystemSummary, UpdateState, UpdateStatus, tuning_history_id,
 };
 use syspilot_proto::power::{
-    BALANCED_PLAN, POWER_SETTINGS, PowerChange, PowerConfig, PowerHardware, PowerPlanStatus,
-    PowerSettingValue, PowerStatus,
+    BALANCED_PLAN, POWER_SETTINGS, PlanRef, PowerChange, PowerConfig, PowerHardware, PowerPart,
+    PowerPlanStatus, PowerProblem, PowerSettingValue, PowerStatus,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::region::{
@@ -882,6 +882,46 @@ fn region_user() -> UserRegionStatus {
     }
 }
 
+/// What the service says when nothing of the power options can be read
+/// while it keeps the plan, eight settings, hibernation and fast startup.
+fn unreadable_power_problems() -> Vec<PowerProblem> {
+    let denied = |context: &str| SystemError {
+        context: context.into(),
+        kind: SystemErrorKind::AccessDenied,
+        code: 5,
+    };
+    let balanced = || PlanRef { guid: BALANCED_PLAN.into(), name: None };
+    let setting = |key: &str| PowerProblem::SettingNotPutBack {
+        setting: key.into(),
+        plan: balanced(),
+        error: denied("read power setting"),
+    };
+    vec![
+        PowerProblem::PlanNotOn { plan: balanced(), error: denied("read the active power plan") },
+        PowerProblem::SwitchNotPutBack {
+            part: PowerPart::Hibernation,
+            error: denied("read the power capabilities"),
+        },
+        PowerProblem::SwitchNotPutBack {
+            part: PowerPart::FastStartup,
+            error: denied("read the fast startup value"),
+        },
+        setting("display-off"),
+        setting("sleep-after"),
+        setting("hibernate-after"),
+        PowerProblem::MoreNotPutBack(5),
+        PowerProblem::Unread { part: PowerPart::Plans, error: denied("list the power plans") },
+        PowerProblem::Unread {
+            part: PowerPart::Hibernation,
+            error: denied("read the power capabilities"),
+        },
+        PowerProblem::Unread {
+            part: PowerPart::FastStartup,
+            error: denied("read the fast startup value"),
+        },
+    ]
+}
+
 fn region_status(scenario: Scenario) -> RegionStatus {
     let held = scenario == Scenario::RegionHeld;
     RegionStatus {
@@ -1045,34 +1085,7 @@ fn power_status(scenario: Scenario) -> PowerStatus {
         // of the eight settings it names three and counts the other five,
         // as the service caps them. With the plan list unread, a plan is
         // named by its GUID.
-        problem: unreadable.then(|| {
-            [
-                format!(
-                    "The plan {BALANCED_PLAN} couldn't be switched on: read the active power plan: access denied (error 5)"
-                ),
-                "Hibernation couldn't be put back: read the power capabilities: access denied (error 5)"
-                    .to_owned(),
-                "Fast startup couldn't be put back: read the fast startup value: access denied (error 5)"
-                    .to_owned(),
-                format!(
-                    "\"Turn off the screen after\" couldn't be put back in plan {BALANCED_PLAN}: read power setting 7516b95f-f776-4464-8c53-06167f40cc99/3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e: access denied (error 5)"
-                ),
-                format!(
-                    "\"Put the PC to sleep after\" couldn't be put back in plan {BALANCED_PLAN}: read power setting 238c9fa8-0aad-41ed-83f4-97be242c8f20/29f6c1db-86da-48c5-9fdb-f2b67b1f44da: access denied (error 5)"
-                ),
-                format!(
-                    "\"Hibernate after\" couldn't be put back in plan {BALANCED_PLAN}: read power setting 238c9fa8-0aad-41ed-83f4-97be242c8f20/9d7815a6-7ee4-497e-8888-515a05f02364: access denied (error 5)"
-                ),
-                "And 5 more kept power settings couldn't be put back".to_owned(),
-                "The power plans couldn't be read: list the power plans: access denied (error 5)"
-                    .to_owned(),
-                "Hibernation couldn't be read: read the power capabilities: access denied (error 5)"
-                    .to_owned(),
-                "Fast startup couldn't be read: read the fast startup value: access denied (error 5)"
-                    .to_owned(),
-            ]
-            .join("\n")
-        }),
+        problems: if unreadable { unreadable_power_problems() } else { Vec::new() },
     }
 }
 
@@ -1780,7 +1793,8 @@ mod tests {
             (None, None),
             "(power-unreadable): expected both switches unread"
         );
-        let problem = power.problem.clone().unwrap_or_default();
+        // As the service's history writes them, a line each.
+        let problem: String = power.problems.iter().map(|problem| format!("{problem}\n")).collect();
         for named in [
             "couldn't be switched on: ",
             "Hibernation couldn't be put back: ",

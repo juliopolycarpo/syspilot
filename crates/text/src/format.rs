@@ -101,6 +101,17 @@ pub fn up_to_date_checked(language: Language, now_unix: u64, checked_unix: u64) 
     }
 }
 
+/// `text` in the quotation marks of `language`: French uses guillemets
+/// with no-break spaces inside.
+pub fn quoted(language: Language, text: &str) -> String {
+    match language {
+        Language::French => format!("«\u{a0}{text}\u{a0}»"),
+        Language::English | Language::PortugueseBrazil | Language::Spanish => {
+            format!("\"{text}\"")
+        }
+    }
+}
+
 /// `items` joined as `language` writes a list: "a", "a and b", "a, b and
 /// c", with no comma before the last.
 pub fn list(language: Language, items: &[&str]) -> String {
@@ -138,6 +149,16 @@ pub fn restored_times(language: Language, count: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotation_marks_are_the_language_s_own() {
+        assert_eq!(quoted(Language::English, "Balanced"), "\"Balanced\"");
+        assert_eq!(quoted(Language::Spanish, "Equilibrado"), "\"Equilibrado\"");
+        assert_eq!(
+            quoted(Language::French, "Utilisation normale"),
+            "«\u{a0}Utilisation normale\u{a0}»"
+        );
+    }
 
     #[test]
     fn a_list_joins_its_last_item_with_the_language_s_and() {

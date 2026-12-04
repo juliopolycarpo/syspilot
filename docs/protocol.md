@@ -32,7 +32,8 @@ version 9 made `ActionState::NotApplicable` carry an `Inapplicable` reason
 that the app words in its own language, instead of English text; version 10 made
 `NotEnforceable` carry a `SystemError` and `Failed` a `Failure`, for the same
 reason; version 11 made `RegionStatus.problems` a list of `RegionProblem`s and
-`ClockStatus.problem` a `JobFailure`.
+`ClockStatus.problem` a `JobFailure`; version 12 made `PowerStatus.problems` a
+list of `PowerProblem`s.
 
 The service closes a connection whose `Hello` has not arrived complete within
 5 seconds (decision 30). A client sends it as soon as it connects. A first

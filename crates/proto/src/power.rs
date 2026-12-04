@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::parse_guid;
 use crate::invalid::{InvalidField, invalid, is_plain_name};
+use crate::message::SystemError;
 
 /// The GUID of the Balanced plan Windows ships, the same on every PC.
 pub const BALANCED_PLAN: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -582,9 +583,148 @@ pub struct PowerStatus {
     /// stopped putting them back until it is asked to apply them again.
     pub held_back: bool,
     /// What went wrong reading or keeping the settings, if it is still so:
-    /// every read that failed, and what the last keeping attempt could not
-    /// do.
-    pub problem: Option<String>,
+    /// why the plan for the power source isn't on, what the last keeping
+    /// attempt could not do, then every read that failed.
+    pub problems: Vec<PowerProblem>,
+}
+
+/// A plan as a problem names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRef {
+    /// The plan's GUID.
+    pub guid: String,
+    /// Its name as Windows lists it; `None` when the list couldn't be read.
+    pub name: Option<String>,
+}
+
+impl std::fmt::Display for PlanRef {
+    /// The name in quotes, or the GUID, which still says which plan it is.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.name {
+            Some(name) => write!(f, "\"{name}\""),
+            None => f.write_str(&self.guid),
+        }
+    }
+}
+
+/// Something of the power options a problem names that is no plan setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PowerPart {
+    /// The list of plans.
+    Plans,
+    /// Which plan is in use.
+    ActivePlan,
+    /// The hibernation switch.
+    Hibernation,
+    /// The fast startup switch.
+    FastStartup,
+}
+
+impl PowerPart {
+    /// The English name at the start of a sentence.
+    fn english(self) -> &'static str {
+        match self {
+            Self::Plans => "The power plans",
+            Self::ActivePlan => "The active power plan",
+            Self::Hibernation => "Hibernation",
+            Self::FastStartup => "Fast startup",
+        }
+    }
+}
+
+/// What went wrong reading or keeping the power options, as data, so that
+/// the app says it in its own language. [`Display`](std::fmt::Display) is
+/// the English of the history and the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PowerProblem {
+    /// The plan chosen for the power source now wasn't switched on.
+    SourcePlanNotOn(SystemError),
+    /// A kept plan couldn't be switched on.
+    PlanNotOn {
+        /// The plan.
+        plan: PlanRef,
+        /// Windows' refusal.
+        error: SystemError,
+    },
+    /// A kept plan is no longer in Windows, so its settings couldn't be put
+    /// back.
+    PlanGone {
+        /// The plan's GUID.
+        plan: String,
+    },
+    /// A kept setting couldn't be put back.
+    SettingNotPutBack {
+        /// The setting's key, as [`power_setting`] knows it.
+        setting: String,
+        /// The plan it is kept in.
+        plan: PlanRef,
+        /// Windows' refusal.
+        error: SystemError,
+    },
+    /// Hibernation or fast startup couldn't be put back.
+    SwitchNotPutBack {
+        /// Which.
+        part: PowerPart,
+        /// Windows' refusal.
+        error: SystemError,
+    },
+    /// Something couldn't be read.
+    Unread {
+        /// What.
+        part: PowerPart,
+        /// Windows' refusal.
+        error: SystemError,
+    },
+    /// A setting of a plan couldn't be read.
+    SettingUnread {
+        /// The setting's key, as [`power_setting`] knows it.
+        setting: String,
+        /// The plan.
+        plan: PlanRef,
+        /// Windows' refusal.
+        error: SystemError,
+    },
+    /// This many more kept settings couldn't be put back, past those named.
+    MoreNotPutBack(u32),
+    /// This many more settings couldn't be read, past those named.
+    MoreUnread(u32),
+}
+
+impl std::fmt::Display for PowerProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let title =
+            |key: &str| power_setting(key).map_or(key.to_owned(), |spec| spec.title.to_owned());
+        match self {
+            Self::SourcePlanNotOn(error) => {
+                write!(f, "The plan for this power source wasn't switched on: {error}")
+            }
+            Self::PlanNotOn { plan, error } => {
+                write!(f, "The plan {plan} couldn't be switched on: {error}")
+            }
+            Self::PlanGone { plan } => write!(
+                f,
+                "The kept plan {plan} is no longer in Windows, so its settings couldn't be put back"
+            ),
+            Self::SettingNotPutBack { setting, plan, error } => {
+                write!(f, "\"{}\" couldn't be put back in plan {plan}: {error}", title(setting))
+            }
+            Self::SwitchNotPutBack { part, error } => {
+                write!(f, "{} couldn't be put back: {error}", part.english())
+            }
+            Self::Unread { part, error } => {
+                write!(f, "{} couldn't be read: {error}", part.english())
+            }
+            Self::SettingUnread { setting, plan, error } => {
+                write!(f, "The \"{}\" setting of {plan} couldn't be read: {error}", title(setting))
+            }
+            Self::MoreNotPutBack(count) => {
+                write!(f, "And {count} more kept power settings couldn't be put back")
+            }
+            Self::MoreUnread(count) => {
+                write!(f, "And {count} more power settings couldn't be read")
+            }
+        }
+    }
 }
 
 impl PowerStatus {
