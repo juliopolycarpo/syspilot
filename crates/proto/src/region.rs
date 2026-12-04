@@ -32,7 +32,7 @@ pub const TIME_ZONE_ID_MAX: usize = 128;
 /// What the page and the history say when SysPilot stopped putting the
 /// settings back because something kept changing them
 /// ([`RegionStatus::held_back`]).
-pub const HELD_BACK_TEXT: &str = "Something kept changing the time and language settings, so SysPilot stopped putting them back until the PC restarts or wakes up.";
+pub const HELD_BACK_TEXT: &str = "Something kept changing the time and language settings, so SysPilot stopped putting them back until the PC restarts or wakes up, or you apply them again.";
 
 /// One language of a user's list, with its keyboards.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
