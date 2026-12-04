@@ -23,10 +23,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use syspilot_proto::message::{UpdateState, UpdateStatus};
+use syspilot_proto::message::{RefusalReason, UpdateState, UpdateStatus};
 use syspilot_proto::profile::UpdateMode;
 use syspilot_proto::update::{
-    CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdaterReport, clear_downloads,
+    CHECK_COMMAND, INSTALL_COMMAND, UPDATER_EXECUTABLE, UpdateFailure, UpdaterReport,
+    clear_downloads,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -74,7 +75,7 @@ impl Job {
 }
 
 /// What a finished job reported, or why it failed.
-pub type Outcome = Result<UpdaterReport, String>;
+pub type Outcome = Result<UpdaterReport, UpdateFailure>;
 
 /// Runs update jobs.
 pub trait Updater {
@@ -87,13 +88,18 @@ pub trait Updater {
 fn outcome_of(succeeded: bool, stdout: &str, stderr: &str) -> Outcome {
     if succeeded {
         return UpdaterReport::parse_line(stdout).ok_or_else(|| {
-            format!("(updater): expected one line of its protocol | received: {stdout:?}")
+            UpdateFailure::Updater(format!(
+                "(updater): expected one line of its protocol | received: {stdout:?}"
+            ))
         });
     }
-    // The first line is the sentence; anything after it is detail.
-    let reason: String =
-        stderr.trim().lines().next().unwrap_or("").chars().take(REASON_MAX).collect();
-    Err(if reason.is_empty() { "The updater ended without saying why.".to_owned() } else { reason })
+    // The first line says what failed; anything after it is detail.
+    Err(match UpdateFailure::parse_stderr(stderr) {
+        UpdateFailure::Updater(words) => {
+            UpdateFailure::Updater(words.chars().take(REASON_MAX).collect())
+        }
+        failure => failure,
+    })
 }
 
 /// Runs the updater executable that sits next to the service's. It is
@@ -143,13 +149,9 @@ fn spawn_updater(job: Job, directory: &Path) -> io::Result<Child> {
         .spawn()
 }
 
-/// What a job that did not end within `limit` reports, in seconds: "300
-/// seconds" for a look.
-fn timeout_message(limit: Duration) -> String {
-    format!(
-        "The updater didn't finish within {} seconds, so SysPilot ended it.",
-        limit.as_secs_f64()
-    )
+/// What a job that did not end within `limit` reports.
+fn timed_out(limit: Duration) -> UpdateFailure {
+    UpdateFailure::TimedOut { limit_ms: u64::try_from(limit.as_millis()).unwrap_or(u64::MAX) }
 }
 
 /// Runs the updater that `spawn` starts and waits for it, at most `limit`.
@@ -163,18 +165,17 @@ fn timeout_message(limit: Duration) -> String {
 /// What the updater prints is read once it has ended: it is one line, far
 /// less than a pipe holds, so it never blocks the updater.
 fn run_updater(spawn: impl FnOnce() -> io::Result<Child>, limit: Duration) -> Outcome {
-    let mut process =
-        spawn().map_err(|error| format!("The updater couldn't be started: {error}"))?;
+    let mut process = spawn().map_err(|error| UpdateFailure::NotStarted(error.to_string()))?;
     if !ended_within(&process, limit) {
         let _ = process.kill();
-        return Err(timeout_message(limit));
+        return Err(timed_out(limit));
     }
     // It has ended: this reads what it left in its pipes, which close with
     // it. `start_detached` in the updater keeps the installer it starts from
     // holding them.
-    let output = process
-        .wait_with_output()
-        .map_err(|error| format!("(updater): expected its output | received: {error}"))?;
+    let output = process.wait_with_output().map_err(|error| {
+        UpdateFailure::Updater(format!("(updater): expected its output | received: {error}"))
+    })?;
     outcome_of(
         output.status.success(),
         &String::from_utf8_lossy(&output.stdout),
@@ -233,10 +234,6 @@ pub struct Updates {
     /// [`Updates::set_mode_read_late`] ends it.
     mode_unread: bool,
 }
-
-/// What a request for an update is answered with when there is no updater.
-pub const UNAVAILABLE: &str =
-    "This copy of SysPilot doesn't update itself. Install a release to get updates.";
 
 impl Updates {
     /// The state at service start. With updates on, the first look is due
@@ -340,9 +337,9 @@ impl Updates {
     }
 
     /// Looks for a new version now, whatever the mode: the user asked.
-    pub fn check_now(&mut self) -> Result<(), &'static str> {
+    pub fn check_now(&mut self) -> Result<(), RefusalReason> {
         if self.updater.is_none() {
-            return Err(UNAVAILABLE);
+            return Err(RefusalReason::UpdatesUnavailable);
         }
         // A daily look already under way answers the user's question too.
         self.look_unasked = false;
@@ -356,9 +353,9 @@ impl Updates {
     /// Installs the newest version now, whatever the mode and whoever is
     /// connected: the user asked. The updater looks again by itself, so this
     /// needs no earlier check.
-    pub fn install_now(&mut self) -> Result<(), &'static str> {
+    pub fn install_now(&mut self) -> Result<(), RefusalReason> {
         if self.updater.is_none() {
-            return Err(UNAVAILABLE);
+            return Err(RefusalReason::UpdatesUnavailable);
         }
         match self.running {
             Some(Job::Install) => {}
@@ -443,10 +440,7 @@ impl Updates {
         if self.install_deadline.is_some_and(|deadline| deadline <= now) {
             self.install_deadline = None;
             self.state = UpdateState::Failed {
-                reason: format!(
-                    "The update was started but didn't install. Windows Installer's log is {}.",
-                    self.log
-                ),
+                reason: UpdateFailure::NotInstalled { log: self.log.clone() },
             };
         }
         let due = self.next_check.is_some_and(|due| due <= now);
@@ -511,6 +505,11 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failure in the updater's own words.
+    fn said(words: &str) -> UpdateFailure {
+        UpdateFailure::Updater(words.into())
+    }
     use crate::testing::{EVENT_PATIENCE, TempDir, wait_for_event};
     use std::cell::Cell;
 
@@ -749,7 +748,7 @@ mod tests {
 
     #[test]
     fn a_daily_look_that_ends_after_updates_were_turned_off_shows_nothing() {
-        for outcome in [Ok(UpdaterReport::Available("9.9.9".into())), Err("offline".into())] {
+        for outcome in [Ok(UpdaterReport::Available("9.9.9".into())), Err(said("offline"))] {
             let mut fixture = Fixture::new(UpdateMode::Notify);
             fixture.updates.run_due(fixture.start + FIRST_CHECK_DELAY);
             fixture.updates.set_mode(UpdateMode::Off, 1, fixture.start);
@@ -790,10 +789,10 @@ mod tests {
         fixture.updates.run_due(first);
         fixture.updates.set_mode(UpdateMode::Off, 1, fixture.start);
         fixture.updates.install_now().unwrap();
-        fixture.finish(Job::Check, Err("offline".into()), 1);
+        fixture.finish(Job::Check, Err(said("offline")), 1);
         assert_eq!(
             fixture.state(),
-            UpdateState::Failed { reason: "offline".into() },
+            UpdateState::Failed { reason: said("offline") },
             "(Install now during a daily look, then a failed look, with updates off): \
              expected the failure the user's request ended in"
         );
@@ -834,11 +833,7 @@ mod tests {
         fixture.updates.run_due(start + INSTALL_TIMEOUT);
         assert_eq!(
             fixture.state(),
-            UpdateState::Failed {
-                reason: format!(
-                    "The update was started but didn't install. Windows Installer's log is {LOG}."
-                )
-            }
+            UpdateState::Failed { reason: UpdateFailure::NotInstalled { log: LOG.into() } }
         );
     }
 
@@ -846,10 +841,10 @@ mod tests {
     fn a_failed_job_says_why_and_the_daily_look_goes_on() {
         let mut fixture = Fixture::new(UpdateMode::Notify);
         fixture.updates.run_due(fixture.start + FIRST_CHECK_DELAY);
-        fixture.finish(Job::Check, Err("github.com couldn't be reached".into()), 0);
+        fixture.finish(Job::Check, Err(said("github.com couldn't be reached")), 0);
         assert_eq!(
             fixture.state(),
-            UpdateState::Failed { reason: "github.com couldn't be reached".into() }
+            UpdateState::Failed { reason: said("github.com couldn't be reached") }
         );
         assert_eq!(fixture.updates.status().checked_unix, None, "a failed look is not a look");
         assert_eq!(fixture.updates.next_wake(fixture.start), Some(CHECK_PERIOD));
@@ -861,8 +856,8 @@ mod tests {
         let mut updates = Updates::new(None, UpdateMode::Automatic, LOG.into(), start);
         assert_eq!(updates.status().state, UpdateState::Unavailable);
         assert_eq!(updates.next_wake(start), None);
-        assert_eq!(updates.check_now(), Err(UNAVAILABLE));
-        assert_eq!(updates.install_now(), Err(UNAVAILABLE));
+        assert_eq!(updates.check_now(), Err(RefusalReason::UpdatesUnavailable));
+        assert_eq!(updates.install_now(), Err(RefusalReason::UpdatesUnavailable));
         updates.run_due(start + CHECK_PERIOD);
         updates.set_mode(UpdateMode::Notify, 0, start);
         assert_eq!(updates.status().mode, UpdateMode::Notify, "the choice is still kept");
@@ -877,20 +872,20 @@ mod tests {
             Ok(UpdaterReport::Available("0.2.1".into()))
         );
         assert_eq!(
-            outcome_of(true, "<html>", "").unwrap_err(),
+            outcome_of(true, "<html>", "").unwrap_err().to_string(),
             "(updater): expected one line of its protocol | received: \"<html>\""
         );
         assert_eq!(
             outcome_of(false, "available 0.2.1", "github.com couldn't be reached\ndetail\n"),
-            Err("github.com couldn't be reached".into()),
+            Err(said("github.com couldn't be reached")),
             "(updater): expected a failed run to be a failure whatever it printed"
         );
         assert_eq!(
-            outcome_of(false, "", "  \n").unwrap_err(),
+            outcome_of(false, "", "  \n").unwrap_err().to_string(),
             "The updater ended without saying why."
         );
         let long = "x".repeat(REASON_MAX + 50);
-        assert_eq!(outcome_of(false, "", &long).unwrap_err().len(), REASON_MAX);
+        assert_eq!(outcome_of(false, "", &long).unwrap_err().to_string().len(), REASON_MAX);
     }
 
     /// Starts `program` as a stand-in for the updater: piped output, no
@@ -953,7 +948,7 @@ mod tests {
         let took = started.get().elapsed();
         assert_eq!(
             outcome,
-            Err("The updater didn't finish within 0.1 seconds, so SysPilot ended it.".to_owned()),
+            Err(UpdateFailure::TimedOut { limit_ms: 100 }),
             "(outcome for an updater that never ends)"
         );
         assert!(
@@ -975,7 +970,7 @@ mod tests {
         let spawn = || spawn_stand_in("cmd", &["/c", "exit", "3"]);
         assert_eq!(
             run_updater(spawn, Duration::from_secs(30)),
-            Err("The updater ended without saying why.".to_owned()),
+            Err(UpdateFailure::Silent),
             "(outcome for an updater that failed without a sentence)"
         );
     }
@@ -985,7 +980,7 @@ mod tests {
         let spawn = || Err(io::Error::other("no such file"));
         assert_eq!(
             run_updater(spawn, Duration::from_secs(30)),
-            Err("The updater couldn't be started: no such file".to_owned())
+            Err(UpdateFailure::NotStarted("no such file".into()))
         );
     }
 
@@ -994,11 +989,11 @@ mod tests {
         assert_eq!(Job::Check.limit(), Duration::from_secs(300));
         assert_eq!(Job::Install.limit(), Duration::from_secs(7200));
         assert_eq!(
-            timeout_message(Job::Check.limit()),
+            timed_out(Job::Check.limit()).to_string(),
             "The updater didn't finish within 300 seconds, so SysPilot ended it."
         );
         assert_eq!(
-            timeout_message(Job::Install.limit()),
+            timed_out(Job::Install.limit()).to_string(),
             "The updater didn't finish within 7200 seconds, so SysPilot ended it."
         );
     }
@@ -1052,8 +1047,7 @@ mod tests {
         let start = Instant::now();
         let mut updates =
             Updates::new(Some(Box::new(updater)), UpdateMode::Notify, LOG.into(), start);
-        let reason = "The updater didn't finish within 0.1 seconds, so SysPilot ended it.";
-        let failed = UpdateState::Failed { reason: reason.to_owned() };
+        let failed = UpdateState::Failed { reason: UpdateFailure::TimedOut { limit_ms: 100 } };
 
         let end_of_job = |updates: &mut Updates| {
             let picked = wait_for_event(&queue, EVENT_PATIENCE, |event| match event {

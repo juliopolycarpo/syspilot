@@ -334,6 +334,9 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
             format!("{lead} {detail}")
         }
         RefusalReason::Stated(text) => text.clone(),
+        RefusalReason::UpdatesUnavailable => {
+            syspilot_text::companion::unavailable_reason(language).to_owned()
+        }
     }
 }
 
@@ -538,6 +541,7 @@ mod tests {
             RefusalReason::NoSession,
             RefusalReason::DisplayLanguageMissing { tag: "fr-FR".into() },
             RefusalReason::TimeZoneNotSet { error: denied(), still_off: Some(denied()) },
+            RefusalReason::UpdatesUnavailable,
         ];
         reasons
             .extend(actions.map(|action| RefusalReason::WindowsDidNot { action, error: denied() }));

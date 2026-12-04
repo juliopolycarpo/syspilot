@@ -17,6 +17,7 @@ use std::ffi::c_void;
 use std::io::Write;
 use std::ptr;
 
+use syspilot_proto::update::{NetworkProblem, RELEASE_HOST, UpdateFailure};
 use syspilot_proto::win::{last_error_code, wide};
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
@@ -29,7 +30,7 @@ use windows_sys::Win32::Networking::WinHttp::{
 use crate::release::Releases;
 
 /// The host releases are read from. The repository address must be on it.
-const HOST: &str = "github.com";
+const HOST: &str = RELEASE_HOST;
 const HTTPS_PORT: u16 = 443;
 /// Milliseconds a name lookup, a connection, a send and a receive may take.
 const TIMEOUTS_MS: [i32; 4] = [15_000, 15_000, 30_000, 60_000];
@@ -47,15 +48,26 @@ impl Drop for Handle {
     }
 }
 
-/// Why the last WinHTTP call failed, in words. WinHTTP's own error numbers
-/// have no text in the system's table.
+/// Why the last WinHTTP call failed. WinHTTP's own error numbers have no
+/// text in the system's table.
+fn last_problem() -> NetworkProblem {
+    NetworkProblem::from_code(last_error_code())
+}
+
+/// Why the last WinHTTP call failed, in words.
 fn last_failure() -> String {
-    match last_error_code() {
-        12002 => "the server took too long to answer".to_owned(),
-        12007 => "the server's name couldn't be found; is this PC online?".to_owned(),
-        12029 | 12030 => "the connection couldn't be made or was cut".to_owned(),
-        12175 => "the server's certificate couldn't be trusted".to_owned(),
-        code => format!("network error {code}"),
+    last_problem().to_string()
+}
+
+/// `failure` as the updater reports it: the line the service reads, then
+/// its English sentence for whoever runs the updater by hand.
+fn reported(failure: &UpdateFailure) -> String {
+    match failure.to_line() {
+        Some(line) => format!(
+            "{line}
+{failure}"
+        ),
+        None => failure.to_string(),
     }
 }
 
@@ -81,7 +93,7 @@ fn tag_from_location<'a>(location: &'a str, repository: &str) -> Result<&'a str,
     let rest = location.strip_prefix(&page);
     // With no published release the redirect goes to the list itself.
     if rest == Some("") {
-        return Err("SysPilot has no published release yet.".to_owned());
+        return Err(reported(&UpdateFailure::NoRelease));
     }
     rest.and_then(|rest| rest.strip_prefix("/tag/")).filter(|tag| !tag.is_empty()).ok_or_else(
         || {
@@ -174,7 +186,7 @@ impl GitHubReleases {
         let sent = unsafe { WinHttpSendRequest(request.0, ptr::null(), 0, ptr::null(), 0, 0, 0) };
         // SAFETY: `request` is valid; the reserved pointer is null.
         if sent == 0 || unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0 {
-            return Err(format!("{HOST} couldn't be reached: {}", last_failure()));
+            return Err(reported(&UpdateFailure::Unreachable(last_problem())));
         }
         Ok(request)
     }
@@ -303,9 +315,15 @@ mod tests {
     #[test]
     fn a_repository_without_releases_says_so() {
         let location = "https://github.com/juliopolycarpo/syspilot/releases";
+        let said = tag_from_location(location, REPOSITORY).unwrap_err();
         assert_eq!(
-            tag_from_location(location, REPOSITORY).unwrap_err(),
-            "SysPilot has no published release yet."
+            UpdateFailure::parse_stderr(&said),
+            UpdateFailure::NoRelease,
+            "(no release): expected the line the service reads | received: {said:?}"
+        );
+        assert!(
+            said.ends_with("SysPilot has no published release yet."),
+            "(no release): expected the English sentence after the line | received: {said:?}"
         );
     }
 

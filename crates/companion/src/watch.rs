@@ -197,7 +197,9 @@ impl Watch {
             // it; it stops this service a little later.
             UpdateState::Installing if busy => Phase::Working(Step::Installing),
             UpdateState::Installing | UpdateState::Checking => Phase::Working(Step::Preparing),
-            UpdateState::Failed { reason } => Phase::Failed(reason.clone()),
+            UpdateState::Failed { reason } => {
+                Phase::Failed(syspilot_text::update::failure_text(self.language, reason))
+            }
             UpdateState::Idle => Phase::AlreadyCurrent,
             UpdateState::Available { .. } => {
                 Phase::Failed(text::not_started_reason(self.language).to_owned())
@@ -281,12 +283,13 @@ mod tests {
 
     #[test]
     fn a_refused_download_fails_with_the_updaters_reason() {
-        let reason = "(signature): expected a SysPilot release key | received: another key";
+        let words = "(signature): expected a SysPilot release key | received: another key";
+        let reason = syspilot_proto::update::UpdateFailure::Updater(words.into());
         let phases = play(&[
             look(answering(FROM, UpdateState::Installing), false),
-            look(answering(FROM, UpdateState::Failed { reason: reason.into() }), false),
+            look(answering(FROM, UpdateState::Failed { reason }), false),
         ]);
-        assert_eq!(phases[1], Phase::Failed(reason.into()));
+        assert_eq!(phases[1], Phase::Failed(format!("The updater stopped. {words}")));
     }
 
     #[test]

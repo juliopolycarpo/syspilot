@@ -828,11 +828,16 @@ pub fn update_text(update: &UpdateStatus, now_unix: u64, language: Language) -> 
         ),
         UpdateState::Installing => (update_installing(language).to_owned(), Tone::Neutral),
         UpdateState::Failed { reason } => (
-            match language {
-                Language::English => format!("The last update didn't work. {reason}"),
-                Language::PortugueseBrazil => format!("A última atualização falhou. {reason}"),
-                Language::Spanish => format!("La última actualización no funcionó. {reason}"),
-                Language::French => format!("La dernière mise à jour n'a pas fonctionné. {reason}"),
+            {
+                let reason = syspilot_text::update::failure_text(language, reason);
+                match language {
+                    Language::English => format!("The last update didn't work. {reason}"),
+                    Language::PortugueseBrazil => format!("A última atualização falhou. {reason}"),
+                    Language::Spanish => format!("La última actualización no funcionó. {reason}"),
+                    Language::French => {
+                        format!("La dernière mise à jour n'a pas fonctionné. {reason}")
+                    }
+                }
             },
             Tone::Bad,
         ),
@@ -3354,6 +3359,7 @@ mod tests {
     use super::*;
     use syspilot_proto::message::{ActionStatus, FanStatus, tuning_history_id};
     use syspilot_proto::sensor::DeviceInfo;
+    use syspilot_proto::update::UpdateFailure;
 
     #[test]
     fn a_window_is_narrow_below_the_breakpoint_and_wide_from_it() {
@@ -5288,10 +5294,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             text(update(UpdateMode::Notify, found, Some(now))),
             ("SysPilot 0.2.1 is available.".to_owned(), Tone::Caution)
         );
-        let failed = UpdateState::Failed { reason: "github.com couldn't be reached.".into() };
+        let failed = UpdateState::Failed { reason: UpdateFailure::NoRelease };
         assert_eq!(
             text(update(UpdateMode::Notify, failed, None)),
-            ("The last update didn't work. github.com couldn't be reached.".to_owned(), Tone::Bad)
+            (
+                "The last update didn't work. SysPilot has no published release yet.".to_owned(),
+                Tone::Bad
+            )
         );
         let unavailable = text(update(UpdateMode::Notify, UpdateState::Unavailable, None));
         assert_eq!(
@@ -5339,7 +5348,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         for quiet in [
             UpdateState::Idle,
             UpdateState::Checking,
-            UpdateState::Failed { reason: "offline".into() },
+            UpdateState::Failed { reason: UpdateFailure::Silent },
             UpdateState::Unavailable,
         ] {
             assert_eq!(

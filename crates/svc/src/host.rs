@@ -552,10 +552,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         });
         match asked {
             Ok(()) => Response::Ok,
-            Err(message) => Response::Refused(Refusal::new(
-                ErrorCode::Unsupported,
-                RefusalReason::Stated(message.into()),
-            )),
+            Err(reason) => Response::Refused(Refusal::new(ErrorCode::Unsupported, reason)),
         }
     }
 

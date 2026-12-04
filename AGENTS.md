@@ -84,8 +84,8 @@ and workers) share only `crates/proto`.
 Libraries: `proto` (contract, pipe client and the Win32 helpers both sides share), `engine`
 (enforcement state machine and Win32 backends, depends on `proto`), `pawnio` (driver interface),
 `hw` (sensor providers, sampling hub, tuning backends; depends on `proto`, `pawnio`), `text`
-(what the app and the companion say in each language, and which language; the service never
-links it), `resource` (the version resource: every executable's `build.rs` calls
+(what the app and the companion say in each language, and which language; depends on `proto`
+for the reasons it words; the service never links it), `resource` (the version resource: every executable's `build.rs` calls
 `syspilot_resource::embed`, its `tests/version_resource.rs` reads it back; a build and dev
 dependency, never linked).
 

@@ -452,6 +452,9 @@ pub enum RefusalReason {
     Invalid(String),
     /// A refusal in the words of the part that gave it.
     Stated(String),
+    /// This copy of SysPilot doesn't update itself: a console run or a test
+    /// instance.
+    UpdatesUnavailable,
 }
 
 impl std::fmt::Display for RefusalReason {
@@ -527,6 +530,9 @@ impl std::fmt::Display for RefusalReason {
                 Ok(())
             }
             Self::Invalid(text) | Self::Stated(text) => f.write_str(text),
+            Self::UpdatesUnavailable => f.write_str(
+                "This copy of SysPilot doesn't update itself. Install a release to get updates.",
+            ),
         }
     }
 }
@@ -949,8 +955,8 @@ pub enum UpdateState {
     Installing,
     /// The last check or installation did not work.
     Failed {
-        /// Why, for the user.
-        reason: String,
+        /// Why.
+        reason: crate::update::UpdateFailure,
     },
     /// This copy does not update itself: a console run or a test instance.
     Unavailable,
@@ -1231,7 +1237,11 @@ mod tests {
             UpdateState::Checking,
             UpdateState::Available { version: "0.2.1".into() },
             UpdateState::Installing,
-            UpdateState::Failed { reason: "github.com did not answer".into() },
+            UpdateState::Failed {
+                reason: crate::update::UpdateFailure::Unreachable(
+                    crate::update::NetworkProblem::TimedOut,
+                ),
+            },
             UpdateState::Unavailable,
         ];
         for state in states {
