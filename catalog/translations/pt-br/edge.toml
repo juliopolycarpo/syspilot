@@ -1,7 +1,7 @@
 # Brazilian Portuguese (pt-BR) translations for catalog/tweaks/edge.toml.
 
 [section]
-"Sync and sign-in" = "Sincronização e login"
+"Sync and sign-in" = "Sincronização e entrada na conta"
 "Tracking prevention" = "Prevenção contra rastreamento"
 "Copilot and sidebar" = "Copilot e barra lateral"
 "Bars and new tab page" = "Barras e página de nova guia"
@@ -18,13 +18,13 @@ side-effects = "O que foi sincronizado continua na sua conta, mas não chega mai
 
 [[tweak]]
 id = "edge.sign-in"
-title = "Desativar login no Edge"
+title = "Impedir a entrada em contas no Edge"
 summary = "Os perfis do Edge não podem entrar em uma conta, então nada no navegador fica vinculado à sua conta Microsoft."
 side-effects = "A sincronização e tudo o mais que precisa de um perfil conectado param. Entra em vigor quando o Edge é aberto novamente."
 
 [[tweak]]
 id = "edge.implicit-sign-in"
-title = "Impedir login automático no Edge com a conta do Windows"
+title = "Impedir que o Edge entre automaticamente com a conta do Windows"
 summary = "O Edge deixa de conectar seu perfil automaticamente com a conta que você usa no Windows."
 side-effects = "Entra em vigor quando o Edge é aberto novamente. Um perfil que já está conectado continua conectado."
 
@@ -150,5 +150,5 @@ summary = "Guias que você não usa há algum tempo são suspensas, economizando
 [[tweak]]
 id = "edge.efficiency-mode"
 title = "Desativar o modo de eficiência no Edge"
-summary = "O Edge deixa de limitar os recursos do computador para prolongar a bateria."
+summary = "O Edge deixa de limitar os recursos do PC para prolongar a bateria."
 side-effects = "O Edge consome mais energia, então a bateria de um notebook acaba mais rápido."

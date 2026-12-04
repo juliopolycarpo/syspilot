@@ -14,14 +14,14 @@ side-effects = "Drivers incompatíveis são bloqueados. A Microsoft avisa que o 
 
 [[tweak]]
 id = "security.ntlmv2-only"
-title = "Exigir NTLMv2 para login na rede"
+title = "Exigir NTLMv2 para entrar na rede"
 summary = "Este PC se autentica em servidores de rede apenas com NTLMv2, nunca com as respostas antigas LM ou NTLM."
 side-effects = "Servidores, dispositivos NAS e impressoras que só aceitam LM ou NTLM não conseguem mais se autenticar."
 
 [[tweak]]
 id = "security.smb-client-signing"
 title = "Exigir assinatura SMB em conexões de saída"
-summary = "Este PC recusa usar compartilhamentos de arquivos SMB em servidores que não assinam suas mensagens."
+summary = "Este PC se recusa a usar compartilhamentos de arquivos SMB em servidores que não assinam suas mensagens."
 side-effects = "Servidores e dispositivos que não aceitam assinatura SMB não podem mais ser acessados."
 
 [[tweak]]

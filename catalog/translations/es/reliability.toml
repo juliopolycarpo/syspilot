@@ -61,7 +61,7 @@ side-effects = "El volcado de memoria solo se escribe si los volcados de memoria
 id = "reliability.user-mode-crash-dumps"
 title = "Guardar un volcado de memoria completo cuando una aplicación deja de funcionar"
 summary = "Cuando un programa deja de funcionar, Windows guarda un volcado de memoria completo que un desarrollador puede abrir en un depurador."
-side-effects = "Cada vez escribe un archivo tan grande como la memoria de la aplicación, que puede contener contraseñas y otros datos privados que la aplicación tenía abiertos."
+side-effects = "Cada vez que una aplicación deja de funcionar, se escribe un archivo tan grande como su memoria, que puede contener contraseñas y otros datos privados que la aplicación tenía abiertos."
 
 [[tweak]]
 id = "reliability.disk-failure-prediction"
