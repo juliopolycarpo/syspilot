@@ -202,7 +202,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Invocation, 
         "update" => Command::Update { check_only: take_flag("--check") },
         "help" => Command::Help,
         "version" => Command::Version,
-        other => return Err(usage_error(format!("(command): {other:?} is not a command"))),
+        other => return Err(usage_error(format!("(command): {other:?} isn't a command"))),
     };
     if let Some(extra) = flags.first().or(rest.first()) {
         return Err(usage_error(format!("({name}): unexpected argument {extra:?}")));
@@ -844,7 +844,7 @@ pub fn run_client_command(instance: &Instance, command: Command) -> Result<Strin
                 restarts when it is in place; `syspilot-svc status` shows how it went.\n"
                 .into())
         }
-        other => Err(format!("(command): {other:?} does not talk to the service")),
+        other => Err(format!("(command): {other:?} doesn't talk to the service")),
     }
 }
 
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn mistakes_are_named() {
         let cases = [
-            ("frobnicate", r#"(command): "frobnicate" is not a command"#),
+            ("frobnicate", r#"(command): "frobnicate" isn't a command"#),
             ("status extra", r#"(status): unexpected argument "extra""#),
             ("list --bogus", r#"(list): unexpected argument "--bogus""#),
             ("enable", "(enable): expected at least one ID"),
