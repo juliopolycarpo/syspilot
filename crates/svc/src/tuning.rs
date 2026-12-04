@@ -57,10 +57,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use syspilot_proto::frame::{read_frame, write_frame};
-use syspilot_proto::message::{HistoryKind, RefusalReason};
+use syspilot_proto::message::{HistoryCause, HistoryKind, HistoryNote, RefusalReason};
 use syspilot_proto::tuning::{
-    CONTESTED_TEXT, HELD_MOVED_TEXT, HELD_TEXT, TUNER_EXECUTABLE, TuneJob, TuneReport, TunedDevice,
-    TuningControl, TuningDevice, TuningSetting, TuningState, TuningStatus, card_kind, check_values,
+    TUNER_EXECUTABLE, TuneJob, TuneReport, TunedDevice, TuningControl, TuningDevice, TuningSetting,
+    TuningState, TuningStatus, card_kind, check_values,
 };
 
 use crate::events::{Event, EventQueue};
@@ -527,12 +527,12 @@ enum Cause {
 impl Cause {
     /// What the history says the values were set after, or `None` for a
     /// round the user began.
-    fn after(self) -> Option<&'static str> {
+    fn after(self) -> Option<HistoryCause> {
         match self {
             Self::User => None,
-            Self::Start => Some("a restart"),
-            Self::Wake => Some("the PC woke up"),
-            Self::Logon => Some("someone signed in"),
+            Self::Start => Some(HistoryCause::Restart),
+            Self::Wake => Some(HistoryCause::Wake),
+            Self::Logon => Some(HistoryCause::SignIn),
         }
     }
 }
@@ -545,13 +545,29 @@ pub struct TuningEvent {
     pub device: String,
     /// What kind of line it is, which picks its badge.
     pub kind: HistoryKind,
-    /// What happened, in plain words.
+    /// What happened.
+    pub note: HistoryNote,
+    /// The technical part the note leaves out: why an apply or a reset
+    /// failed, as the driver or the tuner said it. Empty for other lines.
     pub detail: String,
 }
 
 impl TuningEvent {
-    fn about(device: &str, kind: HistoryKind, detail: impl Into<String>) -> Self {
-        Self { device: device.to_owned(), kind, detail: detail.into() }
+    fn about(device: &str, kind: HistoryKind, note: HistoryNote) -> Self {
+        Self { device: device.to_owned(), kind, note, detail: String::new() }
+    }
+
+    /// The line in English, as the history writes it.
+    #[cfg(test)]
+    fn text(&self) -> String {
+        syspilot_proto::message::HistoryEvent {
+            unix_secs: 0,
+            id: String::new(),
+            kind: self.kind,
+            detail: self.detail.clone(),
+            note: Some(self.note.clone()),
+        }
+        .text()
     }
 }
 
@@ -565,7 +581,7 @@ struct Running {
     /// device key. Decided with the job, from what the look found: the round
     /// may have another cause by the time the job ends. A device that is not
     /// listed is not told, because the user asked for that apply.
-    told: BTreeMap<String, String>,
+    told: BTreeMap<String, HistoryNote>,
 }
 
 /// When and whether tuning settings are applied.
@@ -1159,7 +1175,7 @@ impl Tuning {
 
     /// Starts `job`; `told` is what the history says of a device once the
     /// apply to it has worked (see [`Running::told`]).
-    fn start(&mut self, job: TuneJob, told: BTreeMap<String, String>) {
+    fn start(&mut self, job: TuneJob, told: BTreeMap<String, HistoryNote>) {
         // Stamped as the job goes out: an apply decided by a look that ended
         // after a trigger belongs to the round that trigger began.
         self.running = Some(Running { job: job.clone(), round: self.round, told });
@@ -1272,24 +1288,27 @@ impl Tuning {
     /// their request was answered, and the page may not be open to show it.
     /// The same refusal again, at a later wake or sign-in, is told once.
     fn tell_failure(&mut self, device: &str, reason: &str) {
-        self.tell_failed(device, "The values couldn't be set", reason);
+        self.tell_failed(device, HistoryNote::TuningNotSet, reason);
     }
 
     /// Queues the line for a reset of `device` that did not work, told like
     /// [`Tuning::tell_failure`]: once for the same reason, until a reset or an
     /// apply works.
     fn tell_reset_failure(&mut self, device: &str, reason: &str) {
-        self.tell_failed(device, "The defaults couldn't be put back", reason);
+        self.tell_failed(device, HistoryNote::TuningDefaultsNotPutBack, reason);
     }
 
-    fn tell_failed(&mut self, device: &str, what: &str, reason: &str) {
+    fn tell_failed(&mut self, device: &str, note: HistoryNote, reason: &str) {
         let key = reason_key(reason);
         if self.failure_told.get(device) == Some(&key) {
             return;
         }
         self.failure_told.insert(device.to_owned(), key);
-        let detail = format!("{what}: {reason}");
-        self.events.push(TuningEvent::about(device, HistoryKind::Failed, detail));
+        let event = TuningEvent {
+            detail: reason.to_owned(),
+            ..TuningEvent::about(device, HistoryKind::Failed, note)
+        };
+        self.events.push(event);
     }
 
     /// Has the devices looked at again after a reset failed, a little later
@@ -1311,7 +1330,7 @@ impl Tuning {
         job: &TuneJob,
         report: &TuneReport,
         current: bool,
-        mut told: BTreeMap<String, String>,
+        mut told: BTreeMap<String, HistoryNote>,
         now: Instant,
     ) {
         // A device's own problem, or else the report's: an interface that
@@ -1379,9 +1398,9 @@ impl Tuning {
                     if self.setting_in_effect(&setting.device) == Some(setting) {
                         self.asked_for.remove(&setting.device);
                     }
-                    if let Some(detail) = told.remove(&setting.device) {
+                    if let Some(note) = told.remove(&setting.device) {
                         let kind = HistoryKind::Restored;
-                        self.events.push(TuningEvent::about(&setting.device, kind, detail));
+                        self.events.push(TuningEvent::about(&setting.device, kind, note));
                     }
                 }
             }
@@ -1417,7 +1436,7 @@ impl Tuning {
         let mut apply: Vec<TuningSetting> = Vec::new();
         let mut holding: Vec<String> = Vec::new();
         let mut given_up: Vec<String> = Vec::new();
-        let mut told: BTreeMap<String, String> = BTreeMap::new();
+        let mut told: BTreeMap<String, HistoryNote> = BTreeMap::new();
         for setting in self.settings.iter().filter(|setting| setting.enabled) {
             let Some(device) = present(&setting.device) else { continue };
             let key = &setting.device;
@@ -1428,8 +1447,12 @@ impl Tuning {
                 // cards that changed slots until the user confirms them.
                 // That is news once: every look of the round finds the same.
                 if self.held_told.insert(key.clone()) {
-                    let text = if self.held { HELD_TEXT } else { HELD_MOVED_TEXT };
-                    self.events.push(TuningEvent::about(key, HistoryKind::Contested, text));
+                    let note = if self.held {
+                        HistoryNote::TuningHeld
+                    } else {
+                        HistoryNote::TuningHeldMoved
+                    };
+                    self.events.push(TuningEvent::about(key, HistoryKind::Contested, note));
                 }
             } else if self.failed.contains_key(key) || self.contested.contains(key) {
                 // Not tried again until the next trigger.
@@ -1437,7 +1460,7 @@ impl Tuning {
                 given_up.push(key.clone());
             } else {
                 apply.push(setting.clone());
-                told.extend(self.told_apply(device, setting).map(|detail| (key.clone(), detail)));
+                told.extend(self.told_apply(device, setting).map(|note| (key.clone(), note)));
             }
         }
         // Remembered for this round, so that values lost later are told as
@@ -1455,7 +1478,8 @@ impl Tuning {
             // A tool that undoes the values at every sign-in is told once,
             // not at each.
             if self.contest_told.insert(key.clone()) {
-                self.events.push(TuningEvent::about(key, HistoryKind::Contested, CONTESTED_TEXT));
+                let note = HistoryNote::TuningContested;
+                self.events.push(TuningEvent::about(key, HistoryKind::Contested, note));
             }
         }
         self.contested.extend(given_up);
@@ -1476,7 +1500,7 @@ impl Tuning {
     /// What the history says once the apply of `setting` to `device` has
     /// worked, or `None` when it is no news: the first apply of what the
     /// user asked for is theirs, whatever began the round it runs in.
-    fn told_apply(&self, device: &TunedDevice, setting: &TuningSetting) -> Option<String> {
+    fn told_apply(&self, device: &TunedDevice, setting: &TuningSetting) -> Option<HistoryNote> {
         let key = &setting.device;
         // Set earlier in the round, or found holding its values: whatever
         // began the round, something else changed them since.
@@ -1486,13 +1510,13 @@ impl Tuning {
         }
         // Saving one card's settings doesn't make setting another again the
         // user's doing: a round they began has no cause of its own to name.
-        let after = match self.cause.after() {
-            Some(after) if !changed => after,
-            _ => "something else changed them",
+        let cause = match self.cause.after() {
+            Some(cause) if !changed => cause,
+            _ => HistoryCause::ChangedElsewhere,
         };
         let count = differing_values(device, setting);
-        let noun = if count == 1 { "value" } else { "values" };
-        (count > 0).then(|| format!("Set {count} {noun} again after {after}"))
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        (count > 0).then_some(HistoryNote::TuningSetAgain { count, cause })
     }
 
     /// Where one device stands.
@@ -1921,9 +1945,14 @@ mod tests {
             }
         }
 
-        /// What the tuning queued for the History page since the last call.
-        fn told(&mut self) -> Vec<TuningEvent> {
-            self.tuning.take_events()
+        /// What the tuning queued for the History page since the last call,
+        /// as the device, the kind and the English line.
+        fn told(&mut self) -> Vec<Told> {
+            self.tuning
+                .take_events()
+                .into_iter()
+                .map(|event| Told(event.device.clone(), event.kind, event.text()))
+                .collect()
         }
 
         /// Stops the service in an orderly way and starts it again with
@@ -2057,8 +2086,8 @@ mod tests {
     }
 
     /// The line the history gets for a card held for its slots.
-    fn held_for_slots(key: &str) -> TuningEvent {
-        TuningEvent::about(key, HistoryKind::Contested, HELD_MOVED_TEXT)
+    fn held_for_slots(key: &str) -> Told {
+        told_line(key, HistoryKind::Contested, syspilot_proto::tuning::HELD_MOVED_TEXT)
     }
 
     /// Two identical cards, each with its saved values, swap keys when a
@@ -2480,8 +2509,8 @@ mod tests {
         assert_eq!(
             fixture.told(),
             [
-                TuningEvent::about(&twin, HistoryKind::Contested, HELD_TEXT),
-                TuningEvent::about(&lone, HistoryKind::Contested, HELD_TEXT),
+                told_line(&twin, HistoryKind::Contested, syspilot_proto::tuning::HELD_TEXT),
+                told_line(&lone, HistoryKind::Contested, syspilot_proto::tuning::HELD_TEXT),
             ],
             "(history under the start's hold): expected the start's reason for {twin} and {lone}"
         );
@@ -2759,7 +2788,7 @@ mod tests {
         fixture.assert_mark(true, "after settings read late over a mark");
         assert_eq!(
             fixture.told(),
-            [line(HistoryKind::Contested, HELD_TEXT)],
+            [line(HistoryKind::Contested, syspilot_proto::tuning::HELD_TEXT)],
             "(first look after the late read): expected the hold told"
         );
 
@@ -2796,7 +2825,7 @@ mod tests {
         assert_eq!(fixture.kinds_of_jobs(), ["look", "look"], "(jobs): expected no apply");
         assert_eq!(
             fixture.told(),
-            [line(HistoryKind::Contested, HELD_TEXT)],
+            [line(HistoryKind::Contested, syspilot_proto::tuning::HELD_TEXT)],
             "(look after the late read): expected the hold told"
         );
     }
@@ -4055,9 +4084,18 @@ mod tests {
         assert_eq!(fixture.current("power-limit"), -20, "(power-limit on the card)");
     }
 
+    /// A history line as a test reads it: the device, the kind and the
+    /// English the command line prints.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Told(String, HistoryKind, String);
+
+    fn told_line(device: &str, kind: HistoryKind, text: impl Into<String>) -> Told {
+        Told(device.to_owned(), kind, text.into())
+    }
+
     /// A line about [`CARD`], as the tuning queues it.
-    fn line(kind: HistoryKind, detail: &str) -> TuningEvent {
-        TuningEvent::about(CARD, kind, detail)
+    fn line(kind: HistoryKind, detail: &str) -> Told {
+        told_line(CARD, kind, detail)
     }
 
     #[test]
@@ -4198,7 +4236,7 @@ mod tests {
                 line(HistoryKind::Restored, "Set 1 value again after a restart"),
                 line(HistoryKind::Restored, changed),
                 line(HistoryKind::Restored, changed),
-                line(HistoryKind::Contested, CONTESTED_TEXT),
+                line(HistoryKind::Contested, syspilot_proto::tuning::CONTESTED_TEXT),
             ],
             "(three applies, then a fourth change): expected the three sets and the give-up"
         );
@@ -4277,7 +4315,7 @@ mod tests {
         fixture.pass(0);
         assert_eq!(
             fixture.told(),
-            [line(HistoryKind::Contested, HELD_TEXT)],
+            [line(HistoryKind::Contested, syspilot_proto::tuning::HELD_TEXT)],
             "(first look of a held start): expected the hold told"
         );
 
@@ -4400,16 +4438,8 @@ mod tests {
         assert_eq!(
             fixture.told(),
             [
-                TuningEvent::about(
-                    CARD,
-                    HistoryKind::Restored,
-                    "Set 1 value again after the PC woke up"
-                ),
-                TuningEvent::about(
-                    OTHER,
-                    HistoryKind::Restored,
-                    "Set 2 values again after the PC woke up"
-                ),
+                told_line(CARD, HistoryKind::Restored, "Set 1 value again after the PC woke up"),
+                told_line(OTHER, HistoryKind::Restored, "Set 2 values again after the PC woke up"),
             ],
             "(two cards after a wake): expected a line for each, under its own key"
         );
@@ -4503,7 +4533,7 @@ mod tests {
         fixture.pass(0);
         assert_eq!(
             fixture.told(),
-            [TuningEvent::about(
+            [told_line(
                 OTHER,
                 HistoryKind::Restored,
                 "Set 1 value again after something else changed them"
@@ -4656,29 +4686,29 @@ mod tests {
 
     const REFUSAL: &str = "(driver): expected ADL_OK (0) | received: -1";
 
-    fn failure_line(reason: &str) -> TuningEvent {
+    fn failure_line(reason: &str) -> Told {
         line(HistoryKind::Failed, &format!("The values couldn't be set: {reason}"))
     }
 
-    fn restart() -> TuningEvent {
+    fn restart() -> Told {
         line(HistoryKind::Restored, "Set 1 value again after a restart")
     }
 
-    fn changed() -> TuningEvent {
+    fn changed() -> Told {
         line(HistoryKind::Restored, "Set 1 value again after something else changed them")
     }
 
-    fn signed_in() -> TuningEvent {
+    fn signed_in() -> Told {
         line(HistoryKind::Restored, "Set 1 value again after someone signed in")
     }
 
-    fn gave_up() -> TuningEvent {
-        line(HistoryKind::Contested, CONTESTED_TEXT)
+    fn gave_up() -> Told {
+        line(HistoryKind::Contested, syspilot_proto::tuning::CONTESTED_TEXT)
     }
 
     /// What the first round of a start tells when something else undoes the
     /// values three times: the set, two puts back and the give-up.
-    fn first_round_told() -> Vec<TuningEvent> {
+    fn first_round_told() -> Vec<Told> {
         vec![restart(), changed(), changed(), gave_up()]
     }
 
@@ -5123,7 +5153,7 @@ mod tests {
             fixture.told(),
             [
                 failure_line(REFUSAL),
-                TuningEvent::about(
+                told_line(
                     ODD,
                     HistoryKind::Failed,
                     format!("The values couldn't be set: {REFUSAL}")

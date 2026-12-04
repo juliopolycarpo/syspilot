@@ -12,10 +12,10 @@ use syspilot_proto::action::{Action, RegData, RegistryAction, Scope};
 use syspilot_proto::catalog::Catalog;
 use syspilot_proto::message::{
     ActionState, ActionStatus, DriverState, EntryStatus, FanAvailability, FanChannelStatus,
-    FanPhase, FanReadOnly, FanStatus, Feature, FeatureProblem, HistoryEvent, HistoryKind,
-    Inapplicable, InfoSection, POWER_HISTORY_ID, RefusalReason, Request, ServiceStatus,
-    SystemError, SystemErrorKind, SystemInfo, SystemSummary, UpdateState, UpdateStatus,
-    WindowsAction, tuning_history_id,
+    FanPhase, FanReadOnly, FanStatus, Feature, FeatureProblem, HistoryCause, HistoryEvent,
+    HistoryKind, HistoryNote, Inapplicable, InfoSection, POWER_HISTORY_ID, RefusalReason, Request,
+    ServiceStatus, SystemError, SystemErrorKind, SystemInfo, SystemSummary, UpdateState,
+    UpdateStatus, WindowsAction, tuning_history_id,
 };
 use syspilot_proto::power::{
     BALANCED_PLAN, POWER_SETTINGS, PlanRef, PowerChange, PowerConfig, PowerHardware, PowerPart,
@@ -28,8 +28,8 @@ use syspilot_proto::region::{
 };
 use syspilot_proto::sensor::{DeviceClass, DeviceInfo, Sample, SensorInfo, SensorKind, SensorList};
 use syspilot_proto::tuning::{
-    HELD_TEXT, TunedDevice, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState,
-    TuningStatus, TuningUnit, check_values,
+    TunedDevice, TuningControl, TuningDevice, TuningKind, TuningSetting, TuningState, TuningStatus,
+    TuningUnit, check_values,
 };
 
 use crate::backend::{Backend, Change, Failure, Listener};
@@ -413,9 +413,10 @@ fn profile_for(states: &[EntryStatus]) -> Profile {
 const SWITCHED_TO_BATTERY_PLAN: &str =
     r#"Switched to "Quiet on battery" because the PC is on battery"#;
 
-/// The demo card's line about values set again, in the service's words. The
+/// The demo card's line about values set again, as the service sends it. The
 /// card's setting lists two values (see [`tuning_settings`]).
-const SET_AFTER_RESTART: &str = "Set 2 values again after a restart";
+const SET_AFTER_RESTART: HistoryNote =
+    HistoryNote::TuningSetAgain { count: 2, cause: HistoryCause::Restart };
 
 fn history(scenario: Scenario) -> Vec<HistoryEvent> {
     let now = unix_now();
@@ -425,6 +426,13 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
         kind,
         detail: detail.to_owned(),
         note: None,
+    };
+    let noted = |ago: u64, id: &str, kind, note: HistoryNote| HistoryEvent {
+        unix_secs: now - ago,
+        id: id.to_owned(),
+        kind,
+        detail: String::new(),
+        note: Some(note),
     };
     let mut events = vec![
         event(
@@ -488,11 +496,11 @@ fn history(scenario: Scenario) -> Vec<HistoryEvent> {
     if scenario != Scenario::TuningNone {
         let card = tuning_history_id(DEMO_CARD);
         // The driver forgot the card's two saved values over a restart.
-        events.push(event(4200, &card, HistoryKind::Restored, SET_AFTER_RESTART));
+        events.push(noted(4200, &card, HistoryKind::Restored, SET_AFTER_RESTART));
         if scenario == Scenario::TuningHeld {
             // The newest line, so that the history says what the card's
             // badge does.
-            events.push(event(10, &card, HistoryKind::Contested, HELD_TEXT));
+            events.push(noted(10, &card, HistoryKind::Contested, HistoryNote::TuningHeld));
         }
         // The lines of the tuning go among the others by their time.
         events.sort_by_key(|event| std::cmp::Reverse(event.unix_secs));
@@ -1971,17 +1979,17 @@ mod tests {
             let snapshot = DemoBackend::new(scenario).load().unwrap();
             let lines = snapshot.history.into_iter();
             let lines = lines.filter(|event| tuning_history_device(&event.id) == Some(DEMO_CARD));
-            lines.map(|event| (event.kind, event.detail)).collect()
+            lines.map(|event| (event.kind, event.text())).collect()
         };
         assert_eq!(
             tuning_lines(Scenario::Healthy),
-            [(HistoryKind::Restored, SET_AFTER_RESTART.to_owned())],
+            [(HistoryKind::Restored, "Set 2 values again after a restart".to_owned())],
             "(healthy demo): expected the values set again after a restart"
         );
         let held = tuning_lines(Scenario::TuningHeld);
         assert_eq!(
             held.first(),
-            Some(&(HistoryKind::Contested, HELD_TEXT.to_owned())),
+            Some(&(HistoryKind::Contested, syspilot_proto::tuning::HELD_TEXT.to_owned())),
             "(held demo): expected the hold as the newest line of the card | received: {held:?}"
         );
         assert_eq!(

@@ -537,7 +537,7 @@ impl<S: StateStore + Clone + 'static> Host<S> {
         let told = !events.is_empty();
         for event in events {
             let id = tuning_history_id(&event.device);
-            self.core.enforcer().note(&id, event.kind, event.detail);
+            self.core.enforcer().note_as(&id, event.kind, event.detail, event.note);
         }
         if told {
             self.broadcast(ClientEvent::StatesChanged, false);
@@ -1945,7 +1945,7 @@ registry = { scope = "machine", key = 'SOFTWARE\SysPilot-Test\Host', name = "Val
     /// The history as id, kind and detail, newest first.
     fn history_lines(client: &mut Client) -> Vec<(String, HistoryKind, String)> {
         let history = client.history(10).unwrap();
-        history.into_iter().map(|event| (event.id, event.kind, event.detail)).collect()
+        history.into_iter().map(|event| (event.id.clone(), event.kind, event.text())).collect()
     }
 
     #[test]
