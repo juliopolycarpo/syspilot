@@ -155,32 +155,72 @@ try {
     $allBytes = [byte[]] (0..255)
     [IO.File]::WriteAllBytes($binaryInput, $allBytes)
     $hex = "`"`$in = [Console]::OpenStandardInput(); `$read = New-Object IO.MemoryStream; `$in.CopyTo(`$read); [BitConverter]::ToString(`$read.ToArray())`""
+    Add-Type -Namespace SysPilotTest -Name ConsoleCodePage -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern uint GetConsoleCP();
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetConsoleCP(uint codePage);
+'@
     $before = [Console]::InputEncoding
+    $codePageBefore = [SysPilotTest.ConsoleCodePage]::GetConsoleCP()
     try {
         try {
             [Console]::InputEncoding = [Text.Encoding]::UTF8
         } catch {
             throw "(console input encoding): expected to set UTF-8 for the byte order mark test | received: $($_.Exception.Message)"
         }
+        # A `chcp` after .NET read the encoding: the console moves to 437
+        # while .NET keeps UTF-8 cached. A swap through the setter wrote that
+        # cached 65001 back to the console.
+        if (-not [SysPilotTest.ConsoleCodePage]::SetConsoleCP(437)) {
+            throw "(console code page): expected to set 437 for the byte order mark test | received: error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+        }
         $lines = $null
         $code = Invoke-BoundedProcess -What 'binary-reading program' -FilePath $powershell -Arguments '-NoProfile', '-Command', $hex -InputFile $binaryInput -Seconds 60 -Output ([ref] $lines)
         Assert-Equal 'exit code of a program that reads every byte value' 0 $code
         Assert-Equal 'bytes a program read under a UTF-8 console, without a byte order mark' ([BitConverter]::ToString($allBytes)) (@($lines) -join '|')
+        Assert-Equal 'console code page after the call' 437 ([int] [SysPilotTest.ConsoleCodePage]::GetConsoleCP())
         Assert-Equal 'console input encoding after the call' 'utf-8 with 3 preamble bytes' "$([Console]::InputEncoding.WebName) with $([Console]::InputEncoding.GetPreamble().Length) preamble bytes"
     } finally {
         [Console]::InputEncoding = $before
+        $null = [SysPilotTest.ConsoleCodePage]::SetConsoleCP($codePageBefore)
     }
+
+    # The same from a Windows PowerShell 5.1 with no console, where any call
+    # that sets the console's code page fails. It caches UTF-8 with its mark,
+    # as a system set to UTF-8 does, and prints what its program read. That
+    # program gets a console of its own, which may flash a window. Progress
+    # is off: Add-Type's would reach the captured lines as CLIXML.
+    $library = (Join-Path $PSScriptRoot 'bounded-process.ps1') -replace "'", "''"
+    $noConsole = @"
+`$ErrorActionPreference = 'Stop'
+`$ProgressPreference = 'SilentlyContinue'
+. '$library'
+Add-Type -Namespace SysPilotTest -Name NoConsole -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool FreeConsole();'
+`$null = [SysPilotTest.NoConsole]::FreeConsole()
+(Get-ConsoleInputEncodingField).SetValue(`$null, [Text.Encoding]::UTF8)
+`$read = `$null
+`$code = Invoke-BoundedProcess -What 'reader without a console' -FilePath '$($powershell -replace "'", "''")' -Arguments '-NoProfile', '-Command', '$hex' -InputFile '$($binaryInput -replace "'", "''")' -Seconds 60 -Output ([ref] `$read)
+[Console]::Out.WriteLine(@(`$read) -join '|')
+exit `$code
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($noConsole))
+    $lines = $null
+    $code = Invoke-BoundedProcess -What 'program with no console' -FilePath $powershell -Arguments '-NoProfile', '-EncodedCommand', $encoded -Seconds 60 -Output ([ref] $lines)
+    Assert-Equal 'bytes a program read when started with no console' ([BitConverter]::ToString($allBytes)) (@($lines) -join '|')
+    Assert-Equal 'exit code of a program started with no console' 0 $code
 } finally {
     Remove-Item -LiteralPath $bracketFolder -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# The encoding a start swaps in, by the console's: UTF-8 loses its byte
-# order mark and keeps its code page, one with no mark needs no swap, and
-# any other with a mark is refused by name instead of fed into the input.
-$plain = Get-InputEncodingWithoutPreamble ([Text.Encoding]::UTF8)
-Assert-Equal 'encoding swapped in for UTF-8 with a byte order mark' 'code page 65001 with 0 preamble bytes' "code page $($plain.CodePage) with $($plain.GetPreamble().Length) preamble bytes"
-Assert-Equal 'encoding swapped in for UTF-8 without a byte order mark' $true ($null -eq (Get-InputEncodingWithoutPreamble (New-Object Text.UTF8Encoding $false)))
-Assert-Equal 'encoding swapped in for ASCII' $true ($null -eq (Get-InputEncodingWithoutPreamble ([Text.Encoding]::ASCII)))
-Assert-Equal 'failure for UTF-32 with a byte order mark' '(standard input): expected a console input encoding with no byte order mark, or UTF-8 | received: utf-32' (Get-ThrownMessage { Get-InputEncodingWithoutPreamble ([Text.Encoding]::UTF32) })
+# The field a start swaps holds what [Console]::InputEncoding returns in
+# Windows PowerShell 5.1. PowerShell 7 never swaps it, and runs on a .NET
+# without it, where looking it up fails by name.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $encoding = [Console]::InputEncoding
+    $cached = (Get-ConsoleInputEncodingField).GetValue($null)
+    Assert-Equal 'field behind [Console]::InputEncoding holds what the getter returned' $true ([object]::ReferenceEquals($encoding, $cached))
+} else {
+    $message = Get-ThrownMessage { Get-ConsoleInputEncodingField }
+    Assert-Equal 'failure to find the field outside .NET Framework' $true ($message.StartsWith('(standard input): expected a private static Encoding field _inputEncoding on [Console] in .NET Framework | received: '))
+}
 
 Complete-Assertion 'bounded process'

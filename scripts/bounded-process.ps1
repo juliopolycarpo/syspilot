@@ -20,23 +20,25 @@ function Split-CapturedText([string] $Text) {
     }
 }
 
-# The encoding to start a program in so that its redirected standard input
-# begins with the input file's first byte, or $null when `$Encoding`, the
-# console's input encoding, already does. Windows PowerShell 5.1 (.NET
-# Framework) has no ProcessStartInfo.StandardInputEncoding: Process.Start
-# wraps the pipe in a StreamWriter in [Console]::InputEncoding and flushes its
-# preamble at once, so with a UTF-8 console every input began with a byte
-# order mark and sign-release.ps1 checked a signature over the wrong bytes
-# (#441). The same code page without the preamble leaves the console's code
-# page as it is. PowerShell 7 drops the preamble itself.
-function Get-InputEncodingWithoutPreamble([Parameter(Mandatory)] [Text.Encoding] $Encoding) {
-    if ($Encoding.GetPreamble().Length -eq 0) {
-        return $null
+# The private static field behind [Console]::InputEncoding in .NET Framework,
+# which Windows PowerShell 5.1 runs on. It has no
+# ProcessStartInfo.StandardInputEncoding: Process.Start wraps the pipe in a
+# StreamWriter in [Console]::InputEncoding and flushes its preamble at once,
+# so with a UTF-8 console every input began with a byte order mark and
+# sign-release.ps1 checked a signature over the wrong bytes (#441).
+#
+# The bytes go to the writer's BaseStream, so only that preamble reaches the
+# program. Invoke-BoundedProcess puts an encoding without one in this field
+# for the start and then the saved value back. It doesn't use the setter:
+# that also calls SetConsoleCP, which fails with no console and, since the
+# getter caches the code page it first read, would set the console back to
+# that one after a `chcp`. PowerShell 7 drops the preamble itself.
+function Get-ConsoleInputEncodingField {
+    $field = [Console].GetField('_inputEncoding', [Reflection.BindingFlags] 'NonPublic, Static')
+    if (-not $field -or $field.FieldType -ne [Text.Encoding]) {
+        throw "(standard input): expected a private static Encoding field _inputEncoding on [Console] in .NET Framework | received: $(if ($field) { $field.FieldType } else { 'no such field' }) in $([Environment]::Version)"
     }
-    if ($Encoding.CodePage -ne 65001) {
-        throw "(standard input): expected a console input encoding with no byte order mark, or UTF-8 | received: $($Encoding.WebName)"
-    }
-    New-Object Text.UTF8Encoding $false
+    $field
 }
 
 # The text a stream task read, waiting a little for it: a child that
@@ -60,7 +62,7 @@ function Get-StreamText($Task) {
 # the program shares this console's output.
 #
 # With `$InputFile`, the bytes of that file, and only those, are the
-# program's standard input (see Get-InputEncodingWithoutPreamble). The limit
+# program's standard input (see Get-ConsoleInputEncodingField). The limit
 # covers feeding it too, so a program that never reads it is stopped, not
 # waited on.
 function Invoke-BoundedProcess {
@@ -90,27 +92,24 @@ function Invoke-BoundedProcess {
     $source = $null
     $process = $null
     try {
-        # The console's input encoding while a plain one stands in for it.
-        $consoleEncoding = $null
         if ($InputFile) {
             $source = [IO.File]::OpenRead($InputFile)
-            $plain = if ($PSVersionTable.PSEdition -eq 'Desktop') { Get-InputEncodingWithoutPreamble ([Console]::InputEncoding) }
-            if ($plain) {
-                $saved = [Console]::InputEncoding
-                try {
-                    [Console]::InputEncoding = $plain
-                } catch {
-                    # The setter calls SetConsoleCP, which fails with no console.
-                    throw "(standard input): expected to start $([IO.Path]::GetFileName($FilePath)) with no byte order mark on its input | received: $($_.Exception.Message)"
-                }
-                $consoleEncoding = $saved
-            }
         }
+        # The cached input encoding, swapped for the start only. Swapped inside
+        # the try, so the finally restores it whatever stops the start; the
+        # saved value is $null when nothing had read the encoding yet.
+        $field = $null
+        $saved = $null
         try {
+            if ($source -and $PSVersionTable.PSEdition -eq 'Desktop') {
+                $field = Get-ConsoleInputEncodingField
+                $saved = $field.GetValue($null)
+                $field.SetValue($null, (New-Object Text.UTF8Encoding $false))
+            }
             $process = [Diagnostics.Process]::Start($info)
         } finally {
             # Only the start reads it: the writer keeps the encoding it got.
-            if ($consoleEncoding) { [Console]::InputEncoding = $consoleEncoding }
+            if ($field) { $field.SetValue($null, $saved) }
         }
         $deadline = (Get-Date).AddSeconds($Seconds)
         # Both streams are read from the start, so a program that fills one
