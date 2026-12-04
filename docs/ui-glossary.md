@@ -117,3 +117,54 @@ information.
 
 The command line keeps its established verbs (`enable`, `disable`, `reapply`):
 they are an interface for scripts, and changing them would break their users.
+
+## Translations
+
+The app and the update companion also speak Brazilian Portuguese, Spanish and
+French. A translation follows the rules above in its own language: sentence
+case, plain words, the user's words rather than the registry's. Each concept
+has one word per language, the one Windows uses in that language where
+Windows has one. A new piece of text uses these words or adds a row here.
+
+- **Portuguese (Brazil)** addresses the user as *você*.
+- **Spanish** is neutral, for Spain and Latin America, and addresses the user
+  as *tú*, as Windows does.
+- **French** addresses the user as *vous*, puts a no-break space before `:`,
+  `?`, `!`, `;` and `%`, and quotes with « » and no-break spaces inside.
+
+| English | Português (Brasil) | Español | Français |
+| ------- | ------------------ | ------- | -------- |
+| Tweak | Ajuste | Ajuste | Réglage |
+| Check (noun) | Verificação | Comprobación | Vérification |
+| Custom action | Ação personalizada | Acción personalizada | Action personnalisée |
+| Simple, Advanced (level) | Simples, Avançado | Básico, Avanzado | Simple, Avancé |
+| Profile | Perfil | Perfil | Profil |
+| History | Histórico | Historial | Historique |
+| Sensor | Sensor | Sensor | Capteur |
+| Reading | Leitura | Lectura | Mesure |
+| Sensor log | Log de sensores | Registro de sensores | Journal des capteurs |
+| Hardware access | Acesso ao hardware | Acceso al hardware | Accès au matériel |
+| Service | Serviço | Servicio | Service |
+| Fan | Ventoinha | Ventilador | Ventilateur |
+| Speed, duty, target | Velocidade, ciclo, alvo | Velocidad, ciclo, objetivo | Vitesse, cycle, cible |
+| Curve | Curva | Curva | Courbe |
+| BIOS control | Controle da BIOS | Control de la BIOS | Contrôle par le BIOS |
+| Tuning | Ajuste fino | Ajuste fino | Réglage fin |
+| Value, default | Valor, padrão | Valor, predeterminado | Valeur, par défaut |
+| State (of a device) | Estado | Estado | État |
+| Power plan | Plano de energia | Plan de energía | Mode de gestion de l'alimentation |
+| Plugged in, on battery | Na tomada, na bateria | Conectado, con batería | Sur secteur, sur batterie |
+| Sleep, hibernation | Suspensão, hibernação | Suspensión, hibernación | Veille, veille prolongée |
+| Fast startup | Inicialização rápida | Inicio rápido | Démarrage rapide |
+| Energy saver | Economia de energia | Ahorro de energía | Économiseur d'énergie |
+| Keyboard, display language | Teclado, idioma de exibição | Teclado, idioma para mostrar | Clavier, langue d'affichage |
+| Regional format | Formato regional | Formato regional | Format régional |
+| Turn on, turn off | Ativar, desativar | Activar, desactivar | Activer, désactiver |
+| Add, remove | Adicionar, remover | Agregar, quitar | Ajouter, supprimer |
+| Apply again | Aplicar novamente | Volver a aplicar | Appliquer à nouveau |
+| Keep these settings | Manter estas configurações | Mantener esta configuración | Conserver ces paramètres |
+| Put back | Restaurar | Restaurar | Rétablir |
+| Keeps changing (badge) | Muda sozinho | Sigue cambiando | Change sans cesse |
+| Blocked by Windows | Bloqueado pelo Windows | Bloqueado por Windows | Bloqué par Windows |
+| Sign in | Entrar | Iniciar sesión | Se connecter |
+| Settings (page) | Configurações | Configuración | Paramètres |
