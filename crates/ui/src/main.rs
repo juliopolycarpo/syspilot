@@ -27,6 +27,7 @@ mod widgets;
 use std::sync::Arc;
 
 use syspilot_proto::Instance;
+use syspilot_text::Language;
 use windows_reactor::App as Reactor;
 
 use crate::app::{App, Launch, Page};
@@ -48,6 +49,8 @@ struct Options {
     level: Option<ViewLevel>,
     /// Colours for this run.
     theme: Option<Theme>,
+    /// Display language for this run.
+    language: Option<Language>,
     /// Started by [`launch::relaunch_elevated`]: asking for elevation
     /// again would not change the answer.
     relaunched: bool,
@@ -62,6 +65,7 @@ impl Options {
             page: Page::Home,
             level: None,
             theme: None,
+            language: None,
             relaunched: false,
         }
     }
@@ -79,7 +83,7 @@ impl Options {
 /// Parses the arguments after the program name.
 ///
 /// `--instance <name>`, `--demo [scenario]`, `--page <tag>`,
-/// `--level simple|advanced`, `--theme light|dark`.
+/// `--level simple|advanced`, `--theme light|dark`, `--language en|pt-br`.
 fn parse(arguments: &[String]) -> Result<Options, String> {
     let mut options = Options::plain();
     let mut rest = arguments.iter().peekable();
@@ -123,6 +127,12 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                     }
                 });
             }
+            "--language" => {
+                let tag = value("en or pt-br")?;
+                options.language = Some(Language::parse_tag(&tag).ok_or_else(|| {
+                    format!("(--language): expected en | pt-br | received: {tag}")
+                })?);
+            }
             launch::RELAUNCHED_ARGUMENT => options.relaunched = true,
             "--demo" => {
                 // The scenario is optional: `--demo --page home` is valid.
@@ -134,7 +144,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             }
             other => {
                 return Err(format!(
-                    "(argument): expected --instance, --demo, --page, --level or --theme | received: {other}"
+                    "(argument): expected --instance, --demo, --page, --level, --theme or --language | received: {other}"
                 ));
             }
         }
@@ -158,6 +168,7 @@ fn launch(options: &Options, arguments: Vec<String>) -> Launch {
         page: options.page,
         level: options.level,
         theme: options.theme,
+        language: options.language,
         arguments,
         install_arguments: vec![
             "--instance".to_owned(),
@@ -210,13 +221,18 @@ mod tests {
     #[test]
     fn every_option_is_understood() {
         let options = parse(&arguments(
-            "--instance SysPilot-Test.ui --page privacy --level advanced --theme light",
+            "--instance SysPilot-Test.ui --page privacy --level advanced --theme light --language pt-br",
         ))
         .unwrap();
         assert_eq!(options.theme, Some(Theme::Light));
+        assert_eq!(options.language, Some(Language::PortugueseBrazil));
         assert_eq!(
             parse(&arguments("--theme pink")).unwrap_err(),
             "(--theme): expected light | dark | received: pink"
+        );
+        assert_eq!(
+            parse(&arguments("--language fr")).unwrap_err(),
+            "(--language): expected en | pt-br | received: fr"
         );
         assert_eq!(options.instance.name(), "SysPilot-Test.ui");
         assert_eq!(options.page, Page::Tweaks(Category::Privacy));
@@ -249,7 +265,7 @@ mod tests {
         );
         assert_eq!(
             parse(&arguments("--verbose")).unwrap_err(),
-            "(argument): expected --instance, --demo, --page, --level or --theme | received: --verbose"
+            "(argument): expected --instance, --demo, --page, --level, --theme or --language | received: --verbose"
         );
     }
 

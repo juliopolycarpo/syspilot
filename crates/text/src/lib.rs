@@ -68,6 +68,16 @@ impl Language {
     pub fn from_windows() -> Self {
         Self::from_windows_list(&detect::windows_ui_languages())
     }
+
+    /// Selects the value for this language. Exhaustive over [`Language`], so
+    /// adding a language turns every call site into a compile error until it
+    /// is translated.
+    pub fn pick<T>(self, en: T, pt_br: T) -> T {
+        match self {
+            Self::English => en,
+            Self::PortugueseBrazil => pt_br,
+        }
+    }
 }
 
 /// The language preference the user chose in Settings or passed on the

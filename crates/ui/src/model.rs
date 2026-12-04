@@ -20,6 +20,7 @@ use syspilot_proto::tuning::{
     CONTESTED_TEXT, HELD_MOVED_TEXT, HELD_TEXT, TuningControl, TuningDevice, TuningKind,
     TuningSetting, TuningState, TuningUnit,
 };
+use syspilot_text::Language;
 
 use crate::widgets::{CARD_BORDER, CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE_PADDING};
 
@@ -143,9 +144,20 @@ pub enum Link {
 /// listing them (decision 69).
 pub const SENSORS_LOADING: &str = "Loading the sensors…";
 
+/// Localized text shown in place of the sensors while the service is still
+/// listing them.
+pub fn sensors_loading(language: Language) -> &'static str {
+    language.pick(SENSORS_LOADING, "Carregando os sensores…")
+}
+
 /// What a page that needs the service's hardware answers says in place of its
 /// content while they are on their way (decision 69).
 pub const HARDWARE_LOADING: &str = "Loading from the service…";
+
+/// Localized text shown while the service's hardware answers are on their way.
+pub fn hardware_loading(language: Language) -> &'static str {
+    language.pick(HARDWARE_LOADING, "Carregando do serviço…")
+}
 
 /// Which answers of the load under way are still out.
 ///
@@ -217,10 +229,20 @@ pub enum ViewLevel {
 /// and in Settings, and the button of the question that comes before it.
 pub const SHOW_ADVANCED: &str = "Show advanced settings";
 
+/// Localized label of the check box that switches to [`ViewLevel::Advanced`].
+pub fn show_advanced(language: Language) -> &'static str {
+    language.pick(SHOW_ADVANCED, "Mostrar configurações avançadas")
+}
+
 /// The badge of an entry, a tuning device, a power setting or a history line
 /// that something keeps changing. The service, the protocol and the command
 /// line call the state "contested"; that is a developer's word, not a user's.
 pub const KEEPS_CHANGING: &str = "Keeps changing";
+
+/// Localized [`KEEPS_CHANGING`] badge.
+pub fn keeps_changing(language: Language) -> &'static str {
+    language.pick(KEEPS_CHANGING, "Muda sozinho")
+}
 
 /// Client width of the window, in device-independent pixels, under which the
 /// rows that put a list or a slider beside their title put it under the title
@@ -397,38 +419,71 @@ const fn badge(text: &'static str, tone: Tone) -> Option<Badge> {
 
 /// The badge for an entry. `None` means nothing worth saying (off, and the
 /// system is in its usual state).
-pub fn entry_badge(status: &EntryStatus, audit: bool) -> Option<Badge> {
+pub fn entry_badge(status: &EntryStatus, audit: bool, language: Language) -> Option<Badge> {
     match (&status.state, status.enabled, audit) {
-        (ActionState::NotApplicable { .. }, _, _) => badge("Not available", Tone::Neutral),
-        (ActionState::Compliant, _, true) => badge("Passed", Tone::Good),
-        (ActionState::Different, _, true) => badge("Needs attention", Tone::Caution),
-        (_, _, true) => badge("Can't check", Tone::Neutral),
-        (ActionState::Compliant, true, _) => badge("Applied", Tone::Good),
-        (ActionState::Compliant, false, _) => badge("Already set", Tone::Neutral),
+        (ActionState::NotApplicable { .. }, _, _) => {
+            badge(language.pick("Not available", "Indisponível"), Tone::Neutral)
+        }
+        (ActionState::Compliant, _, true) => badge(language.pick("Passed", "Aprovado"), Tone::Good),
+        (ActionState::Different, _, true) => {
+            badge(language.pick("Needs attention", "Requer atenção"), Tone::Caution)
+        }
+        (_, _, true) => {
+            badge(language.pick("Can't check", "Não foi possível verificar"), Tone::Neutral)
+        }
+        (ActionState::Compliant, true, _) => {
+            badge(language.pick("Applied", "Aplicado"), Tone::Good)
+        }
+        (ActionState::Compliant, false, _) => {
+            badge(language.pick("Already set", "Já definido"), Tone::Neutral)
+        }
         (_, false, _) => None,
-        (ActionState::Different, true, _) => badge("Not applied yet", Tone::Caution),
-        (ActionState::Contested { .. }, true, _) => badge(KEEPS_CHANGING, Tone::Caution),
-        (ActionState::NotEnforceable { .. }, true, _) => badge("Blocked by Windows", Tone::Bad),
-        (ActionState::Unknown, true, _) => badge("Can't check", Tone::Neutral),
-        (ActionState::Failed { .. }, true, _) => badge("Failed", Tone::Bad),
+        (ActionState::Different, true, _) => {
+            badge(language.pick("Not applied yet", "Ainda não aplicado"), Tone::Caution)
+        }
+        (ActionState::Contested { .. }, true, _) => badge(keeps_changing(language), Tone::Caution),
+        (ActionState::NotEnforceable { .. }, true, _) => {
+            badge(language.pick("Blocked by Windows", "Bloqueado pelo Windows"), Tone::Bad)
+        }
+        (ActionState::Unknown, true, _) => {
+            badge(language.pick("Can't check", "Não foi possível verificar"), Tone::Neutral)
+        }
+        (ActionState::Failed { .. }, true, _) => {
+            badge(language.pick("Failed", "Falhou"), Tone::Bad)
+        }
     }
 }
 
 /// A sentence explaining a state that needs explaining.
-pub fn entry_note(status: &EntryStatus) -> Option<String> {
+pub fn entry_note(status: &EntryStatus, language: Language) -> Option<String> {
     match &status.state {
-        ActionState::Contested { retry_in_secs } => Some(format!(
-            "Something else keeps changing this setting. SysPilot stopped restoring it and will try again in {}.",
-            duration_text(u64::from(*retry_in_secs))
-        )),
-        ActionState::NotEnforceable { reason } => {
-            Some(format!("Windows doesn't allow this change. {reason}"))
+        ActionState::Contested { retry_in_secs } => {
+            let wait = duration_text(u64::from(*retry_in_secs));
+            Some(match language {
+                Language::English => format!(
+                    "Something else keeps changing this setting. SysPilot stopped restoring it and will try again in {wait}."
+                ),
+                Language::PortugueseBrazil => format!(
+                    "Algo continua alterando esta configuração. O SysPilot parou de restaurá-la e tentará novamente em {wait}."
+                ),
+            })
         }
+        ActionState::NotEnforceable { reason } => Some(match language {
+            Language::English => format!("Windows doesn't allow this change. {reason}"),
+            Language::PortugueseBrazil => format!("O Windows não permite esta alteração. {reason}"),
+        }),
         ActionState::NotApplicable { reason } => Some(sentence(reason)),
-        ActionState::Failed { error } => Some(format!("This couldn't be applied. {error}")),
+        ActionState::Failed { error } => Some(match language {
+            Language::English => format!("This couldn't be applied. {error}"),
+            Language::PortugueseBrazil => format!("Não foi possível aplicar. {error}"),
+        }),
         ActionState::Unknown if status.enabled => Some(
-            "It is turned on, but its current state can't be read right now (for per-user settings, this is normal until that user signs in)."
-                .into(),
+            language
+                .pick(
+                    "It is turned on, but its current state can't be read right now (for per-user settings, this is normal until that user signs in).",
+                    "Está ativado, mas o estado atual não pode ser lido agora (para configurações por usuário, isso é normal até que o usuário entre).",
+                )
+                .to_owned(),
         ),
         _ => None,
     }
@@ -459,75 +514,103 @@ fn ends_a_sentence(text: &str) -> bool {
 
 /// `2 d 4 h`, `2 h 5 min`, `41 s`: the two most significant units.
 pub fn duration_text(seconds: u64) -> String {
-    let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
-    match (days, hours, minutes) {
-        (0, 0, 0) => format!("{seconds} s"),
-        (0, 0, _) => format!("{minutes} min"),
-        (0, _, 0) => format!("{hours} h"),
-        (0, _, _) => format!("{hours} h {minutes} min"),
-        (_, 0, _) => format!("{days} d"),
-        _ => format!("{days} d {hours} h"),
-    }
+    syspilot_text::format::duration(seconds)
 }
 
 /// Name of an update mode in its selector.
-pub fn update_mode_name(mode: UpdateMode) -> &'static str {
+pub fn update_mode_name(mode: UpdateMode, language: Language) -> &'static str {
     match mode {
-        UpdateMode::Off => "Don't check for updates",
-        UpdateMode::Notify => "Tell me about updates",
-        UpdateMode::Automatic => "Install updates automatically",
+        UpdateMode::Off => language.pick("Don't check for updates", "Não verificar atualizações"),
+        UpdateMode::Notify => language.pick("Tell me about updates", "Avisar sobre atualizações"),
+        UpdateMode::Automatic => {
+            language.pick("Install updates automatically", "Instalar atualizações automaticamente")
+        }
     }
 }
 
 /// What an update mode does, in a sentence.
-pub fn update_mode_detail(mode: UpdateMode) -> &'static str {
+pub fn update_mode_detail(mode: UpdateMode, language: Language) -> &'static str {
     match mode {
-        UpdateMode::Off => "SysPilot never checks for a new version and never mentions one.",
-        UpdateMode::Notify => {
-            "SysPilot checks once a day and tells you when there is a new version. You decide when to install it."
-        }
-        UpdateMode::Automatic => {
-            "SysPilot checks once a day and installs a new version by itself while this window is closed."
-        }
+        UpdateMode::Off => language.pick(
+            "SysPilot never checks for a new version and never mentions one.",
+            "O SysPilot nunca verifica se há uma nova versão e nunca avisa sobre atualizações.",
+        ),
+        UpdateMode::Notify => language.pick(
+            "SysPilot checks once a day and tells you when there is a new version. You decide when to install it.",
+            "O SysPilot verifica uma vez por dia e avisa quando há uma nova versão. Você decide quando instalar.",
+        ),
+        UpdateMode::Automatic => language.pick(
+            "SysPilot checks once a day and installs a new version by itself while this window is closed.",
+            "O SysPilot verifica uma vez por dia e instala uma nova versão sozinho enquanto esta janela estiver fechada.",
+        ),
     }
 }
 
 /// What the app says while a new version is being put in place.
-const UPDATE_INSTALLING: &str = "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards.";
+fn update_installing(language: Language) -> &'static str {
+    language.pick(
+        "Installing the new version of SysPilot. This window closes when it is ready; open SysPilot again afterwards.",
+        "Instalando a nova versão do SysPilot. Esta janela será fechada quando estiver pronta; abra o SysPilot novamente depois.",
+    )
+}
 
 /// Where updates stand, for the Settings page. `now_unix` is the current
 /// time, for "last checked".
-pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
+pub fn update_text(update: &UpdateStatus, now_unix: u64, language: Language) -> (String, Tone) {
     match &update.state {
         UpdateState::Unavailable => (
-            "This copy of SysPilot doesn't update itself. An installed release does.".to_owned(),
+            language
+                .pick(
+                    "This copy of SysPilot doesn't update itself. An installed release does.",
+                    "Esta cópia do SysPilot não se atualiza sozinha. Uma versão instalada se atualiza.",
+                )
+                .to_owned(),
             Tone::Neutral,
         ),
         UpdateState::Idle => match update.checked_unix {
             Some(checked) => {
-                let ago = match now_unix.saturating_sub(checked) {
-                    0..60 => "just now".to_owned(),
-                    seconds => format!("{} ago", duration_text(seconds)),
-                };
-                (format!("SysPilot is up to date. Last checked {ago}."), Tone::Good)
+                (syspilot_text::format::up_to_date_checked(language, now_unix, checked), Tone::Good)
             }
-            None if update.mode == UpdateMode::Off => {
-                ("SysPilot isn't checking for updates.".to_owned(), Tone::Neutral)
-            }
+            None if update.mode == UpdateMode::Off => (
+                language
+                    .pick(
+                        "SysPilot isn't checking for updates.",
+                        "O SysPilot não está verificando atualizações.",
+                    )
+                    .to_owned(),
+                Tone::Neutral,
+            ),
             None => (
-                "SysPilot hasn't checked for updates yet. It does a few minutes after the PC starts."
+                language
+                    .pick(
+                        "SysPilot hasn't checked for updates yet. It does a few minutes after the PC starts.",
+                        "O SysPilot ainda não verificou se há atualizações. Ele faz isso alguns minutos após o PC iniciar.",
+                    )
                     .to_owned(),
                 Tone::Neutral,
             ),
         },
-        UpdateState::Checking => ("Checking for a new version.".to_owned(), Tone::Neutral),
-        UpdateState::Available { version } => {
-            (format!("SysPilot {version} is available."), Tone::Caution)
-        }
-        UpdateState::Installing => (UPDATE_INSTALLING.to_owned(), Tone::Neutral),
-        UpdateState::Failed { reason } => {
-            (format!("The last update didn't work. {reason}"), Tone::Bad)
-        }
+        UpdateState::Checking => (
+            language
+                .pick("Checking for a new version.", "Verificando se há uma nova versão.")
+                .to_owned(),
+            Tone::Neutral,
+        ),
+        UpdateState::Available { version } => (
+            match language {
+                Language::English => format!("SysPilot {version} is available."),
+                Language::PortugueseBrazil => format!("O SysPilot {version} está disponível."),
+            },
+            Tone::Caution,
+        ),
+        UpdateState::Installing => (update_installing(language).to_owned(), Tone::Neutral),
+        UpdateState::Failed { reason } => (
+            match language {
+                Language::English => format!("The last update didn't work. {reason}"),
+                Language::PortugueseBrazil => format!("A última atualização falhou. {reason}"),
+            },
+            Tone::Bad,
+        ),
     }
 }
 
@@ -535,49 +618,80 @@ pub fn update_text(update: &UpdateStatus, now_unix: u64) -> (String, Tone) {
 /// installed, and whether it comes with the offer to install now. `None`
 /// when there is nothing to say, which is always the case with updates off:
 /// the service then forgets what it found.
-pub fn update_banner(update: &UpdateStatus) -> Option<(String, bool)> {
+pub fn update_banner(update: &UpdateStatus, language: Language) -> Option<(String, bool)> {
     match &update.state {
         UpdateState::Available { version } if update.mode == UpdateMode::Automatic => Some((
-            format!(
-                "SysPilot {version} is ready and will be installed when you close this window."
-            ),
+            match language {
+                Language::English => format!(
+                    "SysPilot {version} is ready and will be installed when you close this window."
+                ),
+                Language::PortugueseBrazil => format!(
+                    "O SysPilot {version} está pronto e será instalado quando você fechar esta janela."
+                ),
+            },
             true,
         )),
-        UpdateState::Available { version } => {
-            Some((format!("SysPilot {version} is available."), true))
-        }
-        UpdateState::Installing => Some((UPDATE_INSTALLING.to_owned(), false)),
+        UpdateState::Available { version } => Some((
+            match language {
+                Language::English => format!("SysPilot {version} is available."),
+                Language::PortugueseBrazil => format!("O SysPilot {version} está disponível."),
+            },
+            true,
+        )),
+        UpdateState::Installing => Some((update_installing(language).to_owned(), false)),
         _ => None,
     }
 }
 
 /// Display name of a category.
-pub fn category_name(category: Category) -> &'static str {
+pub fn category_name(category: Category, language: Language) -> &'static str {
     match category {
-        Category::Performance => "Performance",
-        Category::Power => "Power",
-        Category::Privacy => "Privacy",
-        Category::Security => "Security",
-        Category::Reliability => "Reliability",
-        Category::Other => "Look and feel",
+        Category::Performance => language.pick("Performance", "Desempenho"),
+        Category::Power => language.pick("Power", "Energia"),
+        Category::Privacy => language.pick("Privacy", "Privacidade"),
+        Category::Security => language.pick("Security", "Segurança"),
+        Category::Reliability => language.pick("Reliability", "Confiabilidade"),
+        Category::Other => language.pick("Look and feel", "Aparência"),
         Category::Edge => "Microsoft Edge",
-        Category::Region => "Time and language",
+        Category::Region => language.pick("Time and language", "Hora e idioma"),
     }
 }
 
 /// One line saying what a category is for.
-pub fn category_blurb(category: Category) -> &'static str {
+pub fn category_blurb(category: Category, language: Language) -> &'static str {
     match category {
-        Category::Performance => "Responsiveness, latency and background activity.",
-        Category::Power => "Power plans, sleep, hibernation and what the buttons do.",
-        Category::Privacy => "What Windows sends to Microsoft and shares with apps.",
-        Category::Security => "Attack surface, protections and checks of this PC's posture.",
-        Category::Reliability => "Updates, recovery and long-term stability.",
-        Category::Other => "How Windows looks and what it suggests.",
-        Category::Edge => "How the Edge browser syncs, tracks, searches and runs.",
-        Category::Region => {
-            "The time zone, the clock, your languages, keyboards and formats, and spelling."
-        }
+        Category::Performance => language.pick(
+            "Responsiveness, latency and background activity.",
+            "Agilidade, latência e atividade em segundo plano.",
+        ),
+        Category::Power => language.pick(
+            "Power plans, sleep, hibernation and what the buttons do.",
+            "Planos de energia, suspensão, hibernação e ação dos botões.",
+        ),
+        Category::Privacy => language.pick(
+            "What Windows sends to Microsoft and shares with apps.",
+            "O que o Windows envia à Microsoft e compartilha com aplicativos.",
+        ),
+        Category::Security => language.pick(
+            "Attack surface, protections and checks of this PC's posture.",
+            "Superfície de ataque, proteções e verificações deste PC.",
+        ),
+        Category::Reliability => language.pick(
+            "Updates, recovery and long-term stability.",
+            "Atualizações, recuperação e estabilidade a longo prazo.",
+        ),
+        Category::Other => language.pick(
+            "How Windows looks and what it suggests.",
+            "Como o Windows aparece e o que ele sugere.",
+        ),
+        Category::Edge => language.pick(
+            "How the Edge browser syncs, tracks, searches and runs.",
+            "Como o navegador Edge sincroniza, rastreia, pesquisa e funciona.",
+        ),
+        Category::Region => language.pick(
+            "The time zone, the clock, your languages, keyboards and formats, and spelling.",
+            "Fuso horário, relógio, idiomas, teclados, formatos e ortografia.",
+        ),
     }
 }
 
@@ -634,25 +748,76 @@ fn state_index(snapshot: &Snapshot) -> HashMap<&str, &EntryStatus> {
     index
 }
 
+/// Localized title of a built-in tweak.
+pub fn tweak_title(tweak: &Tweak, language: Language) -> String {
+    syspilot_text::catalog::tweak(language, &tweak.id)
+        .map_or_else(|| tweak.title.clone(), |text| text.title.clone())
+}
+
+/// Localized summary of a built-in tweak.
+pub fn tweak_summary(tweak: &Tweak, language: Language) -> String {
+    syspilot_text::catalog::tweak(language, &tweak.id)
+        .map_or_else(|| tweak.summary.clone(), |text| text.summary.clone())
+}
+
+/// Localized risk note of a built-in weakening tweak, if it carries one.
+pub fn tweak_risk(tweak: &Tweak, language: Language) -> Option<String> {
+    syspilot_text::catalog::tweak(language, &tweak.id)
+        .and_then(|text| text.risk.clone())
+        .or_else(|| tweak.risk.clone())
+}
+
+/// Localized section heading for a catalog section name.
+fn section_name(section: &str, language: Language) -> String {
+    if language == Language::English || section.is_empty() {
+        return section.to_owned();
+    }
+    match section {
+        "Sync and sign-in" => "Sincronização e login",
+        "Tracking prevention" => "Prevenção contra rastreamento",
+        "Copilot and sidebar" => "Copilot e barra lateral",
+        "Bars and new tab page" => "Barras e página de nova guia",
+        "Search" => "Pesquisa",
+        "Privacy" => "Privacidade",
+        "System" => "Sistema",
+        "Performance" => "Desempenho",
+        "Clock" => "Relógio",
+        "Spelling and typing" => "Ortografia e digitação",
+        other => other,
+    }
+    .to_owned()
+}
+
 /// The details of the tweak `id`, or `None` when the catalog has no such
 /// tweak.
-pub fn tweak_details(snapshot: &Snapshot, id: &str) -> Option<TweakDetails> {
+pub fn tweak_details(snapshot: &Snapshot, id: &str, language: Language) -> Option<TweakDetails> {
     let tweak = snapshot.catalog.get(id)?;
     let status = snapshot.states.iter().find(|status| status.id == id);
     let mut facts = Vec::new();
     if !tweak.detail.is_empty() {
-        facts.push(("How it works", tweak.detail.clone()));
+        facts.push((language.pick("How it works", "Como funciona"), tweak.detail.clone()));
     }
-    if let Some(risk) = &tweak.risk {
-        facts.push(("Risk", risk.clone()));
+    if let Some(risk) = tweak_risk(tweak, language) {
+        facts.push((language.pick("Risk", "Risco"), risk));
     }
     if !tweak.side_effects.is_empty() {
-        facts.push(("Side effects", tweak.side_effects.clone()));
+        facts.push((
+            language.pick("Side effects", "Efeitos colaterais"),
+            tweak.side_effects.clone(),
+        ));
     }
     match tweak.reboot {
         Reboot::None => {}
-        Reboot::SignOut => facts.push(("Takes effect", "After you sign out and back in".into())),
-        Reboot::Restart => facts.push(("Takes effect", "After a restart".into())),
+        Reboot::SignOut => facts.push((
+            language.pick("Takes effect", "Entra em vigor"),
+            language
+                .pick("After you sign out and back in", "Depois que você sair e entrar novamente")
+                .to_owned(),
+        )),
+        Reboot::Restart => facts.push((
+            language.pick("Takes effect", "Entra em vigor"),
+            language.pick("After a restart", "Após reiniciar").to_owned(),
+        )),
     }
     let settings = tweak
         .actions
@@ -666,19 +831,19 @@ pub fn tweak_details(snapshot: &Snapshot, id: &str) -> Option<TweakDetails> {
     Some(TweakDetails { facts, settings, source: tweak.source.clone() })
 }
 
-fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>) -> TweakRow {
+fn tweak_row(tweak: &Tweak, status: Option<&EntryStatus>, language: Language) -> TweakRow {
     let not_applicable =
         status.is_some_and(|s| matches!(s.state, ActionState::NotApplicable { .. }));
     TweakRow {
         id: tweak.id.clone(),
-        title: tweak.title.clone(),
-        summary: tweak.summary.clone(),
-        section: tweak.section.clone(),
+        title: tweak_title(tweak, language),
+        summary: tweak_summary(tweak, language),
+        section: section_name(&tweak.section, language),
         enabled: status.is_some_and(|status| status.enabled),
         available: !not_applicable && !tweak.audit,
         audit: tweak.audit,
-        badge: status.and_then(|status| entry_badge(status, tweak.audit)),
-        note: status.and_then(entry_note),
+        badge: status.and_then(|status| entry_badge(status, tweak.audit, language)),
+        note: status.and_then(|status| entry_note(status, language)),
         restored: status.map_or(0, |status| status.drift_count),
     }
 }
@@ -698,21 +863,29 @@ pub fn tweak_count(snapshot: &Snapshot, category: Category, level: ViewLevel) ->
 /// `advanced_count` is how many entries the category has at the Advanced
 /// level (see [`tweak_count`]): only when the Advanced level has some is it
 /// pointed to, as the Simple level hides them.
-pub fn empty_listing_text(level: ViewLevel, advanced_count: usize) -> &'static str {
+pub fn empty_listing_text(
+    level: ViewLevel,
+    advanced_count: usize,
+    language: Language,
+) -> &'static str {
     if level == ViewLevel::Simple && advanced_count > 0 {
-        "There is nothing here at the Simple level. The Advanced level lists the settings and checks of this page."
+        language.pick(
+            "There is nothing here at the Simple level. The Advanced level lists the settings and checks of this page.",
+            "Não há nada aqui no nível Simples. O nível Avançado lista as configurações e verificações desta página.",
+        )
     } else {
-        "There is nothing here."
+        language.pick("There is nothing here.", "Não há nada aqui.")
     }
 }
 
 /// The tweaks of one category that are visible at `level`, matching
-/// `filter` (case-insensitive, in title, summary or ID).
+/// `filter` (case-insensitive, in localized title, summary or ID).
 pub fn tweak_rows(
     snapshot: &Snapshot,
     category: Category,
     level: ViewLevel,
     filter: &str,
+    language: Language,
 ) -> Vec<TweakRow> {
     let needle = filter.trim().to_lowercase();
     let states = state_index(snapshot);
@@ -721,13 +894,13 @@ pub fn tweak_rows(
         .tweaks
         .iter()
         .filter(|tweak| tweak.category == category && visible_at(tweak, level))
-        .filter(|tweak| {
+        .map(|tweak| tweak_row(tweak, states.get(tweak.id.as_str()).copied(), language))
+        .filter(|row| {
             needle.is_empty()
-                || [&tweak.title, &tweak.summary, &tweak.id]
+                || [&row.title, &row.summary, &row.id]
                     .iter()
                     .any(|text| text.to_lowercase().contains(&needle))
         })
-        .map(|tweak| tweak_row(tweak, states.get(tweak.id.as_str()).copied()))
         .collect()
 }
 
@@ -746,15 +919,17 @@ pub fn sections<'row>(rows: &[&'row TweakRow]) -> Vec<(&'row str, Vec<&'row Twea
 
 /// What a category's page says under its title besides the blurb, if
 /// anything: what the user sees change outside SysPilot.
-pub fn category_note(category: Category) -> Option<&'static str> {
+pub fn category_note(category: Category, language: Language) -> Option<&'static str> {
     match category {
         // Edge says so on its settings pages as soon as one of its policies
         // is set. Most policies apply at once; the others say so in their
         // side effects.
-        Category::Edge => Some(
+        Category::Edge => Some(language.pick(
             "These switches set Edge's policies. While one is on, Edge says that it's managed \
              by your organization and you can't change that setting in Edge.",
-        ),
+            "Estas chaves definem políticas do Edge. Enquanto uma estiver ativada, o Edge informa \
+             que é gerenciado pela sua organização e você não pode alterar essa configuração no Edge.",
+        )),
         _ => None,
     }
 }
@@ -839,28 +1014,35 @@ pub struct AttentionItem {
 
 /// Entries that need the user's attention, with the reason, then what the
 /// power settings and the tuning devices report.
-pub fn attention(snapshot: &Snapshot, tweaks: &TweakIndex) -> Vec<AttentionItem> {
+pub fn attention(
+    snapshot: &Snapshot,
+    tweaks: &TweakIndex,
+    language: Language,
+) -> Vec<AttentionItem> {
     let entries = snapshot.states.iter().filter_map(|status| {
         let tweak = tweaks.get(status.id.as_str()).copied();
         let audit = tweak.is_some_and(|tweak| tweak.audit);
-        let badge = entry_badge(status, audit)?;
+        let badge = entry_badge(status, audit, language)?;
         if !matches!(badge.tone, Tone::Caution | Tone::Bad) {
             return None;
         }
-        let title = tweak.map_or_else(|| status.id.clone(), |tweak| tweak.title.clone());
-        let note = entry_note(status)
-            .or_else(|| tweak.filter(|_| audit).map(|tweak| tweak.summary.clone()))
+        let title = tweak.map_or_else(|| status.id.clone(), |tweak| tweak_title(tweak, language));
+        let note = entry_note(status, language)
+            .or_else(|| tweak.filter(|_| audit).map(|tweak| tweak_summary(tweak, language)))
             .unwrap_or_default();
         let place =
             tweak.map_or(AttentionPlace::Custom, |tweak| AttentionPlace::Category(tweak.category));
         Some(AttentionItem { title, badge, note, place })
     });
-    entries.chain(power_attention(snapshot)).chain(tuning_attention(snapshot)).collect()
+    entries
+        .chain(power_attention(snapshot, language))
+        .chain(tuning_attention(snapshot, language))
+        .collect()
 }
 
 /// Tuning devices whose state says something is wrong, badged and
 /// explained as on the Tuning page. They are no entry either.
-fn tuning_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
+fn tuning_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionItem> {
     let Some(status) = &snapshot.status else { return Vec::new() };
     status
         .tuning
@@ -880,8 +1062,9 @@ fn tuning_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
             if !needs_the_user {
                 return None;
             }
-            let badge = tuning_badge(&device.state)?;
-            let note = tuning_note(&device.state).map(|(note, _)| note).unwrap_or_default();
+            let badge = tuning_badge(&device.state, language)?;
+            let note =
+                tuning_note(&device.state, language).map(|(note, _)| note).unwrap_or_default();
             Some(AttentionItem {
                 title: device.name.clone(),
                 badge,
@@ -895,12 +1078,12 @@ fn tuning_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
 /// The power settings held back after something kept changing them, and a
 /// problem reading or applying them. Neither is an entry, so without these
 /// Home said everything was in place while the Power page said otherwise.
-fn power_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
+fn power_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionItem> {
     let Some(power) = snapshot.status.as_ref().map(|status| &status.power) else {
         return Vec::new();
     };
     let item = |text, tone, note| AttentionItem {
-        title: "Power settings".to_owned(),
+        title: language.pick("Power settings", "Configurações de energia").to_owned(),
         badge: Badge { text, tone },
         note,
         place: AttentionPlace::Category(Category::Power),
@@ -909,33 +1092,47 @@ fn power_attention(snapshot: &Snapshot) -> Vec<AttentionItem> {
     if power.held_back {
         // "Keeps changing", as for an entry that something keeps changing: the
         // glossary's "Held back" is a tuning word for something else.
-        items.push(item(KEEPS_CHANGING, Tone::Caution, power::HELD_BACK_TEXT.to_owned()));
+        let note = match language {
+            Language::English => power::HELD_BACK_TEXT.to_owned(),
+            Language::PortugueseBrazil => {
+                "Algo continuou alterando as configurações de energia, então o SysPilot parou de restaurá-las. Aplique novamente quando o outro programa não estiver em execução."
+                    .to_owned()
+            }
+        };
+        items.push(item(keeps_changing(language), Tone::Caution, note));
     }
     if let Some(problem) = &power.problem {
-        items.push(item("Failed", Tone::Bad, sentence(problem)));
+        items.push(item(language.pick("Failed", "Falhou"), Tone::Bad, sentence(problem)));
     }
     items
 }
 
 /// The question that comes before turning on a tweak that weakens security,
 /// as its title and its text.
-///
-/// Tweak titles say what they do ("Turn off Spectre variant 2 and Meltdown
-/// mitigations"), and the switch being turned on is what the user answers.
-/// The question therefore never repeats the title as its own: "Turn off X?"
-/// answered with "Turn on anyway" says two opposite things. It names the
-/// tweak inside the text instead.
-pub fn weakens_question(title: &str, risk: &str) -> (String, String) {
-    (
-        "Turn on this tweak?".to_owned(),
-        format!(
-            "\"{title}\" makes your PC less protected.\n\n{risk}\n\nYou can turn this tweak off again at any time, which puts the previous setting back."
+pub fn weakens_question(title: &str, risk: &str, language: Language) -> (String, String) {
+    match language {
+        Language::English => (
+            "Turn on this tweak?".to_owned(),
+            format!(
+                "\"{title}\" makes your PC less protected.\n\n{risk}\n\nYou can turn this tweak off again at any time, which puts the previous setting back."
+            ),
         ),
-    )
+        Language::PortugueseBrazil => (
+            "Ativar este ajuste?".to_owned(),
+            format!(
+                "\"{title}\" deixa seu PC menos protegido.\n\n{risk}\n\nVocê pode desativar este ajuste a qualquer momento para restaurar a configuração anterior."
+            ),
+        ),
+    }
 }
 
 /// What a page shows in place of a value the service couldn't read.
 pub const UNKNOWN: &str = "Unknown";
+
+/// Localized [`UNKNOWN`] label.
+pub fn unknown(language: Language) -> &'static str {
+    language.pick(UNKNOWN, "Desconhecido")
+}
 
 /// Where a switch stands: the user's choice while a request for it is under
 /// way (`pending`, by the switch's key), otherwise `reported`.
@@ -944,27 +1141,52 @@ pub fn standing(pending: &HashMap<String, bool>, key: &str, reported: bool) -> b
 }
 
 /// The sentence for a driver that is installed but older than the app needs.
-fn driver_too_old_text(version: &str, required: &str) -> String {
-    format!("PawnIO {version} is too old. Version {required} or later is needed.")
+fn driver_too_old_text(version: &str, required: &str, language: Language) -> String {
+    match language {
+        Language::English => {
+            format!("PawnIO {version} is too old. Version {required} or later is needed.")
+        }
+        Language::PortugueseBrazil => {
+            format!(
+                "O PawnIO {version} é muito antigo. É necessária a versão {required} ou mais recente."
+            )
+        }
+    }
 }
 
 /// The sentence for a driver that is installed but fails.
-fn driver_failed_text(error: &str) -> String {
-    format!("PawnIO is installed but can't be used. {}", sentence(error))
+fn driver_failed_text(error: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("PawnIO is installed but can't be used. {}", sentence(error)),
+        Language::PortugueseBrazil => {
+            format!("O PawnIO está instalado, mas não pode ser usado. {}", sentence(error))
+        }
+    }
 }
 
 /// One sentence about the driver, and whether it is something to act on.
-pub fn driver_text(driver: &DriverState) -> (String, Tone) {
+pub fn driver_text(driver: &DriverState, language: Language) -> (String, Tone) {
     match driver {
         DriverState::Missing => (
-            "PawnIO isn't installed. Sensors that need hardware access are unavailable.".into(),
+            language
+                .pick(
+                    "PawnIO isn't installed. Sensors that need hardware access are unavailable.",
+                    "O PawnIO não está instalado. Sensores que precisam de acesso ao hardware ficam indisponíveis.",
+                )
+                .to_owned(),
             Tone::Caution,
         ),
-        DriverState::Ready { version } => (format!("PawnIO {version} is ready."), Tone::Good),
+        DriverState::Ready { version } => (
+            match language {
+                Language::English => format!("PawnIO {version} is ready."),
+                Language::PortugueseBrazil => format!("O PawnIO {version} está pronto."),
+            },
+            Tone::Good,
+        ),
         DriverState::TooOld { version, required } => {
-            (driver_too_old_text(version, required), Tone::Caution)
+            (driver_too_old_text(version, required, language), Tone::Caution)
         }
-        DriverState::Failed { error } => (driver_failed_text(error), Tone::Bad),
+        DriverState::Failed { error } => (driver_failed_text(error, language), Tone::Bad),
     }
 }
 
@@ -1142,7 +1364,7 @@ pub struct Vital {
 
 /// Picks the few sensors worth showing at a glance: one temperature and one
 /// load per processor and graphics card, memory in use, and the first fan.
-pub fn vitals(sensors: &SensorList) -> Vec<Vital> {
+pub fn vitals(sensors: &SensorList, language: Language) -> Vec<Vital> {
     let pick = |class: DeviceClass, kind: SensorKind| {
         sensors.sensors.iter().find(|sensor| {
             sensor.kind == kind
@@ -1150,13 +1372,33 @@ pub fn vitals(sensors: &SensorList) -> Vec<Vital> {
         })
     };
     let wanted = [
-        ("Processor load", DeviceClass::Cpu, SensorKind::Load),
-        ("Processor temperature", DeviceClass::Cpu, SensorKind::Temperature),
-        ("Graphics load", DeviceClass::Gpu, SensorKind::Load),
-        ("Graphics temperature", DeviceClass::Gpu, SensorKind::Temperature),
-        ("Memory in use", DeviceClass::Memory, SensorKind::Load),
-        ("Storage temperature", DeviceClass::Storage, SensorKind::Temperature),
-        ("Fan speed", DeviceClass::Board, SensorKind::Fan),
+        (language.pick("Processor load", "Uso do processador"), DeviceClass::Cpu, SensorKind::Load),
+        (
+            language.pick("Processor temperature", "Temperatura do processador"),
+            DeviceClass::Cpu,
+            SensorKind::Temperature,
+        ),
+        (
+            language.pick("Graphics load", "Uso da placa de vídeo"),
+            DeviceClass::Gpu,
+            SensorKind::Load,
+        ),
+        (
+            language.pick("Graphics temperature", "Temperatura da placa de vídeo"),
+            DeviceClass::Gpu,
+            SensorKind::Temperature,
+        ),
+        (language.pick("Memory in use", "Memória em uso"), DeviceClass::Memory, SensorKind::Load),
+        (
+            language.pick("Storage temperature", "Temperatura do armazenamento"),
+            DeviceClass::Storage,
+            SensorKind::Temperature,
+        ),
+        (
+            language.pick("Fan speed", "Velocidade da ventoinha"),
+            DeviceClass::Board,
+            SensorKind::Fan,
+        ),
     ];
     wanted
         .into_iter()
@@ -1183,23 +1425,22 @@ pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// `41 s ago`, `2 h 5 min ago`.
-pub fn ago_text(now_unix: u64, then_unix: u64) -> String {
-    match now_unix.saturating_sub(then_unix) {
-        0 => "Just now".into(),
-        seconds => format!("{} ago", duration_text(seconds)),
-    }
+/// `41 s ago`, `2 h 5 min ago` / `Há 41 s`, `Há 2 h 5 min`.
+pub fn ago_text(now_unix: u64, then_unix: u64, language: Language) -> String {
+    syspilot_text::format::ago(language, now_unix, then_unix)
 }
 
 /// The badge for a line of history.
-pub fn history_badge(kind: HistoryKind) -> Badge {
+pub fn history_badge(kind: HistoryKind, language: Language) -> Badge {
     let (text, tone) = match kind {
-        HistoryKind::Applied => ("Applied", Tone::Good),
-        HistoryKind::Restored => ("Restored", Tone::Good),
-        HistoryKind::Reverted => ("Turned off", Tone::Neutral),
-        HistoryKind::Contested => (KEEPS_CHANGING, Tone::Caution),
-        HistoryKind::Refused => ("Blocked by Windows", Tone::Bad),
-        HistoryKind::Failed => ("Failed", Tone::Bad),
+        HistoryKind::Applied => (language.pick("Applied", "Aplicado"), Tone::Good),
+        HistoryKind::Restored => (language.pick("Restored", "Restaurado"), Tone::Good),
+        HistoryKind::Reverted => (language.pick("Turned off", "Desativado"), Tone::Neutral),
+        HistoryKind::Contested => (keeps_changing(language), Tone::Caution),
+        HistoryKind::Refused => {
+            (language.pick("Blocked by Windows", "Bloqueado pelo Windows"), Tone::Bad)
+        }
+        HistoryKind::Failed => (language.pick("Failed", "Falhou"), Tone::Bad),
     };
     Badge { text, tone }
 }
@@ -1233,40 +1474,34 @@ pub fn history_keys(events: &[HistoryEvent]) -> Vec<String> {
     keys
 }
 
-/// What the History page calls the tuning of a device the service status
-/// doesn't list: gone since, or not looked at yet.
-const TUNING_HISTORY_TITLE: &str = "Tuning";
-
-/// What the History page calls the tuning of the device with `key`: its name
-/// as the Tuning page shows it, after "Tuning of", since a card's name alone
-/// beside tweak titles doesn't say what acted on it.
-fn tuning_history_title(snapshot: &Snapshot, key: &str) -> String {
+/// What the History page calls the tuning of the device with `key`.
+fn tuning_history_title(snapshot: &Snapshot, key: &str, language: Language) -> String {
     let mut devices = snapshot.status.iter().flat_map(|status| &status.tuning.devices);
     devices.find(|device| device.key == key).map_or_else(
-        || TUNING_HISTORY_TITLE.to_owned(),
-        |device| format!("{TUNING_HISTORY_TITLE} of {}", device.name),
+        || language.pick("Tuning", "Ajuste fino").to_owned(),
+        |device| match language {
+            Language::English => format!("Tuning of {}", device.name),
+            Language::PortugueseBrazil => format!("Ajuste fino de {}", device.name),
+        },
     )
 }
 
-/// The name of an entry: its catalog title, its custom action title, or
-/// (for an entry that no longer exists) its ID. A history line with no ID
-/// is about SysPilot itself, such as its saved originals being unreadable.
-/// The power settings and the tuning of a device are no entry, and the
-/// lines they write to the history carry an ID of their own.
-pub fn entry_title(snapshot: &Snapshot, id: &str) -> String {
+/// The name of an entry: its localized catalog title, its custom action title,
+/// or (for an entry that no longer exists) its ID.
+pub fn entry_title(snapshot: &Snapshot, id: &str, language: Language) -> String {
     if id.is_empty() {
         return "SysPilot".to_owned();
     }
     if id == POWER_HISTORY_ID {
-        return power::HISTORY_TITLE.to_owned();
+        return language.pick(power::HISTORY_TITLE, "Configurações de energia").to_owned();
     }
     if let Some(key) = tuning_history_device(id) {
-        return tuning_history_title(snapshot, key);
+        return tuning_history_title(snapshot, key, language);
     }
     snapshot
         .catalog
         .get(id)
-        .map(|tweak| tweak.title.clone())
+        .map(|tweak| tweak_title(tweak, language))
         .or_else(|| snapshot.custom_action(id).map(|custom| custom.title.clone()))
         .unwrap_or_else(|| id.to_owned())
 }
@@ -1333,8 +1568,8 @@ pub struct HomeSummary {
 }
 
 impl HomeSummary {
-    /// The summary of `snapshot` as shown at `level`.
-    pub fn new(snapshot: &Snapshot, level: ViewLevel) -> Self {
+    /// The summary of `snapshot` as shown at `level` in `language`.
+    pub fn new(snapshot: &Snapshot, level: ViewLevel, language: Language) -> Self {
         let enabled = enabled_ids(snapshot);
         let tweaks = tweak_index(snapshot);
         let categories = categories(snapshot, level)
@@ -1346,9 +1581,9 @@ impl HomeSummary {
             .collect();
         Self {
             overview: overview(snapshot, &tweaks),
-            attention: attention(snapshot, &tweaks),
+            attention: attention(snapshot, &tweaks, language),
             categories,
-            vitals: vitals(&snapshot.sensors),
+            vitals: vitals(&snapshot.sensors, language),
         }
     }
 }
@@ -1452,12 +1687,16 @@ fn with_full_stop(text: &str) -> String {
 ///
 /// Precedence: the build, then the driver (the service's own reason would
 /// only repeat it, with less detail), then the board.
-pub fn fan_gate(status: &ServiceStatus) -> Option<FanGate> {
+pub fn fan_gate(status: &ServiceStatus, language: Language) -> Option<FanGate> {
     if status.fans.availability == FanAvailability::NotInBuild {
         return Some(FanGate {
             tone: Tone::Neutral,
-            text: "This build of SysPilot can't control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan."
-                .into(),
+            text: language
+                .pick(
+                    "This build of SysPilot can't control fans. Fan control is left out of releases until it has been checked on real hardware, so the BIOS stays in charge of every fan.",
+                    "Esta compilação do SysPilot não pode controlar ventoinhas. O controle de ventoinhas fica fora das versões oficiais até ser verificado em hardware real, então a BIOS continua no comando de todas as ventoinhas.",
+                )
+                .to_owned(),
             needs_driver: false,
         });
     }
@@ -1465,27 +1704,43 @@ pub fn fan_gate(status: &ServiceStatus) -> Option<FanGate> {
         DriverState::Ready { .. } => None,
         DriverState::Missing => Some((
             Tone::Caution,
-            "PawnIO isn't installed. SysPilot reads and sets fan speeds through it.".to_owned(),
+            language
+                .pick(
+                    "PawnIO isn't installed. SysPilot reads and sets fan speeds through it.",
+                    "O PawnIO não está instalado. O SysPilot lê e ajusta a velocidade das ventoinhas por meio dele.",
+                )
+                .to_owned(),
         )),
         DriverState::TooOld { version, required } => {
-            Some((Tone::Caution, driver_too_old_text(version, required)))
+            Some((Tone::Caution, driver_too_old_text(version, required, language)))
         }
-        DriverState::Failed { error } => Some((Tone::Bad, driver_failed_text(error))),
+        DriverState::Failed { error } => Some((Tone::Bad, driver_failed_text(error, language))),
     };
     if let Some((tone, why)) = driver {
-        return Some(FanGate {
-            tone,
-            text: format!("Fan control is off. {why}"),
-            needs_driver: true,
-        });
+        let prefix =
+            language.pick("Fan control is off.", "O controle de ventoinhas está desativado.");
+        return Some(FanGate { tone, text: format!("{prefix} {why}"), needs_driver: true });
     }
     match &status.fans.availability {
         FanAvailability::ReadOnly { reason } => Some(FanGate {
             tone: Tone::Neutral,
             text: if reason.trim().is_empty() {
-                "Fan control is off for this board.".into()
+                language
+                    .pick(
+                        "Fan control is off for this board.",
+                        "O controle de ventoinhas está desativado para esta placa.",
+                    )
+                    .to_owned()
             } else {
-                format!("Fan control is off for this board: {}", with_full_stop(reason))
+                match language {
+                    Language::English => {
+                        format!("Fan control is off for this board: {}", with_full_stop(reason))
+                    }
+                    Language::PortugueseBrazil => format!(
+                        "O controle de ventoinhas está desativado para esta placa: {}",
+                        with_full_stop(reason)
+                    ),
+                }
             },
             needs_driver: false,
         }),
@@ -1494,8 +1749,11 @@ pub fn fan_gate(status: &ServiceStatus) -> Option<FanGate> {
 }
 
 /// The line under the page title: what the page shows, and for which board.
-pub fn fan_page_subtitle(board: &str) -> String {
-    let about = "Each fan's speed, the curve that drives it and whether SysPilot follows it.";
+pub fn fan_page_subtitle(board: &str, language: Language) -> String {
+    let about = language.pick(
+        "Each fan's speed, the curve that drives it and whether SysPilot follows it.",
+        "A velocidade de cada ventoinha, a curva que a controla e se o SysPilot a segue.",
+    );
     match board.trim() {
         "" => about.to_owned(),
         board => format!("{board}. {about}"),
@@ -1504,17 +1762,31 @@ pub fn fan_page_subtitle(board: &str) -> String {
 
 /// What the page says when there are no fan channels to list. A build
 /// without fan control never reads the board, so it says nothing about it.
-pub fn fan_channels_missing_text(fans: &FanStatus) -> String {
+pub fn fan_channels_missing_text(fans: &FanStatus, language: Language) -> String {
     let board = fans.board.trim();
     if fans.availability == FanAvailability::NotInBuild {
-        "Fan speeds are on the Sensors page.".into()
+        language
+            .pick(
+                "Fan speeds are on the Sensors page.",
+                "As velocidades das ventoinhas estão na página Sensores.",
+            )
+            .to_owned()
     } else if board.is_empty() {
-        "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page."
-            .into()
+        language
+            .pick(
+                "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
+                "A placa-mãe deste PC não está no catálogo de ventoinhas do SysPilot, portanto não há canais de ventoinha para exibir aqui. As velocidades brutas estão na página Sensores.",
+            )
+            .to_owned()
     } else {
-        format!(
-            "The catalog lists no fan channels for {board}. Raw fan speeds are on the Sensors page."
-        )
+        match language {
+            Language::English => format!(
+                "The catalog lists no fan channels for {board}. Raw fan speeds are on the Sensors page."
+            ),
+            Language::PortugueseBrazil => format!(
+                "O catálogo não lista canais de ventoinha para {board}. As velocidades brutas estão na página Sensores."
+            ),
+        }
     }
 }
 
@@ -1531,64 +1803,106 @@ pub struct FanState {
 ///
 /// The phase says who holds the channel; `active` and the curve say why the
 /// BIOS holds it when it does.
-pub fn fan_state(channel: &FanChannelStatus) -> FanState {
-    let target = channel
-        .target_duty_pct
+pub fn fan_state(channel: &FanChannelStatus, language: Language) -> FanState {
+    let target = channel.target_duty_pct.map_or(String::new(), |duty| match language {
         // A no-break space keeps the number and "%" on one line.
-        .map_or(String::new(), |duty| format!(" SysPilot is asking for {duty}\u{a0}%."));
+        Language::English => format!(" SysPilot is asking for {duty}\u{a0}%."),
+        Language::PortugueseBrazil => format!(" O SysPilot está pedindo {duty}\u{a0}%."),
+    });
     let (badge, text) = match channel.phase {
         FanPhase::Manual => (
-            Badge { text: "Following curve", tone: Tone::Good },
-            format!("Following its curve.{target}"),
+            Badge { text: language.pick("Following curve", "Seguindo curva"), tone: Tone::Good },
+            format!(
+                "{}{target}",
+                language.pick("Following its curve.", "Seguindo a curva.")
+            ),
         ),
         FanPhase::FailSafe => (
-            Badge { text: "Full speed", tone: Tone::Caution },
-            format!("Held at full speed because a temperature that drives its curve can't be read.{target}"),
+            Badge { text: language.pick("Full speed", "Velocidade máxima"), tone: Tone::Caution },
+            format!(
+                "{}{target}",
+                language.pick(
+                    "Held at full speed because a temperature that drives its curve can't be read.",
+                    "Mantida em velocidade máxima porque não foi possível ler uma temperatura da curva.",
+                )
+            ),
         ),
         FanPhase::ReleasePending => (
-            Badge { text: "Release pending", tone: Tone::Caution },
-            "Handing this fan back to the BIOS didn't work. SysPilot tries again.".to_owned(),
+            Badge {
+                text: language.pick("Release pending", "Devolução pendente"),
+                tone: Tone::Caution,
+            },
+            language
+                .pick(
+                    "Handing this fan back to the BIOS didn't work. SysPilot tries again.",
+                    "Não foi possível devolver esta ventoinha para a BIOS. O SysPilot tentará novamente.",
+                )
+                .to_owned(),
         ),
         FanPhase::Blocked => (
-            Badge { text: "Left alone", tone: Tone::Caution },
-            "This fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot doesn't touch it."
+            Badge { text: language.pick("Left alone", "Sem alteração"), tone: Tone::Caution },
+            language
+                .pick(
+                    "This fan was already in manual mode when SysPilot found it, with no saved setting to put back, so SysPilot doesn't touch it.",
+                    "Esta ventoinha já estava em modo manual quando o SysPilot a encontrou, sem configuração salva para restaurar, então o SysPilot não a altera.",
+                )
                 .to_owned(),
         ),
         FanPhase::Bios if channel.curve.is_empty() => (
-            Badge { text: "BIOS control", tone: Tone::Neutral },
-            "The BIOS controls this fan. The profile has no curve for it.".to_owned(),
+            Badge { text: language.pick("BIOS control", "Controle da BIOS"), tone: Tone::Neutral },
+            language
+                .pick(
+                    "The BIOS controls this fan. The profile has no curve for it.",
+                    "A BIOS controla esta ventoinha. O perfil não tem curva para ela.",
+                )
+                .to_owned(),
         ),
         FanPhase::Bios if !channel.active => (
-            Badge { text: "BIOS control", tone: Tone::Neutral },
-            "The BIOS controls this fan. Its curve is shown but not followed.".to_owned(),
+            Badge { text: language.pick("BIOS control", "Controle da BIOS"), tone: Tone::Neutral },
+            language
+                .pick(
+                    "The BIOS controls this fan. Its curve is shown but not followed.",
+                    "A BIOS controla esta ventoinha. A curva é exibida, mas não seguida.",
+                )
+                .to_owned(),
         ),
         FanPhase::Bios => (
-            Badge { text: "BIOS control", tone: Tone::Neutral },
-            "Handed back to the BIOS.".to_owned(),
+            Badge { text: language.pick("BIOS control", "Controle da BIOS"), tone: Tone::Neutral },
+            language.pick("Handed back to the BIOS.", "Devolvida à BIOS.").to_owned(),
         ),
     };
     FanState { badge, text }
 }
 
 /// The problem of a channel as a sentence for the page, if it has one.
-pub fn fan_problem_text(channel: &FanChannelStatus) -> Option<String> {
+pub fn fan_problem_text(channel: &FanChannelStatus, language: Language) -> Option<String> {
     let problem = channel.problem.as_deref().map(str::trim).filter(|text| !text.is_empty())?;
-    Some(format!("Problem: {}", with_full_stop(problem)))
+    let label = language.pick("Problem", "Problema");
+    Some(format!("{label}: {}", with_full_stop(problem)))
 }
 
 /// What a channel's curve is driven by and how low it may go. `None` for a
 /// channel without a curve: it has no sensor, and its lowest duty only
 /// matters once a curve drives it, so the line would be noise.
-pub fn fan_limits_text(channel: &FanChannelStatus) -> Option<String> {
+pub fn fan_limits_text(channel: &FanChannelStatus, language: Language) -> Option<String> {
     if channel.sources.is_empty() {
         return None;
     }
-    let sources = format!("Driven by the hottest of {}.", channel.sources.join(", "));
+    let joined = channel.sources.join(", ");
+    let sources = match language {
+        Language::English => format!("Driven by the hottest of {joined}."),
+        Language::PortugueseBrazil => format!("Controlada pela maior temperatura de {joined}."),
+    };
     Some(if channel.min_duty_pct == 0 {
         sources
     } else {
         // A no-break space keeps "30" and "%" on one line.
-        format!("{sources} Never below {}\u{a0}%.", channel.min_duty_pct)
+        match language {
+            Language::English => format!("{sources} Never below {}\u{a0}%.", channel.min_duty_pct),
+            Language::PortugueseBrazil => {
+                format!("{sources} Nunca abaixo de {}\u{a0}%.", channel.min_duty_pct)
+            }
+        }
     })
 }
 
@@ -1687,15 +2001,19 @@ pub fn curve_shape(
 }
 
 /// A curve as text, for screen readers and tooltips: the chart's data.
-pub fn curve_description(curve: &[CurvePoint]) -> String {
+pub fn curve_description(curve: &[CurvePoint], language: Language) -> String {
     if curve.is_empty() {
-        return "No curve.".to_owned();
+        return language.pick("No curve.", "Sem curva.").to_owned();
     }
     let points: Vec<String> = curve
         .iter()
         .map(|point| format!("{} °C: {} %", point.temp_c(), point.duty_pct()))
         .collect();
-    format!("Fan curve, temperature to duty. {}.", points.join("; "))
+    let prefix = language.pick(
+        "Fan curve, temperature to duty.",
+        "Curva de ventoinha, temperatura para ciclo de trabalho.",
+    );
+    format!("{prefix} {}.", points.join("; "))
 }
 
 /// Values the user entered on the Tuning page and has not saved: by device
@@ -1704,44 +2022,86 @@ pub type TuningDrafts = HashMap<String, BTreeMap<String, i32>>;
 
 /// The badge for a device on the Tuning page. `None` for a device left to
 /// its driver, which has nothing worth saying.
-pub fn tuning_badge(state: &TuningState) -> Option<Badge> {
+pub fn tuning_badge(state: &TuningState, language: Language) -> Option<Badge> {
     match state {
         TuningState::Unmanaged => None,
-        TuningState::Applied => badge("Applied", Tone::Good),
-        TuningState::Different => badge("Not applied yet", Tone::Caution),
-        TuningState::Contested => badge(KEEPS_CHANGING, Tone::Caution),
-        TuningState::Held | TuningState::HeldMoved => badge("Held back", Tone::Caution),
-        TuningState::Failed { .. } => badge("Failed", Tone::Bad),
-        TuningState::Missing => badge("Not found", Tone::Neutral),
+        TuningState::Applied => badge(language.pick("Applied", "Aplicado"), Tone::Good),
+        TuningState::Different => {
+            badge(language.pick("Not applied yet", "Ainda não aplicado"), Tone::Caution)
+        }
+        TuningState::Contested => badge(keeps_changing(language), Tone::Caution),
+        TuningState::Held | TuningState::HeldMoved => {
+            badge(language.pick("Held back", "Retido"), Tone::Caution)
+        }
+        TuningState::Failed { .. } => badge(language.pick("Failed", "Falhou"), Tone::Bad),
+        TuningState::Missing => badge(language.pick("Not found", "Não encontrado"), Tone::Neutral),
     }
 }
 
 /// A sentence explaining a tuning state that needs explaining, and whether
 /// "Apply again" is the way out of it.
-pub fn tuning_note(state: &TuningState) -> Option<(String, bool)> {
+pub fn tuning_note(state: &TuningState, language: Language) -> Option<(String, bool)> {
     match state {
         TuningState::Unmanaged | TuningState::Applied => None,
         TuningState::Different => Some((
-            "The device has other values right now. SysPilot is setting yours.".to_owned(),
+            language
+                .pick(
+                    "The device has other values right now. SysPilot is setting yours.",
+                    "O dispositivo tem outros valores agora. O SysPilot está aplicando os seus.",
+                )
+                .to_owned(),
             false,
         )),
         // The service writes the first sentences to the history too.
-        TuningState::Contested => Some((CONTESTED_TEXT.to_owned(), true)),
+        TuningState::Contested => Some((
+            match language {
+                Language::English => CONTESTED_TEXT.to_owned(),
+                Language::PortugueseBrazil => {
+                    "Algo continua alterando estes valores. O SysPilot parou de aplicá-los até ser solicitado novamente ou até o PC reiniciar, despertar ou alguém entrar."
+                        .to_owned()
+                }
+            },
+            true,
+        )),
         TuningState::Held => Some((
-            format!("{HELD_TEXT} Change them, or apply them again if they weren't the cause."),
+            match language {
+                Language::English => format!(
+                    "{HELD_TEXT} Change them, or apply them again if they weren't the cause."
+                ),
+                Language::PortugueseBrazil => {
+                    "O Windows não desligou normalmente após a última aplicação destes valores, então o SysPilot não os aplicou novamente. Altere-os ou aplique novamente se eles não foram a causa."
+                        .to_owned()
+                }
+            },
             true,
         )),
         TuningState::HeldMoved => Some((
-            format!(
-                "{HELD_MOVED_TEXT} Check them, then apply them again, or change them if they belong to the other card."
-            ),
+            match language {
+                Language::English => format!(
+                    "{HELD_MOVED_TEXT} Check them, then apply them again, or change them if they belong to the other card."
+                ),
+                Language::PortugueseBrazil => {
+                    "Placas do mesmo modelo trocaram de slot e o SysPilot não consegue saber a qual delas os valores salvos pertencem. Verifique-os e aplique novamente, ou altere-os se pertencerem à outra placa."
+                        .to_owned()
+                }
+            },
             true,
         )),
-        TuningState::Failed { reason } => {
-            Some((format!("The values couldn't be set. {}", sentence(reason)), true))
-        }
+        TuningState::Failed { reason } => Some((
+            match language {
+                Language::English => format!("The values couldn't be set. {}", sentence(reason)),
+                Language::PortugueseBrazil => {
+                    format!("Não foi possível definir os valores. {}", sentence(reason))
+                }
+            },
+            true,
+        )),
         TuningState::Missing => Some((
-            "This device isn't in this PC right now. Its values are kept until you remove them."
+            language
+                .pick(
+                    "This device isn't in this PC right now. Its values are kept until you remove them.",
+                    "Este dispositivo não está neste PC agora. Os valores dele são mantidos até você removê-los.",
+                )
                 .to_owned(),
             false,
         )),
@@ -1751,65 +2111,104 @@ pub fn tuning_note(state: &TuningState) -> Option<(String, bool)> {
 /// What a screen reader calls the Save, Discard and Use defaults buttons of
 /// the device named `device`. Each device has its own three, so the name
 /// says whose they are.
-pub fn tuning_action_names(device: &str) -> [String; 3] {
-    [
-        format!("Save the values of {device}"),
-        format!("Discard the values entered for {device}"),
-        format!("Use the defaults of {device}"),
-    ]
+pub fn tuning_action_names(device: &str, language: Language) -> [String; 3] {
+    match language {
+        Language::English => [
+            format!("Save the values of {device}"),
+            format!("Discard the values entered for {device}"),
+            format!("Use the defaults of {device}"),
+        ],
+        Language::PortugueseBrazil => [
+            format!("Salvar os valores de {device}"),
+            format!("Descartar os valores informados para {device}"),
+            format!("Usar os padrões de {device}"),
+        ],
+    }
 }
 
 /// What a screen reader calls the Remove button of a device that is not in
 /// this PC: each such device has one, and it deletes the values saved for it.
-pub fn tuning_remove_name(device: &str) -> String {
-    format!("Remove the saved values of {device}")
+pub fn tuning_remove_name(device: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("Remove the saved values of {device}"),
+        Language::PortugueseBrazil => format!("Remover os valores salvos de {device}"),
+    }
 }
 
-/// What a screen reader calls "Apply again" in the note of a device. The
-/// request is not about that device: it applies the tuning of every one
-/// again, so every note's button has the same name, and it says so.
+/// What a screen reader calls "Apply again" in the note of a device.
 pub const TUNING_APPLY_AGAIN_NAME: &str = "Apply the tuning of every device again";
+
+/// Localized [`TUNING_APPLY_AGAIN_NAME`].
+pub fn tuning_apply_again_name(language: Language) -> &'static str {
+    language
+        .pick(TUNING_APPLY_AGAIN_NAME, "Aplicar o ajuste fino de todos os dispositivos novamente")
+}
 
 /// What a screen reader calls the Remove button of the custom action titled
 /// `title`, one of several on the page.
-pub fn custom_remove_name(title: &str) -> String {
-    format!("Remove the custom action {title}")
+pub fn custom_remove_name(title: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("Remove the custom action {title}"),
+        Language::PortugueseBrazil => format!("Remover a ação personalizada {title}"),
+    }
 }
 
 /// What a screen reader calls "Apply again" in the details of the tweak titled
 /// `title`: every open tweak that isn't in place has one.
-pub fn tweak_apply_again_name(title: &str) -> String {
-    format!("Apply again: {title}")
+pub fn tweak_apply_again_name(title: &str, language: Language) -> String {
+    match language {
+        Language::English => format!("Apply again: {title}"),
+        Language::PortugueseBrazil => format!("Aplicar novamente: {title}"),
+    }
 }
 
 /// The name of a control. State tables name their columns instead.
-pub fn tuning_control_name(kind: TuningKind) -> &'static str {
+pub fn tuning_control_name(kind: TuningKind, language: Language) -> &'static str {
     match kind {
-        TuningKind::PowerLimit => "Power limit",
-        TuningKind::TemperatureLimit => "Temperature limit",
-        TuningKind::FanTargetTemperature => "Fan target temperature",
-        TuningKind::FanMaxSpeed => "Highest fan speed",
-        TuningKind::FanMinSpeed => "Lowest fan speed",
-        TuningKind::QuietClockFloor => "Lowest clock when quiet",
+        TuningKind::PowerLimit => language.pick("Power limit", "Limite de energia"),
+        TuningKind::TemperatureLimit => language.pick("Temperature limit", "Limite de temperatura"),
+        TuningKind::FanTargetTemperature => {
+            language.pick("Fan target temperature", "Temperatura alvo da ventoinha")
+        }
+        TuningKind::FanMaxSpeed => {
+            language.pick("Highest fan speed", "Velocidade máxima da ventoinha")
+        }
+        TuningKind::FanMinSpeed => {
+            language.pick("Lowest fan speed", "Velocidade mínima da ventoinha")
+        }
+        TuningKind::QuietClockFloor => {
+            language.pick("Lowest clock when quiet", "Clock mínimo no modo silencioso")
+        }
         TuningKind::CoreClock => "Clock",
-        TuningKind::CoreVoltage => "Voltage",
-        TuningKind::MemoryClock => "Memory clock",
-        TuningKind::MemoryVoltage => "Memory voltage",
+        TuningKind::CoreVoltage => language.pick("Voltage", "Tensão"),
+        TuningKind::MemoryClock => language.pick("Memory clock", "Clock de memória"),
+        TuningKind::MemoryVoltage => language.pick("Memory voltage", "Tensão de memória"),
     }
 }
 
 /// What a control does, for the controls whose name does not say it.
-pub fn tuning_control_detail(kind: TuningKind) -> &'static str {
+pub fn tuning_control_detail(kind: TuningKind, language: Language) -> &'static str {
     match kind {
-        TuningKind::PowerLimit => {
-            "How much more or less power than its default the device may draw."
-        }
-        TuningKind::TemperatureLimit => "Above this the device slows itself down.",
-        TuningKind::FanTargetTemperature => "The temperature its fan works to hold.",
-        TuningKind::FanMaxSpeed | TuningKind::FanMinSpeed => "A bound of the driver's fan curve.",
-        TuningKind::QuietClockFloor => {
-            "How far the device may slow down to keep its fan at the target."
-        }
+        TuningKind::PowerLimit => language.pick(
+            "How much more or less power than its default the device may draw.",
+            "Quanto mais ou menos energia do que o padrão o dispositivo pode consumir.",
+        ),
+        TuningKind::TemperatureLimit => language.pick(
+            "Above this the device slows itself down.",
+            "Acima disso o dispositivo reduz seu desempenho.",
+        ),
+        TuningKind::FanTargetTemperature => language.pick(
+            "The temperature its fan works to hold.",
+            "A temperatura que a ventoinha tenta manter.",
+        ),
+        TuningKind::FanMaxSpeed | TuningKind::FanMinSpeed => language.pick(
+            "A bound of the driver's fan curve.",
+            "Um limite da curva de ventoinha do driver.",
+        ),
+        TuningKind::QuietClockFloor => language.pick(
+            "How far the device may slow down to keep its fan at the target.",
+            "O quanto o dispositivo pode reduzir a velocidade para manter a ventoinha no alvo.",
+        ),
         TuningKind::CoreClock
         | TuningKind::CoreVoltage
         | TuningKind::MemoryClock
@@ -1845,16 +2244,25 @@ pub fn tuning_shown_value(control: &TuningControl, draft: Option<&BTreeMap<Strin
 
 /// The line under a control: its range and default, and what the device has
 /// now when that is something else than what is shown.
-pub fn tuning_control_hint(control: &TuningControl, shown: i32) -> String {
+pub fn tuning_control_hint(control: &TuningControl, shown: i32, language: Language) -> String {
     let text = |value| tuning_value_text(value, control.unit);
-    let mut hint = format!(
-        "{} to {}, default {}",
-        text(control.min),
-        text(control.max),
-        text(control.default)
-    );
+    let mut hint = match language {
+        Language::English => format!(
+            "{} to {}, default {}",
+            text(control.min),
+            text(control.max),
+            text(control.default)
+        ),
+        Language::PortugueseBrazil => format!(
+            "{} a {}, padrão {}",
+            text(control.min),
+            text(control.max),
+            text(control.default)
+        ),
+    };
     if control.current != shown {
-        let _ = write!(hint, " · now {}", text(control.current));
+        let now = language.pick("now", "agora");
+        let _ = write!(hint, " · {now} {}", text(control.current));
     }
     hint
 }
@@ -1862,14 +2270,16 @@ pub fn tuning_control_hint(control: &TuningControl, shown: i32) -> String {
 /// The short line under a value in a state table, where there is no room
 /// for the range: the default when the shown value is another, and what the
 /// device has now when that is another again. Empty when all three agree.
-pub fn tuning_cell_note(control: &TuningControl, shown: i32) -> String {
+pub fn tuning_cell_note(control: &TuningControl, shown: i32, language: Language) -> String {
     let text = |value| tuning_value_text(value, control.unit);
     let mut parts = Vec::new();
     if shown != control.default {
-        parts.push(format!("default {}", text(control.default)));
+        let default = language.pick("default", "padrão");
+        parts.push(format!("{default} {}", text(control.default)));
     }
     if control.current != shown {
-        parts.push(format!("now {}", text(control.current)));
+        let now = language.pick("now", "agora");
+        parts.push(format!("{now} {}", text(control.current)));
     }
     parts.join(" · ")
 }
@@ -2549,7 +2959,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn every_state_maps_to_one_glossary_term() {
         let text = |enabled, state, audit| {
-            entry_badge(&status("a.b", enabled, state), audit).map(|badge| badge.text)
+            entry_badge(&status("a.b", enabled, state), audit, Language::English)
+                .map(|badge| badge.text)
         };
         let cases = [
             (text(true, ActionState::Compliant, false), Some("Applied"), "on, compliant"),
@@ -2672,7 +3083,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             (ViewLevel::Advanced, 0, false, "Advanced level, empty category"),
         ];
         for (level, advanced, points, case) in cases {
-            let received = empty_listing_text(level, advanced);
+            let received = empty_listing_text(level, advanced, Language::English);
             assert_eq!(
                 received.contains("The Advanced level lists"),
                 points,
@@ -2693,7 +3104,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             let simple = tweak_count(&snapshot, category, ViewLevel::Simple);
             let advanced = tweak_count(&snapshot, category, ViewLevel::Advanced);
             if simple == 0 {
-                let received = empty_listing_text(ViewLevel::Simple, advanced);
+                let received = empty_listing_text(ViewLevel::Simple, advanced, Language::English);
                 assert!(
                     advanced == 0 || received.contains("Advanced level"),
                     "({category:?}, {advanced} entries at Advanced): expected the Advanced level pointed to | received: {received:?}"
@@ -2712,6 +3123,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let (question, text) = weakens_question(
             "Turn off Spectre variant 2 and Meltdown mitigations",
             "Programs can read memory they should not see.",
+            Language::English,
         );
         assert_eq!(question, "Turn on this tweak?");
         assert_eq!(
@@ -2721,7 +3133,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         // The question is the same for every tweak, so it cannot contradict
         // the button, whatever the title says.
-        let (other, _) = weakens_question("Allow forcing a crash from the keyboard", "x");
+        let (other, _) =
+            weakens_question("Allow forcing a crash from the keyboard", "x", Language::English);
         assert_eq!(other, question);
     }
 
@@ -2729,7 +3142,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn unusual_states_are_explained_in_a_sentence() {
         let contested = status("a.b", true, ActionState::Contested { retry_in_secs: 125 });
         assert_eq!(
-            entry_note(&contested).as_deref(),
+            entry_note(&contested, Language::English).as_deref(),
             Some(
                 "Something else keeps changing this setting. SysPilot stopped restoring it and will try again in 2 min."
             ),
@@ -2737,11 +3150,17 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         let absent = ActionState::NotApplicable { reason: "needs Windows build 26100".into() };
         assert_eq!(
-            entry_note(&status("a.b", false, absent)).unwrap(),
+            entry_note(&status("a.b", false, absent), Language::English).unwrap(),
             "Needs Windows build 26100."
         );
-        assert_eq!(entry_note(&status("a.b", true, ActionState::Compliant)), None);
-        assert_eq!(entry_note(&status("a.b", false, ActionState::Unknown)), None);
+        assert_eq!(
+            entry_note(&status("a.b", true, ActionState::Compliant), Language::English),
+            None
+        );
+        assert_eq!(
+            entry_note(&status("a.b", false, ActionState::Unknown), Language::English),
+            None
+        );
     }
 
     /// A Windows error ends with its code after the sentence; a full stop
@@ -2785,14 +3204,23 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             categories(&snapshot, ViewLevel::Advanced),
             [Category::Privacy, Category::Security]
         );
-        assert!(tweak_rows(&snapshot, Category::Security, ViewLevel::Simple, "").is_empty());
-        assert_eq!(tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "").len(), 2);
+        assert!(
+            tweak_rows(&snapshot, Category::Security, ViewLevel::Simple, "", Language::English)
+                .is_empty()
+        );
+        assert_eq!(
+            tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "", Language::English)
+                .len(),
+            2
+        );
     }
 
     #[test]
     fn rows_are_cut_into_runs_where_their_section_changes() {
         let snapshot = snapshot(vec![]);
-        let base = tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "").remove(0);
+        let base =
+            tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "", Language::English)
+                .remove(0);
         let row = |id: &str, section: &str| TweakRow {
             id: id.into(),
             section: section.into(),
@@ -2815,11 +3243,13 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn only_the_edge_page_carries_a_note_and_it_names_the_managed_message() {
-        let noted: Vec<Category> =
-            Category::ALL.into_iter().filter(|c| category_note(*c).is_some()).collect();
+        let noted: Vec<Category> = Category::ALL
+            .into_iter()
+            .filter(|c| category_note(*c, Language::English).is_some())
+            .collect();
         assert_eq!(noted, [Category::Edge], "(category notes): expected Edge's only");
         assert_eq!(
-            category_note(Category::Edge),
+            category_note(Category::Edge, Language::English),
             Some(
                 "These switches set Edge's policies. While one is on, Edge says that it's managed by your organization and you can't change that setting in Edge."
             ),
@@ -2832,7 +3262,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut ads = status("privacy.ads", true, ActionState::Compliant);
         ads.drift_count = 3;
         let snapshot = snapshot(vec![ads]);
-        let row = &tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "")[0];
+        let row =
+            &tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "", Language::English)[0];
         assert_eq!(
             (row.enabled, row.available, row.audit),
             (true, true, false),
@@ -2845,7 +3276,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         );
         assert_eq!(row.restored, 3, "(applied tweak): expected the drift count");
 
-        let rows = tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "");
+        let rows =
+            tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, "", Language::English);
         assert_eq!(
             (rows[1].audit, rows[1].available),
             (true, false),
@@ -2858,7 +3290,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut ads = status("privacy.ads", true, ActionState::Compliant);
         ads.drift_count = 3;
         let snapshot = snapshot(vec![ads]);
-        let details = tweak_details(&snapshot, "privacy.ads");
+        let details = tweak_details(&snapshot, "privacy.ads", Language::English);
         let details = details.expect("(tweak_details): expected details of a tweak in the catalog");
         assert_eq!(
             details.facts,
@@ -2880,7 +3312,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn details_of_a_tweak_the_catalog_does_not_know_are_none() {
         let snapshot = snapshot(vec![]);
         assert_eq!(
-            tweak_details(&snapshot, "no.such.tweak"),
+            tweak_details(&snapshot, "no.such.tweak", Language::English),
             None,
             "(tweak_details): expected none for an ID that is not in the catalog"
         );
@@ -2893,7 +3325,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             for level in [ViewLevel::Simple, ViewLevel::Advanced] {
                 assert_eq!(
                     tweak_count(&snapshot, category, level),
-                    tweak_rows(&snapshot, category, level, "").len(),
+                    tweak_rows(&snapshot, category, level, "", Language::English).len(),
                     "(tweak_count of {category:?} at {level:?}): expected the number of rows"
                 );
             }
@@ -2913,15 +3345,24 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             index["privacy.ads"].enabled,
             "(state_index): expected the first state of the ID to win"
         );
-        let row = &tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "")[0];
+        let row =
+            &tweak_rows(&snapshot, Category::Privacy, ViewLevel::Simple, "", Language::English)[0];
         assert!(row.enabled, "(row of privacy.ads): expected the first state, which is on");
     }
 
     #[test]
     fn filter_matches_title_summary_and_id_ignoring_case() {
         let snapshot = snapshot(vec![]);
-        let found =
-            |filter| tweak_rows(&snapshot, Category::Security, ViewLevel::Advanced, filter).len();
+        let found = |filter| {
+            tweak_rows(
+                &snapshot,
+                Category::Security,
+                ViewLevel::Advanced,
+                filter,
+                Language::English,
+            )
+            .len()
+        };
         assert_eq!(found("SECURE boot"), 1);
         assert_eq!(found("protection"), 1);
         assert_eq!(found("security."), 2);
@@ -2942,7 +3383,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             overview(&snapshot, &tweak_index(&snapshot)),
             Overview { enabled: 2, applied: 1, checks_passed: 1, checks_total: 1, restored: 4 }
         );
-        let attention = attention(&snapshot, &tweak_index(&snapshot));
+        let attention = attention(&snapshot, &tweak_index(&snapshot), Language::English);
         assert_eq!(attention.len(), 1);
         assert_eq!(attention[0].title, "Turn off mitigations");
         assert_eq!(attention[0].badge.text, "Keeps changing");
@@ -2959,7 +3400,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         status.power.problem = Some("the power settings couldn't be read".into());
         snapshot.status = Some(status);
 
-        let items = attention(&snapshot, &tweak_index(&snapshot));
+        let items = attention(&snapshot, &tweak_index(&snapshot), Language::English);
         let seen: Vec<_> = items
             .iter()
             .map(|item| (item.title.as_str(), item.badge.text, item.badge.tone, item.place))
@@ -2988,7 +3429,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn power_settings_in_place_ask_for_nothing() {
         let mut snapshot = snapshot(Vec::new());
         snapshot.status = Some(status_with_fans(DriverState::Missing, FanAvailability::NotInBuild));
-        let items = attention(&snapshot, &tweak_index(&snapshot));
+        let items = attention(&snapshot, &tweak_index(&snapshot), Language::English);
         assert!(items.is_empty(), "(power attention): expected no item | received: {items:?}");
     }
 
@@ -3020,7 +3461,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut snapshot = snapshot(Vec::new());
         snapshot.status = Some(status);
 
-        let items = attention(&snapshot, &tweak_index(&snapshot));
+        let items = attention(&snapshot, &tweak_index(&snapshot), Language::English);
         let seen: Vec<_> =
             items.iter().map(|item| (item.title.as_str(), item.badge.text, item.place)).collect();
         assert_eq!(
@@ -3042,7 +3483,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn failed_check_asks_for_attention_with_its_summary() {
         let snapshot = snapshot(vec![status("security.check", false, ActionState::Different)]);
-        let attention = attention(&snapshot, &tweak_index(&snapshot));
+        let attention = attention(&snapshot, &tweak_index(&snapshot), Language::English);
         assert_eq!(
             (attention[0].badge.text, attention[0].note.as_str(), attention[0].place),
             (
@@ -3296,7 +3737,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 sensor(3, 1, SensorKind::Temperature),
             ],
         };
-        let picked: Vec<_> = vitals(&sensors).iter().map(|v| (v.label, v.sensor.id)).collect();
+        let picked: Vec<_> =
+            vitals(&sensors, Language::English).iter().map(|v| (v.label, v.sensor.id)).collect();
         assert_eq!(picked, [("Processor load", 1), ("Graphics temperature", 3)]);
     }
 
@@ -3362,10 +3804,14 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn times_are_told_relative_to_now() {
-        assert_eq!(ago_text(1000, 1000), "Just now");
-        assert_eq!(ago_text(1000, 1003), "Just now", "a clock slightly behind is not the future");
-        assert_eq!(ago_text(1000, 959), "41 s ago");
-        assert_eq!(ago_text(100_000, 100_000 - 7500), "2 h 5 min ago");
+        assert_eq!(ago_text(1000, 1000, Language::English), "Just now");
+        assert_eq!(
+            ago_text(1000, 1003, Language::English),
+            "Just now",
+            "a clock slightly behind is not the future"
+        );
+        assert_eq!(ago_text(1000, 959, Language::English), "41 s ago");
+        assert_eq!(ago_text(100_000, 100_000 - 7500, Language::English), "2 h 5 min ago");
     }
 
     #[test]
@@ -3383,14 +3829,14 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn history_kinds_use_the_glossary_terms() {
         use syspilot_proto::message::HistoryKind;
-        let text = |kind| history_badge(kind).text;
+        let text = |kind| history_badge(kind, Language::English).text;
         assert_eq!(text(HistoryKind::Applied), "Applied");
         assert_eq!(text(HistoryKind::Restored), "Restored");
         assert_eq!(text(HistoryKind::Reverted), "Turned off");
         assert_eq!(text(HistoryKind::Contested), "Keeps changing");
         assert_eq!(text(HistoryKind::Refused), "Blocked by Windows");
         assert_eq!(text(HistoryKind::Failed), "Failed");
-        assert_eq!(history_badge(HistoryKind::Refused).tone, Tone::Bad);
+        assert_eq!(history_badge(HistoryKind::Refused, Language::English).tone, Tone::Bad);
     }
 
     fn history_event(unix_secs: u64, id: &str, detail: &str) -> HistoryEvent {
@@ -3462,8 +3908,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn entries_are_named_by_catalog_then_profile_then_id() {
         use syspilot_proto::action::{Action, ServiceAction, StartType};
         let mut snapshot = snapshot(vec![]);
-        assert_eq!(entry_title(&snapshot, "privacy.ads"), "Turn off the advertising ID");
-        assert_eq!(entry_title(&snapshot, "custom.mine"), "custom.mine");
+        assert_eq!(
+            entry_title(&snapshot, "privacy.ads", Language::English),
+            "Turn off the advertising ID"
+        );
+        assert_eq!(entry_title(&snapshot, "custom.mine", Language::English), "custom.mine");
         snapshot.profile = Some(Profile {
             custom: vec![CustomAction {
                 id: "custom.mine".into(),
@@ -3477,7 +3926,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             }],
             ..Profile::default()
         });
-        assert_eq!(entry_title(&snapshot, "custom.mine"), "My action");
+        assert_eq!(entry_title(&snapshot, "custom.mine", Language::English), "My action");
     }
 
     #[test]
@@ -3517,7 +3966,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn a_history_line_without_an_id_is_titled_syspilot() {
-        let received = entry_title(&snapshot(vec![]), "");
+        let received = entry_title(&snapshot(vec![]), "", Language::English);
         assert_eq!(received, "SysPilot", "(empty ID): expected SysPilot | received: {received:?}");
     }
 
@@ -3525,12 +3974,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn the_power_settings_lines_are_titled_for_the_settings_and_an_unknown_id_shows_as_it_is() {
         let snapshot = snapshot(vec![]);
         assert_eq!(
-            entry_title(&snapshot, POWER_HISTORY_ID),
+            entry_title(&snapshot, POWER_HISTORY_ID, Language::English),
             "Power settings",
             "(title of the power settings' history lines)"
         );
         assert_eq!(
-            entry_title(&snapshot, "gone.tweak"),
+            entry_title(&snapshot, "gone.tweak", Language::English),
             "gone.tweak",
             "(an ID that is no entry and not reserved): expected the ID itself"
         );
@@ -3547,7 +3996,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
         status.tuning.devices = vec![card.clone(), missing.clone()];
         let snapshot = Snapshot { status: Some(status), ..snapshot(vec![]) };
-        let titled = |key: &str| entry_title(&snapshot, &tuning_history_id(key));
+        let titled = |key: &str| entry_title(&snapshot, &tuning_history_id(key), Language::English);
         assert_eq!(
             titled(&card.key),
             "Tuning of Radeon RX 550 Series",
@@ -3567,7 +4016,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         // Before the first status, and for a standard user, no card is known.
         let unknown = Snapshot { status: None, ..Snapshot::default() };
         assert_eq!(
-            entry_title(&unknown, &tuning_history_id(&card.key)),
+            entry_title(&unknown, &tuning_history_id(&card.key), Language::English),
             "Tuning",
             "(title without a status): expected the generic title"
         );
@@ -3594,7 +4043,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             status("security.check", false, ActionState::Compliant),
         ]);
         for level in [ViewLevel::Simple, ViewLevel::Advanced] {
-            let summary = HomeSummary::new(&snapshot, level);
+            let summary = HomeSummary::new(&snapshot, level, Language::English);
             assert_eq!(
                 summary.overview,
                 overview(&snapshot, &tweak_index(&snapshot)),
@@ -3602,7 +4051,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             );
             assert_eq!(
                 summary.attention,
-                attention(&snapshot, &tweak_index(&snapshot)),
+                attention(&snapshot, &tweak_index(&snapshot), Language::English),
                 "(attention at {level:?})"
             );
             let counted: Vec<_> =
@@ -3616,7 +4065,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
                 .collect();
             assert_eq!(counted, expected, "(category cards at {level:?}) expected the counts");
         }
-        let advanced = HomeSummary::new(&snapshot, ViewLevel::Advanced);
+        let advanced = HomeSummary::new(&snapshot, ViewLevel::Advanced, Language::English);
         assert_eq!(
             advanced.categories,
             [
@@ -3625,7 +4074,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             ],
             "(advanced cards): expected privacy and security, each with its one tweak on"
         );
-        let simple = HomeSummary::new(&snapshot, ViewLevel::Simple);
+        let simple = HomeSummary::new(&snapshot, ViewLevel::Simple, Language::English);
         assert_eq!(
             simple.categories,
             [CategoryCount { category: Category::Privacy, on: 1, all: 1 }],
@@ -3649,7 +4098,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             sensors: vec![sensor(0, SensorKind::Frequency), sensor(1, SensorKind::Load)],
         };
         let snapshot = Snapshot { sensors, ..Snapshot::default() };
-        let summary = HomeSummary::new(&snapshot, ViewLevel::Simple);
+        let summary = HomeSummary::new(&snapshot, ViewLevel::Simple, Language::English);
         let labelled: Vec<_> =
             summary.vitals.iter().map(|vital| (vital.label, vital.sensor.id)).collect();
         assert_eq!(
@@ -3657,12 +4106,17 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             [("Processor load", 1)],
             "(vitals of the summary): expected the processor load sensor only"
         );
-        assert_eq!(summary.vitals, vitals(&snapshot.sensors), "(summary vs. vitals())");
+        assert_eq!(
+            summary.vitals,
+            vitals(&snapshot.sensors, Language::English),
+            "(summary vs. vitals(, Language::English))"
+        );
     }
 
     #[test]
     fn a_home_summary_of_nothing_loaded_is_empty() {
-        let summary = HomeSummary::new(&Snapshot::default(), ViewLevel::Advanced);
+        let summary =
+            HomeSummary::new(&Snapshot::default(), ViewLevel::Advanced, Language::English);
         assert_eq!(summary, HomeSummary::default());
     }
 
@@ -3745,10 +4199,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn driver_states_read_as_sentences() {
-        assert_eq!(driver_text(&DriverState::Missing).1, Tone::Caution);
-        let ready = driver_text(&DriverState::Ready { version: "2.2.0".into() });
+        assert_eq!(driver_text(&DriverState::Missing, Language::English).1, Tone::Caution);
+        let ready = driver_text(&DriverState::Ready { version: "2.2.0".into() }, Language::English);
         assert_eq!(ready, ("PawnIO 2.2.0 is ready.".to_owned(), Tone::Good));
-        let failed = driver_text(&DriverState::Failed { error: "access denied".into() });
+        let failed =
+            driver_text(&DriverState::Failed { error: "access denied".into() }, Language::English);
         assert_eq!(failed.0, "PawnIO is installed but can't be used. Access denied.");
     }
 
@@ -3759,8 +4214,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             DriverState::TooOld { version: "1.0".into(), required: "2.0".into() },
             DriverState::Failed { error: "access denied".into() },
         ] {
-            let (sentence, tone) = driver_text(&driver);
-            let gate = fan_gate(&status(driver.clone())).unwrap();
+            let (sentence, tone) = driver_text(&driver, Language::English);
+            let gate = fan_gate(&status(driver.clone()), Language::English).unwrap();
             assert_eq!(
                 gate.text,
                 format!("Fan control is off. {sentence}"),
@@ -3805,7 +4260,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn the_update_text_says_where_things_stand() {
         let now = 1_800_000_000;
-        let text = |status: UpdateStatus| update_text(&status, now);
+        let text = |status: UpdateStatus| update_text(&status, now, Language::English);
         assert_eq!(
             text(update(UpdateMode::Notify, UpdateState::Idle, Some(now - 3 * 3600))),
             ("SysPilot is up to date. Last checked 3 h ago.".to_owned(), Tone::Good)
@@ -3854,10 +4309,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn only_a_found_or_installing_version_gets_a_banner() {
         let found = || UpdateState::Available { version: "0.2.1".into() };
         assert_eq!(
-            update_banner(&update(UpdateMode::Notify, found(), None)),
+            update_banner(&update(UpdateMode::Notify, found(), None), Language::English),
             Some(("SysPilot 0.2.1 is available.".to_owned(), true))
         );
-        let automatic = update_banner(&update(UpdateMode::Automatic, found(), None));
+        let automatic =
+            update_banner(&update(UpdateMode::Automatic, found(), None), Language::English);
         assert_eq!(
             automatic,
             Some((
@@ -3867,7 +4323,10 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             )),
             "(automatic mode, version found): expected the ready line with the offer | received: {automatic:?}"
         );
-        let installing = update_banner(&update(UpdateMode::Notify, UpdateState::Installing, None));
+        let installing = update_banner(
+            &update(UpdateMode::Notify, UpdateState::Installing, None),
+            Language::English,
+        );
         assert_eq!(
             installing,
             Some((
@@ -3883,18 +4342,23 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             UpdateState::Failed { reason: "offline".into() },
             UpdateState::Unavailable,
         ] {
-            assert_eq!(update_banner(&update(UpdateMode::Notify, quiet, None)), None);
+            assert_eq!(
+                update_banner(&update(UpdateMode::Notify, quiet, None), Language::English),
+                None
+            );
         }
     }
 
     #[test]
     fn every_update_mode_has_a_name_and_a_sentence() {
-        let names: Vec<&str> = UpdateMode::ALL.into_iter().map(update_mode_name).collect();
+        let names: Vec<&str> =
+            UpdateMode::ALL.into_iter().map(|m| update_mode_name(m, Language::English)).collect();
         assert_eq!(
             names,
             ["Don't check for updates", "Tell me about updates", "Install updates automatically"]
         );
-        let details: Vec<&str> = UpdateMode::ALL.into_iter().map(update_mode_detail).collect();
+        let details: Vec<&str> =
+            UpdateMode::ALL.into_iter().map(|m| update_mode_detail(m, Language::English)).collect();
         assert_eq!(
             details,
             [
@@ -3975,12 +4439,12 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn each_devices_tuning_buttons_are_named_after_it() {
-        let names = tuning_action_names("Radeon RX 7800 XT");
+        let names = tuning_action_names("Radeon RX 7800 XT", Language::English);
         assert!(
             names.iter().all(|name| name.contains("Radeon RX 7800 XT")),
             "(tuning button names): expected each to name the device | received: {names:?}"
         );
-        let other = tuning_action_names("Ryzen 7 7700X");
+        let other = tuning_action_names("Ryzen 7 7700X", Language::English);
         assert!(
             names.iter().zip(&other).all(|(one, two)| one != two),
             "(two devices): expected different names | received: {names:?} and {other:?}"
@@ -3989,11 +4453,11 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn a_missing_devices_remove_button_is_named_after_it() {
-        let name = tuning_remove_name("Radeon RX 7800 XT");
+        let name = tuning_remove_name("Radeon RX 7800 XT", Language::English);
         assert_eq!(name, "Remove the saved values of Radeon RX 7800 XT");
         assert_ne!(
             name,
-            tuning_remove_name("Ryzen 7 7700X"),
+            tuning_remove_name("Ryzen 7 7700X", Language::English),
             "(two missing devices): expected different names for their Remove buttons"
         );
     }
@@ -4009,19 +4473,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn custom_action_and_tweak_buttons_are_named_after_their_row() {
-        assert_eq!(custom_remove_name("Flush DNS"), "Remove the custom action Flush DNS");
+        assert_eq!(
+            custom_remove_name("Flush DNS", Language::English),
+            "Remove the custom action Flush DNS"
+        );
         assert_ne!(
-            custom_remove_name("Flush DNS"),
-            custom_remove_name("Hide Start"),
+            custom_remove_name("Flush DNS", Language::English),
+            custom_remove_name("Hide Start", Language::English),
             "(two custom actions): expected different names for their Remove buttons"
         );
         assert_eq!(
-            tweak_apply_again_name("Turn off the advertising ID"),
+            tweak_apply_again_name("Turn off the advertising ID", Language::English),
             "Apply again: Turn off the advertising ID"
         );
         assert_ne!(
-            tweak_apply_again_name("Turn off the advertising ID"),
-            tweak_apply_again_name("Turn off tips"),
+            tweak_apply_again_name("Turn off the advertising ID", Language::English),
+            tweak_apply_again_name("Turn off tips", Language::English),
             "(two tweaks): expected different names for their Apply again buttons"
         );
     }
@@ -4029,34 +4496,39 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn every_tuning_state_but_the_quiet_ones_has_a_badge_and_a_sentence() {
         let failed = TuningState::Failed { reason: "the driver refused the voltage".into() };
-        let badge_text = |state: &TuningState| tuning_badge(state).map(|badge| badge.text);
+        let badge_text =
+            |state: &TuningState| tuning_badge(state, Language::English).map(|badge| badge.text);
         assert_eq!(badge_text(&TuningState::Unmanaged), None);
-        assert_eq!(tuning_note(&TuningState::Unmanaged), None);
+        assert_eq!(tuning_note(&TuningState::Unmanaged, Language::English), None);
         assert_eq!(badge_text(&TuningState::Applied), Some("Applied"));
-        assert_eq!(tuning_note(&TuningState::Applied), None);
+        assert_eq!(tuning_note(&TuningState::Applied, Language::English), None);
         assert_eq!(badge_text(&TuningState::Different), Some("Not applied yet"));
         assert_eq!(badge_text(&TuningState::Contested), Some("Keeps changing"));
         assert_eq!(badge_text(&TuningState::Held), Some("Held back"));
         assert_eq!(badge_text(&failed), Some("Failed"));
         assert_eq!(badge_text(&TuningState::Missing), Some("Not found"));
         assert_eq!(
-            tuning_note(&failed),
+            tuning_note(&failed, Language::English),
             Some(("The values couldn't be set. The driver refused the voltage.".to_owned(), true))
         );
         // The sentences the service writes to the history are the page's.
         assert_eq!(
-            tuning_note(&TuningState::Contested),
+            tuning_note(&TuningState::Contested, Language::English),
             Some((CONTESTED_TEXT.to_owned(), true)),
             "(note of a contested device): expected the shared sentence"
         );
-        let held = tuning_note(&TuningState::Held).map(|(text, _)| text).unwrap_or_default();
+        let held = tuning_note(&TuningState::Held, Language::English)
+            .map(|(text, _)| text)
+            .unwrap_or_default();
         assert_eq!(
             held,
             format!("{HELD_TEXT} Change them, or apply them again if they weren't the cause."),
             "(note of a held device): expected the shared sentence, then what to do"
         );
         assert_eq!(badge_text(&TuningState::HeldMoved), Some("Held back"));
-        let moved = tuning_note(&TuningState::HeldMoved).map(|(text, _)| text).unwrap_or_default();
+        let moved = tuning_note(&TuningState::HeldMoved, Language::English)
+            .map(|(text, _)| text)
+            .unwrap_or_default();
         assert_eq!(
             moved,
             format!(
@@ -4065,7 +4537,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "(note of a device held for moved cards): expected the shared sentence, then what to do"
         );
         // "Apply again" is offered where SysPilot stopped by itself.
-        let offers = |state| tuning_note(&state).map(|(_, again)| again);
+        let offers = |state| tuning_note(&state, Language::English).map(|(_, again)| again);
         assert_eq!(offers(TuningState::Contested), Some(true));
         assert_eq!(offers(TuningState::Held), Some(true));
         assert_eq!(offers(TuningState::HeldMoved), Some(true));
@@ -4087,7 +4559,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             );
         }
         let control = tuning_control("power-limit", TuningKind::PowerLimit, None);
-        let hint = tuning_control_hint(&control, 0);
+        let hint = tuning_control_hint(&control, 0, Language::English);
         assert!(
             !hint.contains('\u{2212}'),
             "(range hint): expected the hyphen-minus the box shows | received: {hint:?}"
@@ -4099,21 +4571,31 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(tuning_value_text(-20, TuningUnit::Percent), "-20\u{a0}%");
         assert_eq!(tuning_value_text(1183, TuningUnit::Megahertz), "1183\u{a0}MHz");
         let mut control = tuning_control("power-limit", TuningKind::PowerLimit, None);
-        assert_eq!(tuning_control_hint(&control, 0), "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}%");
-        assert_eq!(tuning_cell_note(&control, 0), "", "default, shown and current agree");
+        assert_eq!(
+            tuning_control_hint(&control, 0, Language::English),
+            "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}%"
+        );
+        assert_eq!(
+            tuning_cell_note(&control, 0, Language::English),
+            "",
+            "default, shown and current agree"
+        );
         control.current = 5;
         assert_eq!(
-            tuning_control_hint(&control, 0),
+            tuning_control_hint(&control, 0, Language::English),
             "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}% · now 5\u{a0}%"
         );
         assert_eq!(
-            tuning_control_hint(&control, 5),
+            tuning_control_hint(&control, 5, Language::English),
             "-75\u{a0}% to 75\u{a0}%, default 0\u{a0}%",
             "shown and current agree"
         );
-        assert_eq!(tuning_cell_note(&control, 0), "now 5\u{a0}%");
-        assert_eq!(tuning_cell_note(&control, 5), "default 0\u{a0}%");
-        assert_eq!(tuning_cell_note(&control, -20), "default 0\u{a0}% · now 5\u{a0}%");
+        assert_eq!(tuning_cell_note(&control, 0, Language::English), "now 5\u{a0}%");
+        assert_eq!(tuning_cell_note(&control, 5, Language::English), "default 0\u{a0}%");
+        assert_eq!(
+            tuning_cell_note(&control, -20, Language::English),
+            "default 0\u{a0}% · now 5\u{a0}%"
+        );
     }
 
     #[test]
@@ -4516,7 +4998,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             TuningKind::MemoryClock,
             TuningKind::MemoryVoltage,
         ];
-        let names: Vec<&str> = kinds.into_iter().map(tuning_control_name).collect();
+        let names: Vec<&str> =
+            kinds.into_iter().map(|k| tuning_control_name(k, Language::English)).collect();
         assert_eq!(
             names,
             [
@@ -4534,7 +5017,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "(control names): expected one name for each kind"
         );
         for kind in kinds {
-            let detail = tuning_control_detail(kind);
+            let detail = tuning_control_detail(kind, Language::English);
             assert_eq!(
                 detail.is_empty(),
                 tuning_kind_is_risky(kind),
@@ -4555,7 +5038,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn a_build_without_fan_control_says_so_before_anything_else() {
         // Even with the driver missing: installing PawnIO would not help.
         let status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
-        let gate = fan_gate(&status);
+        let gate = fan_gate(&status, Language::English);
         assert_eq!(
             gate,
             Some(FanGate {
@@ -4571,7 +5054,8 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn a_missing_or_broken_driver_outranks_the_boards_own_reason() {
         let reason = read_only("PawnIO isn't installed");
-        let missing = fan_gate(&status_with_fans(DriverState::Missing, reason.clone()));
+        let missing =
+            fan_gate(&status_with_fans(DriverState::Missing, reason.clone()), Language::English);
         assert_eq!(
             missing,
             Some(FanGate {
@@ -4583,7 +5067,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "(driver missing): expected the driver sentence | received: {missing:?}"
         );
         let old = DriverState::TooOld { version: "1.0".into(), required: "2.0".into() };
-        let old = fan_gate(&status_with_fans(old, reason.clone()));
+        let old = fan_gate(&status_with_fans(old, reason.clone()), Language::English);
         assert_eq!(
             old,
             Some(FanGate {
@@ -4595,7 +5079,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "(driver too old): expected the version sentence | received: {old:?}"
         );
         let failed = DriverState::Failed { error: "access denied".into() };
-        let failed = fan_gate(&status_with_fans(failed, reason));
+        let failed = fan_gate(&status_with_fans(failed, reason), Language::English);
         assert_eq!(
             failed,
             Some(FanGate {
@@ -4612,7 +5096,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     fn a_read_only_board_gives_the_services_reason_as_a_sentence() {
         let status =
             status_with_fans(ready(), read_only("the board's entry hasn't been validated"));
-        let gate = fan_gate(&status);
+        let gate = fan_gate(&status, Language::English);
         assert_eq!(
             gate,
             Some(FanGate {
@@ -4624,30 +5108,37 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "(read-only board): expected the reason as a sentence | received: {gate:?}"
         );
         let already = status_with_fans(ready(), read_only("board not in the catalog."));
-        let received = fan_gate(&already).map(|gate| gate.text);
+        let received = fan_gate(&already, Language::English).map(|gate| gate.text);
         assert_eq!(
             received.as_deref(),
             Some("Fan control is off for this board: board not in the catalog."),
             "(reason with a full stop): expected no doubled full stop | received: {received:?}"
         );
-        let silent = fan_gate(&status_with_fans(ready(), read_only("  "))).unwrap();
+        let silent =
+            fan_gate(&status_with_fans(ready(), read_only("  ")), Language::English).unwrap();
         assert_eq!(silent.text, "Fan control is off for this board.");
     }
 
     #[test]
     fn a_controllable_board_with_a_ready_driver_has_nothing_to_explain() {
-        assert_eq!(fan_gate(&status_with_fans(ready(), FanAvailability::Controllable)), None);
+        assert_eq!(
+            fan_gate(&status_with_fans(ready(), FanAvailability::Controllable), Language::English),
+            None
+        );
     }
 
     #[test]
     fn the_subtitle_names_the_board_when_it_is_known() {
-        let plain = fan_page_subtitle("");
+        let plain = fan_page_subtitle("", Language::English);
         assert_eq!(
             plain, "Each fan's speed, the curve that drives it and whether SysPilot follows it.",
             "(no board): expected the plain subtitle | received: {plain:?}"
         );
-        assert_eq!(fan_page_subtitle("  "), plain, "blank is unknown");
-        assert_eq!(fan_page_subtitle("Fake board"), format!("Fake board. {plain}"));
+        assert_eq!(fan_page_subtitle("  ", Language::English), plain, "blank is unknown");
+        assert_eq!(
+            fan_page_subtitle("Fake board", Language::English),
+            format!("Fake board. {plain}")
+        );
     }
 
     #[test]
@@ -4657,20 +5148,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             board: board.into(),
             channels: Vec::new(),
         };
-        let unknown = fan_channels_missing_text(&fans(read_only("x"), ""));
+        let unknown = fan_channels_missing_text(&fans(read_only("x"), ""), Language::English);
         assert_eq!(
             unknown,
             "This PC's board isn't in SysPilot's fan catalog, so there are no fan channels to show here. Raw fan speeds are on the Sensors page.",
             "(board unknown): expected the catalog named | received: {unknown:?}"
         );
-        let known = fan_channels_missing_text(&fans(read_only("x"), " Fake board "));
+        let known =
+            fan_channels_missing_text(&fans(read_only("x"), " Fake board "), Language::English);
         assert_eq!(
             known,
             "The catalog lists no fan channels for Fake board. Raw fan speeds are on the Sensors page.",
             "(board known): expected the board named | received: {known:?}"
         );
         // Without the feature nothing was looked up, so the catalog is not blamed.
-        let unbuilt = fan_channels_missing_text(&fans(FanAvailability::NotInBuild, ""));
+        let unbuilt =
+            fan_channels_missing_text(&fans(FanAvailability::NotInBuild, ""), Language::English);
         assert_eq!(unbuilt, "Fan speeds are on the Sensors page.");
     }
 
@@ -4691,7 +5184,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
 
     #[test]
     fn every_phase_is_told_in_its_own_words() {
-        let state = |phase| fan_state(&channel(phase));
+        let state = |phase| fan_state(&channel(phase), Language::English);
         let manual = state(FanPhase::Manual);
         assert_eq!(manual.badge, Badge { text: "Following curve", tone: Tone::Good });
         assert_eq!(manual.text, "Following its curve. SysPilot is asking for 42\u{a0}%.");
@@ -4720,51 +5213,59 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut no_curve = channel(FanPhase::Bios);
         no_curve.curve.clear();
         assert_eq!(
-            fan_state(&no_curve).text,
+            fan_state(&no_curve, Language::English).text,
             "The BIOS controls this fan. The profile has no curve for it."
         );
         let mut not_followed = channel(FanPhase::Bios);
         not_followed.active = false;
         not_followed.target_duty_pct = None;
         assert_eq!(
-            fan_state(&not_followed).text,
+            fan_state(&not_followed, Language::English).text,
             "The BIOS controls this fan. Its curve is shown but not followed."
         );
         // A target is only mentioned while SysPilot holds the channel.
         let mut manual = channel(FanPhase::Manual);
         manual.target_duty_pct = None;
-        assert_eq!(fan_state(&manual).text, "Following its curve.");
+        assert_eq!(fan_state(&manual, Language::English).text, "Following its curve.");
     }
 
     #[test]
     fn a_problem_is_shown_only_when_there_is_one() {
         let mut with_problem = channel(FanPhase::FailSafe);
-        assert_eq!(fan_problem_text(&with_problem), None);
+        assert_eq!(fan_problem_text(&with_problem, Language::English), None);
         with_problem.problem = Some("board.temp2 stopped answering".into());
         assert_eq!(
-            fan_problem_text(&with_problem).as_deref(),
+            fan_problem_text(&with_problem, Language::English).as_deref(),
             Some("Problem: board.temp2 stopped answering.")
         );
         with_problem.problem = Some("   ".into());
-        assert_eq!(fan_problem_text(&with_problem), None, "blank text is no problem");
+        assert_eq!(
+            fan_problem_text(&with_problem, Language::English),
+            None,
+            "blank text is no problem"
+        );
     }
 
     #[test]
     fn limits_name_the_sources_and_the_lowest_duty() {
         assert_eq!(
-            fan_limits_text(&channel(FanPhase::Manual)).as_deref(),
+            fan_limits_text(&channel(FanPhase::Manual), Language::English).as_deref(),
             Some("Driven by the hottest of cpu.package.temp, board.temp1. Never below 30\u{a0}%.")
         );
         let mut no_floor = channel(FanPhase::Manual);
         no_floor.min_duty_pct = 0;
         assert_eq!(
-            fan_limits_text(&no_floor).as_deref(),
+            fan_limits_text(&no_floor, Language::English).as_deref(),
             Some("Driven by the hottest of cpu.package.temp, board.temp1.")
         );
         // A fan without a curve gets no line at all, even with a floor.
         let mut bare = channel(FanPhase::Bios);
         bare.sources.clear();
-        assert_eq!(fan_limits_text(&bare), None, "(limits of a fan without a curve)");
+        assert_eq!(
+            fan_limits_text(&bare, Language::English),
+            None,
+            "(limits of a fan without a curve)"
+        );
     }
 
     /// A sensor list and trends standing in for the shared-memory samples.
@@ -4874,9 +5375,9 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
     #[test]
     fn a_curve_is_described_in_words_for_screen_readers() {
         assert_eq!(
-            curve_description(&[CurvePoint(40, 30), CurvePoint(80, 100)]),
+            curve_description(&[CurvePoint(40, 30), CurvePoint(80, 100)], Language::English),
             "Fan curve, temperature to duty. 40 °C: 30 %; 80 °C: 100 %."
         );
-        assert_eq!(curve_description(&[]), "No curve.");
+        assert_eq!(curve_description(&[], Language::English), "No curve.");
     }
 }

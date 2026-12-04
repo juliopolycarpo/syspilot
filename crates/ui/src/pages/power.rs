@@ -484,6 +484,7 @@ fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<A
                     "Hibernation",
                     hibernation_shown.on,
                     usable && hibernation_shown.usable,
+                    app.language,
                     context.callback(|on| input(PowerInput::Hibernation(on))),
                 ),
             ),
@@ -495,6 +496,7 @@ fn sleep_and_hibernation(app: &App, power: &PowerStatus, context: &ViewContext<A
                     "Fast startup",
                     fast_startup_shown.on,
                     usable && fast_startup_shown.usable,
+                    app.language,
                     context.callback(|on| input(PowerInput::FastStartup(on))),
                 ),
             ),
@@ -524,8 +526,8 @@ fn power_tweaks(app: &App, context: &ViewContext<App>) -> Option<View> {
 
 /// The Power page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let title = model::category_name(Category::Power);
-    let subtitle = model::category_blurb(Category::Power);
+    let title = model::category_name(Category::Power, app.language);
+    let subtitle = model::category_blurb(Category::Power, app.language);
     let Some(power) = app.power_status() else {
         return widgets::page(
             title,

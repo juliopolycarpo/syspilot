@@ -72,9 +72,9 @@ fn region_switch(
     let control: View = match reported {
         Some(reported) => {
             let on = app.standing(key, reported);
-            switch(title, on, app.can_change(), on_toggled)
+            switch(title, on, app.can_change(), app.language, on_toggled)
         }
-        None => widgets::dim(model::UNKNOWN).into(),
+        None => widgets::dim(model::unknown(app.language)).into(),
     };
     setting(title, detail, control)
 }
@@ -315,8 +315,8 @@ fn language_and_keyboard(
 
 /// The Time and language page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
-    let title = model::category_name(Category::Region);
-    let subtitle = model::category_blurb(Category::Region);
+    let title = model::category_name(Category::Region, app.language);
+    let subtitle = model::category_blurb(Category::Region, app.language);
     let Some(region) = app.region_status() else {
         return widgets::page(
             title,
@@ -412,7 +412,13 @@ mod tests {
             setting(
                 "Set the time automatically",
                 "A detail.",
-                switch("Set the time automatically", on, true, on_toggled.clone()),
+                switch(
+                    "Set the time automatically",
+                    on,
+                    true,
+                    syspilot_text::Language::English,
+                    on_toggled.clone(),
+                ),
             )
         };
         assert_eq!(

@@ -1,6 +1,7 @@
 //! Home: is everything in place, how is the machine doing, where to go.
 
 use syspilot_proto::message::DriverState;
+use syspilot_text::Language;
 use windows_reactor::*;
 
 use crate::app::{App, Page, Press};
@@ -14,31 +15,66 @@ use crate::widgets::{
 /// What the headline says while the hardware answers are on their way.
 const HEADLINE_LOADING: &str = "Checking your PC";
 
-/// The sentence at the top and the colour of its dot.
-///
-/// While the hardware answers are `loading`, the tuning and power problems
-/// aren't known yet, so a count of zero isn't a verdict: the headline says it
-/// is checking, in the neutral tone, and still counts the tweaks. A problem
-/// that is already known is still reported.
-fn headline(overview: &Overview, attention: usize, loading: bool) -> (String, String, Tone) {
-    let tweaks = match overview.enabled {
-        0 => "No tweaks are turned on yet.".to_owned(),
-        1 if overview.applied == 1 => "1 tweak is on and in place.".to_owned(),
-        count if overview.applied == count => {
+fn headline(
+    overview: &Overview,
+    attention: usize,
+    loading: bool,
+    language: Language,
+) -> (String, String, Tone) {
+    let tweaks = match (language, overview.enabled) {
+        (Language::English, 0) => "No tweaks are turned on yet.".to_owned(),
+        (Language::English, 1) if overview.applied == 1 => "1 tweak is on and in place.".to_owned(),
+        (Language::English, count) if overview.applied == count => {
             format!("All {count} tweaks you turned on are in place.")
         }
-        count => format!("{} of {count} tweaks you turned on are in place.", overview.applied),
+        (Language::English, count) => {
+            format!("{} of {count} tweaks you turned on are in place.", overview.applied)
+        }
+        (Language::PortugueseBrazil, 0) => "Nenhum ajuste está ativado ainda.".to_owned(),
+        (Language::PortugueseBrazil, 1) if overview.applied == 1 => {
+            "1 ajuste está ativado e aplicado.".to_owned()
+        }
+        (Language::PortugueseBrazil, count) if overview.applied == count => {
+            format!("Todos os {count} ajustes ativados estão aplicados.")
+        }
+        (Language::PortugueseBrazil, count) => {
+            format!("{} de {count} ajustes ativados estão aplicados.", overview.applied)
+        }
     };
     match attention {
-        0 if loading => (HEADLINE_LOADING.to_owned(), tweaks, Tone::Neutral),
-        0 if overview.enabled == 0 => (
-            "SysPilot is ready".to_owned(),
-            "Pick a category to see what you can change.".to_owned(),
+        0 if loading => (
+            language.pick(HEADLINE_LOADING, "Verificando seu PC").to_owned(),
+            tweaks,
             Tone::Neutral,
         ),
-        0 => ("Everything is in place".to_owned(), tweaks, Tone::Good),
-        1 => ("1 thing needs your attention".to_owned(), tweaks, Tone::Caution),
-        count => (format!("{count} things need your attention"), tweaks, Tone::Caution),
+        0 if overview.enabled == 0 => (
+            language.pick("SysPilot is ready", "O SysPilot está pronto").to_owned(),
+            language
+                .pick(
+                    "Pick a category to see what you can change.",
+                    "Escolha uma categoria para ver o que você pode alterar.",
+                )
+                .to_owned(),
+            Tone::Neutral,
+        ),
+        0 => (
+            language.pick("Everything is in place", "Tudo está em ordem").to_owned(),
+            tweaks,
+            Tone::Good,
+        ),
+        1 => (
+            language.pick("1 thing needs your attention", "1 item requer sua atenção").to_owned(),
+            tweaks,
+            Tone::Caution,
+        ),
+        count => (
+            match language {
+                Language::English => format!("{count} things need your attention"),
+                Language::PortugueseBrazil => format!("{count} itens requerem sua atenção"),
+            },
+            tweaks,
+            Tone::Caution,
+        ),
     }
 }
 
@@ -53,14 +89,30 @@ fn figure(column: i32, value: String, label: &str, detail: String) -> View {
         .into()
 }
 
-fn figures(overview: &Overview) -> View {
+fn figures(overview: &Overview, language: Language) -> View {
     let checks = if overview.checks_total == 0 {
-        ("—".to_owned(), "Shown at the Advanced level".to_owned())
+        (
+            "—".to_owned(),
+            language.pick("Shown at the Advanced level", "Exibido no nível Avançado").to_owned(),
+        )
     } else {
         (
-            format!("{} of {}", overview.checks_passed, overview.checks_total),
-            "Security checks passed".to_owned(),
+            match language {
+                Language::English => {
+                    format!("{} of {}", overview.checks_passed, overview.checks_total)
+                }
+                Language::PortugueseBrazil => {
+                    format!("{} de {}", overview.checks_passed, overview.checks_total)
+                }
+            },
+            language
+                .pick("Security checks passed", "Verificações de segurança aprovadas")
+                .to_owned(),
         )
+    };
+    let in_place = match language {
+        Language::English => format!("{} in place", overview.applied),
+        Language::PortugueseBrazil => format!("{} aplicados", overview.applied),
     };
     Grid::new()
         .columns([GridLength::Star(1.0), GridLength::Star(1.0), GridLength::Star(1.0)])
@@ -69,16 +121,21 @@ fn figures(overview: &Overview) -> View {
             figure(
                 0,
                 overview.enabled.to_string(),
-                "Tweaks on",
-                format!("{} in place", overview.applied),
+                language.pick("Tweaks on", "Ajustes ativos"),
+                in_place,
             ),
             figure(
                 1,
                 overview.restored.to_string(),
-                "Times restored",
-                "Something changed a setting and SysPilot put it back".to_owned(),
+                language.pick("Times restored", "Vezes restaurado"),
+                language
+                    .pick(
+                        "Something changed a setting and SysPilot put it back",
+                        "Algo alterou uma configuração e o SysPilot a restaurou",
+                    )
+                    .to_owned(),
             ),
-            figure(2, checks.0, "Checks", checks.1),
+            figure(2, checks.0, language.pick("Checks", "Verificações"), checks.1),
         ))
         .into()
 }
@@ -140,6 +197,7 @@ fn tile_grid(layout: TileLayout, tiles: Vec<KeyedView>) -> View {
 }
 
 fn attention(app: &App, context: &ViewContext<App>) -> View {
+    let language = app.language;
     let level = app.level();
     let rows = app.home.attention.iter().enumerate().map(|(index, item)| {
         let destination = match item.place {
@@ -148,10 +206,11 @@ fn attention(app: &App, context: &ViewContext<App>) -> View {
             AttentionPlace::Tuning => Page::Tuning,
         };
         let action = destination.exists_at(level).then(|| {
-            Button::new()
-                .on_click(app.press(Press::Go(destination), context))
-                .content(format!("Open {}", destination.label()))
-                .into()
+            let open = match language {
+                Language::English => format!("Open {}", destination.label(language)),
+                Language::PortugueseBrazil => format!("Abrir {}", destination.label(language)),
+            };
+            Button::new().on_click(app.press(Press::Go(destination), context)).content(open).into()
         });
         let text = StackPanel::new().spacing(GAP_TIGHT).children((
             widgets::title_line(
@@ -175,19 +234,31 @@ fn driver(app: &App, context: &ViewContext<App>) -> Option<View> {
     if matches!(status.driver, DriverState::Ready { .. }) {
         return None;
     }
-    let (text, tone) = model::driver_text(&status.driver);
+    let (text, tone) = model::driver_text(&status.driver, app.language);
     let get = Button::new()
         .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
-        .content("Get PawnIO");
+        .content(app.language.pick("Get PawnIO", "Obter o PawnIO"));
     Some(widgets::banner(tone, app.palette, text, Some(get.into())))
 }
 
 /// The tile of one category, in the grid cell `(row, column)`: a button that
 /// fills its cell, in both directions, with the name, the description and the
 /// count in a card. It has no size of its own, so the text decides its height.
-fn category_tile(count: &CategoryCount, press: Callback<()>, (row, column): (i32, i32)) -> View {
+fn category_tile(
+    count: &CategoryCount,
+    press: Callback<()>,
+    (row, column): (i32, i32),
+    language: Language,
+) -> View {
     let CategoryCount { category, on, all } = *count;
-    let on = if all == 0 { "Checks only".to_owned() } else { format!("{on} of {all} on") };
+    let on = if all == 0 {
+        language.pick("Checks only", "Apenas verificações").to_owned()
+    } else {
+        match language {
+            Language::English => format!("{on} of {all} on"),
+            Language::PortugueseBrazil => format!("{on} de {all} ativados"),
+        }
+    };
     Button::new()
         .grid_row(row)
         .grid_column(column)
@@ -196,11 +267,11 @@ fn category_tile(count: &CategoryCount, press: Callback<()>, (row, column): (i32
         .vertical_alignment(VerticalAlignment::Stretch)
         .horizontal_content_alignment(HorizontalAlignment::Stretch)
         .vertical_content_alignment(VerticalAlignment::Stretch)
-        .automation_name(model::category_name(category))
+        .automation_name(model::category_name(category, language))
         .on_click(press)
         .content(widgets::card().content(StackPanel::new().spacing(GAP_TIGHT).children((
-            widgets::strong(model::category_name(category)),
-            widgets::caption(model::category_blurb(category)),
+            widgets::strong(model::category_name(category, language)),
+            widgets::caption(model::category_blurb(category, language)),
             widgets::caption(on),
         ))))
         .into()
@@ -211,16 +282,21 @@ fn categories(app: &App, context: &ViewContext<App>) -> View {
     let tiles = app.home.categories.iter().enumerate().map(|(index, count)| {
         let page = Page::for_category(count.category);
         let cell = ((index / layout.columns) as i32, (index % layout.columns) as i32);
-        KeyedView::new(page.tag(), category_tile(count, app.press(Press::Go(page), context), cell))
+        KeyedView::new(
+            page.tag(),
+            category_tile(count, app.press(Press::Go(page), context), cell, app.language),
+        )
     });
     tile_grid(layout, tiles.collect())
 }
 
 /// The home page.
 pub fn view(app: &App, context: &ViewContext<App>) -> View {
+    let language = app.language;
     let overview = &app.home.overview;
     let attention_count = app.home.attention.len();
-    let (title, detail, tone) = headline(overview, attention_count, app.hardware_loading());
+    let (title, detail, tone) =
+        headline(overview, attention_count, app.hardware_loading(), language);
     let hero = widgets::card().content(
         Grid::new()
             .columns([GridLength::Auto, GridLength::Star(1.0)])
@@ -238,45 +314,59 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     );
 
     let mut content =
-        vec![KeyedView::new("hero", hero), KeyedView::new("figures", figures(overview))];
+        vec![KeyedView::new("hero", hero), KeyedView::new("figures", figures(overview, language))];
     if let Some(driver) = driver(app, context) {
         content.push(KeyedView::new("driver", driver));
     }
     if attention_count > 0 {
-        content.push(KeyedView::new("attention-heading", widgets::heading("Needs attention")));
+        content.push(KeyedView::new(
+            "attention-heading",
+            widgets::heading(language.pick("Needs attention", "Requer atenção")),
+        ));
         content.push(KeyedView::new("attention", attention(app, context)));
     }
+    let right_now = language.pick("Right now", "Agora");
     if app.hardware_loading() {
         // The row keeps its place while the list is on its way, so the
         // tweaks below don't move when the readings arrive.
-        content.push(KeyedView::new("readings-loading-heading", widgets::heading("Right now")));
-        content.push(KeyedView::new("readings-loading", widgets::dim(model::SENSORS_LOADING)));
+        content.push(KeyedView::new("readings-loading-heading", widgets::heading(right_now)));
+        content.push(KeyedView::new(
+            "readings-loading",
+            widgets::dim(model::sensors_loading(language)),
+        ));
     } else if !app.snapshot.sensors.sensors.is_empty() {
         content.push(KeyedView::new(
             "readings-heading",
             Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).children((
-                widgets::heading("Right now"),
+                widgets::heading(right_now),
                 widgets::column(1).content(
                     Button::new()
                         .style(ButtonStyle::Subtle)
                         .on_click(app.press(Press::Go(Page::Sensors), context))
-                        .content("All sensors"),
+                        .content(language.pick("All sensors", "Todos os sensores")),
                 ),
             )),
         ));
         content.push(KeyedView::new("readings", readings(app)));
     }
-    let heading = if app.level() == ViewLevel::Simple { "Make Windows yours" } else { "Tweaks" };
+    let heading = if app.level() == ViewLevel::Simple {
+        language.pick("Make Windows yours", "Deixe o Windows do seu jeito")
+    } else {
+        language.pick("Tweaks", "Ajustes")
+    };
     content.push(KeyedView::new("categories-heading", widgets::heading(heading)));
     content.push(KeyedView::new("categories", categories(app, context)));
 
     let computer = &app.snapshot.system.summary.computer;
     let subtitle = if computer.is_empty() {
-        "This PC at a glance.".to_owned()
+        language.pick("This PC at a glance.", "Resumo deste PC.").to_owned()
     } else {
-        format!("{computer} at a glance.")
+        match language {
+            Language::English => format!("{computer} at a glance."),
+            Language::PortugueseBrazil => format!("Resumo de {computer}."),
+        }
     };
-    widgets::page("Home", &subtitle, content)
+    widgets::page(language.pick("Home", "Início"), &subtitle, content)
 }
 
 #[cfg(test)]
@@ -291,25 +381,25 @@ mod tests {
 
     #[test]
     fn headline_counts_what_needs_attention() {
-        assert_eq!(headline(&overview(0, 0), 0, false).0, "SysPilot is ready");
-        assert_eq!(headline(&overview(0, 0), 0, false).2, Tone::Neutral);
+        assert_eq!(headline(&overview(0, 0), 0, false, Language::English).0, "SysPilot is ready");
+        assert_eq!(headline(&overview(0, 0), 0, false, Language::English).2, Tone::Neutral);
 
-        let calm = headline(&overview(9, 9), 0, false);
+        let calm = headline(&overview(9, 9), 0, false, Language::English);
         assert_eq!((calm.0.as_str(), calm.2), ("Everything is in place", Tone::Good));
         assert_eq!(calm.1, "All 9 tweaks you turned on are in place.");
 
-        let one = headline(&overview(1, 1), 1, false);
+        let one = headline(&overview(1, 1), 1, false, Language::English);
         assert_eq!((one.0.as_str(), one.2), ("1 thing needs your attention", Tone::Caution));
         assert_eq!(one.1, "1 tweak is on and in place.");
 
-        let several = headline(&overview(11, 9), 3, false);
+        let several = headline(&overview(11, 9), 3, false, Language::English);
         assert_eq!(several.0, "3 things need your attention");
         assert_eq!(several.1, "9 of 11 tweaks you turned on are in place.");
     }
 
     #[test]
     fn a_failed_check_alone_still_asks_for_attention() {
-        let lone = headline(&overview(0, 0), 1, false);
+        let lone = headline(&overview(0, 0), 1, false, Language::English);
         assert_eq!(lone.0, "1 thing needs your attention");
         assert_eq!(lone.1, "No tweaks are turned on yet.");
     }
@@ -319,14 +409,15 @@ mod tests {
         // Tuning and power problems come with the hardware answers, so zero
         // items to attend to says nothing yet.
         for (enabled, applied) in [(3, 3), (0, 0)] {
-            let (title, _, tone) = headline(&overview(enabled, applied), 0, true);
+            let (title, _, tone) =
+                headline(&overview(enabled, applied), 0, true, Language::English);
             assert_eq!(
                 (title.as_str(), tone),
                 (HEADLINE_LOADING, Tone::Neutral),
                 "(headline, {enabled} tweaks on, loading): expected a neutral Checking your PC | received: {title:?} in {tone:?}"
             );
         }
-        let (_, detail, _) = headline(&overview(3, 3), 0, true);
+        let (_, detail, _) = headline(&overview(3, 3), 0, true, Language::English);
         assert_eq!(
             detail, "All 3 tweaks you turned on are in place.",
             "(headline detail, loading): expected the tweak count kept"
@@ -335,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_problem_already_known_is_still_reported_while_loading() {
-        let (title, _, tone) = headline(&overview(3, 2), 1, true);
+        let (title, _, tone) = headline(&overview(3, 2), 1, true, Language::English);
         assert_eq!(
             (title.as_str(), tone),
             ("1 thing needs your attention", Tone::Caution),
@@ -360,11 +451,11 @@ mod tests {
             .vertical_alignment(VerticalAlignment::Stretch)
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .vertical_content_alignment(VerticalAlignment::Stretch)
-            .automation_name(model::category_name(category))
+            .automation_name(model::category_name(category, Language::English))
             .on_click(press.clone())
             .content(widgets::card().content(StackPanel::new().spacing(GAP_TIGHT).children((
-                widgets::strong(model::category_name(category)),
-                widgets::caption(model::category_blurb(category)),
+                widgets::strong(model::category_name(category, Language::English)),
+                widgets::caption(model::category_blurb(category, Language::English)),
                 widgets::caption(count_line),
             ))))
             .into()
@@ -379,7 +470,7 @@ mod tests {
             (Category::Security, 0, 0, "Checks only"),
         ] {
             let count = CategoryCount { category, on, all };
-            let received = category_tile(&count, press.clone(), (2, 1));
+            let received = category_tile(&count, press.clone(), (2, 1), Language::English);
             assert_eq!(
                 received,
                 tile_of(category, count_line, &press, (2, 1)),

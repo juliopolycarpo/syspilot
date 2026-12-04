@@ -229,7 +229,7 @@ fn per_unit_readings(
 /// The driver's state and what depends on it. Unavailable features stay
 /// listed, greyed out, so it is clear what installing the driver adds.
 pub fn hardware_access(app: &App, status: &ServiceStatus, context: &ViewContext<App>) -> View {
-    let (text, tone) = model::driver_text(&status.driver);
+    let (text, tone) = model::driver_text(&status.driver, app.language);
     let action: Option<View> = (!matches!(status.driver, DriverState::Ready { .. })).then(|| {
         Button::new()
             .on_click(app.press(Press::OpenLink(status.driver_url.clone()), context))
