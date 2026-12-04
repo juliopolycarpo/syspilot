@@ -4,9 +4,12 @@
 //! is. A line without a note is shown as the service wrote it: its detail
 //! says it all, or it was saved before notes existed.
 
-use syspilot_proto::message::{HistoryEvent, HistoryNote};
+use syspilot_proto::message::{HistoryCause, HistoryEvent, HistoryNote};
+use syspilot_proto::power::{PlanCount, PlanRef, PowerPart, SwitchState};
+use syspilot_text::format::list;
 use syspilot_text::{Language, Text};
 
+use super::power::{held_back_text, plan_name, problem_lines};
 use super::{failure_text, sentence, system_error_text};
 
 /// What the History page says under a line's title and badge.
@@ -149,7 +152,153 @@ pub fn history_line_text(event: &HistoryEvent, language: Language) -> String {
             format!("{detail}. {}", system_error_text(error, language))
         }
         HistoryNote::Failed(failure) => format!("{detail}. {}", failure_text(failure, language)),
+        HistoryNote::PowerProblems(problems) => {
+            problem_lines(problems, language).unwrap_or_default()
+        }
+        HistoryNote::PowerHeldBack => held_back_text(language).to_owned(),
+        HistoryNote::PowerPutBack { plan_in_use, settings, switches, cause } => {
+            put_back_text(plan_in_use.as_ref(), settings, switches, *cause, language)
+        }
+        HistoryNote::PowerSwitched { plan, on_battery } => {
+            let plan = plan_name(plan, language);
+            match (language, on_battery) {
+                (Language::English, true) => {
+                    format!("Switched to {plan} because the PC is on battery.")
+                }
+                (Language::English, false) => {
+                    format!("Switched to {plan} because the PC is plugged in.")
+                }
+                (Language::PortugueseBrazil, true) => {
+                    format!("Mudou para {plan} porque o PC está na bateria.")
+                }
+                (Language::PortugueseBrazil, false) => {
+                    format!("Mudou para {plan} porque o PC está ligado na tomada.")
+                }
+                (Language::Spanish, true) => {
+                    format!("Se cambió a {plan} porque el PC funciona con batería.")
+                }
+                (Language::Spanish, false) => {
+                    format!("Se cambió a {plan} porque el PC está enchufado.")
+                }
+                (Language::French, true) => {
+                    format!("Passage à {plan}, car le PC est sur batterie.")
+                }
+                (Language::French, false) => {
+                    format!("Passage à {plan}, car le PC est branché sur secteur.")
+                }
+            }
+        }
     }
+}
+
+/// Why settings were put back on their own, as the end of a sentence in
+/// `language`.
+pub fn cause_text(cause: HistoryCause, language: Language) -> &'static str {
+    language.pick(match cause {
+        HistoryCause::Restart => Text {
+            en: "after a restart",
+            pt_br: "depois de uma reinicialização",
+            es: "tras un reinicio",
+            fr: "après un redémarrage",
+        },
+        HistoryCause::Wake => Text {
+            en: "after the PC woke up",
+            pt_br: "depois que o PC saiu da suspensão",
+            es: "tras reanudarse el PC",
+            fr: "après la sortie de veille du PC",
+        },
+        HistoryCause::SignIn => Text {
+            en: "after someone signed in",
+            pt_br: "depois que alguém entrou na conta",
+            es: "tras iniciar sesión alguien",
+            fr: "après l'ouverture d'une session",
+        },
+        HistoryCause::ChangedElsewhere => Text {
+            en: "after something else changed them",
+            pt_br: "depois que algo as alterou",
+            es: "después de que algo los cambiara",
+            fr: "après leur modification par autre chose",
+        },
+    })
+}
+
+/// The line for power options put back: what, then why when it wasn't the
+/// user who asked.
+fn put_back_text(
+    plan_in_use: Option<&PlanRef>,
+    settings: &[PlanCount],
+    switches: &[SwitchState],
+    cause: Option<HistoryCause>,
+    language: Language,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(plan) = plan_in_use {
+        let plan = plan_name(plan, language);
+        parts.push(match language {
+            Language::English => format!("{plan} as the plan in use"),
+            Language::PortugueseBrazil => format!("{plan} como plano de energia em uso"),
+            Language::Spanish => format!("{plan} como plan de energía en uso"),
+            Language::French => format!("{plan} comme mode de gestion de l'alimentation utilisé"),
+        });
+    }
+    for PlanCount { plan, count } in settings {
+        let plan = plan_name(plan, language);
+        let one = *count == 1;
+        parts.push(match language {
+            Language::English => {
+                format!("{count} {} of {plan}", if one { "setting" } else { "settings" })
+            }
+            Language::PortugueseBrazil => {
+                format!("{count} {} de {plan}", if one { "configuração" } else { "configurações" })
+            }
+            Language::Spanish => format!(
+                "{count} {} de {plan}",
+                if one { "configuración" } else { "configuraciones" }
+            ),
+            Language::French => {
+                format!("{count} {} de {plan}", if one { "paramètre" } else { "paramètres" })
+            }
+        });
+    }
+    parts.extend(switches.iter().map(|switch| switch_text(*switch, language).to_owned()));
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let what = list(language, &parts);
+    let cause = cause.map(|cause| format!(" {}", cause_text(cause, language))).unwrap_or_default();
+    match language {
+        Language::English => format!("Put back {what}{cause}."),
+        Language::PortugueseBrazil => format!("O SysPilot restaurou {what}{cause}."),
+        Language::Spanish => format!("SysPilot restauró {what}{cause}."),
+        Language::French => format!("SysPilot a rétabli {what}{cause}."),
+    }
+}
+
+fn switch_text(switch: SwitchState, language: Language) -> &'static str {
+    language.pick(match (switch.part, switch.on) {
+        (PowerPart::FastStartup, true) => Text {
+            en: "fast startup on",
+            pt_br: "a inicialização rápida ativada",
+            es: "el inicio rápido activado",
+            fr: "le démarrage rapide activé",
+        },
+        (PowerPart::FastStartup, false) => Text {
+            en: "fast startup off",
+            pt_br: "a inicialização rápida desativada",
+            es: "el inicio rápido desactivado",
+            fr: "le démarrage rapide désactivé",
+        },
+        (_, true) => Text {
+            en: "hibernation on",
+            pt_br: "a hibernação ativada",
+            es: "la hibernación activada",
+            fr: "la veille prolongée activée",
+        },
+        (_, false) => Text {
+            en: "hibernation off",
+            pt_br: "a hibernação desativada",
+            es: "la hibernación desactivada",
+            fr: "la veille prolongée désactivée",
+        },
+    })
 }
 
 /// `lead`, then the technical `detail` as a sentence of its own when there
@@ -211,6 +360,46 @@ mod tests {
                 );
                 if language != Language::English {
                     for word in english {
+                        assert!(
+                            !text.contains(word),
+                            "({language:?} {note:?}): expected no English {word:?} | received: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn power_lines_are_worded_in_each_language() {
+        let balanced = PlanRef { guid: "{b}".into(), name: Some("Balanced".into()) };
+        let put_back = HistoryNote::PowerPutBack {
+            plan_in_use: None,
+            settings: vec![PlanCount { plan: balanced.clone(), count: 2 }],
+            switches: vec![SwitchState { part: PowerPart::Hibernation, on: true }],
+            cause: Some(HistoryCause::Restart),
+        };
+        let line = |note: &HistoryNote, language| {
+            history_line_text(&event("", Some(note.clone())), language)
+        };
+        assert_eq!(
+            line(&put_back, Language::PortugueseBrazil),
+            "O SysPilot restaurou 2 configurações de \"Balanced\" e a hibernação ativada depois de uma reinicialização."
+        );
+        assert_eq!(
+            line(&put_back, Language::English),
+            "Put back 2 settings of \"Balanced\" and hibernation on after a restart."
+        );
+        let switched = HistoryNote::PowerSwitched { plan: balanced, on_battery: true };
+        assert_eq!(
+            line(&switched, Language::French),
+            "Passage à «\u{a0}Balanced\u{a0}», car le PC est sur batterie."
+        );
+        for language in Language::ALL {
+            for note in [&put_back, &switched, &HistoryNote::PowerHeldBack] {
+                let text = line(note, language);
+                if language != Language::English {
+                    for word in ["Put back", "Switched", "kept changing", "after a"] {
                         assert!(
                             !text.contains(word),
                             "({language:?} {note:?}): expected no English {word:?} | received: {text:?}"

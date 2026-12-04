@@ -955,6 +955,30 @@ impl HistoryEvent {
             HistoryNote::Replaced { was } => format!("{detail} (was {was})"),
             HistoryNote::NotEnforceable(error) => format!("{detail}: {error}"),
             HistoryNote::Failed(failure) => format!("{detail}: {failure}"),
+            HistoryNote::PowerProblems(problems) => {
+                problems.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+            }
+            HistoryNote::PowerHeldBack => crate::power::HELD_BACK_TEXT.to_owned(),
+            HistoryNote::PowerPutBack { plan_in_use, settings, switches, cause } => {
+                let mut parts = Vec::new();
+                if let Some(plan) = plan_in_use {
+                    parts.push(format!("{plan} as the plan in use"));
+                }
+                for crate::power::PlanCount { plan, count } in settings {
+                    let noun = if *count == 1 { "setting" } else { "settings" };
+                    parts.push(format!("{count} {noun} of {plan}"));
+                }
+                parts.extend(switches.iter().map(ToString::to_string));
+                let line = format!("Put back {}", english_list(&parts));
+                match cause {
+                    Some(cause) => format!("{line} {cause}"),
+                    None => line,
+                }
+            }
+            HistoryNote::PowerSwitched { plan, on_battery } => {
+                let source = if *on_battery { "on battery" } else { "plugged in" };
+                format!("Switched to {plan} because the PC is {source}")
+            }
         }
     }
 }
@@ -1017,6 +1041,63 @@ pub enum HistoryNote {
     NotEnforceable(SystemError),
     /// The setting couldn't be applied, or clashes with another entry.
     Failed(Failure),
+    /// What went wrong keeping the power options, a line each.
+    PowerProblems(Vec<crate::power::PowerProblem>),
+    /// Something kept changing the power settings, so SysPilot stopped
+    /// putting them back until the PC restarts or wakes up.
+    PowerHeldBack,
+    /// Power options were put back.
+    PowerPutBack {
+        /// The plan put back in use, if it was.
+        plan_in_use: Option<crate::power::PlanRef>,
+        /// How many settings of each plan.
+        settings: Vec<crate::power::PlanCount>,
+        /// The machine-wide switches.
+        switches: Vec<crate::power::SwitchState>,
+        /// Why, when it wasn't the user who asked.
+        cause: Option<HistoryCause>,
+    },
+    /// The plan chosen for the power source was switched on.
+    PowerSwitched {
+        /// The plan.
+        plan: crate::power::PlanRef,
+        /// Whether the PC went on battery, or else was plugged in.
+        on_battery: bool,
+    },
+}
+
+/// Why settings were put back or set again on their own, for a history
+/// line. [`Display`](std::fmt::Display) is the English end of the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryCause {
+    /// The PC restarted.
+    Restart,
+    /// The PC woke up.
+    Wake,
+    /// Someone signed in.
+    SignIn,
+    /// Something else changed them.
+    ChangedElsewhere,
+}
+
+impl std::fmt::Display for HistoryCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Restart => "after a restart",
+            Self::Wake => "after the PC woke up",
+            Self::SignIn => "after someone signed in",
+            Self::ChangedElsewhere => "after something else changed them",
+        })
+    }
+}
+
+/// `parts` as an English list: "a, b and c".
+fn english_list(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// Installation state of the PawnIO driver.
@@ -1370,6 +1451,51 @@ pub struct InfoSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The history file keeps notes, so every note must survive it, the
+    /// nested power problems too.
+    #[test]
+    fn every_kind_of_history_note_survives_the_history_file() {
+        use crate::power::{PlanCount, PlanRef, PowerPart, PowerProblem, SwitchState};
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct File {
+            event: Vec<HistoryEvent>,
+        }
+        let denied =
+            SystemError { context: "write".into(), kind: SystemErrorKind::AccessDenied, code: 5 };
+        let plan = PlanRef { guid: "{b}".into(), name: None };
+        let notes = [
+            HistoryNote::Replaced { was: "dword:7".into() },
+            HistoryNote::NotEnforceable(denied.clone()),
+            HistoryNote::PowerProblems(vec![PowerProblem::PlanNotOn {
+                plan: plan.clone(),
+                error: denied,
+            }]),
+            HistoryNote::PowerHeldBack,
+            HistoryNote::PowerPutBack {
+                plan_in_use: None,
+                settings: vec![PlanCount { plan: plan.clone(), count: 2 }],
+                switches: vec![SwitchState { part: PowerPart::FastStartup, on: false }],
+                cause: Some(HistoryCause::ChangedElsewhere),
+            },
+            HistoryNote::PowerSwitched { plan, on_battery: true },
+        ];
+        let file = File {
+            event: notes
+                .into_iter()
+                .map(|note| HistoryEvent {
+                    unix_secs: 1,
+                    id: "power".into(),
+                    kind: HistoryKind::Restored,
+                    detail: String::new(),
+                    note: Some(note),
+                })
+                .collect(),
+        };
+        let text = toml::to_string(&file).unwrap();
+        let read: File = toml::from_str(&text).unwrap();
+        assert_eq!(read, file, "(history file read back): expected every note as written");
+    }
     use crate::action::{Action, RegData, RegistryAction, Scope};
     use crate::frame::{read_frame, write_frame};
     use std::io::Cursor;

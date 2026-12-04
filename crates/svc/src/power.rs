@@ -28,13 +28,16 @@ use syspilot_engine::ops::WatchSpec;
 use syspilot_engine::os::{
     FAST_STARTUP_KEY, HIBERNATION_KEY, Hive, OsError, OsErrorKind, POWER_SCHEMES_KEY, PowerOptions,
 };
-use syspilot_proto::message::{ErrorCode, HistoryKind, Refusal, RefusalReason, WindowsAction};
+use syspilot_proto::message::{
+    ErrorCode, HistoryCause, HistoryKind, HistoryNote, Refusal, RefusalReason, WindowsAction,
+};
 use syspilot_proto::power::{
-    HELD_BACK_TEXT, POWER_SETTINGS, PlanRef, PlanValue, PowerChange, PowerConfig, PowerPart,
-    PowerPlanStatus, PowerProblem, PowerSettingSpec, PowerSettingValue, PowerStatus, power_setting,
+    POWER_SETTINGS, PlanCount, PlanRef, PlanValue, PowerChange, PowerConfig, PowerPart,
+    PowerPlanStatus, PowerProblem, PowerSettingSpec, PowerSettingValue, PowerStatus, SwitchState,
+    power_setting,
 };
 
-use crate::keeper::{Restores, join_words, refused};
+use crate::keeper::{Restores, refused};
 
 /// Something that happened that may call for the power settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,11 +59,11 @@ impl PowerTrigger {
     /// Why settings were put back, as the end of the history line, in the
     /// words the tuning's lines use. `None` when the user asked: the Power
     /// page answers them, and the line says what was put back alone.
-    fn cause(self) -> Option<&'static str> {
+    fn cause(self) -> Option<HistoryCause> {
         match self {
-            Self::Boot => Some("after a restart"),
-            Self::Resume => Some("after the PC woke up"),
-            Self::Changed => Some("after something else changed them"),
+            Self::Boot => Some(HistoryCause::Restart),
+            Self::Resume => Some(HistoryCause::Wake),
+            Self::Changed => Some(HistoryCause::ChangedElsewhere),
             Self::SourceChanged | Self::ApplyAgain => None,
         }
     }
@@ -71,8 +74,23 @@ impl PowerTrigger {
 pub struct PowerEvent {
     /// What kind of line it is, which picks its badge.
     pub kind: HistoryKind,
-    /// What happened, in plain words and with plan names, not GUIDs.
-    pub detail: String,
+    /// What happened, with plan names where they could be read.
+    pub note: HistoryNote,
+}
+
+impl PowerEvent {
+    /// The line in English, as the history writes it.
+    #[cfg(test)]
+    fn text(&self) -> String {
+        syspilot_proto::message::HistoryEvent {
+            unix_secs: 0,
+            id: String::new(),
+            kind: self.kind,
+            detail: String::new(),
+            note: Some(self.note.clone()),
+        }
+        .text()
+    }
 }
 
 /// The power options and what is kept of them.
@@ -121,8 +139,6 @@ struct NotPutBack {
 struct KeptSwitch<'a> {
     /// What the settings keep; `None` when they keep nothing.
     wanted: Option<bool>,
-    /// How the line of what was put back names it.
-    name: &'static str,
     /// What a failure to read or write it names.
     part: PowerPart,
     read: fn(&dyn PowerOptions) -> Result<bool, OsError>,
@@ -150,20 +166,18 @@ fn failed(action: WindowsAction, error: &OsError) -> Refusal {
     refused(code, RefusalReason::WindowsDidNot { action, error: error.system_error() })
 }
 
-fn on_or_off(on: bool) -> &'static str {
-    if on { "on" } else { "off" }
-}
-
 /// Queues `problems` as a line of their own unless they are what was `told`
 /// last, or there are none.
 fn queue_failure(events: &mut Vec<PowerEvent>, told: &[PowerProblem], problems: &[PowerProblem]) {
     if !problems.is_empty() && told != problems {
-        events.push(PowerEvent { kind: HistoryKind::Failed, detail: joined(problems) });
+        let note = HistoryNote::PowerProblems(problems.to_vec());
+        events.push(PowerEvent { kind: HistoryKind::Failed, note });
     }
 }
 
 /// `problems` in English, a line each, as the history and the command line
 /// write them.
+#[cfg(test)]
 fn joined(problems: &[PowerProblem]) -> String {
     problems.iter().map(ToString::to_string).collect::<Vec<_>>().join(PROBLEM_SEPARATOR)
 }
@@ -175,14 +189,6 @@ fn plan_ref(guid: &str, names: Option<&PlanNames>) -> PlanRef {
 
 /// The names of the plans Windows lists, by GUID.
 type PlanNames = HashMap<String, String>;
-
-/// A plan as the history names it: its name in quotes. A plan Windows
-/// doesn't list, or a list it won't give (`names` is `None`), falls back to
-/// the GUID, which still says which plan it was.
-fn plan_label(guid: &str, names: Option<&PlanNames>) -> String {
-    let name = names.and_then(|names| names.get(guid)).map_or(guid, String::as_str);
-    format!("\"{name}\"")
-}
 
 /// How many failures of one kind a problem names before it counts the rest.
 ///
@@ -217,6 +223,7 @@ fn name_failures(failures: Vec<PowerProblem>, more: fn(u32) -> PowerProblem) -> 
 
 /// Between the sentences of the power problem: one a line, so a long list
 /// of failures reads as a list on the page and in `syspilot-svc status`.
+#[cfg(test)]
 const PROBLEM_SEPARATOR: &str = "\n";
 
 /// The keys of the machine hive the power settings watch when they are kept,
@@ -596,8 +603,8 @@ impl PowerKeeper {
                 self.held_back = self.restores.count(now);
                 if self.held_back {
                     // Not through `problem`, so that it is told once, here.
-                    let detail = HELD_BACK_TEXT.to_owned();
-                    self.events.push(PowerEvent { kind: HistoryKind::Contested, detail });
+                    let note = HistoryNote::PowerHeldBack;
+                    self.events.push(PowerEvent { kind: HistoryKind::Contested, note });
                 }
                 true
             }
@@ -652,7 +659,7 @@ impl PowerKeeper {
         &mut self,
         config: &PowerConfig,
         source_changed: bool,
-        cause: Option<&str>,
+        cause: Option<HistoryCause>,
     ) -> usize {
         let on_battery = self.options.on_battery();
         // The plans by GUID, so that a failure says which plan it is in as
@@ -672,8 +679,6 @@ impl PowerKeeper {
         let mut named: Vec<PowerProblem> = Vec::new();
         let mut settings: Vec<PowerProblem> = Vec::new();
         let mut not_put_back = NotPutBack::default();
-        // What was put back, in the order of the line that says so.
-        let mut put_back: Vec<String> = Vec::new();
         let mut plan_switched = None;
         if let Some(plan) = config.plan_for(on_battery) {
             match attempt(self.activate(plan)) {
@@ -716,7 +721,6 @@ impl PowerKeeper {
         let kept_switches = [
             KeptSwitch {
                 wanted: config.hibernation,
-                name: "hibernation",
                 part: PowerPart::Hibernation,
                 read: |options| options.hibernation(),
                 write: |options, on| options.set_hibernation(on),
@@ -724,7 +728,6 @@ impl PowerKeeper {
             },
             KeptSwitch {
                 wanted: config.fast_startup,
-                name: "fast startup",
                 part: PowerPart::FastStartup,
                 read: |options| options.fast_startup(),
                 write: |options, on| options.set_fast_startup(on),
@@ -738,7 +741,7 @@ impl PowerKeeper {
                 (now != on).then(|| (switch.write)(options, on)).transpose().map(|w| w.is_some())
             });
             match attempt(result) {
-                Ok(true) => switches.push(format!("{} {}", switch.name, on_or_off(on))),
+                Ok(true) => switches.push(SwitchState { part: switch.part, on }),
                 Ok(false) => {}
                 Err(error) => {
                     named.push(PowerProblem::SwitchNotPutBack { part: switch.part, error });
@@ -748,24 +751,24 @@ impl PowerKeeper {
         }
         named.extend(name_failures(settings, PowerProblem::MoreNotPutBack));
 
+        let mut plan_in_use = None;
         if let Some(plan) = plan_switched {
             if source_changed {
                 self.note_switch(plan, on_battery, names.as_ref());
             } else {
-                put_back.push(format!("{} as the plan in use", plan_label(plan, names.as_ref())));
+                plan_in_use = Some(plan_ref(plan, names.as_ref()));
             }
         }
-        for (plan, count) in values {
-            let noun = if count == 1 { "setting" } else { "settings" };
-            put_back.push(format!("{count} {noun} of {}", plan_label(plan, names.as_ref())));
-        }
-        put_back.extend(switches);
-        if !put_back.is_empty() {
-            let mut detail = format!("Put back {}", join_words(&put_back));
-            if let Some(cause) = cause {
-                detail = format!("{detail} {cause}");
-            }
-            self.events.push(PowerEvent { kind: HistoryKind::Restored, detail });
+        let settings: Vec<PlanCount> = values
+            .into_iter()
+            .map(|(plan, count)| PlanCount {
+                plan: plan_ref(plan, names.as_ref()),
+                count: u32::try_from(count).unwrap_or(u32::MAX),
+            })
+            .collect();
+        if plan_in_use.is_some() || !settings.is_empty() || !switches.is_empty() {
+            let note = HistoryNote::PowerPutBack { plan_in_use, settings, switches, cause };
+            self.events.push(PowerEvent { kind: HistoryKind::Restored, note });
         }
         self.set_problems(named);
         self.not_put_back = not_put_back;
@@ -791,9 +794,8 @@ impl PowerKeeper {
     /// Queues the line for switching to `plan` because the power source
     /// changed.
     fn note_switch(&mut self, plan: &str, on_battery: bool, names: Option<&PlanNames>) {
-        let source = if on_battery { "on battery" } else { "plugged in" };
-        let detail = format!("Switched to {} because the PC is {source}", plan_label(plan, names));
-        self.events.push(PowerEvent { kind: HistoryKind::Applied, detail });
+        let note = HistoryNote::PowerSwitched { plan: plan_ref(plan, names), on_battery };
+        self.events.push(PowerEvent { kind: HistoryKind::Applied, note });
     }
 
     /// The plans by GUID. `None` when the list can't be read: the GUIDs
@@ -1817,7 +1819,7 @@ mod tests {
     /// What the keeper queued for the History page since the last call, as
     /// kind and detail.
     fn told(keeper: &mut PowerKeeper) -> Vec<(HistoryKind, String)> {
-        keeper.take_events().into_iter().map(|event| (event.kind, event.detail)).collect()
+        keeper.take_events().into_iter().map(|event| (event.kind, event.text())).collect()
     }
 
     fn line(kind: HistoryKind, detail: &str) -> (HistoryKind, String) {
@@ -1989,9 +1991,9 @@ mod tests {
     #[test]
     fn a_line_of_settings_put_back_says_what_caused_it_unless_the_user_asked() {
         let expected = [
-            (PowerTrigger::Boot, Some("after a restart")),
-            (PowerTrigger::Resume, Some("after the PC woke up")),
-            (PowerTrigger::Changed, Some("after something else changed them")),
+            (PowerTrigger::Boot, Some(HistoryCause::Restart)),
+            (PowerTrigger::Resume, Some(HistoryCause::Wake)),
+            (PowerTrigger::Changed, Some(HistoryCause::ChangedElsewhere)),
             (PowerTrigger::ApplyAgain, None),
             (PowerTrigger::SourceChanged, None),
         ];
@@ -2146,7 +2148,10 @@ mod tests {
             let lines = told(&mut keeper);
             let last = second + 1 == CONTEST_THRESHOLD as u64;
             let expected = if last {
-                vec![put_back.clone(), line(HistoryKind::Contested, HELD_BACK_TEXT)]
+                vec![
+                    put_back.clone(),
+                    line(HistoryKind::Contested, syspilot_proto::power::HELD_BACK_TEXT),
+                ]
             } else {
                 vec![put_back.clone()]
             };
@@ -2450,21 +2455,21 @@ mod tests {
         let (options, keeper) = laptop();
         let names = keeper.plan_names();
         assert_eq!(
-            plan_label(SAVER, names.as_ref()),
+            plan_ref(SAVER, names.as_ref()).to_string(),
             r#""Power saver""#,
             "(label of a plan Windows lists): expected its name, quoted"
         );
         assert_eq!(
-            plan_label(GONE_PLAN, names.as_ref()),
-            format!("\"{GONE_PLAN}\""),
+            plan_ref(GONE_PLAN, names.as_ref()).to_string(),
+            GONE_PLAN,
             "(plan Windows doesn't list): expected the GUID, which still says which"
         );
 
         options.fail_reads(PowerRead::Plans);
         assert_eq!(keeper.plan_names(), None, "(plans Windows won't list): expected no names");
         assert_eq!(
-            plan_label(SAVER, None),
-            format!("\"{SAVER}\""),
+            plan_ref(SAVER, None).to_string(),
+            SAVER,
             "(list Windows won't give): expected the GUID"
         );
     }
@@ -2473,7 +2478,7 @@ mod tests {
     fn a_problem_is_queued_as_a_line_once_and_never_when_there_is_none() {
         let line = |name: &str| PowerEvent {
             kind: HistoryKind::Failed,
-            detail: joined(&failures(&[name])),
+            note: HistoryNote::PowerProblems(failures(&[name])),
         };
         let queued = |told: Option<&str>, problem: Option<&str>| {
             let mut events = Vec::new();
