@@ -1814,6 +1814,23 @@ fn windows_words(
     lookup?(error.code, language).map(|message| sentence(&message))
 }
 
+/// What the Tuning page's banner says when the tuner couldn't look at the
+/// devices: a lead in `language`, then the tuner's or the driver's own
+/// technical words, for whoever reports it.
+pub fn tuning_problem_text(problem: &str, language: Language) -> String {
+    let lead = language.pick(Text {
+        en: "SysPilot couldn't read the tuning values.",
+        pt_br: "O SysPilot não conseguiu ler os valores de ajuste fino.",
+        es: "SysPilot no pudo leer los valores de ajuste fino.",
+        fr: "SysPilot n'a pas pu lire les valeurs de réglage fin.",
+    });
+    if problem.trim().is_empty() {
+        lead.to_owned()
+    } else {
+        format!("{lead} {}", sentence(problem))
+    }
+}
+
 /// A problem of the service as a whole, as the banner on every page says it
 /// in `language`: what happened, then the technical detail as the service
 /// gives it, for whoever reports it.
@@ -5503,6 +5520,22 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(shown, [0, 2], "(device sensors): expected the hidden one left out");
         let listed: Vec<u32> = hidden_sensors(&sensors, &hidden).iter().map(|s| s.id).collect();
         assert_eq!(listed, [1], "(hidden list): expected only keys this PC reports");
+    }
+
+    #[test]
+    fn the_tuning_problem_gets_a_lead_in_each_language() {
+        let words = "(tuner): expected its report | received: nothing";
+        for language in Language::ALL {
+            let text = tuning_problem_text(words, language);
+            assert!(
+                text.ends_with(&sentence(words)) && text.len() > words.len() + 10,
+                "({language:?}): expected a lead, then the tuner's words | received: {text:?}"
+            );
+        }
+        assert_eq!(
+            tuning_problem_text(" ", Language::Spanish),
+            "SysPilot no pudo leer los valores de ajuste fino."
+        );
     }
 
     #[test]

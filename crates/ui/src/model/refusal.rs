@@ -3,6 +3,7 @@
 //! English is for the command line.
 
 use syspilot_proto::message::{RefusalReason, WindowsAction};
+use syspilot_proto::tuning::TuningValueError;
 use syspilot_text::format::quoted;
 use syspilot_text::{Language, Text};
 
@@ -82,6 +83,25 @@ fn entry_title(id: &str, title: &str, language: Language) -> String {
     let title =
         syspilot_text::catalog::tweak(language, id).map_or(title, |text| text.title.as_str());
     quoted(language, title)
+}
+
+/// What is wrong with a tuning value, as a sentence in `language`. The
+/// control is named by its key, as the Advanced level shows it.
+fn tuning_value_error_text(error: &TuningValueError, language: Language) -> String {
+    match error {
+        TuningValueError::UnknownControl { key } => match language {
+            Language::English => format!("It has no control {key}."),
+            Language::PortugueseBrazil => format!("Ele não tem o controle {key}."),
+            Language::Spanish => format!("No tiene el control {key}."),
+            Language::French => format!("Il n'a pas de réglage {key}."),
+        },
+        TuningValueError::OutOfRange { key, value, min, max } => match language {
+            Language::English => format!("{key} takes {min} to {max}, not {value}."),
+            Language::PortugueseBrazil => format!("{key} aceita de {min} a {max}, não {value}."),
+            Language::Spanish => format!("{key} admite de {min} a {max}, no {value}."),
+            Language::French => format!("{key} accepte de {min} à {max}, pas {value}."),
+        },
+    }
 }
 
 /// Why the service refused a request, as sentences in `language`.
@@ -337,6 +357,27 @@ pub fn refusal_text(reason: &RefusalReason, language: Language) -> String {
         RefusalReason::UpdatesUnavailable => {
             syspilot_text::companion::unavailable_reason(language).to_owned()
         }
+        // The app checks values before it sends them: the device must have
+        // changed since. The error names the control, for a report.
+        RefusalReason::TuningValues { device, error } => {
+            let lead = match language {
+                Language::English => {
+                    format!(
+                        "{device} doesn't accept these values anymore. Check them and save again."
+                    )
+                }
+                Language::PortugueseBrazil => format!(
+                    "O dispositivo {device} não aceita mais esses valores. Confira-os e salve de novo."
+                ),
+                Language::Spanish => {
+                    format!("{device} ya no acepta estos valores. Revísalos y vuelve a guardar.")
+                }
+                Language::French => format!(
+                    "{device} n'accepte plus ces valeurs. Vérifiez-les et enregistrez à nouveau."
+                ),
+            };
+            format!("{lead} {}", tuning_value_error_text(error, language))
+        }
     }
 }
 
@@ -542,10 +583,39 @@ mod tests {
             RefusalReason::DisplayLanguageMissing { tag: "fr-FR".into() },
             RefusalReason::TimeZoneNotSet { error: denied(), still_off: Some(denied()) },
             RefusalReason::UpdatesUnavailable,
+            RefusalReason::TuningValues {
+                device: "Radeon RX 550".into(),
+                error: TuningValueError::OutOfRange {
+                    key: "power-limit".into(),
+                    value: 90,
+                    min: -75,
+                    max: 75,
+                },
+            },
         ];
         reasons
             .extend(actions.map(|action| RefusalReason::WindowsDidNot { action, error: denied() }));
         reasons
+    }
+
+    #[test]
+    fn a_tuning_value_refusal_names_the_device_and_what_it_accepts() {
+        let refused = |error| RefusalReason::TuningValues { device: "Radeon RX 550".into(), error };
+        let range = TuningValueError::OutOfRange {
+            key: "power-limit".into(),
+            value: 90,
+            min: -75,
+            max: 75,
+        };
+        assert_eq!(
+            refusal_text(&refused(range), Language::PortugueseBrazil),
+            "O dispositivo Radeon RX 550 não aceita mais esses valores. Confira-os e salve de novo. power-limit aceita de -75 a 75, não 90."
+        );
+        let unknown = TuningValueError::UnknownControl { key: "fan-max-speed".into() };
+        assert_eq!(
+            refusal_text(&refused(unknown), Language::English),
+            "Radeon RX 550 doesn't accept these values anymore. Check them and save again. It has no control fan-max-speed."
+        );
     }
 
     #[test]

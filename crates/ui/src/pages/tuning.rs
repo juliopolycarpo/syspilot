@@ -627,7 +627,12 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
     if let Some(problem) = &tuning.problem {
         content.push(KeyedView::new(
             "problem",
-            widgets::banner(Tone::Caution, app.palette, problem.clone(), None),
+            widgets::banner(
+                Tone::Caution,
+                app.palette,
+                model::tuning_problem_text(problem, app.language),
+                None,
+            ),
         ));
     }
     if tuning.devices.is_empty() {

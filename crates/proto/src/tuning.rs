@@ -133,7 +133,7 @@ impl TuningControl {
 }
 
 /// Why a value is not acceptable for a control.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TuningValueError {
     /// The device has no control with this key.
     UnknownControl {

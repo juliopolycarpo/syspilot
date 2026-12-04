@@ -455,6 +455,15 @@ pub enum RefusalReason {
     /// This copy of SysPilot doesn't update itself: a console run or a test
     /// instance.
     UpdatesUnavailable,
+    /// A tuning value the device doesn't accept. The app checks values
+    /// before it sends them, so only a hand-written request or a device that
+    /// changed gets one.
+    TuningValues {
+        /// The device's name.
+        device: String,
+        /// What is wrong with the value.
+        error: crate::tuning::TuningValueError,
+    },
 }
 
 impl std::fmt::Display for RefusalReason {
@@ -533,6 +542,7 @@ impl std::fmt::Display for RefusalReason {
             Self::UpdatesUnavailable => f.write_str(
                 "This copy of SysPilot doesn't update itself. Install a release to get updates.",
             ),
+            Self::TuningValues { device, error } => write!(f, "{device}: {error}"),
         }
     }
 }
