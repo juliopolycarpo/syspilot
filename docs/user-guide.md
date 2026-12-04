@@ -107,14 +107,15 @@ language; a reason Windows gave comes in Windows' display language.
 
 ![The Tuning page with a graphics card's values, from the demo](images/tuning.png)
 
-`syspilot --demo` runs the app on made-up data, with no service and no
-administrator rights.
+`syspilot --demo`, run from `C:\Program Files\SysPilot`, shows the app on
+made-up data, with no service and no administrator rights.
 
 ## The command line
 
 The service's own executable reads everything the app shows and changes
 tweaks, custom actions, the profile and updates. Power plans, the clock sync,
-the history and tuning are changed in the app. From an elevated terminal:
+the history and tuning are changed in the app. It isn't on the `PATH`: run
+it from an elevated terminal in `C:\Program Files\SysPilot`:
 
 ```console
 > syspilot-svc list
