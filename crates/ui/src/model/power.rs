@@ -5,9 +5,11 @@
 //! model: the wording, the value lists, which rows show and which request a
 //! pick makes are tested without a window.
 
+use syspilot_proto::message::SystemError;
 use syspilot_proto::power::{
-    HIBERNATE_ACTION, POWER_SETTINGS, PowerChange, PowerConfig, PowerPlanStatus, PowerSection,
-    PowerSettingKind, PowerSettingSpec, PowerStatus, fast_startup_in_effect, validate_plan_name,
+    HIBERNATE_ACTION, POWER_SETTINGS, PlanRef, PowerChange, PowerConfig, PowerPart,
+    PowerPlanStatus, PowerProblem, PowerSection, PowerSettingKind, PowerSettingSpec, PowerStatus,
+    fast_startup_in_effect, power_setting, validate_plan_name,
 };
 use syspilot_text::{Language, Text};
 
@@ -454,8 +456,188 @@ pub fn held_back_text(language: Language) -> &'static str {
     })
 }
 
-/// The banner text for the service's power problem, which holds a failure
-/// a line. One failure follows "Problem:"; several go under "Problems:",
+/// The service's power problems in `language`, a line each, or `None` when
+/// there are none. [`problem_text`] puts them under their heading.
+pub fn problem_lines(problems: &[PowerProblem], language: Language) -> Option<String> {
+    let lines: Vec<String> =
+        problems.iter().map(|problem| power_problem_text(problem, language)).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// A plan as a sentence names it: its name in quotes, or the GUID when the
+/// service couldn't read the names.
+fn plan_name(plan: &PlanRef, language: Language) -> String {
+    match &plan.name {
+        Some(name) => syspilot_text::format::quoted(language, name),
+        None => plan.guid.clone(),
+    }
+}
+
+/// A plan setting as a sentence names it: its title in quotes.
+fn setting_name(key: &str, language: Language) -> String {
+    let title = power_setting(key).map_or(key, |spec| setting_title(spec, language));
+    syspilot_text::format::quoted(language, title)
+}
+
+/// Something of the power options in the middle of a sentence.
+fn part_name(part: PowerPart, language: Language) -> &'static str {
+    match part {
+        PowerPart::Plans => language.pick(Text {
+            en: "the power plans",
+            pt_br: "os planos de energia",
+            es: "los planes de energía",
+            fr: "les modes de gestion de l'alimentation",
+        }),
+        PowerPart::ActivePlan => language.pick(Text {
+            en: "the power plan in use",
+            pt_br: "o plano de energia em uso",
+            es: "el plan de energía en uso",
+            fr: "le mode de gestion de l'alimentation utilisé",
+        }),
+        PowerPart::Hibernation => language.pick(Text {
+            en: "hibernation",
+            pt_br: "a hibernação",
+            es: "la hibernación",
+            fr: "la veille prolongée",
+        }),
+        PowerPart::FastStartup => language.pick(Text {
+            en: "fast startup",
+            pt_br: "a inicialização rápida",
+            es: "el inicio rápido",
+            fr: "le démarrage rapide",
+        }),
+    }
+}
+
+/// One power problem as a sentence in `language`, with Windows' reason.
+fn power_problem_text(problem: &PowerProblem, language: Language) -> String {
+    let with_reason = |lead: String, error: &SystemError| {
+        format!("{lead} {}", super::system_error_text(error, language))
+    };
+    match problem {
+        PowerProblem::SourcePlanNotOn(error) => with_reason(
+            language
+                .pick(Text {
+                    en: "The plan for this power source wasn't switched on.",
+                    pt_br: "O plano de energia desta fonte de energia não foi ativado.",
+                    es: "El plan de energía de esta fuente de alimentación no se activó.",
+                    fr: "Le mode de gestion de l'alimentation de cette source n'a pas été activé.",
+                })
+                .to_owned(),
+            error,
+        ),
+        PowerProblem::PlanNotOn { plan, error } => {
+            let plan = plan_name(plan, language);
+            let lead = match language {
+                Language::English => format!("SysPilot couldn't switch on the plan {plan}."),
+                Language::PortugueseBrazil => {
+                    format!("O SysPilot não conseguiu ativar o plano {plan}.")
+                }
+                Language::Spanish => format!("SysPilot no pudo activar el plan {plan}."),
+                Language::French => format!("SysPilot n'a pas pu activer le mode {plan}."),
+            };
+            with_reason(lead, error)
+        }
+        PowerProblem::PlanGone { plan } => match language {
+            Language::English => format!(
+                "The kept plan {plan} is no longer in Windows, so its settings couldn't be put back."
+            ),
+            Language::PortugueseBrazil => format!(
+                "O plano mantido {plan} não existe mais no Windows, então suas configurações não puderam ser restauradas."
+            ),
+            Language::Spanish => format!(
+                "El plan mantenido {plan} ya no está en Windows, así que su configuración no se pudo restaurar."
+            ),
+            Language::French => format!(
+                "Le mode conservé {plan} n'existe plus dans Windows, ses paramètres n'ont donc pas pu être rétablis."
+            ),
+        },
+        PowerProblem::SettingNotPutBack { setting, plan, error } => {
+            let (setting, plan) = (setting_name(setting, language), plan_name(plan, language));
+            let lead = match language {
+                Language::English => {
+                    format!("SysPilot couldn't put back {setting} in the plan {plan}.")
+                }
+                Language::PortugueseBrazil => {
+                    format!("O SysPilot não conseguiu restaurar {setting} no plano {plan}.")
+                }
+                Language::Spanish => {
+                    format!("SysPilot no pudo restaurar {setting} en el plan {plan}.")
+                }
+                Language::French => {
+                    format!("SysPilot n'a pas pu rétablir {setting} dans le mode {plan}.")
+                }
+            };
+            with_reason(lead, error)
+        }
+        PowerProblem::SwitchNotPutBack { part, error } => {
+            let part = part_name(*part, language);
+            let lead = match language {
+                Language::English => format!("SysPilot couldn't put back {part}."),
+                Language::PortugueseBrazil => format!("O SysPilot não conseguiu restaurar {part}."),
+                Language::Spanish => format!("SysPilot no pudo restaurar {part}."),
+                Language::French => format!("SysPilot n'a pas pu rétablir {part}."),
+            };
+            with_reason(lead, error)
+        }
+        PowerProblem::Unread { part, error } => {
+            let part = part_name(*part, language);
+            let lead = match language {
+                Language::English => format!("SysPilot couldn't read {part}."),
+                Language::PortugueseBrazil => format!("O SysPilot não conseguiu ler {part}."),
+                Language::Spanish => format!("SysPilot no pudo leer {part}."),
+                Language::French => format!("SysPilot n'a pas pu lire {part}."),
+            };
+            with_reason(lead, error)
+        }
+        PowerProblem::SettingUnread { setting, plan, error } => {
+            let (setting, plan) = (setting_name(setting, language), plan_name(plan, language));
+            let lead = match language {
+                Language::English => {
+                    format!("SysPilot couldn't read {setting} in the plan {plan}.")
+                }
+                Language::PortugueseBrazil => {
+                    format!("O SysPilot não conseguiu ler {setting} no plano {plan}.")
+                }
+                Language::Spanish => format!("SysPilot no pudo leer {setting} en el plan {plan}."),
+                Language::French => {
+                    format!("SysPilot n'a pas pu lire {setting} dans le mode {plan}.")
+                }
+            };
+            with_reason(lead, error)
+        }
+        // A count is of two or more: one more is named instead.
+        PowerProblem::MoreNotPutBack(count) => match language {
+            Language::English => {
+                format!("And {count} more kept power settings couldn't be put back.")
+            }
+            Language::PortugueseBrazil => format!(
+                "E mais {count} configurações de energia mantidas não puderam ser restauradas."
+            ),
+            Language::Spanish => format!(
+                "Y {count} configuraciones de energía mantenidas más no se pudieron restaurar."
+            ),
+            Language::French => format!(
+                "Et {count}\u{a0}autres paramètres d'alimentation conservés n'ont pas pu être rétablis."
+            ),
+        },
+        PowerProblem::MoreUnread(count) => match language {
+            Language::English => format!("And {count} more power settings couldn't be read."),
+            Language::PortugueseBrazil => {
+                format!("E mais {count} configurações de energia não puderam ser lidas.")
+            }
+            Language::Spanish => {
+                format!("Y {count} configuraciones de energía más no se pudieron leer.")
+            }
+            Language::French => {
+                format!("Et {count}\u{a0}autres paramètres d'alimentation n'ont pas pu être lus.")
+            }
+        },
+    }
+}
+
+/// The banner text for the service's power problems, a failure a line, as
+/// [`problem_lines`] gives them. One failure follows "Problem:"; several go under "Problems:",
 /// so that the lines of the list start together.
 pub fn problem_text(problem: &str, language: Language) -> String {
     if problem.contains('\n') {
@@ -1112,7 +1294,8 @@ impl PowerForm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syspilot_proto::power::{BALANCED_PLAN, PowerHardware, PowerSettingValue, power_setting};
+    use syspilot_proto::message::SystemErrorKind;
+    use syspilot_proto::power::{BALANCED_PLAN, PowerHardware, PowerSettingValue};
 
     const POWER_SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
     const HIGH: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
@@ -1498,6 +1681,64 @@ mod tests {
             "(fast startup kept on, hibernation off): expected the switch off"
         );
         assert!(!on(Some(false), Some(true)));
+    }
+
+    #[test]
+    fn power_problems_are_worded_in_each_language_with_the_names_of_the_page() {
+        let denied = SystemError {
+            context: "read power setting 7516b95f/3c0bc021".into(),
+            kind: SystemErrorKind::AccessDenied,
+            code: 5,
+        };
+        let balanced = PlanRef { guid: BALANCED_PLAN.into(), name: Some("Balanced".into()) };
+        let problems = [
+            PowerProblem::SourcePlanNotOn(denied.clone()),
+            PowerProblem::PlanNotOn { plan: balanced.clone(), error: denied.clone() },
+            PowerProblem::PlanGone { plan: BALANCED_PLAN.into() },
+            PowerProblem::SettingNotPutBack {
+                setting: "lid-close".into(),
+                plan: balanced.clone(),
+                error: denied.clone(),
+            },
+            PowerProblem::SwitchNotPutBack { part: PowerPart::Hibernation, error: denied.clone() },
+            PowerProblem::Unread { part: PowerPart::ActivePlan, error: denied.clone() },
+            PowerProblem::SettingUnread {
+                setting: "lid-close".into(),
+                plan: balanced,
+                error: denied,
+            },
+            PowerProblem::MoreNotPutBack(5),
+            PowerProblem::MoreUnread(2),
+        ];
+        assert_eq!(problem_lines(&[], Language::Spanish), None, "(no problems): expected none");
+        // Words the English sentences use and no other language's do.
+        let english = ["couldn't", "wasn't", "put back", "read", "power settings"];
+        for language in Language::ALL {
+            let lines = problem_lines(&problems, language).unwrap_or_default();
+            assert_eq!(
+                lines.lines().count(),
+                problems.len(),
+                "({language:?} power problems): expected a line each | received: {lines}"
+            );
+            assert!(
+                !lines.contains("7516b95f"),
+                "({language:?} power problems): expected no setting GUID | received: {lines}"
+            );
+            if language != Language::English {
+                for word in english {
+                    assert!(
+                        !lines.contains(word),
+                        "({language:?} power problems): expected no English {word:?} | received: {lines}"
+                    );
+                }
+            }
+        }
+        let french = problem_lines(&problems[3..4], Language::French).unwrap_or_default();
+        assert_eq!(
+            french,
+            "SysPilot n'a pas pu rétablir «\u{a0}Fermeture du capot\u{a0}» dans le mode «\u{a0}Balanced\u{a0}». Windows a refusé l'accès.",
+            "(fr setting not put back): expected the page's title and the plan in guillemets"
+        );
     }
 
     #[test]

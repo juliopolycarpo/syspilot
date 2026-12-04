@@ -414,9 +414,8 @@ fn power_section(power: &PowerStatus) -> String {
             "  ! Something else keeps changing the power settings, so they are no longer put back. Apply them again on the Power page, or wake or restart the PC."
         );
     }
-    // The problem holds a failure a line; each gets its own mark.
-    for line in power.problem.iter().flat_map(|problem| problem.lines()) {
-        let _ = writeln!(out, "  ! {line}");
+    for problem in &power.problems {
+        let _ = writeln!(out, "  ! {problem}");
     }
     out
 }
@@ -847,7 +846,7 @@ mod tests {
         ActionStatus, Failure, FanChannelStatus, Feature, HistoryKind, Inapplicable, InfoSection,
         SystemError, SystemErrorKind, SystemSummary,
     };
-    use syspilot_proto::power::{BALANCED_PLAN, PowerPlanStatus};
+    use syspilot_proto::power::{BALANCED_PLAN, PowerPart, PowerPlanStatus, PowerProblem};
     use syspilot_proto::region::RegionStatus;
     use syspilot_proto::sensor::{DeviceClass, DeviceInfo, SensorInfo, SensorKind};
 
@@ -1130,17 +1129,19 @@ mod tests {
         );
         view.power.on_battery = true;
         view.power.held_back = true;
-        view.power.problem = Some("The plan wasn't switched on".into());
+        view.power.problems = vec![PowerProblem::PlanGone { plan: "{guid}".into() }];
+        let gone =
+            "The kept plan {guid} is no longer in Windows, so its settings couldn't be put back";
         let text = render_status(&view);
         assert_eq!(
-            section(&text, "Power"),
-            Some(
+            section(&text, "Power").map(str::to_owned),
+            Some(format!(
                 "Power\n\
                  \x20 Plan           Balanced (on battery)\n\
                  \x20 Hibernation    on, fast startup off\n\
                  \x20 ! Something else keeps changing the power settings, so they are no longer put back. Apply them again on the Power page, or wake or restart the PC.\n\
-                 \x20 ! The plan wasn't switched on\n"
-            ),
+                 \x20 ! {gone}\n"
+            )),
             "(power section, on battery and held back): expected both problems | received:\n{text}"
         );
     }
@@ -1164,8 +1165,15 @@ mod tests {
     #[test]
     fn status_view_marks_each_line_of_the_power_problem() {
         let mut view = status();
-        view.power.problem =
-            Some("Hibernation couldn't be read: x\nFast startup couldn't be read: y".into());
+        let denied = |context: &str| SystemError {
+            context: context.into(),
+            kind: SystemErrorKind::AccessDenied,
+            code: 5,
+        };
+        view.power.problems = vec![
+            PowerProblem::Unread { part: PowerPart::Hibernation, error: denied("x") },
+            PowerProblem::Unread { part: PowerPart::FastStartup, error: denied("y") },
+        ];
         let text = render_status(&view);
         assert_eq!(
             section(&text, "Power"),
@@ -1173,8 +1181,8 @@ mod tests {
                 "Power\n\
                  \x20 Plan           Balanced (plugged in)\n\
                  \x20 Hibernation    on, fast startup off\n\
-                 \x20 ! Hibernation couldn't be read: x\n\
-                 \x20 ! Fast startup couldn't be read: y\n"
+                 \x20 ! Hibernation couldn't be read: x: access denied (error 5)\n\
+                 \x20 ! Fast startup couldn't be read: y: access denied (error 5)\n"
             ),
             "(two-line power problem): expected each line marked on its own | received:\n{text}"
         );

@@ -1421,11 +1421,11 @@ fn power_attention(snapshot: &Snapshot, language: Language) -> Vec<AttentionItem
         let note = power::held_back_text(language).to_owned();
         items.push(item(keeps_changing(language), Tone::Caution, note));
     }
-    if let Some(problem) = &power.problem {
+    if let Some(lines) = power::problem_lines(&power.problems, language) {
         items.push(item(
             language.pick(Text { en: "Failed", pt_br: "Falhou", es: "Error", fr: "Échec" }),
             Tone::Bad,
-            sentence(problem),
+            lines,
         ));
     }
     items
@@ -4336,7 +4336,10 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         let mut snapshot = snapshot(Vec::new());
         let mut status = status_with_fans(DriverState::Missing, FanAvailability::NotInBuild);
         status.power.held_back = true;
-        status.power.problem = Some("the power settings couldn't be read".into());
+        status.power.problems = vec![syspilot_proto::power::PowerProblem::Unread {
+            part: syspilot_proto::power::PowerPart::Plans,
+            error: SystemError { context: "x".into(), kind: SystemErrorKind::Other, code: 0 },
+        }];
         snapshot.status = Some(status);
 
         let items = attention(&snapshot, &tweak_index(&snapshot), Language::English);
@@ -4359,7 +4362,7 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
             "(contested power item): expected the held-back text"
         );
         assert_eq!(
-            items[1].note, "The power settings couldn't be read.",
+            items[1].note, "SysPilot couldn't read the power plans. Windows reported an error.",
             "(failed power item): expected the unreadable text"
         );
     }

@@ -757,13 +757,13 @@ pub fn view(app: &App, context: &ViewContext<App>) -> View {
             ),
         ));
     }
-    if let Some(problem) = &power.problem {
+    if let Some(lines) = power_model::problem_lines(&power.problems, language) {
         content.push(KeyedView::new(
             "problem",
             widgets::banner(
                 Tone::Bad,
                 app.palette,
-                power_model::problem_text(problem, language),
+                power_model::problem_text(&lines, language),
                 None,
             ),
         ));
