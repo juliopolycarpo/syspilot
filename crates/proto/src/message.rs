@@ -537,6 +537,64 @@ impl std::fmt::Display for RefusalReason {
     }
 }
 
+/// Something about the service as a whole the user should know, as data.
+/// [`Display`](std::fmt::Display) is the English of the command line. The
+/// `detail` of each is technical, for whoever reports the problem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusProblem {
+    /// The saved profile can't be read, so SysPilot changes nothing and
+    /// saves no change until it can. It tries again soon.
+    ProfileUnread {
+        /// Why.
+        detail: String,
+    },
+    /// The saved profile couldn't be read and was set aside; all tweaks
+    /// were turned off.
+    ProfileSetAside {
+        /// The name it was kept under.
+        kept: String,
+        /// Why it couldn't be read.
+        detail: String,
+    },
+    /// The saved profile couldn't be carried over to this version, so no
+    /// change can be saved.
+    ProfileNotCarriedOver {
+        /// Why.
+        detail: String,
+    },
+    /// What was applied, or the history, couldn't be saved to disk.
+    NotSaved {
+        /// Why.
+        detail: String,
+    },
+    /// Writing the sensor log failed.
+    SensorLogFailed {
+        /// Why.
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for StatusProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProfileUnread { detail } => write!(
+                f,
+                "The saved profile can't be read right now, so SysPilot changes nothing and saves no change until it can. It tries again soon: {detail}"
+            ),
+            Self::ProfileSetAside { kept, detail } => write!(
+                f,
+                "The saved profile couldn't be read and was set aside as {kept}; all tweaks were turned off. {detail}"
+            ),
+            Self::ProfileNotCarriedOver { detail } => write!(
+                f,
+                "The saved profile couldn't be carried over to this version, so changes can't be saved. {detail}"
+            ),
+            Self::NotSaved { detail } => write!(f, "Settings couldn't be saved to disk: {detail}"),
+            Self::SensorLogFailed { detail } => write!(f, "Sensor logging failed: {detail}"),
+        }
+    }
+}
+
 /// Something changed in the service; the client should refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
@@ -1015,7 +1073,7 @@ pub struct ServiceStatus {
     pub region: RegionStatus,
     /// Things the user should know about, e.g. a profile that could not be
     /// read. Empty when all is well.
-    pub problems: Vec<String>,
+    pub problems: Vec<StatusProblem>,
 }
 
 /// Answer to [`Request::SystemInfo`].

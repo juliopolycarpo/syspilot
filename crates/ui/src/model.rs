@@ -12,7 +12,8 @@ use syspilot_proto::catalog::{Catalog, Category, Level, Reboot, Tweak};
 use syspilot_proto::message::{
     ActionState, DriverState, EntryStatus, Failure, FanAvailability, FanChannelStatus, FanPhase,
     FanStatus, HistoryEvent, HistoryKind, Inapplicable, POWER_HISTORY_ID, Request, ServiceStatus,
-    SystemError, SystemErrorKind, SystemInfo, UpdateState, UpdateStatus, tuning_history_device,
+    StatusProblem, SystemError, SystemErrorKind, SystemInfo, UpdateState, UpdateStatus,
+    tuning_history_device,
 };
 use syspilot_proto::profile::{CurvePoint, CustomAction, Profile, UpdateMode};
 use syspilot_proto::sensor::{DeviceClass, Sample, SensorInfo, SensorKind, SensorList};
@@ -1648,6 +1649,76 @@ fn windows_words(
         return None;
     }
     lookup?(error.code, language).map(|message| sentence(&message))
+}
+
+/// A problem of the service as a whole, as the banner on every page says it
+/// in `language`: what happened, then the technical detail as the service
+/// gives it, for whoever reports it.
+pub fn status_problem_text(problem: &StatusProblem, language: Language) -> String {
+    let (lead, detail) = match problem {
+        StatusProblem::ProfileUnread { detail } => (
+            language
+                .pick(Text {
+                    en: "The saved profile can't be read right now, so SysPilot changes nothing and saves no change until it can. It tries again soon.",
+                    pt_br: "O perfil salvo não pode ser lido agora, então o SysPilot não altera nada nem salva alterações até conseguir. Ele tentará novamente em breve.",
+                    es: "El perfil guardado no se puede leer ahora, así que SysPilot no cambia nada ni guarda cambios hasta que pueda. Lo volverá a intentar pronto.",
+                    fr: "Le profil enregistré ne peut pas être lu pour le moment, SysPilot ne modifie donc rien et n'enregistre aucune modification tant qu'il ne le peut pas. Il réessaiera bientôt.",
+                })
+                .to_owned(),
+            detail,
+        ),
+        StatusProblem::ProfileSetAside { kept, detail } => (
+            match language {
+                Language::English => format!(
+                    "The saved profile couldn't be read and was set aside as {kept}. All tweaks were turned off."
+                ),
+                Language::PortugueseBrazil => format!(
+                    "O perfil salvo não pôde ser lido e foi guardado à parte como {kept}. Todos os ajustes foram desativados."
+                ),
+                Language::Spanish => format!(
+                    "El perfil guardado no se pudo leer y se apartó como {kept}. Se desactivaron todos los ajustes."
+                ),
+                Language::French => format!(
+                    "Le profil enregistré n'a pas pu être lu et a été mis de côté sous le nom {kept}. Tous les réglages ont été désactivés."
+                ),
+            },
+            detail,
+        ),
+        StatusProblem::ProfileNotCarriedOver { detail } => (
+            language
+                .pick(Text {
+                    en: "The saved profile couldn't be carried over to this version, so changes can't be saved.",
+                    pt_br: "O perfil salvo não pôde ser adaptado a esta versão, então as alterações não podem ser salvas.",
+                    es: "El perfil guardado no se pudo adaptar a esta versión, así que los cambios no se pueden guardar.",
+                    fr: "Le profil enregistré n'a pas pu être adapté à cette version, les modifications ne peuvent donc pas être enregistrées.",
+                })
+                .to_owned(),
+            detail,
+        ),
+        StatusProblem::NotSaved { detail } => (
+            language
+                .pick(Text {
+                    en: "Settings couldn't be saved to disk.",
+                    pt_br: "Não foi possível salvar as configurações no disco.",
+                    es: "No se pudo guardar la configuración en el disco.",
+                    fr: "Les paramètres n'ont pas pu être enregistrés sur le disque.",
+                })
+                .to_owned(),
+            detail,
+        ),
+        StatusProblem::SensorLogFailed { detail } => (
+            language
+                .pick(Text {
+                    en: "Sensor logging failed.",
+                    pt_br: "O log de sensores falhou.",
+                    es: "El registro de sensores falló.",
+                    fr: "Le journal des capteurs a échoué.",
+                })
+                .to_owned(),
+            detail,
+        ),
+    };
+    if detail.trim().is_empty() { lead } else { format!("{lead} {}", sentence(detail)) }
 }
 
 /// Why an action couldn't be applied, as sentences in `language`.
@@ -5201,6 +5272,43 @@ registry = { scope = "machine", key = 'SYSTEM\Example', name = "On", data = { dw
         assert_eq!(shown, [0, 2], "(device sensors): expected the hidden one left out");
         let listed: Vec<u32> = hidden_sensors(&sensors, &hidden).iter().map(|s| s.id).collect();
         assert_eq!(listed, [1], "(hidden list): expected only keys this PC reports");
+    }
+
+    #[test]
+    fn status_problems_are_worded_in_each_language_with_the_detail_after() {
+        let detail = "(state): expected a file it can write | received: access denied";
+        let problems = [
+            StatusProblem::ProfileUnread { detail: detail.into() },
+            StatusProblem::ProfileSetAside {
+                kept: "profile.rejected.toml".into(),
+                detail: detail.into(),
+            },
+            StatusProblem::ProfileNotCarriedOver { detail: detail.into() },
+            StatusProblem::NotSaved { detail: detail.into() },
+            StatusProblem::SensorLogFailed { detail: detail.into() },
+        ];
+        for language in Language::ALL {
+            for problem in &problems {
+                let text = status_problem_text(problem, language);
+                assert!(
+                    text.ends_with(&sentence(detail)) && text.len() > detail.len() + 10,
+                    "({language:?} {problem:?}): expected a lead, then the detail | received: {text:?}"
+                );
+                if language != Language::English {
+                    let english = problem.to_string();
+                    let lead = english.split([':', '.']).next().unwrap_or_default();
+                    assert!(
+                        !text.contains(lead),
+                        "({language:?} {problem:?}): expected no English lead {lead:?} | received: {text:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            status_problem_text(&StatusProblem::NotSaved { detail: " ".into() }, Language::French),
+            "Les paramètres n'ont pas pu être enregistrés sur le disque.",
+            "(no detail): expected the lead alone"
+        );
     }
 
     #[test]

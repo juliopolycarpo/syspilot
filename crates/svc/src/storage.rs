@@ -685,7 +685,7 @@ mod tests {
         fs::write(dir.root().join(PROFILE_NAME), bytes).unwrap();
 
         let core = core_over(FileStore::new(dir.clone()));
-        let problems = core.problems();
+        let problems: Vec<String> = core.problems().iter().map(ToString::to_string).collect();
         assert!(
             problems.len() == 1 && problems[0].starts_with("The saved profile couldn't be read"),
             "(UTF-16 profile): expected one problem about the saved profile | received: {problems:?}"
@@ -795,7 +795,7 @@ mod tests {
         let held = hold_exclusively(&path);
 
         let mut core = core_over(FileStore::new(dir.clone()).retrying_every(HELD_RETRY));
-        let problems = core.problems();
+        let problems: Vec<String> = core.problems().iter().map(ToString::to_string).collect();
         let (answer, _) = core.handle(Request::SetLogging(Default::default()), true);
         drop(held);
 

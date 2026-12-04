@@ -1985,7 +1985,12 @@ impl App {
         for (index, problem) in problems.enumerate() {
             banners.push(KeyedView::new(
                 format!("problem-{index}"),
-                widgets::banner(Tone::Caution, self.palette, problem.clone(), None),
+                widgets::banner(
+                    Tone::Caution,
+                    self.palette,
+                    model::status_problem_text(problem, self.language),
+                    None,
+                ),
             ));
         }
         if let Some((tone, text)) = &self.notice {

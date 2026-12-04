@@ -844,7 +844,7 @@ mod tests {
     use super::*;
     use syspilot_proto::message::{
         ActionStatus, Failure, FanChannelStatus, Feature, HistoryKind, Inapplicable, InfoSection,
-        SystemError, SystemErrorKind, SystemSummary,
+        StatusProblem, SystemError, SystemErrorKind, SystemSummary,
     };
     use syspilot_proto::power::{BALANCED_PLAN, PowerPart, PowerPlanStatus, PowerProblem};
     use syspilot_proto::region::RegionStatus;
@@ -1067,7 +1067,7 @@ mod tests {
                 auto_time: Some(true),
                 ..RegionStatus::default()
             },
-            problems: vec!["Settings couldn't be saved to disk: disk full".into()],
+            problems: vec![StatusProblem::NotSaved { detail: "disk full".into() }],
         }
     }
 
