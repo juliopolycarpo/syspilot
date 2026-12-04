@@ -4,8 +4,14 @@
 //! Reading them needs no privilege, so the app reads them itself rather
 //! than asking the service, which keeps them out of the service's size and
 //! memory budget. They are read once, when the page is first opened.
+//!
+//! Every name is the one Windows Settings shows, in Windows' display
+//! language, and every list is in the order Windows sorts that language.
+//! Windows has no names in the app's own language unless that language is
+//! installed, so the names follow Windows rather than the app.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::ptr;
 
 use syspilot_proto::region::{
@@ -17,9 +23,11 @@ use syspilot_proto::win::{
 };
 use windows_sys::Win32::Foundation::LPARAM;
 use windows_sys::Win32::Globalization::{
-    EnumSystemGeoID, EnumSystemLocalesEx, GEO_FRIENDLYNAME, GEOCLASS_NATION, GetGeoInfoW,
-    GetLocaleInfoEx, LOCALE_SENGLISHDISPLAYNAME, LOCALE_SPECIFICDATA, LocaleNameToLCID,
+    CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringEx, EnumSystemGeoID,
+    EnumSystemLocalesEx, GEO_FRIENDLYNAME, GEOCLASS_NATION, GetGeoInfoW, GetLocaleInfoEx,
+    LINGUISTIC_IGNORECASE, LOCALE_SLOCALIZEDDISPLAYNAME, LOCALE_SPECIFICDATA, LocaleNameToLCID,
 };
+use windows_sys::Win32::UI::Shell::SHLoadIndirectString;
 use windows_sys::core::{BOOL, PCWSTR};
 
 /// Where each time zone's display name is kept.
@@ -59,8 +67,9 @@ extern "system" fn collect_geo_id(id: i32) -> BOOL {
     1
 }
 
-/// A locale's English display name, or `None` when Windows has none.
-fn english_name(tag: &str) -> Option<String> {
+/// A locale's name in Windows' display language, such as "Portuguese
+/// (Brazil)" or "Português (Brasil)", or `None` when Windows has none.
+fn display_name(tag: &str) -> Option<String> {
     let tag_w = wide(tag);
     let mut buffer = [0u16; 256];
     // SAFETY: `tag_w` is NUL-terminated; `buffer` is valid for writes of
@@ -68,12 +77,68 @@ fn english_name(tag: &str) -> Option<String> {
     let written = unsafe {
         GetLocaleInfoEx(
             tag_w.as_ptr(),
-            LOCALE_SENGLISHDISPLAYNAME,
+            LOCALE_SLOCALIZEDDISPLAYNAME,
             buffer.as_mut_ptr(),
             buffer.len() as i32,
         )
     };
     name_written(written, &buffer)
+}
+
+/// The text an indirect string such as `@tzres.dll,-40` stands for, in
+/// Windows' display language, or `None` when it doesn't resolve.
+fn indirect_text(source: &str) -> Option<String> {
+    let source_w = wide(source);
+    let mut buffer = [0u16; 256];
+    // SAFETY: `source_w` is NUL-terminated; `buffer` is valid for writes of
+    // the length passed; the reserved pointer must be null.
+    let result = unsafe {
+        SHLoadIndirectString(
+            source_w.as_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            ptr::null(),
+        )
+    };
+    let text = from_wide(&buffer);
+    (result >= 0 && !text.is_empty()).then_some(text)
+}
+
+/// The name under `key` that Windows Settings shows: the indirect string in
+/// `indirect`, resolved, or else the plain text in `plain`, which holds the
+/// name in the language Windows was installed in.
+fn shown_name(key: &str, indirect: &str, plain: &str) -> Option<String> {
+    machine_text(key, indirect)
+        .and_then(|source| indirect_text(&source))
+        .or_else(|| machine_text(key, plain))
+}
+
+/// How Windows orders `a` and `b` in the user's language, ignoring case:
+/// "África" before "Brasil", where byte order puts it after "Zâmbia".
+fn collate(a: &str, b: &str) -> Ordering {
+    let (a_w, b_w) = (wide(a), wide(b));
+    // SAFETY: both strings are NUL-terminated and the lengths of -1 say so;
+    // a null locale name is the user's; the other pointers may be null.
+    let result = unsafe {
+        CompareStringEx(
+            ptr::null(),
+            LINGUISTIC_IGNORECASE,
+            a_w.as_ptr(),
+            -1,
+            b_w.as_ptr(),
+            -1,
+            ptr::null(),
+            ptr::null(),
+            0,
+        )
+    };
+    match result {
+        CSTR_LESS_THAN => Ordering::Less,
+        CSTR_EQUAL => Ordering::Equal,
+        CSTR_GREATER_THAN => Ordering::Greater,
+        // The call failed: fall back to the order of the characters.
+        _ => a.cmp(b),
+    }
 }
 
 /// The name a `GetLocaleInfoEx` or `GetGeoInfoW` call left in `buffer`, given
@@ -105,11 +170,11 @@ fn languages() -> Vec<LanguageChoice> {
             let tag_w = wide(&tag);
             // SAFETY: `tag_w` is NUL-terminated.
             let id = (unsafe { LocaleNameToLCID(tag_w.as_ptr(), 0) } & 0xFFFF) as u16;
-            let name = english_name(&tag)?;
+            let name = display_name(&tag)?;
             is_language_id(id).then_some(LanguageChoice { tag, name, id })
         })
         .collect();
-    languages.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.tag.cmp(&b.tag)));
+    languages.sort_by(|a, b| collate(&a.name, &b.name).then_with(|| a.tag.cmp(&b.tag)));
     languages.dedup_by(|a, b| a.tag.eq_ignore_ascii_case(&b.tag));
     languages
 }
@@ -127,11 +192,12 @@ fn keyboards() -> Vec<NamedChoice> {
         .into_iter()
         .filter(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
         .filter_map(|id| {
-            let name = machine_text(&format!(r"{KEYBOARD_LAYOUTS_KEY}\{id}"), "Layout Text")?;
+            let key = format!(r"{KEYBOARD_LAYOUTS_KEY}\{id}");
+            let name = shown_name(&key, "Layout Display Name", "Layout Text")?;
             Some(NamedChoice { id: id.to_ascii_uppercase(), name })
         })
         .collect();
-    keyboards.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    keyboards.sort_by(|a, b| collate(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
     keyboards
 }
 
@@ -155,7 +221,7 @@ fn locations() -> Vec<LocationChoice> {
             Some(LocationChoice { id, name: name_written(written, &buffer)? })
         })
         .collect();
-    locations.sort_by(|a, b| a.name.cmp(&b.name));
+    locations.sort_by(|a, b| collate(&a.name, &b.name));
     locations
 }
 
@@ -165,14 +231,16 @@ fn time_zones() -> Vec<NamedChoice> {
         .into_iter()
         .map(|zone| {
             let id = from_wide(&zone.TimeZoneKeyName);
-            let name = machine_text(&format!(r"{TIME_ZONES_KEY}\{id}"), "Display")
+            let name = shown_name(&format!(r"{TIME_ZONES_KEY}\{id}"), "MUI_Display", "Display")
                 .unwrap_or_else(|| id.clone());
             // The bias is minutes to add to local time for UTC, so the west
             // has the largest.
             (-zone.Bias, NamedChoice { id, name })
         })
         .collect();
-    zones.sort_by(|(a_bias, a), (b_bias, b)| a_bias.cmp(b_bias).then_with(|| a.name.cmp(&b.name)));
+    zones.sort_by(|(a_bias, a), (b_bias, b)| {
+        a_bias.cmp(b_bias).then_with(|| collate(&a.name, &b.name))
+    });
     zones.into_iter().map(|(_, zone)| zone).collect()
 }
 
@@ -208,9 +276,9 @@ mod tests {
         let choices = region_choices();
         let english = choices.language("en-US").expect("(languages): expected en-US");
         assert_eq!(
-            (english.name.as_str(), english.id),
-            ("English (United States)", 0x0409),
-            "(en-US): expected its display name and language ID"
+            (Some(english.name.clone()), english.id),
+            (display_name("en-US"), 0x0409),
+            "(en-US): expected its name in Windows' display language and its language ID"
         );
         assert!(
             choices.keyboards.iter().any(|keyboard| keyboard.id == "00000409"),
@@ -222,7 +290,49 @@ mod tests {
             "(locations): expected the United States, geographical ID 244"
         );
         let names: Vec<&str> = choices.keyboards.iter().map(|k| k.name.as_str()).collect();
-        assert!(names.is_sorted(), "(keyboards): expected sorted by name");
+        assert!(
+            names.is_sorted_by(|a, b| collate(a, b) != Ordering::Greater),
+            "(keyboards): expected sorted by name as Windows sorts"
+        );
+        assert!(
+            choices.keyboards.iter().all(|keyboard| !keyboard.name.starts_with('@')),
+            "(keyboards): expected every indirect name resolved"
+        );
+    }
+
+    #[test]
+    fn names_sort_as_windows_sorts_them() {
+        for (a, b) in [("África do Sul", "Zâmbia"), ("brasil", "Chile"), ("Éire", "France")] {
+            assert_eq!(
+                collate(a, b),
+                Ordering::Less,
+                "(collate {a:?}, {b:?}): expected {a:?} first | received: {b:?} first or equal"
+            );
+        }
+        assert_eq!(
+            collate("Peru", "peru"),
+            Ordering::Equal,
+            "(collate, case only): expected equal"
+        );
+    }
+
+    #[test]
+    fn an_indirect_name_resolves_and_a_missing_module_does_not() {
+        // Every Windows names its UTC zone indirectly, from tzres.dll, as
+        // "(UTC) Coordinated Universal Time" in its own language.
+        let key = format!(r"{TIME_ZONES_KEY}\UTC");
+        let source = machine_text(&key, "MUI_Display");
+        let utc = source.as_deref().and_then(indirect_text);
+        assert!(
+            utc.as_ref().is_some_and(|name| name.contains("UTC")),
+            "({source:?}): expected the UTC zone's name | received: {utc:?}"
+        );
+        assert_eq!(indirect_text("@no-such-file.dll,-1"), None, "(missing module)");
+        let zone = shown_name(&key, "MUI_Display", "Display");
+        assert!(
+            zone.as_ref().is_some_and(|name| !name.starts_with('@')),
+            "(UTC time zone): expected a resolved name | received: {zone:?}"
+        );
     }
 
     #[test]
@@ -271,7 +381,7 @@ mod tests {
         let written = unsafe {
             GetLocaleInfoEx(
                 tag.as_ptr(),
-                LOCALE_SENGLISHDISPLAYNAME,
+                LOCALE_SLOCALIZEDDISPLAYNAME,
                 buffer.as_mut_ptr(),
                 buffer.len() as i32,
             )
@@ -279,7 +389,7 @@ mod tests {
         assert_eq!(
             (written, name_written(written, &buffer)),
             (0, None),
-            "(en-US English name in 4 characters): expected Windows to report 0 and no name"
+            "(en-US name in 4 characters): expected Windows to report 0 and no name"
         );
     }
 
