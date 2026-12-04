@@ -28,6 +28,7 @@ use crate::widgets::{CARD_BORDER, CARD_PADDING, GAP_MEDIUM, PAGE_MAX_WIDTH, PAGE
 pub mod power;
 pub mod refusal;
 pub mod region;
+pub mod sensor_names;
 
 /// Samples kept per sensor for the small trend lines: one minute.
 pub const TREND_LEN: usize = 60;

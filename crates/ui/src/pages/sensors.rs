@@ -6,6 +6,7 @@ use syspilot_text::{Language, Text};
 use windows_reactor::*;
 
 use crate::app::{App, Flip, Press};
+use crate::model::sensor_names::{device_name, sensor_label};
 use crate::model::{self, CHART_POINTS, Trends, ViewLevel};
 use crate::widgets::{self, GAP_MEDIUM, GAP_SMALL, GAP_TIGHT};
 
@@ -14,11 +15,12 @@ const HIDE_GLYPH: &str = "\u{ED1A}";
 
 /// The small button at the end of an Advanced row that hides the reading.
 fn hide_button(app: &App, sensor: &SensorInfo, context: &ViewContext<App>) -> View {
+    let label = sensor_label(sensor, app.language);
     let name = match app.language {
-        Language::English => format!("Hide {}", sensor.label),
-        Language::PortugueseBrazil => format!("Ocultar {}", sensor.label),
-        Language::Spanish => format!("Ocultar {}", sensor.label),
-        Language::French => format!("Masquer {}", sensor.label),
+        Language::English => format!("Hide {label}"),
+        Language::PortugueseBrazil => format!("Ocultar {label}"),
+        Language::Spanish => format!("Ocultar {label}"),
+        Language::French => format!("Masquer {label}"),
     };
     Button::new()
         .style(ButtonStyle::Subtle)
@@ -39,12 +41,13 @@ fn reading(
     let advanced = app.level() == ViewLevel::Advanced;
     let value = trends.latest(sensor.id);
     let (first, points) = trends.numbered_chart_points(sensor.id);
+    let label = sensor_label(sensor, app.language);
     let name: View = if advanced {
         StackPanel::new()
-            .children((widgets::body(&sensor.label), widgets::caption(&sensor.key)))
+            .children((widgets::body(label.as_ref()), widgets::caption(&sensor.key)))
             .into()
     } else {
-        widgets::body(&sensor.label).vertical_alignment(VerticalAlignment::Center).into()
+        widgets::body(label.as_ref()).vertical_alignment(VerticalAlignment::Center).into()
     };
     let range = match trends.range(sensor.id) {
         Some((low, high)) if advanced => format!(
@@ -73,7 +76,7 @@ fn reading(
         hide: advanced.then(|| hide_button(app, sensor, context)),
     };
     let stacked = model::sensor_row_stacks(app.content_width(), advanced);
-    KeyedView::new(sensor.key.clone(), sensor_row(stacked, advanced, &sensor.label, parts))
+    KeyedView::new(sensor.key.clone(), sensor_row(stacked, advanced, &label, parts))
 }
 
 /// What a row of readings is made of.
@@ -167,12 +170,14 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
             .sensors
             .devices
             .get(sensor.device as usize)
-            .map_or("", |device| device.name.as_str());
+            .map(|device| device_name(device, app.language))
+            .unwrap_or_default();
+        let label = sensor_label(sensor, app.language);
         let name = match app.language {
-            Language::English => format!("Show {}", sensor.label),
-            Language::PortugueseBrazil => format!("Mostrar {}", sensor.label),
-            Language::Spanish => format!("Mostrar {}", sensor.label),
-            Language::French => format!("Afficher {}", sensor.label),
+            Language::English => format!("Show {label}"),
+            Language::PortugueseBrazil => format!("Mostrar {label}"),
+            Language::Spanish => format!("Mostrar {label}"),
+            Language::French => format!("Afficher {label}"),
         };
         let show = Button::new()
             .automation_name(name)
@@ -186,7 +191,7 @@ fn hidden_readings(app: &App, hidden: &[&SensorInfo], context: &ViewContext<App>
         let row = widgets::beside_spaced(
             GAP_MEDIUM,
             StackPanel::new().children((
-                widgets::body(&sensor.label),
+                widgets::body(label.as_ref()),
                 widgets::caption(format!("{device} · {}", sensor.key)),
             )),
             Some(show.into()),
@@ -250,7 +255,7 @@ fn per_unit_readings(
     } else {
         Vec::new()
     };
-    folded_group(&device.name, sensors.len(), unfolded, app.language, rows)
+    folded_group(&device_name(device, app.language), sensors.len(), unfolded, app.language, rows)
         .on_is_expanded_changed(app.flip(Flip::Unfold(device.name.clone()), context))
         .into()
 }
@@ -331,10 +336,11 @@ fn page(app: &App, trends: &Trends, context: &ViewContext<App>) -> View {
             continue;
         }
         let rows = main.iter().map(|sensor| reading(app, sensor, trends, context));
+        let name = device_name(device, app.language);
         let heading = if index == 0 {
-            widgets::strong(&device.name)
+            widgets::strong(name.as_ref())
         } else {
-            widgets::strong(&device.name).margin(Thickness::new(0.0, GAP_SMALL, 0.0, 0.0))
+            widgets::strong(name.as_ref()).margin(Thickness::new(0.0, GAP_SMALL, 0.0, 0.0))
         };
         let mut group = vec![
             KeyedView::new("name", heading),
