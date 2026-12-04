@@ -3576,3 +3576,24 @@ app's tables, and each new reason bumps `PROTOCOL_VERSION`. A reason in
 technical words (`RefusalReason::Invalid`, `UpdateFailure::Updater`) is
 shown after a translated lead, as it is: it is for whoever reports the
 problem.
+
+## 90. A history note is saved as postcard bytes in a hex string
+
+**Decision.** `HistoryEvent::note` (decision 89) is encoded with postcard and
+written as a hex string, in `history.toml` and on the wire alike
+(`note_bytes` in `crates/proto/src/message.rs`). A note that doesn't decode,
+as one a later release wrote may not, is dropped, and the line keeps its kind
+and its detail.
+
+**Why.** Written as TOML, every type a note can hold (`Failure`,
+`SystemError`, the power problems) got TOML's serde code next to postcard's,
+and the service grew by some 60 KB, over its budget
+(`docs/architecture/overhead.md`). Through postcard alone it grew by about
+12 KB.
+
+**Alternatives.** Raising the budget gives up the requirement. Keeping the
+note out of the file would show a saved line in English after a restart.
+
+**Cost.** The note in `history.toml` can't be read by eye; its `detail`
+still can. A note from a later release is lost on a downgrade.
+

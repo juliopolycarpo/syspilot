@@ -658,7 +658,6 @@ pub enum ActionState {
 
 /// What kind of refusal a [`SystemError`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum SystemErrorKind {
     /// Windows refused access.
     AccessDenied,
@@ -704,7 +703,6 @@ impl std::fmt::Display for SystemError {
 /// [`fmt::Display`](std::fmt::Display) is the English of the command line
 /// and the history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum Failure {
     /// Windows refused an operation.
     System(SystemError),
@@ -746,7 +744,6 @@ impl std::fmt::Display for Failure {
 /// ([`ActionState::NotApplicable`]). Sent as data, so that the app says it in
 /// its own language; [`Display`](std::fmt::Display) is the English of the command line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum Inapplicable {
     /// The service the action sets isn't installed.
     ServiceMissing {
@@ -879,8 +876,43 @@ pub struct HistoryEvent {
     /// What happened beyond the kind, as data the app words; `None` for a
     /// line the kind and the detail say all of, and for lines saved before
     /// notes existed, whose detail is a whole English sentence.
-    #[serde(default)]
+    ///
+    /// Encoded as postcard bytes in a hex string, in the history file and on
+    /// the wire alike: a note's types then go through postcard alone, which
+    /// the service links anyway, not through TOML's serde too, which cost
+    /// the service's size budget some 60 KB (decision 90).
+    #[serde(default, with = "note_bytes")]
     pub note: Option<HistoryNote>,
+}
+
+/// [`HistoryEvent::note`] as postcard bytes in a hex string.
+mod note_bytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::HistoryNote;
+
+    pub fn serialize<S: Serializer>(note: &Option<HistoryNote>, to: S) -> Result<S::Ok, S::Error> {
+        let Some(note) = note else { return to.serialize_none() };
+        let bytes = postcard::to_stdvec(note).map_err(serde::ser::Error::custom)?;
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        to.serialize_some(&hex)
+    }
+
+    /// A note that doesn't decode, as one a later release wrote may not,
+    /// is dropped: the line keeps its kind and detail.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Option<HistoryNote>, D::Error> {
+        let Some(hex) = Option::<String>::deserialize(from)? else { return Ok(None) };
+        if hex.len() % 2 != 0 {
+            return Ok(None);
+        }
+        let bytes: Option<Vec<u8>> = (0..hex.len())
+            .step_by(2)
+            .map(|at| hex.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
+            .collect();
+        Ok(bytes.and_then(|bytes| postcard::from_bytes(&bytes).ok()))
+    }
 }
 
 impl HistoryEvent {
@@ -931,7 +963,6 @@ impl HistoryEvent {
 /// says it in its language. The event's `detail` holds the technical part:
 /// the setting it is about, as `describe` words it, or an error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum HistoryNote {
     /// The saved history couldn't be read and was set aside under `kept`;
     /// it starts empty. The detail is the parse error.

@@ -4887,13 +4887,19 @@ dc = 5
     }
 
     #[test]
-    fn a_line_with_a_note_is_saved_in_kebab_case_and_one_saved_before_notes_still_loads() {
+    fn a_line_with_a_note_is_saved_and_one_saved_before_notes_still_loads() {
         let mut fixture = Fixture::new();
         fixture.enforcer.reconcile();
+        let before = fixture.enforcer.history(10);
         let stored = fixture.store.load(HISTORY_STATE_NAME).unwrap_or_default();
         assert!(
-            stored.contains("[event.note.replaced]") && stored.contains(r#"was = "dword:7""#),
-            "(stored history): expected the applied line's note in kebab-case | received: {stored}"
+            stored.contains("note = \""),
+            "(stored history): expected the applied line's note | received: {stored}"
+        );
+        assert_eq!(
+            fixture.restarted().history(10),
+            before,
+            "(history after a restart): expected the note read back"
         );
 
         // A line from before notes: the whole sentence is its detail.
